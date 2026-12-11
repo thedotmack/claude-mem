@@ -64,7 +64,6 @@ const CHROMA_THREAD_COUNT_ENV_VARS = [
 const CHROMA_PREWARM_TIMEOUT_BOUNDS = { min: 1, max: 600_000, integer: true } as const;
 const DEFAULT_CHROMA_MUTATION_TIMEOUT_MS = 600_000;
 const CHROMA_MUTATION_TIMEOUT_BOUNDS = { min: 60_000, max: 3_600_000 } as const;
-const CHROMA_LIVENESS_PROBE_TIMEOUT_MS = 5_000;
 const CHROMA_PREWARM_REAP_TIMEOUT_MS = 1_000;
 // Circuit breaker for a doomed prewarm (#4108). A broken host (missing uv, an
 // unresolvable dep, an NTFS hardlink ceiling) fails the same way every time, so
@@ -357,13 +356,14 @@ export class ChromaMcpManager {
   private pendingMutationCalls = 0;
   /** Mutation requests sent to chroma-mcp and not yet answered, in either Chroma mode. */
   private mutationCallsInFlight = 0;
-  private nextReadSequence = 0;
+  private callClock = 0;
   /**
-   * Reads sent to chroma-mcp and not yet settled, in send order. chroma-mcp
-   * runs one request at a time, so a read that timed out while an earlier one
-   * is still unsettled may only have been queued behind it.
+   * The latest answer chroma-mcp gave on a transport, on `callClock`. chroma-mcp
+   * runs one request at a time, so an answer to any call sent after a read
+   * proves the subprocess is working through its queue, not hung. A counter
+   * rather than Date.now() so calls within one millisecond still order.
    */
-  private readonly unsettledReads = new Set<number>();
+  private lastAnswer: { transport: unknown; at: number } | null = null;
   /** Resolves when `mutationCallsInFlight` next reaches zero. Already resolved at zero. */
   private mutationIdle: Promise<void> = Promise.resolve();
   private resolveMutationIdle: (() => void) | null = null;
@@ -1626,11 +1626,12 @@ export class ChromaMcpManager {
     // malformed (a timeout is therefore never handled as a transport error,
     // see below). Give mutations a bounded, configurable deadline while
     // keeping read/query latency at the SDK default. A read past that default
-    // restarts chroma-mcp only when no write is in flight, no earlier read is
-    // still unsettled (it may merely have queued behind abandoned searches,
-    // see CHROMA_SEARCH_BUDGET_MS) and a liveness probe goes unanswered. A
-    // read that hits this deadline while a write is in flight does not
-    // restart until that write settles.
+    // restarts chroma-mcp only when no write is in flight and chroma-mcp has
+    // answered nothing since the read was sent. An answer to any call sent
+    // after it means the read only queued behind slow ones (abandoned
+    // searches, see CHROMA_SEARCH_BUDGET_MS), so the subprocess is left
+    // running. A read that hits this deadline while a write is in flight does
+    // not restart until that write settles.
     const requestOptions = isMutation
       ? { timeout: this.mutationTimeoutMs }
       : undefined;
@@ -1641,10 +1642,7 @@ export class ChromaMcpManager {
     });
 
     let result;
-    const readSequence = isMutation ? null : ++this.nextReadSequence;
-    if (readSequence !== null) {
-      this.unsettledReads.add(readSequence);
-    }
+    const sentAt = ++this.callClock;
     if (isMutation) {
       this.beginMutation();
     }
@@ -1653,6 +1651,7 @@ export class ChromaMcpManager {
         name: toolName,
         arguments: toolArguments
       }, undefined, requestOptions);
+      this.lastAnswer = { transport: callTransport, at: ++this.callClock };
       if (this.timedOutWriteTransport === callTransport) {
         // chroma-mcp answered again, so the write that timed out has finished.
         this.timedOutWriteTransport = null;
@@ -1663,17 +1662,18 @@ export class ChromaMcpManager {
         if (isMutation) {
           this.timedOutWriteTransport = callTransport;
         } else if (this.mutationCallsInFlight === 0 && this.timedOutWriteTransport !== callTransport) {
-          if (!this.hasEarlierUnsettledRead(readSequence) && !(await this.answersLivenessProbe(callTransport))) {
+          if (this.lastAnswer?.transport === callTransport && this.lastAnswer.at > sentAt) {
+            logger.warn('CHROMA_MCP', `chroma-mcp "${toolName}" timed out; restart skipped because chroma-mcp answered another call since this read was sent`);
+          } else {
             await this.restartHungSubprocess(toolName, callTransport);
             throw new ChromaUnavailableError(`chroma-mcp did not answer "${toolName}" in time and was restarted`, cause);
           }
-        } else if (!isMutation && callTransport) {
-          // Every read that did not restart immediately has already sent
-          // notifications/cancelled, including one queued behind a write that
-          // itself timed out and may still be committing. Arm the settled
-          // restart. Do not kill mid-commit; the next call waits, or sends the
-          // one probe that shows the commit finished, and the restart follows
-          // that answer.
+        } else if (callTransport) {
+          // A read that timed out while a write is in flight, or while a write
+          // that timed out may still be committing, has already sent
+          // notifications/cancelled. Arm the settled restart. Do not kill
+          // mid-commit; the next call waits, or sends the one probe that shows
+          // the commit finished, and the restart follows that answer.
           this.readTimeoutRestart = { transport: callTransport, toolName };
         }
         // A request that outlived its deadline while a write is, or may still
@@ -1744,9 +1744,6 @@ export class ChromaMcpManager {
         throw new Error(`chroma-mcp transport error during "${toolName}" (retry failed): ${retryError instanceof Error ? retryError.message : String(retryError)}`);
       }
     } finally {
-      if (readSequence !== null) {
-        this.unsettledReads.delete(readSequence);
-      }
       if (isMutation) {
         this.endMutation();
       }
@@ -1965,34 +1962,9 @@ export class ChromaMcpManager {
     }
   }
 
-  private hasEarlierUnsettledRead(readSequence: number | null): boolean {
-    if (readSequence === null) return false;
-    const oldest = this.unsettledReads.values().next().value;
-    return oldest !== undefined && oldest < readSequence;
-  }
-
   /**
-   * A cheap read with a short deadline, sent after a read timeout that no
-   * earlier call explains. Only a failure to answer it shows chroma-mcp is hung
-   * rather than slow.
-   */
-  private async answersLivenessProbe(callTransport: unknown): Promise<boolean> {
-    if (!callTransport || this.transport !== callTransport || !this.client) return false;
-    try {
-      await this.client.callTool(
-        { name: 'chroma_list_collections', arguments: { limit: 1 } },
-        undefined,
-        { timeout: CHROMA_LIVENESS_PROBE_TIMEOUT_MS },
-      );
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * A read at the head of the queue outlived the SDK's deadline, no write was in
-   * flight or possibly committing, and chroma-mcp failed a liveness probe, so it
+   * A read outlived the SDK's deadline, no write was in flight or possibly
+   * committing, and chroma-mcp answered nothing since the read was sent, so it
    * is hung rather than busy, and left running it makes every later read wait
    * out the same deadline. Take it down so the
    * next call reconnects to a fresh subprocess. The teardown is published as
