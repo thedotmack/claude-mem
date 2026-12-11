@@ -28,7 +28,10 @@ export const CHROMA_SEARCH_BUDGET_MS = 20_000;
  * Bounds for CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS. The largest budget plus the
  * fallback must still fit in the 30 s the MCP `search` tool, OpenCode and the
  * viewer (which cannot read worker settings and assumes the default) give a
- * search.
+ * search. The 5 s minimum: #7074 measured 1.5 s idle for the fastest path
+ * (0.3 s query embedding + 1.2 s unfiltered n=2000 query) on a 735k-document
+ * collection, so a lower budget would send search by meaning to the keyword
+ * fallback on large collections under any load.
  */
 export const CHROMA_SEARCH_BUDGET_BOUNDS = { min: 5_000, max: 25_000 } as const;
 
