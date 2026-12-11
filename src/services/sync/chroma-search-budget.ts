@@ -7,7 +7,7 @@ export { CHROMA_SEARCH_BUDGET_MS };
 
 /** Clamp a whole-number setting into the bounds; anything else is the default. */
 export function resolveChromaSearchBudgetMs(raw: string | undefined): number {
-  const text = (raw ?? '').trim();
+  const text = String(raw ?? '').trim();
   if (!/^[+-]?\d+$/.test(text)) return CHROMA_SEARCH_BUDGET_MS;
   const configured = Number(text);
   return Math.min(CHROMA_SEARCH_BUDGET_BOUNDS.max, Math.max(CHROMA_SEARCH_BUDGET_BOUNDS.min, configured));

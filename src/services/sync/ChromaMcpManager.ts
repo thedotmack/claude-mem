@@ -1651,7 +1651,7 @@ export class ChromaMcpManager {
         name: toolName,
         arguments: toolArguments
       }, undefined, requestOptions);
-      this.lastAnswer = { transport: callTransport, at: ++this.callClock };
+      this.noteAnswer(callTransport);
       if (this.timedOutWriteTransport === callTransport) {
         // chroma-mcp answered again, so the write that timed out has finished.
         this.timedOutWriteTransport = null;
@@ -1739,6 +1739,7 @@ export class ChromaMcpManager {
           name: toolName,
           arguments: toolArguments
         }, undefined, requestOptions);
+        this.noteAnswer(this.transport);
       } catch (retryError) {
         this.connected = false;
         throw new Error(`chroma-mcp transport error during "${toolName}" (retry failed): ${retryError instanceof Error ? retryError.message : String(retryError)}`);
@@ -1845,6 +1846,10 @@ export class ChromaMcpManager {
     } finally {
       this.pendingMutationCalls -= 1;
     }
+  }
+
+  private noteAnswer(transport: unknown): void {
+    this.lastAnswer = { transport, at: ++this.callClock };
   }
 
   private static isMutationTool(toolName: string): boolean {

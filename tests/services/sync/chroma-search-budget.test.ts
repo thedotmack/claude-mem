@@ -116,6 +116,12 @@ describe('getChromaSearchBudgetMs', () => {
     expect(getChromaSearchBudgetMs(settingsPath)).toBe(7_000);
   });
 
+  it('accepts a number a hand-edited settings file holds instead of a string', () => {
+    const settingsPath = join(dir, 'settings.json');
+    writeFileSync(settingsPath, '{"CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS": 7000}');
+    expect(getChromaSearchBudgetMs(settingsPath)).toBe(7_000);
+  });
+
   it('uses the default and creates no settings file when none exists', () => {
     const settingsPath = join(dir, 'settings.json');
     expect(getChromaSearchBudgetMs(settingsPath)).toBe(20_000);
