@@ -105,6 +105,20 @@ describe('local TeamBrain workspace reads', () => {
     expect((await fetch(path, { headers: { Origin: 'https://outside.example' } })).status).toBe(403);
   });
 
+  it('rejects malformed upstream memory pages and detail replies', async () => {
+    const path = `${workerUrl}/api/teambrain/memories?team_id=${teamId}`;
+    for (const body of [{ memories: null }, { scopes: [], memories: [{ id: '334282' }] }]) {
+      upstream.state.memories = { body };
+      expect((await fetch(path)).status).toBe(502);
+    }
+    const detail = { id: '334281', author: 'Miles Wiesenthal', project: 'cmem', title: 'Fixture',
+      observedAt: '2026-12-10T21:54:48Z' };
+    for (const body of [{ error: 'unavailable' }, detail]) {
+      upstream.state.memories = { body };
+      expect((await fetch(path + '&id=334282')).status).toBe(502);
+    }
+  });
+
   it('refuses invalid ids and remote/forwarded requests before contacting cloud', async () => {
     expect((await fetch(`${workerUrl}/api/teambrain/board?team_id=other`)).status).toBe(400);
     expect((await fetch(`${workerUrl}/api/teambrain/status`, { headers: { 'X-Forwarded-For': '127.0.0.1' } })).status).toBe(403);
