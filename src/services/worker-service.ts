@@ -1919,7 +1919,7 @@ export class WorkerService implements WorkerRef {
         this.memoryFeedInvalidation.close();
         stopGrokBotIndexChanges();
         void this.deepSearchClient.close();
-        this.workViewRoutes?.close();
+        void this.workViewRoutes?.close();
         this.workViewRoutes = null;
         this.observerRecoveryRunner?.abortAll();
         this.observerRecoveryRunner = null;

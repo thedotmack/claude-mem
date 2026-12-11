@@ -136,6 +136,7 @@ export class HumanCopyWorker {
     this.warnedFailures = new Set(); this.providerConfigKey = undefined;
     this.revision = 0; this.closed = false; this.saveChain = Promise.resolve(); this.timer = null;
     this.shouldPause = () => false;
+    this.listeners = new Set();
   }
 
   refreshProviderConfigKey() {
@@ -168,18 +169,42 @@ export class HumanCopyWorker {
     try { this.warn(`[My Work] Summary generation failed (${reason}); retry ${retry}.`); } catch { /* Logging must not break the worker. */ }
   }
 
+  subscribe(listener) {
+    if (this.closed) return () => {};
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  changed() {
+    this.revision++;
+    // Display updates must not turn a successful generation into a failure.
+    for (const listener of [...this.listeners]) {
+      try { listener(); }
+      catch { try { this.warn('[My Work] Summary update listener failed.'); } catch { /* Isolate listeners. */ } }
+    }
+  }
+
   async load() {
     if (!this.cachePath) return;
     try {
       const stored = JSON.parse(await readFile(this.cachePath, 'utf8'));
+      if (this.closed) return;
+      let loaded = false;
       if (stored.version === 1 && stored.entries) for (const [id, entry] of Object.entries(stored.entries)) {
-        if (typeof entry.fingerprint === 'string' && entry.copy && Number.isFinite(entry.generatedAt)) this.cache.set(id, entry);
+        if (typeof entry.fingerprint === 'string' && entry.copy && Number.isFinite(entry.generatedAt) && !this.cache.has(id)) {
+          this.cache.set(id, entry);
+          loaded = true;
+        }
       }
+      if (loaded) this.changed();
     } catch { /* Cold or invalid cache: source data stays available. */ }
   }
 
-  start() { this.timer = setInterval(() => this.pump(), 1000); this.timer.unref(); }
-  close() { this.closed = true; clearInterval(this.timer); this.pending.clear(); }
+  start() {
+    if (this.closed || this.timer) return;
+    this.timer = setInterval(() => this.pump(), 1000); this.timer.unref();
+  }
+  close() { this.closed = true; clearInterval(this.timer); this.timer = null; this.pending.clear(); this.listeners.clear(); }
   /** The GUI's subsidized setup must not start display-copy calls on the owner's token plan. */
   pauseWhile(shouldPause) { this.shouldPause = shouldPause; }
 
@@ -290,7 +315,7 @@ export class HumanCopyWorker {
       // durable write is retried through the ordinary failure path.
       if (this.persistSharedCopy) await this.persistSharedCopy(job.id, { fingerprint: entry.fingerprint, copy: entry.copy, generatedAt: entry.generatedAt });
       if (this.closed || this.refreshProviderConfigKey() !== configKeyAtStart || this.pending.get(job.id)?.fingerprint !== job.fingerprint) return;
-      this.cache.set(job.id, entry); this.pending.delete(job.id); this.failures.delete(job.id); this.revision++;
+      this.cache.set(job.id, entry); this.pending.delete(job.id); this.failures.delete(job.id); this.changed();
       if (this.cachePath) {
         await this.save();
       }
@@ -313,7 +338,7 @@ export class HumanCopyWorker {
         ? Math.min(this.retryMs * 2 ** Math.min((isOutputRejection ? outputRejectionAttempts : attempt) - 1, 20), this.maxRetryMs)
         : this.retryMs;
       const failure = { fingerprint: job.fingerprint, at, reason, attempt, outputRejectionAttempts, waitForChange, retryAfterMs };
-      this.failures.set(job.id, failure); this.revision++;
+      this.failures.set(job.id, failure); this.changed();
       this.warnFailure(reason, waitForChange, retryAfterMs);
       await this.recordFailure(job, failure);
     } finally { this.running.delete(job.id); this.pump(); }

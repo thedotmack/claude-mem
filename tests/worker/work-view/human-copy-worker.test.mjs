@@ -618,3 +618,28 @@ test('a reply body that is not JSON keeps the flat retry, since that is a transp
   assert.equal(instance.failures.get(source.id).outputRejectionAttempts, 0);
   assert.equal(instance.failures.get(source.id).waitForChange, false);
 });
+
+test('copy revision listeners receive success and failure, isolate errors, and unsubscribe', async () => {
+  const revisions = [];
+  const instance = worker(async input => {
+    if (input.original?.text === 'bad') throw new Error('provider failure');
+    return { output: copy(input) };
+  });
+  disposals.push(() => instance.close());
+  instance.subscribe(() => { throw new Error('listener failure'); });
+  const unsubscribe = instance.subscribe(() => revisions.push(instance.revision));
+  const first = request();
+  instance.observe(view(first));
+  await waitForWorker(instance);
+  assert.deepEqual(revisions, [1]);
+  assert.equal(instance.observe(view(first)).humanRequests[0].humanCopy.state, 'current');
+  instance.provider = async () => { throw new Error('provider failure'); };
+  instance.observe(view(first, request('second')));
+  await waitForWorker(instance);
+  assert.deepEqual(revisions, [1, 2]);
+  assert.equal(instance.status().failures.length, 1);
+  unsubscribe();
+  instance.observe(view(first, request('third')));
+  await waitForWorker(instance);
+  assert.deepEqual(revisions, [1, 2]);
+});

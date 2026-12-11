@@ -7,6 +7,7 @@ export class HumanCopyWorker {
   provider: HumanCopyProvider | null | undefined;
   persistSharedCopy: ((requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => unknown | Promise<unknown>) | null;
   constructor(options?: { provider?: HumanCopyProvider | null; cachePath?: string | null; persistSharedCopy?: ((requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => unknown | Promise<unknown>) | null; concurrency?: number; quietMs?: number; maxWaitMs?: number; minIntervalMs?: number; retryMs?: number; maxRetryMs?: number; now?: () => number; warn?: (message: string) => void });
+  subscribe(listener: () => void): () => void;
   load(): Promise<void>;
   start(): void;
   close(): void;

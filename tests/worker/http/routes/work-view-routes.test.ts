@@ -41,7 +41,7 @@ async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string
 
 async function stop() {
   controllers.forEach(controller => controller.abort());
-  routes.close();
+  await routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
@@ -941,7 +941,8 @@ describe('local work view', () => {
     const liveSource = (routes as any).source;
     const initialRevision = liveSource.agentRevision;
     source.prepare('UPDATE observations SET narrative=? WHERE id=1').run('Corrected full evidence.');
-    // Several real 20 ms polls must not rebuild for this activity-only commit.
+    // The short background cadence may reuse the view until the coalesced
+    // filesystem invalidation. Explicit reviews still require fresh evidence.
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(liveSource.agentRevision).toBe(initialRevision);
     expect((await review(request)).status).toBe(409);
@@ -1052,7 +1053,127 @@ describe('local work view', () => {
     }
   });
 
-  it('streams genuine external source changes and releases disconnected clients', async () => {
+  it('drops a held fresh publication across reconnect and delivers the newly requested read', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
+    const live = routes as any;
+    const read = live.snapshot.bind(routes);
+    const publish = live.publish.bind(routes);
+    const sample = await read(0, 'overview');
+    const pending: Array<{ sample: any; release: () => void }> = [];
+    const published: any[] = [];
+    live.snapshot = (...args: any[]) => {
+      if (args[1] !== 'publish') return read(...args);
+      const value = { ...sample, revision: `fresh-${pending.length}` };
+      return new Promise(resolve => pending.push({ sample: value, release: () => resolve(value) }));
+    };
+    live.publish = (value?: any) => {
+      if (value) published.push(value);
+      publish(value);
+    };
+    const waitFor = async (condition: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!condition()) {
+        if (Date.now() >= deadline) throw new Error('timed out waiting for fresh publication');
+        await Bun.sleep(5);
+      }
+    };
+    const connect = async () => {
+      const controller = new AbortController(); controllers.push(controller);
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const nextView = async () => {
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          for (;;) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              if (frame.startsWith('event: work-view\n')) {
+                return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+              }
+            } else {
+              const part = await reader.read();
+              if (part.done) throw new Error('stream ended before work view');
+              buffer += decoder.decode(part.value, { stream: true });
+            }
+          }
+        } finally { clearTimeout(timeout); }
+      };
+      await nextView();
+      return { controller, nextView };
+    };
+    try {
+      const first = await connect();
+      live.publish();
+      await waitFor(() => pending.length === 1);
+      // This queued request belongs to the old stream generation.
+      live.publish();
+      first.controller.abort();
+      await waitFor(() => routes.getClientCount() === 0);
+      const second = await connect();
+      // Requests in the new generation must survive the old in-flight read.
+      live.publish();
+      live.publish();
+      expect(pending).toHaveLength(1);
+      pending[0].release();
+      await waitFor(() => pending.length === 2);
+      expect(published).not.toContain(pending[0].sample);
+      pending[1].release();
+      expect((await second.nextView()).revision).toBe(pending[1].sample.revision);
+      expect(published.filter(value => value === pending[1].sample)).toHaveLength(1);
+      expect(pending).toHaveLength(2);
+      second.controller.abort();
+      await waitFor(() => routes.getClientCount() === 0);
+    } finally {
+      controllers.forEach(controller => controller.abort());
+      pending.forEach(item => item.release());
+    }
+  });
+
+  it('recovers a missed filesystem event through the retained reconciliation path', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 250, heartbeatIntervalMs: 250 });
+    const live = routes as any;
+    // Simulate an unavailable OS watcher without relying on platform-specific
+    // failure timing. The real SQLite writer, reader and SSE route remain active.
+    live.sourceWatch.start = () => {};
+    live.sourceWatch.reconcile = () => {};
+    const controller = new AbortController(); controllers.push(controller);
+    const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const nextSnapshot = async (): Promise<any> => {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+          if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+        } else {
+          const part = await reader.read();
+          if (part.done) throw new Error('stream ended');
+          buffer += decoder.decode(part.value, { stream: true });
+        }
+      }
+    };
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const first = await nextSnapshot();
+      append({ task: 'Build the local viewer', progress: 'Recovered a missed notification.' });
+      let changed = await nextSnapshot();
+      while (changed.revision === first.revision) changed = await nextSnapshot();
+      expect(changed.humanRequests[0].contentFingerprint).not.toBe(first.humanRequests[0].contentFingerprint);
+      expect(changed.source.connected).toBe(true);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  }, 6000);
+
+  it('streams genuine external source changes before reconciliation and releases disconnected clients', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
     const controller = new AbortController(); controllers.push(controller);
     const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
     const reader = response.body!.getReader();
@@ -1074,6 +1195,20 @@ describe('local work view', () => {
     };
     const first = await nextSnapshot();
     expect(routes.getClientCount()).toBe(1);
+    const diagnostics = (routes as any).sourceReader;
+    // The macOS helper issues a one-shot catch-up when its subscription is ready.
+    // Wait for it before measuring quiet time; no fallback reconciliation is due.
+    if (process.platform === 'darwin') {
+      const initialReads = diagnostics.getDiagnostics().completedReads;
+      const deadline = Date.now() + 5000;
+      while (diagnostics.getDiagnostics().completedReads <= initialReads) {
+        if (Date.now() >= deadline) throw new Error('Native watch startup catch-up did not complete');
+        await Bun.sleep(20);
+      }
+    }
+    const reads = diagnostics.getDiagnostics().completedReads;
+    await Bun.sleep(1200);
+    expect(diagnostics.getDiagnostics().completedReads).toBe(reads);
     append({ task: 'Build the local viewer', progress: 'An external write arrived over the live stream.' });
     let changed = await nextSnapshot();
     while (changed.revision === first.revision) changed = await nextSnapshot();
@@ -1082,7 +1217,7 @@ describe('local work view', () => {
     controller.abort();
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(routes.getClientCount()).toBe(0);
-  });
+  }, 12000);
 });
 
 describe('review content versions', () => {
@@ -1100,6 +1235,52 @@ describe('review content versions', () => {
     expect(contentFingerprint({ ...request, generatedAt: 1, humanCopy: { summary: 'first' } })).toBe(contentFingerprint({ ...request, generatedAt: 2, humanCopy: { summary: 'second' } }));
     expect(contentFingerprint({ ...request, items: [{ outcome: { text: 'New result' } }] })).not.toBe(contentFingerprint(request));
   });
+
+  it('pushes completed human copy without waiting for filesystem events or reconciliation', async () => {
+    await stop();
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const copy = new HumanCopyWorker({ cachePath: null, quietMs: 0, minIntervalMs: 0, provider: async (input: any) => {
+      await gate;
+      return { output: { title: 'Build a local work viewer', summary: 'The viewer is ready to use.', next: '',
+        workstreams: input.workstreams.map((stream: { id: string }) => ({ id: stream.id, title: 'Viewer', summary: 'Ready.' })) } };
+    } });
+    await start(copy, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
+    const live = routes as any;
+    live.sourceWatch.start = () => {};
+    live.sourceWatch.reconcile = () => {};
+    const controller = new AbortController(); controllers.push(controller);
+    const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const nextSnapshot = async (): Promise<any> => {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+          if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+        } else {
+          const part = await reader.read();
+          if (part.done) throw new Error('stream ended');
+          buffer += decoder.decode(part.value, { stream: true });
+        }
+      }
+    };
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      const first = await nextSnapshot();
+      expect(first.humanRequests[0].humanCopy.state).toBe('pending');
+      finish();
+      const changed = await nextSnapshot();
+      expect(changed.humanRequests[0].humanCopy.state).toBe('current');
+      expect(changed.humanRequests[0].humanCopy.summary).toBe('The viewer is ready to use.');
+      expect(changed.humanRequests[0].contentFingerprint).toBe(first.humanRequests[0].contentFingerprint);
+    } finally {
+      clearTimeout(timeout);
+      finish();
+      controller.abort();
+    }
+  }, 6000);
 
   it('attaches readable summaries without changing the reviewed fingerprint', async () => {
     const before = (await (await fetch(`${origin}/api/work-view`)).json()).humanRequests[0];
