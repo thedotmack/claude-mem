@@ -60,8 +60,20 @@ beforeEach(async () => {
 afterEach(async () => {
   await stop();
   source.close();
-  rmSync(directory, { recursive: true, force: true });
-});
+  // Windows may release a closed worker's file handles asynchronously. Allow
+  // only transient sharing violations during fixture cleanup; persistent locks
+  // still fail the test. This does not alter the live publication assertions.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(directory, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || (code !== 'EBUSY' && code !== 'EPERM') || attempt >= 10) throw error;
+      await Bun.sleep(100 * (attempt + 1));
+    }
+  }
+}, 15_000);
 
 async function snapshot() { return (await fetch(`${origin}/api/work-view`)).json(); }
 async function review(request: any, checked = true, headers: Record<string, string> = {}) {

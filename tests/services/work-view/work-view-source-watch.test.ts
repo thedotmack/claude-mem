@@ -203,3 +203,28 @@ it('publishes during sustained WAL writes rather than waiting for a quiet period
     writer.close();
   }
 }, 15000);
+
+it('attaches a newly created ledger and its replacement without waiting for reconciliation', async () => {
+  const ledger = join(directory, 'late-ledger');
+  let notifications = 0;
+  source = new WorkViewSourceWatch(join(directory, 'source.db'), ledger, () => { notifications++; });
+  source.start();
+  if (process.platform === 'darwin') await until(() => notifications > 0);
+  await Bun.sleep(1200);
+  let before = notifications;
+  mkdirSync(ledger);
+  await until(() => notifications > before);
+  await Bun.sleep(100);
+  before = notifications;
+  writeFileSync(join(ledger, 'story.json'), '{}');
+  await until(() => notifications > before);
+  await Bun.sleep(100);
+  before = notifications;
+  renameSync(ledger, join(directory, 'old-ledger'));
+  mkdirSync(ledger);
+  await until(() => notifications > before);
+  await Bun.sleep(100);
+  before = notifications;
+  writeFileSync(join(ledger, 'story.json'), '{"new":true}');
+  await until(() => notifications > before);
+}, 18000);
