@@ -17,7 +17,13 @@ Use a local Codex chat in the user's checkout or a disposable checkout they choo
 
 Once a matching observation exists, remove only the temporary file you created. If the receipt is pending until the capture turn ends, leave it for removal after the observation is confirmed and before the recall check.
 
-Finish the capture turn before asking for the recall test. The observer can record an edit before it writes the detailed session summary, so an immediate fresh chat can receive only the title. Tell the user to let the observer finish before opening the recall chat. Give them the packaged checker command with the same arguments and `--startup` if they want to check readiness from a terminal in this checkout. The command prints `startupPreview: "ready"` once the local worker's startup preview contains both exact answers. A preview is not evidence of what Codex actually received.
+Finish the capture turn before checking readiness. In a follow-up turn or from a terminal in the same checkout, run the packaged checker with the capture session, filename and exact synthetic detail from step 3:
+
+```bash
+node "<plugin root>/scripts/codex-capture.cjs" --session "<capture session ID>" --file "<temporary filename>" --fact "<exact synthetic detail>" --startup --wait 30
+```
+
+Show the user the Codex-Mem recall readiness line from the checker. If it is still waiting for capture or startup context, report which evidence is pending. A timed-out check can be run again after the observer finishes. Only hand off to a fresh chat once the checker says Ready. Readiness means the worker's startup preview contains the exact file and detail. The fresh chat verifies delivery and recall.
 
 Ask the user to start a new local Codex chat in the same checkout. Give them a ready-to-paste question that names the test label and asks for the exact detail and file. Keep the actual question free of both answers. Ask them to use only startup context, make no tool calls, and return UNKNOWN for details they did not receive.
 

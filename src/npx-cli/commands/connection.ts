@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import { getProjectContext } from '../../utils/project-name.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
@@ -6,6 +7,20 @@ import { projectsQueryString } from '../../shared/project-list.js';
 import type { readHarnessCaptureReceipt } from '../../services/sqlite/harness-capture-receipt.js';
 
 const DEFAULT_LOOKBACK_MS = 15 * 60 * 1000;
+
+// Written by checkRecallReadiness on each read: capture pending → context pending → ready.
+const RECALL_READINESS = {
+  capturePending: 'capture-pending',
+  contextPending: 'context-pending',
+  ready: 'ready',
+} as const;
+type RecallReadiness = typeof RECALL_READINESS[keyof typeof RECALL_READINESS];
+
+const RECALL_LABELS: Record<RecallReadiness, string> = {
+  [RECALL_READINESS.capturePending]: 'Waiting for an observation containing the file and detail.',
+  [RECALL_READINESS.contextPending]: 'Captured. Waiting for the file and detail to appear in startup context.',
+  [RECALL_READINESS.ready]: 'Ready. Open a fresh Codex chat in this checkout to verify automatic recall.',
+};
 
 type Receipt = Omit<ReturnType<typeof readHarnessCaptureReceipt>, 'session'> & {
   session: { id: number | null; contentSessionId: string; startedAtEpoch: number | null } | null;
@@ -16,7 +31,8 @@ type Receipt = Omit<ReturnType<typeof readHarnessCaptureReceipt>, 'session'> & {
     narrative: string | null;
     facts: string[];
   } | null;
-  startupPreview?: 'ready' | 'detail-missing';
+  startupPreview?: typeof RECALL_READINESS.ready | 'detail-missing';
+  recallReadiness?: RecallReadiness;
 };
 type ListingRow = {
   id: number;
@@ -64,7 +80,7 @@ async function readCodexStartupPreview(project: string, file: string, fact: stri
   const response = await workerHttpRequest(`/api/context/inject?${projectsQueryString([project])}&${scope}`, { timeoutMs: 2500 });
   if (!response.ok) throw new Error(`The worker could not render the Codex startup preview (HTTP ${response.status}).`);
   const preview = await response.text();
-  return preview.includes(file) && preview.includes(fact) ? 'ready' : 'detail-missing';
+  return preview.includes(file) && preview.includes(fact) ? RECALL_READINESS.ready : 'detail-missing';
 }
 
 /** During worker/CLI version skew, require explicit matching attribution from every listing. */
@@ -94,6 +110,25 @@ async function readCodexLegacyReceipt(project: string, since: number, contentSes
   };
 }
 
+async function readCaptureReceipt(platformSource: string, project: string, query: URLSearchParams, session?: string): Promise<Receipt> {
+  const response = await workerHttpRequest(`/api/connections/capture?${query}`, { timeoutMs: 2500 });
+  let receipt: Receipt;
+  if (response.status === 404 && platformSource === 'codex') {
+    receipt = await readCodexLegacyReceipt(project, Number(query.get('since')), session);
+  } else {
+    if (response.status === 404) throw new Error('The running worker does not support connection receipts. Update the worker.');
+    if (!response.ok) throw new Error(`The worker could not read connection evidence (HTTP ${response.status}).`);
+    receipt = await response.json() as Receipt;
+  }
+  return receipt;
+}
+
+async function checkRecallReadiness(observation: Receipt['fileObservation'], project: string, file: string, fact: string): Promise<RecallReadiness> {
+  if (!observation) return RECALL_READINESS.capturePending;
+  const preview = await readCodexStartupPreview(project, file, fact);
+  return preview === RECALL_READINESS.ready ? RECALL_READINESS.ready : RECALL_READINESS.contextPending;
+}
+
 export async function runConnectionCommand(args: string[]): Promise<void> {
   const { positionals, values } = parseArgs({
     args,
@@ -105,6 +140,7 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
       file: { type: 'string' },
       fact: { type: 'string' },
       startup: { type: 'boolean' },
+      wait: { type: 'string' },
       json: { type: 'boolean' },
     },
   });
@@ -114,28 +150,45 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
     throw new Error('Usage: claude-mem connection <platform> [--project <name>] [--since <epoch-ms>] [--session <id>] [--json]');
   }
   if ((values.file !== undefined || values.fact !== undefined || values.startup)
-    && (platformSource !== 'codex' || !values.session || !values.file || !values.fact || !values.json)) {
-    throw new Error('Use --file and --fact with codex, --session and --json to verify a specific edit and its observed detail.');
+    && (platformSource !== 'codex' || !values.session || !values.file || !values.fact || (!values.json && !values.startup))) {
+    throw new Error('Use --file and --fact with codex and --session. Add --startup for recall readiness or --json for a capture receipt.');
+  }
+  const waitSeconds = Number(values.wait ?? 0);
+  if (values.wait !== undefined && (!values.startup || !/^[1-9]\d*$/.test(values.wait) || waitSeconds > 120)) {
+    throw new Error('Use --wait <1–120 seconds> with --startup to wait for recall readiness.');
   }
   const project = values.project ?? getProjectContext(process.cwd()).primary;
   const query = new URLSearchParams({ platformSource, project, since });
   if (values.session) query.set('contentSessionId', values.session);
-  const response = await workerHttpRequest(`/api/connections/capture?${query}`, { timeoutMs: 2500 });
-  let receipt: Receipt;
-  if (response.status === 404 && platformSource === 'codex') {
-    receipt = await readCodexLegacyReceipt(project, Number(since), values.session);
-  } else {
-    if (response.status === 404) throw new Error('The running worker does not support connection receipts. Update the worker.');
-    if (!response.ok) throw new Error(`The worker could not read connection evidence (HTTP ${response.status}).`);
-    receipt = await response.json() as Receipt;
-  }
+  let fileObservation: Receipt['fileObservation'];
+  let recallReadiness: RecallReadiness | undefined;
   if (values.file && values.fact && values.session) {
-    receipt.fileObservation = await readCodexFileObservation(project, Number(since), values.session, values.file, values.fact);
-    if (values.startup) {
-      receipt.startupPreview = receipt.fileObservation
-        ? await readCodexStartupPreview(project, values.file, values.fact)
-        : 'detail-missing';
+    const deadline = performance.now() + waitSeconds * 1000;
+    let previous: RecallReadiness | undefined;
+    for (;;) {
+      fileObservation = await readCodexFileObservation(project, Number(since), values.session, values.file, values.fact);
+      if (!values.startup) break;
+
+      recallReadiness = await checkRecallReadiness(fileObservation, project, values.file, values.fact);
+      if (!values.json && recallReadiness !== previous) {
+        console.log(`Codex-Mem recall readiness — ${RECALL_LABELS[recallReadiness]}`);
+        previous = recallReadiness;
+      }
+      if (recallReadiness === RECALL_READINESS.ready || waitSeconds === 0) break;
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        if (!values.json) console.log('Codex-Mem recall readiness check timed out. You can run it again after the capture turn ends.');
+        process.exitCode = 2;
+        break;
+      }
+      await delay(Math.min(1000, remaining));
     }
+  }
+  const receipt = await readCaptureReceipt(platformSource, project, query, values.session);
+  if (fileObservation !== undefined) receipt.fileObservation = fileObservation;
+  if (recallReadiness) {
+    receipt.recallReadiness = recallReadiness;
+    receipt.startupPreview = recallReadiness === RECALL_READINESS.ready ? RECALL_READINESS.ready : 'detail-missing';
   }
   if (values.json) {
     console.log(JSON.stringify(receipt));
@@ -149,5 +202,5 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
     console.log(`${label}: ${evidence ? `#${evidence.id} at ${new Date(evidence.createdAtEpoch).toISOString()}` : 'no record'}`);
   }
   if (receipt.pendingMessages != null) console.log(`Pending observer messages: ${receipt.pendingMessages}`);
-  console.log('Verify automatic recall in a fresh host session with no search or file reads.');
+  if (!values.startup) console.log('Verify automatic recall in a fresh host session with no search or file reads.');
 }

@@ -138,6 +138,18 @@ comfortable storing in project memory. Then check the worker from that checkout:
 npx claude-mem connection codex
 ```
 
+After the Codex capture turn ends, check the exact file and detail from the same checkout:
+
+```bash
+npx claude-mem connection codex --session "<capture session ID>" \
+  --file "<test filename>" --fact "<exact test detail>" --startup --wait 30
+```
+
+The indicator reports whether the worker is waiting for capture, waiting for
+startup context, or ready. When ready, open a fresh Codex chat to verify
+automatic recall. Omit `--wait` for one read. A wait that expires returns exit
+code 2. Add `--json` to read `recallReadiness` in scripts.
+
 Use the capture source for your harness: `codex`, `cursor`, `devin`,
 `opencode`, `hermes`, `grok-build`, or `grok-bot`. The command shows
 local evidence for the latest matching session started in the last 15 minutes.
