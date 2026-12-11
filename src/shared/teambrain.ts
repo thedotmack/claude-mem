@@ -494,3 +494,12 @@ export function markTeamBrainDiscoveryNoticeShown(dataDir: string = paths.dataDi
     logger.warn('HOOK', 'TeamBrain discovery marker could not be written', { dataDir }, error instanceof Error ? error : new Error(String(error)));
   }
 }
+
+/** Structured observation search and stable-ID detail, separate from the prose MCP tool. */
+export async function fetchTeamBrainMemories(
+  connection: TeamBrainConnection, query: URLSearchParams, timeoutMs: number,
+): Promise<TeamBrainResult<JsonObject>> {
+  const result = await callTeamBrain(connection, { method: 'GET', path: `/api/teambrain/cli/memories?${query}` }, timeoutMs);
+  if (!result.ok) return result;
+  return { ok: true, value: result.value };
+}

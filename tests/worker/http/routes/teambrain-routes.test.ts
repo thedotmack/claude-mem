@@ -38,6 +38,7 @@ beforeEach(() => {
   upstream.state.brief = {};
   upstream.state.search = {};
   upstream.state.board = {};
+  upstream.state.memories = {};
   upstream.state.status = null;
   settings = {
     CLAUDE_MEM_TEAMBRAIN_URL: upstream.origin,
@@ -82,6 +83,26 @@ describe('local TeamBrain workspace reads', () => {
     expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
     expect(request.userId).toBe(MOCK_SEAT_USER_ID);
     expect(JSON.stringify(settings)).toBe(before);
+  });
+
+  it('forwards teammate/project memory search and stable detail via the existing identity', async () => {
+    const memory = { id: '334282', author: 'Miles Wiesenthal', project: 'cmem', title: 'Gmail compose scrambled fields',
+      narrative: 'Synthetic fixture', observedAt: '2026-12-10T21:54:48Z' };
+    const page = { scopes: [{ authorId: 'miles', author: memory.author, project: 'cmem' }], memories: [memory], next: null };
+    upstream.state.memories = { body: page };
+    const path = `${workerUrl}/api/teambrain/memories?team_id=${teamId}`;
+    const search = await fetch(path + '&author=miles&project=cmem&query=Gmail%20scrambled');
+    expect(search.status).toBe(200);
+    expect(await search.json()).toEqual(page);
+    const [request] = upstream.requestsTo('/api/teambrain/cli/memories');
+    expect(request.query.get('author')).toBe('miles');
+    expect(request.query.get('project')).toBe('cmem');
+    expect(request.query.get('query')).toBe('Gmail scrambled');
+    expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
+    upstream.state.memories = { body: memory };
+    expect(await (await fetch(path + '&id=334282')).json()).toEqual(memory);
+    expect(upstream.requestsTo('/api/teambrain/cli/memories')[1].query.get('id')).toBe('334282');
+    expect((await fetch(path, { headers: { Origin: 'https://outside.example' } })).status).toBe(403);
   });
 
   it('refuses invalid ids and remote/forwarded requests before contacting cloud', async () => {
