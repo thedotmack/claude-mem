@@ -24,12 +24,11 @@ function harness(getSyncStatus?: () => ViewerSyncStatus) {
   const broadcaster = new SSEBroadcaster();
   let stream!: (req: Request, res: Response) => void;
   const catalog = { projects: ['project'], sources: ['claude-code'], projectsBySource: {} };
-  const state = { processing: async () => false };
+  const state = { depth: () => 0 };
   const routes = new ViewerRoutes(broadcaster, {
     getSessionStore: () => ({ getProjectCatalog: () => catalog }),
   } as unknown as DatabaseManager, {
-    isAnySessionProcessing: () => state.processing(),
-    getTotalActiveWork: async () => 0,
+    getTotalQueueDepth: () => state.depth(),
   } as unknown as SessionManager, getSyncStatus);
   routes.setupRoutes({
     use() {},
@@ -47,7 +46,7 @@ function harness(getSyncStatus?: () => ViewerSyncStatus) {
   };
 }
 
-// Let the handler's initial async status reads settle, with no wall-clock sleep.
+// Let any deferred frames settle, with no wall-clock sleep.
 const settled = () => new Promise<void>(resolve => setImmediate(resolve));
 
 describe('viewer connection snapshots', () => {
@@ -106,18 +105,25 @@ describe('viewer connection snapshots', () => {
     } finally { h.close(); }
   });
 
-  it('does not broadcast a departed viewer\'s delayed initial status over a live update', async () => {
+  it('samples the initial queue once and delivers subsequent changes in order', async () => {
     const h = harness();
     try {
-      const first = h.connect(); await settled();
-      let release!: (value: boolean) => void;
-      h.state.processing = () => new Promise<boolean>(resolve => { release = resolve; });
-      const departed = h.connect();
-      departed.destroy();
-      h.broadcaster.broadcast({ type: 'processing_status', isProcessing: true, queueDepth: 9 });
-      release(false); await settled();
-      expect(first.frames.at(-1)?.queueDepth).toBe(9);
-      expect(departed.frames.map(frame => frame.type)).toEqual(['connected', 'initial_load']);
+      let reads = 0;
+      h.state.depth = () => { reads++; return 9; };
+      const viewer = h.connect();
+      h.broadcaster.broadcast({ type: 'processing_status', isProcessing: false, queueDepth: 0 });
+      await settled();
+      expect(reads).toBe(1);
+      expect(viewer.frames.filter(frame => frame.type === 'processing_status').map(frame => frame.queueDepth)).toEqual([9, 0]);
+    } finally { h.close(); }
+  });
+
+  it('closes the stream when its initial status cannot be sampled', () => {
+    const h = harness();
+    try {
+      h.state.depth = () => { throw new Error('queue unavailable'); };
+      expect(h.connect().destroyed).toBe(true);
+      expect(h.broadcaster.getClientCount()).toBe(0);
     } finally { h.close(); }
   });
 

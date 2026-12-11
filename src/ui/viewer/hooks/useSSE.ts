@@ -122,8 +122,6 @@ export function useSSE(handlers: StreamHandlers) {
   useEffect(() => {
     mountedRef.current = true;
     let closed = false;
-    let processingVersion = 0;
-    let statusRequest: AbortController | null = null;
     const syncEvidence: { value: SyncStatusForDisplay | null; receivedAt: number | null } = { value: null, receivedAt: null };
     const refreshSync = () => {
       const next = presentSync(syncEvidence.value, syncEvidence.receivedAt, performance.now());
@@ -138,32 +136,6 @@ export function useSSE(handlers: StreamHandlers) {
     const host = window.location.hostname;
     const stopActivity = startViewerActivity({ enabled: host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' });
 
-    // A quiet or disconnected stream can leave an old queue count on screen.
-    // Reconcile with the worker, but never overwrite a newer stream event.
-    const refreshProcessingStatus = async () => {
-      if (closed || document.visibilityState === 'hidden' || statusRequest) return;
-      const controller = new AbortController();
-      statusRequest = controller;
-      const version = processingVersion;
-      // 10 s bounds a hung request below the 15 s reconcile interval, so one
-      // stuck fetch cannot hold the single in-flight slot past the next tick.
-      const timeout = setTimeout(() => controller.abort(), 10000);
-      try {
-        const response = await fetch('/api/processing-status', { cache: 'no-store', signal: controller.signal });
-        if (!response.ok) return;
-        const status = await response.json();
-        if (!closed && !controller.signal.aborted && version === processingVersion
-          && typeof status.isProcessing === 'boolean') {
-          setIsProcessing(status.isProcessing);
-        }
-      } catch {
-        // Keep the last known status through a temporary worker outage.
-      } finally {
-        clearTimeout(timeout);
-        if (statusRequest === controller) statusRequest = null;
-      }
-    };
-
     const connect = () => {
       if (closed) return;
       if (eventSourceRef.current) {
@@ -177,7 +149,6 @@ export function useSSE(handlers: StreamHandlers) {
         if (closed || eventSourceRef.current !== eventSource) return;
         setIsConnected(true);
         console.log('[SSE] Connected');
-        void refreshProcessingStatus();
         handlersRef.current.onDataChanged?.({ reconnect: true });
         if (reconnectTimeoutRef.current) {
           clearTimeout(reconnectTimeoutRef.current);
@@ -190,7 +161,6 @@ export function useSSE(handlers: StreamHandlers) {
         console.error('[SSE] Connection error:', error);
         eventSource.close();
         eventSourceRef.current = null;
-        void refreshProcessingStatus();
 
         if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
         reconnectTimeoutRef.current = setTimeout(() => {
@@ -274,7 +244,6 @@ export function useSSE(handlers: StreamHandlers) {
 
           case 'processing_status':
             if (typeof data.isProcessing === 'boolean') {
-              processingVersion++;
               console.log('[SSE] Processing status:', data.isProcessing);
               setIsProcessing(data.isProcessing);
             }
@@ -283,26 +252,17 @@ export function useSSE(handlers: StreamHandlers) {
       };
     };
 
+    // The worker sends the current queue depth on every connection, then
+    // publishes buffer mutations (including expiration). No HTTP status poll.
     connect();
-    void refreshProcessingStatus();
-    // 15 s matches the heartbeat cadence of the worker's other event stream
-    // (WorkViewRoutes sends one every 15 s): one cheap status read per beat
-    // while visible; hidden tabs skip it (see refreshProcessingStatus).
-    const statusInterval = setInterval(refreshProcessingStatus, 15000);
     const syncClock = setInterval(refreshSync, 1000);
-    window.addEventListener('focus', refreshProcessingStatus);
-    document.addEventListener('visibilitychange', refreshProcessingStatus);
 
     return () => {
       closed = true;
       mountedRef.current = false;
       projectRequestRef.current?.abort();
-      clearInterval(statusInterval);
       clearInterval(syncClock);
       stopActivity();
-      statusRequest?.abort();
-      window.removeEventListener('focus', refreshProcessingStatus);
-      document.removeEventListener('visibilitychange', refreshProcessingStatus);
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
       }

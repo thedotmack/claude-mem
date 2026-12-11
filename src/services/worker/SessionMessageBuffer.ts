@@ -76,6 +76,8 @@ export class SessionMessageBuffer {
   private readonly events = new Map<number, EventEmitter>();
   private readonly seenToolUseIds = new Map<number, Set<string>>();
   private nextId = 1;
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  private expiryDeadline: number | undefined;
   /** Live-input losses over this worker's lifetime, by kind. */
   private inputLossCounts: Record<ObserverInputLossKind, number> = {
     expired: 0,
@@ -150,7 +152,7 @@ export class SessionMessageBuffer {
       || this.liveBufferedCount() >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES) {
       logger.debug('QUEUE', 'Live observer buffer full; skipping event', { sessionId: sessionDbId });
       this.recordInputLoss('full_buffer', 1);
-      this.onMutate?.();
+      this.notifyMutation();
       return 0;
     }
     this.evictParkedForRoom(sessionDbId);
@@ -158,7 +160,7 @@ export class SessionMessageBuffer {
 
     const id = this.nextId++;
     this.getList(sessionDbId).push({ id, message, claimed: false, parked: false, enqueuedAt, bufferedAt: Date.now() });
-    this.onMutate?.();
+    this.notifyMutation();
     this.signal(sessionDbId);
     return id;
   }
@@ -169,7 +171,7 @@ export class SessionMessageBuffer {
       const idx = list.findIndex(m => m.id === messageId);
       if (idx !== -1) {
         list.splice(idx, 1);
-        this.onMutate?.();
+        this.notifyMutation();
         return 1;
       }
     }
@@ -189,7 +191,7 @@ export class SessionMessageBuffer {
     }
     if (reset > 0) {
       this.pruneExpired();
-      this.onMutate?.();
+      this.notifyMutation();
       this.signal(sessionDbId);
     }
     return reset;
@@ -210,7 +212,7 @@ export class SessionMessageBuffer {
         parkedIds.push(m.id);
       }
     }
-    if (parkedIds.length > 0) this.onMutate?.();
+    if (parkedIds.length > 0) this.notifyMutation();
     return parkedIds;
   }
 
@@ -231,7 +233,7 @@ export class SessionMessageBuffer {
     this.seenToolUseIds.delete(sessionDbId);
     this.recordInputLoss('discarded', live);
     if (cleared > 0) {
-      this.onMutate?.();
+      this.notifyMutation();
     }
     return cleared;
   }
@@ -246,7 +248,7 @@ export class SessionMessageBuffer {
     const discarded = this.buffers.get(sessionDbId)?.length ?? 0;
     this.buffers.delete(sessionDbId);
     this.recordInputLoss('discarded', live);
-    if (discarded > 0) this.onMutate?.();
+    if (discarded > 0) this.notifyMutation();
     return discarded;
   }
 
@@ -272,7 +274,7 @@ export class SessionMessageBuffer {
     }
     const after = this.getPendingCount(sessionDbId);
     this.recordInputLoss('discarded', before - after);
-    this.onMutate?.();
+    this.notifyMutation();
     return cleared;
   }
 
@@ -295,7 +297,7 @@ export class SessionMessageBuffer {
       this.buffers.set(sessionDbId, kept);
     }
     this.recordInputLoss('discarded', removed);
-    this.onMutate?.();
+    this.notifyMutation();
     return removed;
   }
 
@@ -307,7 +309,8 @@ export class SessionMessageBuffer {
     this.events.get(sessionDbId)?.removeAllListeners();
     this.events.delete(sessionDbId);
     this.recordInputLoss('discarded', live);
-    if (live > 0) this.onMutate?.();
+    if (live > 0) this.notifyMutation();
+    else this.scheduleExpiry();
   }
 
   /** Messages still to be sent: parked ones are excluded, nothing will send them. */
@@ -418,7 +421,7 @@ export class SessionMessageBuffer {
     const message = { ...next.message, _persistentId: next.id, _originalTimestamp: next.enqueuedAt };
     if (!accepts(message)) return null;
     next.claimed = true;
-    this.onMutate?.();
+    this.notifyMutation();
     return message;
   }
 
@@ -429,7 +432,7 @@ export class SessionMessageBuffer {
     const next = list.find(m => !m.claimed && !m.parked);
     if (!next) return null;
     next.claimed = true;
-    this.onMutate?.();
+    this.notifyMutation();
     return next;
   }
 
@@ -469,7 +472,7 @@ export class SessionMessageBuffer {
       evicted: evicted.size,
       total: this.inputLossCounts.evicted_parked,
     });
-    this.onMutate?.();
+    this.notifyMutation();
   }
 
   /** Live (sendable) messages only; parked batches are never sent again. */
@@ -500,8 +503,38 @@ export class SessionMessageBuffer {
         skipped,
         total: this.inputLossCounts.expired,
       });
-      this.onMutate?.();
+      this.notifyMutation();
     }
+  }
+
+  private notifyMutation(): void {
+    this.scheduleExpiry();
+    this.onMutate?.();
+  }
+
+  /** Expiry is a known deadline, not a reason to poll the queue. One timer
+   * covers all unsent entries; claimed paid work is never timed out here. */
+  private scheduleExpiry(): void {
+    let deadline = Infinity;
+    for (const list of this.buffers.values()) {
+      for (const message of list) {
+        if (!message.claimed) deadline = Math.min(deadline, message.bufferedAt + LIVE_OBSERVER_MAX_AGE_MS);
+      }
+    }
+    const nextDeadline = Number.isFinite(deadline) ? deadline : undefined;
+    if (nextDeadline === this.expiryDeadline) return;
+    if (this.expiryTimer !== undefined) clearTimeout(this.expiryTimer);
+    this.expiryTimer = undefined;
+    this.expiryDeadline = nextDeadline;
+    if (this.expiryDeadline === undefined) return;
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = undefined;
+      this.expiryDeadline = undefined;
+      this.pruneExpired();
+      // If wall time moved backwards, re-arm for the still-pending deadline.
+      this.scheduleExpiry();
+    }, Math.max(0, deadline - Date.now()));
+    this.expiryTimer.unref?.();
   }
 
   private recordInputLoss(kind: ObserverInputLossKind, count: number): void {
