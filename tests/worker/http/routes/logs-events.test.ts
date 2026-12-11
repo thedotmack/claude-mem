@@ -12,6 +12,16 @@ const fixture = String.raw`
   import { LogsRoutes } from './src/services/worker/http/routes/LogsRoutes.ts';
   import { paths } from './src/shared/paths.ts';
   const app = express();
+  let activeStream;
+  let streamWrites = 0;
+  app.use((req, res, next) => {
+    if (req.path === '/api/logs/events' && !req.headers.origin) {
+      activeStream = { socket: req.socket, response: res, prior: new Set(req.socket.listeners('close')) };
+      const write = res.write.bind(res);
+      res.write = (...args) => { streamWrites++; return write(...args); };
+    }
+    next();
+  });
   new LogsRoutes().setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -53,6 +63,23 @@ const fixture = String.raw`
     await readUntil('event: changed\ndata: {}\n\n');
     snapshot = await (await fetch(url + '/api/logs')).json();
     if (snapshot.logs !== '') throw new Error('truncation not visible');
+    // Bun can report an idle client disconnect on the socket alone. Exercise
+    // that path explicitly rather than waiting for the next heartbeat.
+    const { socket, response: streamResponse, prior } = activeStream;
+    const cleanup = socket.listeners('close').find(listener =>
+      !prior.has(listener) && streamResponse.listeners('close').includes(listener));
+    if (!cleanup) throw new Error('missing socket disconnect cleanup');
+    if (!streamResponse.listeners('error').includes(cleanup)) throw new Error('missing response error cleanup');
+    socket.emit('close');
+    if (socket.listeners('close').includes(cleanup) ||
+        streamResponse.listeners('close').includes(cleanup) ||
+        streamResponse.listeners('error').includes(cleanup)) {
+      throw new Error('disconnect cleanup listeners retained');
+    }
+    const writesAtClose = streamWrites;
+    appendFileSync(path, 'after close');
+    await Bun.sleep(700);
+    if (streamWrites !== writesAtClose) throw new Error('closed stream still writing');
     console.log('LOG_EVENTS_OK');
   } finally {
     abort.abort();

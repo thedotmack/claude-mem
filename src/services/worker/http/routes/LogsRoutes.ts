@@ -143,9 +143,13 @@ export class LogsRoutes extends BaseRouteHandler {
     let rollover: ReturnType<typeof setTimeout> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let closed = false;
+    const clientSocket = req.socket;
     const close = () => {
       if (closed) return;
       closed = true;
+      res.off('close', close);
+      res.off('error', close);
+      clientSocket.off('close', close);
       watcher?.close();
       clearTimeout(pending);
       clearTimeout(rollover);
@@ -183,7 +187,10 @@ export class LogsRoutes extends BaseRouteHandler {
       if (!filename || filename.toString() === basename(this.getLogFilePath())) changed();
     });
     watcher.on('error', () => { close(); res.end(); });
+    // Bun may report disconnects on the socket rather than the response.
     res.on('close', close);
+    res.on('error', close);
+    clientSocket.on('close', close);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
