@@ -1,0 +1,49 @@
+name: Codex experience smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/codex-experience-smoke.yml'
+      - '.agents/plugins/marketplace.json'
+      - '.codex-plugin/plugin.json'
+      - 'plugin/.codex-plugin/plugin.json'
+      - 'plugin/skills/codex-memory-setup/**'
+      - 'plugin/ui/claude-mem-logo-stylized.png'
+      - 'scripts/smoke-codex-experience.py'
+      - 'scripts/build-hooks.js'
+      - 'src/mods/session-start-card/brand-mark.ts'
+      - 'src/npx-cli/commands/codex.ts'
+      - 'src/npx-cli/commands/connection.ts'
+      - 'src/npx-cli/index.ts'
+      - 'src/services/integrations/CodexCliInstaller.ts'
+      - 'tests/npx-cli/codex-*.test.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  codex:
+    name: Codex terminal and onboarding package · ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: Install the pinned Codex client
+        run: npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/cmem-codex" @openai/codex@0.176.0
+      - name: Exercise the real terminal and plugin discovery in a disposable profile
+        run: python3 scripts/smoke-codex-experience.py --codex "$RUNNER_TEMP/cmem-codex/node_modules/.bin/codex"
+      - name: Verify startup layout, packaging and scoped capture receipts
+        run: bun test tests/npx-cli/codex-experience.test.ts tests/npx-cli/codex-connection-compatibility.test.ts tests/sqlite/harness-capture-receipt.test.ts
