@@ -119,6 +119,10 @@ receipt, then gives you a prompt for a separate fresh chat to verify automatic
 recall. If Codex asks you to review the Claude-Mem hooks, do that in Codex
 and start a new chat after approval.
 
+For release verification on macOS or Linux, run
+`python3 scripts/smoke-codex-experience.py` after building the checkout.
+Pass `--codex /path/to/codex` to check the runtime bundled with Desktop.
+
 ## Verify a harness connection
 
 In the checkout you want to test, start a new agent session. Ask it to perform

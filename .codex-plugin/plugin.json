@@ -45,5 +45,9 @@
     "composerIcon": "./plugin/ui/claude-mem-logo-stylized.png",
     "logo": "./plugin/ui/claude-mem-logo-stylized.png"
   },
-  "onboardingSkill": "./plugin/skills/codex-memory-setup/SKILL.md"
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./plugin/skills/codex-memory-setup/SKILL.md"
+    }
+  }
 }
