@@ -2103,7 +2103,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
       // A heartbeat may have started before this notification: do not reuse it.
       const prior = this.pendingBackgroundSnapshot;
       void (prior ? prior.catch(() => undefined) : Promise.resolve())
-        .then(() => this.closed || !this.clients.size ? undefined : this.backgroundSnapshot())
+        // A real source notification must also bypass the two-minute activity
+        // cache: prompt/observation edits need not change the work-state revision.
+        .then(() => this.closed || !this.clients.size ? undefined : this.snapshot(0, 'background'))
         .then(snapshot => { if (snapshot) this.publish(snapshot); })
         .catch(error => logger.warn('HTTP', 'Could not read work view for source change', { error: error instanceof Error ? error.message : String(error) }))
         .finally(() => {

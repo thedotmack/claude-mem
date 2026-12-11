@@ -774,14 +774,14 @@ describe('nothing starts by itself', () => {
   it('runs no turn when routes start with a runner and an empty map, while windows open, reconnect and read, or source notifications arrive', async () => {
     const opened = await startRoutes();
     // Source notifications refresh the work view, but cannot start a conversation.
-    const timed = opened.routes as unknown as { backgroundSnapshot: () => Promise<unknown>; requestBackgroundPublish: () => void };
-    const backgroundSnapshot = timed.backgroundSnapshot.bind(opened.routes);
+    const timed = opened.routes as unknown as { sourceReader: { read: (...args: any[]) => Promise<unknown> }; requestBackgroundPublish: () => void };
+    const read = timed.sourceReader.read.bind(timed.sourceReader);
     let sourceReads = 0;
     let sourceReadRan: (() => void) | undefined;
-    timed.backgroundSnapshot = () => {
+    timed.sourceReader.read = (...args) => {
       sourceReads++;
       const done = sourceReadRan;
-      return backgroundSnapshot().finally(done);
+      return read(...args).finally(done);
     };
     const firstWindow = await openWindow(opened.origin);
     try {

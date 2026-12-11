@@ -926,27 +926,34 @@ describe('local work view', () => {
     // afterEach may safely close an already closed handle.
   });
 
-  it('coalesces background activity without accepting stale evidence reviews', async () => {
+  it('streams external evidence corrections before the activity cache expires', async () => {
     seedLinkedEvidence();
     const request = (await snapshot()).humanRequests[0];
     const controller = new AbortController(); controllers.push(controller);
     const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
     const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    let initial = '';
-    while (!initial.includes('event: work-view')) {
-      const part = await reader.read();
-      if (part.done) throw new Error('event stream ended before its initial work view');
-      initial += decoder.decode(part.value, { stream: true });
-    }
-    const liveSource = (routes as any).source;
-    const initialRevision = liveSource.agentRevision;
+    const decoder = new TextDecoder(); let buffer = '';
+    const nextSnapshot = async (): Promise<any> => {
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      } finally { clearTimeout(timeout); }
+    };
+    const first = await nextSnapshot();
     source.prepare('UPDATE observations SET narrative=? WHERE id=1').run('Corrected full evidence.');
-    // A WAL notification must not bypass the activity coalescing window.
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(liveSource.agentRevision).toBe(initialRevision);
+    let updated = await nextSnapshot();
+    while (updated.humanRequests[0].contentFingerprint === first.humanRequests[0].contentFingerprint) updated = await nextSnapshot();
+    expect(updated.humanRequests[0].contentFingerprint).not.toBe(request.contentFingerprint);
     expect((await review(request)).status).toBe(409);
-    expect(liveSource.agentRevision).toBeGreaterThan(initialRevision);
     controller.abort();
   });
 
