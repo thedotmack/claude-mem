@@ -1520,10 +1520,22 @@ export async function promptProvider(
   const persistedSettings = readPersistedInstallerSettings();
 
   const useSubscriptionAuth = () => {
-    const wrote = mergeSettings(buildAnthropicMaxLocalSettings(persistedSettings));
+    // Browser "At Home" means the person's own token plan, so an API key or gateway
+    // already in .env stays. The terminal choice names the Max plan and switches to it.
+    const env = loadClaudeMemEnv();
+    const keepOwnCredential = options.providerSource === 'browser'
+      && [env.ANTHROPIC_API_KEY, env.ANTHROPIC_BASE_URL, env.ANTHROPIC_AUTH_TOKEN].some(value => value?.trim());
+    const settings = buildAnthropicMaxLocalSettings(persistedSettings);
+    const wrote = mergeSettings(keepOwnCredential
+      ? { ...settings, CLAUDE_MEM_CLAUDE_AUTH_METHOD: resolveClaudeAuthMethod() }
+      : settings);
     if (!wrote) {
       p.cancel('Could not save the local Anthropic Max configuration.');
       process.exit(1);
+    }
+    if (keepOwnCredential) {
+      log.info('Disabled cloud sync and kept your Claude API key/gateway from ~/.claude-mem/.env.');
+      return;
     }
     saveClaudeMemEnv({
       ANTHROPIC_API_KEY: '',
