@@ -5,6 +5,7 @@ import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
 import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
+import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
 import type { DeletableItemType } from '../utils/feed-deletion';
 import { ObservationMediaSection } from './ObservationMedia';
@@ -82,7 +83,7 @@ function recordText(item: FeedItem, t: Translate): string {
 
 /** The words a row leads with: an observation's title, a summary's request, a prompt's own words (CSS keeps its first lines). */
 export function recordTitle(item: FeedItem, t: Translate): string {
-  if (item.itemType === 'observation') return item.title?.trim() || t('Untitled');
+  if (item.itemType === 'observation') return unwrapLeadingFieldLabel(item.title?.trim(), 'title', true) || t('Untitled');
   if (item.itemType === 'summary') return item.request?.trim() || t('Untitled');
   return item.prompt_text;
 }

@@ -21,6 +21,7 @@ import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
   renderSemanticContext,
+  unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { filterToActiveModeIds } from '../../../context/ContextConfigLoader.js';
@@ -795,7 +796,9 @@ export class SearchRoutes extends BaseRouteHandler {
       const lines: string[] = ['## Relevant Past Work (semantic match)\n'];
       for (const obs of matches) {
         const date = obs.created_at?.slice(0, 10) || '';
-        lines.push(`- #${obs.id} ${obs.title || 'Observation'}${obs.subtitle ? ` — ${obs.subtitle}` : ''} (${date})`);
+        const indexTitle = unwrapLeadingFieldLabel(obs.title, 'title', true);
+        const indexSubtitle = obs.subtitle ? unwrapLeadingFieldLabel(obs.subtitle, 'subtitle', true) : '';
+        lines.push(`- #${obs.id} ${indexTitle || 'Observation'}${indexSubtitle ? ` — ${indexSubtitle}` : ''} (${date})`);
       }
       lines.push('', 'Call get_observations with the ids above to read the full details of any that bear on this prompt.');
       res.json({ context: lines.join('\n'), count });
