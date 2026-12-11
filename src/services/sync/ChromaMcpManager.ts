@@ -356,6 +356,14 @@ export class ChromaMcpManager {
   private pendingMutationCalls = 0;
   /** Mutation requests sent to chroma-mcp and not yet answered, in either Chroma mode. */
   private mutationCallsInFlight = 0;
+  private callClock = 0;
+  /**
+   * The latest answer chroma-mcp gave on a transport, on `callClock`. chroma-mcp
+   * runs one request at a time, so an answer to any call sent after a read
+   * proves the subprocess is working through its queue, not hung. A counter
+   * rather than Date.now() so calls within one millisecond still order.
+   */
+  private lastAnswer: { transport: unknown; at: number } | null = null;
   /** Resolves when `mutationCallsInFlight` next reaches zero. Already resolved at zero. */
   private mutationIdle: Promise<void> = Promise.resolve();
   private resolveMutationIdle: (() => void) | null = null;
@@ -1618,11 +1626,12 @@ export class ChromaMcpManager {
     // malformed (a timeout is therefore never handled as a transport error,
     // see below). Give mutations a bounded, configurable deadline while
     // keeping read/query latency at the SDK default. A read past that default
-    // with no write in flight is treated as hung and restarts chroma-mcp, so
-    // it must stay well above a slow-but-healthy query: a search that cannot
-    // wait that long stops waiting on its own (CHROMA_SEARCH_BUDGET_MS)
-    // without cancelling the read. A read that does hit this deadline while
-    // a write is in flight does not restart until that write settles.
+    // restarts chroma-mcp only when no write is in flight and chroma-mcp has
+    // answered nothing since the read was sent. An answer to any call sent
+    // after it means the read only queued behind slow ones (abandoned
+    // searches, see CHROMA_SEARCH_BUDGET_MS), so the subprocess is left
+    // running. A read that hits this deadline while a write is in flight does
+    // not restart until that write settles.
     const requestOptions = isMutation
       ? { timeout: this.mutationTimeoutMs }
       : undefined;
@@ -1633,6 +1642,7 @@ export class ChromaMcpManager {
     });
 
     let result;
+    const sentAt = ++this.callClock;
     if (isMutation) {
       this.beginMutation();
     }
@@ -1641,6 +1651,7 @@ export class ChromaMcpManager {
         name: toolName,
         arguments: toolArguments
       }, undefined, requestOptions);
+      this.noteAnswer(callTransport);
       if (this.timedOutWriteTransport === callTransport) {
         // chroma-mcp answered again, so the write that timed out has finished.
         this.timedOutWriteTransport = null;
@@ -1651,15 +1662,18 @@ export class ChromaMcpManager {
         if (isMutation) {
           this.timedOutWriteTransport = callTransport;
         } else if (this.mutationCallsInFlight === 0 && this.timedOutWriteTransport !== callTransport) {
-          await this.restartHungSubprocess(toolName, callTransport);
-          throw new ChromaUnavailableError(`chroma-mcp did not answer "${toolName}" in time and was restarted`, cause);
-        } else if (!isMutation && callTransport) {
-          // Every read that did not restart immediately has already sent
-          // notifications/cancelled, including one queued behind a write that
-          // itself timed out and may still be committing. Arm the settled
-          // restart. Do not kill mid-commit; the next call waits, or sends the
-          // one probe that shows the commit finished, and the restart follows
-          // that answer.
+          if (this.lastAnswer?.transport === callTransport && this.lastAnswer.at > sentAt) {
+            logger.warn('CHROMA_MCP', `chroma-mcp "${toolName}" timed out; restart skipped because chroma-mcp answered another call since this read was sent`);
+          } else {
+            await this.restartHungSubprocess(toolName, callTransport);
+            throw new ChromaUnavailableError(`chroma-mcp did not answer "${toolName}" in time and was restarted`, cause);
+          }
+        } else if (callTransport) {
+          // A read that timed out while a write is in flight, or while a write
+          // that timed out may still be committing, has already sent
+          // notifications/cancelled. Arm the settled restart. Do not kill
+          // mid-commit; the next call waits, or sends the one probe that shows
+          // the commit finished, and the restart follows that answer.
           this.readTimeoutRestart = { transport: callTransport, toolName };
         }
         // A request that outlived its deadline while a write is, or may still
@@ -1725,6 +1739,7 @@ export class ChromaMcpManager {
           name: toolName,
           arguments: toolArguments
         }, undefined, requestOptions);
+        this.noteAnswer(this.transport);
       } catch (retryError) {
         this.connected = false;
         throw new Error(`chroma-mcp transport error during "${toolName}" (retry failed): ${retryError instanceof Error ? retryError.message : String(retryError)}`);
@@ -1831,6 +1846,10 @@ export class ChromaMcpManager {
     } finally {
       this.pendingMutationCalls -= 1;
     }
+  }
+
+  private noteAnswer(transport: unknown): void {
+    this.lastAnswer = { transport, at: ++this.callClock };
   }
 
   private static isMutationTool(toolName: string): boolean {
@@ -1949,8 +1968,8 @@ export class ChromaMcpManager {
   }
 
   /**
-   * A read outlived the SDK's deadline while no write was in flight or still
-   * possibly committing after its own deadline. Reads are short, so chroma-mcp
+   * A read outlived the SDK's deadline, no write was in flight or possibly
+   * committing, and chroma-mcp answered nothing since the read was sent, so it
    * is hung rather than busy, and left running it makes every later read wait
    * out the same deadline. Take it down so the
    * next call reconnects to a fresh subprocess. The teardown is published as
