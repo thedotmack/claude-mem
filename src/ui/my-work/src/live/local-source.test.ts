@@ -686,39 +686,70 @@ describe('compact local source', () => {
     } finally { stop?.() }
   })
 
-  it('retains a bounded HTTP fallback while the compact stream is unhealthy', async () => {
-    const original = globalThis.setInterval
+  it('rejoins a silent compact stream instead of polling HTTP, and recovers its missed state', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
     const originalNow = performance.now
-    let now = 0
-    performance.now = () => now
-    let age: (() => void) | undefined
-    globalThis.setInterval = ((callback: () => void, milliseconds: number) => {
-      if (milliseconds === 60_000) age = callback
-      return original(() => {}, 1_000_000)
-    }) as typeof setInterval
+    performance.now = () => Date.now()
     let gets = 0
     const { local, streams } = harness(async () => { gets++; return json(overview(SECOND)) })
     const shown: WorkModel[] = []
-    let stop: (() => void) | undefined
-    try { stop = local.subscribeToLiveUpdates((model) => shown.push(model), () => {}) }
-    finally { globalThis.setInterval = original }
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
     try {
       streams[0].emit('work-view-overview', overview())
-      streams[0].onerror?.()
-      age?.()
-      await settle()
-      assert.equal(gets, 1)
+      t.mock.timers.tick(36_000)
+      assert.equal(streams[0].closed, true)
+      t.mock.timers.tick(1000)
+      assert.equal(streams.length, 2)
+      streams[0].emit('work-view-overview', overview(THIRD))
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+      streams[1].emit('work-view-overview', overview(SECOND))
       assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
-      assert.equal(shown.at(-1)?.connection.isLive, false)
-      now += 60_000
-      age?.()
+      assert.equal(gets, 0)
+    } finally { stop(); performance.now = originalNow }
+  })
+
+  it('deduplicates terminal errors, backs off and resets only on valid data', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+    const { local, streams } = harness(async () => { throw new Error('no overview polling') })
+    const stop = local.subscribeToLiveUpdates(() => {}, () => {})
+    const fail = () => {
+      const stream = streams.at(-1)!
+      stream.readyState = 2
+      stream.onerror?.()
+      stream.onerror?.()
+    }
+    try {
+      for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+        const before = streams.length
+        fail()
+        t.mock.timers.tick(delay - 1)
+        assert.equal(streams.length, before)
+        t.mock.timers.tick(1)
+        assert.equal(streams.length, before + 1)
+      }
+      streams.at(-1)!.emit('work-view-overview', overview())
+      fail()
+      t.mock.timers.tick(1000)
+      assert.equal(streams.length, 9)
+    } finally { stop() }
+  })
+
+  it('recovers a failed owner-pinned hint by resubscribing instead of waiting for a polling tick', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+    let reads = 0
+    const { local, streams } = harness(async () => ++reads === 1 ? json({}, 503) : json(overview(SECOND)), 100, { sharedOwner: 'alice' })
+    const shown: WorkModel[] = []
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+    try {
+      streams[0].emit('work-view-changed', {})
       await settle()
-      assert.equal(gets, 1)
-      now += 60_000
-      age?.()
+      assert.equal(streams[0].closed, true)
+      t.mock.timers.tick(1000)
+      streams[1].emit('work-view-changed', {})
       await settle()
-      assert.equal(gets, 2)
-    } finally { stop?.(); performance.now = originalNow }
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+      assert.equal(reads, 2)
+    } finally { stop() }
   })
 })
 
@@ -828,7 +859,7 @@ describe('a hidden cloud tab', () => {
     } finally { stop(); clock.restore() }
   })
 
-  it('changes nothing on this computer: the stream stays open and the fallback read still runs', async (t) => {
+  it('keeps local updates enabled while hidden and reconnects without overview polling', async (t) => {
     const clock = simulatedClock(t)
     const page = new FakePage()
     const fetched: string[] = []
@@ -841,9 +872,9 @@ describe('a hidden cloud tab', () => {
       assert.equal(page.listeners, 0)
       assert.equal(streams[0].closed, false)
       await clock.minutes(10)
-      assert.equal(streams.length, 1)
-      assert.equal(streams[0].closed, false)
-      assert.equal(fetched.length, 5)
+      assert.ok(streams.length > 1)
+      assert.equal(streams[0].closed, true)
+      assert.equal(fetched.length, 0)
     } finally { stop(); clock.restore() }
   })
 })

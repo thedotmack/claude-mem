@@ -8,7 +8,7 @@
 // EventSource handlers, the 1s connection timer and the 60s aging timer). The check copies app.js:125-138 (`saveReview`).
 import { notifySharedViewer, sharedViewerOwner } from './shared-viewer-session.ts'
 import { ruleVersion } from './rule-actions.ts'
-import { getConnectionStatus, type ConnectionStatus } from './connection-status.ts'
+import { getConnectionStatus, LOCAL_FEED_STALE_AFTER_MS, type ConnectionStatus } from './connection-status.ts'
 import { browserHostname, browserVisibility, isServedFromCloud, type PageVisibility } from './served-from.ts'
 import { conflictReason, readReviewResponse, readSaveReceipt, type ReviewResult } from './review-response.ts'
 import { toWorkModel } from './to-work-model.ts'
@@ -78,9 +78,9 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   const sharedOwner = options.sharedOwner ?? sharedViewerOwner()
   const SOURCE_KIND = sharedOwner || isServedFromCloud(options.hostname ?? browserHostname() ?? 'localhost') ? 'cloud' : 'local'
   const AGING_TICK_MS = 60_000
-  const STALE_FALLBACK_INTERVAL_MS = 120_000
   /** The worker's SSE `retry: 1000`. */
   const STREAM_REOPEN_AFTER_MS = 1000
+  const STREAM_MAX_REOPEN_MS = 30_000
   // A cloud viewer's machine sleeps only while nothing reaches it, so a hidden cloud tab holds no stream and makes no
   // timed request. The page on this computer never reads visibility: its behaviour does not change.
   const visibility = SOURCE_KIND === 'cloud' ? options.visibility ?? browserVisibility() : undefined
@@ -112,7 +112,6 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   let syncVersion = 0
   let streamGeneration = 0
   let detailSelection = 0
-  let lastOverviewReadAt = -Infinity
   let firstEvent: { promise: Promise<WorkModel | null>; resolve: (model: WorkModel | null) => void } | null = null
   let initialRead: Promise<WorkModel> | null = null
   let publishModel: ((model: WorkModel) => void) | null = null
@@ -231,7 +230,6 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   async function readOverview(signal?: AbortSignal, assertOwnership?: () => void): Promise<WorkModel> {
     const versionBeforeRead = modelVersion
     const syncBeforeRead = syncVersion
-    lastOverviewReadAt = performance.now()
     let answer = await readJson(legacyMode ? WORK_VIEW_URL : WORK_VIEW_OVERVIEW_URL, signal)
     assertOwnership?.()
     if (!legacyMode && answer.response.status === 404) {
@@ -555,6 +553,8 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
         connectionEvidence.transportConnected = true
         connectionEvidence.reconnecting = false
         connectionEvidence.lastEventAt = performance.now()
+        lastStreamActivity = connectionEvidence.lastEventAt
+        reopenDelay = STREAM_REOPEN_AFTER_MS
       }
       const sendIfChanged = (model: WorkModel) => {
         const signature = modelSignature(model)
@@ -566,8 +566,27 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
 
       let stream: EventSource | null = null
       let reopenTimer: ReturnType<typeof setTimeout> | undefined
+      let lastStreamActivity = performance.now()
+      let reopenDelay = STREAM_REOPEN_AFTER_MS
+      // A new subscription supplies a fresh snapshot. Never replace a failed feed
+      // with periodic overview reads, or keep a half-open connection indefinitely.
+      const retryStream = () => {
+        if (generation !== streamGeneration || pageHidden() || reopenTimer !== undefined) return
+        stream?.close()
+        stream = null
+        connectionEvidence.transportConnected = false
+        connectionEvidence.reconnecting = true
+        const delay = reopenDelay
+        reopenDelay = Math.min(STREAM_MAX_REOPEN_MS, delay * 2)
+        reopenTimer = setTimeout(() => {
+          reopenTimer = undefined
+          openStream()
+        }, delay)
+        reportConnection()
+      }
       const openStream = () => {
-        if (generation !== streamGeneration) return
+        if (generation !== streamGeneration || pageHidden() || stream) return
+        lastStreamActivity = performance.now()
         const query = new URLSearchParams({ view: 'overview' })
         if (sharedOwner) query.set('session', sharedOwner)
         const currentStream = createEventSource(`${WORK_VIEW_EVENTS_URL}?${query}`)
@@ -605,7 +624,11 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
                 sendIfChanged(model)
                 reportConnection()
               }
-            } catch { /* Fresh HTTP authorization handles account changes; fallback handles failed reads. */ }
+            } catch {
+              // A failed hinted read may have missed the only change notification.
+              // Rejoin for an initial hint, rather than silently showing stale work.
+              if (current()) retryStream()
+            }
             finally { refreshing = false }
           }
           stream.addEventListener('work-view-changed', () => {
@@ -691,7 +714,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
           reportConnection()
           // EventSource retries a dropped connection by itself, but gives up for good after an HTTP error response
           // (the Vite proxy answers 500 while the worker is down). Reopen it at the server's retry interval.
-          if (currentStream.readyState === 2 /* EventSource.CLOSED */) reopenTimer = setTimeout(openStream, STREAM_REOPEN_AFTER_MS)
+          if (currentStream.readyState === 2 /* EventSource.CLOSED */) retryStream()
         }
       }
       if (!pageHidden()) openStream()
@@ -705,6 +728,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
         if (generation !== streamGeneration) return
         if (pageHidden()) {
           clearTimeout(reopenTimer)
+          reopenTimer = undefined
           stream?.close()
           stream = null
           connectionEvidence.transportConnected = false
@@ -712,20 +736,19 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
           reportConnection()
           return
         }
-        if (!stream) openStream()
+        if (!stream && reopenTimer === undefined) openStream()
       }
       visibility?.addEventListener('visibilitychange', followVisibility)
 
       // Re-reads connection freshness every second: "live" expires on its own when messages stop.
-      const connectionTimer = setInterval(reportConnection, CONNECTION_TICK_MS)
-      // Legacy snapshots contain epochs we can age locally. Compact streams already send minute remaps;
-      // an HTTP fallback is only needed while the feed is unhealthy, at most once per cache window.
+      const connectionTimer = setInterval(() => {
+        if (generation !== streamGeneration) return
+        if (!pageHidden() && stream && performance.now() - lastStreamActivity > LOCAL_FEED_STALE_AFTER_MS) retryStream()
+        else reportConnection()
+      }, CONNECTION_TICK_MS)
+      // Legacy snapshots contain epochs we can age locally. Compact streams already send minute remaps.
       const agingTimer = setInterval(() => {
-        if (pageHidden()) return
-        if (latestSnapshot) sendIfChanged(withConnection(toWorkModel(latestSnapshot, Date.now())))
-        else if (latestModel && !currentConnectionStatus().isLive && performance.now() - lastOverviewReadAt >= STALE_FALLBACK_INTERVAL_MS) {
-          void readOverview().then((model) => { if (generation === streamGeneration) sendIfChanged(model) }).catch(() => { /* Keep the last model; event freshness remains independent. */ })
-        }
+        if (!pageHidden() && latestSnapshot) sendIfChanged(withConnection(toWorkModel(latestSnapshot, Date.now())))
       }, AGING_TICK_MS)
 
       return () => {
