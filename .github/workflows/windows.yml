@@ -33,9 +33,9 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -63,7 +63,7 @@ jobs:
       # The Linux lane runs both Python suites (ci.yml); Windows never did, which is how three POSIX
       # path assumptions in the agent-cost-report skill and two in tests/hermes went unnoticed. The
       # interpreter is pinned rather than taken from the image, and discovery matches Linux.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
@@ -232,9 +232,9 @@ jobs:
       # (CHROMA_PREWARM_TIMEOUT_BOUNDS in ChromaMcpManager.ts).
       CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: '600000'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -253,7 +253,7 @@ jobs:
       # resolve off the critical path; without it this job pays ~10 minutes on
       # every run and routinely exceeds the timeout.
       - name: Install uv (with cache)
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
           enable-cache: true
           cache-python: true
