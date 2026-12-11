@@ -1,0 +1,42 @@
+name: Experiment B package regeneration (isolated)
+on:
+  pull_request:
+    branches: [experiment/realtime-20261210-b]
+    types: [synchronize, opened, reopened]
+permissions:
+  contents: write
+jobs:
+  regenerate:
+    if: github.event.pull_request.number == 7084 && github.event.pull_request.head.repo.full_name == 'thedotmack/claude-mem' && github.event.pull_request.head.ref == 'experiment/realtime-20261210-b-source-watch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --no-audit --no-fund
+      - run: bun test tests/work-view/work-view-change-watch.test.ts tests/worker/http/routes/work-view-*.test.ts
+      - run: npm run typecheck:root
+      - run: node scripts/build-hooks.js
+      - name: Commit only regenerated worker artifacts to the isolated child branch
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          target=refs/heads/experiment/realtime-20261210-b-source-watch
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git ls-remote origin "$target" | cut -f1)" = "$EXPECTED_HEAD"
+          node --check plugin/scripts/worker-service.cjs
+          grep -q 'WorkViewChangeWatch' plugin/scripts/worker-service.cjs
+          git add -- plugin/scripts/worker-service.cjs plugin/scripts/worker-service.cjs.map
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'build(work-view): distribute source notification worker'
+          git push origin HEAD:"$target"
