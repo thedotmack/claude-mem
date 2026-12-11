@@ -1,11 +1,10 @@
 import { describe, expect, it, jest, spyOn } from 'bun:test';
 import { EventEmitter } from 'events';
-import type { spawn } from 'child_process';
+import type { spawn, SpawnOptions } from 'child_process';
 import { join, resolve } from 'node:path';
 import {
   detectUsableAgent,
   detectUsableAgents,
-  GEMINI_ACCOUNT_PROBE_TIMEOUT_MS,
   GEMINI_NO_MCP_SERVERS,
   MAX_STREAM_CHARS,
   runCommand,
@@ -17,11 +16,9 @@ import type { OAuthTokenResult } from '../../../src/shared/oauth-token.js';
 import { logger } from '../../../src/utils/logger.js';
 
 type ScriptedOutcome =
-  | { exitCode: number; stdout?: string; stderr?: string; pid?: number }
-  | { exitCode: number; stdout?: string; stderr?: string; delayMs: number; pid?: number }
-  | { spawnError: string }
-  /** A CLI that never answers, as gemini-cli 0.60.0 sits at its re-authentication prompt (#7111). */
-  | { hang: true; pid?: number };
+  | { exitCode: number; stdout?: string; stderr?: string }
+  | { exitCode: number; stdout?: string; stderr?: string; delayMs: number }
+  | { spawnError: string };
 
 class FakeStream extends EventEmitter {
   setEncoding(): this {
@@ -32,7 +29,6 @@ class FakeStream extends EventEmitter {
 class FakeChild extends EventEmitter {
   stdout = new FakeStream();
   stderr = new FakeStream();
-  pid?: number;
 }
 
 /** A fake `spawn` that answers from a script keyed by "command arg arg". */
@@ -42,7 +38,6 @@ function fakeSpawn(script: Record<string, ScriptedOutcome>, calls: string[] = []
     calls.push(key);
     const child = new FakeChild();
     const outcome = script[key] ?? { exitCode: 1, stderr: '' };
-    if (typeof outcome.pid === 'number') child.pid = outcome.pid;
     const answer = () => {
       if ('spawnError' in outcome) {
         child.emit('error', Object.assign(new Error(outcome.spawnError), { code: 'ENOENT' }));
@@ -52,7 +47,6 @@ function fakeSpawn(script: Record<string, ScriptedOutcome>, calls: string[] = []
       if (outcome.stderr) child.stderr.emit('data', outcome.stderr);
       child.emit('close', outcome.exitCode);
     };
-    if ('hang' in outcome) return child;
     if ('delayMs' in outcome) setTimeout(answer, outcome.delayMs);
     else queueMicrotask(answer);
     return child;
@@ -312,79 +306,38 @@ describe('detectUsableAgents', () => {
       expect(agent).toMatchObject({ authenticated: false, reason: '`gemini (account check)` exited 1: boom' });
     });
 
-    it('stops a probe that never exits (gemini-cli 0.60.0 re-auth prompt) and treats it as not signed in (#7111)', async () => {
-      jest.useFakeTimers();
-      const info = spyOn(logger, 'info').mockImplementation(() => {});
-      const warn = spyOn(logger, 'warn').mockImplementation(() => {});
-      try {
-        const pending = detectOne('gemini', signedIn({ hang: true }));
-        await new Promise(resolve => setImmediate(resolve));
-        jest.advanceTimersByTime(GEMINI_ACCOUNT_PROBE_TIMEOUT_MS);
-        // It answers at the deadline without waiting for the CLI to exit: the refresh proceeds.
-        const agent = await pending;
-        expect(agent).toMatchObject({ path: GEMINI_PATH, authenticated: false });
-        expect(agent.reason).toContain('account check did not exit within 30 seconds');
-        expect(warn.mock.calls.map(call => call[1])).toContain('Gemini account check did not exit before its deadline; stopped it and treated it as not signed in');
-        // The check is logged now: it starts, and the hung one is warned about with its outcome (#7111: nothing was logged about it).
-        expect(info.mock.calls.map(call => call[1])).toContain('Gemini account check started');
-      } finally {
-        info.mockRestore();
-        warn.mockRestore();
-        jest.useRealTimers();
-      }
-    });
-
-    it('keeps a running probe in the process registry and force-stops a group that outlives its stop (#7111)', async () => {
-      jest.useFakeTimers();
-      const registered: Array<Record<string, unknown>> = [];
-      const unregistered: Array<{ id: string; expectedPid?: number }> = [];
-      const killCalls: Array<[number, NodeJS.Signals | number | undefined]> = [];
-      const kill = spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
-        killCalls.push([pid, signal]);
-        return true;
-      }) as unknown as typeof process.kill);
-      try {
-        const pending = detectOne('gemini', {
-          ...signedIn({ hang: true, pid: 4242 }),
-          processRegistry: {
-            register: (id, info) => registered.push({ id, ...info }),
-            unregister: (id, expectedPid) => unregistered.push({ id, expectedPid }),
-          },
-        });
-        await new Promise(resolve => setImmediate(resolve));
-        jest.advanceTimersByTime(GEMINI_ACCOUNT_PROBE_TIMEOUT_MS);
-        await pending;
-        expect(registered).toEqual([{
-          id: 'gemini-account-check:4242', pid: 4242, type: 'gemini-account-check',
-          startedAt: expect.any(String), pgid: 4242,
-        }]);
-        // The CLI never exited, so its record stays: the worker's shutdown stops it instead of orphaning it.
-        expect(unregistered).toEqual([]);
-        jest.advanceTimersByTime(5_000);
-        // A group that outlived its stop is force-stopped with everything it started.
-        expect(killCalls).toContainEqual([-4242, 'SIGKILL']);
-      } finally {
-        kill.mockRestore();
-        jest.useRealTimers();
-      }
-    });
-
-    it('removes the probe from the process registry once it has exited', async () => {
-      const registered: Array<Record<string, unknown>> = [];
-      const unregistered: Array<{ id: string; expectedPid?: number }> = [];
+    it('runs the probe with NO_BROWSER, so an expired sign-in exits instead of waiting at the [Y/n] prompt (#7111)', async () => {
+      const launches: Array<{ command: string; options: SpawnOptions }> = [];
+      const scripted = fakeSpawn({ ...WHICH_GEMINI, [PROBE]: { exitCode: 42, stderr: NO_INPUT } });
       const agent = await detectOne('gemini', {
-        ...signedIn({ exitCode: 42, stderr: NO_INPUT, pid: 5150 }),
-        processRegistry: {
-          register: (id, info) => registered.push({ id, ...info }),
-          unregister: (id, expectedPid) => unregistered.push({ id, expectedPid }),
-        },
+        ...signedIn({ exitCode: 42, stderr: NO_INPUT }),
+        spawn: ((command: string, args: string[], options: SpawnOptions) => {
+          launches.push({ command, options });
+          return scripted(command, args, options);
+        }) as unknown as typeof spawn,
       });
       expect(agent.authenticated).toBe(true);
-      expect(registered).toEqual([{
-        id: 'gemini-account-check:5150', pid: 5150, type: 'gemini-account-check',
-        startedAt: expect.any(String), pgid: 5150,
-      }]);
-      expect(unregistered).toEqual([{ id: 'gemini-account-check:5150', expectedPid: 5150 }]);
+      expect(launches.find(call => call.command === GEMINI_PATH)?.options.env).toMatchObject({ NO_BROWSER: 'true', CLAUDE_MEM_INTERNAL: '1' });
+    });
+
+    it('an expired sign-in (manual authorization required) is not signed in, logged, and probed again next pass (#7111)', async () => {
+      const info = spyOn(logger, 'info').mockImplementation(() => {});
+      try {
+        const geminiAccountChecks = new Map();
+        const expired = 'Error authenticating: FatalAuthenticationError: Manual authorization is required but the current session is non-interactive. Please run the Gemini CLI in an interactive terminal to log in, provide a GEMINI_API_KEY, or ensure Application Default Credentials are configured.\n';
+        const agent = await detectOne('gemini', { ...signedIn({ exitCode: 41, stderr: expired }), geminiAccountChecks });
+        expect(agent).toMatchObject({
+          path: GEMINI_PATH, authenticated: false,
+          reason: 'Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again',
+        });
+        // A failed check is not cached: once the user signs in again, the next pass sees it.
+        expect(geminiAccountChecks.size).toBe(0);
+        const messages = info.mock.calls.map(call => call[1]);
+        expect(messages).toContain('Gemini account check started');
+        expect(messages).toContain('Gemini account check failed');
+      } finally {
+        info.mockRestore();
+      }
     });
 
     it('caches the probe per login and probes again when the refresh token changes', async () => {

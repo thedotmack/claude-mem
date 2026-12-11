@@ -7,13 +7,9 @@
  * anything extra. This module only looks: it never starts a login, never
  * writes agent config, and makes no network call of its own (the agent CLIs
  * it runs may sign in to their own accounts). Every check runs
- * commands with `spawn` (argv, never a shell) and never throws. A check waits
- * as long as the CLI takes to answer (owner rule, Oct 22: no time limits or
- * skip-if-slow fallbacks) — the one exception is the Gemini account probe, which
- * stops itself at a deadline: gemini-cli can stop answering altogether (#7111:
- * it sits at its re-authentication prompt and never exits on stdin EOF, and one
- * stale login then hung every work-view refresh forever — stuck, not slow). An
- * agent is "not usable" only when its CLI is not installed, says it
+ * commands with `spawn` (argv, never a shell), waits as long as the CLI takes
+ * (owner rule, Oct 22: no time limits or skip-if-slow fallbacks), and never
+ * throws. An agent is "not usable" only when its CLI is not installed, says it
  * is logged out, its account is refused, or it exits with an error:
  * `{ authenticated: false, reason }`.
  *
@@ -36,10 +32,10 @@
  * ("No input provided via stdin") before any model request, so the probe uses no generation.
  * Verified against gemini 0.49.0's bundle and on the owner's Mac (about 6 s). One probe per
  * worker lifetime and login: cached until `oauth_creds.json`'s refresh token or the auth type changes.
- * A probe that has not exited within GEMINI_ACCOUNT_PROBE_TIMEOUT_MS is stopped (SIGTERM to its
- * process group, SIGKILL to what is left after a grace window) and counts as not signed in. While it
- * runs, the probe is kept in the worker's process registry (processRegistry), so a worker shutdown
- * stops one still running instead of orphaning it (#7111: each restart orphaned a hung probe).
+ * The probe sets NO_BROWSER=true: with an expired Google sign-in, gemini-cli 0.60.0 otherwise asks
+ * "Do you want to continue? [Y/n]" and waits for a stdin line that never comes (#7111). With it set,
+ * the CLI exits with "Error authenticating: … Manual authorization is required …" instead, and the
+ * check never starts a browser login.
  */
 
 import { spawn, type SpawnOptions } from 'child_process';
@@ -53,7 +49,7 @@ import { readClaudeOAuthToken, type OAuthTokenResult } from '../../shared/oauth-
 import { buildOpenCodeEnv, hasAnthropicApiKey, hasAnthropicAuthToken, hasConfiguredClaudeOAuthToken } from '../../shared/EnvManager.js';
 
 import { commandInvocation, resolveVoltaShim, selectWindowsCommandCandidate, windowsWhereExecutablePath } from '../../shared/spawn.js';
-import { PROCESS_EXIT_POLL_INTERVAL_MS, processGroupHasProcessesThatHaveNotExited, type ProcessRegistry } from '../../supervisor/process-registry.js';
+import { PROCESS_EXIT_POLL_INTERVAL_MS, processGroupHasProcessesThatHaveNotExited } from '../../supervisor/process-registry.js';
 
 export type UsableAgentId = 'claude-code' | 'codex' | 'gemini' | 'opencode';
 
@@ -365,11 +361,6 @@ export interface AgentDetectionDependencies {
   now: () => number;
   /** Gemini account probe results by login (see the header), kept for the worker's lifetime. */
   geminiAccountChecks: Map<string, Promise<UsableAgent>>;
-  /**
-   * Where a running Gemini account probe is kept while it runs, so the worker's shutdown stops one
-   * still running (see the header). Absent: the probe still cleans up after itself at its deadline.
-   */
-  processRegistry?: Pick<ProcessRegistry, 'register' | 'unregister'>;
 }
 
 /** Gemini with no MCP server allowed (none is named this), so no MCP server starts. */
@@ -377,23 +368,6 @@ export const GEMINI_NO_MCP_SERVERS = 'claude-mem-refresh-uses-no-mcp-servers';
 /** gemini 0.49.0 ExitCodes.FATAL_INPUT_ERROR: startup (including sign-in) finished, no prompt was given. */
 const GEMINI_NO_INPUT_EXIT_CODE = 42;
 const GEMINI_ACCOUNT_PROBE_ARGS = ['--skip-trust', '-e', 'none', '--allowed-mcp-server-names', GEMINI_NO_MCP_SERVERS, '-o', 'json'];
-
-/**
- * The probe exits in seconds when the CLI is healthy (about 6 s on the maintainer's Mac). gemini-cli 0.60.0 with
- * an expired OAuth sign-in instead prints its re-authentication prompt and never exits on stdin EOF (#7111), and
- * the refresh awaited this check with no bound, so one stale login hung every work-view refresh forever. The probe
- * stops itself at this deadline (see the header) and a timed-out probe counts as not signed in. Generous next to
- * the ~6 s a healthy probe takes, so a slow machine is not mistaken for a stuck one.
- */
-export const GEMINI_ACCOUNT_PROBE_TIMEOUT_MS = 30_000;
-/** How long the stopped probe has after its SIGTERM before SIGKILL goes to what is left of its process group. */
-const GEMINI_ACCOUNT_PROBE_STOP_GRACE_MS = 5_000;
-/** What a running account probe is called in the worker's process registry (ManagedProcessInfo.type). */
-const GEMINI_ACCOUNT_CHECK_PROCESS_TYPE = 'gemini-account-check';
-
-function geminiAccountCheckTimeoutReason(): string {
-  return `Gemini is installed, but its account check did not exit within ${Math.round(GEMINI_ACCOUNT_PROBE_TIMEOUT_MS / 1000)} seconds (gemini-cli can sit at its re-authentication prompt instead of exiting on an empty stdin), so the check was stopped and Gemini is treated as not signed in`;
-}
 
 const defaultDependencies: AgentDetectionDependencies = {
   spawn,
@@ -567,91 +541,16 @@ function geminiLoginFingerprint(dependencies: AgentDetectionDependencies, creden
   return createHash('sha256').update(material).digest('hex');
 }
 
-/** What one account probe ended with: the command's result, or the deadline that stopped it (#7111). */
-interface GeminiAccountProbeOutcome {
-  result?: CommandResult;
-  timedOut: boolean;
-}
-
-/**
- * Runs the account probe with a bound. gemini-cli 0.60.0 with an expired OAuth sign-in prints its re-authentication
- * prompt and never exits on stdin EOF (#7111), and detection awaited this check with no bound, so one stale login
- * hung every work-view refresh forever. The probe stops at GEMINI_ACCOUNT_PROBE_TIMEOUT_MS: runCommand's abort
- * sends SIGTERM to the probe's whole process group (the process alone on Windows), and a CLI that outlives that
- * is force-stopped with its children after a grace window. The outcome is returned at the deadline either way —
- * the refresh proceeds without waiting for the CLI to actually die. While it runs, the probe is kept in the
- * worker's process registry (processRegistry), so a worker shutdown stops one still running instead of orphaning
- * it (#7111: each restart left another hung `gemini` process pair behind).
- */
-async function runGeminiAccountProbe(dependencies: AgentDetectionDependencies, path: string): Promise<GeminiAccountProbeOutcome> {
-  const registry = dependencies.processRegistry;
-  // One timer drives both halves of the deadline: it stops the probe (SIGTERM to its group through runCommand's
-  // abort) and resolves the outcome at the same moment, so the caller never waits twice.
-  const controller = new AbortController();
-  /** Set from onSpawn; the deadline's stop goes to this process group on macOS/Linux, to the process on Windows. */
-  let started: { pid: number; processGroupId: number | undefined } | undefined;
-  let exited = false;
-  const registryId = () => (started === undefined ? null : `${GEMINI_ACCOUNT_CHECK_PROCESS_TYPE}:${started.pid}`);
-  // CLAUDE_MEM_INTERNAL=1 keeps claude-mem's own Gemini hooks from recording the probe.
-  const finished = runCommand(dependencies.spawn, path, GEMINI_ACCOUNT_PROBE_ARGS, {
-    cwd: dependencies.homeDirectory(), env: { ...dependencies.environment, CLAUDE_MEM_INTERNAL: '1',
-      // The probe runs in a different cwd; retain the profile selected here.
-      ...(dependencies.environment.GEMINI_CLI_HOME ? { GEMINI_CLI_HOME: resolve(dependencies.environment.GEMINI_CLI_HOME) } : {}),
-    }, input: '',
-    signal: controller.signal,
-    onSpawn: spawnStarted => {
-      started = spawnStarted;
-      // While it runs, the worker's shutdown stops it like every other process the worker starts.
-      const id = registryId();
-      if (registry && id) {
-        const { pid, processGroupId } = spawnStarted;
-        registry.register(id, {
-          pid, type: GEMINI_ACCOUNT_CHECK_PROCESS_TYPE, startedAt: new Date().toISOString(),
-          ...(processGroupId === undefined ? {} : { pgid: processGroupId }),
-        });
-      }
-    },
-  }).then(result => {
-    exited = true;
-    const id = registryId();
-    // Only its own record goes, even if its pid has been given to another process since (ProcessRegistry.unregister).
-    if (registry && id) registry.unregister(id, started!.pid);
-    return result;
-  });
-  const deadline = new Promise<null>(resolve => {
-    const timer = setTimeout(() => {
-      controller.abort();
-      resolve(null);
-    }, GEMINI_ACCOUNT_PROBE_TIMEOUT_MS);
-    // The probe's clock alone never keeps a worker alive: a shutdown stops the probe through the process registry
-    // (when there is one) or leaves it to the stop sent here.
-    timer.unref?.();
-    finished.then(() => clearTimeout(timer));
-  });
-  const result = await Promise.race([finished, deadline]);
-  if (result !== null) return { result, timedOut: false };
-  // The deadline passed and the CLI has not exited: the abort above has sent its stop. What survives SIGTERM is
-  // force-stopped with its children after the grace window. The timer is not kept alive for this: if the worker
-  // exits first, the stop has been sent already and the process registry (when there is one) covers the rest.
-  const forceStop = setTimeout(() => {
-    if (exited || started === undefined) return;
-    try {
-      // The group, which may hold children it started; the process alone on Windows, which has no group.
-      process.kill(started.processGroupId === undefined ? started.pid : -started.processGroupId, 'SIGKILL');
-    } catch { /* Every process in the group has exited already. */ }
-  }, GEMINI_ACCOUNT_PROBE_STOP_GRACE_MS);
-  forceStop.unref?.();
-  return { timedOut: true };
-}
-
-/** Parses the outcome of an account probe that exited by itself (see the header for the exits). */
+/** Reads how an account probe ended (see the header for its exits). */
 function geminiAccountProbeResult(path: string, selectedType: string, result: CommandResult): UsableAgent {
   const authenticationError = /Error authenticating:\s*(.+)/.exec(result.stderr)?.[1]?.trim();
   if (authenticationError) {
     const googleMessage = authenticationError.replace(/^[A-Za-z]*Error:\s*/, '');
     const reason = /IneligibleTierError/.test(authenticationError)
       ? `Gemini is installed, but this Google account can't use it: ${googleMessage}`
-      : `Gemini is installed, but its Google sign-in failed: ${googleMessage}`;
+      : /Manual authorization is required/.test(authenticationError)
+        ? 'Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again'
+        : `Gemini is installed, but its Google sign-in failed: ${googleMessage}`;
     return { id: 'gemini', path, authenticated: false, reason };
   }
   // 42 = signed in, then stopped for lack of a prompt; 0 = a startup hook supplied one and Gemini answered it.
@@ -664,11 +563,18 @@ function geminiAccountProbeResult(path: string, selectedType: string, result: Co
 /** Starts Gemini headless with no prompt: it signs in, then exits before any model request (see the header). */
 async function probeGeminiAccount(dependencies: AgentDetectionDependencies, path: string, selectedType: string): Promise<UsableAgent> {
   logger.info('WORKER', 'Gemini account check started', { authType: selectedType });
-  const { result, timedOut } = await runGeminiAccountProbe(dependencies, path);
-  if (timedOut || result === undefined) {
-    logger.warn('WORKER', 'Gemini account check did not exit before its deadline; stopped it and treated it as not signed in', { authType: selectedType, deadlineMs: GEMINI_ACCOUNT_PROBE_TIMEOUT_MS });
-    return { id: 'gemini', path, authenticated: false, reason: geminiAccountCheckTimeoutReason() };
-  }
+  // CLAUDE_MEM_INTERNAL=1 keeps claude-mem's own Gemini hooks from recording the probe.
+  const result = await runCommand(dependencies.spawn, path, GEMINI_ACCOUNT_PROBE_ARGS, {
+    cwd: dependencies.homeDirectory(), env: { ...dependencies.environment, CLAUDE_MEM_INTERNAL: '1',
+      // gemini-cli 0.60.0's OAuth consent prompt ("[Y/n]") waits for a stdin line that never comes, so an
+      // expired sign-in hung this check forever (#7111). With NO_BROWSER set in a non-interactive session it
+      // throws "Manual authorization is required…" instead, prints `Error authenticating:` and exits; the
+      // check also never starts a browser login.
+      NO_BROWSER: 'true',
+      // The probe runs in a different cwd; retain the profile selected here.
+      ...(dependencies.environment.GEMINI_CLI_HOME ? { GEMINI_CLI_HOME: resolve(dependencies.environment.GEMINI_CLI_HOME) } : {}),
+    }, input: '',
+  });
   const agent = geminiAccountProbeResult(path, selectedType, result);
   logger.info('WORKER', `Gemini account check ${agent.authenticated ? 'succeeded' : 'failed'}`, { authType: selectedType, reason: agent.reason });
   return agent;

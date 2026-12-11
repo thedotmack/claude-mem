@@ -1417,7 +1417,7 @@ export class WorkerService implements WorkerRef {
         recordedFolderForConversation: (platform, conversationSessionId) =>
           this.dbManager.getSessionStore().getRecordedFolderForConversation(platform, conversationSessionId),
         // Checks only the conversation's own CLI: checking Gemini too could start the Gemini CLI on every Send and Open.
-        detectAgent: agentId => detectUsableAgent(agentId, { processRegistry: getSupervisor().getRegistry() }),
+        detectAgent: agentId => detectUsableAgent(agentId),
         spawnImpl: spawn,
         onChange: exchange => this.workViewRoutes?.publishConversationContinuation(exchange),
         // Its turns and opens stay in the supervisor's registry while they run, like every process the worker starts.
