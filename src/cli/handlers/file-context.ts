@@ -64,6 +64,23 @@ export const FILE_CONTEXT_WORKER_BUDGET_MS = 3_000;
 // Read them (markdown, config), so a full-file Read of them is never denied.
 const UNGATED_LANGUAGES = new Set(['unknown', 'markdown', 'yaml', 'toml']);
 
+/**
+ * Code Mode REPL scripts call tools with virtual tool_use ids prefixed `repl_`.
+ * Their `edit()`/`write()` helpers run a whole-file Read to satisfy the
+ * read-before-edit rule and the helper (not the model) consumes the result, so
+ * the File Read Gate must not deny it: the denial blocks the write without
+ * keeping the file out of the model's context. A script could already read the
+ * same file through Bash, so the gate does not apply inside Code Mode at all.
+ */
+const REPL_INNER_TOOL_USE_ID_PREFIX = 'repl_';
+
+/** Whether this event is a tool call a Code Mode REPL script made. */
+export function isReplInnerToolCall(input: Pick<NormalizedHookInput, 'platform' | 'toolUseId'>): boolean {
+  return input.platform === 'claude-code'
+    && typeof input.toolUseId === 'string'
+    && input.toolUseId.startsWith(REPL_INNER_TOOL_USE_ID_PREFIX);
+}
+
 const TYPE_ICONS: Record<string, string> = {
   decision: '\u2696\uFE0F',
   bugfix: '\uD83D\uDD34',
@@ -211,20 +228,23 @@ function formatFileContextTimeline(history: FileObservationHistory): string {
 }
 
 // The `Full-file Read blocked by claude-mem:` line is the read-gate eval's trace
-// anchor (tests/evals/read-gate) — keep it verbatim.
+// anchor (tests/evals/read-gate) — keep it verbatim. It is also the first line:
+// hosts show only that line for a denied call (the REPL's own error line), so a
+// leading timestamp would hide what blocked the Read.
 function formatFullFileReadDenyReason(history: FileObservationHistory): string {
   const safePath = escapePathForHint(history.filePath);
   const displayedIds = history.displayedObservations.map(obs => obs.id).join(', ');
   return [
-    `Current: ${formatHeaderDateTime()}`,
     `Full-file Read blocked by claude-mem: ${safePath} has prior observations (listed below). Get what you need without reading the whole file:`,
     `- Current code: call smart_outline(file_path="${safePath}") for its symbols and line numbers, then smart_unfold(file_path="${safePath}", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).`,
     `- Past work: call get_observations(ids=[${displayedIds}]) for the observations below that matter (~300 tokens each).`,
-    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. Partial reads are allowed and satisfy Edit's read requirement.`,
+    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. A bounded Read satisfies the built-in Edit tool's read requirement.`,
+    `- To turn the gate off instead, set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.`,
     ...(showsFoundLineAnchor(history)
       ? [LINE_ANCHOR_DENY_HINT]
       : []),
     `The titles below are history from earlier sessions, not the file's current contents.`,
+    `Current: ${formatHeaderDateTime()}`,
     ...formatObservationTimeline(history.displayedObservations, history.lineAnchorStatus),
   ].join('\n');
 }
@@ -317,6 +337,9 @@ function isFullFileReadGateCandidate(
   fileReadGateSetting: string | undefined,
 ): boolean {
   if (input.platform !== 'claude-code') return false;
+  // A Code Mode REPL script's inner tool call: its edit()/write() helpers need
+  // the whole-file Read, and the result never reaches the model.
+  if (isReplInnerToolCall(input)) return false;
   // Qwen Code runs the same `hook claude-code …` commands: context, never a deny.
   if (isQwenCodeHookEvent(input.transcriptPath)) return false;
   if (fileReadGateSetting === 'false') return false;
@@ -379,6 +402,16 @@ export const fileContextHandler: EventHandler = {
         sessionId: input.sessionId,
         agentId: input.agentId,
         agentType: input.agentType
+      });
+      return { continue: true, suppressOutput: true };
+    }
+    // A REPL helper's whole-file Read (REPL edit()/write() use one) is not a
+    // model Read of the file: denying it breaks the helper, and its result is
+    // not returned to the model. Skip both the deny and the timeline lookup.
+    if (isReplInnerToolCall(input)) {
+      logger.debug('HOOK', 'Skipping file context: Code Mode REPL inner tool call', {
+        sessionId: input.sessionId,
+        toolUseId: input.toolUseId,
       });
       return { continue: true, suppressOutput: true };
     }

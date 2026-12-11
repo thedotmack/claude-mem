@@ -28,3 +28,36 @@ export async function readCappedErrorBody(response: Response, maxBytes: number =
     reader.releaseLock();
   }
 }
+
+/**
+ * Read a response body of at most `maxBytes` as text, refusing anything larger.
+ *
+ * Unlike `readCappedErrorBody`, a body past the cap is an error: a caller that
+ * parses what it read must never parse a silently truncated document.
+ */
+export async function readCappedBodyText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytesRead = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytesRead += value.byteLength;
+      if (bytesRead > maxBytes) {
+        throw new Error(`response body exceeds the ${maxBytes} byte cap`);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The body already finished or already failed; the error above wins.
+    }
+    reader.releaseLock();
+  }
+  return text + decoder.decode();
+}

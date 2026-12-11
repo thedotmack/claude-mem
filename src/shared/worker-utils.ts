@@ -2242,17 +2242,25 @@ export function getActiveHookType(): TelemetryHookType | null {
 }
 
 /**
- * The worker-outage notice. The worker is an optional background service, so
- * the notice only ever informs: it says memory is degraded, that nothing was
- * blocked, and how to recover. When this hook process diagnosed an orphaned
- * port, the port fix replaces the generic recovery hint.
+ * The worker-outage notice, read by the user and the agent. The worker is an
+ * optional background service, so the notice never blocks: it says memory is
+ * degraded, that nothing was blocked, and how to recover. When the recovery is
+ * a restart, the agent runs it itself and tells the user. The latch shows it
+ * once per session per outage, so each session restarts at most once. When
+ * this hook process diagnosed an orphaned or unbindable port, a restart cannot
+ * bind it either: the port fix replaces the restart.
  */
 function buildWorkerOutageNotice(consecutiveFailures: number): string {
   const recovery = unbindablePortDiagnosis !== null
     ? `The worker cannot bind port ${unbindablePortDiagnosis} on ${getWorkerHost()}: the system refuses it (EACCES or EADDRNOTAVAIL). ${UNBINDABLE_PORT_REMEDIATION}.`
     : orphanedPortDiagnosis !== null
       ? `Port ${orphanedPortDiagnosis} is held by an unreachable process that no PID file claims, so the worker cannot bind it. ${ORPHANED_PORT_REMEDIATION}.`
-      : 'Run `npx claude-mem restart`; if it keeps failing, run `npx claude-mem doctor`.';
+      : [
+        'Run `npx claude-mem restart`; if it keeps failing, run `npx claude-mem doctor`.',
+        '(Assistant: restart the worker yourself right now: run `npx claude-mem restart`, then `npx claude-mem status`',
+        'to confirm it is running. At the start of your reply, tell the user claude-mem was down and you restarted it.',
+        'If it is still down, run `npx claude-mem doctor` and report what it found.)',
+      ].join('\n');
   return `claude-mem worker unreachable for ${consecutiveFailures} consecutive hooks — memory features are degraded, but your prompts are not blocked. ${recovery}`;
 }
 

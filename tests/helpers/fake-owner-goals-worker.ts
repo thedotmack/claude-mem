@@ -71,9 +71,9 @@ export function fakeOwnerGoalsWorker(dataDir: string, { refuseOwnerGoalsWrites =
     env: { CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port) },
     /** An owner decision, as POST /api/work-view/focus writes it. */
     ownerDecides(area: FocusArea, change: Partial<FocusArea>) { append(MY_FOCUS_LIST, focusAreaRowFields({ ...area, ...change, decidedBy: 'owner' })); },
-    async run(args: string[]) {
+    async run(args: string[], env: NodeJS.ProcessEnv = {}) {
       const child = Bun.spawn([python.command, ...python.args, SAVE_GOALS, ...args], {
-        env: { ...process.env, PYTHONUTF8: '1', CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port) },
+        env: { ...process.env, PYTHONUTF8: '1', CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: String(server.port), ...env },
         stdout: 'pipe', stderr: 'pipe',
       });
       const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);

@@ -30,6 +30,9 @@ jobs:
           bun-version: 1.4.4
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run build
+      # The build regenerates plugin/package.json's allowScripts from the
+      # allowlist; fail before the bundles are attached if they drift.
+      - run: npm run check:postinstall-allowlist
       - name: Verify generated bundles and UI translations
         run: bun test tests/infrastructure/version-consistency.test.ts tests/infrastructure/committed-plugin-bundles.test.ts tests/ui-i18n.test.ts
       - name: Capture the generated files
@@ -64,7 +67,7 @@ jobs:
           git apply --cached --allow-empty --whitespace=nowarn "$RUNNER_TEMP/release-artifacts/release-bundles.patch"
           outputs=(
             .claude-plugin/{marketplace,plugin}.json .{codex,grok,qoder}-plugin/plugin.json
-            claude-mem-{cursor,grok-bot}/.cursor-plugin/plugin.json openclaw/openclaw.plugin.json dsh/package.json
+            claude-mem-{cloud,cursor,grok-bot}/.cursor-plugin/plugin.json openclaw/openclaw.plugin.json dsh/package.json
             plugin/.{claude,codex,devin,qoder}-plugin/plugin.json plugin/package.json plugin/bun.lock
             plugin/server-runtime/package.json
             plugin/scripts/{worker-service,hook-service,mcp-server,server-service,transcript-watcher}.cjs{,.map}

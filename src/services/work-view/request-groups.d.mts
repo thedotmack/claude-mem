@@ -44,6 +44,8 @@ export function applyDecisions(stored: Record<string, any> | null, decisions: un
 export interface RequestSuggestion { conversationKey: string; requestId: string; requestTitle: string; confidence: number; evidence: string; judge: string; at: string | null }
 export function openSuggestions(ledger: Record<string, any> | null | undefined): RequestSuggestion[];
 export function groupingInput(ledger: Record<string, any>, database: LedgerDatabase, options: { sinceEpoch: number; limit?: number; skip?: Set<string> | null }): GroupingInput;
+/** The read-only commands the My Work refresh job runs in its reader thread (#7003); every other command stays on the worker. */
+export const REFRESH_CLI_READ_COMMANDS: readonly string[];
 export function runCli(argv: string[], options?: {
   dir?: string; database?: LedgerDatabase | null; now?: number; print?: (value: any) => void;
   /** The worker's sync device id ('' when cloud sync never started); required by focus-input, record-focus, sub-focus-input, record-sub-focus and refresh-needs. */

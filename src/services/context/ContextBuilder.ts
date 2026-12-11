@@ -60,6 +60,7 @@ import {
   isObserverQuotaCooldownActive,
   isQuotaFailure,
   isQuotaGuardPause,
+  readWorkerStartedAtMs,
   renderObserverHealthWarning,
   renderObserverQuotaCooldownNotice,
 } from '../../shared/observer-health.js';
@@ -330,7 +331,14 @@ export function observerHealthWarning(forHuman: boolean = false): string {
       cooldownAppliesToCurrentAccount({
         provider: hold.provider,
         profile: hold.profile ?? mirrored.profile,
+        accountScoped: hold.accountScoped ?? mirrored.accountScoped,
         scope: hold.scope ?? mirrored.scope,
+        // A hold that carries its own credential identity is checked against
+        // its own auth only; borrowing the latest hold's auth would compare it
+        // against another hold's key. Only a legacy hold borrows both.
+        ...(hold.credentialKey !== undefined
+          ? { auth: hold.auth, credentialKey: hold.credentialKey }
+          : { auth: hold.auth ?? mirrored.auth, credentialKey: mirrored.credentialKey }),
       })) } }
     : mirrored;
   let notice: string | null = null;
@@ -339,7 +347,7 @@ export function observerHealthWarning(forHuman: boolean = false): string {
     && (!isObserverUnhealthy(health) || (cooldown.notice && (isQuotaFailure(health) || isQuotaGuardPause(health))))) {
     notice = renderObserverQuotaCooldownNotice({ ...health, quotaCooldown: cooldown });
   } else if (isObserverUnhealthy(health)) {
-    notice = renderObserverHealthWarning(health);
+    notice = renderObserverHealthWarning(health, Date.now(), readWorkerStartedAtMs());
   }
   const sessionScopedHoldCount = (mirrored?.sessionScopedHolds ?? [])
     .filter((h) => h.until > Date.now() && isOtherActiveSessionScopeHold(h))

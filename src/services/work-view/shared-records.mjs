@@ -16,6 +16,11 @@ export const sharedWorkListSql = expression => `(COALESCE(${expression}, '') GLO
   AND substr(${expression}, 12, instr(substr(${expression}, 12), ':') - 1) NOT GLOB '*[^0-9]*')`;
 export const sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
 export const sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
+// Kinds a scheduled My Work refresh writes itself: display wording and the build story. Two devices can generate
+// different values for the same input, so their concurrent heads are not owner decisions. The deterministic head
+// already displayed wins, and the next complete write supersedes both instead of leaving a permanent conflict.
+const AUTO_RESOLVED_KINDS = new Set(['copy', 'story']);
+export const sharedKindResolvesConflict = kind => AUTO_RESOLVED_KINDS.has(kind);
 
 const fail = message => { throw new TypeError(`Shared My Work: ${message}`); };
 const text = (value, max, name) => {
@@ -71,16 +76,23 @@ export function createSharedBatch(entries, { batchId, writer }) {
   if (!Array.isArray(entries) || !entries.length || entries.length > SHARED_WORK_MAX_UPDATES) fail('invalid batch size');
   const identities = new Set();
   const groups = [[]];
+  let groupBytes = 2; // Array brackets; canonical JSON adds one comma between references.
   for (const entry of entries) {
     if (entry.batch !== batchId || entry.writer !== writer) fail('entry belongs to another batch');
     const identity = sharedIdentity(entry.kind, entry.key);
     if (identities.has(identity)) fail('duplicate logical object in batch');
     identities.add(identity);
     const ref = sharedEntryRef(entry);
+    const refBytes = bytes(canonicalJson(ref));
+    if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail('manifest reference exceeds byte limit');
     let group = groups.at(-1);
-    if (bytes(canonicalJson([...group, ref])) > SHARED_WORK_MAX_MANIFEST_BYTES) { group = []; groups.push(group); }
+    if (group.length && groupBytes + 1 + refBytes > SHARED_WORK_MAX_MANIFEST_BYTES) {
+      group = [];
+      groups.push(group);
+      groupBytes = 2;
+    }
+    groupBytes += (group.length ? 1 : 0) + refBytes;
     group.push(ref);
-    if (bytes(canonicalJson(group)) > SHARED_WORK_MAX_MANIFEST_BYTES) fail('manifest reference exceeds byte limit');
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail('too many manifest parts');
   const manifests = groups.map((refs, part) => {

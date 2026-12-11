@@ -4,6 +4,206 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.5] - 2026-12-11
+
+## Critical fix
+
+- **Windows: a launcher that was already in place before Smart App Control blocked it now switches the hooks to Node too** (#7068, thanks @LuckVd; reported by @sahajanandp9-code in #7060 and @naveaalfredo-cell in #5451). This finishes the Smart App Control fix from 17.3.4 (#7063). In 17.3.4, if `claude-mem.exe` had been placed before Smart App Control (or a WDAC / App Control policy) started refusing it, claude-mem treated the blocked file as someone else's program and left it alone. Every hook kept running into the block, and Windows Security kept showing a notice for each one (#5451 counted 152 in one hour). Now session start recognises the blocked file as ours (it carries the claude-mem launcher bundle), removes it, switches the installed Claude Code hooks to run the same launcher through Node (which is signed), and asks you to restart Claude Code. **Restart Claude Code once** when it asks. After that, hooks run through Node and `npx claude-mem doctor` shows the Hook launcher row as `ok`. You can keep Smart App Control on.
+  - A blocked file that does not carry the claude-mem launcher bundle is still left alone.
+  - Expired and revoked image certificates (`0xC0000605`, `0xC0000606`) now count as a block too, alongside `0xC0000428`.
+  - If you set `CLAUDE_MEM_LAUNCHER` to `node` as a workaround on 17.3.4, you can leave it set; hooks keep running through Node.
+  - **Not yet tested on a real machine with Smart App Control enforcing.** The tests simulate the block, including on the Windows CI runner. If you are on Windows 11 with Smart App Control, please tell us on #7060 whether the switch to Node works after updating. See [Windows Smart App Control](https://docs.claude-mem.ai/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+
+## Also in this release
+
+### Fixes
+
+- With `CLAUDE_MEM_REDACT_ENABLED=true`, notes saved through `save_memory` and the Markdown note bridge are now redacted before they are stored, so cloud sync, Chroma, Notion and the other exports only see the cleaned copy. A note too large to scan is refused instead of stored unscanned. With redaction off (the default), notes are stored exactly as before (#7072, thanks @maxmad64bis).
+- OpenCode's native memory search now waits as long as the MCP search tool does, so a slow search falls back to keyword results instead of wrongly saying the worker is offline (#7070, thanks @ajsai47).
+- After a restart, the Chroma backfill now starts with the projects that have the least left to index and keeps three projects going at once, so small projects become searchable by meaning without waiting behind the biggest one. The startup log lists each project's remaining count (#7071, thanks @maxmad64bis).
+- Shared Work state now updates as soon as a prompt, observation, summary or work-state change is saved, or a synced change arrives, even with no Work view open. The periodic sweep stays as a backup (#7069).
+
+### Features
+
+- OpenCode: claude-mem's MCP server is now registered in the form your OpenCode version reads (`mcp.servers` on OpenCode 2, `mcp` on OpenCode 1). A hand-written or custom entry is kept and reported instead of overwritten, duplicate definitions (including in `opencode.jsonc`) are named with their file path, uninstall removes our entry in either form, and a server you disabled stays disabled (#7073, thanks @maxmad64bis).
+
+Thanks to every contributor in this release.
+
+## [17.3.4] - 2026-12-10
+
+## Critical fix
+
+- **Hooks fall back to Node when Windows 11 Smart App Control blocks the new launcher** (#7063, thanks @xixi-box; reported by @sahajanandp9-code in #7060). claude-mem compiles its hook launcher on your machine, so it is not signed, and Smart App Control (or a WDAC policy) refused to start it. Every claude-mem hook failed, and each session start compiled the launcher again and hit the same block. Now, when the session-start check is blocked while placing a newly compiled launcher, it records the refusal in `~/.claude-mem/launcher-node-fallback.json`, switches the installed Claude Code hooks to run the same launcher through Node (which is signed), and asks you to restart Claude Code. **Restart once after updating** when it asks; the first session may show the block notice one more time. After that, hooks run through Node, the unsigned launcher is not compiled or started again, and `npx claude-mem doctor` shows the Hook launcher row as `ok`. You can keep Smart App Control on.
+  - The new `CLAUDE_MEM_LAUNCHER` setting (`auto`, `node` or `compiled`, in `~/.claude-mem/settings.json` or the environment) lets you choose yourself; `compiled` goes back to the compiled launcher and clears the recorded refusal. See [Windows Smart App Control](https://docs.claude-mem.ai/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+  - **Not every Smart App Control install is covered yet.** The switch runs when the launcher is blocked at placement. If `claude-mem.exe` was already placed before Smart App Control started blocking it, this release treats the blocked file as someone else's program and does not switch to Node. A follow-up for launchers placed before the block is in progress (#7068). Until then, set `CLAUDE_MEM_LAUNCHER` to `node` in `~/.claude-mem/settings.json`: the next session start switches the hooks to Node, and you restart once when it asks.
+  - **Not yet tested on a real Smart App Control machine.** The tests simulate the block on macOS and Linux. If you are on Windows 11 with Smart App Control, please tell us on #7060 whether the switch to Node works after updating.
+
+## Also in this release
+
+### Fixes
+
+- A Claude quota or auth pause is now tied to the credential that hit it. Switching between a subscription and an `ANTHROPIC_API_KEY`, rotating the key, or changing `ANTHROPIC_BASE_URL` in `~/.claude-mem/.env` lets capture resume on the next event instead of waiting out the old pause. Work dropped during the pause stays dropped (#7062, thanks @xixi-box; reported by @ahmed-hassan19 in #7059, who also reviewed it).
+- A page on another localhost port can no longer read the worker's settings, live event stream, log or Chroma status, or trigger the deep Chroma probe. The viewer, hooks, CLI, MCP and `curl` keep working (#7052, #7053, @DeryFerd).
+- A provider reply that is not streamed is refused past 32 MiB as an output failure, so the worker no longer buffers it whole; the send is not retried or replayed (#7055, @DeryFerd).
+- New installs create the `logs` folder owner-only, like the data folder. An existing `logs` folder keeps its current mode (#7057, @DeryFerd).
+
+### Features
+
+- Opt-in Hindsight export: with `CLAUDE_MEM_HINDSIGHT_ENABLED=true`, each new observation is also saved to a Hindsight bank, so pi with Epimetheus can recall work captured in Claude Code. Off by default, and it never slows capture (#7065, @LuckVd; #5938).
+
+Thanks to every contributor in this release.
+
+## [17.3.3] - 2026-12-10
+
+## Critical fixes
+
+- **Long relevance-search prompts no longer freeze the worker** (#7021, thanks @Afloat16; reported by @GitBakko in #7019). After Chroma answered, relevance fusion still ran its SQLite keyword query on the worker's main thread, so a long prompt could stall `/api/health` and every session's hooks. Fusion keyword reads, and the empty-category top-up, now go through the existing read-only context worker, with its queue bound and timeout.
+- **My Work auto-refresh no longer blocks the worker on large databases** (#7012, thanks @LuckVd, and #7050; reported by @godslive in #7003). On a multi-GiB database the "what is due" check and the refresh run itself walked the database on the worker's event loop for minutes, so health checks timed out, hooks reclaimed the worker as wedged and it rebooted into the same read. Both now read in a separate read-only thread with a 20-minute deadline. A Refresh now that lands during a scheduled check no longer starts a second run, and a scheduled refresh cut off by a restart counts as a failed run instead of starting again on every boot.
+- **Scheduled My Work refreshes stop after 3 failed runs in a row** (#6993, thanks @xixi-box; reported by @gianzortea in #6992). Failed background runs used to retry forever, every 10 minutes up to every 4 hours, and could use up a Claude subscription's session limit while you were away. After 3 failures in a row scheduled refresh pauses; a timer, restart or quota reset does not resume it. Pressing Refresh tries once, and a success clears the pause.
+- **The Claude observer gets its instructions as the system prompt** (#7042, thanks @xixi-box; reported by @fizzpopmedia-bvd in #7041). Since 17.3.0, Claude Haiku refused many end-of-session summary batches because the summary request arrived as a user turn next to the observed session's text, which it read as an injected instruction. The observer's framing is now the Claude SDK system prompt, and the observed assistant message is wrapped and marked as data.
+- **Windows Codex copy-mode login stays in sync after a token refresh** (#7051, thanks @LuckVd, and #7046, thanks @xixi-box; reported by @ea2399 in #7044). On Windows without Developer Mode, the observer keeps a copy of `~/.codex/auth.json`. Codex refresh tokens work only once, so whichever side refreshed first left the other with a spent token, and either the observer or your own Codex sessions failed until a new `codex login`. The two files are now reconciled around every turn, newer wins, written atomically, and a refresh is published back before the observer's private home is removed.
+
+## Also in this release
+
+### Fixes
+
+- Custom worker ports are kept on a fresh install, and the Codex plugin check during setup is scoped to the Claude-Mem marketplace and capped at 10 seconds (#7043, @ajsai47).
+- Code Mode REPL `edit()` calls are no longer blocked by the File Read Gate, and the gate's deny message leads with the reason (#7048, @xixi-box).
+- An MCP server whose workspace is the filesystem root refuses it with a message that says how to give it a project (#7009, @wzxsdf).
+- Windows: the session-start self-heal repairs a lost user Path (#7036, @LuckVd), and a trailing backslash in a cmd.exe argument is quoted correctly (#7028, @DeryFerd).
+- The worker logs its boot phase every minute while background init is stuck (#7037, @LuckVd).
+- Cursor: recalled memories stay out of observation capture (#6983), and newly saved Cursor prompts are found by meaning (#6980) (@xinxuxin).
+- Private tags are stripped from the two remaining tool-input log lines (#7001, @shuhuNB515).
+- Auto-update retries a failed read after wake at 1, 5 and 15 minutes (#7027, @maxmad64bis) and bounds the release-switch answer before parsing it (#7030, @DeryFerd).
+- Smart read refuses a tree-sitter asset download past the size cap (#7029, @DeryFerd) and keeps batch source paths out of command arguments (#7024, @Afloat16).
+- `MY-RULES.md` no longer names a fixed port in its header (#7039, @ZedingZhang).
+- Markdown memory import keeps polling past the first 500 files (#7014, @ZedingZhang).
+- Notion export stops queued exports after append permission failures (#7018, @Afloat16).
+- My Work falls back when a gateway rejects `response_schema` (#6995, @xixi-box).
+- SessionStart shows saved summaries for a project with no observations (#6984), and the Claude Code banner counts only timeline entries (#6978) (@xinxuxin).
+- Viewer: sessions (#6982) and prompts (#6977) from merged projects show up (@xinxuxin); the legacy prompt retry window works across epoch units (#7016, @ZedingZhang).
+- Sizes step up a unit when rounding reaches it, in the viewer, doctor and My Work (#7010, #7008, @shuhuNB515).
+- Text is cut on whole characters in OpenCode guidance (#6990), My Work `cleanText` (#6988) and stored tool errors (#7002) (@shuhuNB515).
+- Export: session lookups split at the worker request limit (#7007, @Afloat16), and memory archives honor observation type selectors (#6985, @xinxuxin).
+- Search and timeline show legacy seconds rows at their real time (#6991, @HEOJUNFO).
+- Cloud Sync uploads observations with legacy fact and concept values (#6976), and OpenCode v1 prompts are saved without expanded file contents (#6979) (@xinxuxin).
+
+### Features
+
+- `claude-mem messages enable|disable|status` turns the in-session Claude-Mem messages on or off and shows their state (#7040, @LuckVd).
+- Opt-in per-session observer account: with `CLAUDE_MEM_OBSERVER_ACCOUNT=session`, each session's observations bill to that session's own Claude account, with one quota pause per account (#6997, @xixi-box).
+- Drex as an optional decision model for My Work, beside Jev; off by default (#6989, @chichengmessi).
+- Export selected memories to an agrasandhany vault (#7047, @LuckVd).
+- Amp MCP recall client (#7011, @xixi-box).
+
+### Performance
+
+- Search streams prompt ranking through a bounded result window (#7020); JSONL import parses exports without buffering the whole file (#7026); shared sync manifests are sized without reserializing (#6999) (@Afloat16).
+- My Work hashes each shared record head once per read (#6998), bounds branch lookups when linking commits to pushes (#7006), derives missing group roots from loaded sessions (#7005) and lets SQLite count activity (#7017) (@Afloat16).
+
+### Docs, tests and CI
+
+- The README leads What You Get with My Work and its screens (#7000).
+- The release workflows pin the actions they run (#7031, @DeryFerd).
+- New regression tests for the due-work check's event loop (#7004) and the semantic context keyword leg (#7023) (@xixi-box), an invalid corpus name (#7033) and the SQLite runtime's project scope on /v1 (#7032) (@DeryFerd).
+
+Thanks to every contributor in this release.
+
+## [17.3.2] - 2026-12-09
+
+## Critical fixes
+
+- **Shared My Work refreshes work again for multi-device Cloud Sync users** (#6953, thanks @xixi-box; reported by @ljishen in #6952). When two synced devices wrote different display copy or build story for the same record, the shared ledger marked it as a conflict that nothing could resolve, and then refused every later refresh that touched it, so `save_goals` failed on every device. Copy and story are machine-written, so these heads now resolve automatically and refreshes go through.
+- **Pi and DSH capture again when the data directory is set in `settings.json`** (#6942, thanks @xinxuxin). With `CLAUDE_MEM_DATA_DIR` set in `~/.claude-mem/settings.json`, the Pi and DSH helper read the local API token from the old directory, so a token-protected worker answered 401 and capture stopped. The helper, the request-progress CLI and the `save_goals` and agent-cost-report scripts now find the data directory the same way the worker does.
+- **A full-history export can no longer overwrite your archive with an empty one** (#6951, thanks @Afloat16). When the running worker was older than the CLI, a full-history export accepted the worker's unsupported-format reply, wrote an empty archive over the existing file and reported success. Every export now checks the reply and stops with "update the worker" before touching the file.
+
+## Also in this release
+
+### Fixes
+
+- The v79 database upgrade keeps the observation ID counter, so a memory saved after deleting your newest memories and upgrading no longer reuses a deleted memory's ID (#6975, @xinxuxin).
+- Agents now carry out the worker restart a claude-mem outage notice asks for, once per outage, and see the worker-unreachable notice too (#6946).
+- Search: page filter-only and Chroma-off mixed-kind text results as one list (#6906) and return one page of prompts when paging relevance search with an offset (#6937) (@xinxuxin); keep relevance pages stable across candidate windows (#6948, @Afloat16).
+- My Work: retain completed GitHub connector pull requests (#6969), include published products in request activity (#6970), recognize Git global options before product commands (#6971), exclude failed publisher calls from work products (#6972), load request owners for captured deliverables (#6973) and keep goal quote order across year boundaries (#6949) (@Afloat16).
+- Capture keeps tool uses on session-memory source files (#6938); imported worktree prompts stay in their project (#6941); `observer gaps` on the CLI rejects the same arguments as its HTTP route (#6939) (@xinxuxin).
+- OpenCode history import tells v1 from v2 (#6974, @GGGODLIN).
+- Chroma rebuilds stale watermarks when the fact mode changes without an existing collection (#6956, @liuyinchu).
+- Observer recovery context keeps UTF-8 characters whole (#6945, @Afloat16); legacy observer spool entries that are discarded are reported above DEBUG (#6954, @lumpen-mya).
+- Cursor `mcp.json` and the project registry are written atomically (#6958); Codex `config.toml` rewrites keep the rest of the line (#6960); a rule's evidence quote is cut on whole characters (#6965); the protocol payload cap is named in the units it counts (#6964) (@shuhuNB515).
+
+### Features
+
+- `claude-mem work-state recover --from opencode`: an explicit, dry-run-first workflow that restores lost `work_state_write` calls from an OpenCode database, with no inference or network calls (#6887, @maxmad64bis).
+- The Cursor plugin manifest includes the Claude-Mem Cloud OAuth connector (#6940).
+
+### Performance
+
+- Coverage scans no longer load response bodies (#6943), request projections index agent ownership (#6968), and matching image variant encodes are reused (#6944) (@Afloat16).
+
+### Docs and CI
+
+- Hermes One recall verification (#6966, @priy-anshugupta); the hook development guide matches the shared CLI (#6967, @wzxsdf).
+- The postinstall allowlist guard runs in every artifact build workflow (#6955, @DeryFerd).
+
+Thanks to every contributor in this release.
+
+## [17.3.1] - 2026-12-08
+
+## Critical fixes
+
+- **The observer works behind a TLS-intercepting proxy** (#6928, thanks @nanami7777777; reported in #6927). The observer copied the proxy variables from Claude Code settings but dropped `NODE_EXTRA_CA_CERTS`, so every observer request through a corporate proxy failed certificate verification and nothing was saved. The CA bundle now travels with the other proxy settings (#6934 adds a test that locks this in).
+- **Installs still pinned to an old Sonnet model capture again** (#6936; reported by @DCSdevelop in #6927). `claude-sonnet-4-5` and then `claude-sonnet-4-6` were the shipped observer model before Haiku, and settings load wrote the default to disk, so long-time installs still carry them. The API now rejects both IDs, so every observer call failed with `model_unavailable`. A settings migration moves exactly those two shipped IDs to the `sonnet` alias, which keeps the install on the Sonnet tier. Gateway installs are left alone, as with the earlier Haiku migration.
+
+## Also in this release
+
+### Fixes
+
+- Smart search reports file paths from the workspace, so `smart_outline` and `smart_unfold` can open files from a search narrowed by `path` (#6905, @xinxuxin).
+- Smart read: keep preprocessor lines and private fields out of `smart_unfold` (#6900, @ryrenz); disambiguate overloaded C++ definition bodies (#6911) and Python property accessor bodies (#6910) (@Afloat16).
+- Search: rank file matches across pages before metadata pagination (#6916, @GGGODLIN); order shallow context across mixed epoch units (#6912, @Afloat16).
+- Hooks: strip private tags from the PostToolUse log (#6902, @nanami7777777); the hook spool drops a stale `session_end` for a session that never started (#6907, @goul4rt).
+- OpenAI-compatible profiles: mask profile settings on the settings GET and bind session keys to their destination (#6904, @maxmad64bis).
+- Observer gaps summary counts only matching rows (#6903, @xinxuxin); transcripts no longer latch the blank chunk fallback on skipped records (#6918, @GGGODLIN); a saved corpus is kept on duplicate create (#6925, @ZedingZhang).
+- The monthly Cloud Sync trial no longer depends on pairing (#6913).
+
+### Features
+
+- Explicit, budget-bounded observer coverage recovery command and loopback API (#6795, @maxmad64bis).
+- `CLAUDE_MEM_HOOKS_MODULE_DISABLED=true` turns off the Claude Code hooks module, for Team and Enterprise accounts that see "hook was skipped" lines (#6932, @abat-kek).
+- Inference.net (#6917, @atbe) and Atlara (#6929, @sachinkrgarg) presets for the OpenAI-compatible provider.
+
+### Docs and tests
+
+- Dify workflow for Claude-Mem handoffs (#6935, @priy-anshugupta); the private-tags promise is scoped to automatic capture (#6909, @Ethereal49).
+- CI guards every shipped source root against a direct `typescript` import (#6923) and scans every tsconfig for a removed `moduleResolution` (#6922) (@DeryFerd); Windows temp-file cleanup retries in the storage and project merge tests (#6930, #6931, @Lupin133).
+
+Thanks to every contributor in this release.
+
+## [17.3.0] - 2026-12-08
+
+## Critical fix
+
+- **Windows installer sign-in and checkout links open in the browser again** (#6914, thanks @ajsai47). Since 17.1.1 the NPX installer opened links on Windows with `explorer.exe <url>`, which opens a bare URL but silently does nothing for a URL with a query string. Every sign-in (`/login?next=...`) and checkout link has one, so Windows installer sign-ins fell from 48% completed to 14%. Windows now opens links with `rundll32 url.dll,FileProtocolHandler <url>`, which delivers the full URL, query string included. TeamBrain join and sync setup use the same opener. Only `http:` and `https:` URLs are opened, each passed as a single argument with no shell.
+
+## Also in this release
+
+### Features
+
+- Settings page organized by task, with plain descriptions, search and presets (#6822); observer token usage and estimated cost in settings (#6821); search all saved memory from the Memory page (#6827) (@ojungo69).
+- Observers can opt into paid Claude subscription usage (#6775, @stanislavromanov).
+- Observer multi-scope cooldowns, an opt-in OpenAI-compatible failover pool and read-only gap diagnostics (#6794); named OpenAI-compatible endpoint profiles (#6896); opt-in OpenRouter observation batching (#6810); all built-in providers in the server's custom provider helpers (#6889) (@maxmad64bis).
+- The worker drains live observer work before a restart and records anything lost (#6780); search exposes privacy-safe tool error qualification (#6897) (@maxmad64bis).
+
+### Fixes
+
+- OpenRouter: one temperature retry path, reasoning-tag stripping and batching tip (#6895); OpenCode names the arguments the host silently drops from claude-mem calls (#6779) (@maxmad64bis).
+- Haiku 5.5 observer calls no longer think when thinking is disabled (#6820, @ojungo69); direct MiniMax M4 requests use a supported effort (#6802, @octo-patch).
+- Search keeps chronological text order across files (#6891); Kiro keeps claude-mem's own memory tool results out of observations (#6894) (@xinxuxin).
+- Smart read retains wrapped function initializers (@Afloat16).
+- Tests: environment-sensitive tests are hermetic (#6817, @maxmad64bis).
+
+Thanks to every contributor in this release.
+
 ## [17.2.6] - 2026-12-07
 
 ## Critical fixes

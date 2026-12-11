@@ -12,17 +12,22 @@ import {
   launcherSignatureFixHint,
   ensureLocalBinOnShellPath,
   findExecutableOnPath,
+  inspectExistingLauncherBinary,
+  isLauncherExecutionBlock,
   launcherFileEmbedsBundle,
   probeLauncherVersion,
   removeInstalledLauncher,
   renameLauncherWithRetry,
   resolveLauncherBinaryPath,
   shellPathSetupMarkerComment,
+  windowsSelfHealEditsUserPath,
   type LauncherPlacementFileOperations,
   type LauncherCodesignRunner,
   type LauncherCompileRunner,
   type LauncherHostEnvironment,
   type LauncherInstallLogger,
+  type LauncherVersionProbe,
+  type LauncherVersionProbeRunner,
   type PowerShellRunner,
   WINDOWS_USER_PATH_APPEND_SCRIPT,
   resolveCompileBunPath,
@@ -511,6 +516,32 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
   });
 
+  // #7060: Smart App Control refuses to start the freshly compiled, unsigned
+  // launcher (here: a file the OS cannot execute at all). That is a policy
+  // block, not a broken build, so the caller must be able to switch the hooks
+  // to the signed Node launcher instead of failing placement forever.
+  it.skipIf(!isPosixHost)('reports a launcher the OS refuses to execute instead of throwing', () => {
+    const scratchHome = makeScratchHome();
+    const host = posixHost(scratchHome);
+    const compileUnstartableLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
+      const outfilePath = compileArguments[compileArguments.indexOf('--outfile') + 1];
+      // The shebang runtime does not exist, so spawnSync fails to start the
+      // file exactly as Windows App Control refuses the unsigned .exe.
+      writeFileSync(outfilePath, '#!/definitely/not/a/runtime\necho ' + LAUNCHER_PROTOCOL + '\n');
+      return { status: 0, stderr: '' };
+    };
+
+    const ensureResult = ensureLauncherOnPath({
+      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host,
+      runCompile: compileUnstartableLauncher, runCodesign: codesignNoop, invocationContext: 'npx-installer',
+    });
+
+    expect(ensureResult.status).toBe('launcher-execution-blocked');
+    expect(ensureResult.binaryPath).toBe(resolveLauncherBinaryPath(host));
+    expect(existsSync(ensureResult.binaryPath)).toBe(false);
+    expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
+  });
+
   it.skipIf(!isPosixHost)('puts the --version failure in the error when the compiled binary does not run', () => {
     const scratchHome = makeScratchHome();
     const compileCrashingLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
@@ -817,6 +848,30 @@ describe.skipIf(!isPosixHost)('probeLauncherVersion says why no protocol came ba
   });
 });
 
+describe('isLauncherExecutionBlock (#7060)', () => {
+  const probe = (failure: string, failedToStart = false) => ({ protocol: null, failure, failedToStart, signal: null });
+
+  it('treats an access-denied or Code Integrity NTSTATUS exit on Windows as an App Control block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225506 (0xC0000022)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221226536 (0xC0000428): image hash invalid'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('could not start: spawn UNKNOWN', true))).toBe(true);
+  });
+
+  it('also treats an expired or revoked image certificate, and a signed decimal status, as a block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221227013 (0xC0000605)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221227014 (0xC0000606)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited -1073740760 (0xC0000428)'))).toBe(true);
+  });
+
+  it('keeps other failures as launcher failures, so a one-off crash never pins the machine to Node', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 1: blocked by nothing'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 4551'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225794 (0xC0000142)'))).toBe(false);
+    expect(isLauncherExecutionBlock('linux', probe('exited 3221225506 (0xC0000022)'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', { protocol: 7, failure: null, failedToStart: false, signal: null })).toBe(false);
+  });
+});
+
 describe('Windows user Path append (pure)', () => {
   const launcherDirectory = 'C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin';
 
@@ -908,6 +963,31 @@ describe('ensureDirectoryOnWindowsUserPath', () => {
       expect(logger.lines[0]).toStartWith('warn: Could not update the user Path: ');
       expect(host.environmentVariables.PATH).toBe('C:\\Windows');
     }
+  });
+});
+
+describe('windowsSelfHealEditsUserPath (#6499)', () => {
+  const claimMustNotRun = (): boolean => {
+    throw new Error('claim must not run while this session can resolve claude-mem');
+  };
+
+  it('runs no PowerShell while this session can resolve claude-mem anywhere (#5835)', () => {
+    for (const found of [
+      'C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin\\claude-mem.exe',
+      'C:\\Users\\alex\\AppData\\Roaming\\npm\\claude-mem.cmd',
+    ]) {
+      expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: found, claimSelfHealAttempt: claimMustNotRun })).toBe(false);
+    }
+  });
+
+  it('repairs the user Path once when claude-mem is nowhere on the session PATH (#6499)', () => {
+    let claims = 0;
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => { claims += 1; return true; } })).toBe(true);
+    expect(claims).toBe(1);
+  });
+
+  it('spends no second PowerShell once this version folder already claimed its repair (#6499)', () => {
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => false })).toBe(false);
   });
 });
 
@@ -1832,6 +1912,87 @@ describe('launcher placement under a Windows file lock (#5248)', () => {
 
 // #5247 (suggestion 2): a rebuild the OS killed must name the Bun upgrade, not
 // another install, which cannot help while Bun is below 1.4.1.
+// #7060 / #5451: a launcher placed while Smart App Control was off is refused
+// on every hook exec once the policy enforces. It used to be classed as a
+// foreign program, so the Node fallback never ran and every hook stayed blocked.
+describe('a placed launcher that Windows App Control refuses (#7060)', () => {
+  const blockedProbe: LauncherVersionProbe = {
+    protocol: null, failure: 'exited 3221226536 (0xC0000428)', failedToStart: false, signal: null,
+  };
+  const probeBlocked: LauncherVersionProbeRunner = () => blockedProbe;
+
+  function writeLauncherBytes(binaryPath: string, { withBundleMarkers = true } = {}): void {
+    mkdirSync(path.dirname(binaryPath), { recursive: true });
+    const markerLines = withBundleMarkers
+      ? ['usage: claude-mem hook <platform> <event>', 'continuing without memory']
+      : ['some other program'];
+    writeFileSync(binaryPath, ['MZ', ...markerLines, ''].join('\n'));
+  }
+
+  it('classes a refused file that embeds the launcher bundle as our blocked launcher on Windows', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    writeLauncherBytes(binaryPath);
+    expect(inspectExistingLauncherBinary(binaryPath, 'win32', probeBlocked)).toEqual({
+      kind: 'blocked-launcher', failure: 'exited 3221226536 (0xC0000428)',
+    });
+  });
+
+  it('keeps a refused file without the launcher bundle foreign', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem.exe');
+    writeLauncherBytes(binaryPath, { withBundleMarkers: false });
+    expect(inspectExistingLauncherBinary(binaryPath, 'win32', probeBlocked)).toMatchObject({ kind: 'foreign' });
+  });
+
+  it('keeps the same exit foreign off Windows', () => {
+    const binaryPath = path.join(makeScratchHome(), 'claude-mem');
+    writeLauncherBytes(binaryPath);
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(inspectExistingLauncherBinary(binaryPath, platform, probeBlocked)).toMatchObject({ kind: 'foreign' });
+    }
+  });
+
+  describe.skipIf(process.platform !== 'win32')('ensureLauncherOnPath on a Windows host', () => {
+    function windowsScratchHost(): LauncherHostEnvironment {
+      const scratchHome = makeScratchHome();
+      return {
+        homeDirectory: scratchHome,
+        platform: 'win32',
+        environmentVariables: { LOCALAPPDATA: scratchHome, PATH: process.env.PATH ?? '' },
+      };
+    }
+
+    it('removes the blocked launcher and reports launcher-execution-blocked, so session start switches the hooks to Node', () => {
+      const host = windowsScratchHost();
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeLauncherBytes(binaryPath);
+      const logger = recordingLogger();
+
+      const ensureResult = ensureLauncherOnPath({
+        pluginRoot, resolveBunPath: () => 'C:\\fake\\bun.exe', logger, host, runCompile: compileMustNotRun,
+        runCodesign: codesignMustNotRun, probeLauncher: probeBlocked, invocationContext: 'session-start-self-heal',
+      });
+
+      expect(ensureResult).toEqual({ status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null });
+      expect(existsSync(binaryPath)).toBe(false);
+      expect(logger.lines.some((line) => line.startsWith('warn:') && line.includes('App Control'))).toBe(true);
+    });
+
+    it('leaves a refused file without the launcher bundle in place as foreign', () => {
+      const host = windowsScratchHost();
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeLauncherBytes(binaryPath, { withBundleMarkers: false });
+
+      const ensureResult = ensureLauncherOnPath({
+        pluginRoot, resolveBunPath: () => 'C:\\fake\\bun.exe', logger: recordingLogger(), host, runCompile: compileMustNotRun,
+        runCodesign: codesignMustNotRun, probeLauncher: probeBlocked, invocationContext: 'npx-installer',
+      });
+
+      expect(ensureResult).toEqual({ status: 'foreign-binary-kept', binaryPath, pathSetupOutcome: null });
+      expect(existsSync(binaryPath)).toBe(true);
+    });
+  });
+});
+
 describe('launcherSignatureFixHint', () => {
   const killed = { protocol: null, failure: 'killed by SIGKILL', failedToStart: false, signal: 'SIGKILL' } as const;
   const exited = { protocol: null, failure: 'exited 5', failedToStart: false, signal: null } as const;

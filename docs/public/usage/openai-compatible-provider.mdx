@@ -123,6 +123,8 @@ endpoint or model you pinned yourself.
 | `synap` | `https://synap402.com/v1` | yes |
 | `nodecode` | `https://api.nodecode.ai/v1` | yes |
 | `ruapi` | `https://www.ruapi.ai/v1` | yes |
+| `inference` | `https://api.inference.net/v1` | yes |
+| `atlara` | `https://api.atlara.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -190,7 +192,9 @@ work.
 environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
 `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `CLAUDE_MEM_OPENAI_COMPAT_MODEL` or
 `CLAUDE_MEM_SERVER_MODEL`, `OPENAI_COMPAT_API_KEY` /
-`CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` (or `OPENAI_COMPAT_API_KEYS` /
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` when a profile uses `keyIndexes`),
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
 `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`,
 `CLAUDE_MEM_OPENAI_COMPAT_PROFILES` with
 `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE`, and
@@ -301,7 +305,7 @@ answered while a host-model opt-in is active, then the preset default). The map
 changes the endpoint and the model translation only; every other request
 setting stays as configured.
 
-An entry may name a named profile instead of `baseUrl`: `{"opencode-go":{"profile":"go-profile","modelMap":{"kimi-k3":"moonshotai/kimi-k3"}}}`. The profile supplies the destination and its key selection; the profile's `model` and `extraBody` are not applied to session-routed requests, which keep the configured model and `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`. `baseUrl`, `modelMap`, and `keyIndexes` written on the entry still win when present. A profile the registry does not define disables that entry with one warning.
+An entry may name a named profile instead of `baseUrl`: `{"opencode-go":{"profile":"go-profile","modelMap":{"kimi-k3":"moonshotai/kimi-k3"}}}`. The profile supplies the destination and its key selection; the profile's `model` and `extraBody` are not applied to session-routed requests, which keep the configured model and `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`. `baseUrl`, `modelMap`, and `keyIndexes` written on the entry still win when present. An entry that overrides `baseUrl` with a different host must name its own `keyIndexes`; without them it is refused instead of carrying the profile's keys to another host. A profile the registry does not define disables that entry with one warning.
 
 The map carries no credentials: an `apiKey` or any other unknown field is
 dropped with a warning. Instead, `keyIndexes` names which keys of the
@@ -352,7 +356,7 @@ provider availability or make an otherwise unconfigured provider available.
 }
 ```
 
-Each profile must name a destination through `baseUrl` or a preset with a default URL. `model` is the profile's explicit model; when absent, the preset default applies. `keyIndexes` names 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is position 0, then each key in `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`); the profile only ever receives those keys. `extraBody` merges into its requests under the same rules as `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`.
+Each profile must name a destination through `baseUrl` or a preset with a default URL. `model` is the profile's explicit model; when absent, the preset default applies. `keyIndexes` names 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is position 0, then each key in `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`); the profile only ever receives those keys. `extraBody` merges into its requests under the same rules as `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`; it is forwarded verbatim, so do not put credentials in it.
 
 No credential belongs in a profile. A profile containing `apiKey`, `api_key`, `token`, or another unknown field keeps its valid destination settings, drops the field, and logs one warning naming the profile but never the field value.
 
@@ -360,7 +364,7 @@ When `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` is set, its endpoint, model, ext
 
 The fallback profile is used only for a pre-work refusal that the existing failover classifies as safe to retry elsewhere, such as a 429 or an exhausted quota. It must name `keyIndexes` to receive a key: unlike a primary profile, a fallback profile without `keyIndexes` never takes the pool's only key, because that key belongs to the primary vendor. If its endpoint needs a key, the fallback stays off. A fallback that names the primary profile, or resolves to the same normalized endpoint and key binding, is refused with one warning. An unknown fallback profile disables the fallback while leaving the selected provider running. Every request keeps its own key binding and cooldowns.
 
-Profiles are file/environment-only. The settings HTTP API rejects all three profile settings, like the other endpoint selectors.
+Profiles are file/environment-only. The settings HTTP API ignores the three profile settings, like the other endpoint selectors, and the unauthenticated settings GET masks their raw values.
 
 ## Observation batching
 
@@ -941,6 +945,69 @@ settings.
 }
 ```
 
+## Inference.net
+
+[Inference.net](https://inference.net) is a pay-as-you-go OpenAI-compatible API
+serving open-weight and frontier models behind one key at
+`https://api.inference.net/v1`. Model ids are passed verbatim, such as
+`deepseek-v4.1-flash-1017` (the preset's default, 1.04M context with prompt
+caching), `moonshotai/kimi-k3.1-pro`, or `glm-5.3`.
+`GET https://api.inference.net/v1/models` lists available models with context
+windows and pricing without an API key; see the
+[Inference.net model catalog](https://inference.net/models). Create a key on the
+[Inference.net API keys page](https://inference.net/dashboard/api-keys); setup
+notes are in the [Inference.net docs](https://inference.net/docs).
+
+Inference.net is operated by Inference R&D, Inc. (doing business as
+Inference.net), a US company. Its public
+[terms of service](https://inference.net/terms-of-service) and
+[privacy policy](https://inference.net/privacy-policy) govern API use. The
+privacy policy says Inference.net does not sell or share your data or use it to
+train AI models. Its
+[Zero Data Retention policy](https://inference.net/zero-data-retention/) is off
+until you turn on the ZDR setting in your team settings. With it on, prompts and
+completions are not logged or kept after the request; models hosted by
+third-party providers are excluded.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "inference",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Inference.net API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-1017"
+}
+```
+
+## Atlara
+
+[Atlara](https://atlara.ai) is a local-first, OpenAI-compatible AI API. The
+Atlara desktop app runs open models on your own computer, and the same API at
+`https://api.atlara.ai/v1` serves them in the cloud. Model ids are passed
+verbatim, such as `DeepSeek-V4.1-Flash` (the preset's default) or `GLM-5.3`.
+`GET https://api.atlara.ai/v1/model-catalogue` lists every id with its context
+window and prices, no key needed. Keys come from API Keys at
+[cloud.atlara.ai](https://cloud.atlara.ai); setup notes are in
+[the Atlara API docs](https://cloud.atlara.ai/docs).
+
+Atlara is operated by Saara Inc., a Delaware company, and its
+[terms](https://atlara.ai/terms) are governed by Delaware law. Cloud requests
+go to the model providers named in the
+[privacy policy](https://atlara.ai/privacy) (OpenRouter, DeepInfra and others),
+under their own policies; Atlara keeps request metadata (model, token counts,
+timing), not prompt text. Smaller open models can also be served by other
+people's computers on the Atlara network; to keep transcripts on hosted
+providers only, turn off "Other people's machines" under Inference → Routing in
+the dashboard. `DeepSeek-V4.1-Flash` is served by hosted providers either way.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "atlara",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Atlara key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "DeepSeek-V4.1-Flash"
+}
+```
+
 ## Troubleshooting
 
 **Memory silently runs on Claude instead.** Dispatch falls through to Claude
@@ -984,6 +1051,18 @@ When `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` or `CLAUDE_MEM_OPENAI_COMPAT_
 
 ## Read-only coverage gap diagnostics (`observer gaps`)
 
-Use `npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]` or loopback `GET /api/observer/gaps` to inspect captured `tool_uses` rows that have no committed observation.
+Use `npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]` or loopback `GET /api/observer/gaps` to inspect captured `tool_uses` rows that have no committed observation. The CLI checks its arguments with the route's own query rules: a value the route answers `400` for (an empty name, a `--limit` outside 1-500, a fractional or negative number), an unknown option, a value option given twice, or an option missing its value exits `1` with the reason instead of printing an unfiltered report. Values may be written `--name value` or `--name=value`; the value after `--name` is taken as is, so `--project -repo` names a project called `-repo`. A trailing `--` is allowed. `--help` or `-h` prints the usage and exits `0` without checking option values.
 
 Gap reports return metadata only (`id`, `toolUseId`, `promptNumber`, `toolName`, `createdAtEpoch`) and never emit `tool_input`, `tool_response`, `prompt_text`, or rows from `private_prompt_turns`. The CLI opens SQLite in `{ readonly: true }` mode without mutating the database. Because the offline CLI runs outside the worker process, it cannot see live in-memory `inFlightToolUseIds` (requests in flight longer than 5 minutes are classified as `pending` only by the live HTTP route). Classification relies on `tool_uses.created_at_epoch` (ingest time) and stored `tool_name` (`nativeToolName` is not persisted separately).
+
+## Explicit coverage recovery (`observer recover`)
+
+When an outage leaves unobserved gaps on an idle session, operators can trigger an explicit, budget-bounded recovery pass:
+
+```bash
+npx claude-mem observer recover --session <content-session-id> [--platform <src>] [--from <prompt>] [--to <prompt>] [--max-paid-sends <1-50>] [--yes] [--json]
+```
+
+Without `--yes`, the command calls `POST /api/observer/recovery/preview` and prints a metadata-only manifest (counts, prompt range, estimated paid sends, and SHA-256 `previewToken`) without sending any inference request. With `--yes`, it posts the `previewToken` to `POST /api/observer/recovery/start` and polls `GET /api/observer/recovery/:id` until completion.
+
+Recovery runs strictly in RAM on an isolated transient session (never sharing live `SessionManager` state, while preserving original `tool_uses.created_at_epoch` timestamps), with zero new SQLite tables, zero durable recovery jobs, and zero automatic triggers. Each run refuses unknown sessions (`404 unknown_session` without creating synthetic `sdk_sessions` rows), enforces a live-session collision guard (`409 session_busy` before start or immediate abort if the session becomes live mid-run), rejects stale manifests (`409 stale_preview` if candidate payloads or committed rows drift between preview and start), disables all automatic resume and fallback paths on mid-run failure (quota, auth, rate limit, unavailability, or stall end as `failed` and drop remaining candidates), applies bounded reconstruction context (`<= 4096` bytes of prior summary/observations plus per-field caps), deduplicates atomically (`committed_observation_tool_uses` and legacy `observation_id`), and counts real provider requests (init, observation batches, field condensation, and summaries) against a run-scoped `PaidSendBudget` capped by `maxPaidSends` (default `10`, hard cap `50`). Restarting the worker drops in-memory run state cleanly (`404`).

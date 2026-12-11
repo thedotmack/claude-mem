@@ -344,9 +344,10 @@ export function App() {
 
   const allPrompts = useMemo(() => {
     const live = prompts.filter(matchesScope);
-    const paginated = paginatedPrompts.filter(matchesScope);
+    // The worker already scoped these pages to the selected project, including merges.
+    const paginated = feedScope.session ? paginatedPrompts.filter(matchesScope) : paginatedPrompts;
     return mergeAndDeduplicateByProject(live, paginated);
-  }, [prompts, paginatedPrompts, matchesScope]);
+  }, [prompts, paginatedPrompts, feedScope.session, matchesScope]);
 
   const feedItems = useMemo(
     () => buildFeedItems(allObservations, allSummaries, allPrompts),

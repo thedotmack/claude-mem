@@ -16,6 +16,7 @@ import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { shouldTrackProject as defaultShouldTrackProject } from '../../shared/should-track-project.js';
 import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-settings.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
 import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../utils/tag-stripping.js';
@@ -228,6 +229,7 @@ const sessionInit = {
     const project = projectContext.primary;
     const platformSource = normalizePlatformSource(input.platform);
     const settings = dependencies.loadFromFileOnce();
+    const observerClaudeConfigDir = observerConfigDirForHook(settings);
     const semanticInject =
       String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true';
 
@@ -318,6 +320,8 @@ const sessionInit = {
         // the session's checkout even if it never reports an observation.
         cwd,
         projectKeySource: projectContext.keySource,
+        // #6996: the account this session's observations will bill.
+        ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
       workerSessionInitOptions(platformSource, initTimeoutMs),
     );
@@ -328,13 +332,18 @@ const sessionInit = {
       }
       // The prompt always goes through. Once an outage has tripped the
       // fail-loud latch, tell the user once per session: UserPromptSubmit is
-      // synchronous, so its systemMessage is shown to them.
+      // synchronous, so its systemMessage is shown to them. The agent gets the
+      // same notice as context, because when it says to restart, the agent
+      // is the one that restarts.
       const outageNotice = await dependencies.consumeWorkerOutageNotice(sessionId);
       return {
         continue: true,
         suppressOutput: true,
         exitCode: HOOK_EXIT_CODES.SUCCESS,
-        ...(outageNotice ? { systemMessage: outageNotice } : {}),
+        ...(outageNotice ? {
+          systemMessage: outageNotice,
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: outageNotice },
+        } : {}),
       };
     }
 

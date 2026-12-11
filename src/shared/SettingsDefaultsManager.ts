@@ -9,7 +9,7 @@ import { parseJsonWithBom, stripUtf8Bom, writeJsonFileAtomic } from './atomic-js
 import { isOpenRouterApiUrl } from './openrouter-base-url.js';
 import { settingsTarget, withoutStaleRootCopies } from './settings-document.js';
 import { expandHome } from './expand-home.js';
-import { getDefaultServerPort, getDefaultWorkerPort } from './install-port.js';
+import { getDefaultServerPort, getDefaultWorkerPort, parseWorkerPortValue } from './install-port.js';
 
 // A fresh settings.json is seeded with EVERY default (see loadFromFile), and
 // persisted values then win over DEFAULTS. So any install created after the
@@ -77,13 +77,21 @@ export function coercePersistedSettingValue(value: unknown): unknown {
 // newest model of that tier, because each new Anthropic release is cheaper or
 // better at the same price. Older installs had `claude-haiku-4-5-20251001`
 // written into settings.json by the default or the installer; rewrite exactly
-// those shipped ids to the alias. A gateway install is left alone, since a custom
+// those shipped ids to the alias. Before Haiku, the shipped default was
+// `claude-sonnet-4-5` (until b81281fd6) and then `claude-sonnet-4-6` (until
+// 9e2973059); the API now rejects both, so every observer call failed with
+// model_unavailable (#6927). Those move to the Sonnet alias, keeping the tier
+// the install had. A gateway install is left alone, since a custom
 // endpoint serves its own model names: either the saved auth method says gateway,
 // or the claude-mem .env next to settings.json sets ANTHROPIC_BASE_URL (how the
 // installer detects one; such installs often never save the auth method).
 const PINNED_SHIPPED_HAIKU_MODELS: ReadonlySet<string> = new Set([
   'claude-haiku-4-5-20251001',
   'claude-haiku-4-5',
+]);
+const PINNED_SHIPPED_SONNET_MODELS: ReadonlySet<string> = new Set([
+  'claude-sonnet-4-5',
+  'claude-sonnet-4-6',
 ]);
 
 function envFileSetsAnthropicBaseUrl(settingsPath: string): boolean {
@@ -99,15 +107,19 @@ function envFileSetsAnthropicBaseUrl(settingsPath: string): boolean {
   }
 }
 
-function hasPinnedShippedHaiku(flatSettings: Record<string, any>, settingsPath: string): boolean {
+/** The alias a shipped pinned Claude model moves to, or null to leave the model alone. */
+function aliasForPinnedShippedModel(flatSettings: Record<string, any>, settingsPath: string): 'haiku' | 'sonnet' | null {
   const model = flatSettings.CLAUDE_MEM_MODEL;
-  if (typeof model !== 'string' || !PINNED_SHIPPED_HAIKU_MODELS.has(model.trim())) {
-    return false;
-  }
+  if (typeof model !== 'string') return null;
+  const trimmed = model.trim();
+  const alias = PINNED_SHIPPED_HAIKU_MODELS.has(trimmed) ? 'haiku'
+    : PINNED_SHIPPED_SONNET_MODELS.has(trimmed) ? 'sonnet'
+    : null;
+  if (alias === null) return null;
   const authMethod = typeof flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD === 'string'
     ? flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD.trim()
     : '';
-  return authMethod !== 'gateway' && !envFileSetsAnthropicBaseUrl(settingsPath);
+  return authMethod !== 'gateway' && !envFileSetsAnthropicBaseUrl(settingsPath) ? alias : null;
 }
 
 function hasRetiredOpenRouterDefault(flatSettings: Record<string, any>): boolean {
@@ -239,6 +251,8 @@ function migratedCloudSyncHubUrl(raw: unknown): string | null {
 
 export interface SettingsDefaults {
   CLAUDE_MEM_SKILLS_DISABLED: string;
+  CLAUDE_MEM_HOOKS_MODULE_DISABLED: string;
+  CLAUDE_MEM_LAUNCHER: string;
   CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: string;
   CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: string;
   CLAUDE_MEM_MEMORY_WATCH_ROOTS: string;
@@ -268,6 +282,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_PROVIDER: string;
   CLAUDE_MEM_PROVIDER_BY_SOURCE: string;          // JSON object mapping a platform source to a provider, e.g. {"codex":"codex"}; empty = off, global provider for every source
   CLAUDE_MEM_OBSERVER_ENABLED: string;
+  /** 'session' bills each observed session to its own CLAUDE_CONFIG_DIR account; '' keeps one worker-wide account. */
+  CLAUDE_MEM_OBSERVER_ACCOUNT: string;
   CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: string;
   CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: string;
   CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: string;
@@ -490,6 +506,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_WORK_VIEW_SHARED_STATE: string;
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: string;
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: string;
+  CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: string;
+  CLAUDE_MEM_DREX_API_KEY: string;
+  CLAUDE_MEM_DREX_MODEL: string;
+  CLAUDE_MEM_DREX_BASE_URL: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: string;
@@ -524,6 +544,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_NOTION_TOKEN: string;
   CLAUDE_MEM_NOTION_DATABASE_ID: string;
   CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: string;
+  CLAUDE_MEM_HINDSIGHT_ENABLED: string;
+  CLAUDE_MEM_HINDSIGHT_URL: string;
+  CLAUDE_MEM_HINDSIGHT_API_KEY: string;
+  CLAUDE_MEM_HINDSIGHT_BANK_ID: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -581,6 +605,11 @@ export interface SettingsDefaults {
 export class SettingsDefaultsManager {
   private static readonly DEFAULTS: SettingsDefaults = {
     CLAUDE_MEM_SKILLS_DISABLED: '',
+    // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
+    CLAUDE_MEM_HOOKS_MODULE_DISABLED: 'false',
+    // auto | compiled | node: what the installed hooks.json runs (hooks-launcher-selection.ts).
+    // File/env only, never settings-schema.ts: it decides what Claude Code executes.
+    CLAUDE_MEM_LAUNCHER: 'auto',
     CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: 'true',
     CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'true',
     // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -627,6 +656,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PROVIDER: 'claude',
     CLAUDE_MEM_PROVIDER_BY_SOURCE: '',
     CLAUDE_MEM_OBSERVER_ENABLED: 'true',  // 'false' disables new observation and session-summary capture calls
+    CLAUDE_MEM_OBSERVER_ACCOUNT: '', // '' = one worker-wide Claude account; 'session' = each session's own CLAUDE_CONFIG_DIR account
     // Image capture is on: the viewer's "Keep images" switch turns it off.
     // No total local cap, by the owner's call (2026-11-05): each image is
     // bounded (MEDIA_LIMITS in media-contract.ts: 3 MiB canonical, 256 KiB
@@ -866,6 +896,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WORK_VIEW_SHARED_STATE: '', // Off until explicitly configured. A pinned 'false' remains an opt-out.
     CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: '', // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
     CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '', // Optional model override for generated My Work copy; empty uses the selected provider's configured model
+    CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: '', // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
+    CLAUDE_MEM_DREX_API_KEY: '', // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+    CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
+    CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
     CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: '',  // #5164 — same for Codex; empty keeps the per-step table
@@ -906,6 +940,15 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_NOTION_TOKEN: '',
     CLAUDE_MEM_NOTION_DATABASE_ID: '',
     CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: 'true',
+    // Optional Hindsight export: each new observation is retained into a
+    // Hindsight memory bank, where Epimetheus (the pi coding agent's memory
+    // extension) can recall it. Off by default; a no-op until the server URL
+    // and bank id are set. The API key is file/env only and masked on
+    // GET /api/settings.
+    CLAUDE_MEM_HINDSIGHT_ENABLED: 'false',
+    CLAUDE_MEM_HINDSIGHT_URL: 'http://localhost:8888',
+    CLAUDE_MEM_HINDSIGHT_API_KEY: '',
+    CLAUDE_MEM_HINDSIGHT_BANK_ID: 'claude-mem',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',
@@ -969,10 +1012,10 @@ export class SettingsDefaultsManager {
   static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
     const defaults = { ...this.DEFAULTS };
     const dataDir = dirname(settingsPath);
-    const workerPort = String(getDefaultWorkerPort(dataDir));
+    const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
     const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
     defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
     defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
     defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
     return defaults;
@@ -1105,11 +1148,12 @@ export class SettingsDefaultsManager {
         }
       }
 
-      if (hasPinnedShippedHaiku(flatSettings, settingsPath)) {
+      const pinnedModelAlias = aliasForPinnedShippedModel(flatSettings, settingsPath);
+      if (pinnedModelAlias !== null) {
         const pinnedModel = String(flatSettings.CLAUDE_MEM_MODEL).trim();
         flatSettings = {
           ...flatSettings,
-          CLAUDE_MEM_MODEL: this.DEFAULTS.CLAUDE_MEM_MODEL,
+          CLAUDE_MEM_MODEL: pinnedModelAlias,
         };
 
         if (!options.readOnly) {
@@ -1121,7 +1165,7 @@ export class SettingsDefaultsManager {
             );
             // stderr, never stdout — same JSON-on-stdout contract as above.
             warn(
-              `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${this.DEFAULTS.CLAUDE_MEM_MODEL}:`,
+              `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${pinnedModelAlias}:`,
               settingsPath,
             );
           } catch (error: unknown) {

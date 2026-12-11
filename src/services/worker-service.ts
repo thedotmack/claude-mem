@@ -45,6 +45,7 @@ import { logger } from '../utils/logger.js';
 import { isHookStdoutClosed } from '../shared/hook-io.js';
 import { ChromaMcpManager } from './sync/ChromaMcpManager.js';
 import { ChromaSync } from './sync/ChromaSync.js';
+import type { ChromaIndexLag } from './sync/ChromaSyncState.js';
 import { openConfiguredSqliteDatabase } from './sqlite/connection.js';
 import { pruneExpiredObserverCallUsage } from './sqlite/observer-usage-store.js';
 import { configureSupervisorSignalHandlers, getSupervisor, startSupervisor } from '../supervisor/index.js';
@@ -72,8 +73,11 @@ import {
   runAutoUpdateCheck,
   writeClaudeCodeKnownMarketplacesUnlessReadOnly,
   type AutoUpdateCheckDeps,
+  type AutoUpdateDecision,
+  type AutoUpdateDecisionName,
   type AutoUpdateOncePerBootLogKey,
 } from './auto-update/auto-update-check.js';
+import { remainingRetryDelayMs } from './auto-update/auto-update-retry.js';
 import { readAutoUpdateState, resolveAutoUpdateFailuresOnWorkerReady, writeAutoUpdateState } from './auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from './auto-update/auto-update-switch-readers.js';
 import {
@@ -101,6 +105,17 @@ const packageVersion = typeof __DEFAULT_PACKAGE_VERSION__ !== 'undefined' ? __DE
 // duplicate suppression and Windows Terminal tab management, so a genuine dead
 // boot is never laundered as success.
 export const WORKER_BOOT_FAILED_EXIT_CODE = 78;
+
+/**
+ * How long one computed index lag stays reusable, in milliseconds. The lag
+ * recomputes the project discovery plus per-project counts, and doctor/status
+ * polls would replay that work on every read; 30 s keeps the cost negligible
+ * next to the doctor CLI's 3 s fetch timeout while bounding staleness: a lag
+ * born inside the window shows at the next refresh. Only non-null values are
+ * cached — a null (pre-bootstrap, deadline, unavailable sync) retries on the
+ * next read instead of sticking for the whole window.
+ */
+export const CHROMA_INDEX_LAG_CACHE_MS = 30_000;
 
 /** Subcommands that read or write the caller's project, so they run in its directory (#4628). */
 export const COMMANDS_THAT_ACT_ON_CALLER_PROJECT: ReadonlySet<string> = new Set(['generate', 'clean', 'adopt', 'memory', 'cursor', 'grok', 'aider']);
@@ -246,6 +261,7 @@ import { ChromaRoutes } from './worker/http/routes/ChromaRoutes.js';
 import { CloudSyncRoutes } from './worker/http/routes/CloudSyncRoutes.js';
 import { SyncRecoveryRoutes } from './worker/http/routes/SyncRecoveryRoutes.js';
 import { ObserverCoverageRoutes } from './worker/http/routes/ObserverCoverageRoutes.js';
+import { ObserverRecoveryRunner } from './worker/observer-recovery.js';
 import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
@@ -355,6 +371,11 @@ function readAndClearCleanShutdownSentinel(): string | null {
   return contents;
 }
 
+const RETRY_MANAGING_DECISIONS: ReadonlySet<AutoUpdateDecisionName> =
+  new Set(['check-failed', 'not-due', 'deferred-busy', 'attempt-in-flight']);
+/** The shortest re-arm after a healthy tick that did not consume the retry (an attempt still in flight), so it cannot spin. A tick that threw does not re-arm at all; the hourly tick consumes the due retry. */
+const RETRY_MIN_REARM_MS = 60_000;
+
 export class WorkerService implements WorkerRef {
   private readonly deepSearchClient = new DeepSearchClient(DB_PATH);
   private server: Server;
@@ -373,11 +394,16 @@ export class WorkerService implements WorkerRef {
   readonly initPhaseTracker = new InitPhaseTracker();
   private isShuttingDown: boolean = false;
   private bootWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private initWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private initWatchdogStartedAt: number = 0;
   private pendingSessionResumeTimer: ReturnType<typeof setInterval> | null = null;
   private dailyRetentionTimer: ReturnType<typeof setTimeout> | null = null;
   private pluginCachePruneTimer: ReturnType<typeof setTimeout> | null = null;
   private pluginCachePruneInFlight = false;
   private autoUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoUpdateRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoUpdateTickRunning = false;
+  private autoUpdateTickQueued = false;
   private readonly hookSpool = new HookSpool();
   private readonly hookSpoolDrainer = new HookSpoolDrainer(this.hookSpool);
 
@@ -400,6 +426,8 @@ export class WorkerService implements WorkerRef {
   private searchRoutes: SearchRoutes | null = null;
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
+  private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
+  private sessionRoutes: SessionRoutes | null = null;
   /**
    * My Work's turns and opens, once the database is ready. Kept apart from workViewRoutes, which shutdown drops at its
    * first step: the shutdown waits for these commands after that, and force-stops any still running before it exits.
@@ -483,6 +511,11 @@ export class WorkerService implements WorkerRef {
     const localApiToken = readLocalApiToken();
     this.localApiTokenEnabled = localApiToken !== '';
 
+    // One computed lag serves every doctor/status read for the cache window
+    // (see CHROMA_INDEX_LAG_CACHE_MS). Scoped to this construction so a
+    // rebuilt server never inherits a stale value from a previous one.
+    let chromaIndexLagCache: { value: ChromaIndexLag; expiresAt: number } | null = null;
+
     this.server = new Server({
       getInitializationComplete: () => this.initializationCompleteFlag,
       initPhaseSource: this.initPhaseTracker,
@@ -492,6 +525,25 @@ export class WorkerService implements WorkerRef {
       getChromaCrashState: () => this.chromaMcpManager
         ? { ...this.chromaMcpManager.getCrashState(), collectionDrop: ChromaSync.getLastCollectionDrop() }
         : undefined,
+      getChromaIndexLag: () => {
+        try {
+          if (chromaIndexLagCache && Date.now() < chromaIndexLagCache.expiresAt) {
+            return chromaIndexLagCache.value;
+          }
+          const sync = this.dbManager.getChromaSync();
+          // SQLite-only or closed: no lag to show, and never instantiate a
+          // fresh ChromaSync just to compute one.
+          if (!sync) return null;
+          return sync.getIndexLag(this.dbManager.getSessionStore())
+            .then(lag => {
+              if (lag) {
+                chromaIndexLagCache = { value: lag, expiresAt: Date.now() + CHROMA_INDEX_LAG_CACHE_MS };
+              }
+              return lag;
+            })
+            .catch(() => null);
+        } catch { return null; }
+      },
       onShutdown: (reason) => this.shutdown(reason ?? 'stop'),
       onRestart: () => this.shutdown('restart'),
       workerPath: __filename,
@@ -779,12 +831,68 @@ export class WorkerService implements WorkerRef {
   private startAutoUpdateTimer(): void {
     if (this.autoUpdateTimer != null || this.isShuttingDown) return;
     const oncePerBootLogsWritten = new Set<AutoUpdateOncePerBootLogKey>();
+    // The state file is the source of truth for a pending retry, so every
+    // decision whose path can leave networkRetryAt set re-reads it. A time
+    // already past is re-armed no sooner than RETRY_MIN_REARM_MS: an attempt
+    // still in flight would otherwise call its timer back at once and spin.
+    // A tick that threw (decision null) does not re-arm: the hourly tick
+    // consumes the due retry, so a persistent throw polls hourly at worst,
+    // never every minute. A decision that does not manage the retry clears the
+    // armed timer; after a restart the first tick is still 5 minutes after boot.
+    const armRetry = (decision: AutoUpdateDecision | null, deps: AutoUpdateCheckDeps): void => {
+      if (this.isShuttingDown) return;
+      if (decision === null) {
+        if (this.autoUpdateRetryTimer != null) {
+          clearTimeout(this.autoUpdateRetryTimer);
+          this.autoUpdateRetryTimer = null;
+        }
+        return;
+      }
+      if (decision !== null && !RETRY_MANAGING_DECISIONS.has(decision.decision)) {
+        if (this.autoUpdateRetryTimer != null) {
+          clearTimeout(this.autoUpdateRetryTimer);
+          this.autoUpdateRetryTimer = null;
+        }
+        return;
+      }
+      let retryAt: number | null;
+      try {
+        retryAt = deps.readState().networkRetryAt;
+      } catch {
+        return;
+      }
+      if (this.autoUpdateRetryTimer != null) {
+        clearTimeout(this.autoUpdateRetryTimer);
+        this.autoUpdateRetryTimer = null;
+      }
+      if (retryAt === null) return;
+      this.autoUpdateRetryTimer = setTimeout(() => { this.autoUpdateRetryTimer = null; void tick(); }, Math.max(RETRY_MIN_REARM_MS, remainingRetryDelayMs(retryAt, deps.now())));
+      this.autoUpdateRetryTimer.unref?.();
+    };
     const tick = async (): Promise<void> => {
       if (this.isShuttingDown) return;
+      // The hourly interval and the one-shot retry can meet at the same
+      // wall-clock second: a second tick is queued, not dropped, so two checks
+      // never write the same state file concurrently.
+      if (this.autoUpdateTickRunning) {
+        this.autoUpdateTickQueued = true;
+        return;
+      }
+      this.autoUpdateTickRunning = true;
+      let decision: AutoUpdateDecision | null = null;
+      let deps: AutoUpdateCheckDeps | null = null;
       try {
-        await runAutoUpdateCheck(this.buildAutoUpdateCheckDeps(oncePerBootLogsWritten));
+        deps = this.buildAutoUpdateCheckDeps(oncePerBootLogsWritten);
+        decision = await runAutoUpdateCheck(deps);
       } catch (error) {
         logFailedAutoUpdateTick(error, oncePerBootLogsWritten);
+      } finally {
+        this.autoUpdateTickRunning = false;
+      }
+      if (deps !== null) armRetry(decision, deps);
+      if (this.autoUpdateTickQueued) {
+        this.autoUpdateTickQueued = false;
+        void tick();
       }
     };
     this.autoUpdateTimer = setTimeout(() => {
@@ -928,11 +1036,53 @@ export class WorkerService implements WorkerRef {
   }
 
   private stopAutoUpdateTimer(): void {
+    if (this.autoUpdateRetryTimer != null) {
+      clearTimeout(this.autoUpdateRetryTimer);
+      this.autoUpdateRetryTimer = null;
+    }
+    this.autoUpdateTickQueued = false;
     // `!= null` and both clears: the same reasons as stopDailyRetention.
     if (this.autoUpdateTimer != null) {
       clearTimeout(this.autoUpdateTimer);
       clearInterval(this.autoUpdateTimer);
       this.autoUpdateTimer = null;
+    }
+  }
+
+  /**
+   * Logs a periodic warning while background init has not settled (#6908). A
+   * wedged init is otherwise silent: the worker answers /health and streams
+   * the /api/ready pings from its event loop, so every external probe reports
+   * "alive but booting" and nothing in the log says which step is holding init
+   * up. One warn a minute names the current boot phase and the elapsed time,
+   * so the log answers "which step held it up" on its own. Diagnostics only:
+   * this never fails or restarts the worker — a serving worker that keeps
+   * answering while an await hangs is still the owner's running install.
+   */
+  // 60s: one line a minute keeps a multi-hour stall to about 60 log lines an
+  // hour while still dating the stall to the minute.
+  private startInitWatchdog(intervalMs: number = 60_000): void {
+    this.stopInitWatchdog();
+    this.initWatchdogStartedAt = Date.now();
+    const timer = setInterval(() => {
+      if (this.initializationCompleteFlag || this.isShuttingDown) {
+        this.stopInitWatchdog();
+        return;
+      }
+      logger.warn('WORKER', 'Background initialization still running', {
+        phase: this.initPhaseTracker.getInitPhase().phase,
+        elapsedMs: Date.now() - this.initWatchdogStartedAt,
+      });
+    }, intervalMs);
+    timer.unref?.();
+    this.initWatchdogTimer = timer;
+  }
+
+  private stopInitWatchdog(): void {
+    // `!= null` and both clears: the same reasons as stopAutoUpdateTimer.
+    if (this.initWatchdogTimer != null) {
+      clearInterval(this.initWatchdogTimer);
+      this.initWatchdogTimer = null;
     }
   }
 
@@ -956,7 +1106,7 @@ export class WorkerService implements WorkerRef {
       next();
     });
 
-    this.server.registerRoutes(new ChromaRoutes());
+    this.server.registerRoutes(new ChromaRoutes(publicViewerUrl));
 
     this.server.app.get('/api/context/inject', async (req, res, next) => {
       if (!this.initializationCompleteFlag || !this.searchRoutes) {
@@ -1011,8 +1161,9 @@ export class WorkerService implements WorkerRef {
     ));
 
     this.server.registerRoutes(new ViewerRoutes(this.sseBroadcaster, this.dbManager, this.sessionManager,
-      () => this.viewerSync.getSnapshot()));
+      () => this.viewerSync.getSnapshot(), publicViewerUrl));
     const sessionRoutes = new SessionRoutes(this.sessionManager, this.dbManager, this.sdkAgent, this.geminiAgent, this.openRouterAgent, this.sessionEventBroadcaster, this, this.completionHandler, this.codexAgent, this.openAICompatAgent);
+    this.sessionRoutes = sessionRoutes;
     this.server.registerRoutes(sessionRoutes);
     this.startPendingSessionResume(sessionRoutes);
     attachIngestGeneratorStarter((sessionDbId, source) =>
@@ -1027,7 +1178,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
-    this.server.registerRoutes(new LogsRoutes());
+    this.server.registerRoutes(new LogsRoutes(publicViewerUrl));
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
@@ -1176,6 +1327,7 @@ export class WorkerService implements WorkerRef {
   private async initializeBackground(): Promise<void> {
     try {
       logger.info('WORKER', 'Background initialization starting...');
+      this.startInitWatchdog();
 
       const { ModeManager } = await import('./domain/ModeManager.js');
       const { SettingsDefaultsManager } = await import('../shared/SettingsDefaultsManager.js');
@@ -1467,7 +1619,24 @@ export class WorkerService implements WorkerRef {
       // unconfigured install answers {configured: false} instead of 404.
       this.server.registerRoutes(new CloudSyncRoutes(this.dbManager, this.viewerSync));
       this.server.registerRoutes(new SyncRecoveryRoutes(this.dbManager));
-      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager));
+      this.observerRecoveryRunner = new ObserverRecoveryRunner({
+        dbManager: this.dbManager,
+        sessionManager: this.sessionManager,
+        generatorDeps: {
+          sessionManager: this.sessionManager,
+          sdkAgent: this.sdkAgent,
+          geminiAgent: this.geminiAgent,
+          openRouterAgent: this.openRouterAgent,
+          codexAgent: this.codexAgent,
+          openAICompatAgent: this.openAICompatAgent,
+          workerService: this,
+          completionHandler: this.completionHandler,
+          ensureGeneratorRunning: (sessionDbId, source) =>
+            this.sessionRoutes ? this.sessionRoutes.ensureGeneratorRunning(sessionDbId, source) : Promise.resolve(),
+          maybeSelfHealStaleClaudeSpawn: () => false,
+        },
+      });
+      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager, this.observerRecoveryRunner));
       logger.info('WORKER', 'CloudSyncRoutes registered');
       this.viewerSync.start();
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
@@ -1643,6 +1812,10 @@ export class WorkerService implements WorkerRef {
       if (!this.server.routesFinalized) {
         this.server.finalizeRoutes();
       }
+    } finally {
+      // Success, failure, or an early shutdown return all settle init: stop
+      // the minute-by-minute "still running" warnings with it.
+      this.stopInitWatchdog();
     }
   }
 
@@ -1784,6 +1957,8 @@ export class WorkerService implements WorkerRef {
         void this.deepSearchClient.close();
         this.workViewRoutes?.close();
         this.workViewRoutes = null;
+        this.observerRecoveryRunner?.abortAll();
+        this.observerRecoveryRunner = null;
         this.stopDeliverableReviewMaintenance?.();
         this.sharedWorkSync?.close();
         this.sharedWorkSync = null;
@@ -2175,6 +2350,11 @@ export async function main() {
       console.error(error instanceof Error ? error.message : 'Chat import failed.');
       process.exitCode = 1;
     }
+    return;
+  }
+  if (command === 'work-state-recover') {
+    const { runWorkStateRecoverCli } = await import('./recovery/cli.js');
+    process.exitCode = await runWorkStateRecoverCli(commandArgs);
     return;
   }
   if (command === 'messages') {

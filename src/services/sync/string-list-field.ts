@@ -1,5 +1,11 @@
 import { logger } from '../../utils/logger.js';
 
+/** Interpret a stored non-array list value for both indexing and upload. */
+export function decodeLegacyListValue(rawValue: string, parsed?: unknown): string[] {
+  const text = typeof parsed === 'string' ? parsed : rawValue;
+  return text.trim() ? [text] : [];
+}
+
 /**
  * Parse a stored observation `facts` or `concepts` column into the list
  * Chroma indexes. Columns outside the JSON-array contract (#3423: CJK text
@@ -27,10 +33,7 @@ export function parseStringListField(
         rowId,
         parsedType: typeof parsed,
       });
-      if (typeof parsed === 'string') {
-        return parsed.trim() ? [parsed] : [];
-      }
-      return rawValue.trim() ? [rawValue] : [];
+      return decodeLegacyListValue(rawValue, parsed);
     }
     return parsed.filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
   } catch (error) {
@@ -39,6 +42,6 @@ export function parseStringListField(
       rowId,
       errorName: error instanceof Error ? error.name : 'NonError',
     });
-    return rawValue.trim() ? [rawValue] : [];
+    return decodeLegacyListValue(rawValue);
   }
 }

@@ -1,13 +1,19 @@
 
 import { ChromaMcpManager } from './ChromaMcpManager.js';
 import { withinSearchBudget } from './chroma-search-budget.js';
+import { estimateBacklogRemaining, orderByBacklogRemaining, runBackfillSweep } from './backfill-scheduler.js';
 import {
   CHROMA_FACT_MODES,
+  CHROMA_INDEX_LAG_DEADLINE_MS,
+  CHROMA_INDEX_LAG_MAX_PROJECTS,
   ChromaSyncState,
   DEFAULT_CHROMA_FACT_MODE,
   parseChromaFactMode,
   ProjectWatermarks,
   type ChromaFactMode,
+  type ChromaIndexLag,
+  type ChromaIndexLagProject,
+  type DocKind,
   type PendingRowDelete,
 } from './ChromaSyncState.js';
 import { isQueuedChromaRowDelete, runOnChromaRowCleanupLane } from './chroma-row-cleanup.js';
@@ -435,6 +441,11 @@ function isSingleKeyClause(value: unknown, key: string): boolean {
 // One `IN (...)` per chunk keeps a large pending list under SQLite's bound
 // parameter limit (#4818).
 const PENDING_ID_QUERY_CHUNK_SIZE = 500;
+
+// Title-only lag scan page size: bounds the rows held per read; the scan
+// yields between pages so a deadline abort is never delayed by one huge
+// result set held in memory.
+const TITLE_ONLY_LAG_SCAN_PAGE_SIZE = 500;
 
 function selectRowsByIdChunks<T>(ids: number[], select: (placeholders: string, chunk: number[]) => T[]): T[] {
   const rows: T[] = [];
@@ -2742,6 +2753,14 @@ export class ChromaSync {
 
   /** Guard flag to prevent overlapping backfill runs from fire-and-forget callers. */
   private static backfillInProgress = false;
+  /**
+   * True while the sweep's one-time watermark bootstrap loop is running.
+   * State becomes readable (hasProjectState) as soon as the first project
+   * persists, but projects the loop has not reached yet have no entry:
+   * counting them from zero would report their whole rows as lag even
+   * though Chroma already holds them (see getIndexLag).
+   */
+  private static watermarkBootstrapInProgress = false;
 
   /**
    * Backfill every project that has indexable rows in SQLite (observations,
@@ -2827,8 +2846,13 @@ export class ChromaSync {
       to: configured
     });
     try {
-      if (await sync.isCollectionListed(chromaMcp)) {
+      const collectionExists = await sync.isCollectionListed(chromaMcp);
+      // The collection may already be gone while its saved indexing progress survives.
+      // Keep the rebuild pending before recording the new mode in either case.
+      if (collectionExists || ChromaSyncState.hasProjectState()) {
         ChromaSyncState.markAllForRebuild();
+      }
+      if (collectionExists) {
         try {
           await sync.deleteCollection(chromaMcp);
         } finally {
@@ -2847,22 +2871,17 @@ export class ChromaSync {
     }
   }
 
-  private static async sweepAllProjects(store: SessionStore, generation: number): Promise<boolean> {
-    const sync = new ChromaSync('claude-mem');
-    const completed: string[] = [];
-    const incomplete: string[] = [];
-
-    // The worker starts this sweep right after it begins to listen; let the
-    // requests that are already waiting run before the synchronous query.
-    await new Promise(resolve => setImmediate(resolve));
-
-    // Enumerate the union of projects across all three indexed tables
-    // (#4069): a project with only summaries or session-joined prompts —
-    // or an empty-string project — never appeared in the old
-    // observations-only list, so its rows were never backfill candidates.
-    // Each table is walked one distinct project at a time through its project
-    // index, so the cost follows the project count, not the row count (#6246).
-    const projects = store.db.prepare(`
+  /**
+   * Every project with rows in an indexed table. Shared by the sweep and the
+   * index-lag read so both walk the same project universe: a project with
+   * only summaries or session-joined prompts — or an empty-string project —
+   * is a backfill candidate too (#4069). Each table is walked one distinct
+   * project at a time through its project index, so the cost follows the
+   * project count, not the row count (#6246). Synchronous by design: the
+   * sweep's setImmediate yield stays in its caller, before this query.
+   */
+  private static discoverProjectsWithRows(store: SessionStore): string[] {
+    const rows = store.db.prepare(`
       WITH RECURSIVE
         observation_projects(project) AS (
           SELECT MIN(project) FROM observations
@@ -2892,28 +2911,235 @@ export class ChromaSync {
         WHERE s.project = p.project
       )
     `).all() as { project: string }[];
+    return rows.map(row => row.project);
+  }
+
+  /**
+   * Rows the next backfill would write, per project and kind, read-only
+   * (#3610 plan-22 step 2). Mirrors the sweep's selection exactly: the queue
+   * past each watermark, pending ids at or below it that still exist, and
+   * title-only observations the sweep has not requeued yet. Null before the
+   * one-time bootstrap recorded any state (a from-zero count would report the
+   * whole database while Chroma may already hold it), while that bootstrap
+   * is still running, and when the deadline passes between projects or
+   * scan pages (no partial figures). Never writes state: unlike the
+   * backfill it does not clear pending ids whose rows are gone. The
+   * snapshot is point-in-time but not transactional across kinds: the read
+   * yields between projects and between title-only scan pages, and
+   * concurrent writes between yields can move the total by a row or two.
+   */
+  async getIndexLag(store: SessionStore): Promise<ChromaIndexLag | null> {
+    if (!ChromaSyncState.hasProjectState()) return null;
+    // During the one-time bootstrap the state file exists (first project
+    // persisted) while later projects have no entry yet: their rows would
+    // be counted from zero and reported as lag even when Chroma already
+    // holds them. Suppress the read until the bootstrap loop finishes;
+    // genuinely new projects still count from zero afterwards.
+    if (ChromaSync.watermarkBootstrapInProgress) return null;
+    const deadline = Date.now() + CHROMA_INDEX_LAG_DEADLINE_MS;
+    const lagging: ChromaIndexLagProject[] = [];
+    let totalBehind = 0;
+    let firstProject = true;
+    for (const project of ChromaSync.discoverProjectsWithRows(store)) {
+      // Yield between projects (the sweep yields the same way before its
+      // synchronous discovery query) so a long multi-project lag read never
+      // monopolizes the event loop; the deadline is rechecked after each yield.
+      if (!firstProject) await new Promise(resolve => setImmediate(resolve));
+      firstProject = false;
+      if (Date.now() > deadline) return null;
+      const marks = ChromaSyncState.get(project);
+      const kinds: Partial<Record<DocKind, number>> = {};
+      let behind = 0;
+      for (const kind of ['observations', 'summaries', 'prompts'] as const) {
+        const watermark = marks.rebuildPending ? 0 : marks[kind];
+        const counted = await ChromaSync.countLagForKind(
+          store, project, kind, watermark, marks.pending?.[kind] ?? [], deadline);
+        if (!counted) return null;
+        const { count, countedIds } = counted;
+        let kindCount = count;
+        if (kind === 'observations' && !marks.rebuildPending && !marks.titleOnlyRequeued) {
+          const titleOnlyCount = await ChromaSync.countTitleOnlyLag(store, project, watermark, countedIds, deadline);
+          if (titleOnlyCount === null) return null;
+          kindCount += titleOnlyCount;
+        }
+        if (kindCount > 0) {
+          kinds[kind] = kindCount;
+          behind += kindCount;
+        }
+      }
+      if (behind > 0) {
+        lagging.push({ project, behind, kinds });
+        totalBehind += behind;
+      }
+    }
+    lagging.sort((a, b) => b.behind - a.behind
+      || (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+    const projects = lagging.slice(0, CHROMA_INDEX_LAG_MAX_PROJECTS);
+    return {
+      totalBehind,
+      projectCount: lagging.length,
+      projects,
+      truncatedProjectCount: lagging.length - projects.length,
+    };
+  }
+
+  /**
+   * One kind's lag for one project: rows past the watermark plus pending ids
+   * at or below it whose rows still exist under that project's predicate —
+   * the same existence check the backfill runs before clearing missing ids
+   * (#4818), minus the clearing. Pending ids past the watermark are already
+   * in the queue count and stay out of the existence check. Existence reads
+   * run in bounded chunks, yielding between chunks and rechecking the
+   * deadline per chunk; past the deadline the whole lag read aborts (null).
+   */
+  private static async countLagForKind(
+    store: SessionStore,
+    project: string,
+    kind: DocKind,
+    watermark: number,
+    pendingIds: number[],
+    deadline: number,
+  ): Promise<{ count: number; countedIds: Set<number> } | null> {
+    const queueCount = (sql: string): number =>
+      (store.db.prepare(sql).get(project, watermark) as { count: number }).count;
+    const atOrBelow = pendingIds.filter(id => id <= watermark);
+    const selectExistingPending = async (
+      sqlForChunk: (placeholders: string) => string,
+    ): Promise<Array<{ id: number }> | null> => {
+      const rows: Array<{ id: number }> = [];
+      for (let start = 0; start < atOrBelow.length; start += PENDING_ID_QUERY_CHUNK_SIZE) {
+        if (start > 0) await new Promise(resolve => setImmediate(resolve));
+        if (Date.now() > deadline) return null;
+        const chunk = atOrBelow.slice(start, start + PENDING_ID_QUERY_CHUNK_SIZE);
+        rows.push(...store.db.prepare(sqlForChunk(chunk.map(() => '?').join(', ')))
+          .all(project, ...chunk) as Array<{ id: number }>);
+      }
+      return rows;
+    };
+    let queued: number;
+    let pendingRows: Array<{ id: number }>;
+    if (kind === 'observations') {
+      queued = queueCount('SELECT COUNT(*) AS count FROM observations WHERE project = ? AND id > ?');
+      const existing = await selectExistingPending(placeholders => `
+          SELECT o.id
+          FROM observations o
+          WHERE o.project = ? AND o.id IN (${placeholders})
+          ORDER BY o.id ASC
+        `);
+      if (!existing) return null;
+      pendingRows = existing;
+    } else if (kind === 'summaries') {
+      queued = queueCount('SELECT COUNT(*) AS count FROM session_summaries WHERE project = ? AND id > ?');
+      const existing = await selectExistingPending(placeholders => `
+          SELECT ss.id
+          FROM session_summaries ss
+          WHERE ss.project = ? AND ss.id IN (${placeholders})
+          ORDER BY ss.id ASC
+        `);
+      if (!existing) return null;
+      pendingRows = existing;
+    } else {
+      queued = queueCount(`
+        SELECT COUNT(*) AS count
+        FROM user_prompts up
+        JOIN sdk_sessions s ON up.session_db_id = s.id
+        WHERE s.project = ? AND up.id > ?
+      `);
+      const existing = await selectExistingPending(placeholders => `
+          SELECT up.id
+          FROM user_prompts up
+          JOIN sdk_sessions s ON up.session_db_id = s.id
+          WHERE s.project = ? AND up.id IN (${placeholders})
+          ORDER BY up.id ASC
+        `);
+      if (!existing) return null;
+      pendingRows = existing;
+    }
+    const countedIds = new Set(pendingRows.map(row => row.id));
+    return { count: queued + pendingRows.length, countedIds };
+  }
+
+  /**
+   * Title-only observations at or below the watermark that the sweep would
+   * requeue, counted without requeueing them: the same candidate selection
+   * and in-memory filter as requeueTitleOnlyObservationsOnce — no SQL
+   * substitute, because the filter trims titles, excludes the 'Untitled'
+   * placeholder, falls back to the subtitle, and forgives malformed facts,
+   * none of which reduces to SQL. Ids already counted as pending are
+   * excluded: the bootstrap puts holes (title-only included) in pending
+   * without setting the requeued flag. The scan is paginated (bounded rows
+   * per read, a yield between pages, deadline rechecked per page): a legacy
+   * project whose rows are mostly title-only must neither hold every
+   * candidate in memory nor block the event loop past the deadline, which
+   * aborts the whole lag read (null) instead of returning partial figures.
+   */
+  private static async countTitleOnlyLag(
+    store: SessionStore,
+    project: string,
+    watermark: number,
+    countedIds: Set<number>,
+    deadline: number,
+  ): Promise<number | null> {
+    let counted = 0;
+    let lastId = 0;
+    for (;;) {
+      if (Date.now() > deadline) return null;
+      const candidates = store.db.prepare(`
+        SELECT id, title, subtitle, facts
+        FROM observations
+        WHERE project = ? AND id > ? AND id <= ?
+          AND COALESCE(narrative, '') = '' AND COALESCE(text, '') = ''
+        ORDER BY id ASC
+        LIMIT ${TITLE_ONLY_LAG_SCAN_PAGE_SIZE}
+      `).all(project, lastId, watermark) as Array<Pick<StoredObservation, 'id' | 'title' | 'subtitle' | 'facts'>>;
+      if (candidates.length === 0) break;
+      counted += candidates.filter(row => !countedIds.has(row.id)
+        && observationTitleText(row)
+        && parseStringListField(row.facts, 'facts', row.id).length === 0).length;
+      lastId = candidates[candidates.length - 1]!.id;
+      if (candidates.length < TITLE_ONLY_LAG_SCAN_PAGE_SIZE) break;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return counted;
+  }
+
+  private static async sweepAllProjects(store: SessionStore, generation: number): Promise<boolean> {
+    const sync = new ChromaSync('claude-mem');
+    const completed: string[] = [];
+    const incomplete: string[] = [];
+
+    // The worker starts this sweep right after it begins to listen; let the
+    // requests that are already waiting run before the synchronous query.
+    await new Promise(resolve => setImmediate(resolve));
+
+    const projects = ChromaSync.discoverProjectsWithRows(store);
 
     logger.info('CHROMA_SYNC', `Backfill check for ${projects.length} projects`);
 
     if (!ChromaSyncState.hasProjectState()) {
       logger.info('CHROMA_SYNC', 'Watermark cache missing — bootstrapping from Chroma (one-time)');
-      for (const { project } of projects) {
-        if (shutdownBegan()) {
-          logger.info('CHROMA_SYNC', 'Bootstrap stopped: worker shutdown began', { project });
-          return false;
-        }
-        try {
-          await sync.bootstrapWatermarksFromChroma(project, store);
-        } catch (error) {
+      ChromaSync.watermarkBootstrapInProgress = true;
+      try {
+        for (const project of projects) {
           if (shutdownBegan()) {
             logger.info('CHROMA_SYNC', 'Bootstrap stopped: worker shutdown began', { project });
             return false;
           }
-          logger.error('CHROMA_SYNC', `Bootstrap failed for project: ${project}`,
-            {}, error instanceof Error ? error : new Error(String(error)));
+          try {
+            await sync.bootstrapWatermarksFromChroma(project, store);
+          } catch (error) {
+            if (shutdownBegan()) {
+              logger.info('CHROMA_SYNC', 'Bootstrap stopped: worker shutdown began', { project });
+              return false;
+            }
+            logger.error('CHROMA_SYNC', `Bootstrap failed for project: ${project}`,
+              {}, error instanceof Error ? error : new Error(String(error)));
+          }
         }
+        logger.info('CHROMA_SYNC', 'Bootstrap complete — incremental backfills will use watermarks');
+      } finally {
+        ChromaSync.watermarkBootstrapInProgress = false;
       }
-      logger.info('CHROMA_SYNC', 'Bootstrap complete — incremental backfills will use watermarks');
     }
 
     // A committed delete records its cleanup before entering the cleanup lane.
@@ -2924,48 +3150,116 @@ export class ChromaSync {
     ChromaSync.pendingDeleteDrainRequested = false;
     await ChromaSync.runPendingRowDeleteDrain(store);
 
-    // Process projects in chunks of BACKFILL_CONCURRENCY_LIMIT to bound
-    // CPU/memory pressure from concurrent Chroma embedding operations.
-    // Each chunk runs its projects in parallel; we wait for the entire chunk
-    // before starting the next one. Simple and predictable — no semaphore
-    // overhead, no unbounded fan-out.
-    const concurrency = ChromaSync.BACKFILL_CONCURRENCY_LIMIT;
-    for (let i = 0; i < projects.length; i += concurrency) {
-      if (shutdownBegan()) {
-        logger.info('CHROMA_SYNC', 'Backfill sweep stopped: worker shutdown began', {
-          remainingProjects: projects.length - i
-        });
-        return false;
+    // Order projects by exact remaining backlog so a small project is not
+    // starved behind the largest one. The counts are computed once, before
+    // the pool starts; a project whose estimate fails is ordered last
+    // instead of blocking the sweep. Each count reuses the same project
+    // predicate as the corresponding backfill SELECT, plus `id > watermark`.
+    // A store that rejects the count statements makes estimation unavailable
+    // for every project; that must degrade to unordered planning, never to
+    // aborting the sweep.
+    const countStatements = (() => {
+      try {
+        return {
+          observations: store.db.prepare('SELECT COUNT(*) as count FROM observations WHERE project = ? AND id > ?'),
+          summaries: store.db.prepare('SELECT COUNT(*) as count FROM session_summaries WHERE project = ? AND id > ?'),
+          prompts: store.db.prepare(
+            'SELECT COUNT(*) as count FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id WHERE s.project = ? AND up.id > ?',
+          ),
+        };
+      } catch (error) {
+        logger.warn('CHROMA_SYNC', 'Backfill order estimate failed; ordering projects last', {},
+          error instanceof Error ? error : new Error(String(error)));
+        return null;
       }
-      if (ChromaSync.collectionGeneration !== generation) {
-        return false;
-      }
-
-      const chunk = projects.slice(i, i + concurrency);
-      const chunkResults = await Promise.allSettled(
-        chunk.map(({ project }) => sync.ensureBackfilled(project, store))
-      );
-
-      for (let j = 0; j < chunkResults.length; j++) {
-        const project = chunk[j].project;
-        const result = chunkResults[j];
-        if (result.status === 'rejected') {
-          incomplete.push(project);
-          const error = result.reason;
-          if (error instanceof Error) {
-            logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, {}, error);
-          } else {
-            logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, { error: String(error) });
-          }
-          // Continue to next chunk — don't let one failure stop others
-        } else if (result.value !== 'completed') {
-          // backfillKind already logged why it stopped; record the project
-          // so the sweep does not claim it finished (#4069).
-          incomplete.push(project);
-        } else {
-          completed.push(project);
+    })();
+    // Pending ids only count when their row still exists for this project;
+    // the backfill drops missing or moved rows without writing them.
+    const pendingExistingSql = {
+      observations: 'SELECT id FROM observations WHERE project = ? AND id IN',
+      summaries: 'SELECT id FROM session_summaries WHERE project = ? AND id IN',
+      prompts: 'SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id WHERE s.project = ? AND up.id IN',
+    };
+    const remaining = new Map<string, number>();
+    try {
+      for (const project of projects) {
+        if (!countStatements) {
+          remaining.set(project, Number.MAX_SAFE_INTEGER);
+          continue;
+        }
+        try {
+          remaining.set(project, estimateBacklogRemaining(ChromaSyncState.get(project), (kind, watermark) => {
+            const row = countStatements[kind].get(project, watermark) as { count: number };
+            return row.count;
+          }, (kind, ids) => selectRowsByIdChunks([...ids], (placeholders, chunk) =>
+            store.db.prepare(`${pendingExistingSql[kind]} (${placeholders})`).all(project, ...chunk) as Array<{ id: number }>).length));
+        } catch (error) {
+          logger.warn('CHROMA_SYNC', 'Backfill order estimate failed; ordering project last', { project },
+            error instanceof Error ? error : new Error(String(error)));
+          remaining.set(project, Number.MAX_SAFE_INTEGER);
         }
       }
+    } finally {
+      countStatements?.observations.finalize();
+      countStatements?.summaries.finalize();
+      countStatements?.prompts.finalize();
+    }
+    const ordered = orderByBacklogRemaining(projects, p => remaining.get(p)!, p => p);
+    logger.info('CHROMA_SYNC', 'Backfill order', {
+      projects: ordered.map(p => ({ project: p, remaining: remaining.get(p) })),
+    });
+
+    // Sliding window: a freed slot immediately pulls the next project in
+    // backlog order instead of waiting for the whole chunk. The bound stays
+    // BACKFILL_CONCURRENCY_LIMIT and the shared pacing turn still bounds
+    // CPU/memory pressure from concurrent Chroma embedding operations.
+    let stopReason: 'shutdown' | 'generation' | 'guard-error' | null = null;
+    let guardError: unknown = null;
+    const result = await runBackfillSweep(
+      ordered,
+      ChromaSync.BACKFILL_CONCURRENCY_LIMIT,
+      async (project) => (await sync.ensureBackfilled(project, store)) === 'completed' ? 'completed' : 'incomplete',
+      () => {
+        // Capture the stop reason at the moment of stopping; never re-read
+        // it after the in-flight projects drain.
+        try {
+          if (shutdownBegan()) { stopReason ??= 'shutdown'; return false; }
+          if (ChromaSync.collectionGeneration !== generation) { stopReason ??= 'generation'; return false; }
+          return true;
+        } catch (error) {
+          // The scheduler swallows a throwing shouldContinue without setting
+          // the caller's stop reason; capture it here so the stop branch can
+          // name the remaining projects instead of returning silently.
+          stopReason ??= 'guard-error';
+          guardError = error;
+          return false;
+        }
+      },
+      (project, error) => {
+        if (error instanceof Error) {
+          logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, {}, error);
+        } else {
+          logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, { error: String(error) });
+        }
+      },
+    );
+    completed.push(...result.completed);
+    incomplete.push(...result.incomplete);
+    if (result.stoppedEarly) {
+      // Same distinction as the chunk loop: shutdown (and a throwing guard)
+      // logged with the remaining projects; a generation mismatch returns
+      // silently (the rebuild log is emitted by the caller).
+      if (stopReason === 'guard-error') {
+        logger.warn('CHROMA_SYNC', 'Backfill sweep stopped: shouldContinue guard threw', {
+          remainingProjects: result.notStarted,
+          error: guardError instanceof Error ? guardError.message : String(guardError),
+        });
+      } else if (stopReason === 'shutdown') {
+        logger.info('CHROMA_SYNC', 'Backfill sweep stopped: worker shutdown began', {
+          remainingProjects: result.notStarted,
+        });
+      }
+      return false;
     }
 
     if (incomplete.length > 0) {

@@ -15,6 +15,7 @@ import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
+import { CHROMA_SEARCH_BUDGET_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
@@ -151,6 +152,9 @@ const JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json
 // Every worker request is bounded, so a hung worker can neither hold a hook
 // open nor pile up pending requests inside OpenCode's process (plan-23 step 2).
 const WORKER_REQUEST_TIMEOUT_MS = 5_000;
+// An explicit observation search must allow the full Chroma read budget plus
+// time for the worker's keyword fallback, like the MCP search tool.
+const WORKER_SEARCH_TIMEOUT_MS = CHROMA_SEARCH_BUDGET_MS + 10_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -199,11 +203,11 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   await postToWorker(fetchImpl, path, payload);
 }
 
-async function workerGetText(path: string): Promise<string | null> {
+async function workerGetText(path: string, timeoutMs = WORKER_REQUEST_TIMEOUT_MS): Promise<string | null> {
   try {
     const response = await fetch(`${WORKER_BASE_URL}${path}`, {
       headers: JSON_HEADERS,
-      signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       console.warn(`[claude-mem] Worker GET ${path} returned ${response.status}`);
@@ -603,9 +607,10 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       if (!query) return "Please provide a search query.";
       const text = await workerGetText(
         `/api/search/observations?query=${encodeURIComponent(query)}&limit=10`,
+        WORKER_SEARCH_TIMEOUT_MS,
       );
       if (!text) {
-        return "claude-mem worker is not running. Start it with: npx claude-mem start";
+        return "Memory search did not complete. Check the worker with: npx claude-mem status";
       }
       return parseSearchResponse(text, query);
     },

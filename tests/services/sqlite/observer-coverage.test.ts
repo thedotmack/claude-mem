@@ -2,10 +2,28 @@
 
 import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { runObserverCommand } from '../../../src/cli/observer-gaps.js';
+import { upsertToolUse } from '../../../src/services/sqlite/tool-uses.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../../src/shared/observer-work-policy.js';
 import { inspectSessionObserverCoverage, isToolUseCommitted, summarizeObserverGaps } from '../../../src/services/sqlite/observer-coverage.js';
+
+/** Run `claude-mem observer gaps --json ...` against a database file and return its parsed report. */
+async function observerGapsJson(args: string[], dbPath: string, settingsPath: string): Promise<any> {
+  const written: string[] = [];
+  const write = process.stdout.write;
+  process.stdout.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
+  try {
+    expect(await runObserverCommand('gaps', ['--json', ...args], { dbPath, settingsPath })).toBe(0);
+  } finally {
+    process.stdout.write = write;
+  }
+  return JSON.parse(written.join(''));
+}
 
 function insertToolUse(db: Database, row: Record<string, unknown>) {
   db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, agent_id, agent_type, observation_id, created_at, created_at_epoch)
@@ -28,6 +46,31 @@ function insertToolUse(db: Database, row: Record<string, unknown>) {
 }
 
 describe('observer-coverage', () => {
+  it('preserves response-only classification for large, empty and NUL-containing bodies', () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const nowMs = 1_700_000_600_000;
+      const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+      const settings = SettingsDefaultsManager.getAllDefaults();
+      const responses = [null, '', '\0', ' ', '0', 'large-result-'.repeat(100_000)];
+      for (const [index, response] of responses.entries()) {
+        insertToolUse(store.db, {
+          tool_use_id: `response-${index}`, content_session_id: 'response-only',
+          tool_input: null, tool_response: response, created_at_epoch: expiredMs,
+        });
+      }
+      const query = { platformSource: 'claude-code', contentSessionId: 'response-only', nowMs };
+      const expected = { committed: 0, pending: 0, policy_skipped: 0, source_incomplete: 2, unobserved_gap: 4 };
+      expect(inspectSessionObserverCoverage(store.db, settings, query).counts).toEqual(expected);
+      // Coverage also supports older databases without the session table.
+      store.db.exec('PRAGMA foreign_keys = OFF');
+      store.db.exec('DROP TABLE sdk_sessions');
+      expect(inspectSessionObserverCoverage(store.db, settings, query).counts).toEqual(expected);
+    } finally {
+      store.close();
+    }
+  });
+
   it('classifies every category accurately (private turns incl. NULL/stale session_db_id, bash JSON skip, excluded project/subagent/memory tools, source_incomplete, live in-flight >5m, limit/truncated) with zero payload leak', () => {
     const store = new SessionStore(':memory:');
     const nowMs = 1_700_000_600_000;
@@ -89,5 +132,49 @@ describe('observer-coverage', () => {
     expect(summarizeObserverGaps(emptyDb, settings, { nowMs }).unsupportedReason).toBe('missing_tool_uses_table');
     emptyDb.close();
     store.close();
+  });
+
+  it('counts only the gaps inside --since-ms and --project, not the rest of a session that has one row inside them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'observer-gaps-'));
+    try {
+      const dbPath = join(dir, 'claude-mem.db');
+      const settingsPath = join(dir, 'settings.json');
+      const now = Date.now();
+      const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+      const hourAgo = now - 60 * 60 * 1000;
+      const since = now - 24 * 60 * 60 * 1000;
+      const store = new SessionStore(dbPath);
+      const save = (toolUseId: string, contentSessionId: string, project: string, createdAtEpoch: number) => upsertToolUse(store.db, {
+        toolUseId, contentSessionId, project, platformSource: 'claude-code', toolName: 'Edit',
+        toolInput: '{"file_path":"a.ts"}', toolResponse: 'ok', promptNumber: 1, createdAtEpoch,
+      });
+      // One resumed conversation: a gap from last week, and one from the last hour.
+      save('tu-last-week', 'sess-resumed', 'proj-a', weekAgo);
+      save('tu-last-hour', 'sess-resumed', 'proj-a', hourAgo);
+      // The same conversation also ran a tool in another project.
+      save('tu-other-project', 'sess-resumed', 'proj-b', hourAgo);
+      store.close();
+
+      const all = await observerGapsJson([], dbPath, settingsPath);
+      expect(all.totalGapCount).toBe(3);
+      expect(all.sessions[0].earliestGapEpochMs).toBe(weekAgo);
+
+      const recent = await observerGapsJson(['--since-ms', String(since)], dbPath, settingsPath);
+      expect(recent.totalGapCount).toBe(2);
+      expect(recent.sessions).toHaveLength(1);
+      expect(recent.sessions[0].gapCount).toBe(2);
+      expect(recent.sessions[0].earliestGapEpochMs).toBe(hourAgo);
+
+      const projectA = await observerGapsJson(['--project', 'proj-a'], dbPath, settingsPath);
+      expect(projectA.totalGapCount).toBe(2);
+      expect(projectA.sessions[0].project).toBe('proj-a');
+      expect(projectA.sessions[0].earliestGapEpochMs).toBe(weekAgo);
+
+      const projectARecent = await observerGapsJson(['--project', 'proj-a', '--since-ms', String(since)], dbPath, settingsPath);
+      expect(projectARecent.totalGapCount).toBe(1);
+      expect(projectARecent.sessions[0].earliestGapEpochMs).toBe(hourAgo);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

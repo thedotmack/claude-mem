@@ -62,6 +62,12 @@ jobs:
       - name: Build (includes bundle-size guardrails)
         run: npm run build
 
+      # The build regenerates plugin/package.json's allowScripts from the
+      # allowlist; fail here if the manifests drift from it, before any artifact
+      # is published.
+      - name: Check the postinstall allowlist
+        run: npm run check:postinstall-allowlist
+
       - name: Provider import CLI and real-worker smoke
         run: python3 tests/fixtures/import-provider-smoke.py
 
@@ -469,6 +475,9 @@ jobs:
 
       # See note in the build job: no committed lockfile, so npm install.
       - name: Install dependencies
+        env:
+          # This CPU-only job uses the bundled ONNX runtime. Skip the CUDA download from NuGet.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: npm install --no-audit --no-fund
 
       - name: Verify Docker is available

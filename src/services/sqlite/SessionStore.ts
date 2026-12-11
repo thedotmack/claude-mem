@@ -6,8 +6,8 @@ import { logger } from '../../utils/logger.js';
 import { historyContentId, isHistoryMemorySessionOf } from '../history-import/content-id.js';
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
-import { projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
+import { foldSqliteProjectKey, projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { promptSearchProjectScopeSql, searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import {
@@ -219,6 +219,8 @@ interface SdkSessionDetailRow {
 export interface SessionCatalogRow {
   content_session_id: string;
   project: string;
+  /** Requested project when a whole-project merge brought this session into the page. */
+  merged_into_project?: string;
   platform_source: string;
   custom_title: string | null;
   /**
@@ -1545,6 +1547,13 @@ export class SessionStore {
       this.db.transaction(() => {
         this.db.run(newDdl);
         this.db.run(`INSERT INTO observations_new (${columnList}) SELECT ${columnList} FROM observations`);
+        // The copy records only surviving IDs, or zero when the table is empty.
+        this.db.run(`
+          UPDATE sqlite_sequence AS replacement SET seq = previous.seq
+          FROM sqlite_sequence AS previous
+          WHERE replacement.name = 'observations_new' AND previous.name = 'observations'
+            AND replacement.seq < previous.seq
+        `);
         this.db.run('DROP TABLE observations');
         this.db.run('ALTER TABLE observations_new RENAME TO observations');
         for (const sql of dependentSql) this.db.run(sql);
@@ -3491,7 +3500,7 @@ export class SessionStore {
   ): { sessions: SessionCatalogRow[]; hasMore: boolean } {
     const limit = Math.min(Math.max(Math.trunc(options.limit ?? SESSION_CATALOG_DEFAULT_LIMIT), 1), SESSION_CATALOG_MAX_LIMIT);
     const offset = Math.max(Math.trunc(options.offset ?? 0), 0);
-    let query = `
+    const query = `
       SELECT
         s.content_session_id,
         s.project,
@@ -3532,20 +3541,31 @@ export class SessionStore {
     `;
     const params: SQLQueryBindings[] = [OBSERVER_SESSIONS_PROJECT];
 
-    if (options.project) {
-      query += ' AND s.project COLLATE NOCASE = ?';
-      params.push(options.project);
-    }
+    let platformClause = '';
     if (options.platformSource) {
-      query += ` AND COALESCE(s.platform_source, '${DEFAULT_PLATFORM_SOURCE}') = ?`;
+      platformClause = ` AND COALESCE(s.platform_source, '${DEFAULT_PLATFORM_SOURCE}') = ?`;
       params.push(normalizePlatformSource(options.platformSource));
     }
 
+    const project = options.project;
+    const readPage = (): SessionCatalogRow[] => {
+      // Match whole merges on the same snapshot as the page. A NOCASE read
+      // omits the spelling scan so a single project still reads in index order.
+      const projectKeys = project ? projectReadKeys(this.db, [project], { includeStoredSpellings: false }) : [];
+      const scope = project ? projectScopeSql('s', projectKeys.length ? projectKeys : [project], { includeMerged: false }) : null;
+      const rows = this.db.prepare(`${query}${platformClause}${scope ? ` AND ${scope.sql}` : ''}
+        ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ? OFFSET ?
+      `).all(...params, ...(scope?.params ?? []), limit + 1, offset) as SessionCatalogRow[];
+      if (project && projectKeys.length > 1) {
+        const requested = foldSqliteProjectKey(project);
+        for (const row of rows) {
+          if (foldSqliteProjectKey(row.project) !== requested) row.merged_into_project = project;
+        }
+      }
+      return rows;
+    };
     // One row past the page tells whether older sessions follow it.
-    query += ' ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT ? OFFSET ?';
-    params.push(limit + 1, offset);
-
-    const rows = this.db.prepare(query).all(...params) as SessionCatalogRow[];
+    const rows = project ? this.db.transaction(readPage)() : readPage();
     return {
       sessions: rows.slice(0, limit).map(row => ({ ...row, first_prompt: sessionFirstPrompt(row.first_prompt) })),
       hasMore: rows.length > limit,
@@ -5220,7 +5240,7 @@ export class SessionStore {
     const additionalConditions: string[] = [];
     if (options.viewerSearch) additionalConditions.push(VISIBLE_USER_PROMPT_SQL);
 
-    const scope = searchProjectScopeSql('s', options, { includeMerged: false });
+    const scope = promptSearchProjectScopeSql(this.db, options);
     if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
@@ -5284,7 +5304,9 @@ export class SessionStore {
     for (const source of sources) {
       const conditions: string[] = [];
       const params: Array<string | number> = [];
-      const scope = searchProjectScopeSql(source.alias, options, { includeMerged: source.includeMerged });
+      const scope = source.includeMerged
+        ? searchProjectScopeSql(source.alias, options, { includeMerged: true })
+        : promptSearchProjectScopeSql(this.db, options);
       if (scope) {
         conditions.push(scope.sql);
         params.push(...scope.params);

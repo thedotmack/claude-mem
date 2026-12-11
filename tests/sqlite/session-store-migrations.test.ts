@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
@@ -981,38 +981,118 @@ describe('SessionStore migrations', () => {
 });
 
 describe('legacy observations type CHECK', () => {
-  it('removes the constraint without losing rows or indexes', () => {
-    const db = new Database(':memory:');
-    try {
-      db.run(`CREATE TABLE schema_versions (id INTEGER PRIMARY KEY, version INTEGER UNIQUE NOT NULL, applied_at TEXT NOT NULL)`);
-      db.run(`INSERT INTO schema_versions (version, applied_at) VALUES (78, 'now')`);
-      db.run(`CREATE TABLE observations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        memory_session_id TEXT NOT NULL,
-        project TEXT NOT NULL,
-        text TEXT NOT NULL,
-        type TEXT NOT NULL CHECK(type IN ('decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change')),
-        created_at TEXT NOT NULL,
-        created_at_epoch INTEGER NOT NULL
-      )`);
-      db.run('CREATE INDEX idx_observations_type ON observations(type)');
-      db.prepare(`INSERT INTO observations (memory_session_id, project, text, type, created_at, created_at_epoch)
-        VALUES ('s', 'p', 'existing', 'discovery', 'now', 0)`).run();
+  let db: Database;
 
-      const store = { db } as unknown as InstanceType<typeof SessionStore>;
-      (SessionStore.prototype as unknown as {
-        ensureObservationsTypeCheckRemoved(): void;
-      }).ensureObservationsTypeCheckRemoved.call(store);
+  function observationsDdl(): string {
+    return db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name = 'observations'").get()!.sql;
+  }
 
-      const ddl = (db.query("SELECT sql FROM sqlite_master WHERE name = 'observations'").get() as { sql: string }).sql;
-      expect(ddl).not.toContain('CHECK');
-      expect(db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_observations_type'").get()).toBeTruthy();
-      db.prepare(`INSERT INTO observations (memory_session_id, project, text, type, created_at, created_at_epoch)
-        VALUES ('s', 'p', 'new', 'security_note', 'now', 1)`).run();
-      expect((db.query('SELECT count(*) AS n FROM observations').get() as { n: number }).n).toBe(2);
-      expect((db.query('SELECT version FROM schema_versions WHERE version = 79').get() as { version: number }).version).toBe(79);
-    } finally {
-      db.close();
-    }
+  function insertObservation(title: string, type = 'discovery'): number {
+    const [row] = db.query<{ id: number }, [string, string]>(`
+      INSERT INTO observations (memory_session_id, project, text, title, type, created_at, created_at_epoch)
+      VALUES ('s', 'p', 'body', ?, ?, 'now', 0)
+      RETURNING id
+    `).all(title, type);
+    return row.id;
+  }
+
+  function rejectV79Stamp(): void {
+    db.run(`CREATE TRIGGER reject_v79 BEFORE INSERT ON schema_versions
+      WHEN new.version = 79 BEGIN SELECT RAISE(ABORT, 'reject v79 stamp'); END`);
+  }
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+    const store = new SessionStore(db);
+    const sessionId = store.createSDKSession('content-v79', 'p', 'prompt');
+    store.updateMemorySessionId(sessionId, 's');
+
+    // Restore the pre-v79 CHECK before issuing any observation IDs.
+    const legacyDdl = observationsDdl().replace('type TEXT NOT NULL',
+      "type TEXT NOT NULL CHECK(type IN ('decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change'))");
+    expect(legacyDdl).toContain('CHECK');
+    const dependents = db.query<{ sql: string }, []>(`
+      SELECT sql FROM sqlite_master WHERE tbl_name = 'observations' AND type IN ('index', 'trigger') AND sql IS NOT NULL
+    `).all();
+    db.run('DROP TABLE observations');
+    db.run(legacyDdl);
+    for (const { sql } of dependents) db.run(sql);
+    db.run('DELETE FROM schema_versions WHERE version = 79');
+  });
+
+  afterEach(() => db.close());
+
+  it('does not reuse deleted observation IDs after v79', () => {
+    const kept = insertObservation('kept');
+    insertObservation('deleted first');
+    const lastIssued = insertObservation('deleted last');
+    db.run('DELETE FROM observations WHERE id > ?', [kept]);
+
+    const store = new SessionStore(db);
+    const next = store.storeObservation('s', 'p', {
+      type: 'security_note', title: 'new', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    });
+    expect(next.id).toBe(lastIssued + 1);
+    expect(store.getObservationById(lastIssued)).toBeNull();
+    expect(store.getObservationById(kept)?.title).toBe('kept');
+  });
+
+  it('removes the constraint without losing rows, indexes or ID order when nothing was deleted', () => {
+    const kept = insertObservation('existing');
+    new SessionStore(db);
+
+    expect(observationsDdl()).not.toContain('CHECK');
+    expect(db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_observations_type'").get()).toBeTruthy();
+    expect(insertObservation('new', 'security_note')).toBe(kept + 1);
+    expect(db.query('SELECT id, title FROM observations ORDER BY id').all()).toEqual([
+      { id: kept, title: 'existing' }, { id: kept + 1, title: 'new' },
+    ]);
+    expect(db.query('SELECT version FROM schema_versions WHERE version = 79').get()).toEqual({ version: 79 });
+  });
+
+  it('skips v79 when it is already recorded', () => {
+    new SessionStore(db);
+    const lastIssued = insertObservation('deleted');
+    db.run('DELETE FROM observations');
+    const ddl = observationsDdl();
+    rejectV79Stamp();
+
+    new SessionStore(db);
+
+    expect(observationsDdl()).toBe(ddl);
+    expect(insertObservation('new', 'security_note')).toBe(lastIssued + 1);
+  });
+
+  it('starts at ID 1 when observations has never issued an ID', () => {
+    new SessionStore(db);
+    expect(insertObservation('first', 'security_note')).toBe(1);
+  });
+
+  it('retains the observation ID counter when all rows were deleted before v79', () => {
+    const lastIssued = insertObservation('deleted');
+    db.run('DELETE FROM observations');
+
+    new SessionStore(db);
+
+    expect(insertObservation('new', 'security_note')).toBe(lastIssued + 1);
+  });
+
+  it('rolls back the observations rebuild and its ID counter if recording v79 fails', () => {
+    const kept = insertObservation('kept');
+    const lastIssued = insertObservation('deleted');
+    db.run('DELETE FROM observations WHERE id = ?', [lastIssued]);
+    const ddl = observationsDdl();
+    rejectV79Stamp();
+
+    expect(() => new SessionStore(db)).toThrow('reject v79 stamp');
+
+    expect(observationsDdl()).toBe(ddl);
+    expect(db.query("SELECT name FROM sqlite_master WHERE name = 'observations_new'").get()).toBeNull();
+    expect(db.query('SELECT id, title FROM observations').all()).toEqual([{ id: kept, title: 'kept' }]);
+    expect(db.query("SELECT name, seq FROM sqlite_sequence WHERE name IN ('observations', 'observations_new')").all())
+      .toEqual([{ name: 'observations', seq: lastIssued }]);
+    expect(db.query('SELECT version FROM schema_versions WHERE version = 79').get()).toBeNull();
+    expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
   });
 });

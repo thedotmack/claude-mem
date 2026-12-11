@@ -10,8 +10,10 @@ import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { ClaudeProvider } from '../../src/services/worker/ClaudeProvider.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 import type { SessionManager } from '../../src/services/worker/SessionManager.js';
-import type { ActiveSession } from '../../src/services/worker-types.js';
+import type { ActiveSession, PendingMessageWithId } from '../../src/services/worker-types.js';
 import { observationFieldMaxChars } from '../../src/services/worker/context-window.js';
+import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
+import { TransientRecoveryQueue } from '../../src/services/worker/session/TransientRecoveryQueue.js';
 
 const SETTING = 'CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE';
 
@@ -70,6 +72,36 @@ function sessionManagerHolding(events: QueuedMessage[]): SessionManager {
     confirmClaimedMessages: mock(() => Promise.resolve(0)),
     resetProcessingToPending: mock(() => Promise.resolve(0)),
   } as unknown as SessionManager;
+}
+
+/**
+ * A transient recovery session reads only its isolated queue. Any live
+ * SessionManager read fails the test instead of silently sharing live state.
+ */
+function transientHarness(events: QueuedMessage[], maxPaidSends = 5): {
+  session: ActiveSession;
+  queue: TransientRecoveryQueue;
+  sessionManager: SessionManager;
+} {
+  const queue = new TransientRecoveryQueue(events.map((event, i) => ({
+    ...event,
+    _persistentId: i + 1,
+    _originalTimestamp: 1_000 + i,
+  })) as PendingMessageWithId[]);
+  const sessionManager = {
+    getMessageIterator: mock(() => { throw new Error('live iterator must not be used'); }),
+    claimNextObservation: mock(() => { throw new Error('live claim must not be used'); }),
+    getClaimedMessages: mock(() => []),
+    confirmClaimedMessages: mock(async () => 0),
+    resetProcessingToPending: mock(async () => 0),
+    clearPendingForSession: mock(async () => 0),
+  } as unknown as SessionManager;
+  const session = makeSession();
+  session.isTransientRecovery = true;
+  session.transientMessageSource = queue;
+  session.fixedPaidSendBudget = new PaidSendBudget(0, maxPaidSends);
+  queue.attachSession(session);
+  return { session, queue, sessionManager };
 }
 
 const files = (n: number) => Array.from({ length: n }, (_, i) => `src/file-${i}.ts`);
@@ -202,5 +234,78 @@ describe('Claude observer batches queued events', () => {
     expect(prompts.reduce((n, p) => n + eventsIn(p), 0)).toBe(6);
     // The first prompt also carries the init prompt; the rest are batches alone.
     for (const p of prompts.slice(1)) expect(p.length).toBeLessThanOrEqual(2 * cap);
+  });
+
+  it('reads a transient recovery queue without touching live SessionManager state', async () => {
+    delete process.env[SETTING];
+    const { session, sessionManager } = transientHarness([readEvent('old.ts')]);
+    const provider = new ClaudeProvider(dbManager, sessionManager) as any;
+    const prompts: string[] = [];
+    const generator = provider.createMessageGenerator(
+      session, { lastCwd: undefined }, { current: null }, undefined, undefined, answeringPacer,
+    );
+
+    for await (const message of generator) prompts.push(String(message.message.content));
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('old.ts');
+    expect(sessionManager.getMessageIterator).not.toHaveBeenCalled();
+    expect(sessionManager.claimNextObservation).not.toHaveBeenCalled();
+    expect(sessionManager.resetProcessingToPending).not.toHaveBeenCalled();
+    expect(sessionManager.clearPendingForSession).not.toHaveBeenCalled();
+  });
+
+  it('counts a bare init request against the transient run budget', async () => {
+    const previousBare = process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'true';
+    try {
+      const { session } = transientHarness([readEvent('after-init.ts')], 1);
+      const provider = new ClaudeProvider(dbManager, sessionManagerHolding([])) as any;
+      const prompts: string[] = [];
+      const generator = provider.createMessageGenerator(
+        session, { lastCwd: undefined }, { current: null }, undefined, undefined, answeringPacer,
+      );
+
+      for await (const message of generator) prompts.push(String(message.message.content));
+
+      expect(prompts).toHaveLength(1);
+      expect(session.fixedPaidSendBudget?.spentPaidSends).toBe(1);
+      expect(prompts[0]).not.toContain('after-init.ts');
+    } finally {
+      if (previousBare === undefined) delete process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS;
+      else process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = previousBare;
+    }
+  });
+
+  it('counts one paid send when a transient prompt stalls after the pre-send charge', async () => {
+    const { session } = transientHarness([readEvent('stall.ts')], 2);
+    const provider = new ClaudeProvider(dbManager, sessionManagerHolding([])) as any;
+    const stallingPacer = { mark: () => 0, waitForAnswer: async () => 'stalled' as const };
+    const generator = provider.createMessageGenerator(
+      session, { lastCwd: undefined }, { current: null }, undefined, undefined, stallingPacer,
+    );
+
+    for await (const _message of generator) { /* drain until the stall aborts the run */ }
+
+    expect(session.fixedPaidSendBudget?.spentPaidSends).toBe(1);
+  });
+
+  it('counts a transient field-condensation request against the run budget', async () => {
+    const { session, sessionManager } = transientHarness([], 1);
+    const provider = new ClaudeProvider(dbManager, sessionManager) as any;
+    const runSpy = spyOn(provider, 'runStandaloneObserverPrompt')
+      .mockResolvedValue({ text: 'condensed', stopReason: 'end_turn' });
+
+    const first = await provider.compressField(
+      'long text', 10, session, 'model', '/claude', new AbortController().signal,
+    );
+    expect(first).toEqual({ text: 'condensed', truncated: false });
+    expect(session.fixedPaidSendBudget?.spentPaidSends).toBe(1);
+
+    const second = await provider.compressField(
+      'long text', 10, session, 'model', '/claude', new AbortController().signal,
+    );
+    expect(second).toBeNull();
+    expect(runSpy).toHaveBeenCalledTimes(1);
   });
 });

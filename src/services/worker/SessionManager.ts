@@ -1,6 +1,6 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
-import { redactForLog } from '../../utils/redaction.js';
+import { logSafeToolSummary } from '../../utils/tag-stripping.js';
 import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
 import { getSdkProcessForSession, ensureSdkProcessExit, getParkedSlotWaiterCount } from '../../supervisor/process-registry.js';
@@ -347,6 +347,17 @@ export class SessionManager {
     this.telegramWrapupFormatter = formatter;
   }
 
+  /**
+   * Note the account a live session exports (#6996). No session is created
+   * here: callers run after queueObservation/queueSummarize or an explicit
+   * initializeSession, so a missing entry only means the event was skipped
+   * before it could carry work.
+   */
+  setObserverClaudeConfigDir(sessionDbId: number, configDir: string | null): void {
+    const session = this.sessions.get(sessionDbId);
+    if (session) session.observerClaudeConfigDir = configDir;
+  }
+
   initializeSession(
     sessionDbId: number,
     currentUserPrompt?: string,
@@ -610,7 +621,7 @@ export class SessionManager {
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);
     const queueDepth = this.buffer.getPendingCount(sessionDbId);
-    const toolSummary = redactForLog(logger.formatTool(data.tool_name, data.tool_input));
+    const toolSummary = logSafeToolSummary(data.tool_name, data.tool_input);
     if (messageId === 0) {
       logger.debug('QUEUE', `SKIPPED_DUPLICATE_OR_LIMIT | sessionDbId=${sessionDbId} | type=observation | tool=${toolSummary} | toolUseId=${data.toolUseId ?? 'null'} | depth=${queueDepth}`, {
         sessionId: sessionDbId

@@ -17,6 +17,7 @@ import {
   clearStaleMarker,
   resolveClaudeCredentialProfile,
   resolveEffectiveClaudeConfigDir,
+  resolveSessionClaudeCredentialProfile,
   type ClaudeCredentialProfile,
   type OAuthTokenResult,
 } from './oauth-token.js';
@@ -47,6 +48,53 @@ export function credentialProfileKey(profile: ClaudeCredentialProfile): string {
 export function resolveConfigDirProfileKey(): string {
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
   return credentialProfileKey(resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR));
+}
+
+/**
+ * Non-reversible identity of the credential the next Claude spawn would bill.
+ * The config-dir profile alone cannot tell a subscription login from an API
+ * key, nor two keys in ~/.claude-mem/.env apart, so a quota breaker armed on
+ * one credential must also be scoped by this. The same 8-hex sha256 prefix as
+ * credentialProfileKey keeps the secret out of quota-cooldown.json and
+ * /api/health.
+ */
+export interface ClaudeCredentialIdentity {
+  /** The primary credential a normal Claude run bills. */
+  key: string;
+  /** The configured quota-fallback credential (ANTHROPIC_FALLBACK_API_KEY), when set. */
+  fallbackKey: string | null;
+}
+
+function fingerprintCredential(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+export function resolveClaudeCredentialIdentity(): ClaudeCredentialIdentity {
+  const env = loadClaudeMemEnv();
+  const apiKey = env.ANTHROPIC_API_KEY?.trim();
+  const authToken = env.ANTHROPIC_AUTH_TOKEN?.trim();
+  const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
+  const fallbackKey = env.ANTHROPIC_FALLBACK_API_KEY?.trim();
+  const oauthToken = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  // Same precedence as buildIsolatedEnvWithFreshOAuth: ANTHROPIC_BASE_URL
+  // decides first, so two gateways sharing one key, or a gateway and direct
+  // Anthropic, are different accounts. The fallback key is never used under a
+  // gateway, so it is no part of a gateway identity.
+  let key: string;
+  if (baseUrl) key = `gateway#${fingerprintCredential(`${baseUrl}\0${apiKey ?? ''}\0${authToken ?? ''}`)}`;
+  else if (apiKey) key = `api-key#${fingerprintCredential(apiKey)}`;
+  else if (authToken) key = `auth-token#${fingerprintCredential(authToken)}`;
+  else if (oauthToken) key = `subscription#${fingerprintCredential(oauthToken)}`;
+  else key = 'subscription';
+  return {
+    key,
+    fallbackKey: fallbackKey && !baseUrl ? `api-key#${fingerprintCredential(fallbackKey)}` : null,
+  };
+}
+
+/** The quota key for a session-scoped observer account (null = default profile). */
+export function resolveSessionConfigDirProfileKey(configDir: string | null): string {
+  return credentialProfileKey(resolveSessionClaudeCredentialProfile(configDir));
 }
 
 // Resolved lazily so tests (and any rare runtime path-overrides) can target a
@@ -299,7 +347,20 @@ function applyMissingProxyEnvFromClaudeSettings(isolatedEnv: Record<string, stri
   }
 }
 
-export function buildIsolatedEnv(includeCredentials: boolean = true): Record<string, string> {
+export interface IsolatedEnvOptions {
+  /**
+   * The observer's account comes from the observed session rather than the
+   * worker-wide setting (`CLAUDE_MEM_OBSERVER_ACCOUNT=session`). `null` is the
+   * session's bare default profile; a string is its exported CLAUDE_CONFIG_DIR.
+   * Omitting the property keeps the worker-wide setting.
+   */
+  sessionConfigDir?: string | null;
+}
+
+export function buildIsolatedEnv(
+  includeCredentials: boolean = true,
+  options: IsolatedEnvOptions = {},
+): Record<string, string> {
   const isolatedEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !BLOCKED_ENV_VARS.includes(key)) {
@@ -330,7 +391,9 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
   // MARKETPLACE_ROOT, which stay derived solely from
   // process.env.CLAUDE_CONFIG_DIR at module load.
   const configDirSettings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  const { configDir, explicitConfigDir } = resolveClaudeCredentialProfile(configDirSettings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
+  const { configDir, explicitConfigDir } = Object.prototype.hasOwnProperty.call(options, 'sessionConfigDir')
+    ? resolveSessionClaudeCredentialProfile(options.sessionConfigDir ?? null)
+    : resolveClaudeCredentialProfile(configDirSettings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
   // After the process.env copy, so a proxy the worker already has wins.
   applyMissingProxyEnvFromClaudeSettings(isolatedEnv, configDir);
   if (explicitConfigDir) {
@@ -360,6 +423,9 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
     // capture keeps working across token rotations; if the stored login
     // itself expires, the stale-login marker surfaces it as usual.
     const transcriptConfigDir = configDirSettings.CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR?.trim();
+    // A session-scoped default profile still honors the transcript-only
+    // setting: credentials stay on the bare login, and the child receives a
+    // fresh token, so only the transcript location moves.
     if (transcriptConfigDir) {
       // Same normalization the sister setting goes through
       // (resolveEffectiveClaudeConfigDir): trim → tilde expansion →
@@ -445,10 +511,7 @@ export async function buildIsolatedEnvWithFreshOAuth(
    * Either keeps the primary credential when the other one is missing, and
    * both are ignored under ANTHROPIC_BASE_URL.
    */
-  {
-    standIn,
-    onUnusableLogin,
-  }: {
+  options: {
     standIn?: ClaudeCredential;
     /**
      * Called with the reason when this spawn leaves the child no login it can
@@ -457,9 +520,16 @@ export async function buildIsolatedEnvWithFreshOAuth(
      * run, so a "Not logged in" reply can be explained per session.
      */
     onUnusableLogin?: (reason: string) => void;
+    /** Per-session observer account; see IsolatedEnvOptions.sessionConfigDir. */
+    sessionConfigDir?: string | null;
   } = {},
 ): Promise<Record<string, string>> {
-  const isolatedEnv = buildIsolatedEnv(includeCredentials);
+  const { standIn, onUnusableLogin, sessionConfigDir } = options;
+  const hasSessionConfigDir = Object.prototype.hasOwnProperty.call(options, 'sessionConfigDir');
+  const isolatedEnv = buildIsolatedEnv(
+    includeCredentials,
+    hasSessionConfigDir ? { sessionConfigDir: sessionConfigDir ?? null } : {},
+  );
 
   // Defensive: ensure no parent-process OAuth token survives this path even
   // if BLOCKED_ENV_VARS is bypassed. Issue #2215.
@@ -540,9 +610,15 @@ export async function buildIsolatedEnvWithFreshOAuth(
     );
   }
 
+  const credentialProfile = hasSessionConfigDir
+    ? resolveSessionClaudeCredentialProfile(sessionConfigDir ?? null)
+    : resolveClaudeCredentialProfile(
+        SettingsDefaultsManager.loadFromFile(paths.settings()).CLAUDE_MEM_CLAUDE_CONFIG_DIR,
+      );
+
   let result: OAuthTokenResult;
   try {
-    result = await readClaudeOAuthToken();
+    result = await readClaudeOAuthToken(undefined, credentialProfile);
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     logger.warn('OAUTH', 'OAuth token read failed unexpectedly; proceeding without token', {}, err);

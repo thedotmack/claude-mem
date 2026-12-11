@@ -17,6 +17,7 @@ mock.module('../../src/services/worker/http/middleware.js', () => ({
 
 import { Server } from '../../src/services/server/Server.js';
 import type { ServerOptions } from '../../src/services/server/Server.js';
+import type { ChromaIndexLag } from '../../src/services/sync/ChromaSyncState.js';
 import { WorkerService } from '../../src/services/worker-service.js';
 import {
   recordDependencyStatus,
@@ -26,6 +27,13 @@ import { listenOnEphemeralPort } from '../helpers/ephemeral-port.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
 const serialIt = it.serial;
+
+const lagFixture: ChromaIndexLag = {
+  totalBehind: 6,
+  projectCount: 1,
+  projects: [{ project: 'A', behind: 6, kinds: { observations: 3, prompts: 3 } }],
+  truncatedProjectCount: 0,
+};
 
 describe('Worker API Endpoints Integration', () => {
   let server: Server;
@@ -207,6 +215,48 @@ describe('Worker API Endpoints Integration', () => {
         dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
         prewarm: { consecutiveFailures: 0, state: 'ok' },
       });
+    });
+
+    serialIt('admin doctor exposes indexLag alongside the crash state', async () => {
+      mockOptions.getChromaIndexLag = () => lagFixture;
+
+      server = new Server(mockOptions);
+      testPort = await listenOnEphemeralPort(server);
+
+      const response = await fetch(`http://127.0.0.1:${testPort}/api/admin/doctor`);
+      expect(response.status).toBe(200);
+
+      const body = await response.json();
+      expect(body.health.chroma.indexLag).toEqual(lagFixture);
+      expect(body.health.chroma.count).toBeDefined();
+    });
+
+    serialIt('admin doctor emits a lag-only chroma block when no crash state is provided', async () => {
+      mockOptions.getChromaCrashState = undefined;
+      mockOptions.getChromaIndexLag = () => lagFixture;
+
+      server = new Server(mockOptions);
+      testPort = await listenOnEphemeralPort(server);
+
+      const response = await fetch(`http://127.0.0.1:${testPort}/api/admin/doctor`);
+      expect(response.status).toBe(200);
+
+      const body = await response.json();
+      expect(body.health.chroma).toEqual({ indexLag: lagFixture });
+    });
+
+    serialIt('a throwing lag provider yields 200 without indexLag, other blocks intact', async () => {
+      mockOptions.getChromaIndexLag = () => { throw new Error('db gone'); };
+
+      server = new Server(mockOptions);
+      testPort = await listenOnEphemeralPort(server);
+
+      const response = await fetch(`http://127.0.0.1:${testPort}/api/admin/doctor`);
+      expect(response.status).toBe(200);
+
+      const body = await response.json();
+      expect(body.health.chroma.count).toBeDefined();
+      expect(body.health.chroma.indexLag).toBeUndefined();
     });
 
     describe('404 Not Found', () => {

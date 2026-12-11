@@ -42,6 +42,7 @@ import {
   type AutoUpdateStateFileRead,
 } from '../../services/auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/auto-update-switch-readers.js';
+import { clampRetryAt } from '../../services/auto-update/auto-update-retry.js';
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
 import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
@@ -96,6 +97,8 @@ import {
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
+import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
+import type { ChromaIndexLag, ChromaIndexLagProject, DocKind } from '../../services/sync/ChromaSyncState.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -236,6 +239,107 @@ export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<Worker
   }
 }
 
+const INDEX_LAG_KINDS = ['observations', 'summaries', 'prompts'] as const;
+
+/**
+ * Most projects one lag payload may list: mirrors the producer cap
+ * (CHROMA_INDEX_LAG_MAX_PROJECTS in ChromaSyncState), duplicated as a literal
+ * so this CLI guard stays independent of the worker's sync modules. Anything
+ * past the cap arrives as a count, never as more rows to parse.
+ */
+const INDEX_LAG_MAX_LISTED_PROJECTS = 10;
+
+/**
+ * Longest project name printed in the lag detail, in characters. A project
+ * name comes from a directory name and can be pathological; one detail line
+ * stays one readable line, with an ellipsis marking the cut.
+ */
+const INDEX_LAG_PROJECT_NAME_MAX_CHARS = 80;
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+    && Number.isInteger(value) && value >= 0;
+}
+
+function parseChromaIndexLagProject(value: unknown): ChromaIndexLagProject | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.project !== 'string') return null;
+  if (!isNonNegativeInteger(entry.behind) || entry.behind < 1) return null;
+  if (!entry.kinds || typeof entry.kinds !== 'object' || Array.isArray(entry.kinds)) return null;
+  const kinds: Partial<Record<DocKind, number>> = {};
+  let kindsSum = 0;
+  for (const [kind, count] of Object.entries(entry.kinds)) {
+    if (!(INDEX_LAG_KINDS as readonly string[]).includes(kind) || !isNonNegativeInteger(count)) return null;
+    kinds[kind as DocKind] = count;
+    kindsSum += count;
+  }
+  if (entry.behind !== kindsSum) return null;
+  return { project: entry.project, behind: entry.behind, kinds };
+}
+
+/**
+ * Coherence guard for `health.chroma.indexLag`, independent of the crash-state
+ * guard: the lag can ride a payload with no crash state at all, and a crash
+ * payload from an older worker carries no lag. Any internal inconsistency —
+ * counts that do not add up, a listed project with nothing behind it, a
+ * truncation claim the totals contradict — rejects the whole lag (null)
+ * rather than rendering wrong figures. Never throws.
+ */
+export function parseChromaIndexLag(value: unknown): ChromaIndexLag | null {
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const lag = value as Record<string, unknown>;
+    if (!isNonNegativeInteger(lag.totalBehind)
+      || !isNonNegativeInteger(lag.projectCount)
+      || !isNonNegativeInteger(lag.truncatedProjectCount)
+      || !Array.isArray(lag.projects)
+      || lag.projects.length > INDEX_LAG_MAX_LISTED_PROJECTS) return null;
+    const projects: ChromaIndexLagProject[] = [];
+    for (const entry of lag.projects) {
+      const project = parseChromaIndexLagProject(entry);
+      if (!project) return null;
+      projects.push(project);
+    }
+    if (lag.projectCount !== projects.length + lag.truncatedProjectCount) return null;
+    if (lag.totalBehind > 0 && projects.length === 0) return null;
+    const listedBehind = projects.reduce((sum, project) => sum + project.behind, 0);
+    if (lag.truncatedProjectCount === 0 && lag.totalBehind !== listedBehind) return null;
+    if (lag.truncatedProjectCount > 0 && lag.totalBehind <= listedBehind) return null;
+    return {
+      totalBehind: lag.totalBehind,
+      projectCount: lag.projectCount,
+      projects,
+      truncatedProjectCount: lag.truncatedProjectCount,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Project name as printed in one detail line: control characters removed (a
+ * newline would forge continuation lines in doctor's aligned output, and
+ * escape bytes belong to a terminal, not a diagnostic), length capped, and
+ * the valid empty project name shown as (empty) instead of vanishing.
+ */
+function displayIndexLagProjectName(project: string): string {
+  const cleaned = project.replace(/[\u0000-\u001f\u007f]/g, '');
+  if (cleaned === '') return '(empty)';
+  return cleaned.length > INDEX_LAG_PROJECT_NAME_MAX_CHARS
+    ? `${cleaned.slice(0, INDEX_LAG_PROJECT_NAME_MAX_CHARS)}…`
+    : cleaned;
+}
+
+function describeIndexLagKinds(project: ChromaIndexLagProject): string {
+  return INDEX_LAG_KINDS
+    .flatMap(kind => {
+      const count = project.kinds[kind];
+      return count ? [`${kind}: ${count}`] : [];
+    })
+    .join(', ');
+}
+
 /**
  * Warn rows from the `health.chroma` block. These are optional: a missing or
  * malformed payload yields no rows and never changes the worker's own status.
@@ -243,7 +347,24 @@ export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<Worker
 export function chromaChecksFromDoctorHealth(health: WorkerDoctorHealth | null): CheckResult[] {
   try {
     const chroma = health?.chroma;
-    return isChromaCrashState(chroma) ? chromaDiagnosticChecks(chroma) : [];
+    const checks = isChromaCrashState(chroma) ? chromaDiagnosticChecks(chroma) : [];
+    try {
+      const lag = parseChromaIndexLag((chroma as { indexLag?: unknown } | undefined)?.indexLag);
+      if (lag && lag.totalBehind > 0) {
+        // The largest lag is recomputed here; payload order is not trusted.
+        const top = lag.projects.reduce((largest, candidate) =>
+          candidate.behind > largest.behind ? candidate : largest, lag.projects[0]);
+        checks.push({
+          name: 'Chroma index lag',
+          status: 'warn',
+          required: false,
+          detail: `${lag.totalBehind} document(s) behind the index across ${lag.projectCount} project(s) (largest: ${displayIndexLagProjectName(top.project)}, ${top.behind} behind on ${describeIndexLagKinds(top)}); semantic search is incomplete until the backfill catches up${lag.truncatedProjectCount > 0 ? `; +${lag.truncatedProjectCount} more project(s)` : ''}`,
+        });
+      }
+    } catch {
+      // Lag diagnostics are optional too: rows already collected stand alone.
+    }
+    return checks;
   } catch {
     // Diagnostics are optional and must not change worker health status.
     return [];
@@ -612,9 +733,25 @@ export function hookLauncherCheck(
   runningCliPath: string | undefined = process.argv[1],
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
+  launcherMode: () => 'node' | 'compiled' = readLauncherMode,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
+  let activeLauncherMode: 'node' | 'compiled' = 'compiled';
+  try {
+    activeLauncherMode = launcherMode();
+  } catch {
+    // An unreadable launcher setting does not answer this row; keep checking
+    // the launcher itself.
+  }
+  if (activeLauncherMode === 'node') {
+    return {
+      name,
+      status: 'ok',
+      detail: 'hooks run through the Node launcher (CLAUDE_MEM_LAUNCHER=node or a Windows App Control fallback); the compiled launcher is not used',
+      required: true,
+    };
+  }
   const searchPath = pathWithoutRunningCli(host.environmentVariables.PATH ?? '', host.platform, runningCliPath);
   const launcherOnPath = findExecutableOnPath('claude-mem', searchPath, host.platform);
   if (!launcherOnPath) {
@@ -836,9 +973,16 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
     if (shape.kind === 'registration-unreadable') unreadable.push(`Cannot check the install for an interrupted update: ${shape.problem}`);
     return shape;
   });
+  // A future retry is a scheduled action, not an unexplained failure: the
+  // warning says when it runs, and a due retry (or an updater that is off)
+  // shows no stale time.
+  const rawRetryAt = state?.networkRetryAt ?? null;
+  const retryAt = rawRetryAt === null ? null : clampRetryAt(rawRetryAt, sources.now);
+  const retryIsAhead = retryAt !== null && retryAt > sources.now;
+  const retrySuffix = retryIsAhead ? ` Retrying at ${time(retryAt)}.` : '';
   const warnings: string[] = [];
   if (broken !== null) warnings.push(`claude-mem may not work: ${describeAutoUpdateBrokenInstall(broken)}`);
-  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}`);
+  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}${retrySuffix}`);
 
   const lines = [...warnings, status.line, ...unreadable, `Installed: ${sources.installedVersion ?? 'none found'}`];
   if (stateFile !== null && !stateFile.exists) {
@@ -846,6 +990,9 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
   } else if (state !== null) {
     lines.push(`Promoted: ${state.lastSeenPromotedVersion ?? 'not seen yet'}`);
     lines.push(`Last check: ${state.lastNetworkCheckAt === null ? 'never' : time(state.lastNetworkCheckAt)}`);
+    if (status.updaterOn && retryAt !== null && retryAt > sources.now) {
+      lines.push(`Next retry: ${time(retryAt)}`);
+    }
     lines.push(state.lastAttemptOutcome === null ? 'Last update: none yet' : `Last update: ${describeLastAttempt(state.lastAttemptOutcome, time)}`);
     if (state.inFlightAttempt !== null) lines.push(describeAttemptInFlight(state.inFlightAttempt, sources));
   }
@@ -999,6 +1146,8 @@ export interface OpenAICompatCheckStatus {
   model?: string;
   /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
   profileName?: string;
+  /** Aggregated parser or selector warning when the primary profile did not resolve cleanly. */
+  profileWarning?: string;
 }
 
 export interface DoctorOpenRouterCheckState {
@@ -1244,17 +1393,18 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 
   if (provider === 'openai-compatible') {
     const compat = options.openaiCompat;
+    const profileWarning = compat?.profileWarning ? `\n${compat.profileWarning}` : '';
     if (!compat || !compat.hasEndpoint) {
       return {
         name,
         status: 'warn',
-        detail: 'openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)',
+        detail: `openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)${profileWarning}`,
         required: false,
       };
     }
-    const missingKeyDetail = compat.keyWithheld
+    const missingKeyDetail = (compat.keyWithheld
       ? 'openai-compatible configured, but the configured cm_pro_ key was withheld by the cmem.ai key lock (a cm_pro_ key cannot be sent to a third-party openai-compatible endpoint; set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)'
-      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
+      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)') + profileWarning;
     if (!compat.hasModel) {
       // `none` removes only implicit defaults. A usable host id is still sent
       // by the worker, but not without the endpoint's credentials.
@@ -1265,16 +1415,16 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
         return {
           name,
           status: 'ok',
-          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)`,
+          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)${profileWarning}`,
           required: false,
         };
       }
       return {
         name,
         status: 'warn',
-        detail: compat.defaultDisabled
+        detail: (compat.defaultDisabled
           ? 'openai-compatible configured, but CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL=none disables the implicit default; the provider stays selected and stops without sending (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json to capture with this endpoint)'
-          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)',
+          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)') + profileWarning,
         required: false,
       };
     }
@@ -1284,9 +1434,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     return {
       name,
       status: 'ok',
-      detail: compat.profileName
+      detail: (compat.profileName
         ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
-        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
+        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
       required: false,
     };
   }
@@ -1320,8 +1470,11 @@ const DATABASE_WAL_WARN_BYTES = 64 * DATABASE_WAL_STEADY_STATE_BYTES;
 
 function readableBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  // The unit was chosen from the raw byte count before the figure was rounded, so a database or WAL just
+  // under a mebibyte read "1024.0 KiB" while the next single byte read "1.0 MiB". Step up when the rounded
+  // figure reaches the next unit, the rule formatTokenCount follows for 999,999 -> "1000K".
+  if (Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (Number((bytes / (1024 * 1024)).toFixed(1)) < 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
@@ -1651,6 +1804,7 @@ export async function runDoctorCommand(): Promise<void> {
       ...(compatEffective.fromProfile && compatEffective.profileName
         ? { profileName: compatEffective.profileName }
         : {}),
+      ...(compatEffective.warning ? { profileWarning: compatEffective.warning } : {}),
     },
   }));
 

@@ -345,9 +345,10 @@ describe('automatic refresh scheduler', () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-'));
     try {
       const MINUTE = 60000;
-      let now = NOW, works = false, runs = 0;
+      let now = NOW, works = false, leftReviews = false, runs = 0;
       const worker = new AutoRefreshWorker({ localDeviceId: () => '', dir, openDatabase: handle(fixtureDatabase()), now: () => now, runJob: async () => {
         runs++;
+        if (leftReviews) return { state: 'ok', agent: 'claude-code', result: 'done', error: null, groupsLeftWithoutReview: 1 };
         return works ? { state: 'ok', agent: 'claude-code', result: 'done', error: null } : { state: 'failed', agent: 'claude-code', result: null, error: 'reviews: g_1: no review was given.' };
       } });
       expect(await worker.check()).toBe('failed');
@@ -360,17 +361,138 @@ describe('automatic refresh scheduler', () => {
       expect(runs).toBe(2);
       now += 10 * MINUTE;
       expect(await worker.check()).toBe('failed');
-      expect(worker.status()).toMatchObject({ failures: 3, nextAt: new Date(now + 40 * MINUTE).toISOString() });
-      // The wait stops growing at four hours.
-      writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ ...worker.status(), failures: 20, nextAt: new Date(now).toISOString() }));
-      expect(await worker.check()).toBe('failed');
-      expect(worker.status()).toMatchObject({ failures: 21, nextAt: new Date(now + 240 * MINUTE).toISOString() });
+      expect(worker.status()).toMatchObject({ failures: 3, paused: true });
+      // Clear the circuit the third failure opened, and use an ok run that leaves groups due to reach the cap:
+      // only failed runs open the circuit, so this still measures the four-hour wait.
+      writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ ...worker.status(), failures: 20, paused: false, nextAt: new Date(now).toISOString() }));
+      leftReviews = true;
+      expect(await worker.check()).toBe('ok');
+      expect(worker.status()).toMatchObject({ state: 'ok', failures: 21, nextAt: new Date(now + 240 * MINUTE).toISOString() });
+      expect(worker.status().paused).toBeUndefined();
       // An explicit run is not held back, and one that works goes back to the ten-minute check.
+      leftReviews = false;
       works = true;
       expect(await worker.runNow({ reason: 'manual' })).toBe('ok');
       expect(worker.status().failures).toBeUndefined();
       expect(worker.status().nextAt).toBe(new Date(now + 10 * MINUTE).toISOString());
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('stops scheduled runs after three failures in a row and waits for the owner\'s Refresh instead of asking the agent again', async () => {
+    const dir = scratchDir('auto-refresh-circuit-breaker');
+    try {
+      const MINUTE = 60000, HOUR = 60 * MINUTE;
+      let now = NOW, works = false, runs = 0;
+      const worker = new AutoRefreshWorker({ localDeviceId: () => '', dir, openDatabase: handle(fixtureDatabase()), now: () => now, runJob: async () => {
+        runs++;
+        return works
+          ? { state: 'ok', agent: 'claude-code', result: 'done', error: null }
+          : { state: 'failed', agent: 'claude-code', result: null, error: 'reviews: g_1: no review was given.' };
+      } });
+      expect(await worker.check()).toBe('failed');
+      now += 10 * MINUTE;
+      expect(await worker.check()).toBe('failed');
+      now += 20 * MINUTE;
+      expect(await worker.check()).toBe('failed');
+      expect(runs).toBe(3);
+      // The third failed run opens the circuit: no scheduled check asks the agent again, however much time passes.
+      expect(worker.status()).toMatchObject({ state: 'failed', failures: 3, paused: true, nextAt: null,
+        error: expect.stringContaining('Scheduled refresh is paused after 3 failed runs') });
+      for (let check = 0; check < 24; check++) { now += HOUR; expect(await worker.check()).toBe('paused'); }
+      expect(runs).toBe(3);
+      // The owner's explicit Refresh is the review: it tries once more and a failure re-opens the circuit.
+      expect(await worker.runNow({ reason: 'manual' })).toBe('failed');
+      expect(worker.status()).toMatchObject({ failures: 4, paused: true });
+      expect(await worker.check()).toBe('paused');
+      // A manual run that works clears the pause and returns to the ten-minute check.
+      works = true;
+      expect(await worker.runNow({ reason: 'manual' })).toBe('ok');
+      expect(worker.status().failures).toBeUndefined();
+      expect(worker.status().paused).toBeUndefined();
+      expect(worker.status().nextAt).toBe(new Date(now + 10 * MINUTE).toISOString());
+      now += 10 * MINUTE;
+      expect(await worker.check()).toBe('ok');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a paused scheduled refresh paused when an owner retry is interrupted by a restart', async () => {
+    const dir = scratchDir('auto-refresh-interrupted-retry');
+    const database = fixtureDatabase();
+    try {
+      const path = join(dir, 'refresh.json');
+      writeFileSync(path, JSON.stringify({ state: 'failed', failures: 3, paused: true, nextAt: null }));
+      let now = NOW;
+      const options = { localDeviceId: () => '', dir, openDatabase: handle(database), now: () => now };
+      const completed = { state: 'ok' as const, agent: 'claude-code', result: 'done', error: null };
+      const inFlight = deferred<typeof completed>();
+      const worker = new AutoRefreshWorker({ ...options, runJob: () => inFlight.promise });
+      const manual = worker.runNow({ reason: OWNER_REFRESH_REASON });
+      // readNeeds is async since #7012, so let runNow reach run() and write 'running' before reading the status.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const interrupted = worker.status();
+      inFlight.resolve(completed);
+      await manual;
+      expect(interrupted?.state).toBe('running');
+      // Restore the status a replacement process actually sees if the owner retry dies mid-run.
+      writeFileSync(path, JSON.stringify({ ...interrupted, pid: 2 ** 22 + 12345 }));
+
+      let runs = 0;
+      const restarted = new AutoRefreshWorker({ ...options, runJob: async () => { runs++; return completed; } });
+      restarted.repairInterrupted();
+      now += DAY;
+      expect(await restarted.check()).toBe('paused');
+      expect(restarted.status()).toMatchObject({
+        state: 'failed', failures: 3, paused: true, nextAt: null,
+        error: expect.stringContaining('Press Refresh to try again.'),
+      });
+      expect(runs).toBe(0);
+
+      expect(await restarted.runNow({ reason: OWNER_REFRESH_REASON })).toBe('ok');
+      expect(restarted.status()?.paused).toBeUndefined();
+      now += DAY;
+      expect(await restarted.check()).toBe('ok');
+      expect(runs).toBe(2);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps scheduled refresh paused when an owner retry cannot find an agent', async () => {
+    const dir = scratchDir('auto-refresh-waiting-retry');
+    const database = fixtureDatabase();
+    try {
+      writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ state: 'failed', failures: 3, paused: true, nextAt: null }));
+      let now = NOW, agentReady = false, runs = 0;
+      const worker = new AutoRefreshWorker({
+        localDeviceId: () => '', dir, openDatabase: handle(database), now: () => now,
+        runJob: async () => {
+          runs++;
+          return agentReady
+            ? { state: 'ok', agent: 'claude-code', result: 'done', error: null }
+            : { state: 'waiting-for-agent', agent: null, result: null, error: 'No logged-in agent.' };
+        },
+      });
+
+      expect(await worker.runNow({ reason: OWNER_REFRESH_REASON })).toBe('waiting-for-agent');
+      agentReady = true;
+      now += DAY;
+      expect(await worker.check()).toBe('paused');
+      expect(worker.status()).toMatchObject({
+        state: 'waiting-for-agent', failures: 3, paused: true, nextAt: null,
+        error: expect.stringContaining('Press Refresh to try again.'),
+      });
+      expect(runs).toBe(1);
+
+      expect(await worker.runNow({ reason: OWNER_REFRESH_REASON })).toBe('ok');
+      expect(worker.status()?.paused).toBeUndefined();
+      now += DAY;
+      expect(await worker.check()).toBe('ok');
+      expect(runs).toBe(3);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a run that left groups without a review waits like a failed one, so the same groups are not asked for again every ten minutes (#6432)', async () => {

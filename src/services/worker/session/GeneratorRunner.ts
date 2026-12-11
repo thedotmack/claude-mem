@@ -34,6 +34,7 @@ import {
   recordCodexCliSetupRequired,
 } from '../../../shared/dependency-health.js';
 import { canCmemGatewayServe } from '../../../shared/cmem-gateway.js';
+import { sessionObserverProfileKey } from '../../../shared/observer-account.js';
 import {
   releaseQuotaProbe,
   recordAuthCooldown,
@@ -45,16 +46,21 @@ import {
 
 function scopeContextOf(session: ActiveSession): ProviderScopeContext {
   const hostCwd = getLastSessionHostCwd(session);
+  // #6996: undefined unless CLAUDE_MEM_OBSERVER_ACCOUNT=session, so the
+  // worker-wide path keeps its single Claude breaker exactly as before.
+  const claudeProfile = sessionObserverProfileKey(session);
   return {
     ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
     ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
     ...(hostCwd ? { hostCwd } : {}),
+    ...(claudeProfile ? { claudeProfile } : {}),
   };
 }
 import {
   CmemAllowanceExhaustedError,
   CODEX_COOLDOWN_REFUSAL_CODE,
   DEADLINE_EXCEEDED_CODE,
+  PAID_SEND_BUDGET_EXHAUSTED_CODE,
   isClassified,
   describeProviderError,
   type ClassifiedProviderError,
@@ -156,10 +162,12 @@ export async function startGeneratorWithProvider(
   /** The cmem-gateway re-probe this run claimed, or null when it took none. */
   gatewayProbeClaimId: number | null,
   deps: GeneratorRunnerDependencies,
+  options?: { disableResume?: boolean },
 ): Promise<void> {
   const { sessionManager, sdkAgent, geminiAgent, openRouterAgent, codexAgent, openAICompatAgent, workerService,
     completionHandler, ensureGeneratorRunning, maybeSelfHealStaleClaudeSpawn } = deps;
   if (!session) return;
+  const disableResume = Boolean(options?.disableResume || session.isTransientRecovery);
 
   // A generator is starting, so a pending resume has nothing left to do.
   if (session.stallResumeTimer !== undefined) {
@@ -205,7 +213,9 @@ export async function startGeneratorWithProvider(
           : 'Claude SDK';
   if (!agent) throw new Error(`${agentName} provider is not configured`);
 
-  const actualQueueDepth = sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId);
+  const actualQueueDepth = session.transientMessageSource
+    ? session.transientMessageSource.remainingCount
+    : sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId);
 
   logger.info('SESSION', `Generator auto-starting (${source}) using ${agentName}`, {
     sessionId: session.sessionDbId,
@@ -247,6 +257,7 @@ export async function startGeneratorWithProvider(
       if (provider === 'claude' && isClassified(error) && error.kind === 'setup_required') {
         skipGeneratorExitFinalization = true;
         session.pausedReason = 'setup_required';
+        if (disableResume) session.recoveryFailureReason = 'setup_required';
         recordClaudeSetupRequired(error);
         maybeSelfHealStaleClaudeSpawn(error, source, session.sessionDbId);
         logger.warn('SESSION', 'Claude generator start requires setup; future Claude starts will be skipped until repaired', {
@@ -267,6 +278,7 @@ export async function startGeneratorWithProvider(
       if (provider === 'codex' && isClassified(error) && error.kind === 'setup_required') {
         skipGeneratorExitFinalization = true;
         session.pausedReason = 'setup_required';
+        if (disableResume) session.recoveryFailureReason = 'setup_required';
         if (error.code !== CODEX_COOLDOWN_REFUSAL_CODE) {
           recordCodexCliSetupRequired(error.message, error.action);
           recordObserverFailure(provider, {
@@ -305,21 +317,25 @@ export async function startGeneratorWithProvider(
       // ledger nor given a breaker (a 30-min breaker over the marker's 15-min
       // window would leave memory on neither), and the finally resumes it.
       if (provider === 'openrouter' && recordCmemFallbackIfEligible(error, gatewayProbeClaimId)) {
-        // A real HTTP 402 allowance refusal performed no inference. Hand the
-        // still-live batch to the configured provider once, with its original
-        // age and paid-send budget. Never hand off an ambiguous prior send,
-        // an authentication failure, or a failed probe.
-        const budget = session.paidSendBudget;
-        const unspent = budget ? budget.spentPaidSends === 0 : !session.consecutiveUnattendedGatewayResumes;
-        if (classified instanceof CmemAllowanceExhaustedError && unspent
-          && normalizeAbortReason(session.abortReason) === 'quota'
-          && regularProviderAfterCmemCap(session.platformSource, session.observerModel) !== null
-          && planUnattendedGatewayResume(session, 'cmem-cap-fallback', true).resume) {
-          session.abortReason = 'provider_switch:cmem_cap';
-          scheduledResume = { afterMs: 0, source: 'cmem-cap-fallback' };
-        } else if (gatewayProbeClaimId !== null && !['auth', 'quota'].includes(normalizeAbortReason(session.abortReason))
-          && planUnattendedGatewayResume(session, 'cmem-fallback', true).resume) {
-          scheduledResume = { afterMs: 0, source: 'cmem-fallback' };
+        if (disableResume) {
+          session.recoveryFailureReason = classified ? (classified.code ? `${classified.kind}:${classified.code}` : classified.kind) : 'cmem_fallback';
+        } else {
+          // A real HTTP 402 allowance refusal performed no inference. Hand the
+          // still-live batch to the configured provider once, with its original
+          // age and paid-send budget. Never hand off an ambiguous prior send,
+          // an authentication failure, or a failed probe.
+          const budget = session.paidSendBudget;
+          const unspent = budget ? budget.spentPaidSends === 0 : !session.consecutiveUnattendedGatewayResumes;
+          if (classified instanceof CmemAllowanceExhaustedError && unspent
+            && normalizeAbortReason(session.abortReason) === 'quota'
+            && regularProviderAfterCmemCap(session.platformSource, session.observerModel) !== null
+            && planUnattendedGatewayResume(session, 'cmem-cap-fallback', true).resume) {
+            session.abortReason = 'provider_switch:cmem_cap';
+            scheduledResume = { afterMs: 0, source: 'cmem-cap-fallback' };
+          } else if (gatewayProbeClaimId !== null && !['auth', 'quota'].includes(normalizeAbortReason(session.abortReason))
+            && planUnattendedGatewayResume(session, 'cmem-fallback', true).resume) {
+            scheduledResume = { afterMs: 0, source: 'cmem-fallback' };
+          }
         }
         // The gateway's words and request id, which its copy asks users to
         // quote to support.
@@ -353,25 +369,32 @@ export async function startGeneratorWithProvider(
         } else {
           logger.debug('SESSION', pauseLine, pauseContext, describeProviderError(classified));
         }
-        // The fault outlived the provider's own retries. When the fallback (by
-        // default the Anthropic plan) can take the work, hold this provider
-        // briefly and move the buffered work there now, rather than waiting
-        // for the next captured event to hit the same outage.
-        const fallback = routeAroundUnservableProvider(
-          provider,
-          classified.message,
-          'unavailable',
-          session.observerProfile,
-          scopeContextOf(session),
-        );
-        if (fallback !== null) {
-          logger.warn('SESSION', 'Provider unavailable after its retries; buffered work moves to the fallback', {
-            ...pauseContext,
-            fallback,
-          }, describeProviderError(classified));
-          scheduledResume = { afterMs: 0, source: 'provider-fallback' };
+        if (disableResume) {
+          if (classified.code !== PAID_SEND_BUDGET_EXHAUSTED_CODE) {
+            session.recoveryFailureReason = classified.code ?? classified.kind;
+          }
+        } else {
+          // The fault outlived the provider's own retries. When the fallback (by
+          // default the Anthropic plan) can take the work, hold this provider
+          // briefly and move the buffered work there now, rather than waiting
+          // for the next captured event to hit the same outage.
+          const fallback = routeAroundUnservableProvider(
+            provider,
+            classified.message,
+            'unavailable',
+            session.observerProfile,
+            scopeContextOf(session),
+          );
+          if (fallback !== null) {
+            logger.warn('SESSION', 'Provider unavailable after its retries; buffered work moves to the fallback', {
+              ...pauseContext,
+              fallback,
+            }, describeProviderError(classified));
+            scheduledResume = { afterMs: 0, source: 'provider-fallback' };
+          }
         }
       } else if (classified?.code === CODEX_COOLDOWN_REFUSAL_CODE) {
+        if (disableResume) session.recoveryFailureReason = CODEX_COOLDOWN_REFUSAL_CODE;
         // Withheld by the armed Codex breaker, never sent: the request that
         // armed it was booked once. Booking this one too would re-arm the
         // breaker, ending the probe whose success clears it, and count one
@@ -382,6 +405,9 @@ export async function startGeneratorWithProvider(
           kind: classified.kind,
         });
       } else if (classified) {
+        if (disableResume && classified.code !== PAID_SEND_BUDGET_EXHAUSTED_CODE) {
+          session.recoveryFailureReason = classified.code ? `${classified.kind}:${classified.code}` : classified.kind;
+        }
         // The single error-level line for a classified provider failure:
         // code, message, action, link, and request id — same words the
         // gateway sent. Pass the rendered string (not the Error): classified
@@ -395,8 +421,9 @@ export async function startGeneratorWithProvider(
           ...(classified.requestId ? { requestId: classified.requestId } : {}),
           ...observerUsageLogFields(session),
         }, describeProviderError(classified));
-        scheduledResume = bookClassifiedFailure(session, provider, classified);
+        scheduledResume = bookClassifiedFailure(session, provider, classified, disableResume);
       } else {
+        if (disableResume) session.recoveryFailureReason = errorMsg || 'provider_error';
         logger.error('SESSION', 'Generator failed', {
           sessionId: session.sessionDbId,
           provider,
@@ -429,13 +456,16 @@ export async function startGeneratorWithProvider(
       if (skipGeneratorExitFinalization) {
         // Setup needs operator repair. A transport timer from an earlier
         // failure must not restart Claude while that setup gate is active.
-        sessionManager.clearTransportResume(session.sessionDbId);
+        if (!session.isTransientRecovery) {
+          sessionManager.clearTransportResume(session.sessionDbId);
+        }
         if (session.generatorPromise === generatorPromise) {
           session.generatorPromise = null;
         }
         if (session.currentProvider === provider) {
           session.currentProvider = null;
         }
+        session.transientMessageSource?.dropRemaining();
         // This run is over even though it skips finalization, so it must not
         // keep holding the probe.
         releaseQuotaProbe(provider, quotaProbeClaimId);
@@ -485,7 +515,7 @@ export async function startGeneratorWithProvider(
       // short 'rate_limit' window, never the half-hour quota cooldown.
       if (reason === OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON && !failureBooked) {
         const scopeContext = scopeContextOf(session);
-        if (routeAroundUnservableProvider(provider, OBSERVER_TEXT_RATE_LIMIT_MESSAGE, 'rate_limit', session.observerProfile, scopeContext) !== null) {
+        if (!disableResume && routeAroundUnservableProvider(provider, OBSERVER_TEXT_RATE_LIMIT_MESSAGE, 'rate_limit', session.observerProfile, scopeContext) !== null) {
           scheduledResume = { afterMs: 0, source: 'provider-fallback' };
         } else {
           recordQuotaExhausted(provider, OBSERVER_TEXT_RATE_LIMIT_MESSAGE, 'rate_limit', undefined, session.observerProfile, undefined, undefined, scopeContext);
@@ -539,7 +569,7 @@ export async function startGeneratorWithProvider(
         && (session.fallbackFrom != null || session.claudeAuthOverride != null)
         && (reason === 'auth:observer_text' || reason === 'auth:observer_org_policy' || reason === 'auth:observer_verification_hold');
       if (claudeStandInAuthBlocked) {
-        recordAuthCooldown('claude', 'Claude Code refused the fallback observer', session.observerProfile);
+        recordAuthCooldown('claude', 'Claude Code refused the fallback observer', session.observerProfile, scopeContextOf(session));
       }
       // The org-policy refusal (#4677) goes down the same preserved auth path,
       // but logging in again cannot lift it, so it carries the notice's own
@@ -574,11 +604,33 @@ export async function startGeneratorWithProvider(
       releaseQuotaProbe(provider, quotaProbeClaimId);
       releaseCmemGatewayProbe(gatewayProbeClaimId);
 
+      if (disableResume && reason !== null && !session.recoveryFailureReason
+        && reason !== `transport:${PAID_SEND_BUDGET_EXHAUSTED_CODE}` && reason !== 'idle') {
+        session.recoveryFailureReason = reason;
+      }
+
+      if (session.isTransientRecovery) {
+        if (session.generatorPromise === generatorPromise) {
+          session.generatorPromise = null;
+        }
+        if (session.currentProvider === provider) {
+          session.currentProvider = null;
+        }
+        if (session.recoveryFailureReason || myController.signal.aborted) {
+          session.transientMessageSource?.dropRemaining();
+        }
+        return;
+      }
+
       await handleGeneratorExit(session, reason, {
         sessionManager: sessionManager,
         completionHandler: completionHandler,
-        resumeGenerator: resumeSource => resumeGeneratorLater(session, 0, resumeSource, ensureGeneratorRunning),
+        ...(disableResume ? {} : {
+          resumeGenerator: resumeSource => resumeGeneratorLater(session, 0, resumeSource, ensureGeneratorRunning),
+        }),
       });
+
+      if (disableResume) return;
 
       // Paused work that nothing else is guaranteed to pick up resumes on its
       // own — without it, a session's last event (a summarize) stays in RAM:
@@ -704,6 +756,7 @@ function bookClassifiedFailure(
   session: ActiveSession,
   provider: SelectableProvider,
   error: ClassifiedProviderError,
+  disableResume = false,
 ): { afterMs: number; source: string } | null {
   let resume: { afterMs: number; source: string } | null = null;
   const scopeContext = scopeContextOf(session);
@@ -728,6 +781,10 @@ function bookClassifiedFailure(
       recordAuthCooldown(provider, error.message, session.observerProfile, scopeContext);
       break;
     case 'rate_limit': {
+      if (disableResume) {
+        recordQuotaExhausted(provider, error.message, 'rate_limit', undefined, session.observerProfile, undefined, { kind: 'busy' }, scopeContext);
+        break;
+      }
       // Never a spent allowance: a limit that names a day or longer is
       // classified quota_exhausted by the provider (Gemini's per-day quotaId,
       // OpenRouter's free-models-per-day). The provider already retried in

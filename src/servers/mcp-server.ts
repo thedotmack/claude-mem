@@ -41,7 +41,7 @@ import { randomUUID } from 'node:crypto';
 import { REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT } from '../shared/review-stack.js';
 import { existsSync } from 'node:fs';
 import { marketplaceDirectoryCandidates } from '../shared/known-marketplace-location.js';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
@@ -1081,7 +1081,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         },
         file_pattern: {
           type: 'string',
-          description: 'Substring filter for file paths (e.g. ".ts", "src/services")'
+          description: 'Substring filter for file paths (e.g. ".ts", "src/services"). It is matched against paths below `path`, relative to the searched directory, so with path "./src" use "services", not the reported "src/services".'
         }
       },
       required: ['query']
@@ -1098,7 +1098,16 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         filePattern: args.file_pattern,
         skipSymbolExtraction: unavailableCli !== null,
       });
-      const formatted = formatSearchResults(result, args.query);
+      // smart_outline and smart_unfold resolve file_path from the workspace, so
+      // name each file from there too, not from the directory searched.
+      const searchedDir = relative(await resolveWithinWorkspace('.', getRequestCwd()), rootDir);
+      const fromWorkspace = (filePath: string) => join(searchedDir, filePath);
+      const formatted = formatSearchResults(searchedDir ? {
+        ...result,
+        matchingSymbols: result.matchingSymbols.map(match => ({ ...match, filePath: fromWorkspace(match.filePath) })),
+        foldedFiles: result.foldedFiles.map(file => ({ ...file, filePath: fromWorkspace(file.filePath) })),
+        matchingFiles: result.matchingFiles.map(file => ({ ...file, filePath: fromWorkspace(file.filePath) })),
+      } : result, args.query);
       // Path matches need no tree-sitter, so a broken CLI only degrades symbol
       // extraction: keep the results and warn instead of blocking the search.
       const text = unavailableCli

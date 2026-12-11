@@ -56,7 +56,13 @@ export const isSubagent = (agent: Pick<Agent, 'status'>) => agent.status !== und
 export type Stage = 'Planning' | 'Building' | 'Reviewing' | 'Shipped'
 export type LiveState = 'working' | 'needs-check' | 'your-move' | 'idle' | 'shipped'
 
-export interface Quote { at: string; quote: string }
+export interface Quote {
+  at: string
+  quote: string
+  /** Full owner-goals date, before its year is removed for display; absent in sample and older mapped quotes. */
+  recordedAt?: string
+}
+export const quoteTimeKey = (quote: Quote) => quote.recordedAt ?? quote.at
 /**
  * What kind of record a request came from, read from its evidence link (/api/work-view/evidence/<kind>/<id>): a prompt
  * you typed, a work-state item, an observation, a session summary or a session; `record` names no evidence route (an

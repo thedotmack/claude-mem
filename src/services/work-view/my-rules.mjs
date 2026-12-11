@@ -22,7 +22,15 @@ export const ruleTaskName = (ruleId) => `${RULE_TASK_PREFIX}${ruleId}`;
 const text = (value) => typeof value === 'string' ? value.trim() : '';
 const count = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-const shortQuote = (quote) => quote.length > MAX_QUOTE_CHARS ? `${quote.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote;
+const shortQuote = (quote) => {
+  if (quote.length <= MAX_QUOTE_CHARS) return quote;
+  // Step back one code unit when the cut would split a surrogate pair: the
+  // quote is stored in a work-state row and syncs, and half an emoji is not a
+  // character. request-groups.mjs and work-product.mjs cut the same way.
+  let end = MAX_QUOTE_CHARS - 1;
+  if (/[\uD800-\uDBFF]/.test(quote[end - 1]) && /[\uDC00-\uDFFF]/.test(quote[end])) end -= 1;
+  return `${quote.slice(0, end)}…`;
+};
 
 /** "YYYY-MM-DD HH:MM | quote" lines, the same format owner-goals uses for evidence. */
 export function quoteLines(quotes) {
@@ -197,7 +205,7 @@ export function renderRulesFile(rules, now = Date.now(), { importLine } = {}) {
     scopes.get(id).rules.push(rule);
   }
   const ordered = [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name));
-  const lines = ['# My Rules', '', 'How I want agents to work. Written by claude-mem from the rules I set or approved in My Rules (localhost:37777).'];
+  const lines = ['# My Rules', '', 'How I want agents to work. Written by claude-mem from the rules I set or approved in My Rules.'];
   for (const scope of ordered) {
     lines.push('', `## ${scope.tier === 'project' ? `In ${scope.name}` : scope.tier === 'situation' ? scope.name : 'Everywhere'}`, '');
     scope.rules.sort((a, b) => SET_BY_ORDER[a.setBy] - SET_BY_ORDER[b.setBy] || strength(b, now) - strength(a, now));

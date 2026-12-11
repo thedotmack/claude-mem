@@ -2,14 +2,16 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
-import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt } from '../../sdk/prompts.js';
+import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
 import {
   buildIsolatedEnvWithFreshOAuth,
   getAuthMethodDescription,
   resolveConfigDirProfileKey,
+  resolveSessionConfigDirProfileKey,
 } from '../../shared/EnvManager.js';
+import { sessionObserverConfigDir } from '../../shared/observer-account.js';
 import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
 import { extendObservationPrompt } from './observation-batch.js';
@@ -610,9 +612,13 @@ export class ClaudeProvider {
     let turnUsage: ReturnType<typeof collectClaudeTurnUsage> | undefined;
     try {
       session.unusableClaudeLoginReason = null;
+      // #6996: with the opt-in on, this session's own account fixes the SDK
+      // child's env for its whole life, just as the worker-wide profile did.
+      const sessionConfigDir = sessionObserverConfigDir(session);
       const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
         standIn: session.claudeAuthOverride ?? undefined,
         onUnusableLogin: reason => { session.unusableClaudeLoginReason = reason; },
+        ...(sessionConfigDir !== undefined ? { sessionConfigDir } : {}),
       }));
       session.observerAuth = observerCredentialOf(isolatedEnv);
       turnUsage = collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
@@ -628,7 +634,9 @@ export class ClaudeProvider {
       // its OAuth identity) is fixed at spawn, even if the setting changes
       // while it runs. Quota snapshots are tagged with it and checked against
       // it, and a refusal it hits arms the breaker under it.
-      const observerProfile = resolveConfigDirProfileKey();
+      const observerProfile = sessionConfigDir !== undefined
+        ? resolveSessionConfigDirProfileKey(sessionConfigDir)
+        : resolveConfigDirProfileKey();
       session.observerProfile = observerProfile;
 
       logger.info('SDK', 'Starting SDK query', {
@@ -663,6 +671,11 @@ export class ClaudeProvider {
           env: isolatedEnv,  // Use isolated credentials from ~/.claude-mem/.env, not process.env
           pathToClaudeCodeExecutable: claudePath,
           abortController: session.abortController,
+          // Anchor the observer framing as the system prompt. Without it the
+          // init/summary text and the observed transcript all arrive as user
+          // turns, and a small model can read the summary request as an
+          // instruction injected by the session it is observing (#7041).
+          systemPrompt: buildObserverSystemPrompt(ModeManager.getInstance().getActiveMode()),
           // #4732: the thinking param is operator-configurable, and a session
           // whose gateway already refused `disabled` sends nothing at all —
           // re-sending a refused request would just reproduce the 400.
@@ -1073,7 +1086,7 @@ export class ClaudeProvider {
                 sessionId: session.sessionDbId,
                 claimed: session.claimedMessageIds.length,
               });
-              await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+              await this.resetProcessingFor(session);
               session.abortReason = 'transport:thinking_rejected';
               try {
                 session.abortController.abort();
@@ -1088,7 +1101,7 @@ export class ClaudeProvider {
                 sessionId: session.sessionDbId,
                 subtype: resultSubtype,
               });
-              await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+              await this.resetProcessingFor(session);
             } else {
               pacer.processingStarted();
               try {
@@ -1183,7 +1196,7 @@ export class ClaudeProvider {
           } catch {
             // best-effort
           }
-          await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+          await this.resetProcessingFor(session);
           throw classified;
         }
       }
@@ -1232,6 +1245,19 @@ export class ClaudeProvider {
   }
 
   /**
+   * Reset claimed work on the source this session actually reads. Transient
+   * recovery sessions own an isolated queue and must never touch the live
+   * SessionManager buffer.
+   */
+  private async resetProcessingFor(session: ActiveSession): Promise<void> {
+    if (session.transientMessageSource) {
+      session.transientMessageSource.resetProcessingToPending();
+      return;
+    }
+    await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+  }
+
+  /**
    * End a generation whose SDK stream ended or broke without a result (#4066
    * left these two exits unnamed). The `transport` category is one
    * GeneratorExitHandler preserves, so the session and its buffer survive for
@@ -1253,7 +1279,7 @@ export class ClaudeProvider {
       // best-effort
     }
     if (session.claimedMessageIds.length > 0) {
-      await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+      await this.resetProcessingFor(session);
     }
     // Transport resumes are not bounded off the gateway, so a child that keeps
     // exiting would stall capture with nothing booked. Tell observer health
@@ -1280,6 +1306,8 @@ export class ClaudeProvider {
       thinkingStripped?: boolean;
       /** The session's quota-fallback credential (ActiveSession.claudeAuthOverride). */
       standIn?: ClaudeCredential;
+      /** The session's own observer account (#6996), when the opt-in is on. */
+      sessionConfigDir?: string | null;
       /**
        * Stream partial messages (`includePartialMessages: true`) so condense
        * calls can track thinking tokens and reply text live (#6503). Absent on
@@ -1300,7 +1328,11 @@ export class ClaudeProvider {
     modelId: string,
     claudePath: string,
   ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
-    const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, { standIn: context.standIn }));
+    const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
+      standIn: context.standIn,
+      ...(Object.prototype.hasOwnProperty.call(context, 'sessionConfigDir')
+        ? { sessionConfigDir: context.sessionConfigDir } : {}),
+    }));
     const turnUsage = context.recordFieldCompressionUsage
       ? collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
         sessionDbId: context.sessionDbId, provider: 'claude',
@@ -1481,6 +1513,11 @@ export class ClaudeProvider {
     if (!isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) {
       return null;
     }
+    const fixedBudget = session.fixedPaidSendBudget;
+    if (fixedBudget) {
+      if (!fixedBudget.hasRemainingPaidSend()) return null;
+      fixedBudget.recordPaidSend();
+    }
     const condensed = await this.runStandaloneObserverPrompt(
       buildFieldCompressionPrompt(text, budgetChars),
       {
@@ -1490,6 +1527,7 @@ export class ClaudeProvider {
         signals: [signal, session.abortController.signal],
         thinkingStripped: session.observerThinkingStripped,
         standIn: session.claudeAuthOverride ?? undefined,
+        sessionConfigDir: sessionObserverConfigDir(session),
         includePartialMessages: true,
         recordFieldCompressionUsage: true,
         streamBudgets: {
@@ -1537,7 +1575,9 @@ export class ClaudeProvider {
     const mode = ModeManager.getInstance().getActiveMode();
     const stopIfCaptureDisabled = async (): Promise<boolean> => {
       if (isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) return false;
-      const discarded = await this.sessionManager.clearPendingForSession(session.sessionDbId);
+      const discarded = session.transientMessageSource
+        ? session.transientMessageSource.dropRemaining()
+        : await this.sessionManager.clearPendingForSession(session.sessionDbId);
       logger.info('SESSION', 'Observer capture disabled before provider send; discarding buffered work', {
         sessionId: session.sessionDbId,
         discarded,
@@ -1564,19 +1604,24 @@ export class ClaudeProvider {
     // abort does not reset them) BEFORE the init prompt goes out. The iterator
     // resets them too, but only once the init reply has been awaited — and that
     // reply would otherwise confirm the stale claim unanswered (#4066).
-    await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+    await this.resetProcessingFor(session);
 
     // Brief the generation with the same session-start context a new Claude Code
     // session gets, so a conversation that starts partway through continues from
     // the memory rather than from nothing (#3800).
     const priorContext = await loadSessionStartContext(session, cwdTracker.lastCwd);
-    const initPrompt = isInitPrompt
-      ? buildInitPrompt(session.project, session.contentSessionId, session.userPrompt, mode, priorContext)
-      : buildContinuationPrompt(session.userPrompt, session.lastPromptNumber, session.contentSessionId, mode, priorContext);
+    const buildFramingPrompt = (includeObserverInstructions: boolean): string => isInitPrompt
+      ? buildInitPrompt(session.project, session.contentSessionId, session.userPrompt, mode, priorContext, includeObserverInstructions)
+      : buildContinuationPrompt(session.userPrompt, session.lastPromptNumber, session.contentSessionId, mode, priorContext, includeObserverInstructions);
+    // The observer instructions already go out as the SDK system prompt
+    // (#7041), so the turn the SDK receives leaves them out. The proxy history
+    // keeps the full framing prompt: it stands in for the whole conversation
+    // the SDK holds, system prompt included, when the budget is checked.
+    const initPrompt = buildFramingPrompt(false);
     activeResponseContext.current = snapshotResponseContext(session);
 
     // This SDK process never resumes, so the proxy history starts over with it.
-    openObserverGeneration(session, initPrompt);
+    openObserverGeneration(session, buildFramingPrompt(true));
 
     // By default the init prompt is not a turn of its own: it goes out in the
     // same message as the first observation or summary prompt.
@@ -1592,6 +1637,11 @@ export class ClaudeProvider {
     let answeredBeforeSend: number;
     if (observeBarePrompt) {
       if (await stopIfCaptureDisabled()) return;
+      const fixedInitBudget = session.fixedPaidSendBudget;
+      if (fixedInitBudget) {
+        if (!fixedInitBudget.hasRemainingPaidSend()) return;
+        fixedInitBudget.recordPaidSend();
+      }
       session.lastPromptSentAt = Date.now();
       session.lastGeneratorSource = 'init';
       answeredBeforeSend = pacer.mark();
@@ -1611,7 +1661,10 @@ export class ClaudeProvider {
     // Each pass waits for the previous prompt's answer at the bottom of the loop,
     // BEFORE the iterator is pulled again, so nothing is claimed while a prompt
     // is still unanswered (#4066).
-    for await (const message of this.sessionManager.getMessageIterator(session.sessionDbId)) {
+    const messageIterator = session.transientMessageSource
+      ? session.transientMessageSource.getMessageIterator()
+      : this.sessionManager.getMessageIterator(session.sessionDbId);
+    for await (const message of messageIterator) {
       session.pendingAgentId = message.agentId ?? null;
       session.pendingAgentType = message.agentType ?? null;
 
@@ -1669,10 +1722,16 @@ export class ClaudeProvider {
           tool_name: message.tool_name!,
           tool_input: JSON.stringify(optimized.toolInput),
           tool_output: JSON.stringify(optimized.toolOutput),
-          created_at_epoch: Date.now(),
+          created_at_epoch: session.isTransientRecovery ? message._originalTimestamp : Date.now(),
           cwd: message.cwd
         }, fieldMaxChars, takeObserverSchemaReminder(session));
         const batchPrompt = this.withQueuedObservations(session, message, obsPrompt, fieldMaxChars);
+
+        const fixedBudget = session.fixedPaidSendBudget;
+        if (fixedBudget) {
+          if (!fixedBudget.hasRemainingPaidSend()) return;
+          fixedBudget.recordPaidSend();
+        }
 
         session.conversationHistory.push({ role: 'user', content: batchPrompt });
 
@@ -1703,6 +1762,12 @@ export class ClaudeProvider {
           ...snapshotResponseContext(session),
           promptNumber: message.prompt_number ?? session.lastPromptNumber,
         };
+
+        const fixedSummaryBudget = session.fixedPaidSendBudget;
+        if (fixedSummaryBudget) {
+          if (!fixedSummaryBudget.hasRemainingPaidSend()) return;
+          fixedSummaryBudget.recordPaidSend();
+        }
 
         session.conversationHistory.push({ role: 'user', content: summaryPrompt });
 
@@ -1743,13 +1808,15 @@ export class ClaudeProvider {
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE, 1, 32),
       firstPrompt,
-      claim: accepts => this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+      claim: accepts => session.transientMessageSource
+        ? session.transientMessageSource.claimNextObservation(accepts)
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
       render: candidate => buildObservationPrompt({
         id: 0,
         tool_name: candidate.tool_name!,
         tool_input: JSON.stringify(candidate.tool_input),
         tool_output: JSON.stringify(candidate.tool_response),
-        created_at_epoch: Date.now(),
+        created_at_epoch: session.isTransientRecovery ? candidate._originalTimestamp : Date.now(),
         cwd: candidate.cwd,
       }, fieldMaxChars),
       needsOwnPass: candidate => [candidate.tool_input, candidate.tool_response].some(field =>
@@ -1789,13 +1856,17 @@ export class ClaudeProvider {
       session.abortReason = 'transport:response_stall';
       // The unanswered prompt may have been billed: it counts against the
       // batch's paid-send budget, read before the reset forgets the claims.
-      paidSendBudgetForClaimedBatch(session)?.recordPaidSend();
+      // A fixed recovery budget already counted this send before the yield;
+      // recording it again would spend two of the run's requests for one.
+      if (!session.fixedPaidSendBudget) {
+        paidSendBudgetForClaimedBatch(session)?.recordPaidSend();
+      }
       try {
         session.abortController.abort();
       } catch {
         // best-effort
       }
-      await this.sessionManager.resetProcessingToPending(session.sessionDbId);
+      await this.resetProcessingFor(session);
     }
     return false;
   }

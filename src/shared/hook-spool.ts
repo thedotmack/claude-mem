@@ -51,6 +51,8 @@ export interface SpooledObservationPayload {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** The session's own account marker (#6996); see observer-account.ts. */
+  observerClaudeConfigDir?: string | null;
   /** When the tool use happened at its source; see ObservationPayload.eventOccurredAtEpochMs. */
   eventOccurredAtEpochMs?: number | null;
 }
@@ -62,6 +64,8 @@ export interface SpooledSummarizePayload {
   observedModel?: string;
   observedBilling?: string;
   cwd?: string;
+  /** The session's own account marker (#6996); see observer-account.ts. */
+  observerClaudeConfigDir?: string | null;
 }
 
 export interface SpooledSessionEndPayload {
@@ -566,7 +570,15 @@ export class HookSpool {
       if (accepted === 'expired') {
         // Ingest's verdict: this entry can never succeed (it was not handed
         // off — no marker was written). Retire it the way the retry window
-        // does, to expired/, never silently deleted.
+        // does (to expired/), except a session_end, which carries nothing
+        // worth keeping and is deleted with a debug log.
+        if (file.entry.kind === 'session_end') {
+          // A session_end holds only the session id and platform: nothing
+          // worth keeping once the init race is over.
+          if (await this.dropStaleSessionEnd(file)) expired++;
+          else retained++;
+          continue;
+        }
         if (await this.expireIfPastWindow(file, HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS, 'unknown-session grace window')) {
           expired++;
         } else {
@@ -652,6 +664,30 @@ export class HookSpool {
         error instanceof Error ? error : new Error(String(error)));
     }
     return false;
+  }
+
+  /**
+   * Deletes a `session_end` for a never-registered session once past the
+   * unknown-session grace window, with a debug log. True when the file is gone.
+   */
+  private async dropStaleSessionEnd(file: HookSpoolFile): Promise<boolean> {
+    const ageMs = Date.now() - file.entry.enqueuedAtEpochMs;
+    if (ageMs <= HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS) return false;
+    try {
+      await unlink(file.path);
+    } catch (error) {
+      // ENOENT: a concurrent drain (another worker process) already removed it.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      logger.warn('HOOK', 'Stale session_end for an unknown session could not be removed; keeping it', { file: file.filename },
+        error instanceof Error ? error : new Error(String(error)));
+      return false;
+    }
+    logger.debug('HOOK', 'Dropped session_end for a session that never started', {
+      contentSessionId: file.entry.payload.contentSessionId,
+      ageMinutes: Math.round(ageMs / 60_000),
+      file: file.filename,
+    });
+    return true;
   }
 
   /**

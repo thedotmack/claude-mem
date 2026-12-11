@@ -172,11 +172,13 @@ export function resolveCodexSpawnInvocation(
   platform: NodeJS.Platform = process.platform,
   windowsLookup: () => string | null = lookupCodexOnWindows,
   macOSLookup: () => string | null = lookupCodexOnMacOS,
+  timeout?: number,
 ): SpawnSyncInvocation {
   const resolvedCommand = resolveCodexCommand(platform, windowsLookup, macOSLookup);
   return buildSpawnSyncInvocation(resolvedCommand, args, {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout,
   }, platform);
 }
 
@@ -188,8 +190,8 @@ export function resolveCodexSpawnInvocation(
  * PATHEXT, so resolve the shim first. Native executables run directly; .cmd
  * and .bat shims use an explicit cmd.exe wrapper without the shell option.
  */
-export function codexSpawn(args: string[]): SpawnSyncReturns<string> {
-  const invocation = resolveCodexSpawnInvocation(args);
+export function codexSpawn(args: string[], timeout?: number): SpawnSyncReturns<string> {
+  const invocation = resolveCodexSpawnInvocation(args, undefined, undefined, undefined, timeout);
   return spawnSync(invocation.command, invocation.args, invocation.options);
 }
 
@@ -242,7 +244,15 @@ export function setTomlBooleanInTable(content: string, header: string, key: stri
   if (assignment) {
     // Preserve a dotted key's parent path; appending a second table would
     // redefine the same key and make an otherwise valid config unreadable.
-    lines[assignment.index] = `${lines[assignment.index].slice(0, assignment.keyEnd)}= ${enabled ? 'true' : 'false'}`;
+    // Keep what follows the value too: config.toml is hand-edited, so the rest
+    // of the line is often a trailing comment explaining why the flag was set.
+    const raw = lines[assignment.index];
+    const before = raw.slice(0, assignment.keyEnd);
+    // Lines are split on \n, so a CRLF file leaves a \r at the end; keep it.
+    const valueMatch = /^(\s*=\s*)(true|false)([^\n]*)$/.exec(raw.slice(assignment.keyEnd));
+    lines[assignment.index] = valueMatch
+      ? `${before}${valueMatch[1]}${enabled ? 'true' : 'false'}${valueMatch[3]}`
+      : `${before}= ${enabled ? 'true' : 'false'}`;
     return lines.join('\n');
   }
   const tableKey = tomlTableKey(header);
@@ -663,25 +673,44 @@ For a fresh setup, the supported entry point is:
 }
 
 /**
+ * Bound on `codex plugin list` during install verification. The scoped listing
+ * measured about 0.7 s on codex-cli 0.170.0, but the command can also contact
+ * remote marketplaces, and an unbounded call there could hang setup forever.
+ * Ten seconds leaves over 10x headroom on that measurement; a timeout only
+ * makes the state unknown, which warns and continues (see below).
+ */
+const CODEX_PLUGIN_LIST_TIMEOUT_MS = 10_000;
+
+/**
  * Surface a failed install instead of reporting success into a void: a plugin
  * that Codex cannot list will silently never inject context.
  *
  * Returns false only when Codex positively reported the plugin as absent. An
  * unusable `plugin list` (spawn error, non-zero exit) means the state is
- * unknown, not broken; the install steps themselves succeeded, so that warns
+ * unknown, not broken (as are a timeout and output that is not the JSON
+ * listing); the install steps themselves succeeded, so that warns
  * and continues rather than failing a good install on an unrelated CLI hiccup.
  */
-export function verifyCodexPluginLoaded(spawn: CodexSpawn = codexSpawn): boolean {
-  const result = spawn(['plugin', 'list']);
-  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS)): boolean {
+  const args = ['plugin', 'list', '--marketplace', MARKETPLACE_NAME, '--json'];
+  const result = spawn(args);
+  let installed: unknown;
+  if (!result.error && result.status === 0) {
+    try {
+      installed = JSON.parse(result.stdout ?? '').installed;
+    } catch {
+      // Older or unavailable Codex builds may not return a structured listing.
+    }
+  }
 
-  if (result.error || result.status !== 0) {
-    console.warn('  Could not verify the Codex plugin list. Check with: codex plugin list');
-    if (output) console.warn(`  ${output.split('\n')[0]}`);
+  if (!Array.isArray(installed)) {
+    console.warn(`  Could not verify the Codex plugin list. Check with: codex ${args.join(' ')}`);
+    const detail = result.error?.message || result.stderr?.trim();
+    if (detail) console.warn(`  ${detail.split('\n')[0]}`);
     return true;
   }
 
-  if (!output.includes(CODEX_PLUGIN_ID)) {
+  if (!installed.some(plugin => plugin?.pluginId === CODEX_PLUGIN_ID && plugin.installed === true)) {
     console.error(`  Codex did not list ${CODEX_PLUGIN_ID} after install.`);
     return false;
   }

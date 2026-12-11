@@ -2,7 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { createWorkViewReadWorker } from './WorkViewReadWorkerClient.js';
 import { SharedLedgerAdapter } from './shared-ledger-adapter.mjs';
 import { registerSharedFileWriter } from './shared-file-hooks.mjs';
-import { emitContextInvalidation } from '../../shared/context-invalidation.js';
+import { emitContextInvalidation, onContextInvalidation, type ContextInvalidation } from '../../shared/context-invalidation.js';
 import { MY_RULES_LIST } from './my-rules.mjs';
 import { publishSharedReview, getSharedReviews, sharedSuggestionDescriptor, type SharedReviewDescriptor } from './shared-reviews.mjs';
 import { decideSuggestion } from './request-judge.mjs';
@@ -11,6 +11,21 @@ import { sharedRecordKey } from './shared-records.mjs';
 import { groupIdFor } from './request-groups.mjs';
 
 type SharedOptions = { databasePath: string; directory: string; deviceId: string; notify: () => void; intervalMs?: number; enabled?: boolean };
+
+// Coalesce a burst of committed writes; never delay a scheduled wake for a
+// subsequent write. This is not a recurring check.
+const COMMIT_WAKE_MS = 250;
+const WORK_INPUT_KINDS = new Set(['observation', 'summary', 'prompt', 'work_state', 'mutation']);
+const LEGACY_COMMIT_REASONS = new Set(['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary']);
+
+function affectsSharedWork(event: ContextInvalidation): boolean {
+  // A pass can publish derived shared records and announce them itself.
+  // Waking on that notification would capture its own output again.
+  if (event.reason === 'SharedWorkSync.changed') return false;
+  return event.kind === 'removal' || event.reason.startsWith('SyncApply.')
+    || Boolean(event.changes?.kinds.some(kind => WORK_INPUT_KINDS.has(kind)))
+    || LEGACY_COMMIT_REASONS.has(event.reason);
+}
 
 /**
  * A pass with no reply by this deadline is a hung shared-work-sync thread (#5374):
@@ -54,6 +69,8 @@ export class SharedWorkSync {
   private passTimer: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopWriter: (() => void) | null = null;
+  private stopCommitListener: (() => void) | null = null;
+  private commitWake: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private diagnostic: unknown = null;
   private readonly passTimeoutMs: number;
@@ -77,13 +94,32 @@ export class SharedWorkSync {
     if (!this.adapter || this.stopWriter || this.closed) return;
     const adapter = this.adapter;
     this.stopWriter = registerSharedFileWriter(this.options.directory, (name, value, options) => adapter.beforeWrite(name, value, options));
+    // SyncApply announces only after its SQLite transaction commits. Native
+    // producers announce at their commit boundaries as well. Wake even when
+    // nobody has Work View open; use the same single-flight reconciler.
+    this.stopCommitListener = onContextInvalidation(event => {
+      if (affectsSharedWork(event)) this.scheduleCommitWake();
+    });
     const interval = this.options.intervalMs ?? 5_000;
+    // Temporary compatibility sweep for external/Python writers with no
+    // process-local commit event and for pending-file recovery. The live path
+    // above does not depend on it. Remove only once those producers and
+    // failure recovery have durable event delivery.
     // A background pass that hits the deadline has already recorded its timeout
     // in status(); the next tick opens a replacement. Interactive callers get
     // the rejection (prepareOwnerAction awaits the same pass).
     this.timer = setInterval(() => { this.reconcile().catch(() => {}); }, interval);
     this.timer.unref?.();
     this.reconcile().catch(() => {});
+  }
+
+  private scheduleCommitWake(): void {
+    if (this.closed || this.commitWake) return;
+    this.commitWake = setTimeout(() => {
+      this.commitWake = null;
+      void this.reconcile().catch(() => {});
+    }, COMMIT_WAKE_MS);
+    unrefTimer(this.commitWake);
   }
 
   saveFile(name: string, value: unknown): void {
@@ -201,6 +237,10 @@ export class SharedWorkSync {
   close(): void {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
+    if (this.commitWake) clearTimeout(this.commitWake);
+    this.commitWake = null;
+    this.stopCommitListener?.();
+    this.stopCommitListener = null;
     this.stopWriter?.();
     const worker = this.worker;
     this.worker = null;

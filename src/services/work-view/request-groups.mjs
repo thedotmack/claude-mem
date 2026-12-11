@@ -32,7 +32,6 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { conversationKey, copiesOpeningAsk, FOCUS_ASK_CHARS, isConversationKey, isHumanActionRequest, originalFor, placeholderTitleFromAsk, requestText } from './request-projection.mjs';
 import { GOAL_KINDS, goalKindOf, OWNER_GOALS_LIST } from './owner-goals.mjs';
@@ -45,8 +44,9 @@ import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
 import { buildRules, MY_RULES_LIST } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { resolveDataDir } from '../../shared/data-dir.js';
 
-const DATA_DIR = process.env.CLAUDE_MEM_DATA_DIR || join(homedir(), '.claude-mem');
+const DATA_DIR = resolveDataDir();
 export const LEDGER_DIR = join(DATA_DIR, 'work-view');
 /** Hook-recorded prompts the setup scan judged agent-written; they never become asks. */
 export const AGENT_WRITTEN_PROMPTS_FILE = 'agent-written-prompts.json';
@@ -1479,6 +1479,11 @@ export function applyDecisions(stored, decisions, { database, now = Date.now(), 
  * judge: the Jev judge for the `judge` command: undefined reads it from the install's settings
  * (request-judge.mjs configuredJudge), null routes with code links only. That command returns a promise.
  */
+/** The read-only commands the My Work refresh job runs in its reader thread (refresh-task.ts, refresh-needs-reader.mjs,
+ * #7003). Each reads the ledger and the database and writes nothing; every other command the job uses writes the ledger
+ * or saves through the worker, so it stays on the worker. */
+export const REFRESH_CLI_READ_COMMANDS = Object.freeze(['grouping-input', 'pending', 'show', 'title-input', 'focus-input', 'sub-focus-input', 'story-input']);
+
 export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), print = (value) => console.log(JSON.stringify(value, null, 2)), localDeviceId, saveFocus = null, judge = undefined, coerceProgress = false } = {}) {
   const [command, ...args] = argv;
   const db = () => database ?? openDatabase();

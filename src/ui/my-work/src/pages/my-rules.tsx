@@ -778,7 +778,7 @@ function rulesFileLines(rules: OwnerRule[], scopes: RuleScope[]) {
   return [
     { text: '# My Rules', ruleId: null as string | null },
     { text: '', ruleId: null },
-    { text: 'How I want agents to work. Written by claude-mem from the rules I set or approved in My Rules (localhost:37777).', ruleId: null },
+    { text: 'How I want agents to work. Written by claude-mem from the rules I set or approved in My Rules.', ruleId: null },
     ...ordered.flatMap((scope) => {
       // The mapped model has only whole-day recency; sub-day ordering needs the original timestamps.
       const inScope = loaded.filter((rule) => rule.scopeId === scope.id).sort((a, b) => SET_BY_ORDER[a.setBy] - SET_BY_ORDER[b.setBy] || byStrength(a, b))

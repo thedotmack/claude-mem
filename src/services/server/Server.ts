@@ -25,6 +25,7 @@ import { dependencyStatusLabels, snapshotDependencyHealth, type DependencyHealth
 import { globalRateLimitStore } from '../worker/RateLimitStore.js';
 import type { ObservationQueueHealth, ObservationQueueHealthLaneSnapshot } from '../../server/queue/queue-health-types.js';
 import type { ChromaCrashState } from '../sync/ChromaMcpManager.js';
+import type { ChromaIndexLag } from '../sync/ChromaSyncState.js';
 import { clearWindowsListenSocketInherit } from '../../shared/windows-listen-socket.js';
 import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from './init-phase.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
@@ -137,6 +138,7 @@ export interface ServerOptions {
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
   getChromaCrashState?: () => ChromaCrashState | undefined;
+  getChromaIndexLag?: () => ChromaIndexLag | null | Promise<ChromaIndexLag | null>;
   preBodyParserRoutes?: RouteHandler[];
   getQueueHealth?: () => ObservationQueueHealth | null | Promise<ObservationQueueHealth | null>;
   // #2572 — when true, install a minimal set of hardening response headers
@@ -671,6 +673,12 @@ export class Server {
       const minutes = Math.floor((uptimeSeconds % 3600) / 60);
       const formattedUptime = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
       const chromaCrashState = this.options.getChromaCrashState?.();
+      // The lag read is optional diagnostics: a provider that throws yields no
+      // lag field, never a lost doctor response (unlike the crash-state read).
+      let indexLag: ChromaIndexLag | null = null;
+      try {
+        indexLag = this.options.getChromaIndexLag ? await this.options.getChromaIndexLag() : null;
+      } catch { indexLag = null; }
       const queueHealth = this.options.getQueueHealth
         ? await this.options.getQueueHealth()
         : null;
@@ -693,8 +701,13 @@ export class Server {
           // here without publishing it to every peer on the network.
           ...(this.options.workerPath ? { workerPath: this.options.workerPath } : {}),
           ...(queueHealth ? { queue: queueHealth } : {}),
-          ...(chromaCrashState
-            ? { chroma: chromaCrashState }
+          ...(chromaCrashState || (indexLag && indexLag.totalBehind > 0)
+            ? {
+                chroma: {
+                  ...(chromaCrashState ?? {}),
+                  ...(indexLag && indexLag.totalBehind > 0 ? { indexLag } : {}),
+                },
+              }
             : {}),
         },
       });

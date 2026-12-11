@@ -134,10 +134,13 @@
           "kiro",
           "qoder-integration",
           "zed-integration",
+          "amp-integration",
           "screenpipe-integration",
           "aider-integration",
           "eve-integration",
+          "agrasandhany-integration",
           "notion-export",
+          "hindsight-export",
           "obsidian"
         ]
       },
@@ -150,6 +153,7 @@
           "autogen-integration",
           "claude-agent-sdk",
           "crewai-integration",
+          "dify-integration",
           "elizaos",
           "google-adk-integration",
           "haystack",

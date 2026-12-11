@@ -1,0 +1,225 @@
+---
+title: Amp Integration
+description: Persistent memory for Amp — MCP recall and explicit save through amp.mcpServers; no automatic capture
+icon: code
+---
+
+## Overview
+
+<Note>
+**Status:** this is an MCP recall setup backed by automated configuration
+tests. It has not yet been demonstrated in a real Amp client, so treat the
+in-client steps below as unverified until a maintainer or user runs them.
+</Note>
+
+The Amp integration connects the Amp CLI to claude-mem through Amp's
+native MCP client. It gives you two things:
+
+1. **Recall** — Ask Amp about past work in a project and its agent can
+   search your claude-mem memory (`search` → `timeline` →
+   `get_observations`) and quote the saved observation.
+2. **Explicit save** — Tell the agent "save this decision to memory" and it
+   can call `save_memory` to store a durable note.
+
+<Warning>
+**No automatic capture.** This integration does not record Amp sessions:
+it adds no hook, extension, or transcript adapter. MCP recall is not
+capture. Nothing is saved unless you (or the agent, at your request)
+explicitly call `save_memory`. If you run Claude Code or Codex inside
+Amp's terminal, those CLIs record their own sessions through their own
+claude-mem adapters — the Amp integration does not re-capture them and
+must not be counted twice.
+</Warning>
+
+## Capabilities
+
+| Capability | Amp |
+|---|---|
+| Automatic capture | **No** — no hook, extension, or transcript adapter is added |
+| Explicit save | **Yes** — `save_memory` on the bundled MCP server (local worker runtime) |
+| Recall | **Yes** — `search`, `timeline`, `get_observations` (plus `smart_search`, `dumb_search`, `session_start_context`) |
+| Injection | Manual only — add a memory summary to the project's `AGENTS.md` (see below) |
+| Export | n/a |
+
+Catalog-ready description: Amp connects to claude-mem as an MCP recall
+client. It can search memory and explicitly save notes; it does not
+automatically capture Amp agent sessions.
+
+## How It Works
+
+Amp reads local MCP servers from the dotted top-level key
+`amp.mcpServers` in its user settings file. The installer adds one stdio
+entry named `claude-mem`:
+
+```json
+{
+  "amp.mcpServers": {
+    "claude-mem": {
+      "command": "/path/to/node",
+      "args": ["/absolute/path/to/plugin/scripts/mcp-server.cjs"]
+    }
+  }
+}
+```
+
+Amp starts that server when it loads and offers its tools to the agent.
+The key is `amp.mcpServers`, not `mcpServers`. Amp reads MCP servers from
+skills, workspace settings, and user settings in that order of precedence
+(skills lowest); a server in workspace settings also needs approval. The
+installer deliberately writes only user settings.
+
+Official references:
+
+- Amp MCP and local-server loading order: <https://ampcode.com/docs/customize/mcp>
+- Amp settings locations and `amp.mcpServers`: <https://ampcode.com/docs/cli/settings>
+
+## Installation
+
+Prerequisites: the Amp CLI, claude-mem installed, and the claude-mem
+worker running (`npx claude-mem start`). No Amp account or paid plan is
+required for the local MCP entry itself; check Amp's documentation for
+your client's current requirements and versions.
+
+Run the interactive installer and let it auto-detect Amp:
+
+```bash
+npx claude-mem install
+```
+
+Or install only the Amp integration:
+
+```bash
+npx claude-mem install --ide amp
+```
+
+What the installer does:
+
+- Resolves your user settings file:
+  `~/.config/amp/settings.json` on macOS and Linux (`XDG_CONFIG_HOME` is
+  honoured when set), or `%USERPROFILE%\.config\amp\settings.json` on
+  Windows. If the file already exists as `settings.jsonc`, that file is
+  edited instead.
+- Backs up an existing settings file first, as
+  `settings.json.bak-YYYYMMDD` (owner-only, mode `0600`, one per day).
+  The file can hold provider headers and tokens, so it is never printed.
+- Merges the `claude-mem` entry into `amp.mcpServers`, preserving every
+  other server and every unrelated setting. Re-running install replaces
+  only its own entry; it never duplicates it.
+- Preserves comments and trailing commas in a JSONC settings file.
+- Refuses to touch a settings file that does not parse, instead of
+  replacing it with an empty object.
+
+Restart Amp after install. Run `amp mcp doctor` to check the server, and
+`amp tools show` to confirm the claude-mem tools are listed.
+
+### Project-level settings
+
+Amp also reads `.amp/settings.json` or `.amp/settings.jsonc` in the
+workspace. The installer does not write there: that file is typically
+committed to git, and an absolute local MCP path must not leak into a
+shared repository. Use the user-level entry for the integration.
+
+### Manual setup
+
+If you prefer not to run the installer, add the entry yourself. Find the
+server path under your installed claude-mem plugin
+(`plugin/scripts/mcp-server.cjs`), then add to your Amp user settings:
+
+```json
+{
+  "amp.mcpServers": {
+    "claude-mem": {
+      "command": "node",
+      "args": ["/absolute/path/to/plugin/scripts/mcp-server.cjs"]
+    }
+  }
+}
+```
+
+Use absolute paths for the command and arguments.
+
+## Verification
+
+1. Restart Amp. `amp mcp doctor` should report the `claude-mem` server as
+   available (a workspace entry would say `awaiting approval`; the
+   user-level entry this installer writes does not need approval).
+2. `amp tools show` should list the claude-mem MCP tools.
+3. In an Amp thread in a project with saved memory, ask about something
+   you know is in memory, for example: "Search claude-mem for what I
+   decided about local persistence in this project." The agent should call
+   the `search` tool and quote the saved observation.
+4. To verify explicit save, say: "Save to memory: the project uses SQLite
+   for local persistence." Then search for it from another agent or with
+   `npx claude-mem search "SQLite local persistence"`.
+
+How reliably the agent calls MCP tools varies by model. If it answers from
+its own knowledge instead of searching, name the server in the prompt
+("search claude-mem for …") or disable unrelated tools for that thread.
+
+### Manual context injection (optional)
+
+Amp reads `AGENTS.md` instructions for a project. To give Amp sessions a
+memory summary without automatic injection, paste one into the project's
+`AGENTS.md` (or your personal Amp/global instructions file) yourself. The
+installer never writes these files for you.
+
+## Privacy and opt-out
+
+- The MCP server talks to the local claude-mem worker on this machine.
+  Recall uses the same project and session boundaries, privacy filters,
+  and excluded-project settings as every other claude-mem integration.
+- The installer writes only the `claude-mem` entry. It never reads or
+  prints the contents of your settings file, which may contain secrets.
+- To disconnect, run `npx claude-mem uninstall`, or delete the
+  `claude-mem` entry from `amp.mcpServers` by hand. Your memory is not
+  deleted. All other settings and servers are preserved.
+- To block the server without removing it, Amp's `amp.mcpPermissions`
+  setting can reject a matching local server by `command` and `args`. See
+  Amp's MCP documentation for the current rule shape.
+
+## Troubleshooting
+
+- **Server never appears:** check that the entry is under
+  `amp.mcpServers`, not `mcpServers`, and that it is in the user settings
+  file (not a workspace skill or `.amp/settings.json` you did not
+  approve). Run `amp mcp doctor` and `amp tools show`.
+- **`save_memory` is not offered:** you are on the server runtime
+  (`CLAUDE_MEM_RUNTIME=server`), where `save_memory` is hidden and
+  `observation_add` is the write tool instead. On the default local worker
+  runtime `save_memory` is advertised.
+- **Agent never calls the tools:** mention `claude-mem` by name in the
+  prompt, or disable unrelated tools for the thread. Tool calling
+  reliability varies by model.
+- **Install fails with "Corrupt JSON file, refusing to overwrite":** your
+  settings file does not parse. Fix it (your original bytes are also in
+  the dated backup) and re-run install.
+- **Windows path:** `%USERPROFILE%\.config\amp\settings.json` (or
+  `.jsonc`). The path is resolved by the installer but was not verified on
+  a Windows machine.
+
+## Uninstall
+
+```bash
+npx claude-mem uninstall
+```
+
+The global uninstall removes the `claude-mem` entry from `amp.mcpServers`
+only when its args point at claude-mem's own `mcp-server.cjs` — a
+same-named entry you wrote yourself is left alone. All other settings and
+servers are preserved, and your memory is untouched. Or delete the entry
+by hand from the settings file and restart Amp.
+
+## Known limitations
+
+- No automatic capture of Amp sessions: this integration adds no
+  supported hook, extension, or transcript watcher.
+- The installer and config merge are covered by automated tests, but they
+  were not demonstrated against a real Amp client in this change. Treat
+  the in-client steps above as unverified until a maintainer or user runs
+  them on a machine with Amp installed.
+- The installer edits the default user settings file (or its existing
+  `.jsonc` sibling). If you start Amp with `--settings-file` or
+  `AMP_SETTINGS_FILE` pointing somewhere else, add the `claude-mem` entry
+  to that file by hand.
+- The Windows settings path is resolved by the installer but was not
+  verified on a Windows machine.

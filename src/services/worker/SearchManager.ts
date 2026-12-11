@@ -71,7 +71,7 @@ export class SearchManager {
   constructor(
     private sessionSearch: SessionSearch,
     private sessionStore: SessionStore,
-    private chromaSync: ChromaSync | null,
+    private readonly chromaSync: ChromaSync | null,
     private formatter: FormattingService,
     private timelineService: TimelineService,
     /**
@@ -91,7 +91,8 @@ export class SearchManager {
       sessionStore,
       chromaSync,
       searchRecencyWindowMs,
-      maxDistance
+      maxDistance,
+      contextReader
     );
   }
 
@@ -236,7 +237,7 @@ export class SearchManager {
 
     const dayMap = new Map<string, TimelineItem[]>();
     for (const item of filteredItems) {
-      const day = formatDate(item.epoch);
+      const day = formatDate(epochMs(item.epoch));
       if (!dayMap.has(day)) {
         dayMap.set(day, []);
       }
@@ -275,7 +276,7 @@ export class SearchManager {
           const title = sess.request || 'Session summary';
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
-          lines.push(`**🎯 #S${sess.id}** ${title} (${formatDateTime(item.epoch)})${marker}`);
+          lines.push(`**🎯 #S${sess.id}** ${title} (${formatDateTime(epochMs(item.epoch))})${marker}`);
           lines.push('');
         } else if (item.type === 'prompt') {
           if (tableOpen) {
@@ -288,7 +289,7 @@ export class SearchManager {
           const prompt = item.data as UserPromptSearchResult;
           const truncated = prompt.prompt_text.length > 100 ? prompt.prompt_text.substring(0, 100) + '...' : prompt.prompt_text;
 
-          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})`);
+          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(epochMs(item.epoch))})`);
           lines.push(`> ${truncated}`);
           lines.push('');
         } else if (item.type === 'observation') {
@@ -311,7 +312,7 @@ export class SearchManager {
 
           const icon = ModeManager.getInstance().getTypeIcon(obs.type);
 
-          const time = formatTime(item.epoch);
+          const time = formatTime(epochMs(item.epoch));
           const title = singleLineTitle(obs.title || 'Untitled');
           const tokens = estimateTokens(obs.narrative);
 
@@ -608,18 +609,25 @@ export class SearchManager {
       options.offset = 0;
       options.limit = pageOffset + pageLimit;
     }
+    // DatabaseManager supplies null when Chroma is disabled at startup. Decide
+    // before retrieving candidates; a failed or empty vector read must not
+    // change page boundaries.
+    const pagesMergedIndex = (!textSearch || this.chromaSync === null)
+      && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
+      && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
-      const obsOptions = { ...options, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
+      const obsOptions = { ...sqliteOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
       if (searchObservations) {
         observations = this.sessionSearch.searchObservations(undefined, obsOptions);
       }
       if (searchSessions) {
-        sessions = this.sessionSearch.searchSessions(undefined, options);
+        sessions = this.sessionSearch.searchSessions(undefined, sqliteOptions);
       }
       if (searchPrompts) {
-        prompts = this.sessionSearch.searchUserPrompts(undefined, options);
+        prompts = this.sessionSearch.searchUserPrompts(undefined, sqliteOptions);
       }
     }
     // PATH 2: CHROMA SEMANTIC SEARCH (query text + Chroma available)
@@ -655,7 +663,9 @@ export class SearchManager {
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
           keepCandidateWindow: relevanceOrder,
-          fixedCandidateWindow: viewer,
+          // An explicit relevance page must vote over the same candidates as
+          // every later page. Widening either leg with offset re-ranks old rows.
+          fixedCandidateWindow: viewer || (relevanceOrder && limit !== undefined),
           ...(relevanceOrder && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
         }, deadline), deadline);
       } catch (chromaError) {
@@ -696,7 +706,7 @@ export class SearchManager {
             keywordRecencyWindow: recencyWindow,
             // Omitted-limit JSON searches keep exposing Chroma's ranked window.
             keepSemanticWindow: candidateOptions.limit === undefined,
-            fixedKeywordWindow: viewer,
+            fixedKeywordWindow: viewer || limit !== undefined,
           })
           : await this.orchestrator.supplementEmptyCategories(candidates, chromaResult);
         ({ observations, sessions, prompts } = supplemented.results);
@@ -728,7 +738,7 @@ export class SearchManager {
       }
       try {
         const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
-          ? { ...options, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : options;
+          ? { ...sqliteOptions, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : sqliteOptions;
         if (searchObservations) {
           const obsKeywordOptions = { ...keywordOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
           observations = this.contextReader
@@ -809,7 +819,7 @@ export class SearchManager {
         searchStrategy = 'fts';
         fallbackReason = keywordOnly ? 'none' : 'chroma_not_initialized';
       }
-      telemetryOut.result_count = totalResults;
+      if (!pagesMergedIndex) telemetryOut.result_count = totalResults;
       telemetryOut.search_strategy = searchStrategy;
       telemetryOut.chroma_available = this.chromaSync !== null && !chromaFailed;
       telemetryOut.fallback_reason = fallbackReason;
@@ -852,23 +862,6 @@ export class SearchManager {
       };
     }
 
-    if (totalResults === 0) {
-      if (chromaFailureReason !== null) {
-        return {
-          content: [{
-            type: 'text' as const,
-            text: ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
-          }]
-        };
-      }
-      return {
-        content: [{
-          type: 'text' as const,
-          text: `No results found matching "${query}"`
-        }]
-      };
-    }
-
     interface CombinedResult {
       type: 'observation' | 'session' | 'prompt';
       data: any;
@@ -903,7 +896,21 @@ export class SearchManager {
       allResults.sort((a, b) => a.epoch - b.epoch);
     }
 
-    const limitedResults = allResults.slice(0, options.limit || 20);
+    const limitedResults = pagesMergedIndex
+      ? allResults.slice(pageOffset, pageOffset + pageLimit)
+      : allResults.slice(0, options.limit || 20);
+    const resultCount = pagesMergedIndex ? limitedResults.length : totalResults;
+    if (pagesMergedIndex && telemetryOut) telemetryOut.result_count = resultCount;
+    if (resultCount === 0) {
+      return {
+        content: [{
+          type: 'text' as const,
+          text: chromaFailureReason !== null
+            ? ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
+            : `No results found matching "${query}"`
+        }]
+      };
+    }
 
     const cwd = process.cwd();
     const resultsByDate = groupByDate(
@@ -915,7 +922,10 @@ export class SearchManager {
     );
 
     const lines: string[] = [];
-    lines.push(`Found ${totalResults} result(s) matching "${query}" (${observations.length} obs, ${sessions.length} sessions, ${prompts.length} prompts)`);
+    const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
+    const sessionCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'session').length : sessions.length;
+    const promptCount = resultCount - observationCount - sessionCount;
+    lines.push(`Found ${resultCount} result(s) matching "${query}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
@@ -1430,7 +1440,7 @@ export class SearchManager {
     for (let i = 0; i < results.length; i++) {
       const obs = results[i];
       const title = obs.title || `Observation #${obs.id}`;
-      const date = formatSystemLocaleDateTime(obs.created_at_epoch);
+      const date = formatSystemLocaleDateTime(epochMs(obs.created_at_epoch));
       const type = obs.type ? `[${obs.type}]` : '';
 
       lines.push(`${i + 1}. **${type} ${title}**`);

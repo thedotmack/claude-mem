@@ -29,8 +29,8 @@ import {
   SchemaNewerThanBinaryError,
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { searchProjectScopeSql } from './search-project-scope.js';
-import { pageMatchingRows } from './stream-rows.js';
+import { promptSearchProjectScopeSql, searchProjectScopeSql } from './search-project-scope.js';
+import { pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 
@@ -1158,10 +1158,24 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  findByFile(filePath: string, options: SearchOptions = {}): {
+  /** An ID filter either verifies ranked candidates or pages the unranked remainder without re-reading summaries. */
+  findByFile(
+    filePath: string,
+    options: SearchOptions = {},
+    idFilter?: { includeIds?: number[]; excludeIds?: number[] },
+  ): {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
+    const includeIds = idFilter?.includeIds;
+    const verifyingIds = includeIds !== undefined;
+    if (verifyingIds && includeIds.length === 0) {
+      return { observations: [], sessions: [] };
+    }
+    const excludeIds = idFilter?.excludeIds;
+    const excludingIds = excludeIds !== undefined && excludeIds.length > 0;
+    const skipSessions = idFilter !== undefined;
+
     const params: any[] = [];
     const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, ...filters } = options;
     // filePath is the file filter; a caller's own `files` filter is not added on top.
@@ -1170,13 +1184,23 @@ export class SessionSearch {
     // Folder matching removes nested descendants, so a folder query pages the
     // matching rows (pageMatchingRows), not a guessed multiple of the broader
     // SQL candidates.
-    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
+    const paginationSql = isFolder || verifyingIds ? '' : 'LIMIT ? OFFSET ?';
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const filterClause = this.buildFilterClause(filters, params, 'o');
+    const idClauses: string[] = [];
+    if (verifyingIds) {
+      idClauses.push('o.id IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(includeIds));
+    }
+    if (excludingIds) {
+      idClauses.push('o.id NOT IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(excludeIds));
+    }
     params.push(...pathPatterns, ...pathPatterns);
     const whereClause = [
       filterClause,
+      ...idClauses,
       SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
@@ -1189,9 +1213,16 @@ export class SessionSearch {
       ${paginationSql}
     `;
 
-    if (!isFolder) params.push(limit, offset);
+    if (!isFolder && !verifyingIds) params.push(limit, offset);
 
     const observationStatement = this.db.prepare(observationsSql);
+    if (verifyingIds) {
+      const observations = (observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
+        .filter(obs => !isFolder || this.hasDirectChildFile(obs, filePath))
+        .map(row => SessionSearch.projectObservationRow(row));
+      return { observations, sessions: [] };
+    }
+
     const observations = (isFolder
       ? pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
           observationStatement,
@@ -1201,6 +1232,10 @@ export class SessionSearch {
         )
       : observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>
     ).map(row => SessionSearch.projectObservationRow(row));
+
+    if (skipSessions) {
+      return { observations, sessions: [] };
+    }
 
     const sessionParams: any[] = [];
     const sessionFilters = { ...filters };
@@ -1316,10 +1351,10 @@ export class SessionSearch {
       }
     }
 
-    const scope = searchProjectScopeSql('s', {
+    const scope = promptSearchProjectScopeSql(this.db, {
       ...filters,
-      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0),
-    }, { includeMerged: false });
+      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0 || scopedProjects(filters).length > 0),
+    });
     if (scope) {
       baseConditions.push(scope.sql);
       params.push(...scope.params);
@@ -1368,13 +1403,14 @@ export class SessionSearch {
     limit: number,
     offset: number
   ): UserPromptSearchResult[] {
+    if (limit === 0) return [];
     let terms = substringTerms(query);
     if (terms.length === 0) terms = [query];
     const patterns = terms.map(term => `%${term.replace(/[\\%_]/g, '\\$&')}%`);
     const where = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const index = terms.map((_, i) => i);
     // SQLite's lower() on both sides: LIKE folds ASCII case only.
-    const rows = this.db.prepare(`
+    const statement = this.db.prepare(`
       WITH scope AS MATERIALIZED (
         SELECT up.id, up.created_at_epoch, length(up.prompt_text) AS len,
           ${index.map(i => `(up.prompt_text LIKE ? ESCAPE '\\') AS m${i}`).join(', ')}
@@ -1392,26 +1428,46 @@ export class SessionSearch {
       CROSS JOIN stats
       JOIN user_prompts up ON up.id = scope.id
       WHERE ${index.map(i => `scope.m${i}`).join(' AND ')}
-    `).all(...patterns, ...scopeParams, ...terms) as Array<Record<string, number>>;
-    if (rows.length === 0) return [];
+    `);
 
     const k1 = 1.2;
     const b = 0.75;
-    const n = rows[0].n;
-    const avgLength = rows[0].avg_len || 1;
-    const idf = index.map(i => Math.log(1 + (n - rows[0][`df${i}`] + 0.5) / (rows[0][`df${i}`] + 0.5)));
+    let avgLength = 1;
+    let idf: number[] | undefined;
     // SQLite's length() counts code points; a JS string's length counts UTF-16
     // units, so a supplementary character such as 𠮷 would count as half an occurrence.
     const termLengths = terms.map(term => Array.from(term).length);
-    const ranked = rows.map(row => {
-      const norm = k1 * (1 - b + b * row.len / avgLength);
-      const score = index.reduce((sum, i) => {
-        const tf = row[`c${i}`] / termLengths[i];
-        return sum + idf[i] * tf * (k1 + 1) / (tf + norm);
-      }, 0);
-      return { id: row.id, createdAt: row.created_at_epoch, score };
-    }).sort((x, y) => y.score - x.score || y.createdAt - x.createdAt || y.id - x.id)
-      .slice(offset, offset + limit);
+    type RankedPrompt = { id: number; createdAt: number; score: number };
+    const compare = (x: RankedPrompt, y: RankedPrompt) =>
+      y.score - x.score || y.createdAt - x.createdAt || y.id - x.id;
+    let ranked: RankedPrompt[] = [];
+    // Only the prefix through the requested page can be returned. Stream the
+    // term-statistic rows and prune at twice that size, so a common query does
+    // not retain every match (and every term's statistics) in the JS heap.
+    // Unusual direct callers keep Array.slice's existing coercion semantics.
+    const keep = Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit > 0
+      ? offset + limit : Infinity;
+    try {
+      for (const row of streamRows(statement, ...patterns, ...scopeParams, ...terms) as Iterable<Record<string, number>>) {
+        if (!idf) {
+          avgLength = row.avg_len || 1;
+          idf = index.map(i => Math.log(1 + (row.n - row[`df${i}`] + 0.5) / (row[`df${i}`] + 0.5)));
+        }
+        const norm = k1 * (1 - b + b * row.len / avgLength);
+        const score = index.reduce((sum, i) => {
+          const tf = row[`c${i}`] / termLengths[i];
+          return sum + idf![i] * tf * (k1 + 1) / (tf + norm);
+        }, 0);
+        ranked.push({ id: row.id, createdAt: row.created_at_epoch, score });
+        if (ranked.length >= keep * 2) {
+          ranked.sort(compare);
+          ranked.length = keep;
+        }
+      }
+    } finally {
+      statement.finalize();
+    }
+    ranked = ranked.sort(compare).slice(offset, offset + limit);
     if (ranked.length === 0) return [];
 
     const byId = new Map((this.db.prepare(`

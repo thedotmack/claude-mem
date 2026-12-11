@@ -13,12 +13,28 @@
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'fs';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
+import { formatHostForUrl } from '../shared/worker-url.js';
 import { paths } from '../shared/paths.js';
 import { logger } from '../utils/logger.js';
 import {
+  DEFAULT_RECOVERY_MAX_PAID_SENDS,
+  HARD_CAP_RECOVERY_MAX_PAID_SENDS,
   inspectSessionObserverCoverage,
   summarizeObserverGaps,
+  type RecoveryManifest,
 } from '../services/sqlite/observer-coverage.js';
+import {
+  isRecoveryRunActive,
+  isRecoveryRunSuccessful,
+  RECOVERY_RUN_STATUS_LABELS,
+  type RecoveryRunSnapshot,
+} from '../services/worker/observer-recovery.js';
+import { gapsQuerySchema, type GapsQuery } from '../services/worker/observer-gaps-query.js';
+
+/** Balances CLI poll responsiveness against loopback traffic; clamped to [1, RECOVERY_POLL_TIMEOUT_MS] when overridden. */
+export const RECOVERY_POLL_INTERVAL_MS = 500;
+/** Bounds CLI wait time for a recovery run so a stalled worker never hangs the terminal; exits with code 1 on timeout. */
+export const RECOVERY_POLL_TIMEOUT_MS = 120_000;
 
 const OBSERVATION_BATCH_SIZE_SETTING_BY_PROVIDER: Partial<Record<string, keyof SettingsDefaults>> = {
   'openai-compatible': 'CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE',
@@ -29,43 +45,237 @@ export interface ObserverCommandDeps {
   dbPath?: string;
   settingsPath?: string;
   workerBaseUrl?: string;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
 }
 
-interface ParsedGapsArgs {
-  json: boolean;
-  platformSource?: string;
-  project?: string;
-  sessionId?: string;
-  sinceEpochMs?: number;
-  limit?: number;
-}
+type ParsedGapsArgs =
+  | { help: true }
+  | ({ help: false; json: boolean } & GapsQuery);
 
+const GAPS_USAGE = 'Usage: claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]';
+
+/** Each value option and the GET /api/observer/gaps query field it fills. */
+const GAPS_VALUE_OPTIONS: Record<string, keyof GapsQuery> = {
+  '--source': 'platformSource',
+  '--project': 'project',
+  '--session': 'sessionId',
+  '--since-ms': 'sinceEpochMs',
+  '--limit': 'limit',
+};
+
+/**
+ * Reads `--json`, `--help`/`-h`, a trailing `--`, and `--name value` or
+ * `--name=value` for each value option, taking the value verbatim even when it
+ * starts with `-`. Throws
+ * on anything else, on a value option given twice or given no value, and on a
+ * value GET /api/observer/gaps refuses: the route's own schema judges the
+ * values, so the CLI never prints an unfiltered report the route would refuse.
+ */
 function parseGapsArgs(args: string[]): ParsedGapsArgs {
-  const out: ParsedGapsArgs = { json: false };
+  let json = false;
+  const raw: Partial<Record<keyof GapsQuery, string>> = {};
+  const optionOf: Partial<Record<keyof GapsQuery, string>> = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
+    if (arg === '--help' || arg === '-h') return { help: true };
     if (arg === '--json') {
+      json = true;
+      continue;
+    }
+    if (arg === '--') {
+      // End of options: nothing may follow, since the command takes no positional arguments.
+      if (i + 1 < args.length) throw new Error(`Unexpected argument: ${args[i + 1]}`);
+      break;
+    }
+    const eq = arg.indexOf('=');
+    const option = arg.startsWith('--') && eq > 2 ? arg.slice(0, eq) : arg;
+    const field = Object.hasOwn(GAPS_VALUE_OPTIONS, option) ? GAPS_VALUE_OPTIONS[option] : undefined;
+    if (!field) {
+      if (option === '--json') throw new Error('Option --json takes no value.');
+      throw new Error(arg.startsWith('-') ? `Unknown option: ${option}` : `Unexpected argument: ${arg}`);
+    }
+    let value: string;
+    if (option !== arg) {
+      value = arg.slice(eq + 1);
+    } else if (i + 1 < args.length) {
+      value = args[++i];
+    } else {
+      throw new Error(`Option ${option} needs a value.`);
+    }
+    if (raw[field] !== undefined) throw new Error(`Option ${option} is given more than once.`);
+    raw[field] = value;
+    optionOf[field] = option;
+  }
+  const result = gapsQuerySchema.safeParse(raw);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const field = issue.path[0] as keyof GapsQuery;
+    throw new Error(`Invalid ${optionOf[field]} value ${JSON.stringify(raw[field])}: ${issue.message}`);
+  }
+  return { help: false, json, ...result.data };
+}
+
+interface ParsedRecoverArgs {
+  session?: string;
+  platform: string;
+  fromPrompt?: number;
+  toPrompt?: number;
+  maxPaidSends?: number;
+  yes: boolean;
+  json: boolean;
+}
+
+function parseRecoverArgs(args: string[]): ParsedRecoverArgs {
+  const out: ParsedRecoverArgs = { platform: 'claude-code', yes: false, json: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--yes') {
+      out.yes = true;
+    } else if (arg === '--json') {
       out.json = true;
-    } else if (arg === '--source' && i + 1 < args.length) {
-      out.platformSource = args[i + 1];
-      i = Math.min(i + 1, args.length);
-    } else if (arg === '--project' && i + 1 < args.length) {
-      out.project = args[i + 1];
-      i = Math.min(i + 1, args.length);
     } else if (arg === '--session' && i + 1 < args.length) {
-      out.sessionId = args[i + 1];
+      out.session = args[i + 1];
       i = Math.min(i + 1, args.length);
-    } else if (arg === '--since-ms' && i + 1 < args.length) {
-      const n = Number(args[i + 1]);
-      if (Number.isFinite(n) && n >= 0) out.sinceEpochMs = Math.floor(n);
+    } else if ((arg === '--platform' || arg === '--source') && i + 1 < args.length) {
+      out.platform = args[i + 1];
       i = Math.min(i + 1, args.length);
-    } else if (arg === '--limit' && i + 1 < args.length) {
+    } else if (arg === '--from' && i + 1 < args.length) {
       const n = Number(args[i + 1]);
-      if (Number.isFinite(n) && n >= 1) out.limit = Math.min(500, Math.floor(n));
+      if (Number.isFinite(n) && n >= 0) out.fromPrompt = Math.floor(n);
+      i = Math.min(i + 1, args.length);
+    } else if (arg === '--to' && i + 1 < args.length) {
+      const n = Number(args[i + 1]);
+      if (Number.isFinite(n) && n >= 0) out.toPrompt = Math.floor(n);
+      i = Math.min(i + 1, args.length);
+    } else if (arg === '--max-paid-sends' && i + 1 < args.length) {
+      const n = Math.min(HARD_CAP_RECOVERY_MAX_PAID_SENDS, Number(args[i + 1]));
+      if (Number.isFinite(n)) {
+        out.maxPaidSends = Math.max(1, Math.floor(n));
+      }
       i = Math.min(i + 1, args.length);
     }
   }
   return out;
+}
+
+async function runRecoverSubcommand(args: string[], deps: ObserverCommandDeps): Promise<number> {
+  const parsed = parseRecoverArgs(args);
+  if (!parsed.session) {
+    process.stderr.write('Missing required flag --session <id>.\nUsage: claude-mem observer recover --session <id> [--platform <src>] [--from <prompt>] [--to <prompt>] [--max-paid-sends <N>] [--yes] [--json]\n');
+    return 1;
+  }
+
+  const settingsPath = deps.settingsPath ?? paths.settings();
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const workerBaseUrl = (deps.workerBaseUrl ?? `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`).replace(/\/+$/, '');
+  const pollIntervalMs = Math.max(1, Math.min(deps.pollIntervalMs ?? RECOVERY_POLL_INTERVAL_MS, RECOVERY_POLL_TIMEOUT_MS));
+  const pollTimeoutMs = Math.max(1, Math.min(deps.pollTimeoutMs ?? RECOVERY_POLL_TIMEOUT_MS, 600_000));
+
+  const requestBody: Record<string, unknown> = {
+    session: parsed.session,
+    platform: parsed.platform,
+    ...(parsed.fromPrompt !== undefined ? { fromPrompt: parsed.fromPrompt } : {}),
+    ...(parsed.toPrompt !== undefined ? { toPrompt: parsed.toPrompt } : {}),
+    ...(parsed.maxPaidSends !== undefined ? { maxPaidSends: parsed.maxPaidSends } : { maxPaidSends: DEFAULT_RECOVERY_MAX_PAID_SENDS }),
+  };
+
+  let preview: RecoveryManifest;
+  try {
+    const res = await fetch(`${workerBaseUrl}/api/observer/recovery/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+    if (!res.ok) {
+      process.stderr.write(`Observer recovery preview failed (HTTP ${res.status}).\n`);
+      return 1;
+    }
+    preview = (await res.json()) as RecoveryManifest;
+  } catch (err) {
+    logger.warn('SYSTEM', 'Observer recovery preview could not reach worker', { workerBaseUrl }, err as Error);
+    process.stderr.write('Worker is unreachable; start the worker before running observer recover.\n');
+    return 1;
+  }
+
+  if (!parsed.yes) {
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(preview)}\n`);
+    } else {
+      process.stdout.write(
+        `Recovery preview for ${parsed.session}: ${preview.candidateCount} candidate(s), maxPaidSends=${preview.maxPaidSends}, estimatedPaidSends=${preview.estimatedPaidSends.min}-${preview.estimatedPaidSends.max}. Re-run with --yes to start.\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (!parsed.json) {
+    process.stdout.write(
+      `Starting observer recovery for ${parsed.session}: ${preview.candidateCount} candidate(s), maxPaidSends=${preview.maxPaidSends}.\n`,
+    );
+  }
+
+  let run: RecoveryRunSnapshot;
+  try {
+    const res = await fetch(`${workerBaseUrl}/api/observer/recovery/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...requestBody, previewToken: preview.previewToken }),
+    });
+    if (!res.ok) {
+      let code: string | undefined;
+      try {
+        const errBody = (await res.json()) as { code?: unknown };
+        if (typeof errBody?.code === 'string') code = errBody.code;
+      } catch {
+        // Best-effort error body parsing; fall back to HTTP status alone.
+      }
+      if (code === 'unknown_session' || res.status === 404) {
+        process.stderr.write(`Observer recovery start rejected: unknown session '${parsed.session}' (HTTP ${res.status}).\n`);
+      } else if (code) {
+        process.stderr.write(`Observer recovery start rejected: ${code} (HTTP ${res.status}).\n`);
+      } else {
+        process.stderr.write(`Observer recovery start rejected (HTTP ${res.status}).\n`);
+      }
+      return 1;
+    }
+    run = (await res.json()) as RecoveryRunSnapshot;
+  } catch (err) {
+    logger.warn('SYSTEM', 'Observer recovery start could not reach worker', { workerBaseUrl }, err as Error);
+    process.stderr.write('Worker is unreachable during recovery start.\n');
+    return 1;
+  }
+
+  const deadline = Date.now() + pollTimeoutMs;
+  while (isRecoveryRunActive(run.status)) {
+    if (Date.now() >= deadline) {
+      process.stderr.write(`Observer recovery run ${run.runId} timed out after ${pollTimeoutMs}ms.\n`);
+      return 1;
+    }
+    await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(pollIntervalMs, pollTimeoutMs)); });
+    try {
+      const res = await fetch(`${workerBaseUrl}/api/observer/recovery/${encodeURIComponent(run.runId)}`);
+      if (!res.ok) {
+        process.stderr.write(`Observer recovery status poll failed (HTTP ${res.status}).\n`);
+        return 1;
+      }
+      run = (await res.json()) as RecoveryRunSnapshot;
+    } catch (err) {
+      logger.warn('SYSTEM', 'Observer recovery status poll failed', { runId: run.runId }, err as Error);
+      process.stderr.write('Worker became unreachable while polling recovery status.\n');
+      return 1;
+    }
+  }
+
+  if (parsed.json) {
+    process.stdout.write(`${JSON.stringify(run)}\n`);
+  } else {
+    const label = RECOVERY_RUN_STATUS_LABELS[run.status];
+    process.stdout.write(
+      `Recovery run ${run.runId} finished: status=${run.status} (${label}), observed=${run.observed}, paidSends=${run.paidSends}, remainingGap=${run.remainingGap}.\n`,
+    );
+  }
+  return isRecoveryRunSuccessful(run.status) ? 0 : 1;
 }
 
 export async function runObserverCommand(
@@ -73,12 +283,25 @@ export async function runObserverCommand(
   args: string[],
   deps: ObserverCommandDeps = {},
 ): Promise<number> {
+  if (subcommand === 'recover') {
+    return runRecoverSubcommand(args, deps);
+  }
   if (subcommand !== 'gaps') {
-    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]\n`);
+    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer <gaps|recover> ...\n`);
     return 1;
   }
 
-  const parsed = parseGapsArgs(args);
+  let parsed: ParsedGapsArgs;
+  try {
+    parsed = parseGapsArgs(args);
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n${GAPS_USAGE}\n`);
+    return 1;
+  }
+  if (parsed.help) {
+    process.stdout.write(`${GAPS_USAGE}\n`);
+    return 0;
+  }
   const dbPath = deps.dbPath ?? paths.database();
   const settingsPath = deps.settingsPath ?? paths.settings();
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);

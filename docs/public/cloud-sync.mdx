@@ -24,6 +24,10 @@ or wrong with **zero data loss**; the HTTP cursor is always the truth.
 The core memory rows replicated between your devices are:
 
 - **Observations** — the compressed memories claude-mem generates from your sessions.
+  For legacy facts and concepts stored outside a JSON array, Cloud Sync sends a
+  decoded JSON string or the original text as one list entry. Blank text becomes
+  an empty list. SQL null stays null. Rows quarantined by an earlier build stay
+  quarantined until a later write requeues them.
 - **Session summaries** — the per-session overview records.
 - **User prompts** — prompts recorded as you work. Prompts reconstructed from transcript files during setup stay on the originating device. If your own inference is unavailable, setup offers a separate choice to send selected conversations to cmem.ai for organization. A prompt over 200&nbsp;KB uploads as its first 200&nbsp;KB plus a truncation note; the full prompt stays on the device that captured it.
 - **Images (on by default)** — while **Keep images** (`CLAUDE_MEM_MEDIA_CAPTURE_ENABLED`) is on, the converted WebP copies of captured screenshots are uploaded privately to your cmem.ai account, separately from the text log. Images appear in My Work locally and in your [private Work View](https://cmem.ai/work). Other devices and the signed-in viewer download an image the first time it is viewed and show it as *downloading* until then. Original image files and their paths are never uploaded. Turn **Keep images** off in the memory viewer's Settings to stop keeping and uploading new images. See [Screenshots and Images](configuration#screenshots-and-images).

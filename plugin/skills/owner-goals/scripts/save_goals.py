@@ -72,8 +72,7 @@ ITEM_KEYS = ("focus_areas", "asks", "rules")
 RULE_SOURCE = "owner-goals"
 
 
-def data_dir():
-    directory = os.environ.get("CLAUDE_MEM_DATA_DIR") or "~/.claude-mem"
+def expand_data_dir(directory):
     if directory == "~":
         return os.path.expanduser("~")
     if directory.startswith("~/") or (os.name == "nt" and directory.startswith("~\\")):
@@ -81,9 +80,19 @@ def data_dir():
     return directory
 
 
-def read_settings():
+def data_dir():
+    directory = os.environ.get("CLAUDE_MEM_DATA_DIR")
+    if directory:
+        return expand_data_dir(directory)
+    # Same redirect as src/shared/data-dir.ts, using the home settings only.
+    default = expand_data_dir("~/.claude-mem")
+    directory = read_settings(default).get("CLAUDE_MEM_DATA_DIR")
+    return expand_data_dir(directory) if isinstance(directory, str) and directory else default
+
+
+def read_settings(directory):
     try:
-        with open(os.path.join(data_dir(), "settings.json"), encoding="utf-8-sig") as settings_file:
+        with open(os.path.join(directory, "settings.json"), encoding="utf-8-sig") as settings_file:
             settings = json.load(settings_file)
         if not isinstance(settings, dict):
             return {}
@@ -98,32 +107,35 @@ def read_settings():
 def local_api_token_headers():
     """The local API token header (#5141), read from settings.json alone as the worker reads it; none when unset,
     and none unless the worker is on loopback: a host naming another machine never gets the token."""
-    token = read_settings().get("CLAUDE_MEM_LOCAL_API_TOKEN")
+    token = read_settings(data_dir()).get("CLAUDE_MEM_LOCAL_API_TOKEN")
     token = token.strip() if isinstance(token, str) else ""
     host = urllib.parse.urlsplit(worker_base_url()).hostname or ""
     loopback = host in ("localhost", "::1") or host.endswith(".localhost") or re.fullmatch(r"127(?:\.\d{1,3}){3}", host) is not None
     return {"X-Claude-Mem-Token": token} if token and loopback else {}
 
 
-def default_worker_port():
+def default_worker_port(install_dir):
     # Keep the default in step with src/shared/install-port.ts.
     if hasattr(os, "getuid"):
         return 37700 + os.getuid() % 100
 
     if os.name == "nt":
-        folder = ntpath.normpath(ntpath.abspath(data_dir())).lower()
+        folder = ntpath.normpath(ntpath.abspath(install_dir)).lower()
         drive, tail = ntpath.splitdrive(folder)
         if drive and not tail:  # Node's win32.resolve includes a separator at a UNC share root.
             folder = drive + "\\"
     else:
-        folder = os.path.abspath(data_dir())
+        folder = os.path.abspath(install_dir)
     digest = hashlib.sha256(folder.encode("utf-8")).digest()
     return 37700 + int.from_bytes(digest[:4], "big") % 100
 
 
 def worker_base_url():
-    settings = read_settings()
-    port = os.environ.get("CLAUDE_MEM_WORKER_PORT") or settings.get("CLAUDE_MEM_WORKER_PORT") or default_worker_port()
+    # The worker binds using the environment or home installation settings,
+    # even when the home file redirects the ledger and token to another directory.
+    install_dir = expand_data_dir(os.environ.get("CLAUDE_MEM_DATA_DIR") or "~/.claude-mem")
+    settings = read_settings(install_dir)
+    port = os.environ.get("CLAUDE_MEM_WORKER_PORT") or settings.get("CLAUDE_MEM_WORKER_PORT") or default_worker_port(install_dir)
     host = os.environ.get("CLAUDE_MEM_WORKER_HOST") or settings.get("CLAUDE_MEM_WORKER_HOST") or "127.0.0.1"
     host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     return f"http://{host}:{port}"

@@ -21,8 +21,9 @@ import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
   renderSemanticContext,
+  unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
-import { countObservationsByProjects } from '../../../context/ObservationCompiler.js';
+import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { filterToActiveModeIds } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
@@ -113,7 +114,7 @@ Memory injection starts on your second session in a project.
 Live activity: {viewer_url}{pro_trial_line}
 How it works: \`/how-it-works\`
 
-This message disappears once the first observation lands.
+This message disappears once the first observation or session summary lands.
 `;
 
 // Time kept back from the hook's budget for the keyword fallback after Chroma
@@ -146,7 +147,7 @@ export class SearchRoutes extends BaseRouteHandler {
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
   // Scope this cache to the route instance so separate server/test instances do
-  // not inherit each other's positive observation state through shared modules.
+  // not inherit each other's positive memory state through shared modules.
   private readonly projectsKnownNonEmpty = new Set<string>();
   private projectsKnownNonEmptyGeneration: number | undefined;
 
@@ -204,7 +205,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     const hasObservations = this.contextReader
       ? await this.contextReader.hasObservations(projects, platformSource)
-      : countObservationsByProjects(sessionStore, projects, platformSource) > 0;
+      : hasContextMemory(sessionStore, projects, platformSource);
     if (hasObservations) {
       // The read awaited the context reader: a delete that landed meanwhile
       // makes this positive stale, so only remember it for the same generation.
@@ -656,8 +657,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const hintEnabledRaw = process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED ?? settings.CLAUDE_MEM_WELCOME_HINT_ENABLED;
     if (isWelcomeHintEnabled(hintEnabledRaw) && !full) {
       const sessionStore = this.searchManager.getSessionStore();
-      // Memoized: skips the COUNT(*) query once any project in the set has
-      // observations. Hot-path: PostToolUse fires after every Read/Edit.
+      // Memoized once any project in the set has memory.
       if (!await this.projectsHaveObservations(sessionStore, projects, platformSource)) {
         const port = process.env.CLAUDE_MEM_WORKER_PORT ?? settings.CLAUDE_MEM_WORKER_PORT;
         const viewerUrl = getViewerBaseUrl(port);
@@ -665,7 +665,7 @@ export class SearchRoutes extends BaseRouteHandler {
         const hintBody = WELCOME_HINT_TEMPLATE
           .replace('{viewer_url}', viewerUrl)
           .replace('{pro_trial_line}', promo ? `\n${promo}` : '');
-        // A project with zero observations is exactly where a failing observer
+        // A project with no memory is exactly where a failing observer
         // hides: without this the health warning (applied inside
         // generateContextWithStats) never reached the user this early-return serves.
         return { body: withWorkState(withObserverHealthWarning(hintBody, forHuman)), stats: null, cacheable };
@@ -796,7 +796,9 @@ export class SearchRoutes extends BaseRouteHandler {
       const lines: string[] = ['## Relevant Past Work (semantic match)\n'];
       for (const obs of matches) {
         const date = obs.created_at?.slice(0, 10) || '';
-        lines.push(`- #${obs.id} ${obs.title || 'Observation'}${obs.subtitle ? ` — ${obs.subtitle}` : ''} (${date})`);
+        const indexTitle = unwrapLeadingFieldLabel(obs.title, 'title', true);
+        const indexSubtitle = obs.subtitle ? unwrapLeadingFieldLabel(obs.subtitle, 'subtitle', true) : '';
+        lines.push(`- #${obs.id} ${indexTitle || 'Observation'}${indexSubtitle ? ` — ${indexSubtitle}` : ''} (${date})`);
       }
       lines.push('', 'Call get_observations with the ids above to read the full details of any that bear on this prompt.');
       res.json({ context: lines.join('\n'), count });
@@ -863,7 +865,8 @@ export class SearchRoutes extends BaseRouteHandler {
    * `limit` and `offset` come straight from the query string and reach SQLite's
    * LIMIT/OFFSET: `limit=-1` returned every row and `limit=abc` became NaN
    * (no results). Accept only digits, with `limit >= 1`, like /api/logs does
-   * for `lines`; an empty value counts as absent.
+   * for `lines`; an empty value counts as absent. Valid values are kept as
+   * numbers.
    */
   private static assertValidPagination(searchArgs: Record<string, any>): void {
     for (const [key, minimum] of [['limit', 1], ['offset', 0]] as const) {
@@ -880,7 +883,7 @@ export class SearchRoutes extends BaseRouteHandler {
           'INVALID_PAGINATION'
         );
       }
-      searchArgs[key] = String(parsed);
+      searchArgs[key] = parsed;
     }
   }
 

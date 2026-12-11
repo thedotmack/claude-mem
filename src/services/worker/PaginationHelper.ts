@@ -6,8 +6,10 @@ import { logger } from '../../utils/logger.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
 import { withObservationMedia } from '../media/feed.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
+import { projectScopeSql } from '../sqlite/project-read-keys.js';
 import { VISIBLE_USER_PROMPT_SQL } from '../sqlite/user-prompt-visibility.js';
 import type { PaginatedResult, Observation, Summary, UserPrompt } from '../worker-types.js';
+import { projectReadKeysFor } from './search/project-where-filter.js';
 
 const OBSERVATION_FEED_SELECT = `
   SELECT
@@ -231,7 +233,8 @@ export class PaginationHelper {
   }
 
   getPrompts(offset: number, limit: number, project?: string, platformSource?: string, contentSessionId?: string): PaginatedResult<UserPrompt> {
-    const db = this.dbManager.getSessionStore().db;
+    const store = this.dbManager.getSessionStore();
+    const db = store.db;
 
     let query = PROMPT_FEED_SELECT;
     const params: any[] = [];
@@ -239,8 +242,9 @@ export class PaginationHelper {
     const conditions: string[] = [];
 
     if (project) {
-      conditions.push('s.project COLLATE NOCASE = ?');
-      params.push(project);
+      const scope = projectScopeSql('s', projectReadKeysFor(store, project, undefined), { includeMerged: false });
+      conditions.push(scope.sql);
+      params.push(...scope.params);
     } else {
       conditions.push('s.project != ?');
       params.push(OBSERVER_SESSIONS_PROJECT);
