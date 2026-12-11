@@ -124,6 +124,8 @@ export function useSSE(handlers: StreamHandlers) {
     let closed = false;
     let processingVersion = 0;
     let statusRequest: AbortController | null = null;
+    let statusMode: 'push' | 'legacy' | undefined;
+    let statusInterval: ReturnType<typeof setInterval> | undefined;
     const syncEvidence: { value: SyncStatusForDisplay | null; receivedAt: number | null } = { value: null, receivedAt: null };
     const refreshSync = () => {
       const next = presentSync(syncEvidence.value, syncEvidence.receivedAt, performance.now());
@@ -138,10 +140,11 @@ export function useSSE(handlers: StreamHandlers) {
     const host = window.location.hostname;
     const stopActivity = startViewerActivity({ enabled: host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' });
 
-    // A quiet or disconnected stream can leave an old queue count on screen.
-    // Reconcile with the worker, but never overwrite a newer stream event.
+    // Compatibility for older workers and the standalone server runtime,
+    // whose stream currently contains only opening snapshots. A worker
+    // advertising live queue events never uses this HTTP fallback.
     const refreshProcessingStatus = async () => {
-      if (closed || document.visibilityState === 'hidden' || statusRequest) return;
+      if (closed || statusMode !== 'legacy' || document.visibilityState === 'hidden' || statusRequest) return;
       const controller = new AbortController();
       statusRequest = controller;
       const version = processingVersion;
@@ -164,6 +167,21 @@ export function useSSE(handlers: StreamHandlers) {
       }
     };
 
+    const configureStatus = (push: boolean) => {
+      statusMode = push ? 'push' : 'legacy';
+      if (push) {
+        if (statusInterval !== undefined) clearInterval(statusInterval);
+        statusInterval = undefined;
+        // Do not let a previous server's pending HTTP response override SSE.
+        processingVersion++;
+        statusRequest?.abort();
+        statusRequest = null;
+      } else {
+        if (statusInterval === undefined) statusInterval = setInterval(refreshProcessingStatus, 15000);
+        void refreshProcessingStatus();
+      }
+    };
+
     const connect = () => {
       if (closed) return;
       if (eventSourceRef.current) {
@@ -177,7 +195,6 @@ export function useSSE(handlers: StreamHandlers) {
         if (closed || eventSourceRef.current !== eventSource) return;
         setIsConnected(true);
         console.log('[SSE] Connected');
-        void refreshProcessingStatus();
         handlersRef.current.onDataChanged?.({ reconnect: true });
         if (reconnectTimeoutRef.current) {
           clearTimeout(reconnectTimeoutRef.current);
@@ -217,6 +234,7 @@ export function useSSE(handlers: StreamHandlers) {
             projectRequestRef.current = null;
             setProjects(data.projects || []);
             setStreamSupportsMemorySearch(data.capabilities?.memorySearch === true);
+            configureStatus(data.capabilities?.processingStatusPush === true);
             acceptSync(data.sync);
             break;
 
@@ -284,11 +302,6 @@ export function useSSE(handlers: StreamHandlers) {
     };
 
     connect();
-    void refreshProcessingStatus();
-    // 15 s matches the heartbeat cadence of the worker's other event stream
-    // (WorkViewRoutes sends one every 15 s): one cheap status read per beat
-    // while visible; hidden tabs skip it (see refreshProcessingStatus).
-    const statusInterval = setInterval(refreshProcessingStatus, 15000);
     const syncClock = setInterval(refreshSync, 1000);
     window.addEventListener('focus', refreshProcessingStatus);
     document.addEventListener('visibilitychange', refreshProcessingStatus);
@@ -297,7 +310,7 @@ export function useSSE(handlers: StreamHandlers) {
       closed = true;
       mountedRef.current = false;
       projectRequestRef.current?.abort();
-      clearInterval(statusInterval);
+      if (statusInterval !== undefined) clearInterval(statusInterval);
       clearInterval(syncClock);
       stopActivity();
       statusRequest?.abort();
