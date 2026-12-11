@@ -89,6 +89,21 @@ describe('ChromaSearchStrategy', () => {
       expect(mockSessionStore.getUserPromptsByIds).not.toHaveBeenCalled();
     });
 
+    it('passes a configured search budget to Chroma as the shared deadline', async () => {
+      const prior = process.env.CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS;
+      process.env.CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS = '5000';
+      try {
+        const before = Date.now();
+        await strategy.search({ query: 'test query' });
+        const deadline = mockChromaSync.queryChroma.mock.calls[0][5] as number;
+        expect(deadline).toBeGreaterThanOrEqual(before + 5_000);
+        expect(deadline).toBeLessThan(before + 10_000);
+      } finally {
+        if (prior === undefined) delete process.env.CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS;
+        else process.env.CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS = prior;
+      }
+    });
+
     it('accepts zero as a cutoff without disabling the filter', async () => {
       const limited = new ChromaSearchStrategy(mockChromaSync, mockSessionStore, undefined, 0);
       const result = await limited.search({ query: 'test query' });

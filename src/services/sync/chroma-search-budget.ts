@@ -5,16 +5,18 @@ import { CHROMA_SEARCH_BUDGET_BOUNDS, CHROMA_SEARCH_BUDGET_MS } from '../../ui/m
 
 export { CHROMA_SEARCH_BUDGET_MS };
 
-/** Clamp an integer setting into the bounds; anything else is the default. */
+/** Clamp a whole-number setting into the bounds; anything else is the default. */
 export function resolveChromaSearchBudgetMs(raw: string | undefined): number {
-  const configured = Number.parseInt(raw ?? '', 10);
-  if (!Number.isInteger(configured)) return CHROMA_SEARCH_BUDGET_MS;
+  const text = (raw ?? '').trim();
+  if (!/^[+-]?\d+$/.test(text)) return CHROMA_SEARCH_BUDGET_MS;
+  const configured = Number(text);
   return Math.min(CHROMA_SEARCH_BUDGET_BOUNDS.max, Math.max(CHROMA_SEARCH_BUDGET_BOUNDS.min, configured));
 }
 
-export function getChromaSearchBudgetMs(): number {
+/** Read-only: a search never writes or migrates the settings file. */
+export function getChromaSearchBudgetMs(settingsPath: string = USER_SETTINGS_PATH): number {
   return resolveChromaSearchBudgetMs(
-    SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS,
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS,
   );
 }
 
