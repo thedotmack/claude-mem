@@ -9,7 +9,7 @@ Use a local Codex chat in the user's checkout or a disposable checkout they choo
 
 ## Capture
 
-1. Check that the worker is reachable with `npx claude-mem connection codex --json`. An empty receipt can be normal before a test. If the command is unavailable, explain that the local worker and CLI must be updated together. If no hooks run, ask the user to review the Claude-Mem hooks through Codex and start a new chat after approval. Do not change trust settings.
+1. Check that the worker is reachable with `npx claude-mem connection codex --json`. An empty receipt can be normal before a test. If the check is unavailable, give the specific error. Some older workers support capture checks through their scoped records, so a missing pending count is not evidence of a stalled observer. If no hooks run, ask the user to review the Claude-Mem hooks through Codex and start a new chat after approval. Do not change trust settings.
 2. Use a uniquely named temporary file in the selected checkout. Use an innocuous test decision with a distinctive project label and an arbitrary exact detail. Create a new file with the native edit tool. Never overwrite an existing file, include unrelated project content, or use the memory save tool. Give the normal observer a chance to process the edit. Use the project-level receipt for evidence.
 3. Report separate evidence for the prompt, the file action, and the observation. A capture receipt can describe only the latest matching session, so use its session ID with `--session` on subsequent checks and verify that the observation actually records your test fact. If the observation is still pending, report that and recheck after the turn ends in a separate chat. Avoid an unbounded wait.
 

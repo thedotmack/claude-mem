@@ -5,6 +5,53 @@ import type { readHarnessCaptureReceipt } from '../../services/sqlite/harness-ca
 
 const DEFAULT_LOOKBACK_MS = 15 * 60 * 1000;
 
+type Receipt = Omit<ReturnType<typeof readHarnessCaptureReceipt>, 'session'> & {
+  session: { id: number | null; contentSessionId: string; startedAtEpoch: number | null } | null;
+  pendingMessages: number | null;
+};
+type ListingRow = {
+  id: number;
+  project: string;
+  platform_source: string;
+  content_session_id: string;
+  created_at_epoch: number;
+};
+
+async function readCodexListing(route: string, key: 'items' | 'toolUses', scope: URLSearchParams): Promise<ListingRow[]> {
+  const response = await workerHttpRequest(`/api/${route}?${scope}`, { timeoutMs: 2500 });
+  if (!response.ok) throw new Error('The running worker does not support scoped Codex capture checks. Update the worker.');
+  const body = await response.json() as Partial<Record<typeof key, ListingRow[]>>;
+  if (!Array.isArray(body[key])) throw new Error('The running worker returned an unexpected capture listing.');
+  return body[key];
+}
+
+/** During worker/CLI version skew, require explicit matching attribution from every listing. */
+async function readCodexLegacyReceipt(project: string, since: number, contentSessionId?: string): Promise<Receipt> {
+  const scope = new URLSearchParams({ project, platformSource: 'codex', limit: '10' });
+  if (contentSessionId) scope.set('contentSessionId', contentSessionId);
+  const matches = (row: ListingRow) => row.project === project && row.platform_source === 'codex'
+    && typeof row.content_session_id === 'string' && row.content_session_id.length > 0
+    && (!contentSessionId || row.content_session_id === contentSessionId)
+    && Number.isSafeInteger(row.id) && Number.isSafeInteger(row.created_at_epoch) && row.created_at_epoch >= since;
+  const prompt = (await readCodexListing('prompts', 'items', scope)).find(matches);
+  if (!prompt) return { session: null, prompt: null, tool: null, observation: null, pendingMessages: null };
+
+  contentSessionId = prompt.content_session_id;
+  scope.set('contentSessionId', contentSessionId);
+  const [tools, observations] = await Promise.all([
+    readCodexListing('tool-uses', 'toolUses', scope),
+    readCodexListing('observations', 'items', scope),
+  ]);
+  const evidence = (row?: ListingRow) => row ? { id: row.id, createdAtEpoch: row.created_at_epoch } : null;
+  return {
+    session: { id: null, contentSessionId, startedAtEpoch: null },
+    prompt: evidence(prompt),
+    tool: evidence(tools.find(matches)),
+    observation: evidence(observations.find(matches)),
+    pendingMessages: null,
+  };
+}
+
 export async function runConnectionCommand(args: string[]): Promise<void> {
   const { positionals, values } = parseArgs({
     args,
@@ -25,10 +72,14 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
   const query = new URLSearchParams({ platformSource, project, since });
   if (values.session) query.set('contentSessionId', values.session);
   const response = await workerHttpRequest(`/api/connections/capture?${query}`, { timeoutMs: 2500 });
-  if (response.status === 404) throw new Error('The running worker does not support connection receipts. Update the worker.');
-  if (!response.ok) throw new Error(`The worker could not read connection evidence (HTTP ${response.status}).`);
-
-  const receipt = await response.json() as ReturnType<typeof readHarnessCaptureReceipt> & { pendingMessages: number | null };
+  let receipt: Receipt;
+  if (response.status === 404 && platformSource === 'codex') {
+    receipt = await readCodexLegacyReceipt(project, Number(since), values.session);
+  } else {
+    if (response.status === 404) throw new Error('The running worker does not support connection receipts. Update the worker.');
+    if (!response.ok) throw new Error(`The worker could not read connection evidence (HTTP ${response.status}).`);
+    receipt = await response.json() as Receipt;
+  }
   if (values.json) {
     console.log(JSON.stringify(receipt));
     return;
