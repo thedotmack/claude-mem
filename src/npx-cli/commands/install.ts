@@ -1343,6 +1343,13 @@ function resolveClaudeAuthMethod(): 'subscription' | 'api-key' | 'gateway' {
   return 'subscription';
 }
 
+/** True when At Home is reusing a local Claude setup that already chose its own credentials. */
+function hasExistingLocalClaudeAuth(settings: Record<string, unknown>): boolean {
+  if (settings.CLAUDE_MEM_PROVIDER === 'claude') return true;
+  const env = loadClaudeMemEnv();
+  return Boolean(env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_BASE_URL?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim());
+}
+
 const DEFAULT_SERVER_RUNTIME_BASE_URL = 'http://127.0.0.1:37877';
 
 function requireSupportedRuntime(selectedIDEs: string[], runtime: RuntimeId): void {
@@ -1519,19 +1526,28 @@ export async function promptProvider(
   const initialProvider = (getSetting('CLAUDE_MEM_PROVIDER') as ProviderId) || 'claude';
   const persistedSettings = readPersistedInstallerSettings();
 
-  const useSubscriptionAuth = () => {
-    const wrote = mergeSettings(buildAnthropicMaxLocalSettings(persistedSettings));
+  const useSubscriptionAuth = (preserveExistingAuth = false) => {
+    const wrote = mergeSettings(buildAnthropicMaxLocalSettings(
+      persistedSettings,
+      preserveExistingAuth ? resolveClaudeAuthMethod() : 'subscription',
+    ));
     if (!wrote) {
       p.cancel('Could not save the local Anthropic Max configuration.');
       process.exit(1);
     }
-    saveClaudeMemEnv({
-      ANTHROPIC_API_KEY: '',
-      ANTHROPIC_BASE_URL: '',
-      ANTHROPIC_AUTH_TOKEN: '',
-    });
-    log.info('Disabled cloud sync and saved local Anthropic Max configuration.');
-    log.info('Configured claude-mem to use your logged-in Claude SDK account.');
+    if (!preserveExistingAuth) {
+      saveClaudeMemEnv({
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_BASE_URL: '',
+        ANTHROPIC_AUTH_TOKEN: '',
+      });
+    }
+    log.info(preserveExistingAuth
+      ? 'Disabled cloud sync and kept your existing local Anthropic configuration.'
+      : 'Disabled cloud sync and saved local Anthropic Max configuration.');
+    log.info(preserveExistingAuth
+      ? 'Kept your existing Anthropic API key or gateway credentials.'
+      : 'Configured claude-mem to use your logged-in Claude SDK account.');
   };
 
   // A provider reused from settings on an update or non-interactive run is already
@@ -1637,7 +1653,9 @@ export async function promptProvider(
   }
 
   if (selectedProvider === 'claude') {
-    useSubscriptionAuth();
+    // At Home on an existing local Claude setup keeps the billing and credentials
+    // it already had; only the explicit Claude install flow switches to subscription.
+    useSubscriptionAuth(options.providerSource === 'browser' && hasExistingLocalClaudeAuth(persistedSettings));
     return 'claude';
   }
 

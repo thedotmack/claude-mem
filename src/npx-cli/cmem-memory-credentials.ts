@@ -327,13 +327,14 @@ export function buildCmemActivationSettings(
  */
 export function buildAnthropicMaxLocalSettings(
   settings: SettingsLike,
+  authMethod: 'subscription' | 'api-key' | 'gateway' = 'subscription',
 ): Record<string, string> {
   const activeBaseUrl = nonEmptyString(settings.CLAUDE_MEM_OPENROUTER_BASE_URL);
   const activeProviderIsCmem = Boolean(activeBaseUrl && isCmemGatewayUrl(activeBaseUrl));
 
   return {
     CLAUDE_MEM_PROVIDER: 'claude',
-    CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',
+    CLAUDE_MEM_CLAUDE_AUTH_METHOD: authMethod,
     CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
     CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
     CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
