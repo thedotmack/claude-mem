@@ -82,6 +82,13 @@ interface Session {
   initialized: boolean;
   pendingToolHints: Map<string, ValidationIssue[]>;
   capturedToolResults: Set<string>;
+  rules?: RuleQuery;
+}
+
+interface RuleQuery {
+  q: string;
+  files?: string[];
+  result?: Promise<string[]>;
 }
 
 // The hint block shares OpenCode's same-turn guidance budget, so a system
@@ -164,8 +171,40 @@ function captureToolInput(toolName: string, input: unknown): unknown {
   return typeof fields.path === 'string' ? { ...fields, file_path: fields.path } : input;
 }
 
+// Only explicit file arguments belong in rule queries, never tool output or edit text.
+function ruleFiles(input: unknown): string[] {
+  const paths = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value !== 'string' || value.length > 1024 || paths.size >= 32) return;
+    const path = value.trim();
+    if (path && !/^[a-z]+:\/\//i.test(path) && stripMemoryTags(path) === path) paths.add(path);
+  };
+  const addFile = (item: unknown) => {
+    if (!item || typeof item !== 'object') return;
+    const fields = item as Record<string, unknown>;
+    add(fields.file_path ?? fields.filePath ?? fields.path);
+  };
+  addFile(input);
+  const fields = input as { filePaths?: unknown; edits?: unknown } | undefined;
+  if (Array.isArray(fields?.filePaths)) fields.filePaths.slice(0, 32).forEach(add);
+  if (Array.isArray(fields?.edits)) fields.edits.slice(0, 32).forEach(addFile);
+  return [...paths];
+}
+
 export default function claudeMemPi(pi: PiExtensionAPI): void {
   const worker = createHarnessWorkerClient();
+  async function matchRules(cwd: string, { q, files }: RuleQuery): Promise<string[]> {
+    if (q.length < 2 && !files?.length) return [];
+    try {
+      const response = await worker.post('/api/context/rules', { q, cwd, files });
+      const data = await response.json() as { context?: unknown } | null;
+      if (typeof data?.context !== 'string') return [];
+      const lines = data.context.split('\n').map(line => line.trim()).filter(line => line.startsWith('- '));
+      return [...new Set(lines)].slice(0, 8);
+    } catch {
+      return []; // Optional recall must never disarm capture.
+    }
+  }
   let current: Session | undefined;
   let notificationShown = false;
   const ownsCapture = (session: Session, ctx: PiContext): boolean =>
@@ -209,6 +248,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     const session = current;
     if (!session || !ownsCapture(session, ctx)) return;
     return enqueue(session, ctx, async () => {
+      session.rules = undefined;
       session.entryId = undefined;
       session.initialized = false;
       session.anchored = false;
@@ -267,10 +307,12 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
           session.anchored = false;
           session.excluded = true;
           session.initialized = false;
+          session.rules = undefined;
           return;
         }
         const { entry, prompt } = selected;
         if (session.entryId !== entry.id) {
+          session.rules = undefined;
           session.entryId = entry.id;
           session.initialized = false;
           session.anchored = false;
@@ -285,6 +327,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         // a prompt/session so it cannot silently admit a text-based turn.
         const capability = await (await worker.request('/api/sessions/native-prompt-capability')).json() as {
           nativePromptId?: number;
+          dynamicRules?: number;
         };
         if (capability.nativePromptId !== 1) throw new Error('Upgrade the worker for native Pi prompt capture.');
         if (selectEntry()?.entry.id !== entry.id) return;
@@ -311,25 +354,47 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         session.anchored = result.nativePromptCurrent === true;
         session.excluded = !session.anchored;
         session.needsSummary = session.anchored;
+        if (capability.dynamicRules === 1 && session.anchored) {
+          const q = stripMemoryTags(prompt);
+          if (q) session.rules = { q };
+        }
       } catch (error) {
         session.anchored = false;
         session.excluded = true;
         session.initialized = false;
+        session.rules = undefined;
         throw error;
       }
     });
     if (current !== session) return;
+    // Match outside the capture queue. A new turn or file replaces the entire
+    // query, so even a late response cannot populate its successor.
+    const rules = session.rules;
+    let dynamicRules: string[] = [];
+    if (rules && session.anchored && !session.excluded) {
+      dynamicRules = await (rules.result ??= matchRules(session.cwd, rules));
+      if (current !== session || session.rules !== rules) return;
+      try {
+        if (selectEntry()?.entry.id !== session.entryId) return;
+      } catch { return; }
+    }
     const hintEnabled = readHarnessBooleanSetting('CLAUDE_MEM_PI_TOOL_HINT_ENABLED', false);
     const hint = session.anchored && !session.excluded && hintEnabled
       ? renderToolHint(session.pendingToolHints)
       : undefined;
     session.pendingToolHints.clear();
     const wantsContext = session.anchored && !session.excluded && session.memory.length > 0;
-    if (!wantsContext && !hint) return;
+    const wantsDynamicRules = session.anchored && !session.excluded && dynamicRules.length > 0;
+    if (!wantsContext && !wantsDynamicRules && !hint) return;
     const injected = [...messages];
     let content = base;
     if (wantsContext) {
       content += '\n\n<claude-mem-context>\n' + session.memory + '\n</claude-mem-context>';
+    }
+    if (wantsDynamicRules) {
+      content += '\n\n<claude-mem-rules>\n## Applicable User Rules (matched for this prompt)\n'
+        + dynamicRules.join('\n')
+        + '\n</claude-mem-rules>';
     }
     if (hint) {
       content += '\n\n' + hint;
@@ -352,6 +417,10 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     const qualified = event.isError === true ? buildQualifiedToolError(text) : undefined;
     return enqueue(session, ctx, async () => {
       if (!session.anchored || session.excluded) return;
+      if (session.rules && ['Read', 'Edit', 'Write'].includes(toolName)) {
+        const files = event.isError ? [] : ruleFiles(toolInput);
+        session.rules = { q: session.rules.q, files: files.length ? files : undefined };
+      }
       if (qualified?.validationIssues?.length && readHarnessBooleanSetting('CLAUDE_MEM_PI_TOOL_HINT_ENABLED', false)) {
         rememberToolHint(session, toolName, qualified.validationIssues);
       } else {
