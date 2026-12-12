@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { execFileSync } from 'node:child_process';
+import { getProjectContext } from '../../src/utils/project-name.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -798,6 +800,38 @@ describe('overall requests and progress reviews', () => {
         { ...preference, preference: 'Fabricated.', quotes: [{ at, quote: 'Always push to production.' }] }] });
       expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('validates fresh quotes against the project shown for a scratch session', () => {
+    const dir = ledgerDir();
+    const database = fixtureDatabase();
+    try {
+      const repo = join(dir, 'example-repo');
+      execFileSync('git', ['init', '--quiet', repo]);
+      const project = getProjectContext(repo).primary;
+      database.exec("ALTER TABLE sdk_sessions ADD COLUMN cwd TEXT; ALTER TABLE tool_uses ADD COLUMN cwd TEXT");
+      database.prepare("UPDATE sdk_sessions SET project = 'scratch', cwd = ? WHERE id = 1")
+        .run(join(dir, 'Documents', 'Codex', '2026-01-01', 'scratch'));
+      database.prepare('UPDATE tool_uses SET cwd = ?, tool_input = ? WHERE session_db_id = 1')
+        .run(repo, JSON.stringify({ file_path: join(repo, 'cards.ts') }));
+      const run = (command: string, value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([command, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run('apply', { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run('record-progress', { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const quotes = [{ quote: 'Build the release cards', at: new Date(NOW - 3 * DAY).toISOString() }];
+      run('record-story', { narrative: 'Working.', preferences: [
+        { preference: 'Build cards.', scopeTier: 'project', scopeName: project, quotes },
+        { preference: 'Wrong folder.', scopeTier: 'project', scopeName: 'scratch', quotes },
+        { preference: 'Infer the checkout.', quotes },
+      ] });
+      expect(readLedger(dir).story.preferences).toMatchObject([
+        { preference: 'Build cards.', scopeName: project }, { preference: 'Infer the checkout.', scopeName: project },
+      ]);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('story-input lists every review without a story, then only reviews whose facts changed', () => {

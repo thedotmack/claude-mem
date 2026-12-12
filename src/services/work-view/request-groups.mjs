@@ -764,9 +764,14 @@ function groundStoryPreferences(preferences, ledger, open) {
   }
   const existing = (ledger.story?.preferences ?? []).filter(item => item?.source !== OWNER_GOALS_LIST);
   const epochs = [...new Set(preferences.flatMap(item => item.quotes.map(q => Date.parse(q.at))).filter(Number.isFinite))];
-  const prompts = groups.size && epochs.length ? open().prepare(`SELECT u.id, u.created_at_epoch, substr(u.prompt_text, 1, 32768) AS words,
-    s.project, s.content_session_id, s.platform_source FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
+  const database = groups.size && epochs.length ? open() : null;
+  const prompts = database ? database.prepare(`SELECT u.id, u.created_at_epoch, substr(u.prompt_text, 1, 32768) AS words,
+    s.content_session_id, s.platform_source FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
     WHERE u.created_at_epoch IN (${placeholders(epochs)})`).all(...epochs) : [];
+  // Use the same checkout identity as show and story-input. Keep prompt
+  // IDs for exclusions separate from session IDs used to derive projects.
+  const projectsByConversation = database ? readConversationProjects(database, prompts.map(conversationKey)) : new Map();
+  for (const prompt of prompts) prompt.project = projectsByConversation.get(conversationKey(prompt));
   return preferences.flatMap(item => {
     const old = existing.find(saved => saved.preference === item.preference &&
       (saved.scopeTier ?? 'everywhere') === (item.scopeTier ?? 'everywhere') &&

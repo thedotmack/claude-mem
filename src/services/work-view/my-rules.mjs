@@ -151,7 +151,7 @@ export function buildRules(state, ledger) {
         scopeTier: saved.scope_tier ?? 'everywhere', scopeName: saved.scope_name, when: saved.when,
       });
       if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
-      else if (!same && rule.ruleId === legacyId && saved.then === rule.then && saved.scope_tier === 'project') {
+      else if (!same && rule.ruleId === legacyId && saved.then === rule.then) {
         // A scoped legacy decision already occupies the global text hash.
         rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
         if (evidenceChecked.has(legacyId)) evidenceChecked.add(rule.ruleId);
