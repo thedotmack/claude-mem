@@ -41,7 +41,8 @@ import { SUB_FOCUS_MIN_CARDS } from './sub-focus-rules.mjs';
 import { beforeSharedFileWrite } from './shared-file-hooks.mjs';
 import { isClosedWorkStateStatus } from './work-state-status.mjs';
 import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
-import { buildRules, MY_RULES_LIST } from './my-rules.mjs';
+import { filePatterns } from './rule-files.mjs';
+import { buildRules, MY_RULES_LIST, RULE_SCOPE_TIERS, ruleMergePair, ruleIdForPreference } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { resolveDataDir } from '../../shared/data-dir.js';
@@ -519,6 +520,32 @@ export function validateOutcome(outcome, options = {}) {
   };
 }
 
+// Keep legacy unscoped preferences readable. A partial scope must never turn into an everywhere rule,
+// including on the retry (shortening a project key or a glob changes what it matches).
+function preferenceScope(preference, label) {
+  const { scopeTier, scopeName, when = '' } = preference;
+  if (scopeTier !== undefined && !RULE_SCOPE_TIERS.includes(scopeTier)) throw new TypeError(`${label}.scopeTier must be everywhere, project or situation.`);
+  const scope = {};
+  if (scopeTier !== undefined) scope.scopeTier = scopeTier;
+  if (scopeTier === 'project' || scopeTier === 'situation') {
+    const name = boundedText(scopeName, 80, `${label}.scopeName`);
+    if (/^(everywhere|\?)$/i.test(name) || /[\r\n\0]/.test(name)) throw new TypeError(`${label}.scopeName needs a real project or situation.`);
+    scope.scopeName = name;
+  } else if (scopeName !== undefined && !(scopeTier === 'everywhere' && scopeName === 'Everywhere')) {
+    throw new TypeError(`${label}.scopeName requires project or situation scopeTier.`);
+  }
+  if (when !== '') {
+    scope.when = boundedText(when, 200, `${label}.when`);
+    const patterns = filePatterns(scope.when);
+    if (patterns !== null && (scopeTier !== 'project' || !patterns.length ||
+        !/^files: [^\s,，：\\]+(?:, [^\s,，：\\]+)*$/u.test(scope.when) ||
+        patterns.some(pattern => pattern.startsWith('~/')))) {
+      throw new TypeError(`${label}.when needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts".`);
+    }
+  }
+  return scope;
+}
+
 /** Progress reviews are agent assessments; keep them bounded and dated. */
 export function validateProgress(entry, knownGroups, options = {}) {
   if (!entry || typeof entry !== 'object') throw new TypeError('Progress must be an object.');
@@ -559,7 +586,9 @@ export function validateProgress(entry, knownGroups, options = {}) {
     preferences: preferences.map((preference, index) => {
       if (!PREFERENCE_KINDS.includes(preference.kind)) throw new TypeError(`preferences[${index}].kind must be one of ${PREFERENCE_KINDS.join(', ')}.`);
       if (!isIsoOrNull(preference.at ?? null)) throw new TypeError(`preferences[${index}].at must be an ISO date or null.`);
-      return { kind: preference.kind, preference: text(preference.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference.quote, 300, `preferences[${index}].quote`, options), at: preference.at ?? null };
+      return { kind: preference.kind, preference: text(preference.preference, 200, `preferences[${index}].preference`),
+        ...preferenceScope(preference, `preferences[${index}]`),
+        quote: reviewQuote(preference.quote, 300, `preferences[${index}].quote`, options), at: preference.at ?? null };
     }),
     outcome: validateOutcome(entry.outcome, options),
     ...(ownerMove ? { ownerMove } : {}),
@@ -680,7 +709,110 @@ export function trimStoryPreferences(story, coercedFields = new Set(), droppedPr
       ? [{ ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) }] : [preference]) };
 }
 
-export function validateStory(story) {
+// A bare echo may refer to one saved preference. Once the model supplies any scope, require
+// that exact boundary before reusing evidence. Never choose between same-worded rules by order.
+function storyPreference(preference, index, previousPreferences) {
+  const label = `preferences[${index}]`;
+  if (typeof preference?.preference !== 'string' || !preference.preference.trim()) return [];
+  const statement = boundedText(preference.preference, 200, `${label}.preference`);
+  const sameWords = previousPreferences.filter(item => item?.preference === statement);
+  const bare = preference.scopeTier === undefined && preference.scopeName === undefined && preference.when === undefined;
+  if (bare && sameWords.length > 1) return [];
+
+  let scope;
+  try {
+    scope = preferenceScope(bare && sameWords.length ? sameWords[0] : preference, label);
+  } catch (error) {
+    if (error instanceof TypeError) return [];
+    throw error;
+  }
+  const sameScope = sameWords.filter(item =>
+    (item.scopeTier ?? 'everywhere') === (scope.scopeTier ?? 'everywhere') &&
+    (item.scopeName ?? '') === (scope.scopeName ?? ''));
+  const matches = sameScope.filter(item => (item.when ?? '') === (scope.when ?? ''));
+  const previous = matches.length === 1 ? matches[0] : null;
+  // A partial echo must not widen a conditional or project rule to an unconditional one.
+  if (!previous && sameWords.length && !scope.scopeTier) return [];
+  if (!previous && sameScope.length && !scope.when) return [];
+
+  const usable = quote => typeof quote?.quote === 'string' && quote.quote.trim();
+  const quotes = Array.isArray(preference.quotes) ? preference.quotes.filter(usable) : [];
+  const hasQuote = (item, quote) => Array.isArray(item?.quotes) && item.quotes.some(saved =>
+    saved?.quote === quote.quote && (saved.at ?? null) === (quote.at ?? null));
+  // Do not relabel an old quote from another project, even when the model copied it explicitly.
+  if (quotes.some(quote => !hasQuote(previous, quote) && sameWords.some(item => hasQuote(item, quote)))) return [];
+  if (bare && previous?.scopeTier && quotes.some(quote => !hasQuote(previous, quote))) return [];
+  if (!quotes.length && Array.isArray(previous?.quotes)) quotes.push(...previous.quotes.filter(usable));
+  if (!quotes.length) return [];
+  return [{
+    preference: statement, ...scope,
+    kind: PREFERENCE_KINDS.includes(preference.kind) ? preference.kind : previous?.kind ?? 'directive',
+    supportCount: Number.isInteger(preference.supportCount) && preference.supportCount > 0 ? preference.supportCount : previous?.supportCount ?? 1,
+    quotes: quotes.slice(0, 3).map((quote, quoteIndex) => ({ quote: boundedQuote(quote.quote, 300, `${label}.quotes[${quoteIndex}]`), at: isIsoOrNull(quote.at ?? null) ? quote.at ?? null : null })),
+  }];
+}
+
+// The story writer is not the source of truth for a quotation or a request
+// count. Check fresh claims against the human asks in the reviewed groups.
+// At most three dated quotations per preference, independent of history size.
+function groundStoryPreferences(preferences, ledger, open) {
+  const reviews = Object.values(ledger.progress);
+  if (!preferences.length) return preferences;
+  const groups = new Map();
+  for (const review of reviews) for (const key of review.reviewedConversations ?? []) {
+    if (ledger.groups.conversations?.[key] === review.groupId) groups.set(key, review.groupId);
+  }
+  const existing = (ledger.story?.preferences ?? []).filter(item => item?.source !== OWNER_GOALS_LIST);
+  const epochs = [...new Set(preferences.flatMap(item => item.quotes.map(q => Date.parse(q.at))).filter(Number.isFinite))];
+  const database = groups.size && epochs.length ? open() : null;
+  const prompts = database ? database.prepare(`SELECT u.id, u.created_at_epoch, substr(u.prompt_text, 1, 32768) AS words,
+    s.content_session_id, s.platform_source FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id
+    WHERE u.created_at_epoch IN (${placeholders(epochs)})`).all(...epochs) : [];
+  // Use the same checkout identity as show and story-input. Keep prompt
+  // IDs for exclusions separate from session IDs used to derive projects.
+  const projectsByConversation = database ? readConversationProjects(database, prompts.map(conversationKey)) : new Map();
+  for (const prompt of prompts) prompt.project = projectsByConversation.get(conversationKey(prompt));
+  return preferences.flatMap(item => {
+    const old = existing.find(saved => saved.preference === item.preference &&
+      (saved.scopeTier ?? 'everywhere') === (item.scopeTier ?? 'everywhere') &&
+      (saved.scopeName ?? '') === (item.scopeName ?? '') && (saved.when ?? '') === (item.when ?? ''));
+    const support = new Set(), projects = new Set();
+    const quotes = [];
+    for (const quote of item.quotes) {
+      const matches = prompts.filter(prompt => prompt.created_at_epoch === Date.parse(quote.at)
+        && groups.has(conversationKey(prompt)) && !ledger.agentWrittenPromptIds?.has(prompt.id)
+        && (item.scopeTier !== 'project' || item.scopeName === prompt.project)
+        && requestText(prompt.words, Infinity)?.replace(/\s+/g, ' ').includes(quote.quote.replace(/\s+/g, ' ').trim()));
+      if (matches.length === 1) {
+        support.add(groups.get(conversationKey(matches[0])));
+        if (matches[0].project) projects.add(matches[0].project);
+        quotes.push(quote);
+      } else if (old?.quotes?.some(saved => saved.quote === quote.quote && (saved.at ?? null) === quote.at)) {
+        quotes.push(quote);
+      }
+    }
+    if (!quotes.length) return [];
+    const scope = !old && item.scopeTier === undefined && projects.size === 1
+      ? { scopeTier: 'project', scopeName: [...projects][0] } : {};
+    return [{ ...item, ...scope, quotes, supportCount: Math.max(old?.supportCount || 1, support.size) }];
+  });
+}
+
+// The existing story call can nominate paraphrases across languages. Reject
+// malformed pairs independently: a hint can never invalidate the story.
+function mergeSuggestions(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 20).flatMap(pair => {
+    if (!RULE_SCOPE_TIERS.includes(pair?.scopeTier) || typeof pair.when !== 'string') return [];
+    const { left, right } = pair;
+    if (![left, right].every(t => typeof t === 'string' && t.trim() && t.length <= 600) || left === right) return [];
+    try {
+      return [{ ...preferenceScope(pair, 'mergeSuggestions'), when: pair.when.trim(), left: left.trim(), right: right.trim() }];
+    } catch { return []; }
+  });
+}
+
+export function validateStory(story, previousPreferences = []) {
   const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, 'preferences');
   // The refusal names the target and the parts furthest over budget, so the retry condenses toward the target
   // instead of landing just under the cap again.
@@ -700,46 +832,60 @@ export function validateStory(story) {
     throw new TypeError(`narrative is ${narrativeChars} characters; it must be 1–${STORY_NARRATIVE_MAX}. Bring it to about ${STORY_NARRATIVE_TARGET} characters: ${steps.join(', then ') || 'condense every part'}.`);
   }
   return {
+    ...(Array.isArray(story.mergeSuggestions) ? { mergeSuggestions: mergeSuggestions(story.mergeSuggestions) } : {}),
     narrative: boundedText(story?.narrative, STORY_NARRATIVE_MAX, 'narrative'),
-    preferences: preferences.map((preference, index) => ({
-      preference: boundedText(preference.preference, 200, `preferences[${index}].preference`),
-      kind: PREFERENCE_KINDS.includes(preference.kind) ? preference.kind : 'directive',
-      supportCount: Number.isInteger(preference.supportCount) && preference.supportCount > 0 ? preference.supportCount : 1,
-      quotes: (preference.quotes ?? []).slice(0, 3).map((quote, quoteIndex) => ({ quote: boundedQuote(quote.quote, 300, `preferences[${index}].quotes[${quoteIndex}]`), at: isIsoOrNull(quote.at ?? null) ? quote.at ?? null : null })),
-    })),
+    preferences: preferences.flatMap((preference, index) => storyPreference(preference, index, previousPreferences)),
   };
 }
 
-/**
- * What the owner rejected in My Rules: each dismissed learned rule's words, as its saved my-rules row keeps them. A
- * suggestion's id is a hash of its exact words (my-rules.mjs ruleIdForPreference), so a reworded preference would come
- * back as a new suggestion; the story step (story-input) and owner-goals (dismissed-rules) are given these words so
- * they never propose one again in any wording. The row keeps the rule whole, so My Rules can put it back without the
- * story (my-rules.mjs restoredSuggestionRowFields). An owner's own rule taken back is gone, not rejected (buildRules
- * leaves it out). Rows only: the story's own preferences are what is being rewritten.
- */
+/** Keep the legacy string only for unconditional rejections. A scoped rejection must travel with
+ * its project/situation and trigger so it does not veto the same practice elsewhere. */
 export function dismissedRuleStatements(database, { localDeviceId = '' } = {}) {
   const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId });
-  return buildRules(state, null).rules.filter((rule) => rule.status === 'dismissed').map((rule) => rule.then);
+  return buildRules(state, null).rules.filter((rule) => rule.status === 'dismissed')
+    .map(({ scopeTier, scopeName, when, then }) => scopeTier === 'everywhere' && !when
+      ? then : { scopeTier, scopeName, when, then });
 }
 
-/** The story step's input: the reviews to tell, the story they update and its budgets, and the words of the rules the
- * owner rejected (dismissedRuleStatements), never to be proposed again. `story-input` builds it from the saved story; the
- * worker builds each later part of a story written in parts (#6226) from the part before, with the same rejected rules. */
-export function storyInput(groups, reviews, story, dismissedRules) {
+/**
+ * Rules the owner already set or approved in My Rules (on or off), so the story and owner-goals steps
+ * never paraphrase an existing rule into a duplicate suggestion.
+ */
+export function activeRuleStatements(database, { localDeviceId = '' } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId });
+  return buildRules(state, null).rules
+    .filter((rule) => rule.status === 'on' || rule.status === 'off')
+    .map((rule) => ({
+      ruleId: rule.ruleId,
+      scopeTier: rule.scopeTier,
+      scopeName: rule.scopeName,
+      when: rule.when,
+      then: rule.then,
+      status: rule.status,
+    }));
+}
+
+/** The same rule representation in both directions between owner-goals and request-progress. */
+export function preferenceRule({ preference, scopeTier, scopeName, when = '' }) {
+  return { then: preference, when, ...(scopeTier !== undefined ? { scopeTier } : {}), ...(scopeName !== undefined ? { scopeName } : {}) };
+}
+
+/** The story step's input: the reviews to tell, the story they update and its budgets, the words of the rules the
+ * owner rejected (dismissedRuleStatements), and the rules already active in My Rules (activeRuleStatements) so neither
+ * is proposed again in another wording. */
+export function storyInput(groups, reviews, story, dismissedRules, activeRules = []) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ''));
-  // An update only ever added to the story until it reached the cap and every update was refused (Oct 24: 11,958 of 12,000),
-  // so the agent is told the budget and the previous story's length up front.
-  // With only the limit and length, an update at 11,836 of 12,000 still added ~1,300 characters and condensed nothing (Oct 24),
-  // so the room left is spelled out as well.
-  // With room counted up to the cap, updates still aimed at the cap and landed over it (Oct 24–26), so the room is
-  // counted up to the target, and a previous story past the target is first condensed back to it, part by part.
   const previousNarrativeChars = story?.narrative?.length ?? 0;
+  const ownerGoalsRules = (story?.preferences ?? [])
+    .filter((preference) => preference?.source === OWNER_GOALS_LIST && typeof preference?.preference === 'string' && preference.preference.trim())
+    .map(preferenceRule);
   return { groups, update, narrativeTarget: STORY_NARRATIVE_TARGET, narrativeLimit: STORY_NARRATIVE_MAX, previousNarrativeChars,
     roomChars: Math.max(0, STORY_NARRATIVE_TARGET - previousNarrativeChars), condenseChars: Math.max(0, previousNarrativeChars - STORY_NARRATIVE_TARGET),
     previousParts: update ? storyParts(story.narrative) : [], mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
     dismissedRules,
+    activeRules,
+    ownerGoalsRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference) => preference?.source !== OWNER_GOALS_LIST) } };
@@ -1583,18 +1729,46 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
     const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
     // With a previous story, only reviews whose facts changed after it was written.
     const writtenAt = Date.parse(story?.writtenAt ?? '');
-    return print(storyInput(Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews, story,
-      dismissedRuleStatements(db(), { localDeviceId })));
+    const databaseHandle = db();
+    const moved = Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews;
+    // Group roots may be shortened or manually named. Resolve the actual keys from the reviewed sessions.
+    const projects = readConversationProjects(databaseHandle, moved.flatMap(review => review.reviewedConversations ?? []));
+    for (const review of moved) {
+      review.projects = [...new Set((review.reviewedConversations ?? []).map(key => projects.get(key)).filter(Boolean))];
+    }
+    return print(storyInput(Object.keys(groups.groups).length, moved, story,
+      dismissedRuleStatements(databaseHandle, { localDeviceId }),
+      activeRuleStatements(databaseHandle, { localDeviceId })));
   }
   // The words owner-goals is told never to propose again (plugin/skills/owner-goals/SKILL.md), read as story-input reads them.
-  if (command === 'dismissed-rules') return print({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId }) });
+  if (command === 'dismissed-rules') {
+    const databaseHandle = db();
+    return print({
+      dismissedRules: dismissedRuleStatements(databaseHandle, { localDeviceId }),
+      activeRules: activeRuleStatements(databaseHandle, { localDeviceId }),
+    });
+  }
   if (command === 'record-story') {
-    const validated = validateStory(readInput(args[0] ?? '-'));
     // Rules owner-goals found in the owner's prompts (save_goals.py) are its to replace, not the story's.
     const ledger = readLedger(dir);
+    const validated = validateStory(readInput(args[0] ?? '-'), (ledger.story?.preferences ?? []).filter(item => item?.source !== OWNER_GOALS_LIST));
+    validated.preferences = groundStoryPreferences(validated.preferences, ledger, db);
     const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference) => preference?.source === OWNER_GOALS_LIST);
-    const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso(now) };
+    const { mergeSuggestions: proposed, ...content } = validated;
+    const story = { ...content, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso(now) };
+    // Store only fingerprints of live, compatible pairs. Never trust model prose
+    // as a new action. Missing hints on older clients retain still-current pairs.
+    const pairs = proposed?.map(({ left, right, ...scope }) =>
+      ruleMergePair({ ...scope, then: left }, { ...scope, then: right })) ?? ledger.story?.ruleMergePairs;
+    if (Array.isArray(pairs) && pairs.length) {
+      const state = reduceWorkState(readWorkStateRows(db(), { listName: MY_RULES_LIST }), { localDeviceId });
+      const { rules } = buildRules(state, { story }, { includeHints: false });
+      const available = new Set(rules.filter(rule => ['on', 'off', 'suggested'].includes(rule.status))
+        .map(rule => ruleIdForPreference(rule.then, rule)));
+      const current = [...new Set(pairs.slice(0, 20))].filter(pair => typeof pair === 'string'
+        && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair) && pair.split(':').every(id => available.has(id)));
+      if (current.length) story.ruleMergePairs = current;
+    }
     writeJsonAtomic(join(dir, 'story.json'), story, { readHash: readHashOf(ledger, 'story.json') });
     return print({ recorded: 'story', preferences: story.preferences.length });
   }

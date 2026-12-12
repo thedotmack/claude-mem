@@ -171,15 +171,19 @@ def comparable(text):
 
 def prompts_by_minute(prompts_path):
     sections = {}
-    current_minute = None
+    lines = None
     for line in open(prompts_path, errors="ignore"):
-        header = re.match(r"## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · ", line)
+        header = re.match(r"## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.+)", line)
         if header:
-            current_minute = header.group(1)
-            sections.setdefault(current_minute, [])
-        elif current_minute:
-            sections[current_minute].append(line)
-    return {minute: comparable("".join(lines)) for minute, lines in sections.items()}
+            lines = []
+            # Legacy exports include only the tool. They can support an
+            # unscoped quote, but cannot establish which project it came from.
+            project = header.group(2).partition(" · ")[2].strip()
+            sections.setdefault(header.group(1), []).append((project, lines))
+        elif lines is not None and not (not lines and re.fullmatch(r"session `[^`]*`\s*", line)):
+            lines.append(line)
+    return {minute: [(project, comparable("".join(lines))) for project, lines in turns]
+            for minute, turns in sections.items()}
 
 
 def label(item):
@@ -214,7 +218,7 @@ def drop_unverifiable_carried_quotes(goals, prompts, carried_before):
         for item in goals.get(kind_key, []):
             quotes = item.get("evidence") or []
             item["evidence"] = [quote for quote in quotes
-                                if str(quote.get("at", ""))[:16] >= carried_before or not unverified_quotes({"asks": [{"evidence": [quote]}]}, prompts)]
+                                if str(quote.get("at", ""))[:16] >= carried_before or not unverified_quotes({kind_key: [{**item, "evidence": [quote]}]}, prompts)]
             dropped += [f'{label(item)}: {quote.get("at")}' for quote in quotes if quote not in item["evidence"]]
             if not quotes or item["evidence"]:
                 kept.append(item)
@@ -236,7 +240,7 @@ def drop_unverifiable_fresh_quotes(goals, prompts):
         for item in goals.get(kind_key, []):
             quotes = item.get("evidence") or []
             item["evidence"] = [quote for quote in quotes
-                                if not unverified_quotes({"asks": [{"evidence": [quote]}]}, prompts)]
+                                if not unverified_quotes({kind_key: [{**item, "evidence": [quote]}]}, prompts)]
             dropped += [f'{label(item)}: {quote.get("at")}' for quote in quotes if quote not in item["evidence"]]
             if not quotes or item["evidence"]:
                 kept.append(item)
@@ -250,20 +254,53 @@ def unverified_quotes(goals, prompts):
         for item in goals.get(kind_key, []):
             for quote in item.get("evidence", []):
                 at, text = str(quote.get("at", "")), str(quote.get("quote", ""))
-                prompt = prompts.get(at[:16])
+                turns = prompts.get(at[:16], [])
+                project = item["scopeName"].strip() if kind_key == "rules" and item.get("scopeTier") == "project" else None
                 pieces = [comparable(piece).strip(" .,;:!?\"'") for piece in re.split(r"\.\.\.|…", text)]
                 long_pieces = [piece for piece in pieces if len(piece) >= 3]
                 # A whole quote under 3 characters ("hi", "ok") was always refused, so a window whose only
                 # prompt was one failed every refresh (Oct 26). It counts when it is a whole word of the prompt.
                 short_pieces = [] if long_pieces else [piece for piece in pieces if piece]
-                if prompt is None:
+                def matches(prompt):
+                    if short_pieces:
+                        return all(re.search(rf"(?<!\w){re.escape(piece)}(?!\w)", prompt) for piece in short_pieces)
+                    return long_pieces and all(piece in prompt for piece in long_pieces)
+
+                # Several sessions can share a minute. One owner turn in this project must support the entire quote.
+                if not turns:
                     problems.append(f'{label(item)}: no owner prompt at {at!r}')
-                elif short_pieces:
-                    if any(not re.search(rf"(?<!\w){re.escape(piece)}(?!\w)", prompt) for piece in short_pieces):
-                        problems.append(f'{label(item)}: quote not in the {at} prompt: "{text}"')
-                elif not long_pieces or any(piece not in prompt for piece in long_pieces):
+                elif not any(matches(prompt) for key, prompt in turns if project is None or project == key):
                     problems.append(f'{label(item)}: quote not in the {at} prompt: "{text}"')
     return problems
+
+
+def rule_scope(rule):
+    """Keep in step with preferenceScope in request-groups.mjs. Never truncate a key or condition."""
+    tier, name, when = rule.get("scopeTier"), rule.get("scopeName"), rule.get("when", "")
+    if "scopeTier" in rule and tier not in ("everywhere", "project", "situation"):
+        raise ValueError('"scopeTier" must be everywhere, project or situation')
+    if tier in ("project", "situation"):
+        if (not isinstance(name, str) or not name.strip() or len(name) > 80
+                or name.strip().lower() in ("everywhere", "?") or re.search(r"[\r\n\0]", name.strip())):
+            raise ValueError('"scopeName" must be a real project or situation of 1-80 characters')
+    elif "scopeName" in rule and not (tier == "everywhere" and name == "Everywhere"):
+        raise ValueError('"scopeName" requires project or situation scopeTier')
+    if not isinstance(when, str) or len(when) > MAX_RULE_CHARS or (when and not when.strip()):
+        raise ValueError('"when" must be text of at most 200 characters (empty for always)')
+    when = when.strip()
+    if re.match(r"^files\s*[:：]", when, re.I):
+        patterns = when[len("files: "):].split(", ")
+        if (tier != "project" or not when.startswith("files: ") or len(patterns) > 12
+                or any(pattern.startswith("~/") or re.search(r"[\s,，:\\：\0\[\]{}]", pattern)
+                       or any(part in ("", ".", "..") or ("**" in part and part != "**")
+                              for part in pattern.split("/")) for pattern in patterns)):
+            raise ValueError('"when" needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts"')
+    scope = {"when": when}
+    if tier:
+        scope["scopeTier"] = tier
+    if tier in ("project", "situation"):
+        scope["scopeName"] = name.strip()
+    return scope
 
 
 def shape_problems(goals):
@@ -299,8 +336,10 @@ def shape_problems(goals):
         then = str(rule.get("then") or "").strip()
         if not then or len(then) > MAX_RULE_CHARS:
             problems.append(f'rule {then!r}: a "then" of 1-{MAX_RULE_CHARS} characters')
-        if not isinstance(rule.get("when", ""), str):
-            problems.append(f'rule {then!r}: "when" must be text (empty for always)')
+        try:
+            rule_scope(rule)
+        except ValueError as error:
+            problems.append(f'rule {then!r}: {error}')
     return problems
 
 
@@ -345,9 +384,11 @@ def mined_area(area):
 def rule_preference(rule):
     """One rule as a build-story preference, the input My Rules turns into a suggested rule."""
     times = rule.get("times_asked")
+    # Several snippets from a single turn do not establish repeated requests.
+    minutes = {str(quote["at"])[:16] for quote in rule.get("evidence", [])}
     return {
-        "preference": str(rule["then"]).strip(), "when": str(rule.get("when") or "").strip(), "kind": "directive",
-        "supportCount": times if isinstance(times, int) and times > 0 else len(rule.get("evidence", [])),
+        "preference": str(rule["then"]).strip(), **rule_scope(rule), "kind": "directive",
+        "supportCount": min(times, len(minutes)) if type(times) is int and times > 0 else len(minutes),
         # Prompt headers are local minutes; the story keeps ISO times with the offset.
         "quotes": [{"quote": re.sub(r"\s+", " ", str(quote["quote"])).strip(),
                     "at": datetime.datetime.strptime(str(quote["at"])[:16], "%Y-%m-%d %H:%M").astimezone().isoformat()}

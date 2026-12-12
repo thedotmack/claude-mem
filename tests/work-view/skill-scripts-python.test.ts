@@ -235,6 +235,31 @@ describe('save_goals.py: focus areas, asks and rules', () => {
     expect(output.rules).toMatchObject([{ preference: 'Carry it through release without the owner publishing.', when: 'work is approved', source: 'owner-goals', quotes: [{ quote: 'never make me publish anything myself' }] }]);
   }));
 
+  it('retains exact project and file conditions and refuses malformed rules before saving', () => withDir((dir) => {
+    const scope = { scopeTier: 'project', scopeName: 'repo', when: 'files: src/foo/**, tests/*.ts' };
+    const run = (fields: object) => dryRun(dir, { ...answer, rules: [{ ...answer.rules[0], ...scope, ...fields }] });
+    const checked = JSON.parse(run({}).stdout.toString());
+    expect(checked.rules[0]).toMatchObject(scope);
+    const repeated = JSON.parse(run({ times_asked: 42, evidence: [...answer.rules[0].evidence, ...answer.rules[0].evidence] }).stdout.toString());
+    expect(repeated.rules[0].supportCount).toBe(1);
+    expect(checked.goals.rules[0]).toMatchObject(scope);
+    for (const fields of [{ scopeTier: 'typo' }, { scopeTier: undefined }, { scopeTier: null }, { scopeName: ' ' },
+      { scopeName: 'Everywhere' }, { scopeName: 'a'.repeat(81) }, { scopeTier: 'situation' }, { when: 'files: /src/**' },
+      { when: 'files: ../src/**' }, { when: 'files: src/** when editing' }, { when: 'files: src/**, ' }]) {
+      const result = run(fields);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain('rule ');
+    }
+  }));
+
+  it('cannot use a quote from another project in the same minute', () => withDir((dir) => {
+    writeFileSync(join(dir, 'owner-prompts.md'), PROMPTS + '\n## 2026-10-21 09:00 · codex · other\nsession `b`\n\nAlways run checks.\n');
+    const run = (scopeName: string) => dryRun(dir, { rules: [{ ...answer.rules[0], scopeTier: 'project', scopeName }] });
+    expect(run('repo').exitCode).toBe(0);
+    expect(run('other').exitCode).not.toBe(0);
+    expect(run('invented').exitCode).not.toBe(0);
+  }));
+
   it('refuses the old priorities shape, an area without matches or goal, and an ask under an area the answer does not have', () => withDir((dir) => {
     const refused = (goals: unknown, reason: string) => {
       const result = dryRun(dir, goals);
