@@ -246,6 +246,7 @@ import { MediaRoutes } from './worker/http/routes/MediaRoutes.js';
 import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
+import { HarnessCaptureRoutes } from './worker/http/routes/HarnessCaptureRoutes.js';
 import { ObserverUsageRoutes } from './worker/http/routes/ObserverUsageRoutes.js';
 import { SettingsRoutes } from './worker/http/routes/SettingsRoutes.js';
 import { LogsRoutes } from './worker/http/routes/LogsRoutes.js';
@@ -1180,6 +1181,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
+    this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager));
     this.server.registerRoutes(new LogsRoutes(publicViewerUrl));
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));

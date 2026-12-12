@@ -28,6 +28,8 @@ This connection provides on-demand recall and explicit save. It does not enable 
 
 ## Before you connect
 
+Run `npx claude-mem hermes status` with `HERMES_HOME` set to the profile selected by the Desktop backend. Its output shows whether that profile selects the native Claude-Mem provider or only has the MCP registration. Use a fresh Desktop chat to confirm that the running backend has loaded the configuration.
+
 1. Install Hermes One and its local Hermes Agent backend. Use a separate test profile first.
 2. Install Claude-Mem and confirm its local worker is available. Locate the absolute Node executable and installed `plugin/scripts/mcp-server.cjs` bundle.
 3. Find the backend home and active profile that Desktop actually uses. Edit that profile's `config.yaml`; the Desktop executable directory is not the backend home. Named profiles have their own configuration. Back up the file, including any existing `memory.provider` and `mcp_servers.claude-mem` entry.

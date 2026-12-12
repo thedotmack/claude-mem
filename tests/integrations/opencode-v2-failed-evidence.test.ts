@@ -38,7 +38,7 @@ describe('OpenCode V2 failed tools through local ingestion', () => {
       const body = JSON.parse(String(init?.body));
       const result = await ingestObservation({ contentSessionId: body.contentSessionId,
         platformSource: body.platform_source, cwd: body.cwd, toolName: body.tool_name,
-        toolInput: body.tool_input, toolResponse: body.tool_response,
+        toolInput: body.tool_input, toolResponse: body.tool_response, toolUseId: body.tool_use_id,
       });
       expect(result.ok).toBe(true);
       return Response.json(result);
@@ -73,13 +73,15 @@ describe('OpenCode V2 failed tools through local ingestion', () => {
   });
 
   it('keeps successful output as text and records the completed file change', async () => {
-    await capture({ sessionID: 'opencode-failure', tool: 'write',
+    await capture({ sessionID: 'opencode-failure', tool: 'write', id: 'opencode-tool-test-1',
       input: { path: 'src/config.ts', content: '{"is_error":true}' }, status: 'completed',
       result: { content: '{"is_error":true}' },
     });
     const message = manager.getMessageBuffer().claimNextMatching(sessionId, () => true)!;
     expect(extractObservationFileEvidence([message]).files_modified).toEqual(['src/config.ts']);
     expect(JSON.parse(message.tool_response!)).toBe('{"is_error":true}');
+    expect(store.db.query('SELECT tool_use_id FROM tool_uses WHERE session_db_id = ?').get(sessionId))
+      .toEqual({ tool_use_id: 'opencode-tool-test-1' });
   });
 
   it('records the original error even when the same turn enriches the message', async () => {

@@ -488,7 +488,8 @@ class ClaudeMemClient:
     # -- writes -------------------------------------------------------------
 
     def record_prompt(self, session_id: str, cwd: str, prompt: str) -> None:
-        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt))
+        occurred_at = int(time.time() * 1000)
+        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt, occurred_at))
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
@@ -513,7 +514,7 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str) -> None:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
@@ -553,6 +554,7 @@ class ClaudeMemClient:
                     "contentSessionId": session.id,
                     "prompt": prompt,
                     "platformSource": PLATFORM_SOURCE,
+                    "telemetryPromptEpochMs": occurred_at,
                     "cwd": cwd,
                 }))
                 if reply.get("reason") == "project_excluded":

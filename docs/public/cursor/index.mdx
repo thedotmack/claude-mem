@@ -38,11 +38,22 @@ Other provider choices: your Gemini key, your OpenRouter key, or your Anthropic 
 
 Do not clone this repository to install. Clone is for people changing the code.
 
+## Enable automatic recall for a checkout
+
+After installing Cursor hooks, run this in the checkout where you want Cursor to receive a compact timeline in fresh chats:
+
+```bash
+npx claude-mem cursor install
+npx claude-mem cursor status
+```
+
+The project command creates `.cursor/rules/claude-mem-context.mdc` and registers it for updates without adding a second set of capture hooks. The status command shows whether the rule is present and when it was written. Keep the generated file out of source control because it contains project memory. Use `npx claude-mem cursor uninstall` from that checkout to remove the rule and stop its updates while keeping capture and saved memories.
+
 ## How it works
 
 1. **Hooks** record what the agent does in Cursor.
 2. **Worker** stores those notes on your machine (default `127.0.0.1`, port in `~/.claude-mem/.worker.port`).
-3. **Next chat** gets relevant past notes.
+3. **Next chat** loads the project timeline if you enabled automatic recall for the checkout. MCP search can fetch full observations.
 4. **Viewer** at the worker URL shows the knowledge base.
 
 Claude-Mem's own `search`, `timeline`, `get_observations` and `get_tool_uses` calls through its installed MCP servers are not recorded as new observations.

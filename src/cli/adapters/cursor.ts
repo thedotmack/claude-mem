@@ -78,11 +78,16 @@ export const cursorAdapter: PlatformAdapter = {
       // does write a JSONL transcript to disk under ~/.cursor/projects/...,
       // so we derive the path from cwd + conversation id.
       transcriptPath: deriveCursorTranscriptPath(cwd, sessionId),
+      hookEventName: typeof r.hook_event_name === 'string' ? r.hook_event_name : undefined,
       filePath: r.file_path,
       edits: r.edits,
     };
   },
   formatOutput(result) {
-    return { continue: result.continue ?? true };
+    const context = result.hookSpecificOutput?.additionalContext;
+    return {
+      continue: result.continue ?? true,
+      ...(context ? { additional_context: context } : {}),
+    };
   }
 };

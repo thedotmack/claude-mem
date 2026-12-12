@@ -108,6 +108,8 @@ ${getPrompt(mode, 'spatial_awareness')}
 
 ${getPrompt(mode, 'recording_focus')}
 
+When the work records a decision or handoff, copy its exact non-secret identifiers, values and filename into <facts> when visible. A sentence saying the value is stored elsewhere does not preserve it. Do not copy credentials, redacted text, or entire files.
+
 ${getPrompt(mode, 'skip_guidance')}
 
 ${SUMMARY_TASK_PROTOCOL}
@@ -546,6 +548,7 @@ ${getPrompt(mode, 'summary_format_instruction')}
 </summary>
 
 REMINDER: Your response MUST use <summary> as the root tag, NOT <observation>.
+Retain the exact non-secret decisions, identifiers, values and filenames already established in the observed work when they are needed to resume it.
 Include known progress in at least one of <investigated>, <learned>, <completed>, or <notes>. Neither <request> nor <next_steps>, alone or together, counts as progress. Do not invent progress to fill fields; notes-only summaries are accepted.
 If there is genuinely nothing to summarize, reply with exactly <skip_summary reason="nothing durable" /> instead of an empty response or prose.
 ${getPrompt(mode, 'summary_footer')}`;

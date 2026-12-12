@@ -25,8 +25,13 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     writeFileSync(path.join(pluginRoot, 'scripts', 'mcp-server.cjs'), '');
     hooksJsonPath = path.join(home, '.cursor', 'hooks.json');
     mcpJsonPath = path.join(home, '.cursor', 'mcp.json');
-    for (const key of ['CLAUDE_PLUGIN_ROOT']) saved[key] = process.env[key];
+    for (const key of ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_WORKER_HOST', 'CLAUDE_MEM_WORKER_PORT']) {
+      saved[key] = process.env[key];
+    }
     process.env.CLAUDE_PLUGIN_ROOT = pluginRoot;
+    process.env.CLAUDE_MEM_DATA_DIR = path.join(tmp, 'worker');
+    process.env.CLAUDE_MEM_WORKER_HOST = '127.0.0.1';
+    process.env.CLAUDE_MEM_WORKER_PORT = '1';
     // Use the 'project' target (.cursor under cwd): never touches the real ~/.cursor.
     originalCwd = process.cwd();
     process.chdir(home);
@@ -65,7 +70,8 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     expect(config.hooks.stop.filter(isOurs)).toHaveLength(1);
     expect(config.hooks.stop).toContainEqual(userHook);
     expect(config.hooks.beforeShellExecution).toEqual([{ command: './guard.sh' }]);
-    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(2);
+    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(1);
+    expect(config.hooks.sessionStart.filter(isOurs)).toHaveLength(1);
   });
 
   it('install wires the postToolUse events that record reads, searches and failures', async () => {
@@ -172,7 +178,8 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     const config = read();
     expect(config.hooks.beforeSubmitPrompt).not.toContainEqual(legacyEntry);
     expect(config.hooks.beforeSubmitPrompt).toContainEqual(lookalikeUserHook);
-    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(2);
+    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(1);
+    expect(config.hooks.sessionStart.filter(isOurs)).toHaveLength(1);
     expect(config.hooks.stop).not.toContainEqual(legacyPowerShellEntry);
     expect(config.hooks.stop.filter(isOurs)).toHaveLength(1);
   });

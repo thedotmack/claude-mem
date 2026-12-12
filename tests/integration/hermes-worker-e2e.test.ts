@@ -222,6 +222,12 @@ describe.skipIf(!PYTHON)('Hermes session memory, end to end against a real worke
       // Search rows show the first 57 characters of a prompt.
       expect(text).toContain('Wire the zebracornflower flag into the shop-api');
       expect(text).toContain('needs the zebracornflower flag');
+      const unrelated = await client.callTool({
+        name: 'search',
+        arguments: { query: 'zebracornflower', project: 'unrelated-project' },
+      }) as CallToolResult;
+      expect(unrelated.isError).toBeFalsy();
+      expect(JSON.stringify(unrelated.content)).not.toContain('needs the zebracornflower flag');
     } finally {
       await client.close();
       await transport.close();
