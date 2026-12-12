@@ -2037,7 +2037,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Subscribe before the initial read so a commit during bootstrap is not missed.
     if (!this.changeWatch) {
       this.changeWatch = new WorkViewChangeWatch(this.databasePath, this.ledgerDir, this.setupStatePath,
-        () => this.requestBackgroundPublish());
+        () => this.requestBackgroundPublish(), [this.claudeInstructionsPath]);
       this.changeWatch.refresh();
     }
     const overview = req.query.view === 'overview';

@@ -101,6 +101,7 @@ export class WorkViewChangeWatch {
     private readonly ledgerDir: string | null,
     private readonly setupStatePath: string,
     private readonly changed: () => void,
+    private readonly extraFiles: readonly string[] = [],
   ) {}
 
   refresh(): void {
@@ -114,6 +115,7 @@ export class WorkViewChangeWatch {
     const db = basename(this.databasePath);
     add(dirname(this.databasePath), [db, db + '-wal', db + '-journal']);
     add(dirname(this.setupStatePath), [basename(this.setupStatePath)]);
+    for (const file of this.extraFiles) add(dirname(file), [basename(file)]);
     if (this.ledgerDir) {
       add(dirname(this.ledgerDir), [basename(this.ledgerDir)]);
       add(this.ledgerDir, ['request-groups.json', 'story.json', 'refresh.json', 'progress',

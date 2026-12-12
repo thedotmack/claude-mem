@@ -27,8 +27,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, overrides: { rulesFilePath?: string; claudeInstructionsPath?: string; settingsPath?: string } = {}) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json'), ...overrides });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -954,6 +954,41 @@ describe('local work view', () => {
     while (updated.humanRequests[0].contentFingerprint === first.humanRequests[0].contentFingerprint) updated = await nextSnapshot();
     expect(updated.humanRequests[0].contentFingerprint).not.toBe(request.contentFingerprint);
     expect((await review(request)).status).toBe(409);
+    controller.abort();
+  });
+
+  it('streams an external Claude instructions import change without waiting for reconciliation', async () => {
+    await stop();
+    const rulesFilePath = join(directory, 'MY-RULES.md');
+    const claudeInstructionsPath = join(directory, 'CLAUDE.md');
+    writeFileSync(claudeInstructionsPath, '# Instructions\n');
+    await start(null, null, { rulesFilePath, claudeInstructionsPath });
+    const controller = new AbortController(); controllers.push(controller);
+    const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder(); let buffer = '';
+    const nextSnapshot = async (): Promise<any> => {
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      } finally { clearTimeout(timeout); }
+    };
+    expect((await nextSnapshot()).rulesFile.loadedInClaudeCode).toBe(false);
+    // Let bootstrap notifications drain; then edit only the external instructions.
+    await Bun.sleep(200);
+    writeFileSync(claudeInstructionsPath, '@' + rulesFilePath + '\n');
+    let updated = await nextSnapshot();
+    while (!updated.rulesFile.loadedInClaudeCode) updated = await nextSnapshot();
+    expect(updated.rulesFile.loadedInClaudeCode).toBe(true);
     controller.abort();
   });
 
