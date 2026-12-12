@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
+import { logger } from '../../utils/logger.js';
 
 // Enrich the local review screen only. Never write paths or conversation IDs
 // into synced rules, the Markdown prompt, or model input. Use already bounded
@@ -61,9 +62,11 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir,
         // exclusions conservative, but ignore known unrelated conversations.
         if (excluded.get(minute(epoch))?.some(({ session, words: prompt }) => {
           if (!prompt.includes(words)) return false;
+          // The conversation settles it. A project label is only a fallback: it can be
+          // derived again after the export was written and no longer match its label.
+          if (session?.content_session_id) return sameConversation(session.content_session_id);
           const project = session?.project || session?.storedProject;
-          if (project && project !== '?' && !inScope(project)) return false;
-          return !session?.content_session_id || sameConversation(session.content_session_id);
+          return !project || project === '?' || inScope(project);
         })) continue;
         const local = matches[0]?.session;
         const id = local?.content_session_id;
@@ -84,14 +87,30 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir,
   }
 }
 
+// The worker reads an export whole, and in step, while it answers a My Work request. Measured on
+// Bun 1.4.5 (M-series Mac): about 8 ms at 4 MB (6,000 prompts), about 30 ms at 15 MB (22,000). A 31-day export
+// past 16 MB would hold the page up, so its quotes keep their date and words only, and the log says so.
+const MAXIMUM_EXPORT_BYTES = 16 * 1024 * 1024;
+const reportedOversize = new Set();
+function readableExport(path) {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return false;
+  if (stat.size <= MAXIMUM_EXPORT_BYTES) return true;
+  const version = `${path}:${stat.size}`;
+  if (!reportedOversize.has(version)) {
+    reportedOversize.add(version);
+    logger.warn('WORKER', 'My Rules: skipped a prompt export too large to look quote sources up in', { path, bytes: stat.size, maximumBytes: MAXIMUM_EXPORT_BYTES });
+  }
+  return false;
+}
+
 // Older exports contain only a label and a short ID. Do not reconstruct a
 // path from either. A new scan can add the original location retrospectively.
 function originIndex(folder) {
   const index = new Map();
   try {
     const path = join(folder, 'owner-prompt-origins.json');
-    const stat = statSync(path, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) return index;
+    if (!readableExport(path)) return index;
     for (const row of JSON.parse(readFileSync(path, 'utf8'))) {
       if (typeof row?.digest !== 'string' || typeof row.session !== 'string') continue;
       index.set(row.digest, index.has(row.digest) ? null : row);
@@ -106,11 +125,11 @@ function activeExport(ledgerDir) {
     const days = readdirSync(root, { withFileTypes: true })
       .filter(item => item.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(item.name))
       .map(item => item.name).sort().reverse();
+    // Each export covers the whole prompt window, so the newest is enough. Two older ones stand in
+    // when today's folder has no export yet, or yesterday's run stopped before writing one.
     for (const day of days.slice(0, 3)) {
       const file = join(root, day, 'owner-prompts.md');
-      const stat = statSync(file, { throwIfNoEntry: false });
-      if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) continue;
-      return join(root, day);
+      if (readableExport(file)) return join(root, day);
     }
   } catch { /* Local exports are optional. */ }
   return null;

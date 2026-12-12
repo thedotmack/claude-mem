@@ -471,7 +471,6 @@ export const myworkZh: Record<string, string> = {
   'Off': '已关闭',
   'Replaced': '已替换',
   'Unknown': '未知',
-  'Date unknown': '日期未知',
   'Project {project} · Folder {folder} · Conversation ID {id}': '项目 {project} · 文件夹 {folder} · 对话 ID {id}',
   'Prompt {id}': '提示词 {id}',
   'Rejected': '已拒绝',

@@ -215,7 +215,7 @@ function Quote({ quote, rule }: { quote: RuleQuote; rule: OwnerRule }) {
   const unknown = t('Unknown')
   const date = rule.status !== 'suggested' ? ruleTimeWords(quote.at, quote.atIso)
     : quote.atIso ? new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(quote.atIso))
-    : quote.at ? ruleTimeWords(quote.at) : t('Date unknown')
+    : quote.at ? ruleTimeWords(quote.at) : t('Date not recorded')
   return (
     <Req ids={['R14.3', 'R14.8']}>
       <blockquote className="space-y-1.5 border-l-2 border-goal-border pl-4 text-base text-muted-foreground">

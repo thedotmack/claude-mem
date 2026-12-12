@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { mkdirSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
@@ -169,5 +169,46 @@ test('a same-minute exclusion only blocks the corresponding project and conversa
     rmSync(join(folder, 'owner-prompt-origins.json'));
     assert.equal(load('other/web', 'other-session').conversationId, sessionId);
     assert.equal(load('org/web', sessionId, false).conversationId, undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an excluded prompt stays excluded when its conversation now has another project name', async () => {
+  const { writeOwnerPromptsFile } = await import('../../../src/services/prompt-import/owner-prompts-file.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'renamed-source-'));
+  try {
+    const text = 'Always verify changes.';
+    const sessionId = 'excluded-session';
+    const folder = join(dir, 'owner-goals', '2026-12-11');
+    await writeOwnerPromptsFile({ folder, scan: async () => ({ agentWritten: [], ownerPrompts: [
+      { agent: 'codex', cwd: '/work/web', sessionId, project: 'org/web', at: Date.parse(at), text },
+    ] }) });
+    const load = excludedIds => {
+      const quote = { quote: text, at };
+      const sessions = [{ id: 1, project: 'derived/elsewhere', storedProject: 'org/web', content_session_id: sessionId }];
+      const prompt = { id: 11, session_db_id: 1, created_at_epoch: Date.parse(at), prompt_text: text };
+      attachRuleEvidence([{ scopeTier: 'project', scopeName: 'org/web', quotes: [quote] }],
+        { sessions, prompts: [] }, new Set(excludedIds), dir, [prompt]);
+      return quote;
+    };
+    assert.equal(load([]).folder, '/work/web');
+    assert.deepEqual(load([11]), { quote: text, at });
+    rmSync(join(folder, 'owner-prompt-origins.json'));
+    assert.deepEqual(load([11]), { quote: text, at });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an export too large to read is skipped for the next one, and a missing day falls back too', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'large-export-'));
+  try {
+    const block = '## 2026-12-11 08:00 · Claude · org/web\nsession `1234abcd`\n\nAlways run tests';
+    const day = name => { const path = join(dir, 'owner-goals', name); mkdirSync(path, { recursive: true }); return path; };
+    writeFileSync(join(day('2026-12-11'), 'owner-prompts.md'), block);
+    const large = join(day('2026-12-12'), 'owner-prompts.md');
+    writeFileSync(large, block);
+    truncateSync(large, 16 * 1024 * 1024 + 1);
+    day('2026-12-13');
+    const quote = { at: new Date(2026, 11, 11, 8).toISOString(), quote: 'Always run tests' };
+    attachRuleEvidence([{ quotes: [quote] }], { prompts: [], sessions: [] }, undefined, dir);
+    assert.equal(quote.conversationId, '1234abcd');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
