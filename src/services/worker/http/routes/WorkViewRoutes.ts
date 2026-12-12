@@ -129,6 +129,7 @@ const requireSetupPageReadOrigin = workViewReadOrigin('The device code is availa
 const ruleBody = z.object({
   action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
   ruleId: z.string().min(1).max(80).optional(),
+  // At most 20 rules a merge: each is one more row written in this one request (the page's MAX_RULES_PER_MERGE).
   sourceVersions: z.array(z.string().length(64)).min(2).max(20).optional(),
   sourceRuleIds: z.array(z.string().min(1).max(80)).min(2).max(20).optional(),
   intoRuleId: z.string().min(1).max(80).optional(),

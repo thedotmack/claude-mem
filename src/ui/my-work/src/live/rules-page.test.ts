@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { OwnerRule, RuleStatus } from '../data-rules.ts'
 import { SAVED_RULE_STATUSES } from '../../../../services/work-view/my-rules.mjs'
-import { activeMergeGroups, canMergeRules, distinctQuoteCount, fileConditionError, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, isRulesTab, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TABS, rulesInTab, rulesTabCounts } from './rules-page.ts'
+import { activeMergeGroups, canMergeRules, distinctQuoteCount, fileConditionError, mergedWording, previewRules, rankSuggestions, similarMergeCandidates, toggleMergeSource, isRulesTab, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TABS, rulesInTab, rulesTabCounts } from './rules-page.ts'
 
 /**
  * A status by its name, from the worker's one list (my-rules.mjs SAVED_RULE_STATUSES): typed, so a renamed status fails
@@ -56,6 +56,14 @@ describe('reviewing suggestions and merging rules', () => {
     const input = [b, repeated, supported, scoped, files]
     assert.deepEqual(rankSuggestions(input, (entry) => entry.timesSeen), [files, scoped, supported, repeated, b])
     assert.equal(input[0], b)
+  })
+
+  it('previews the same words once, as the owner wrote them, as MY-RULES.md does', () => {
+    const learned = { ...a, then: 'Verify  links', setBy: 'approved' as const }
+    const own = { ...a, id: 'own', then: 'Verify links.', setBy: 'owner' as const }
+    assert.deepEqual(previewRules([learned, own]), [own])
+    assert.deepEqual(previewRules([own, learned]), [own])
+    assert.deepEqual(previewRules([learned, { ...own, status: OFF }]), [learned])
   })
 
   it('reserves file patterns for projects and keeps ordinary conditions editable', () => {

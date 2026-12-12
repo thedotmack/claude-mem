@@ -473,6 +473,8 @@ export const myworkZh: Record<string, string> = {
   'Rejected': '已拒绝',
   'Source records': '来源记录',
   'Edit rule': '编辑规则',
+  'Not shown: {count} suggestion close to a rule you rejected': '未显示：{count} 条与您已拒绝的规则相近的建议',
+  'Not shown: {count} suggestions close to rules you rejected': '未显示：{count} 条与您已拒绝的规则相近的建议',
   'Merge with another rule': '与其他规则合并',
   'Similar active rules ({count})': '检测到 {count} 组相似的生效规则',
   'Rule {n}': '规则 {n}',

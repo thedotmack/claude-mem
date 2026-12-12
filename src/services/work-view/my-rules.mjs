@@ -16,9 +16,17 @@ const MAX_QUOTES = 3;
 const MAX_QUOTE_CHARS = 200;
 const DAY_MS = 86400000;
 
+// Scores measured on the labelled pairs in tests/work-view/my-rules-dedup-and-merge.test.ts (English, French, Chinese,
+// Japanese, Korean): the same instruction reworded scores 0.71 to 1.00, a different instruction on the same topic 0.36
+// to 0.89, and unrelated instructions at most 0.04.
+/** Near-identical words: one changed word is then the whole difference, so every limit, name and "not" must match. */
 export const CLOSE_WORDING_SIMILARITY = 0.78;
-export const AUTO_SUPPRESS_DISMISSED_SIMILARITY = 0.76;
+/** Above every different instruction measured, so a new idea is not held back as a rejected one. */
+export const AUTO_SUPPRESS_DISMISSED_SIMILARITY = 0.9;
+/** The lowest score of two instructions on one topic. A hint only: the owner compares and decides. */
 export const SIMILAR_HINT_MIN_SIMILARITY = 0.36;
+/** The page draws the best match, and reads the rest from either side of a pair; three keep each rule's payload small. */
+const MAX_SIMILAR_HINTS = 3;
 
 const CJK_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
 const LATIN_WORD_RE = /[a-z0-9]+/g;
@@ -28,7 +36,6 @@ const LATIN_STOP_WORDS = new Set(['the', 'a', 'an', 'to', 'of', 'in', 'on', 'for
 function ruleFeatureWeights(raw) {
   const normalized = text(raw).toLowerCase();
   const weights = new Map();
-  if (!normalized) return weights;
   const add = (key, weight) => weights.set(key, Math.max(weights.get(key) ?? 0, weight));
   for (const match of normalized.matchAll(CJK_RUN_RE)) {
     const run = match[0];
@@ -49,15 +56,13 @@ function ruleFeatureWeights(raw) {
       for (let index = 0; index <= word.length - 3; index++) add(`l3:${word.slice(index, index + 3)}`, 0.3);
     }
   }
-  return weights;
+  let sum = 0;
+  for (const weight of weights.values()) sum += weight;
+  return { weights, sum };
 }
 
-function weightedFeatureSimilarity(aWeights, bWeights) {
-  let sumA = 0;
-  let sumB = 0;
+function weightedFeatureSimilarity({ weights: aWeights, sum: sumA }, { weights: bWeights, sum: sumB }) {
   let overlap = 0;
-  for (const weight of aWeights.values()) sumA += weight;
-  for (const weight of bWeights.values()) sumB += weight;
   if (!sumA || !sumB) return 0;
   const [smaller, larger] = aWeights.size <= bWeights.size ? [aWeights, bWeights] : [bWeights, aWeights];
   for (const [key, weight] of smaller) {
@@ -127,26 +132,35 @@ export function ruleMergePair(left, right) {
   return [left, right].map(rule => ruleIdForPreference(rule.then, rule)).sort().join(':');
 }
 
-function conflictingActions(a, b, semantic, close) {
-  const opposite = [
-    [/\b(?:enable|allow)\b|开启|启用|允许/i, /\b(?:disable|deny|forbid)\b|关闭|禁用|禁止/i],
-    [/\b(?:delete|remove|discard)\b|删除|移除/i, /\b(?:keep|retain|preserve)\b|保留/i],
-    [/\bbefore\b|之前/i, /\bafter\b|之后/i],
-    [/\b(?:increase|raise)\b|增加|提高/i, /\b(?:decrease|lower)\b|减少|降低/i],
-  ];
-  if (opposite.some(([up, down]) => (up.test(a) && down.test(b)) || (up.test(b) && down.test(a)))) return true;
-  const left = constraints(a), right = constraints(b);
-  const different = (x, y) => JSON.stringify(x) !== JSON.stringify(y);
-  if (different(left.numbers, right.numbers) || different(left.names, right.names)) return true;
-  if (semantic) return !!left.negative.length !== !!right.negative.length;
-  if (close) return different(left, right);
+const opposites = [
+  [/\b(?:enable|allow)\b|开启|启用|允许/i, /\b(?:disable|deny|forbid)\b|关闭|禁用|禁止/i],
+  [/\b(?:delete|remove|discard)\b|删除|移除/i, /\b(?:keep|retain|preserve)\b|保留/i],
+  [/\bbefore\b|之前/i, /\bafter\b|之后/i],
+  [/\b(?:increase|raise)\b|增加|提高/i, /\b(?:decrease|lower)\b|减少|降低/i],
+];
+const startsNegative = /^(?:never\b|do not\b|don['’]t\b|不要|不得|禁止|不许|不能|严禁|切勿|避免)/i;
+
+/** What an action commits to, read once per rule for every pair it is in. */
+function actionFacts(action) {
+  const { negative, direction, numbers, names } = constraints(action);
+  return {
+    negative: negative.length > 0, startsNegative: startsNegative.test(action),
+    limits: JSON.stringify([numbers, names]), all: JSON.stringify([negative, direction, numbers, names]),
+    sides: opposites.map(([up, down]) => [up.test(action), down.test(action)]),
+  };
+}
+
+function conflictingActions(left, right, semantic, close) {
+  if (left.sides.some(([up, down], i) => (up && right.sides[i][1]) || (down && right.sides[i][0]))) return true;
+  if (left.limits !== right.limits) return true;
+  if (semantic) return left.negative !== right.negative;
+  if (close) return left.all !== right.all;
   // A trailing caveat can be complementary. A reversed instruction cannot.
-  const startsNegative = /^(?:never\b|do not\b|don['’]t\b|不要|不得|禁止|不许|不能|严禁|切勿|避免)/i;
-  return (!!left.negative.length !== !!right.negative.length) && (startsNegative.test(a) || startsNegative.test(b));
+  return left.negative !== right.negative && (left.startsNegative || right.startsNegative);
 }
 
 function comparableScore(left, right) {
-  if (!sameRuleScope(left, right) || JSON.stringify(constraints(left.then)) !== JSON.stringify(constraints(right.then))) return 0;
+  if (!sameRuleScope(left, right) || actionFacts(left.then).all !== actionFacts(right.then).all) return 0;
   return ruleTextSimilarity(left.then, right.then);
 }
 
@@ -155,20 +169,6 @@ function ruleWordingKey(rule) {
 }
 
 const quoteKey = value => text(value).replace(/\s+/g, ' ').toLowerCase();
-const standingIntent = /以后|今后|往后|每次|一律|始终|记住|默认|长期|所有项目|统一要求|\b(?:always|never|remember|every time|from now on|by default)\b/i;
-
-// Apply this only to new local candidates. Legacy rows without an evidence
-// schema, restored decisions and hosted setup snapshots retain their contract.
-function unsupportedSuggestion(rule) {
-  if (!rule.quotes.length) return true;
-  // Explaining a plan and waiting for permission are different commitments.
-  // Do not promote a model-added approval step without words to support it.
-  const gate = /(?:等|待|经|得到|获得)(?:我|用户|本人|人工|我的|用户的)?(?:确认|批准|同意|许可)|(?:确认|批准|同意)后再|\b(?:wait for (?:my |user )?(?:approval|confirmation|permission)|ask (?:me )?before|require (?:my )?approval)\b/i;
-  const consent = /确认|批准|同意|许可|先问|问我|点头|授权|\b(?:ask|approv\w*|confirm\w*|permission|consent)\b/i;
-  if (gate.test(rule.then) && !rule.quotes.some(item => consent.test(item.quote))) return true;
-  if (rule.timesSeen > 1 || rule.kind === 'correction') return false;
-  return !rule.quotes.some(item => standingIntent.test(item.quote));
-}
 
 function combinedCount(rules) {
   const seen = new Set();
@@ -265,20 +265,18 @@ function parseQuoteLines(value, kind) {
 /** A rule's scope as one id: "everywhere", or "<tier>:<name>". */
 export const ruleScopeId = (tier, name) => tier === 'everywhere' ? 'everywhere' : `${tier}:${name}`;
 
-function suggestionsFromStory(story, evidenceChecked) {
+function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
   return preferences.filter((preference) => {
     if (!text(preference?.preference)) return false;
-    const tier = preference.scopeTier ?? 'everywhere';
+    // Saved before suggestions had a scope: it stays everywhere, with its trigger as written.
+    if (preference.scopeTier === undefined) return true;
+    const tier = preference.scopeTier;
     if (!RULE_SCOPE_TIERS.includes(tier) || (tier !== 'everywhere' && !text(preference.scopeName))) return false;
     const patterns = filePatterns(text(preference.when));
     return !patterns || (tier === 'project' && patterns.length > 0);
   }).map((preference) => {
     const ruleId = ruleIdForPreference(preference.preference, preference);
-    // A legacy shared snapshot without a write date can contain only the
-    // decision text. Current writers always verify and date their evidence.
-    const legacy = !story.writtenAt && !preference.quotes?.length;
-    if (!legacy && preference.supportCount != null && story.source !== 'hosted-intent') evidenceChecked.add(ruleId);
     const originalQuotes = (Array.isArray(preference.quotes) ? preference.quotes : []).filter((quote) => text(quote?.quote));
     // Cloud already validates its quote budget; retain that evidence in full in the setup snapshot.
     const quotes = (story.source === 'hosted-intent' ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES))
@@ -302,8 +300,7 @@ function suggestionsFromStory(story, evidenceChecked) {
 
 /** Story suggestions with the saved my-rules rows laid over them; owner-written rules added. */
 export function buildRules(state, ledger, { includeHints = true } = {}) {
-  const evidenceChecked = new Set();
-  const storySuggestions = suggestionsFromStory(ledger?.story, evidenceChecked);
+  const storySuggestions = suggestionsFromStory(ledger?.story);
   const rules = new Map();
   // Every row saves the whole rule. Two computers with different home folders save under different
   // projects, so after sync one rule can sit in several lists: apply them oldest first, the latest wins.
@@ -324,11 +321,13 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
       const same = sameRuleScope(rule, {
         scopeTier: saved.scope_tier ?? 'everywhere', scopeName: saved.scope_name, when: saved.when,
       });
+      // The owner already decided these exact words for everywhere and always, so a narrower copy is not a new question.
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? 'everywhere') === 'everywhere' && !text(saved.when)) continue;
       if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
-      else if (!same && rule.ruleId === legacyId && saved.then === rule.then) {
-        // A scoped legacy decision already occupies the global text hash.
+      else if (!same && saved.status === 'dismissed' && rule.ruleId === legacyId && saved.then === rule.then) {
+        // A rejection in one scope already occupies the global text hash. Any other saved row there is this very
+        // suggestion, approved with a scope or trigger the owner gave it, so it stays decided.
         rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
-        if (evidenceChecked.has(legacyId)) evidenceChecked.add(rule.ruleId);
       }
     }
     const existing = rules.get(rule.ruleId);
@@ -370,6 +369,8 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
 
   const representatives = new Map();
   const rejected = [];
+  // Suggestions held back because they read like a rule the owner rejected. My Rules shows them with that rule.
+  const closeToRejected = [];
   for (const rule of rules.values()) {
     if (!rule.then) continue;
     if (rule.status === 'on' || rule.status === 'off') representatives.set(ruleWordingKey(rule), rule.ruleId);
@@ -377,7 +378,9 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
   }
   for (const [id, rule] of rules) {
     if (savedRuleIds.has(id) || rule.status !== 'suggested') continue;
-    if (rejected.some(other => comparableScore(rule, other) >= AUTO_SUPPRESS_DISMISSED_SIMILARITY)) {
+    const near = rejected.find(other => comparableScore(rule, other) >= AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+    if (near) {
+      closeToRejected.push({ ruleId: id, when: rule.when, then: rule.then, rejectedRuleId: near.ruleId, rejectedThen: near.then });
       rules.delete(id);
       continue;
     }
@@ -388,27 +391,26 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
       rules.delete(id);
     } else representatives.set(key, id);
   }
-  // Count independent evidence before filtering one-off suggestions. Restored
-  // suggestions are explicit decisions, even after the original story expired.
-  for (const [id, rule] of rules) {
-    if (!savedRuleIds.has(id) && evidenceChecked.has(id) && unsupportedSuggestion(rule)) rules.delete(id);
-  }
 
   // An owner-written rule that was taken back (dismissed) is gone, not "rejected".
   const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === 'owner' && rule.status === 'dismissed'));
   const comparePool = shown.filter((rule) => rule.status === 'on' || rule.status === 'off' || rule.status === 'suggested');
   const similarById = new Map();
-  const semanticPairs = new Set(includeHints && Array.isArray(ledger?.story?.ruleMergePairs) ? ledger.story.ruleMergePairs.slice(0, 20) : []);
+  const semanticPairs = new Set(includeHints && Array.isArray(ledger?.story?.ruleMergePairs) ? ledger.story.ruleMergePairs : []);
   const fingerprints = semanticPairs.size ? comparePool.map(rule => ruleIdForPreference(rule.then, rule)) : [];
+  // Every pair is compared each time the rules are read, so read each rule's scope and words once, not once per pair.
+  const boundaries = includeHints ? comparePool.map(boundary) : [];
+  const features = includeHints ? comparePool.map(rule => ruleFeatureWeights(rule.then)) : [];
+  const facts = includeHints ? comparePool.map(rule => actionFacts(rule.then)) : [];
   for (let i = 0; includeHints && i < comparePool.length; i++) {
     const left = comparePool[i];
     for (let j = i + 1; j < comparePool.length; j++) {
       const right = comparePool[j];
-      if (!sameRuleScope(left, right)) continue;
+      if (boundaries[i] !== boundaries[j]) continue;
       const semantic = semanticPairs.size > 0 && semanticPairs.has([fingerprints[i], fingerprints[j]].sort().join(':'));
-      const score = ruleTextSimilarity(left.then, right.then);
+      const score = left.then.toLowerCase() === right.then.toLowerCase() ? 1 : weightedFeatureSimilarity(features[i], features[j]);
       if (!semantic && score < SIMILAR_HINT_MIN_SIMILARITY) continue;
-      if (conflictingActions(left.then, right.then, semantic, score >= CLOSE_WORDING_SIMILARITY)) continue;
+      if (conflictingActions(facts[i], facts[j], semantic, score >= CLOSE_WORDING_SIMILARITY)) continue;
       const rounded = Math.round(score * 100) / 100;
       const pushHint = (ownerId, other) => {
         const list = similarById.get(ownerId) ?? [];
@@ -431,7 +433,7 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
   const story = ledger?.story ?? null;
   return {
     rules: shown.map((rule) => {
-      const similarTo = similarById.get(rule.ruleId)?.slice(0, 3);
+      const similarTo = similarById.get(rule.ruleId)?.slice(0, MAX_SIMILAR_HINTS);
       return {
         ...rule,
         // Fingerprint the source before adding hints or local display metadata.
@@ -446,6 +448,7 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
       newSuggestions: shown.filter((rule) => rule.status === 'suggested').length,
       reviewsRead: Object.keys(ledger.progress ?? {}).length,
       writtenAt: story.writtenAt ?? null,
+      closeToRejected,
     } : null,
   };
 }
@@ -479,7 +482,8 @@ export function mergeRuleRows(sourceRules, mergedDraft, { now = new Date().toISO
     when: text(mergedDraft.when),
     then: text(mergedDraft.then),
     setBy: target ? (target.setBy === 'learned' ? 'approved' : target.setBy) : 'owner',
-    status: 'on',
+    // Merging rules that are all off does not switch one on.
+    status: sourceRules.every((rule) => rule.status === 'off') ? 'off' : 'on',
     kind: target?.kind ?? 'directive',
     source: target?.source ?? 'you',
     timesSeen,
@@ -560,8 +564,10 @@ export function renderRulesFile(rules, now = Date.now(), { importLine } = {}) {
   const unique = new Map();
   for (const rule of rules) {
     if (rule.status !== 'on' || !['owner', 'approved'].includes(rule.setBy)) continue;
+    // The same words saved twice are written once, as the owner wrote them. The saved rows stay as they are.
     const key = ruleWordingKey(rule);
-    if (!unique.has(key)) unique.set(key, rule);
+    const kept = unique.get(key);
+    if (!kept || (rule.setBy === 'owner' && kept.setBy !== 'owner')) unique.set(key, rule);
   }
   const loaded = [...unique.values()];
   const scopes = new Map();

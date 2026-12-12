@@ -171,7 +171,11 @@ export const SAMPLE_OWNER_RULES: OwnerRule[] = [
 ]
 
 /** What the last learning run (request-progress) read and found. */
-export interface RulesLearning { preferencesFound: number; newSuggestions: number; reviewsRead: number }
+export interface RulesLearning {
+  preferencesFound: number; newSuggestions: number; reviewsRead: number
+  /** Suggestions held back because they read like a rule the owner rejected, each with that rule's words. */
+  closeToRejected?: { ruleId: string; when: string; then: string; rejectedRuleId: string; rejectedThen: string }[]
+}
 export const SAMPLE_RULES_LEARNING: RulesLearning = { preferencesFound: 14, newSuggestions: 3, reviewsRead: 23 }
 
 /** The file agents load: approved rules only. `loadedInClaudeCode`: the user-level CLAUDE.md (`instructionsPath`) imports it. */

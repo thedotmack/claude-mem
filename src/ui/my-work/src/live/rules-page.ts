@@ -9,16 +9,20 @@ import { ruleVersion } from './rule-actions.ts'
 // Sample rules have no worker-issued version.
 export const mergeVersion = (rule: OwnerRule) => rule.mergeVersion ?? ruleVersion(rule)!
 
+/** The rules MY-RULES.md holds: the same words saved twice are written once, as the owner wrote them (renderRulesFile). */
 export function previewRules(rules: readonly OwnerRule[]) {
-  const seen = new Set<string>()
-  return rules.filter((rule) => {
-    if (!ruleInMyRulesFile(rule)) return false
+  const written = new Map<string, OwnerRule>()
+  for (const rule of rules) {
+    if (!ruleInMyRulesFile(rule)) continue
     const key = JSON.stringify([rule.scopeId, filePatterns(rule.when) ?? rule.when.trim(), ruleActionKey(rule)])
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+    const kept = written.get(key)
+    if (!kept || (rule.setBy === 'owner' && kept.setBy !== 'owner')) written.set(key, rule)
+  }
+  return [...written.values()]
 }
+
+/** One merge saves one row per rule, all in one request: the worker takes at most this many (WorkViewRoutes ruleBody). */
+export const MAX_RULES_PER_MERGE = 20
 
 /**
  * The tabs, in order: In use (where My Rules opens: its address has no `tab`), Suggestions and Dismissed. The one list:
@@ -121,7 +125,7 @@ export function mergedWording(sources: readonly Pick<OwnerRule, 'then'>[]) {
 export function toggleMergeSource(sources: OwnerRule[], target: OwnerRule, then: string, picked: OwnerRule) {
   const removing = sources.some((entry) => entry.id === picked.id)
   const next = removing ? sources.filter((entry) => entry.id !== picked.id) : [...sources, picked]
-  if (!next.length || next.length > 20 || (!removing && !canMergeRules(target, picked))) return null
+  if (!next.length || next.length > MAX_RULES_PER_MERGE || (!removing && !canMergeRules(target, picked))) return null
   return {
     mergeSourceIds: next.map((entry) => entry.id),
     mergeIntoId: removing && picked.id === target.id ? next[0].id : target.id,
@@ -139,7 +143,7 @@ export function activeMergeGroups(rules: readonly OwnerRule[]) {
   const groups: OwnerRule[][] = []
   for (const { rule, matches } of seeds) {
     if (used.has(rule.id)) continue
-    const sources = [rule, ...matches.map(match => match.other).filter(other => !used.has(other.id)).slice(0, 19)]
+    const sources = [rule, ...matches.map(match => match.other).filter(other => !used.has(other.id)).slice(0, MAX_RULES_PER_MERGE - 1)]
     if (sources.length < 2) continue
     groups.push(sources)
     for (const source of sources) used.add(source.id)

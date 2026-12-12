@@ -279,6 +279,100 @@ describe('my-rules bilingual similarity, auto-dedup, and merge', () => {
   });
 });
 
+// The pairs the three similarity limits were measured on (my-rules.mjs).
+const REWORDED = [
+  ['Always run unit tests before opening a pull request.', 'Run unit tests before opening a pull request.'],
+  ['Write commit messages in plain English.', 'Write all commit messages in plain English.'],
+  ['Keep the changelog in the docs folder.', 'Keep the changelog inside the docs folder.'],
+  ['Ask before deleting files in the repository.', 'Ask me before deleting any files in the repository.'],
+  ['Use tabs for indentation in Go files.', 'Use tabs for indenting Go files.'],
+  ['Explain each change in one short paragraph.', 'Explain every change in one short paragraph.'],
+  ['批量导出时使用 UTF-8 编码，保留原有列名和行号。', '批量导出使用 UTF-8 编码，保留原有列名和行号。'],
+  ['提交翻译或更新旧译文前，先核对术语表的最新版本，再检查标点。', '提交翻译或修改旧译文前，先核对术语表的最新版本再检查标点。'],
+  ['预览报表时先只加载当天的数据，不必等待整月的统计结束。', '预览报表时先加载当天的数据，不必等待整月的统计结束。'],
+  ['コミットメッセージは日本語で短く書く。', 'コミットメッセージは短く日本語で書く。'],
+  ['커밋 메시지는 짧고 쉬운 말로 작성한다.', '커밋 메시지는 짧고 쉬운 말로 쓴다.'],
+  ['Toujours lancer les tests avant de publier.', 'Lancer les tests avant de publier.'],
+];
+const SAME_TOPIC = [
+  ['Run unit tests before opening a pull request.', 'Add a screenshot before opening a pull request.'],
+  ['Run unit tests before opening a pull request.', 'Run the browser tests before opening a pull request.'],
+  ['Write commit messages in plain English.', 'Write release notes in plain English.'],
+  ['Keep the changelog in the docs folder.', 'Keep the screenshots in the docs folder.'],
+  ['Ask before deleting files in the repository.', 'Ask before renaming files in the repository.'],
+  ['Explain each change in one short paragraph.', 'Explain each failure in one short paragraph.'],
+  ['导出每月账单时要核对总金额，区分税前价格和折扣后的实付价格。', '导出每月账单时要核对总金额，列出退款流水和退款日期，不计入待审核的项目。'],
+  ['提交翻译前先核对术语表的最新版本。', '提交翻译前先检查标点和数字格式。'],
+  ['コミットメッセージは日本語で短く書く。', 'プルリクエストの説明は日本語で詳しく書く。'],
+  ['커밋 메시지는 짧고 쉬운 말로 작성한다.', '릴리스 노트는 짧고 쉬운 말로 작성한다.'],
+];
+const UNRELATED = [
+  ['Run unit tests before opening a pull request.', 'Use tabs for indentation in Go files.'],
+  ['Write commit messages in plain English.', 'Never store passwords in the settings file.'],
+  ['Keep the changelog in the docs folder.', 'Answer questions before starting new work.'],
+  ['Ask before deleting files in the repository.', 'Reply in the language I wrote in.'],
+  ['Use short variable names in examples.', 'Show the result before the explanation.'],
+  ['批量导出时使用 UTF-8 编码，保留原有列名和行号。', '图标应沿网格对齐并带有文字说明。'],
+  ['提交翻译前先核对术语表的最新版本。', '回答问题时先给结论再解释原因。'],
+  ['コミットメッセージは日本語で短く書く。', '本番環境には直接変更を加えない。'],
+];
+
+describe('the similarity limits', () => {
+  const scores = (pairs: string[][]) => pairs.map(([a, b]) => ruleTextSimilarity(a, b));
+
+  it('hold back no different instruction, hint at every related one, and never at an unrelated one', () => {
+    expect(Math.max(...scores(SAME_TOPIC))).toBeLessThan(AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+    expect(Math.min(...scores([...SAME_TOPIC, ...REWORDED]))).toBeGreaterThanOrEqual(SIMILAR_HINT_MIN_SIMILARITY);
+    expect(Math.max(...scores(UNRELATED))).toBeLessThan(0.05);
+    expect(scores(REWORDED).filter(score => score >= CLOSE_WORDING_SIMILARITY).length).toBe(REWORDED.length - 1);
+  });
+});
+
+describe('what folding duplicates does to saved rules', () => {
+  const saved = (ruleId: string, then: string, changes: Partial<SavedRule> = {}) => ruleRowFields({
+    ruleId, scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then, setBy: 'approved', status: 'on', source: 'request-progress',
+    timesSeen: 1, latestAt: null, quotes: [], replacedBy: null, replacedAt: null, ...changes,
+  });
+  const read = (rows: Array<Record<string, unknown>>, preferences: unknown[] = []) => buildRules(workStateWithRows(rows), { story: { preferences } });
+  const lines = (rules: SavedRule[]) => renderRulesFile(rules).markdown.split('\n').filter(line => line.startsWith('- '));
+
+  it('writes the same words once in MY-RULES.md, the owner\'s own wording first, and keeps every saved rule', () => {
+    const rows = [saved('pref_a', 'Verify  links'), saved('own_b', 'Verify links.', { setBy: 'owner', source: 'you' })];
+    for (const order of [rows, [...rows].reverse()]) {
+      const { rules } = read(order);
+      expect(rules.map(rule => [rule.ruleId, rule.status, rule.then]).sort()).toEqual([['own_b', 'on', 'Verify links.'], ['pref_a', 'on', 'Verify  links']]);
+      expect(lines(rules)).toEqual(['- Verify links.']);
+    }
+    // Turning the written one off leaves the other in force.
+    expect(lines(read([rows[0], { ...rows[1], status: 'off' }]).rules)).toEqual(['- Verify  links']);
+  });
+
+  it('keeps rules that differ by a word, letter case, scope or trigger', () => {
+    const rows = [saved('a', 'Check NAME.'), saved('b', 'Check name.'), saved('c', 'Check name twice.'), saved('d', 'Check name.', { when: 'releasing' }),
+      saved('e', 'Check name.', { scopeTier: 'project', scopeName: 'org/a' })];
+    expect(lines(read(rows).rules)).toHaveLength(5);
+  });
+
+  it('shows a suggestion close to a rejected rule as held back, with both wordings, until the rejection is undone', () => {
+    const rejected = saved('pref_no', 'Write all commit messages in plain English.', { setBy: 'learned', status: 'dismissed' });
+    const preferences = ['Write commit messages in plain English.', 'Write release notes in plain English.', 'Never write commit messages in plain English.']
+      .map(preference => ({ preference, supportCount: 1, quotes: [{ quote: preference }] }));
+    const { rules, rulesLearning } = read([rejected], preferences);
+    expect(rules.filter(rule => rule.status === 'suggested').map(rule => rule.then)).toEqual(preferences.slice(1).map(item => item.preference));
+    expect(rulesLearning?.closeToRejected).toEqual([{ ruleId: ruleIdForPreference(preferences[0].preference), when: '', then: preferences[0].preference,
+      rejectedRuleId: 'pref_no', rejectedThen: 'Write all commit messages in plain English.' }]);
+    const undone = read([{ ...rejected, status: 'suggested' }], preferences);
+    expect(undone.rules.filter(rule => rule.status === 'suggested')).toHaveLength(4);
+    expect(undone.rulesLearning?.closeToRejected).toEqual([]);
+  });
+
+  it('does not switch a rule on by merging rules that are all off', () => {
+    const { rules } = read([saved('a', 'Check links.', { status: 'off' }), saved('b', 'Check every link.', { status: 'off' })]);
+    expect(mergeRuleRows(rules, rules[0], { intoRuleId: 'a' }).rows.map(row => row.status)).toEqual(['off', 'replaced']);
+    expect(mergeRuleRows([rules[0], { ...rules[1], status: 'on' }], rules[0], { intoRuleId: 'a' }).rows[0].status).toBe('on');
+  });
+});
+
 describe('rule boundaries and suggestion evidence', () => {
   const sentence = 'Always verify the worker before opening a pull request.';
   const sample = { preference: sentence, kind: 'directive', supportCount: 2, quotes: [{ quote: 'verify the worker' }] };

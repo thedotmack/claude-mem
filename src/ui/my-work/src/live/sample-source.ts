@@ -49,7 +49,7 @@ function applySampleRuleChange({ action, ruleId, rule, sourceRuleIds = [], sourc
     sampleRules = sampleRules.map(entry => {
       if (!selected.includes(entry)) return entry
       if (entry !== target) return { ...entry, status: 'replaced', replacedBy: { ruleId: target.id, at: 'today' } }
-      return { ...entry, ...written, setBy: 'owner', status: 'on', source: 'you',
+      return { ...entry, ...written, setBy: 'owner', status: selected.every(source => source.status === 'off') ? 'off' : 'on', source: 'you',
         quotes: selected.flatMap(source => source.quotes), records: selected.flatMap(source => source.records),
         timesSeen: selected.reduce((total, source) => total + source.timesSeen, 0) }
     })

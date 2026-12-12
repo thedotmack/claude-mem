@@ -43,7 +43,7 @@ import { compareRuleScopes, RULE_TIERS, ruleElementId, type OwnerRule, type Rule
 import { addedRuleFromSave, currentRuleDecisions, ruleUndoIsCurrent, ruleVersion, type RuleDecision } from '@/live/rule-actions'
 import { currentIn, inShownOrder, keepShownOrder, upNextAfter } from '@/live/rule-queue'
 import { filePatterns } from '../../../../services/work-view/rule-files.mjs'
-import { activeMergeGroups, canMergeRules, mergeVersion, previewRules, distinctQuoteCount, fileConditionError, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
+import { activeMergeGroups, canMergeRules, mergeVersion, previewRules, distinctQuoteCount, fileConditionError, MAX_RULES_PER_MERGE, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
 import { matchesWords } from '@/live/find-work'
 import { recordedTime } from '@/live/to-work-model'
 import type { AutoRefresh, RuleSaveResult } from '@/live/work-data-source'
@@ -449,7 +449,8 @@ function ScopeSection({ scope, rulesOfScope, children }: { scope: RuleScope; rul
 function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, onAdd, onMerge }: {
   rules: OwnerRule[]; inUse: OwnerRule[]; approvedNow: Set<string>; highlighted: string | null; toggled: ToggleResult | null; actions: RuleActions; onAdd: () => void; onMerge: (sources: OwnerRule[], into: OwnerRule) => void
 }) {
-  const { ruleScopes } = useWorkModel()
+  // A worker from before merging sends no version to check a merge against, so it gets no Merge button.
+  const { ruleScopes, sourceKind } = useWorkModel()
   const words = useStore((state) => state.view.rulesWords) ?? ''
   const searching = words.trim() !== ''
   const shown = inUse.filter((rule) => !searching || matchesWords(words, rule.when, rule.then))
@@ -465,14 +466,12 @@ function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, on
         <Req ids={['R14.9']}><Button variant="outline" onClick={onAdd}><PlusIcon />{t('Add rule')}</Button></Req>
       </div>
       {groups.length > 0 && !searching && (
-        <div data-slot="similar-rules-panel" className="rounded-xl border border-border bg-card/70 px-4 py-3.5 space-y-2.5">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <MergeIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-            <span>{interpolate(t('Similar active rules ({count})'), { count: groups.length })}</span>
-          </div>
-          <ul className="divide-y divide-input">
-            {groups.slice(0, 6).map((sources) => (
-              <li key={sources[0].id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+        <Collapsible data-slot="similar-rules-panel">
+          {/* Closed until asked for, so the rules stay first on the tab however many groups there are. */}
+          <CollapsibleFoldTrigger>{interpolate(t('Similar active rules ({count})'), { count: groups.length })}</CollapsibleFoldTrigger>
+          <CollapsibleContent>
+          <PagedList items={groups} keyOf={(sources) => sources[0].id} renderItem={(sources) => (
+              <div className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
                 <div className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
                   <p className="font-medium text-muted-foreground">{displayScope(scopes.find((scope) => scope.id === sources[0].scopeId)!)}</p>
                   {sources.some(entry => entry.similarTo?.some(hint => hint.semantic && sources.some(other => other.id === hint.ruleId))) && (
@@ -488,10 +487,10 @@ function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, on
                 <Button variant="outline" size="sm" disabled={actions.saving} onClick={() => onMerge(sources, sources[0])}>
                   <MergeIcon />{t('Review merge')}
                 </Button>
-              </li>
-            ))}
-          </ul>
-        </div>
+              </div>
+          )} />
+          </CollapsibleContent>
+        </Collapsible>
       )}
       {inUse.length === 0 ? (
         <Req ids={['R12.1']}><p className="text-muted-foreground">{t('No rules in use yet. Approve a suggestion or add one of your own.')}</p></Req>
@@ -502,7 +501,7 @@ function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, on
         if (inScope.length === 0) return null
         return (
           <ScopeSection key={scope.id} scope={scope} rulesOfScope={inUse.filter((rule) => rule.scopeId === scope.id)}>
-            {inScope.map((rule) => <RuleRow key={rule.id} rule={rule} canMerge={rules.some((other) => canMergeRules(rule, other))} replaces={rules.filter((other) => other.status === 'replaced' && chainReaches(rules, other, rule.id))}
+            {inScope.map((rule) => <RuleRow key={rule.id} rule={rule} canMerge={(sourceKind === 'sample' || !!rule.mergeVersion) && rules.some((other) => canMergeRules(rule, other))} replaces={rules.filter((other) => other.status === 'replaced' && chainReaches(rules, other, rule.id))}
               justApproved={approvedNow.has(rule.id)} highlighted={highlighted === rule.id} toggled={toggled?.ruleId === rule.id ? toggled : null} actions={actions} />)}
           </ScopeSection>
         )
@@ -769,7 +768,29 @@ function SuggestionsTab({ allRules, waiting, decisionsNewestFirst, saving, onDec
         </div>
         {others.length > 0 && <UpNext others={others} onShow={show} />}
       </div>
+      <CloseToRejected />
     </Req>
+  )
+}
+
+/**
+ * Suggestions held back because they read like a rule the owner rejected (my-rules.mjs buildRules): how many, and under
+ * the fold their words and the rejected rule's, so none goes missing unseen. Undo on Dismissed brings them back too.
+ */
+function CloseToRejected() {
+  const held = useWorkModel().rulesLearning?.closeToRejected ?? []
+  if (held.length === 0) return null
+  return (
+    <Collapsible data-slot="close-to-rejected" className="mt-5">
+      <CollapsibleFoldTrigger className="text-xs font-normal text-muted-foreground">
+        {interpolate(held.length === 1 ? t('Not shown: {count} suggestion close to a rule you rejected') : t('Not shown: {count} suggestions close to rules you rejected'), { count: held.length })}
+      </CollapsibleFoldTrigger>
+      <CollapsibleContent>
+        <ul className="divide-y divide-input">
+          {held.map((item) => <li key={item.ruleId} className="px-1 py-3"><RowWords title={ruleLine(item)} meta={`${t(RULE_STATUS_WORDS.dismissed)}: ${item.rejectedThen}`} /></li>)}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -1029,7 +1050,7 @@ function RuleEditorFields({ draft, error, saving, onChange, onSave }: { draft: D
   const sourcesChanged = isMerging && (!target || mergeSources.length !== draft.mergeSourceIds!.length ||
     mergeSources.some((entry, i) => mergeVersion(entry) !== draft.sourceVersions?.[i] ||
       (entry !== target && !canMergeRules(target, entry))))
-  const candidates = target && !sourcesChanged && mergeSources.length < 20
+  const candidates = target && !sourcesChanged && mergeSources.length < MAX_RULES_PER_MERGE
     ? rules.filter((entry) => canMergeRules(target, entry) && !draft.mergeSourceIds!.includes(entry.id))
     : []
   const recommended = new Set(mergeSources.flatMap((src) => similarMergeCandidates(src, candidates).map(({ other }) => other.id)))

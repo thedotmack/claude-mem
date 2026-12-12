@@ -79,7 +79,14 @@ it('Undo on Dismissed puts a rejected rule back in Suggestions with its words af
   expect((await saveRule({ action: 'dismiss', ruleId: REJECTED_ID })).status).toBe(200);
   // The story step leaves the rejected rule out of its preferences; record-story keeps only owner-goals' own.
   const answer = join(directory, 'story-answer.json');
-  writeFileSync(answer, JSON.stringify({ narrative: 'Three requests shipped.', preferences: [{ preference: KEPT, kind: 'directive', supportCount: 2, quotes: [] }] }));
+  const kept = { preference: KEPT, kind: 'directive', supportCount: 2, quotes: [{ quote: 'say which file', at: '2026-11-18T10:00:00Z' }] };
+  const file = join(ledgerDir, 'story.json');
+  const previous = JSON.parse(readFileSync(file, 'utf8'));
+  previous.preferences.push(kept);
+  writeFileSync(file, JSON.stringify(previous));
+  // Without any reviewed conversations only existing evidence can carry forward.
+  writeFileSync(answer, JSON.stringify({ narrative: 'Three requests shipped.', preferences: [kept,
+    { ...kept, preference: 'Invented.', quotes: [{ quote: 'Never mentioned.' }] }] }));
   runCli(['record-story', answer], { dir: ledgerDir, database: source, now: Date.parse('2026-11-28T09:00:00Z'), print: () => {}, localDeviceId: '' });
   expect(storyPreferences()).toEqual([KEPT, OWNER_GOALS_RULE]);
   // Its saved row keeps it whole: still listed as rejected, with its words.
