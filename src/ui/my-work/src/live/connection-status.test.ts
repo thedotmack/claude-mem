@@ -112,6 +112,31 @@ describe('cloud viewer feed status', () => {
     assert.equal(status.sync?.isCurrent, false)
     assert.equal(status.sync?.label, 'Cloud sync unavailable')
   })
+  it('shows authoritative hosted publication lag without inventing a device download', () => {
+    const sync = { configured: true, state: 'catching-up' as const, mode: 'polling' as const,
+      observedAt: 100_000, checkedAt: 99_000, message: 'Updating Work View with your synced work.',
+      download: null, upload: { pending: 0 },
+      projection: { epoch: '9', headSeq: '1234', projectedSeq: '1000', remaining: '234' },
+      completeness: { pushQuarantine: 0, pullQuarantine: 0, excludedNative: null, scope: 'unknown' as const } }
+    const input = { ...live, where: 'cloud' as const, sync, syncReceivedAt: 99_000 }
+    const status = getConnectionStatus(input)
+    assert.equal(status.isLive, true)
+    assert.equal(status.sync?.state, 'catching-up')
+    assert.equal(status.sync?.detailParts?.remaining, '234')
+    assert.equal(status.sync?.pendingUpload, null)
+    assert.equal(getConnectionStatus({ ...input, where: 'local' }).sync?.state, 'unknown')
+    assert.equal(getConnectionStatus({ ...input, now: 160_001 }).sync?.state, 'stale')
+    assert.equal(getConnectionStatus({ ...input, sync: { ...sync, projection: { ...sync.projection, projectedSeq: null, remaining: '1234' } } }).sync?.state, 'catching-up')
+    assert.equal(getConnectionStatus({ ...input, sync: { ...sync, projection: { ...sync.projection, remaining: '999' } } }).sync?.state, 'unknown')
+    assert.equal(getConnectionStatus({ ...input, sync: { ...sync, projection: { ...sync.projection, headSeq: 'invalid' } } }).sync?.state, 'unknown')
+    assert.equal(getConnectionStatus({ ...input, sync: { ...sync, projection: { ...sync.projection, epoch: '' } } }).sync?.state, 'unknown')
+    assert.equal(getConnectionStatus({ ...input, sync: { ...sync, state: 'current' } }).sync?.state, 'unknown')
+    for (const state of ['current', 'partial'] as const) {
+      const caughtUp = { ...sync, state, projection: { ...sync.projection, projectedSeq: '1234', remaining: '0' } }
+      assert.equal(getConnectionStatus({ ...input, sync: caughtUp }).sync?.state, state)
+      assert.equal(getConnectionStatus({ ...input, sync: { ...caughtUp, projection: { ...caughtUp.projection, projectedSeq: null } } }).sync?.state, 'unknown')
+    }
+  })
   it('fresh heartbeat receipts do not make an old activity projection fresh', () => {
     const status = getConnectionStatus({ ...live, activityCheckedAt: '2026-10-17T11:55:00.000Z',
       activityReceivedAt: 99_000, activityAgeAtReceipt: 130_000 })
