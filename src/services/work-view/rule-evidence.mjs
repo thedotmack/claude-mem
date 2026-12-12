@@ -18,14 +18,14 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir,
   let archive;
   // A synced exclusion may still occur in an older local export. Do not
   // let that archive restore the excluded prompt as a source.
+  const sessions = new Map(records.sessions.map(session => [session.id, session]));
   const excluded = new Map();
   if (excludedPromptIds?.size) for (const prompt of unfilteredPrompts) {
     const key = minute(prompt.created_at_epoch);
     if (!wanted.has(key) || !excludedPromptIds.has(prompt.id)) continue;
     if (!excluded.has(key)) excluded.set(key, []);
-    excluded.get(key).push(normalize(prompt.prompt_text ?? ''));
+    excluded.get(key).push({ session: sessions.get(prompt.session_db_id), words: normalize(prompt.prompt_text ?? '') });
   }
-  const sessions = new Map(records.sessions.map(session => [session.id, session]));
   const byMinute = new Map();
   for (const prompt of records.prompts) {
     const key = minute(prompt.created_at_epoch);
@@ -56,12 +56,20 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir,
       if (sources.length > 1) continue;
       const source = sources[0];
       if (source) {
-        if (excluded.get(minute(epoch))?.some(prompt => prompt.includes(words))) continue;
+        const sameConversation = id => id === source.session || (source.legacy && id?.slice(0, 8) === source.session);
+        // A minute and a repeated phrase are not an identity. Keep unknown
+        // exclusions conservative, but ignore known unrelated conversations.
+        if (excluded.get(minute(epoch))?.some(({ session, words: prompt }) => {
+          if (!prompt.includes(words)) return false;
+          const project = session?.project || session?.storedProject;
+          if (project && project !== '?' && !inScope(project)) return false;
+          return !session?.content_session_id || sameConversation(session.content_session_id);
+        })) continue;
         const local = matches[0]?.session;
         const id = local?.content_session_id;
-        if (id && id !== source.session && !(source.legacy && id.slice(0, 8) === source.session)) continue;
+        if (id && !sameConversation(id)) continue;
         if (source.legacy && id && records.sessions.some(other => other.id !== local.id &&
-          other.content_session_id?.slice(0, 8) === source.session)) continue;
+          inScope(other.project || other.storedProject) && sameConversation(other.content_session_id))) continue;
         quote.conversationId = id ?? source.session;
         if (source.folder) quote.folder = source.folder;
         if (source.project !== '?') quote.project = source.project;

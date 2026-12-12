@@ -140,3 +140,34 @@ test('refreshes a cached source after export changes and respects shared prompt 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a same-minute exclusion only blocks the corresponding project and conversation', async () => {
+  const { writeOwnerPromptsFile } = await import('../../../src/services/prompt-import/owner-prompts-file.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'scoped-source-'));
+  try {
+    const folder = join(dir, 'owner-goals', '2026-12-11');
+    const text = 'Always verify changes.';
+    const sessionId = 'verified-session';
+    await writeOwnerPromptsFile({ folder, scan: async () => ({ agentWritten: [], ownerPrompts: [
+      { agent: 'codex', cwd: '/work/web', sessionId, project: 'org/web', at: Date.parse(at), text },
+    ] }) });
+    const load = (project, conversation, local = true) => {
+      const quote = { quote: text, at };
+      const sessions = [{ id: 1, project: 'org/web', content_session_id: sessionId },
+        { id: 2, project, content_session_id: conversation }];
+      const owner = { id: 11, session_db_id: 1, created_at_epoch: Date.parse(at), prompt_text: text };
+      const excluded = { ...owner, id: 12, session_db_id: 2 };
+      const prompts = local ? [owner] : [];
+      attachRuleEvidence([{ scopeTier: 'project', scopeName: 'org/web', quotes: [quote] }],
+        { sessions, prompts }, new Set([12]), dir, [...prompts, excluded]);
+      return quote;
+    };
+    assert.equal(load('other/web', 'other-session').promptId, 11);
+    assert.equal(load('org/web', 'another-session').folder, '/work/web');
+    assert.equal(load('org/web', 'verified-other', false).conversationId, sessionId);
+    assert.equal(load('org/web', sessionId, false).conversationId, undefined);
+    rmSync(join(folder, 'owner-prompt-origins.json'));
+    assert.equal(load('other/web', 'other-session').conversationId, sessionId);
+    assert.equal(load('org/web', sessionId, false).conversationId, undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
