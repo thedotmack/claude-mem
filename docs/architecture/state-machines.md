@@ -44,6 +44,7 @@ what the program does at run time.
 | Which work-state statuses close an item | `isClosedWorkStateStatus` in `src/services/work-view/work-state-status.mjs` | SessionStart section, work-state tool replies, My Work, owner-goals readers, the write route |
 | Refresh run state | `WorkViewRefreshState` in `src/ui/my-work/src/live/work-view-api-types.ts` | every My Work screen that shows a run |
 | Rule status, focus area status | `SavedRule['status']` in `my-rules.d.mts`, `FocusAreaStatus` in `my-focus.d.mts` | My Work wire types and UI model |
+| How saved rules reach agents | `RULES_INJECT_MODES` in `src/shared/rules-inject-mode.ts` | the hook handlers, the worker's inject and rules routes, the capability reply |
 | Request progress state (a review's `state`) | `PROGRESS_STATES` in `src/services/work-view/progress-states.mjs` | the review check in `request-groups.mjs`, the cloud check in `shared-projection.mjs`, `WorkViewProgress` in My Work's wire types |
 | The owner's focus edits (`POST /api/work-view/focus` actions, sub focus edits included) | `WORK_VIEW_FOCUS_ACTIONS` in `src/shared/work-view-focus-actions.ts` | the route's request check in `WorkViewRoutes.ts`, My Work's `FocusChange` and its sample source |
 | The top bar's places and My Work's page ids | `MY_WORK_PLACE_IDS` in `src/ui/app-places.ts`, then `WORK_VIEW_SECTIONS` in `src/shared/work-view-pages.ts` | My Work's bar and routes, Memory's bar, the worker's usage check (`WORK_VIEW_USAGE_VIEWS`) |
