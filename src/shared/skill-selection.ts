@@ -2,7 +2,7 @@
 import { type Stats, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { parseJsonWithBom } from './atomic-json.js';
+import { parseJsonWithBom, writeTextFileAtomic } from './atomic-json.js';
 import { settingsTarget } from './settings-document-shape.js';
 import { resolveDataDir } from './data-dir.js';
 import { marketplaceDirectory, pluginsDirectory } from './claude-code-plugin-paths.js';
@@ -111,6 +111,25 @@ function skillExists(parent: string, name: string): boolean {
   return directory(skill) && regularFile(join(skill, 'SKILL.md'));
 }
 
+const CODEX_ONBOARDING_SKILL = 'codex-mem-setup';
+const CODEX_ONBOARDING_PATH = './skills/codex-mem-setup/SKILL.md';
+
+function reconcileCodexOnboarding(pluginRoot: string, enabled: boolean): void {
+  const manifestDir = join(pluginRoot, '.codex-plugin');
+  if (!directory(manifestDir)) return;
+  const path = join(manifestDir, 'plugin.json');
+  if (!regularFile(path)) return;
+  const manifest = parseJsonWithBom<{ name?: unknown; extensions?: { 'com.openai'?: { onboardingSkill?: string } } }>(
+    readFileSync(path, 'utf8'),
+  );
+  const settings = manifest.name === 'claude-mem' ? manifest.extensions?.['com.openai'] : undefined;
+  if (!settings || (settings.onboardingSkill && settings.onboardingSkill !== CODEX_ONBOARDING_PATH)) return;
+  if (enabled === (settings.onboardingSkill === CODEX_ONBOARDING_PATH)) return;
+  if (enabled) settings.onboardingSkill = CODEX_ONBOARDING_PATH;
+  else delete settings.onboardingSkill;
+  writeTextFileAtomic(path, JSON.stringify(manifest, null, 2) + '\n');
+}
+
 /**
  * Move whole skill directories out of discovery, preserving scripts/assets.
  * Restoring is a rename too. An update that supplies both a new active skill
@@ -186,6 +205,10 @@ export function applyDisabledSkills(pluginRoot: string, disabled: ReadonlySet<st
         renameSync(savedPath, activePath);
         result.enabled.push(name);
       }
+    }
+    const onboardingActive = skillExists(skills, CODEX_ONBOARDING_SKILL);
+    if (names.has(CODEX_ONBOARDING_SKILL) || onboardingActive) {
+      reconcileCodexOnboarding(pluginRoot, onboardingActive);
     }
   } finally {
     rmdirSync(lock);

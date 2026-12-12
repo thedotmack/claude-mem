@@ -1,8 +1,11 @@
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { resolve } from 'node:path';
-import { getProjectContext } from '../../utils/project-name.js';
+import { getProjectContextWithRoot } from '../../utils/project-name.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
+import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { resolveSessionStartProjects } from '../../cli/handlers/context.js';
+import { MAX_LISTING_OFFSET } from '../../shared/listing-offset-cap.js';
 import { projectsQueryString } from '../../shared/project-list.js';
 import type { readHarnessCaptureReceipt } from '../../services/sqlite/harness-capture-receipt.js';
 
@@ -55,29 +58,43 @@ function stringList(value: string | string[] | null | undefined): string[] {
   }
 }
 
-async function readCodexListing(route: string, key: 'items' | 'toolUses', scope: URLSearchParams): Promise<ListingRow[]> {
+async function readCodexPage(route: string, key: 'items' | 'toolUses', scope: URLSearchParams): Promise<{ rows: ListingRow[]; hasMore: boolean }> {
   const response = await workerHttpRequest(`/api/${route}?${scope}`, { timeoutMs: 2500 });
   if (!response.ok) throw new Error('The running worker does not support scoped Codex capture checks. Update the worker.');
-  const body = await response.json() as Partial<Record<typeof key, ListingRow[]>>;
+  const body = await response.json() as Partial<Record<typeof key, ListingRow[]>> & { hasMore?: boolean };
   if (!Array.isArray(body[key])) throw new Error('The running worker returned an unexpected capture listing.');
-  return body[key];
+  return { rows: body[key], hasMore: body.hasMore === true };
 }
 
-async function readCodexFileObservation(project: string, since: number, session: string, file: string, fact: string): Promise<Receipt['fileObservation']> {
-  const scope = new URLSearchParams({ project, platformSource: 'codex', contentSessionId: session, limit: '50' });
+async function readCodexListing(route: string, key: 'items' | 'toolUses', scope: URLSearchParams): Promise<ListingRow[]> {
+  return (await readCodexPage(route, key, scope)).rows;
+}
+
+async function readCodexFileObservation(project: string, since: number, session: string, file: string, fact: string, root: string): Promise<Receipt['fileObservation']> {
+  const pageSize = 50;
+  const scope = new URLSearchParams({ project, platformSource: 'codex', contentSessionId: session, limit: String(pageSize) });
   const target = resolve(file);
-  const rows = await readCodexListing('observations', 'items', scope);
-  const row = rows.find(row => row.project === project && row.platform_source === 'codex'
-    && row.content_session_id === session && Number.isSafeInteger(row.id)
-    && Number.isSafeInteger(row.created_at_epoch) && row.created_at_epoch >= since
-    && stringList(row.files_modified).some(path => resolve(path) === target)
-    && [row.title, row.narrative, ...stringList(row.facts)].some(text => text?.includes(fact)));
-  return row ? { id: row.id, title: row.title ?? null, narrative: row.narrative ?? null, facts: stringList(row.facts) } : null;
+  for (let offset = 0; offset <= MAX_LISTING_OFFSET; offset += pageSize) {
+    scope.set('offset', String(offset));
+    const { rows, hasMore } = await readCodexPage('observations', 'items', scope);
+    const row = rows.find(row => row.project === project && row.platform_source === 'codex'
+      && row.content_session_id === session && Number.isSafeInteger(row.id)
+      && Number.isSafeInteger(row.created_at_epoch) && row.created_at_epoch >= since
+      && stringList(row.files_modified).some(path => resolve(root, path) === target)
+      && [row.title, row.narrative, ...stringList(row.facts)].some(text => text?.includes(fact)));
+    if (row) return { id: row.id, title: row.title ?? null, narrative: row.narrative ?? null, facts: stringList(row.facts) };
+    if (!hasMore || rows.length === 0 || rows.some(row => row.created_at_epoch < since)) break;
+  }
+  return null;
 }
 
-async function readCodexStartupPreview(project: string, file: string, fact: string): Promise<Receipt['startupPreview']> {
-  const scope = new URLSearchParams({ platformSource: 'codex', cwd: process.cwd() });
-  const response = await workerHttpRequest(`/api/context/inject?${projectsQueryString([project])}&${scope}`, { timeoutMs: 2500 });
+async function readCodexStartupPreview(checkoutProjects: string[], file: string, fact: string): Promise<Receipt['startupPreview']> {
+  const settings = loadFromFileOnce();
+  const { projects } = await resolveSessionStartProjects(settings, checkoutProjects, 'worker');
+  if (!projects.length) return 'detail-missing';
+  const scope = new URLSearchParams({ cwd: process.cwd() });
+  if (settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES !== 'true') scope.set('platformSource', 'codex');
+  const response = await workerHttpRequest(`/api/context/inject?${projectsQueryString(projects)}&${scope}`, { timeoutMs: 2500 });
   if (!response.ok) throw new Error(`The worker could not render the Codex startup preview (HTTP ${response.status}).`);
   const preview = await response.text();
   return preview.includes(file) && preview.includes(fact) ? RECALL_READINESS.ready : 'detail-missing';
@@ -123,9 +140,9 @@ async function readCaptureReceipt(platformSource: string, project: string, query
   return receipt;
 }
 
-async function checkRecallReadiness(observation: Receipt['fileObservation'], project: string, file: string, fact: string): Promise<RecallReadiness> {
+async function checkRecallReadiness(observation: Receipt['fileObservation'], checkoutProjects: string[], file: string, fact: string): Promise<RecallReadiness> {
   if (!observation) return RECALL_READINESS.capturePending;
-  const preview = await readCodexStartupPreview(project, file, fact);
+  const preview = await readCodexStartupPreview(checkoutProjects, file, fact);
   return preview === RECALL_READINESS.ready ? RECALL_READINESS.ready : RECALL_READINESS.contextPending;
 }
 
@@ -157,7 +174,8 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
   if (values.wait !== undefined && (!values.startup || !/^[1-9]\d*$/.test(values.wait) || waitSeconds > 120)) {
     throw new Error('Use --wait <1–120 seconds> with --startup to wait for recall readiness.');
   }
-  const project = values.project ?? getProjectContext(process.cwd()).primary;
+  const { context, repoRoot } = getProjectContextWithRoot(process.cwd());
+  const project = values.project ?? context.primary;
   const query = new URLSearchParams({ platformSource, project, since });
   if (values.session) query.set('contentSessionId', values.session);
   let fileObservation: Receipt['fileObservation'];
@@ -166,10 +184,10 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
     const deadline = performance.now() + waitSeconds * 1000;
     let previous: RecallReadiness | undefined;
     for (;;) {
-      fileObservation = await readCodexFileObservation(project, Number(since), values.session, values.file, values.fact);
+      fileObservation = await readCodexFileObservation(project, Number(since), values.session, values.file, values.fact, repoRoot ?? process.cwd());
       if (!values.startup) break;
 
-      recallReadiness = await checkRecallReadiness(fileObservation, project, values.file, values.fact);
+      recallReadiness = await checkRecallReadiness(fileObservation, context.allProjects, values.file, values.fact);
       if (!values.json && recallReadiness !== previous) {
         console.log(`Codex-Mem recall readiness — ${RECALL_LABELS[recallReadiness]}`);
         previous = recallReadiness;

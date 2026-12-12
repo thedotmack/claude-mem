@@ -21,7 +21,7 @@ export function codexStartupCard(columns: number, rows: number, color: boolean):
   return lines.join('\n');
 }
 
-export function runCodexCommand(args: string[]): number {
+export function runCodexCommand(args: string[], resolveCommand: () => string = resolveCodexCommand): number {
   const preview = args.length === 1 && args[0] === '--brand-preview';
   const interactive = args.length === 0 && process.stdin.isTTY && process.stdout.isTTY
     && process.env.TERM !== 'dumb' && !process.env.CI && !process.env.CLAUDE_MEM_NO_BANNER;
@@ -35,7 +35,7 @@ export function runCodexCommand(args: string[]): number {
   if (preview) return 0;
 
   const codexArgs = args[0] === 'desktop' ? ['app', ...args.slice(1)] : args;
-  const invocation = buildSpawnSyncInvocation(resolveCodexCommand(), codexArgs, { stdio: 'inherit', encoding: 'utf8' });
+  const invocation = buildSpawnSyncInvocation(resolveCommand(), codexArgs, { stdio: 'inherit', encoding: 'utf8' });
   const result = spawnSync(invocation.command, invocation.args, invocation.options);
   if (result.error) {
     console.error((result.error as NodeJS.ErrnoException).code === 'ENOENT'

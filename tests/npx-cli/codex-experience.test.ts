@@ -1,7 +1,8 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { describe, expect, test } from 'bun:test';
-import { codexStartupCard } from '../../src/npx-cli/commands/codex.js';
+import { codexStartupCard, runCodexCommand } from '../../src/npx-cli/commands/codex.js';
 
 const root = path.resolve(import.meta.dir, '../..');
 
@@ -38,5 +39,19 @@ describe('Codex Desktop onboarding package', () => {
         expect(existsSync(path.resolve(pluginRoot, asset))).toBe(true);
       }
     });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('launches terminal and desktop arguments and reports child failures', () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'codex-launch-'));
+  const launcher = path.join(folder, 'codex');
+  try {
+    writeFileSync(launcher, '#!/bin/sh\ncase "$*" in "app project folder") exit 7;; "exec check") exit 9;; interrupt) kill -INT $$;; esac\nexit 42\n', { mode: 0o755 });
+    expect(runCodexCommand(['desktop', 'project folder'], () => launcher)).toBe(7);
+    expect(runCodexCommand(['exec', 'check'], () => launcher)).toBe(9);
+    expect(runCodexCommand(['interrupt'], () => launcher)).toBe(130);
+    expect(runCodexCommand([], () => path.join(folder, 'missing'))).toBe(1);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });

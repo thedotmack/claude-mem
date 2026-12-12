@@ -1,14 +1,20 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 test('Codex legacy receipts require matching source, checkout, session and freshness', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cmem-codex-receipt-'));
+  const checkout = join(dir, 'fixture');
+  const subdirectory = join(checkout, 'sub');
+  mkdirSync(subdirectory, { recursive: true });
+  execFileSync('git', ['init', '-q', checkout]);
   const record = { id: 7, project: 'fixture', platform_source: 'codex', content_session_id: 'test-turn', created_at_epoch: 500 };
   const requests: URL[] = [];
   let showCapture = true;
   let showDetail = false;
+  let includeAllSources = false;
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
@@ -26,11 +32,14 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
           ] });
         case '/api/observations':
           if (!showCapture) return Response.json({ items: [] });
+          if (url.searchParams.get('limit') === '50' && url.searchParams.get('offset') === '0') {
+            return Response.json({ items: [{ ...record, id: 40 }], hasMore: true });
+          }
           return Response.json({ items: [
             { ...record, id: 11, content_session_id: 'other-turn', files_modified: '["fixture.md"]', facts: '["MARZIPAN-6419"]' },
             { ...record, id: 12, files_modified: '["another.md"]', facts: '["MARZIPAN-6419"]' },
             { ...record, id: 13, files_modified: '["fixture.md"]', title: 'Read the fixture' },
-            { ...record, id: 14, files_modified: '["fixture.md"]', title: 'Set the test label', facts: '["MARZIPAN-6419"]' },
+            { ...record, id: 14, files_modified: '["sub/fixture.md"]', title: 'Set the test label', facts: '["MARZIPAN-6419"]' },
           ] });
         case '/api/context/inject':
           return new Response(showDetail
@@ -49,7 +58,10 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
       process.execPath, '-e', `const {runConnectionCommand} = await import(${JSON.stringify(entry)});
       await runConnectionCommand(${JSON.stringify(args)});`,
     ], {
-      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir, CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
+      cwd: subdirectory,
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir,
+        CLAUDE_MEM_CONTEXT_PROJECTS: 'current',
+        CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: String(includeAllSources), CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
         CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_AUTO_UPDATE: 'false', DO_NOT_TRACK: '1' },
       stdout: 'pipe',
       stderr: 'pipe',
@@ -89,11 +101,14 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
     expect(JSON.parse(expired.stdout).recallReadiness).toBe('capture-pending');
 
     showCapture = true;
+    includeAllSources = true;
     const makeReady = setTimeout(() => { showDetail = true; }, 500);
     try {
       const ready = await runChecker('--wait', '3');
       expect(ready.status).toBe(0);
       expect(ready.stdout).toContain('Codex-Mem recall readiness — Ready.');
+      expect(requests.filter(url => url.pathname === '/api/context/inject').at(-1)?.searchParams.has('platformSource')).toBe(false);
+      expect(requests.some(url => url.searchParams.get('offset') === '50')).toBe(true);
     } finally {
       clearTimeout(makeReady);
     }
