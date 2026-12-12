@@ -17,7 +17,7 @@ import { scratchDir } from '../../../helpers/scratch-dir.js';
 const REJECTED = 'Explain every finding as a slide deck.';
 const REJECTED_ID = ruleIdForPreference(REJECTED);
 const OWNER_GOALS_RULE = 'Ask before deleting a branch that has no pull request.';
-const OWNER_GOALS_ID = ruleIdForPreference(OWNER_GOALS_RULE);
+const OWNER_GOALS_ID = ruleIdForPreference(OWNER_GOALS_RULE, { when: 'cleaning up branches' });
 const KEPT = 'Say which file a change lives in.';
 
 let directory: string;
