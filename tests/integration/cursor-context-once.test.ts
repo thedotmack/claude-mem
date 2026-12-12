@@ -41,6 +41,7 @@ describe('Cursor timeline delivery', () => {
     rmSync(root, { force: true, recursive: true });
   });
 
+  /** Runs one context hook and returns the context it gives the agent. */
   async function hook(event: string, options: { conversation?: string; claudePlugin?: boolean } = {}): Promise<string> {
     const { conversation = 'conversation-1', claudePlugin = false } = options;
     const child = Bun.spawn([
@@ -63,8 +64,11 @@ describe('Cursor timeline delivery', () => {
         ...(claudePlugin ? { CURSOR_PLUGIN_ROOT: join(root, 'plugin') } : {}),
       },
     });
-    const [output] = await Promise.all([new Response(child.stdout).text(), child.exited]);
-    return output;
+    const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+    const output = JSON.parse(stdout);
+    // What the agent reads. The Claude plugin's reply also has a systemMessage,
+    // the banner for the person, which shows the timeline as well.
+    return output.additional_context ?? output.hookSpecificOutput?.additionalContext ?? '';
   }
 
   const copies = (...texts: string[]) => texts.join('\n').split(TIMELINE).length - 1;
@@ -77,8 +81,7 @@ describe('Cursor timeline delivery', () => {
   }
 
   it('gives a new conversation the timeline from the hook when there is no rule', async () => {
-    const output = JSON.parse(await hook('sessionStart'));
-    expect(copies(output.additional_context)).toBe(1);
+    expect(copies(await hook('sessionStart'))).toBe(1);
     expect(copies(await hook('sessionStart', { conversation: 'conversation-2' }))).toBe(1);
   });
 
@@ -87,6 +90,11 @@ describe('Cursor timeline delivery', () => {
       hook('sessionStart'), hook('sessionStart'), hook('SessionStart', { claudePlugin: true }),
     ]);
     expect(copies(...outputs)).toBe(1);
+  });
+
+  it('counts the Claude plugin Cursor loads as that one delivery', async () => {
+    expect(copies(await hook('SessionStart', { claudePlugin: true }))).toBe(1);
+    expect(copies(await hook('sessionStart'))).toBe(0);
   });
 
   it('gives it once to an older install whose context hook runs on every prompt', async () => {
