@@ -651,7 +651,8 @@ export async function startGeneratorWithProvider(
         resumeGeneratorLater(session, 0, 'overflow-recycle', ensureGeneratorRunning);
       }
       // A fresh generation, including a fallback after rejected output, shares
-      // the batch's remaining sends. Only resume work behind a spent batch.
+      // the batch's remaining sends. A spent batch is parked and never resent;
+      // only work behind it, if any, is resumed.
       const parked = normalizedReason === 'output_retry' || reason === 'transport:response_stall'
         ? sessionManager.parkBatchOnSpentPaidSendBudget?.(session) ?? []
         : [];

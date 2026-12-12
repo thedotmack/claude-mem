@@ -152,23 +152,27 @@ describe('work preservation — a failed result frame', () => {
     await withTimeout(run, 'startSession after abort');
   });
 
-  it('a second failure for the same batch ends the generation on a reason that preserves it', async () => {
+  it('a second failure for the same batch is reported, not sent a third time, and the next one goes out', async () => {
     const h = createHarness(2);
     liveSessions.push(h.session);
+    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation(() => {});
     const { run } = await claimFirstObservation(h);
 
     sdk().failTurn();
     await sdk().until(() => sdk().prompts.length >= 3, 're-sent observation');
-    sdk().failTurn();
-    await withTimeout(run, 'startSession after second failure');
+    try {
+      sdk().failTurn();
+      await sdk().until(() => sdk().prompts.length >= 4, 'next observation');
+      expect(sdk().prompts[3]).toContain('step 1');
+      expect(sdk().prompts[3]).not.toContain('step 0');
+      expect(recordFailure).toHaveBeenCalledTimes(1);
+      expect(h.pending()).toBe(1);
+    } finally {
+      recordFailure.mockRestore();
+    }
 
-    expect(h.session.abortController.signal.aborted).toBe(true);
-    expect(PRESERVED_ABORT_CATEGORIES.has(abortCategoryOf(h.session.abortReason))).toBe(true);
-    expect(h.session.claimedMessageIds).toEqual([]);
-    expect(h.pending()).toBe(2);
-
-    const outcome = await h.exit();
-    expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 2 });
+    h.session.abortController.abort();
+    await withTimeout(run, 'startSession after abort');
   });
 
   it('on the init turn leaves the unclaimed backlog intact and still sends it', async () => {

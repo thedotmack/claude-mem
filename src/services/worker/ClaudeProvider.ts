@@ -37,7 +37,7 @@ import {
 // @ts-ignore - Agent SDK types may not be available
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { buildHardenedSdkOptions, resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
-import { describeObserverOutputShape, formatEmptyOutputReason, isRateLimitedObserverOutput } from '../../sdk/output-classifier.js';
+import { describeObserverOutputShape, formatEmptyOutputReason, isContextOverflowObserverOutput, isRateLimitedObserverOutput } from '../../sdk/output-classifier.js';
 import { ClassifiedProviderError, isClassified, PAID_SEND_BUDGET_EXHAUSTED_CODE } from './provider-errors.js';
 import { resolveSummaryTierModel, resolveTierAlias } from './model-aliases.js';
 import { accumulateClaudeUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ClaudeUsageSample } from './observer-usage.js';
@@ -65,7 +65,7 @@ import { telemetryBuffer } from '../telemetry/buffer.js';
 import { captureEvent } from '../telemetry/telemetry.js';
 import { clearDependencyStatus, recordClaudeCliSetupRequired, OBSERVER_DIR_UNUSABLE_CODE } from '../../shared/dependency-health.js';
 import { clearClaudeCliSelfHealAttempts } from './stale-spawn-recovery.js';
-import { paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
+import { isClaimedBatchOutOfPaidSends, paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 
 /**
@@ -176,11 +176,11 @@ interface ClaudeTurn {
   liveSend?: PaidSendBudget;
 }
 
-function settleLiveSend(turn: ClaudeTurn, throttled = false): void {
+function settleLiveSend(turn: ClaudeTurn, refusedBeforeInference = false): void {
   // Text, a result frame and stream termination can all describe one send.
-  // A CLI 429 ends the turn before inference. Clear its marker so a later
-  // frame or stream exit cannot charge the refused send.
-  if (!throttled) turn.liveSend?.recordPaidSend();
+  // A 429 and "Prompt is too long" end the turn before inference. Clear the
+  // marker so a later frame or stream exit cannot charge the refused send.
+  if (!refusedBeforeInference) turn.liveSend?.recordPaidSend();
   turn.liveSend = undefined;
 }
 
@@ -942,7 +942,8 @@ export class ClaudeProvider {
           const reportedModel = message.message.model;
           const servedModel = typeof reportedModel === 'string' && reportedModel ? reportedModel : modelId;
 
-          settleLiveSend(activeResponseContext, isRateLimitedObserverOutput(textContent));
+          settleLiveSend(activeResponseContext,
+            isRateLimitedObserverOutput(textContent) || isContextOverflowObserverOutput(textContent));
           pacer.processingStarted();
           try {
             const stored = await processAgentResponse(
@@ -1115,7 +1116,9 @@ export class ClaudeProvider {
             // frame. Give it to the normal throttle handler before any retry.
             const throttled = resultIsError && isRateLimitedObserverOutput(resultErrorFeedback);
             settleLiveSend(activeResponseContext, throttled);
-            if (resultIsError && !throttled && !retriedAfterErrorResult) {
+            // With no paid send left, a re-queue would only park the batch
+            // unreported: ResponseProcessor reports it and routes around Claude.
+            if (resultIsError && !throttled && !retriedAfterErrorResult && !isClaimedBatchOutOfPaidSends(session)) {
               retriedAfterErrorResult = true;
               logger.warn('SDK', 'SDK turn failed before emitting text, re-queueing the claimed batch', {
                 sessionId: session.sessionDbId,
