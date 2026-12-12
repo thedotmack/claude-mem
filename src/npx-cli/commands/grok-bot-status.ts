@@ -10,7 +10,7 @@ async function reportStoredToolEvidence(agentId: string, project?: string): Prom
   const params = new URLSearchParams({ platformSource: 'grok-bot', agentId, limit: '1' });
   if (project) params.set('project', project);
   try {
-    const response = await workerHttpRequest(`/api/tool-uses?${params}`, { timeoutMs: 2000 });
+    const response = await workerHttpRequest(`/api/tool-uses?${params}`);
     if (!response.ok) {
       console.log(`  Stored tool capture unavailable (worker HTTP ${response.status}).`);
       return;

@@ -7,10 +7,10 @@ import type { DatabaseManager } from '../../DatabaseManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 
 const receiptQuery = z.object({
-  project: z.string().trim().min(1).max(1024),
-  platformSource: z.string().trim().min(1).max(64),
+  project: z.string().trim().min(1),
+  platformSource: z.string().trim().min(1),
   since: z.string().regex(/^\d+$/).transform(Number).pipe(z.number().int().nonnegative().safe()),
-  contentSessionId: z.string().min(1).max(512).optional(),
+  contentSessionId: z.string().min(1).optional(),
 });
 
 export class HarnessCaptureRoutes extends BaseRouteHandler {

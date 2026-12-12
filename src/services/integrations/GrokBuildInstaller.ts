@@ -16,7 +16,7 @@ async function latestRecord(
 ): Promise<{ id: number; created_at_epoch: number } | null> {
   const params = new URLSearchParams({ project, limit: '1' });
   if (platformSource) params.set('platformSource', platformSource);
-  const response = await workerHttpRequest(`${route}?${params}`, { timeoutMs: 2000 });
+  const response = await workerHttpRequest(`${route}?${params}`);
   if (!response.ok) throw new Error(`Worker returned ${response.status}`);
   const result = await response.json() as { items?: Array<{ id: number; created_at_epoch: number }> };
   if (!Array.isArray(result.items)) throw new Error('Unexpected worker response');
