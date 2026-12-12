@@ -28,9 +28,9 @@ export interface NormalizedHookInput {
   model?: string;
   sessionSource?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork';
   /**
-   * The agent's context was emptied since the last event (a compaction the host
-   * does not name in `sessionSource`). Set by the handler that noticed it, so
-   * saved rules the session had are sent again.
+   * This prompt is the first since the agent's context was emptied. Set by the
+   * handler that noticed it, so saved rules the session had are sent again.
+   * A session-start event says the same with `sessionSource`.
    */
   contextRestarted?: boolean;
   /**

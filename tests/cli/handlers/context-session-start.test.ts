@@ -746,7 +746,7 @@ describe('contextHandler SessionStart path', () => {
     it.each([undefined, 'file', 'off'])('asks exactly what it asked before on every host with mode %j, a compaction included', async mode => {
       rulesInjectMode = mode;
       for (const platform of hosts) {
-        for (const extra of [{}, { sessionSource: 'compact' }, { contextRestarted: true }]) {
+        for (const extra of [{}, { sessionSource: 'compact' }, { sessionSource: 'clear' }, { hookEventName: 'PostCompaction' }]) {
           // Cursor gets the block once per chat, so every case is its own.
           expect(await sessionStart({ platform, sessionId: crypto.randomUUID(), ...extra })).toEqual({ urls: [plainUrl(platform)], context: 'context from worker' });
         }
@@ -760,7 +760,10 @@ describe('contextHandler SessionStart path', () => {
       try {
         const rulesQuery = '&sessionId=s1&checkoutProject=parent-project%2Crepo-project';
         expect(await sessionStart({ platform: 'codex' })).toEqual({ urls: [plainUrl('codex') + rulesQuery], context: 'context from worker' });
-        expect((await sessionStart({ platform: 'codex', contextRestarted: true })).urls).toEqual([plainUrl('codex') + rulesQuery + '&contextRestarted=true']);
+        // Devin names a compaction by its event, the other hosts by the session's source.
+        for (const restart of [{ platform: 'codex', sessionSource: 'compact' }, { platform: 'codex', sessionSource: 'clear' }, { platform: 'devin', hookEventName: 'PostCompaction' }]) {
+          expect((await sessionStart(restart)).urls).toEqual([plainUrl(restart.platform) + rulesQuery + '&contextRestarted=true']);
+        }
         // Asking for rules never costs a session its memory.
         workerContext = { continue: true, reason: 'worker_unreachable' } as any;
         expect((await sessionStart({ platform: 'codex' })).context).toContain('cached block');

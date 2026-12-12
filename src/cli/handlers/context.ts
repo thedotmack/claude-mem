@@ -666,12 +666,14 @@ export const contextHandler: EventHandler = {
     const asksForRules = rulesAreSent && !hostLoadsSavedRules(input)
       && !(input.platform === 'cursor' && cursorRuleHoldsTimeline(context.primary, cwd));
 
+    const contextWasCompacted = input.sessionSource === 'compact' || hookEventName === 'PostCompaction';
+
     // Opt-in: after a compaction the block opens with what this thread was
     // asked. A child thread shares its parent's session id but was not asked
     // those things, so it gets the ordinary block. The server runtime keeps no
     // prompts for this, so there the setting changes nothing.
     const wantsCompactionNote = isCompactionNoteEnabled(settings.CLAUDE_MEM_COMPACTION_NOTE_ENABLED)
-      && (input.sessionSource === 'compact' || input.contextRestarted || hookEventName === 'PostCompaction')
+      && contextWasCompacted
       && !serverRuntime && Boolean(input.sessionId && input.platform) && !input.agentId;
     // All three are about the session that asks, so the model's block is read live
     // and the shared cache only stands in for a worker that cannot answer.
@@ -730,7 +732,7 @@ export const contextHandler: EventHandler = {
       return null;
     };
     const sessionParam = (showLastMessage || asksForRules) && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
-    const contextRestarted = input.contextRestarted || input.sessionSource === 'compact' || input.sessionSource === 'clear';
+    const contextRestarted = contextWasCompacted || input.sessionSource === 'clear';
     // This checkout's own keys: `projects` can name every repository, and a
     // worker on another computer cannot resolve `cwd`.
     const rulesParam = asksForRules

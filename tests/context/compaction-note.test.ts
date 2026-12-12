@@ -7,6 +7,7 @@ import { MAIN_THREAD_AGENT_ID } from '../../src/services/sqlite/prompt-storage.j
 import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
+import { CONTEXT_OUTPUT_LIMIT } from '../../src/services/context/ContextBudget.js';
 import { buildCompactionNote, type ThreadPrompt } from '../../src/shared/compaction-note.js';
 import { OBSERVER_HEALTH_FILENAME } from '../../src/shared/observer-health.js';
 import { SYNC_HEALTH_FILENAME } from '../../src/shared/sync-health.js';
@@ -96,6 +97,7 @@ describe('the compaction note in the context block', () => {
     store.db.run('DELETE FROM work_state_entries WHERE project = ?', [PROJECT]);
     store.close();
     delete process.env.CLAUDE_MEM_WORK_STATE_ENABLED;
+    delete process.env.CLAUDE_MEM_RULES_INJECT_MODE;
   });
 
   afterAll(() => {
@@ -136,6 +138,40 @@ describe('the compaction note in the context block', () => {
     expect(ordinary).not.toContain(NOTE_OPENING);
     expect(withNote.length).toBeLessThanOrEqual(ordinary.length);
     if (memories > 1) expect(withNote).toContain(LATEST_CORRECTION);
+  });
+
+  it.each([
+    ['one rule, some memory', 1, 25],
+    ['one rule, a full block', 1, 400],
+    ['more rules than fit, a full block', 200, 400],
+    ['more rules than fit, one memory', 200, 1],
+  ])('shares the block with the standing rules: %s', async (_name, ruleCount, memories) => {
+    process.env.CLAUDE_MEM_RULES_INJECT_MODE = 'smart';
+    const ruleText = (index: number) => `Run check ${index} before every commit and write down what it found.`;
+    for (let index = 0; index < ruleCount; index++) {
+      store.appendWorkStateEntry({
+        project: PROJECT, listName: 'my-rules', createdAtEpoch: Date.now() + index,
+        fields: { task: `Rule: ${index}`, rule_id: `rule-${index}`, status: 'on', set_by: 'owner', scope_tier: 'everywhere', when: '', then: ruleText(index) },
+      });
+    }
+    ask(LATEST_CORRECTION);
+    remember(memories);
+    const { get } = injectRoute(store);
+
+    const ordinary = await get({});
+    const withNote = await get(compacted('thread-1'));
+
+    expect(ordinary.length).toBeLessThanOrEqual(CONTEXT_OUTPUT_LIMIT);
+    expect(withNote.length).toBeLessThanOrEqual(ordinary.length);
+    expect(withNote).toContain(LATEST_CORRECTION);
+    for (const block of [ordinary, withNote]) {
+      expect(block).toContain('Catalog finding number 0');
+      // Every rule is either shown or counted as left out.
+      const shown = Array.from({ length: ruleCount }, (_, index) => ruleText(index)).filter(text => block.includes(text)).length;
+      const leftOut = Number(/(\d+) more/.exec(block)?.[1] ?? 0);
+      expect(shown).toBeGreaterThan(0);
+      expect(shown + leftOut).toBe(ruleCount);
+    }
   });
 
   it('keeps the ordinary block, work state included, when the thread has no stored prompts', async () => {
