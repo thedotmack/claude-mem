@@ -494,3 +494,33 @@ export function markTeamBrainDiscoveryNoticeShown(dataDir: string = paths.dataDi
     logger.warn('HOOK', 'TeamBrain discovery marker could not be written', { dataDir }, error instanceof Error ? error : new Error(String(error)));
   }
 }
+
+/** Structured observation search and stable-ID detail, separate from the prose MCP tool. */
+export async function fetchTeamBrainMemories(
+  connection: TeamBrainConnection, query: URLSearchParams, timeoutMs: number,
+): Promise<TeamBrainResult<JsonObject>> {
+  const result = await callTeamBrain(connection, { method: 'GET', path: `/api/teambrain/cli/memories?${query}` }, timeoutMs);
+  if (!result.ok) return result;
+  const value = result.value;
+  const id = query.get('id');
+  const valid = id === null ? isSharedMemoryPage(value) : isSharedMemory(value) && value.id === id;
+  return valid ? { ok: true, value } : unexpected(result.host, 'memories');
+}
+
+function isSharedMemory(value: unknown): value is JsonObject {
+  return isJsonObject(value)
+    && typeof value.id === 'string'
+    && typeof value.author === 'string'
+    && typeof value.project === 'string'
+    && typeof value.title === 'string'
+    && typeof value.observedAt === 'string'
+    && (value.narrative == null || typeof value.narrative === 'string');
+}
+
+function isSharedMemoryPage(value: JsonObject): boolean {
+  return Array.isArray(value.scopes) && value.scopes.every(scope =>
+    isJsonObject(scope) && typeof scope.authorId === 'string'
+      && typeof scope.author === 'string' && typeof scope.project === 'string')
+    && Array.isArray(value.memories) && value.memories.every(isSharedMemory)
+    && (value.next == null || typeof value.next === 'string');
+}
