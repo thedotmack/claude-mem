@@ -48,6 +48,29 @@ is on, your converted screenshots. Don't enable it if that content must stay
 on your machine.
 </Warning>
 
+## Existing history on two computers
+
+If claude-mem already runs on two computers, connect both to the same account.
+Recent work joins up, and most older work stays where it is:
+
+| What each computer already has | What happens when you connect |
+|---|---|
+| Observations, summaries and prompts saved after it updated to 13.12.0 (July 22, 2026) or later | Uploads, then appears on the other computer. |
+| Observations, summaries and prompts saved before that update | Stays on that computer, with one exception: observations whose concept tags the update rewrote do upload. Nothing is deleted. |
+| Prompts rebuilt from transcript files during setup | Stays on that computer unless you choose to upload them. |
+
+The boundary is the moment **that computer** first ran 13.12.0 or later, not the
+release date. If you update an older install today, the memories already on it
+stay local.
+
+An upload that stops partway resumes on the next flush and does not create
+duplicates.
+
+[Export and import](/usage/export-import) can copy older memories to another
+computer, and Cloud Sync then uploads them from there. If the computer you
+copied from is connected too, copied memories can show up twice, because the
+copies count as new records from the second computer.
+
 ## How the push lane works
 
 **The database is the queue.** Every synced table carries a `synced_at` column
@@ -56,7 +79,8 @@ flusher that drains `WHERE synced_at IS NULL` and stamps rows on success. That
 one mechanism handles live sync, offline catch-up, and retry. Rows written
 after the SyncHub launch boundary start as `NULL`; anything that fails to
 upload stays `NULL` until a later flush picks it up. Pre-launch local rows are
-not treated as a cloud migration corpus.
+not treated as a cloud migration corpus. See [Existing history on two
+computers](#existing-history-on-two-computers).
 
 - **Debounced:** write bursts coalesce; the flusher runs ~1.5&nbsp;s after the
   last write (250&nbsp;ms while the speed layer is connected), and only one
