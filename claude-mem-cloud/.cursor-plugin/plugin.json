@@ -1,7 +1,7 @@
 {
   "name": "claude-mem-cloud",
   "displayName": "Claude-Mem",
-  "version": "17.3.7",
+  "version": "17.3.8",
   "description": "Search synced Claude-Mem memories from Cursor. Find project decisions, past work, and the context behind a handoff.",
   "author": {
     "name": "Alex Newman",
