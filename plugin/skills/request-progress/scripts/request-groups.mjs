@@ -1297,6 +1297,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
         CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
         // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+        CLAUDE_MEM_COMPACTION_NOTE_ENABLED: "false",
+        // opt-in: after a compaction, open the block with this thread's own prompts and the project's last recorded work state
         CLAUDE_MEM_ENRICH_ALL_TOOLS: "false",
         // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
@@ -1363,6 +1365,10 @@ var init_SettingsDefaultsManager = __esm({
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
+        CLAUDE_MEM_RULES_INJECT_MODE: "file",
+        // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
+        CLAUDE_MEM_RULES_STATIC_MAX_CHARS: "",
+        // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
         // Route observations to models by complexity
         CLAUDE_MEM_TIER_SIMPLE_MODEL: "haiku",
@@ -1650,6 +1656,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: "50000",
         // dedup-scan skips a project with more rows than this (memory safety)
         CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: "false",
+        CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: "false",
         CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: "0",
         // 0 = keep forever (default); N = purge linked tool_uses older than N days at worker start
         CLAUDE_MEM_LOG_RETENTION_DAYS: "30",
@@ -3819,8 +3826,8 @@ function humanRequestTitle(original) {
   const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
   const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}\u2026`;
+  const cut = clause.slice(0, 99), boundary2 = cut.lastIndexOf(" ");
+  return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}\u2026`;
 }
 function placeholderTitleFromAsk(askText) {
   const ask = requestText(askText ?? null, FOCUS_ASK_CHARS);
@@ -4753,8 +4760,177 @@ var init_shared_file_hooks = __esm({
   }
 });
 
+// src/services/work-view/rule-files.mjs
+function filePatterns(when) {
+  const match = /^files\s*[:：](.*)$/is.exec(when.trim());
+  if (!match) return null;
+  const patterns = match[1].split(/[,，]/).map((part) => part.trim().replaceAll("\\", "/").replace(/^\.\//, ""));
+  if (patterns.length > 12 || patterns.some(
+    (pattern) => !pattern || pattern.length > 300 || /[:\r\n\0\[\]{}]/.test(pattern) || pattern.split("/").some((part) => !part || part === "." || part === ".." || part.includes("**") && part !== "**")
+  )) return [];
+  return [...new Set(patterns)].sort();
+}
+function ruleActionKey(rule) {
+  return rule.then.trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+}
+var init_rule_files = __esm({
+  "src/services/work-view/rule-files.mjs"() {
+    "use strict";
+  }
+});
+
 // src/services/work-view/my-rules.mjs
 import { createHash as createHash5 } from "node:crypto";
+function ruleFeatureWeights(raw) {
+  const normalized = text3(raw).toLowerCase();
+  const weights = /* @__PURE__ */ new Map();
+  const add = (key, weight) => weights.set(key, Math.max(weights.get(key) ?? 0, weight));
+  for (const match of normalized.matchAll(CJK_RUN_RE)) {
+    const run = match[0];
+    for (let index = 0; index < run.length; index++) {
+      const ch = run[index];
+      if (!CJK_STOP_CHARS.has(ch)) add(`c1:${ch}`, 0.35);
+      if (index + 1 < run.length) {
+        const bg = run.slice(index, index + 2);
+        add(`c2:${bg}`, 1);
+      }
+    }
+  }
+  for (const match of normalized.matchAll(LATIN_WORD_RE)) {
+    const word = match[0];
+    if (word.length < 2 || LATIN_STOP_WORDS.has(word)) continue;
+    add(`w:${word}`, 1);
+    if (word.length >= 5) {
+      for (let index = 0; index <= word.length - 3; index++) add(`l3:${word.slice(index, index + 3)}`, 0.3);
+    }
+  }
+  let sum = 0;
+  for (const weight of weights.values()) sum += weight;
+  return { weights, sum };
+}
+function weightedFeatureSimilarity({ weights: aWeights, sum: sumA }, { weights: bWeights, sum: sumB }) {
+  let overlap = 0;
+  if (!sumA || !sumB) return 0;
+  const [smaller, larger] = aWeights.size <= bWeights.size ? [aWeights, bWeights] : [bWeights, aWeights];
+  for (const [key, weight] of smaller) {
+    const other = larger.get(key);
+    if (other) overlap += Math.min(weight, other);
+  }
+  if (!overlap) return 0;
+  const dice = 2 * overlap / (sumA + sumB);
+  const containment = overlap / Math.min(sumA, sumB);
+  const lenRatio = Math.min(sumA, sumB) / Math.max(sumA, sumB);
+  return lenRatio >= 0.45 ? 0.55 * dice + 0.45 * containment : dice;
+}
+function ruleTextSimilarity(a, b) {
+  const aThen = typeof a === "string" ? text3(a) : text3(a?.then);
+  const bThen = typeof b === "string" ? text3(b) : text3(b?.then);
+  const aFull = typeof a === "string" ? aThen : [text3(a?.when), aThen].filter(Boolean).join(" ");
+  const bFull = typeof b === "string" ? bThen : [text3(b?.when), bThen].filter(Boolean).join(" ");
+  if (!aFull || !bFull) return 0;
+  if (aFull.toLowerCase() === bFull.toLowerCase() || aThen && aThen.toLowerCase() === bThen.toLowerCase()) return 1;
+  const fullScore = weightedFeatureSimilarity(ruleFeatureWeights(aFull), ruleFeatureWeights(bFull));
+  const thenScore = aThen && bThen && (aFull !== aThen || bFull !== bThen) ? weightedFeatureSimilarity(ruleFeatureWeights(aThen), ruleFeatureWeights(bThen)) * 0.96 : 0;
+  return Math.min(1, Math.max(fullScore, thenScore));
+}
+function boundary(rule) {
+  const patterns = filePatterns(text3(rule.when));
+  return JSON.stringify([
+    rule.scopeTier,
+    rule.scopeTier === "everywhere" ? "" : text3(rule.scopeName),
+    patterns ?? text3(rule.when)
+  ]);
+}
+function sameRuleScope(a, b) {
+  return boundary(a) === boundary(b);
+}
+function constraints(raw) {
+  const value = raw.normalize("NFKC").toLowerCase();
+  const negative = value.match(/不要|不得|不许|禁止|不能|不准|切勿|避免|无需|不必|别|不|勿|严禁|\b(?:no|not|never|without|avoid|forbid|skip)\b|n['’]t/g) ?? [];
+  const direction = value.match(/启用|禁用|关闭|开启|允许|拒绝|删除|保留|增加|减少|\b(?:enable|disable|allow|deny|remove|keep|delete|before|after|increase|decrease)\b/g) ?? [];
+  const numbers = (value.match(quantity) ?? []).map((n) => countWords.get(n) ?? n);
+  const names = raw.match(/[\w.-]+(?:\/[\w.-]+)+|[\w-]+\.[a-zA-Z]+|\b[A-Z][A-Z0-9_]{1,}\b/g) ?? [];
+  return { negative, direction, numbers, names };
+}
+function ruleMergePair(left, right) {
+  return [left, right].map((rule) => ruleIdForPreference(rule.then, rule)).sort().join(":");
+}
+function actionFacts(action) {
+  const { negative, direction, numbers, names } = constraints(action);
+  return {
+    negative: negative.length > 0,
+    startsNegative: startsNegative.test(action),
+    limits: JSON.stringify([numbers, names]),
+    all: JSON.stringify([negative, direction, numbers, names]),
+    sides: opposites.map(([up, down]) => [up.test(action), down.test(action)])
+  };
+}
+function conflictingActions(left, right, semantic, close) {
+  if (left.sides.some(([up, down], i) => up && right.sides[i][1] || down && right.sides[i][0])) return true;
+  if (left.limits !== right.limits) return true;
+  if (semantic) return left.negative !== right.negative;
+  if (close) return left.all !== right.all;
+  return left.negative !== right.negative && (left.startsNegative || right.startsNegative);
+}
+function comparableScore(left, right) {
+  if (!sameRuleScope(left, right) || actionFacts(left.then).all !== actionFacts(right.then).all) return 0;
+  return ruleTextSimilarity(left.then, right.then);
+}
+function ruleWordingKey(rule) {
+  return JSON.stringify([boundary(rule), ruleActionKey(rule)]);
+}
+function combinedCount(rules) {
+  const seen = /* @__PURE__ */ new Set();
+  let count2 = 0;
+  for (const rule of rules) {
+    const keys = new Set(rule.quotes.map((item) => quoteKey(item.quote)).filter(Boolean));
+    const overlap = [...keys].filter((key) => seen.has(key)).length;
+    const n = Math.max(1, rule.timesSeen || 1);
+    count2 = keys.size && overlap === keys.size ? Math.max(count2, n) : count2 + Math.max(0, n - overlap);
+    for (const key of keys) seen.add(key);
+  }
+  return count2;
+}
+function mergeQuotes(lists) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const list2 of lists) {
+    for (const quote2 of list2 ?? []) {
+      const cleaned = text3(quote2?.quote);
+      if (!cleaned) continue;
+      const key = quoteKey(cleaned);
+      const existing = byKey.get(key);
+      const ts = Date.parse(quote2.at ?? "");
+      const existingTs = Date.parse(existing?.at ?? "");
+      if (!existing || Number.isFinite(ts) && (!Number.isFinite(existingTs) || ts > existingTs)) {
+        byKey.set(key, { at: quote2.at ?? null, quote: shortQuote(cleaned), kind: quote2.kind ?? "directive" });
+      }
+    }
+  }
+  const all = [...byKey.values()].sort((a, b) => (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0));
+  return { quotes: all.slice(0, MAX_QUOTES), total: all.length };
+}
+function maxLatestAt(values2) {
+  const parsed = values2.map((value) => Date.parse(value ?? "")).filter(Number.isFinite);
+  return parsed.length ? new Date(Math.max(...parsed)).toISOString() : null;
+}
+function foldIntoRule(target, incoming) {
+  const merged = mergeQuotes([target.quotes, incoming.quotes]);
+  const totalQuotes = Math.max(merged.total, target.quotesTotal ?? 0, incoming.quotesTotal ?? 0);
+  const latestAt = maxLatestAt([target.latestAt, incoming.latestAt]);
+  return {
+    ...target,
+    timesSeen: combinedCount([target, incoming]),
+    latestAt: latestAt ?? target.latestAt,
+    quotes: merged.quotes,
+    quotesTotal: totalQuotes,
+    quotesOmitted: Math.max(0, totalQuotes - merged.quotes.length)
+  };
+}
+function ruleIdForPreference(preference2, scope = {}) {
+  const { scopeTier = "everywhere", scopeName = "", when = "" } = scope;
+  const key = scopeTier === "everywhere" && !text3(when) ? String(preference2) : JSON.stringify([preference2, boundary({ scopeTier, scopeName, when })]);
+  return `pref_${createHash5("sha256").update(key).digest("hex").slice(0, 12)}`;
+}
 function parseQuoteLines(value, kind) {
   if (typeof value !== "string") return [];
   return value.split("\n").flatMap((line) => {
@@ -4765,14 +4941,24 @@ function parseQuoteLines(value, kind) {
 }
 function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
+  return preferences.filter((preference2) => {
+    if (!text3(preference2?.preference)) return false;
+    if (preference2.scopeTier === void 0) return true;
+    const tier = preference2.scopeTier;
+    if (!RULE_SCOPE_TIERS.includes(tier) || tier !== "everywhere" && !text3(preference2.scopeName)) return false;
+    const patterns = filePatterns(text3(preference2.when));
+    return !patterns || tier === "project" && patterns.length > 0;
+  }).map((preference2) => {
+    const ruleId = ruleIdForPreference(preference2.preference, preference2);
+    const originalQuotes = (Array.isArray(preference2.quotes) ? preference2.quotes : []).filter((quote2) => text3(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind ?? "directive" }));
     const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    const scopeTier = RULE_SCOPE_TIERS.includes(preference2.scopeTier) ? preference2.scopeTier : "everywhere";
+    const scopeName = scopeTier === "everywhere" ? "Everywhere" : text3(preference2.scopeName) || "Everywhere";
     return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
+      ruleId,
+      scopeTier,
+      scopeName,
       // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
       // would need a model call, which this view never makes; owner-goals' rules already carry their own.
       when: text3(preference2.when),
@@ -4790,13 +4976,35 @@ function suggestionsFromStory(story) {
     };
   });
 }
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+function buildRules(state, ledger, { includeHints = true } = {}) {
+  const storySuggestions = suggestionsFromStory(ledger?.story);
+  const rules = /* @__PURE__ */ new Map();
   const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
   const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  const savedById = new Map(ruleTasks.map(({ fields }) => [fields.rule_id, fields]));
+  for (const rule of storySuggestions) {
+    const legacyId = ruleIdForPreference(rule.then);
+    const saved = savedById.get(legacyId);
+    if (saved) {
+      const same = sameRuleScope(rule, {
+        scopeTier: saved.scope_tier ?? "everywhere",
+        scopeName: saved.scope_name,
+        when: saved.when
+      });
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? "everywhere") === "everywhere" && !text3(saved.when)) continue;
+      if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
+      else if (!same && saved.status === "dismissed" && rule.ruleId === legacyId && saved.then === rule.then) {
+        rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
+      }
+    }
+    const existing = rules.get(rule.ruleId);
+    rules.set(rule.ruleId, existing ? foldIntoRule(existing, rule) : rule);
+  }
+  const savedRuleIds = /* @__PURE__ */ new Set();
   for (const task of ruleTasks) {
     const fields = task.fields;
     const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    savedRuleIds.add(ruleId);
     const base = rules.get(ruleId) ?? {
       ruleId,
       scopeTier: "everywhere",
@@ -4837,7 +5045,59 @@ function buildRules(state, ledger) {
       savedAt: task.updatedAt
     });
   }
+  const representatives = /* @__PURE__ */ new Map();
+  const rejected = [];
+  const closeToRejected = [];
+  for (const rule of rules.values()) {
+    if (!rule.then) continue;
+    if (rule.status === "on" || rule.status === "off") representatives.set(ruleWordingKey(rule), rule.ruleId);
+    if (rule.status === "dismissed" && rule.setBy !== "owner") rejected.push(rule);
+  }
+  for (const [id, rule] of rules) {
+    if (savedRuleIds.has(id) || rule.status !== "suggested") continue;
+    const near = rejected.find((other) => comparableScore(rule, other) >= AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+    if (near) {
+      closeToRejected.push({ ruleId: id, when: rule.when, then: rule.then, rejectedRuleId: near.ruleId, rejectedThen: near.then });
+      rules.delete(id);
+      continue;
+    }
+    const key = ruleWordingKey(rule);
+    const prior = representatives.get(key);
+    if (prior) {
+      rules.set(prior, foldIntoRule(rules.get(prior), rule));
+      rules.delete(id);
+    } else representatives.set(key, id);
+  }
   const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const comparePool = shown.filter((rule) => rule.status === "on" || rule.status === "off" || rule.status === "suggested");
+  const similarById = /* @__PURE__ */ new Map();
+  const semanticPairs = new Set(includeHints && Array.isArray(ledger?.story?.ruleMergePairs) ? ledger.story.ruleMergePairs : []);
+  const fingerprints = semanticPairs.size ? comparePool.map((rule) => ruleIdForPreference(rule.then, rule)) : [];
+  const boundaries = includeHints ? comparePool.map(boundary) : [];
+  const features = includeHints ? comparePool.map((rule) => ruleFeatureWeights(rule.then)) : [];
+  const facts = includeHints ? comparePool.map((rule) => actionFacts(rule.then)) : [];
+  for (let i = 0; includeHints && i < comparePool.length; i++) {
+    const left = comparePool[i];
+    for (let j = i + 1; j < comparePool.length; j++) {
+      const right = comparePool[j];
+      if (boundaries[i] !== boundaries[j]) continue;
+      const semantic = semanticPairs.size > 0 && semanticPairs.has([fingerprints[i], fingerprints[j]].sort().join(":"));
+      const score = left.then.toLowerCase() === right.then.toLowerCase() ? 1 : weightedFeatureSimilarity(features[i], features[j]);
+      if (!semantic && score < SIMILAR_HINT_MIN_SIMILARITY) continue;
+      if (conflictingActions(facts[i], facts[j], semantic, score >= CLOSE_WORDING_SIMILARITY)) continue;
+      const rounded = Math.round(score * 100) / 100;
+      const pushHint = (ownerId, other) => {
+        const list2 = similarById.get(ownerId) ?? [];
+        list2.push({ ruleId: other.ruleId, score: rounded, ...semantic ? { semantic: true } : {}, status: other.status, when: other.when, then: other.then });
+        similarById.set(ownerId, list2);
+      };
+      pushHint(left.ruleId, right);
+      pushHint(right.ruleId, left);
+    }
+  }
+  for (const list2 of similarById.values()) {
+    list2.sort((a, b) => Number(a.status !== "on") - Number(b.status !== "on") || Number(!!b.semantic) - Number(!!a.semantic) || b.score - a.score);
+  }
   const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
   for (const rule of shown) {
     const id = ruleScopeId(rule.scopeTier, rule.scopeName);
@@ -4845,20 +5105,31 @@ function buildRules(state, ledger) {
   }
   const story = ledger?.story ?? null;
   return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    rules: shown.map((rule) => {
+      const similarTo = similarById.get(rule.ruleId)?.slice(0, MAX_SIMILAR_HINTS);
+      return {
+        ...rule,
+        // Fingerprint the source before adding hints or local display metadata.
+        mergeVersion: createHash5("sha256").update(JSON.stringify(rule)).digest("hex"),
+        scopeId: ruleScopeId(rule.scopeTier, rule.scopeName),
+        ...similarTo?.length ? { similarTo } : {}
+      };
+    }),
     ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
     rulesLearning: story ? {
       preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
       newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
       reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
+      writtenAt: story.writtenAt ?? null,
+      closeToRejected
     } : null
   };
 }
-var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, text3, count, quoteCount, shortQuote, ruleScopeId;
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, CLOSE_WORDING_SIMILARITY, AUTO_SUPPRESS_DISMISSED_SIMILARITY, SIMILAR_HINT_MIN_SIMILARITY, MAX_SIMILAR_HINTS, CJK_RUN_RE, LATIN_WORD_RE, CJK_STOP_CHARS, LATIN_STOP_WORDS, countWords, quantity, opposites, startsNegative, quoteKey, isMyRulesList, text3, count, quoteCount, shortQuote, ruleScopeId;
 var init_my_rules = __esm({
   "src/services/work-view/my-rules.mjs"() {
     "use strict";
+    init_rule_files();
     MY_RULES_LIST = "my-rules";
     RULE_TASK_PREFIX = "Rule: ";
     RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
@@ -4866,8 +5137,49 @@ var init_my_rules = __esm({
     SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
     MAX_QUOTES = 3;
     MAX_QUOTE_CHARS = 200;
+    CLOSE_WORDING_SIMILARITY = 0.78;
+    AUTO_SUPPRESS_DISMISSED_SIMILARITY = 0.9;
+    SIMILAR_HINT_MIN_SIMILARITY = 0.36;
+    MAX_SIMILAR_HINTS = 3;
+    CJK_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
+    LATIN_WORD_RE = /[a-z0-9]+/g;
+    CJK_STOP_CHARS = /* @__PURE__ */ new Set([..."\u7684\u4E86\u662F\u5728\u548C\u4E0E\u53CA\u8981\u4E0D\u628A\u7ED9\u7528\u6309\u53EA\u5148\u518D\u4ECE\u5BF9\u4E3A\u5230\u4E5F\u90FD\u6709\u5C31\u8FD9\u90A3\u4F1A\u8BA9\u65F6\u4E2D\u91CC\u4E0A\u4E0B\u6765\u53BB\u5E76\u6216\u800C\u88AB\u5C06\u5F88\u66F4\u6700"]);
+    LATIN_STOP_WORDS = /* @__PURE__ */ new Set(["the", "a", "an", "to", "of", "in", "on", "for", "with", "by", "is", "are", "be", "it", "this", "that", "when", "then", "and", "or", "not", "do", "always", "never", "use", "make"]);
+    countWords = /* @__PURE__ */ new Map([
+      ["once", "1"],
+      ["twice", "2"],
+      ["one", "1"],
+      ["two", "2"],
+      ["three", "3"],
+      ["four", "4"],
+      ["five", "5"],
+      ["six", "6"],
+      ["seven", "7"],
+      ["eight", "8"],
+      ["nine", "9"],
+      ["ten", "10"],
+      ["\u4E00", "1"],
+      ["\u4E24", "2"],
+      ["\u4E8C", "2"],
+      ["\u4E09", "3"],
+      ["\u56DB", "4"],
+      ["\u4E94", "5"],
+      ["\u516D", "6"],
+      ["\u4E03", "7"],
+      ["\u516B", "8"],
+      ["\u4E5D", "9"],
+      ["\u5341", "10"]
+    ]);
+    quantity = /\d+(?:\.\d+)?%?|\b(?:once|twice)\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:times?|attempts?|retries|seconds?|minutes?|hours?|days?|steps?|lines?)\b)|(?<!哪|每|这|那|第)[一两二三四五六七八九十](?=次|遍|轮|步|行|秒|分钟|小时|天)/g;
+    opposites = [
+      [/\b(?:enable|allow)\b|开启|启用|允许/i, /\b(?:disable|deny|forbid)\b|关闭|禁用|禁止/i],
+      [/\b(?:delete|remove|discard)\b|删除|移除/i, /\b(?:keep|retain|preserve)\b|保留/i],
+      [/\bbefore\b|之前/i, /\bafter\b|之后/i],
+      [/\b(?:increase|raise)\b|增加|提高/i, /\b(?:decrease|lower)\b|减少|降低/i]
+    ];
+    startsNegative = /^(?:never\b|do not\b|don['’]t\b|不要|不得|禁止|不许|不能|严禁|切勿|避免)/i;
+    quoteKey = (value) => text3(value).replace(/\s+/g, " ").toLowerCase();
     isMyRulesList = (name) => name === MY_RULES_LIST;
-    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
     text3 = (value) => typeof value === "string" ? value.trim() : "";
     count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
     quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -5880,8 +6192,8 @@ function reviewText(value, max, label, options) {
   const suffix = "\u2026";
   let prefix = text6.slice(0, max - suffix.length);
   if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
-  const boundary = prefix.lastIndexOf(" ");
-  if (boundary >= prefix.length - 40) prefix = prefix.slice(0, boundary);
+  const boundary2 = prefix.lastIndexOf(" ");
+  if (boundary2 >= prefix.length - 40) prefix = prefix.slice(0, boundary2);
   return `${prefix.trimEnd()}${suffix}`;
 }
 function reviewQuote(value, max, label, options) {
@@ -5891,8 +6203,8 @@ function reviewQuote(value, max, label, options) {
   options.coercedFields.add(label);
   let quote2 = text6.slice(0, max);
   if (/[\uD800-\uDBFF]$/.test(quote2)) quote2 = quote2.slice(0, -1);
-  const boundary = quote2.lastIndexOf(" ");
-  if (boundary >= quote2.length - 40) quote2 = quote2.slice(0, boundary);
+  const boundary2 = quote2.lastIndexOf(" ");
+  if (boundary2 >= quote2.length - 40) quote2 = quote2.slice(0, boundary2);
   return quote2.trimEnd();
 }
 function reviewList(value, max, label, options) {
@@ -5965,6 +6277,27 @@ function validateOutcome(outcome2, options = {}) {
     }))
   };
 }
+function preferenceScope(preference2, label) {
+  const { scopeTier, scopeName, when = "" } = preference2;
+  if (scopeTier !== void 0 && !RULE_SCOPE_TIERS.includes(scopeTier)) throw new TypeError(`${label}.scopeTier must be everywhere, project or situation.`);
+  const scope = {};
+  if (scopeTier !== void 0) scope.scopeTier = scopeTier;
+  if (scopeTier === "project" || scopeTier === "situation") {
+    const name = boundedText(scopeName, 80, `${label}.scopeName`);
+    if (/^(everywhere|\?)$/i.test(name) || /[\r\n\0]/.test(name)) throw new TypeError(`${label}.scopeName needs a real project or situation.`);
+    scope.scopeName = name;
+  } else if (scopeName !== void 0 && !(scopeTier === "everywhere" && scopeName === "Everywhere")) {
+    throw new TypeError(`${label}.scopeName requires project or situation scopeTier.`);
+  }
+  if (when !== "") {
+    scope.when = boundedText(when, 200, `${label}.when`);
+    const patterns = filePatterns(scope.when);
+    if (patterns !== null && (scopeTier !== "project" || !patterns.length || !/^files: [^\s,，：\\]+(?:, [^\s,，：\\]+)*$/u.test(scope.when) || patterns.some((pattern) => pattern.startsWith("~/")))) {
+      throw new TypeError(`${label}.when needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts".`);
+    }
+  }
+  return scope;
+}
 function validateProgress(entry, knownGroups, options = {}) {
   if (!entry || typeof entry !== "object") throw new TypeError("Progress must be an object.");
   options = { coerce: false, coercedFields: /* @__PURE__ */ new Set(), droppedPreferences: /* @__PURE__ */ new Set(), ...options };
@@ -6004,7 +6337,13 @@ function validateProgress(entry, knownGroups, options = {}) {
     preferences: preferences.map((preference2, index) => {
       if (!PREFERENCE_KINDS.includes(preference2.kind)) throw new TypeError(`preferences[${index}].kind must be one of ${PREFERENCE_KINDS.join(", ")}.`);
       if (!isIsoOrNull(preference2.at ?? null)) throw new TypeError(`preferences[${index}].at must be an ISO date or null.`);
-      return { kind: preference2.kind, preference: text6(preference2.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options), at: preference2.at ?? null };
+      return {
+        kind: preference2.kind,
+        preference: text6(preference2.preference, 200, `preferences[${index}].preference`),
+        ...preferenceScope(preference2, `preferences[${index}]`),
+        quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options),
+        at: preference2.at ?? null
+      };
     }),
     outcome: validateOutcome(entry.outcome, options),
     ...ownerMove ? { ownerMove } : {},
@@ -6067,7 +6406,160 @@ function storyParts(narrative) {
     return { part, chars: text6.length, words: words2, budgetChars, budgetWords: Math.max(1, Math.floor(budgetChars / charsPerWord)), overBudgetChars: Math.max(0, text6.length - budgetChars) };
   });
 }
-function validateStory(story) {
+function storyPreference(preference2, index, previousPreferences) {
+  const label = `preferences[${index}]`;
+  if (typeof preference2?.preference !== "string" || !preference2.preference.trim()) return { refused: "no statement" };
+  const statement = boundedText(preference2.preference, 200, `${label}.preference`);
+  const sameWords = previousPreferences.filter((item) => item?.preference === statement);
+  const bare = preference2.scopeTier === void 0 && preference2.scopeName === void 0 && preference2.when === void 0;
+  if (bare && sameWords.length > 1) return { refused: "it matches several saved suggestions" };
+  let scope;
+  try {
+    scope = preferenceScope(bare && sameWords.length ? sameWords[0] : preference2, label);
+  } catch (error62) {
+    if (error62 instanceof TypeError) return { refused: "its scope is not valid" };
+    throw error62;
+  }
+  const sameScope = sameWords.filter((item) => (item.scopeTier ?? "everywhere") === (scope.scopeTier ?? "everywhere") && (item.scopeName ?? "") === (scope.scopeName ?? ""));
+  const matches = sameScope.filter((item) => (item.when ?? "") === (scope.when ?? ""));
+  const previous = matches.length === 1 ? matches[0] : null;
+  if (!previous && sameWords.length && !scope.scopeTier) return { refused: "its scope differs from the saved suggestion" };
+  if (!previous && sameScope.length && !scope.when) return { refused: "its trigger differs from the saved suggestion" };
+  const usable = (quote2) => typeof quote2?.quote === "string" && quote2.quote.trim();
+  const quotes = Array.isArray(preference2.quotes) ? preference2.quotes.filter(usable) : [];
+  const hasQuote = (item, quote2) => Array.isArray(item?.quotes) && item.quotes.some((saved) => saved?.quote === quote2.quote && (saved.at ?? null) === (quote2.at ?? null));
+  if (quotes.some((quote2) => !hasQuote(previous, quote2) && sameWords.some((item) => item.scopeTier && hasQuote(item, quote2)))) return { refused: "its quote belongs to another scope" };
+  if (bare && previous?.scopeTier && quotes.some((quote2) => !hasQuote(previous, quote2))) return { refused: "a new quote came without its scope" };
+  if (!quotes.length && Array.isArray(previous?.quotes)) quotes.push(...previous.quotes.filter(usable));
+  if (!quotes.length) return { refused: "no owner quote" };
+  return { kept: {
+    preference: statement,
+    ...scope,
+    kind: PREFERENCE_KINDS.includes(preference2.kind) ? preference2.kind : previous?.kind ?? "directive",
+    supportCount: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : previous?.supportCount ?? 1,
+    quotes: quotes.slice(0, 3).map((quote2, quoteIndex) => ({ quote: boundedQuote(quote2.quote, 300, `${label}.quotes[${quoteIndex}]`), at: isIsoOrNull(quote2.at ?? null) ? quote2.at ?? null : null }))
+  } };
+}
+function checkedPreferences(preferences, saved, refused, check2) {
+  const kept = [];
+  for (const [index, preference2] of preferences.entries()) {
+    const result = check2(preference2, index);
+    if (result.kept) {
+      kept.push(result.kept);
+      continue;
+    }
+    const words2 = typeof preference2?.preference === "string" ? preference2.preference.trim() : "";
+    const fallbacks = saved.filter((item) => item?.preference === words2 && !kept.includes(item));
+    refused.push({ preference: words2, reason: result.refused, keptSaved: saved.some((item) => item?.preference === words2) });
+    kept.push(...fallbacks);
+  }
+  return kept;
+}
+function quotedTime(at) {
+  const from = Date.parse(at ?? "");
+  if (!Number.isFinite(from)) return null;
+  const length = /\d:\d\d:\d\d[.,]\d/.test(at) ? 1 : /\d:\d\d:\d\d/.test(at) ? 1e3 : /\d:\d\d/.test(at) ? 6e4 : 864e5;
+  return { from, to: from + length, dayOnly: length === 864e5, exact: length <= 1e3 };
+}
+function groundStoryPreferences(preferences, ledger, open2, refused) {
+  const existing = (ledger.story?.preferences ?? []).filter((item) => item?.source !== OWNER_GOALS_LIST);
+  const savedFor = (item) => existing.find((saved) => saved.preference === item.preference && (saved.scopeTier ?? "everywhere") === (item.scopeTier ?? "everywhere") && (saved.scopeName ?? "") === (item.scopeName ?? "") && (saved.when ?? "") === (item.when ?? ""));
+  const isSaved = (item, quote2) => savedFor(item)?.quotes?.some((saved) => saved.quote === quote2.quote && (saved.at ?? null) === quote2.at);
+  const checks = /* @__PURE__ */ new Map();
+  for (const item of preferences) for (const quote2 of item.quotes) {
+    checks.set(quote2, { pieces: quotePieces(quote2.quote), time: quotedTime(quote2.at), said: [], timeRead: false });
+  }
+  let everyPromptRead = true;
+  const groups = /* @__PURE__ */ new Map();
+  for (const review of Object.values(ledger.progress)) {
+    const keys = (review.reviewedConversations ?? []).filter(isConversationKey);
+    if (!keys.length) everyPromptRead = false;
+    for (const key of keys) groups.set(key, ledger.groups.conversations?.[key] === review.groupId ? review.groupId : groups.get(key) ?? null);
+  }
+  const projects = /* @__PURE__ */ new Map();
+  const spokenInScope = (item, quote2) => checks.get(quote2).said.filter(({ key }) => item.scopeTier !== "project" || item.scopeName === projects.get(key));
+  if (checks.size && groups.size) {
+    const database = open2();
+    const readProjects = () => {
+      const keys = new Set([...checks.values()].flatMap((check2) => check2.said.map((said) => said.key)).filter((key) => !projects.has(key)));
+      if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
+    };
+    const seen = /* @__PURE__ */ new Set();
+    const read = (session, prompts) => {
+      for (const prompt of prompts) {
+        if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
+        seen.add(prompt.id);
+        const at = prompt.created_at_epoch, words2 = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? "");
+        for (const check2 of checks.values()) {
+          if (words2 && check2.pieces.length && check2.pieces.every((piece) => words2.includes(piece))) check2.said.push({ at, key: conversationKey(session) });
+          if (check2.time?.exact && at >= check2.time.from && at < check2.time.to) check2.timeRead = true;
+        }
+      }
+    };
+    const times = [...checks.values()].map((check2) => check2.time).filter((time4) => time4 && !time4.dayOnly);
+    for (const { from, to } of times) {
+      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
+      for (const row of rows) read(row, [row]);
+    }
+    readProjects();
+    if (preferences.some((item) => item.quotes.some((quote2) => !isSaved(item, quote2) && !spokenInScope(item, quote2).length))) {
+      const sessions = sessionsOf(database, [...groups.keys()]);
+      const readSessions = (chunk) => {
+        const bySession = promptsOf(database, chunk.map((session) => session.id), { fullAsks: true });
+        for (const session of chunk) {
+          const prompts = bySession.get(session.id) ?? [];
+          const { original } = openingAsk(session, prompts, ledger.agentWrittenPromptIds);
+          read(session, prompts);
+          if (original?.source === "session-initial-request") read(session, [{ id: `session:${session.id}`, prompt_text: session.user_prompt, created_at_epoch: original.atEpoch }]);
+          if (!prompts.length && !original) everyPromptRead = false;
+        }
+      };
+      for (let index = 0; index < sessions.length; index += 100) readSessions(sessions.slice(index, index + 100));
+      if (sessions.length < groups.size) everyPromptRead = false;
+      readProjects();
+    }
+  }
+  return checkedPreferences(preferences, existing, refused, (item) => {
+    const support = /* @__PURE__ */ new Set(), spokenIn = /* @__PURE__ */ new Set();
+    const quotes = [];
+    let reason = null, everyQuoteFound = true;
+    for (const quote2 of item.quotes) {
+      const { time: time4, said, timeRead } = checks.get(quote2);
+      const inScope = spokenInScope(item, quote2);
+      if (inScope.length) {
+        const atThatTime = inScope.filter(({ at }) => time4 && at >= time4.from && at < time4.to);
+        const spoken = atThatTime.length ? atThatTime : inScope;
+        for (const { key } of spoken) {
+          if (groups.get(key)) support.add(groups.get(key));
+          spokenIn.add(projects.get(key) ?? "");
+        }
+        quotes.push(spoken.length === 1 && Number.isFinite(spoken[0].at) && !isSaved(item, quote2) ? { ...quote2, at: iso3(spoken[0].at) } : quote2);
+      } else if (isSaved(item, quote2) || !said.length && !timeRead && !everyPromptRead) {
+        quotes.push(quote2);
+        everyQuoteFound = false;
+      } else reason = said.length ? "its quote is from another project" : "its quote is not in the owner's prompts";
+    }
+    if (!quotes.length) return { refused: reason };
+    const old = savedFor(item);
+    const scope = !old && item.scopeTier === void 0 && everyQuoteFound && spokenIn.size === 1 && !spokenIn.has("") ? { scopeTier: "project", scopeName: [...spokenIn][0] } : {};
+    return { kept: { ...item, ...scope, quotes, supportCount: everyQuoteFound || support.size ? Math.max(old?.supportCount || 1, support.size) : item.supportCount } };
+  });
+}
+function mergeSuggestions(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, STORY_MERGE_PAIRS_MAX).flatMap((pair) => {
+    if (!RULE_SCOPE_TIERS.includes(pair?.scopeTier) || typeof pair.when !== "string") return [];
+    const { left, right } = pair;
+    if (![left, right].every((t) => typeof t === "string" && t.trim() && t.length <= 600) || left === right) return [];
+    try {
+      return [{ ...preferenceScope(pair, "mergeSuggestions"), when: pair.when.trim(), left: left.trim(), right: right.trim() }];
+    } catch {
+      return [];
+    }
+  });
+}
+function validateStory(story, previousPreferences = [], refused = []) {
   const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, "preferences");
   const narrativeChars = typeof story?.narrative === "string" ? story.narrative.length : 0;
   if (narrativeChars > STORY_NARRATIVE_MAX) {
@@ -6083,22 +6575,33 @@ function validateStory(story) {
     throw new TypeError(`narrative is ${narrativeChars} characters; it must be 1\u2013${STORY_NARRATIVE_MAX}. Bring it to about ${STORY_NARRATIVE_TARGET} characters: ${steps.join(", then ") || "condense every part"}.`);
   }
   return {
+    ...Array.isArray(story.mergeSuggestions) ? { mergeSuggestions: mergeSuggestions(story.mergeSuggestions) } : {},
     narrative: boundedText(story?.narrative, STORY_NARRATIVE_MAX, "narrative"),
-    preferences: preferences.map((preference2, index) => ({
-      preference: boundedText(preference2.preference, 200, `preferences[${index}].preference`),
-      kind: PREFERENCE_KINDS.includes(preference2.kind) ? preference2.kind : "directive",
-      supportCount: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
-      quotes: (preference2.quotes ?? []).slice(0, 3).map((quote2, quoteIndex) => ({ quote: boundedQuote(quote2.quote, 300, `preferences[${index}].quotes[${quoteIndex}]`), at: isIsoOrNull(quote2.at ?? null) ? quote2.at ?? null : null }))
-    }))
+    preferences: checkedPreferences(preferences, previousPreferences, refused, (preference2, index) => storyPreference(preference2, index, previousPreferences)).slice(0, STORY_PREFERENCES_MAX)
   };
 }
 function dismissedRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
   const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
-  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map((rule) => rule.then);
+  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map(({ scopeTier, scopeName, when, then }) => scopeTier === "everywhere" && !when ? then : { scopeTier, scopeName, when, then });
 }
-function storyInput(groups, reviews, story, dismissedRules) {
+function activeRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+  return buildRules(state, null).rules.filter((rule) => rule.status === "on" || rule.status === "off").map((rule) => ({
+    ruleId: rule.ruleId,
+    scopeTier: rule.scopeTier,
+    scopeName: rule.scopeName,
+    when: rule.when,
+    then: rule.then,
+    status: rule.status
+  }));
+}
+function preferenceRule({ preference: preference2, scopeTier, scopeName, when = "" }) {
+  return { then: preference2, when, ...scopeTier !== void 0 ? { scopeTier } : {}, ...scopeName !== void 0 ? { scopeName } : {} };
+}
+function storyInput(groups, reviews, story, dismissedRules, activeRules = []) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ""));
   const previousNarrativeChars = story?.narrative?.length ?? 0;
+  const ownerGoalsRules = (story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST && typeof preference2?.preference === "string" && preference2.preference.trim()).map(preferenceRule);
   return {
     groups,
     update,
@@ -6111,6 +6614,8 @@ function storyInput(groups, reviews, story, dismissedRules) {
     mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
     dismissedRules,
+    activeRules,
+    ownerGoalsRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference2) => preference2?.source !== OWNER_GOALS_LIST) }
@@ -6687,23 +7192,47 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   }
   if (command2 === "story-input") {
     const { groups, progress, story } = readLedger(dir);
-    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)) || a.groupId.localeCompare(b.groupId));
     const writtenAt = Date.parse(story?.writtenAt ?? "");
+    const databaseHandle = db();
+    const moved = Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews;
+    const projects = readConversationProjects(databaseHandle, moved.flatMap((review) => review.reviewedConversations ?? []));
+    for (const review of moved) {
+      review.projects = [...new Set((review.reviewedConversations ?? []).map((key) => projects.get(key)).filter(Boolean))];
+    }
     return print2(storyInput(
       Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews,
+      moved,
       story,
-      dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 })
+      dismissedRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 }),
+      activeRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 })
     ));
   }
-  if (command2 === "dismissed-rules") return print2({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 }) });
+  if (command2 === "dismissed-rules") {
+    const databaseHandle = db();
+    return print2({
+      dismissedRules: dismissedRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 }),
+      activeRules: activeRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 })
+    });
+  }
   if (command2 === "record-story") {
-    const validated = validateStory(readInput(args[0] ?? "-"));
     const ledger = readLedger(dir);
+    const refused = [];
+    const validated = validateStory(readInput(args[0] ?? "-"), (ledger.story?.preferences ?? []).filter((item) => item?.source !== OWNER_GOALS_LIST), refused);
+    validated.preferences = groundStoryPreferences(validated.preferences, ledger, db, refused);
     const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST);
-    const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
+    const { mergeSuggestions: proposed, ...content } = validated;
+    const story = { ...content, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
+    const pairs = proposed?.map(({ left, right, ...scope }) => ruleMergePair({ ...scope, then: left }, { ...scope, then: right })) ?? ledger.story?.ruleMergePairs;
+    if (Array.isArray(pairs) && pairs.length) {
+      const state = reduceWorkState(readWorkStateRows(db(), { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+      const { rules } = buildRules(state, { story }, { includeHints: false });
+      const available = new Set(rules.filter((rule) => ["on", "off", "suggested"].includes(rule.status)).map((rule) => ruleIdForPreference(rule.then, rule)));
+      const current = [...new Set(pairs.slice(0, STORY_MERGE_PAIRS_MAX))].filter((pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair) && pair.split(":").every((id) => available.has(id)));
+      if (current.length) story.ruleMergePairs = current;
+    }
     writeJsonAtomic(join11(dir, "story.json"), story, { readHash: readHashOf(ledger, "story.json") });
-    return print2({ recorded: "story", preferences: story.preferences.length });
+    return print2({ recorded: "story", preferences: story.preferences.length, ...refused.length ? { refusedPreferences: refused } : {} });
   }
   const focusQuestion = () => {
     const ledger = readLedger(dir), focus2 = readFocus(db(), { localDeviceId: requireDeviceId(localDeviceId2) });
@@ -6736,7 +7265,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
   throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, REFRESH_CLI_READ_COMMANDS;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, comparableQuote, quotePieces, STORY_MERGE_PAIRS_MAX, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, REFRESH_CLI_READ_COMMANDS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -6748,6 +7277,7 @@ var init_request_groups = __esm({
     init_shared_file_hooks();
     init_work_state_status();
     init_work_state_reduce();
+    init_rule_files();
     init_my_rules();
     init_progress_states();
     init_atomic_json();
@@ -6781,6 +7311,9 @@ var init_request_groups = __esm({
     STORY_CHAPTER_MIN_BUDGET = 300;
     STORY_CHARS_PER_WORD = 6;
     STORY_REFUSAL_PARTS = 6;
+    comparableQuote = (value) => value.normalize("NFKC").replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+    quotePieces = (quote2) => quote2.split(/\.\.\.|…/).map(comparableQuote).filter(Boolean);
+    STORY_MERGE_PAIRS_MAX = 20;
     readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
     CONVERSATIONS_PER_QUERY = 400;
     records = (database, ledger, groupIds, requests) => {
@@ -7178,7 +7711,8 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
     predicates.push(`memory_session_id IN (${memoryIds.map(() => "?")})`);
     args.push(...memoryIds);
   }
-  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch";
+  const hasCwd = safeRead(database, "PRAGMA table_info(sdk_sessions)").some((column) => column.name === "cwd");
+  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch" + (hasCwd ? ", cwd" : "");
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(" OR ")}`, args) : []).map((session) => [session.id, session]));
   const recentAsks = safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE id IN (
     SELECT session_db_id FROM user_prompts WHERE created_at_epoch >= ? GROUP BY session_db_id ORDER BY MAX(created_at_epoch) DESC LIMIT ?)`, [now - REQUEST_WINDOW_MS, requestSessionLimit]);
@@ -23691,16 +24225,16 @@ function foldObjects(members3) {
   if (objects.every((object4) => object4.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
-    const constraints = [];
+    const constraints2 = [];
     for (const object4 of objects) {
       const constraint = undeclaredConstraint(object4);
-      if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
-        constraints.push(constraint);
+      if (constraint && !constraints2.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+        constraints2.push(constraint);
     }
-    if (constraints.length === 1)
-      folded.additionalProperties = constraints[0];
-    else if (constraints.length > 1)
-      folded.additionalProperties = { allOf: constraints };
+    if (constraints2.length === 1)
+      folded.additionalProperties = constraints2[0];
+    else if (constraints2.length > 1)
+      folded.additionalProperties = { allOf: constraints2 };
   }
   return folded;
 }
@@ -27735,7 +28269,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (!object3(value)) return false;
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
   if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
-  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
+  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
     let identity;
@@ -27928,7 +28462,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
   }
   for (const [key, ignored] of Object.entries(ledger?.groups?.ignored ?? {})) add("ignored", key, portableWorkValue(database, ignored, deviceId));
   for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add("progress", id, portableWorkValue(database, pick2(progress, ["groupId", "state", "percent", "startedAt", "shippedAt", "lastActivityAt", "summary", "narrative", "milestones", "preferences", "outcome", "ownerMove", "evidence", "reviewedThrough", "reviewedConversations", "coercedFields", "checkedAt", "changedAt", "readings", "title"]), deviceId));
-  if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "writtenAt", "generatedAt", "source"]), deviceId));
+  if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "ruleMergePairs", "writtenAt", "generatedAt", "source"]), deviceId));
   if (ledger?.refresh) {
     const fields = ["state", "reason", "agent", "result", "startedAt", "finishedAt", "checkedAt"];
     add("refresh", deviceId, { originDeviceId: deviceId, ...Object.fromEntries(fields.filter((key) => ledger.refresh[key] !== void 0).map((key) => [key, ledger.refresh[key]])) });
