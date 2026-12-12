@@ -10,9 +10,14 @@ import { MAX_ERROR_BODY_BYTES, readCappedBodyText, readCappedErrorBody } from '.
  */
 
 /**
- * One pull page of `/v1/sync/changes` as JSON. A page is 500 ops, a few KB
- * each, so this is far past any legal response while still refusing a body that
- * would cost the worker hundreds of megabytes.
+ * The most the client buffers from one successful hub response.
+ *
+ * A typical pull page is 500 ops of a few KB each, well under this. It is not
+ * the largest legal page: the hub limits a page by op count, not bytes, and one
+ * op body may be 256,000 bytes, so 500 of them pass 128 MB before JSON
+ * escaping. SyncClient therefore treats a page over this cap as too many ops
+ * and asks again for half as many. One op always fits: its body is JSON text,
+ * which at most doubles when it is escaped into the page.
  */
 export const MAX_SYNC_RESPONSE_BYTES = 32 * 1024 * 1024;
 

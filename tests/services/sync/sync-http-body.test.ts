@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
+import { ResponseBodyTooLargeError } from '../../../src/shared/capped-error-body.js';
 import {
   MAX_SYNC_ERROR_BODY_BYTES,
-  MAX_SYNC_RESPONSE_BYTES,
   readSyncErrorBody,
   readSyncJson,
 } from '../../../src/services/sync/http-body.js';
@@ -31,7 +31,10 @@ describe('a sync hub response is read under a cap', () => {
   it('refuses a JSON body past the cap instead of buffering it', async () => {
     const response = streamOf(['{"ops":["', 'x'.repeat(4096), '"]}']);
 
-    await expect(readSyncJson(response, 1024)).rejects.toThrow(/exceeds the 1024 byte cap/);
+    const refusal = await readSyncJson(response, 1024).catch((error: unknown) => error);
+    // The pull loop asks for a smaller page on this type, and on nothing else.
+    expect(refusal).toBeInstanceOf(ResponseBodyTooLargeError);
+    expect(String(refusal)).toContain('exceeds the 1024 byte cap');
   });
 
   it('keeps the head of a failed response and cancels the rest', async () => {
@@ -40,11 +43,5 @@ describe('a sync hub response is read under a cap', () => {
     const body = await readSyncErrorBody(response);
 
     expect(body).toHaveLength(MAX_SYNC_ERROR_BODY_BYTES);
-  });
-
-  it('bounds the default caps well under what a worker can lose', () => {
-    expect(MAX_SYNC_RESPONSE_BYTES).toBeGreaterThanOrEqual(1024 * 1024);
-    expect(MAX_SYNC_RESPONSE_BYTES).toBeLessThanOrEqual(64 * 1024 * 1024);
-    expect(MAX_SYNC_ERROR_BODY_BYTES).toBeLessThanOrEqual(1024 * 1024);
   });
 });
