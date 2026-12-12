@@ -34,7 +34,13 @@ export const SAMPLE_RULE_SCOPES: RuleScope[] = [
  * 16.0.0 wrote "Time not recorded" there, which recordedTime in live/to-work-model.ts reads as null, G19).
  */
 /** `atIso`: `at`'s instant, the same instant as an ISO time, which My Rules words in the reader's language (lib/display-time.ts); absent in the sample's rules, which carry their words only. */
-export interface RuleQuote { at: string | null; atIso?: string; quote: string; kind: 'directive' | 'correction' | 'praise' | 'frustration'; where: 'prompt' | 'CLAUDE.md' }
+export interface RuleQuote extends Pick<WorkViewRule['quotes'][number], 'project' | 'folder' | 'conversationId' | 'promptId'> {
+  at: string | null
+  atIso?: string
+  quote: string
+  kind: 'directive' | 'correction' | 'praise' | 'frustration'
+  where: 'prompt' | 'CLAUDE.md'
+}
 /**
  * What a record mapped from the worker's rules is, as a value the screen words in the reader's language (Phase 0: no
  * English mapper text shown as data): a prompt you typed (its words in full in `said`), the build story

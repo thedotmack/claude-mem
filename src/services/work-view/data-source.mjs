@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
+import { attachRuleEvidence } from './rule-evidence.mjs';
 import { activitySignature, buildAgentView, DEFAULT_RECENT_ACTIVITY_MS, readAgentRecords, readEvidence } from './agent-view.mjs';
 import { ledgerSignature, openSuggestions, readLedger } from './request-groups.mjs';
 import { recordedFile, bucketFileAvailable, copyCoversSource, servableFile } from './work-product.mjs';
@@ -174,6 +175,7 @@ export class WorkStateSource {
             titleCache: this.titleCache, ledger: shared.ledger, workStateLabels: this.workStateLabels,
             onProductFile: (product, available, coversSource) => productFiles.push({ product, available, coversSource }),
           }), { ...shared, database, deviceId: this.localDeviceId }), revision: this.agentRevision };
+          attachRuleEvidence(this.agentView.rules, records, this.ledger?.agentWrittenPromptIds, this.ledgerDir);
           this.projectedLedger = shared.ledger;
           this.agentView.sharedState = { revision: this.sharedState.revision, ...shared.diagnostics };
           // Hash full linked evidence without sending its potentially large raw

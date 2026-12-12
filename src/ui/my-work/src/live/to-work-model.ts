@@ -644,7 +644,10 @@ function toOwnerRule(rule: WorkViewRule, now: number): OwnerRule {
   // A time that is not recorded is null, which My Rules words in the reader's language (never English text as data).
   const quotes = rule.quotes.map((quote): RuleQuote => {
     const at = Date.parse(quote.at ?? '')
-    return { at: Number.isFinite(at) ? formatDateTime(at) : null, ...(Number.isFinite(at) ? { atIso: isoOf(at) } : {}), quote: quote.quote, kind: QUOTE_KINDS.includes(quote.kind as RuleQuote['kind']) ? quote.kind as RuleQuote['kind'] : 'directive', where: 'prompt' }
+    return {
+      ...quote, at: Number.isFinite(at) ? formatDateTime(at) : null, ...(Number.isFinite(at) ? { atIso: isoOf(at) } : {}),
+      kind: QUOTE_KINDS.includes(quote.kind as RuleQuote['kind']) ? quote.kind as RuleQuote['kind'] : 'directive', where: 'prompt',
+    }
   })
   const savedAt = Date.parse(rule.savedAt ?? '')
   // Each record also says what it is (`fact`), so My Rules words it in the reader's language and shows a prompt in

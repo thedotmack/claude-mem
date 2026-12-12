@@ -21,6 +21,7 @@ Usage: python3 export_owner_prompts.py --out <dir> [--days 31 | --start YYYY-MM-
   --start/--end read a past period instead: from local midnight on --start up to local midnight on --end.
   --since names the previous snapshot's local generated_at minute.
 """
+import hashlib
 import argparse, calendar, glob, json, os, re, subprocess, sys, time
 
 CODEX_INJECTED_PREFIXES = ("# AGENTS.md", "<environment_context", "<user_instructions", "<permissions", "<INSTRUCTIONS", "<turn_aborted")
@@ -119,7 +120,7 @@ def read_owner_typed_prompts(cutoff_seconds):
             if dedupe_key in seen_keys:
                 continue
             seen_keys.add(dedupe_key)
-            prompts.append((iso_to_epoch(timestamp), "claude", project_folder, record.get("sessionId", "")[:8], text))
+            prompts.append((iso_to_epoch(timestamp), "claude", project_folder, record.get("sessionId", ""), text, record.get("cwd") or ""))
 
     for session_path in recent_files("~/.codex/sessions/*/*/*/*.jsonl", cutoff_seconds):
         with open(session_path, errors="ignore") as session_file:
@@ -151,7 +152,7 @@ def read_owner_typed_prompts(cutoff_seconds):
                 if dedupe_key in seen_keys:
                     continue
                 seen_keys.add(dedupe_key)
-                prompts.append((iso_to_epoch(timestamp), "codex", project_folder, str(meta.get("id", ""))[:8], text))
+                prompts.append((iso_to_epoch(timestamp), "codex", project_folder, str(meta.get("id", "")), text, meta.get("cwd") or ""))
     return sorted(prompts)
 
 
@@ -258,9 +259,10 @@ def main():
     agent_chunks = read_agent_authored_text(cutoff_seconds - 9 * 86400)
 
     owner_written, agent_written, new_since = [], [], []
-    for epoch, tool, project, session, text in owner_typed:
+    origins = []
+    for epoch, tool, project, session, text, folder in owner_typed:
         minute = time.strftime('%Y-%m-%d %H:%M', time.localtime(epoch))
-        header = f"## {minute} · {tool} · {project}\nsession `{session}`\n\n"
+        header = f"## {minute} · {tool} · {project}\nsession `{session[:8]}`\n\n"
         if is_agent_written(epoch, text, agent_chunks):
             agent_written.append(header + text + "\n")
             continue
@@ -268,6 +270,8 @@ def main():
             trimmed = len(text) - MAXIMUM_KEPT_PROMPT_CHARACTERS
             text = text[:MAXIMUM_KEPT_PROMPT_CHARACTERS] + f"\n\n[... {trimmed} more characters, mostly pasted material, trimmed]"
         owner_written.append(header + text + "\n")
+        origins.append({"digest": hashlib.sha256(owner_written[-1].strip().encode()).hexdigest(),
+                        "session": session, "folder": folder})
         if args.since and minute >= args.since:
             new_since.append(owner_written[-1])
 
@@ -275,6 +279,10 @@ def main():
         with open(os.path.join(out_dir, filename), "w") as markdown_file:
             markdown_file.write(f"# {title}\n\n{len(sections)} prompts, oldest first.\n\n" + "\n---\n\n".join(sections))
 
+    # Only the local review page reads this index. Never include it in the model input.
+    with open(os.path.join(out_dir, "owner-prompt-origins.json"), "w", encoding="utf-8",
+              opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+        json.dump(origins, output)
     write("owner-prompts.md", f"Owner prompts (typed by the owner, not written by an agent), {window}", owner_written)
     write("excluded-agent-written-prompts.md", "Excluded: prompts an agent wrote first (audit file)", agent_written)
     summary = {"out": out_dir, "window": window, "owner_prompts": len(owner_written), "excluded_agent_written": len(agent_written)}

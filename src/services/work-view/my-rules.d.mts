@@ -9,7 +9,7 @@ export interface SavedRule {
   ruleId: string; scopeId: string; scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string;
   when: string; then: string; setBy: 'owner' | 'approved' | 'learned';
   status: 'on' | 'off' | 'suggested' | 'replaced' | 'dismissed'; kind: string; source: string;
-  timesSeen: number; latestAt: string | null; quotes: { at: string | null; quote: string; kind: string }[];
+  timesSeen: number; latestAt: string | null; quotes: { at: string | null; quote: string; kind: string; project?: string; folder?: string; conversationId?: string; promptId?: number }[];
   /** Known quote count before saving, retained when a device only has a partial row. */
   quotesTotal?: number;
   /** Quotes omitted from the saved row, even if the local story still supplies them. */
