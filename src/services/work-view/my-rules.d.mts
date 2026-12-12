@@ -7,7 +7,22 @@ export function isMyRulesList(name: unknown): boolean;
 type RuleScope = Pick<SavedRule, 'scopeTier' | 'scopeName' | 'when'>;
 export function ruleIdForPreference(preference: string, scope?: Partial<RuleScope>): string;
 export function sameRuleScope(a: RuleScope, b: RuleScope): boolean;
+export const CLOSE_WORDING_SIMILARITY: number;
+export const AUTO_SUPPRESS_DISMISSED_SIMILARITY: number;
+export const SIMILAR_HINT_MIN_SIMILARITY: number;
+export function ruleTextSimilarity(
+  a: string | { when?: string; then?: string } | null | undefined,
+  b: string | { when?: string; then?: string } | null | undefined,
+): number;
 export function ruleMergePair(left: RuleScope & { then: string }, right: RuleScope & { then: string }): string;
+export interface SimilarRuleHint {
+  semantic?: boolean;
+  ruleId: string;
+  score: number;
+  status: SavedRule['status'];
+  when: string;
+  then: string;
+}
 export interface SavedRule {
   ruleId: string; scopeId: string; scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string;
   when: string; then: string; setBy: 'owner' | 'approved' | 'learned';
@@ -18,7 +33,14 @@ export interface SavedRule {
   /** Quotes omitted from the saved row, even if the local story still supplies them. */
   quotesOmitted?: number;
   replacedBy: string | null; replacedAt: string | null; savedAt: string | null;
+  /** Close sibling rules (active or suggested) suggested by the story model or by wording. */
+  similarTo?: SimilarRuleHint[];
 }
+export function mergeRuleRows(
+  sourceRules: SavedRule[],
+  mergedDraft: { scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string; when: string; then: string },
+  options?: { now?: string; intoRuleId?: string | null; newRuleId?: string | null },
+): { survivingRuleId: string; rows: Record<string, string | number | null>[] };
 export function ruleRowFields(rule: Omit<SavedRule, 'scopeId' | 'kind' | 'savedAt'>): Record<string, string | number | null>;
 /** The row that puts a learned rule back in Suggestions: its words, when, scope and source kept; its evidence cleared. */
 export function restoredSuggestionRowFields(rule: Pick<SavedRule, 'ruleId' | 'scopeTier' | 'scopeName' | 'when' | 'then' | 'source' | 'replacedBy' | 'replacedAt'>): Record<string, string | null>;

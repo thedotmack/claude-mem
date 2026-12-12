@@ -1,0 +1,340 @@
+import { describe, expect, it } from 'bun:test';
+import {
+  CLOSE_WORDING_SIMILARITY,
+  AUTO_SUPPRESS_DISMISSED_SIMILARITY,
+  buildRules,
+  mergeRuleRows,
+  MY_RULES_LIST,
+  renderRulesFile,
+  ruleIdForPreference,
+  ruleMergePair,
+  ruleRowFields,
+  ruleTextSimilarity,
+  SIMILAR_HINT_MIN_SIMILARITY,
+  type SavedRule,
+} from '../../src/services/work-view/my-rules.mjs';
+
+function workStateWithRows(rows: Array<Record<string, unknown>>) {
+  return {
+    events: rows.map((_, i) => ({ id: i + 1 })),
+    lists: [
+      {
+        name: MY_RULES_LIST,
+        tasks: rows.map((fields, i) => ({
+          name: String(fields.task),
+          fields,
+          updatedAt: `2026-12-11T0${i}:00:00.000Z`,
+          updatedAtEpoch: 1796970000000 + i * 1000,
+          latestEntryId: i + 1,
+        })),
+      },
+    ],
+  };
+}
+
+describe('my-rules bilingual similarity, auto-dedup, and merge', () => {
+  it('scores near-duplicate CJK and Latin rules accurately without false positives', () => {
+    const export1 = '批量导出时使用 UTF-8 编码，保留原有列名和行号。';
+    const export2 = '批量导出使用 UTF-8 编码，保留原有列名和行号。';
+    expect(ruleTextSimilarity(export1, export2)).toBeGreaterThanOrEqual(CLOSE_WORDING_SIMILARITY);
+
+    const review1 = '提交翻译或更新旧译文前，先核对术语表的最新版本，再检查标点。';
+    const review2 = '提交翻译或修改旧译文前，先核对术语表的最新版本再检查标点。';
+    expect(ruleTextSimilarity(review1, review2)).toBeGreaterThanOrEqual(CLOSE_WORDING_SIMILARITY);
+
+    const invoice1 = '导出每月账单时要核对总金额，区分税前价格和折扣后的实付价格。';
+    const invoice2 = '导出每月账单时要核对总金额，列出退款流水和退款日期，不计入待审核的项目。';
+    const invoiceScore = ruleTextSimilarity(invoice1, invoice2);
+    expect(invoiceScore).toBeGreaterThanOrEqual(SIMILAR_HINT_MIN_SIMILARITY);
+    expect(invoiceScore).toBeLessThan(CLOSE_WORDING_SIMILARITY);
+
+    const unrelated = '图标应沿网格对齐并带有文字说明。';
+    expect(ruleTextSimilarity(export1, unrelated)).toBeLessThan(0.15);
+
+    expect(
+      ruleTextSimilarity('Always run unit tests before opening a pull request.', 'Run unit tests before opening a pull request.'),
+    ).toBeGreaterThanOrEqual(CLOSE_WORDING_SIMILARITY);
+  });
+
+  it('folds punctuation-only duplicates and suppresses near-duplicate dismissed rules', () => {
+    const activeText = '批量导出时使用 UTF-8 编码，保留原有列名和行号。';
+    const activeId = ruleIdForPreference(activeText);
+    const dismissedText = '预览报表时先只加载当天的数据，不必等待整月的统计结束。';
+    const dismissedId = ruleIdForPreference(dismissedText);
+
+    const state = workStateWithRows([
+      ruleRowFields({
+        ruleId: activeId,
+        scopeTier: 'everywhere',
+        scopeName: 'Everywhere',
+        when: '',
+        then: activeText,
+        setBy: 'approved',
+        status: 'on',
+        source: 'request-progress',
+        timesSeen: 2,
+        latestAt: '2026-12-10T10:00:00.000Z',
+        quotes: [{ at: '2026-12-10T10:00:00.000Z', quote: 'use UTF-8 for exports', kind: 'directive' }],
+        replacedBy: null,
+        replacedAt: null,
+      }),
+      ruleRowFields({
+        ruleId: dismissedId,
+        scopeTier: 'everywhere',
+        scopeName: 'Everywhere',
+        when: '',
+        then: dismissedText,
+        setBy: 'learned',
+        status: 'dismissed',
+        source: 'request-progress',
+        timesSeen: 1,
+        latestAt: '2026-12-10T10:00:00.000Z',
+        quotes: [],
+        replacedBy: null,
+        replacedAt: null,
+      }),
+    ]);
+
+    const ledger = {
+      story: {
+        writtenAt: '2026-12-11T06:00:00.000Z',
+        preferences: [
+          {
+            // Only punctuation changed.
+            preference: activeText.slice(0, -1),
+            kind: 'directive',
+            supportCount: 1,
+            quotes: [{ at: '2026-12-11T05:00:00.000Z', quote: 'keep column names' }],
+          },
+          {
+            // Drops "只" — should be suppressed by dismissed rule.
+            preference: '预览报表时先加载当天的数据，不必等待整月的统计结束。',
+            kind: 'directive',
+            supportCount: 2,
+            quotes: [{ at: '2026-12-11T05:00:00.000Z', quote: 'start with today' }],
+          },
+          {
+            // Distinct scoped rule — should survive as a suggestion with project scope preserved.
+            preference: 'Always validate the report before publishing.',
+            scopeTier: 'project',
+            scopeName: 'reporting',
+            kind: 'directive',
+            supportCount: 3,
+            quotes: [{ at: '2026-12-11T05:30:00.000Z', quote: 'validate the report' }],
+          },
+        ],
+      },
+      progress: {},
+    };
+
+    const built = buildRules(state, ledger);
+    const suggestions = built.rules.filter((r) => r.status === 'suggested');
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0].scopeTier).toBe('project');
+    expect(suggestions[0].scopeName).toBe('reporting');
+
+    const active = built.rules.find((r) => r.ruleId === activeId)!;
+    expect(active.timesSeen).toBe(3);
+    expect(active.quotes).toHaveLength(2);
+  });
+
+  it('offers a review instead of silently deleting different wording across sources', () => {
+    const state = { events: [], lists: [] };
+    const ledger = {
+      story: {
+        writtenAt: '2026-12-11T06:00:00.000Z',
+        preferences: [
+          {
+            when: '制作汇报材料时',
+            preference: '按日期排序展示项目清单，不显示内部编号和调试字段。',
+            source: 'request-progress',
+            kind: 'directive',
+            supportCount: 2,
+            quotes: [{ at: '2026-12-10T10:00:00.000Z', quote: '隐藏调试字段和内部编号' }],
+          },
+          {
+            when: '制作汇报材料时',
+            preference: '按日期排序展示项目清单，不显示内部编号和调试用字段。',
+            source: 'owner-goals',
+            kind: 'directive',
+            supportCount: 3,
+            quotes: [{ at: '2026-12-11T04:00:00.000Z', quote: '清单按日期排列' }],
+          },
+        ],
+      },
+      progress: {},
+    };
+
+    const built = buildRules(state, ledger);
+    expect(built.rules).toHaveLength(2);
+    expect(built.rules[0].similarTo?.[0].ruleId).toBe(built.rules[1].ruleId);
+    expect(built.rules.map(r => r.timesSeen)).toEqual([2, 3]);
+    const merged = mergeRuleRows(built.rules, built.rules[0], { intoRuleId: built.rules[0].ruleId });
+    expect(merged.rows[0].times_seen).toBe(5);
+    expect(String(merged.rows[0].quotes).split('\n')).toHaveLength(2);
+  });
+
+  it('merges multiple rules cleanly via mergeRuleRows and hides replaced rules from MY-RULES.md', () => {
+    const r1: SavedRule = {
+      ruleId: 'pref_aaa111',
+      scopeId: 'everywhere',
+      scopeTier: 'everywhere',
+      scopeName: 'Everywhere',
+      when: '',
+      then: '导出每月账单时要核对总金额，区分税前价格和折扣后的实付价格。',
+      setBy: 'approved',
+      status: 'on',
+      kind: 'directive',
+      source: 'request-progress',
+      timesSeen: 3,
+      latestAt: '2026-12-10T10:00:00.000Z',
+      quotes: [{ at: '2026-12-10T10:00:00.000Z', quote: '税前和折后要区分', kind: 'directive' }],
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null,
+    };
+    const r2: SavedRule = {
+      ruleId: 'pref_bbb222',
+      scopeId: 'everywhere',
+      scopeTier: 'everywhere',
+      scopeName: 'Everywhere',
+      when: '',
+      then: '导出每月账单时要核对总金额，列出退款流水和退款日期，不计入待审核的项目。',
+      setBy: 'approved',
+      status: 'on',
+      kind: 'directive',
+      source: 'request-progress',
+      timesSeen: 2,
+      latestAt: '2026-12-11T04:00:00.000Z',
+      quotes: [{ at: '2026-12-11T04:00:00.000Z', quote: '列出退款时间', kind: 'correction' }],
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null,
+    };
+
+    const { survivingRuleId, rows } = mergeRuleRows(
+      [r1, r2],
+      {
+        scopeTier: 'situation',
+        scopeName: '月度账单',
+        when: '导出月度账单时',
+        then: '导出前核对总额，列出税前和折后金额以及退款流水。',
+      },
+      { now: '2026-12-11T07:00:00.000Z', intoRuleId: r1.ruleId },
+    );
+
+    expect(survivingRuleId).toBe(r1.ruleId);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].times_seen).toBe(5);
+    expect(rows[0].scope_tier).toBe('situation');
+    expect(rows[1].rule_id).toBe(r2.ruleId);
+    expect(rows[1].status).toBe('replaced');
+    expect(rows[1].replaced_by).toBe(r1.ruleId);
+
+    const rebuilt = buildRules(workStateWithRows(rows), null);
+    const rendered = renderRulesFile(rebuilt.rules);
+    expect(rendered.approvedCount).toBe(1);
+    expect(rendered.markdown).toContain('## 月度账单');
+    expect(rendered.markdown).toContain('When 导出月度账单时');
+  });
+
+  it('attaches similarTo hints for active rules that overlap moderately', () => {
+    const r1 = ruleRowFields({
+      ruleId: 'pref_rc1',
+      scopeTier: 'everywhere',
+      scopeName: 'Everywhere',
+      when: '',
+      then: '导出每月账单时要核对总金额，区分税前价格和折扣后的实付价格。',
+      setBy: 'approved',
+      status: 'on',
+      source: 'request-progress',
+      timesSeen: 3,
+      latestAt: '2026-12-10T10:00:00.000Z',
+      quotes: [],
+      replacedBy: null,
+      replacedAt: null,
+    });
+    const r2 = ruleRowFields({
+      ruleId: 'pref_rc2',
+      scopeTier: 'everywhere',
+      scopeName: 'Everywhere',
+      when: '',
+      then: '导出每月账单时要核对总金额，列出退款流水和退款日期，不计入待审核的项目。',
+      setBy: 'approved',
+      status: 'on',
+      source: 'request-progress',
+      timesSeen: 2,
+      latestAt: '2026-12-11T04:00:00.000Z',
+      quotes: [],
+      replacedBy: null,
+      replacedAt: null,
+    });
+
+    const built = buildRules(workStateWithRows([r1, r2]), null);
+    const first = built.rules.find((r) => r.ruleId === 'pref_rc1')!;
+    expect(first.similarTo).toBeDefined();
+    expect(first.similarTo![0].ruleId).toBe('pref_rc2');
+    expect(first.similarTo![0].score).toBeGreaterThanOrEqual(SIMILAR_HINT_MIN_SIMILARITY);
+    expect(first.similarTo![0].score).toBeLessThan(AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+  });
+});
+
+describe('rule boundaries and suggestion evidence', () => {
+  const sentence = 'Always verify the worker before opening a pull request.';
+  const sample = { preference: sentence, kind: 'directive', supportCount: 2, quotes: [{ quote: 'verify the worker' }] };
+  const scoped = (name: string, when = '') => ({ ...sample, scopeTier: 'project', scopeName: name, when });
+  function read(preferences: unknown[], rows: Array<Record<string, unknown>> = []) {
+    return buildRules(workStateWithRows(rows), { story: { preferences } }).rules;
+  }
+
+  it('never offers or accepts merges across projects or file conditions', () => {
+    for (const pair of [[scoped('org/a'), scoped('org/b')],
+      [scoped('org/a', 'files: src/**'), scoped('org/a', 'files: tests/**')]]) {
+      const rules = read(pair);
+      expect(rules.every(rule => !rule.similarTo)).toBe(true);
+      expect(() => mergeRuleRows(rules, rules[0])).toThrow(/scope/);
+    }
+  });
+
+  it('does not add the same quote twice across miners or when saving and reloading', () => {
+    const fromGoals = { ...sample, source: 'owner-goals' };
+    const [rule] = read([sample, fromGoals]);
+    expect(rule.timesSeen).toBe(2);
+    expect(rule.quotes).toHaveLength(1);
+    const saved = ruleRowFields({ ...rule, status: 'on', setBy: 'approved' });
+    const reworded = { ...sample, preference: sentence.slice(0, -1) };
+    expect(read([reworded], [saved])[0].timesSeen).toBe(2);
+  });
+});
+
+describe('semantic merge review', () => {
+  const scope = { scopeTier: 'project' as const, scopeName: 'team/web', when: 'files: docs/**' };
+  const candidate = (then: string) => ({ preference: then, ...scope, supportCount: 2, quotes: [{ quote: then }] });
+  const pair = (left: string, right: string) => ruleMergePair({ ...scope, then: left }, { ...scope, then: right });
+  const left = '文档里的命令要在干净环境跑通。';
+  const right = 'Verify every documented command on a fresh installation.';
+
+  it('offers a translation with zero word overlap and invalidates it after a change', () => {
+    const ruleMergePairs = [pair(left, right)];
+    const story = { preferences: [candidate(left), candidate(right)], ruleMergePairs };
+    const state = workStateWithRows([]);
+    const result = buildRules(state, { story });
+    expect(result.rules).toHaveLength(2);
+    expect(result.rules.every(r => r.status === 'suggested')).toBe(true);
+    expect(result.rules[0].similarTo?.[0]).toMatchObject({ ruleId: result.rules[1].ruleId, semantic: true, score: 0 });
+    expect(buildRules(state, { story }, { includeHints: false }).rules[0].similarTo).toBeUndefined();
+    for (const other of [candidate('Check spelling.'), { ...candidate(right), when: '' }, { ...candidate(right), scopeName: 'other/web' }]) {
+      const changed = { ...story, preferences: [candidate(left), other] };
+      expect(buildRules(state, { story: changed }).rules[0].similarTo).toBeUndefined();
+    }
+  });
+
+  it('vetoes model hints for opposing actions, changed paths and incompatible limits', () => {
+    for (const [a, b] of [['Enable caching.', 'Disable caching.'], ['Retry 3 times.', 'Retry 5 times.'],
+      ['Run examples twice.', 'Run examples three times.'], ['做两次独立检查。', '做三次独立检查。'],
+      ['Delete logs.', 'Keep logs.'], ['Upload logs.', 'Never upload logs.'], ['Check src/a.ts', 'Check src/b.ts']]) {
+      const story = { preferences: [candidate(a), candidate(b)], ruleMergePairs: [pair(a, b)] };
+      expect(buildRules(workStateWithRows([]), { story }).rules[0].similarTo).toBeUndefined();
+    }
+  });
+});

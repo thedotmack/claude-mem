@@ -671,6 +671,7 @@ function toOwnerRule(rule: WorkViewRule, now: number): OwnerRule {
     source,
     status: rule.status,
     replacedBy: rule.replacedBy ? { ruleId: rule.replacedBy, at: Number.isFinite(replacedAt) ? formatRecordTime(replacedAt, now) : null, ...(Number.isFinite(replacedAt) ? { atIso: isoOf(replacedAt) } : {}) } : undefined,
+    ...(rule.similarTo?.length ? { similarTo: rule.similarTo } : {}),
     records,
   }
 }

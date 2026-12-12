@@ -2,7 +2,8 @@
 // suggestions waiting on the owner and the rules the owner rejected. The one rule: the page draws its tabs and their
 // counts from here, the store reads and writes the address with it, and the tests take the tabs from here. Pure, with
 // .ts imports, so the store's and node's tests load it.
-import type { OwnerRule, RuleStatus } from '../data-rules.ts'
+import { filePatterns } from '../../../../services/work-view/rule-files.mjs'
+import type { OwnerRule, RuleStatus, RuleTier } from '../data-rules.ts'
 
 /**
  * The tabs, in order: In use (where My Rules opens: its address has no `tab`), Suggestions and Dismissed. The one list:
@@ -50,4 +51,83 @@ export function rulesTabCounts(rules: readonly OwnerRule[]): Record<RulesTab, nu
     if (tab !== null) counts[tab]++
   }
   return counts
+}
+
+/** Count only the words available for review here, using the worker's quote identity (mergeQuotes). */
+export function distinctQuoteCount(rule: OwnerRule) {
+  return new Set(rule.quotes.map(({ quote }) => quote.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)).size
+}
+
+/** Review several distinct quotes before one or none. Within each group, give a named scope and
+ * an explicit condition the weight of one recent mention each. This orders the queue only. */
+export function rankSuggestions(rules: readonly OwnerRule[], recency: (rule: OwnerRule) => number) {
+  return rules.map((rule) => ({
+    rule, evidence: Math.min(2, distinctQuoteCount(rule)),
+    priority: recency(rule) + Number(rule.scopeId !== 'everywhere') + Number(!!rule.when.trim()),
+  })).sort((a, b) => b.evidence - a.evidence || b.priority - a.priority).map(({ rule }) => rule)
+}
+
+export function fileConditionError(when: string, tier: RuleTier | undefined, t: (text: string) => string) {
+  const patterns = filePatterns(when)
+  if (patterns === null) return null
+  if (tier !== 'project') return t('Choose a repo to use file paths.')
+  return patterns.length ? null : t('Check the paths. Use ** only as a whole path segment.')
+}
+
+/** Compare original rules, never the editable result. A blank condition is not a wildcard. */
+export function canMergeRules(left: OwnerRule, right: OwnerRule) {
+  const condition = (when: string) => JSON.stringify(filePatterns(when) ?? when.trim())
+  return left.id !== right.id && left.scopeId === right.scopeId && condition(left.when) === condition(right.when) &&
+    [left, right].every(({ status }) => status === 'on' || status === 'off' || status === 'suggested')
+}
+
+/** Include reverse hints too. Each rule can have a different shortlist. */
+export function similarMergeCandidates(rule: OwnerRule, rules: readonly OwnerRule[]) {
+  const hints = new Map(rule.similarTo?.map((hint) => [hint.ruleId, hint]))
+  return rules.flatMap((other) => {
+    if (!canMergeRules(rule, other)) return []
+    const hint = hints.get(other.id) ?? other.similarTo?.find((hint) => hint.ruleId === rule.id)
+    return hint ? [{ other, score: hint.score, semantic: !!hint.semantic }] : []
+  }).sort((a, b) => Number(b.other.status === 'on') - Number(a.other.status === 'on') || Number(b.semantic) - Number(a.semantic) || b.score - a.score)
+}
+
+export function mergedWording(sources: readonly Pick<OwnerRule, 'then'>[]) {
+  const statements = [...new Set(sources.map(({ then }) => then.trim()).filter(Boolean))]
+  // Only collapse verbatim repeated lead clauses at punctuation boundaries.
+  // Avoid guessing which words can be discarded in similar sentences.
+  const prefix = statements[0]?.match(/^([^，。！？]{5,60}，)/u)?.[1]
+  if (prefix && statements.length > 1 && statements.every(line => line.startsWith(prefix) && line.length > prefix.length)) {
+    return prefix + statements.map(line => line.slice(prefix.length).replace(/。$/, '')).join('，') + '。'
+  }
+  return statements.join(' ')
+}
+
+/** The preview and the save use the same selection. Preserve edits and explicit “Use this wording” choices. */
+export function toggleMergeSource(sources: OwnerRule[], target: OwnerRule, then: string, picked: OwnerRule) {
+  const removing = sources.some((entry) => entry.id === picked.id)
+  const next = removing ? sources.filter((entry) => entry.id !== picked.id) : [...sources, picked]
+  if (!next.length || next.length > 20 || (!removing && !canMergeRules(target, picked))) return null
+  return {
+    mergeSourceIds: next.map((entry) => entry.id),
+    mergeIntoId: removing && picked.id === target.id ? next[0].id : target.id,
+    then: then === mergedWording(sources) ? mergedWording(next) : removing ? then : mergedWording([{ then }, picked]),
+  }
+}
+
+/** Present one review per cluster. Require a direct link to the seed, so A≈B≈C
+ * alone does not imply A≈C. The editor still allows picking a subset. */
+export function activeMergeGroups(rules: readonly OwnerRule[]) {
+  const active = rules.filter(rule => rule.status === 'on')
+  const seeds = active.map(rule => ({ rule, matches: similarMergeCandidates(rule, active) }))
+    .sort((a, b) => b.matches.length - a.matches.length || b.rule.timesSeen - a.rule.timesSeen)
+  const used = new Set<string>()
+  const groups: OwnerRule[][] = []
+  for (const { rule, matches } of seeds) {
+    if (used.has(rule.id)) continue
+    const sources = [rule, ...matches.map(match => match.other).filter(other => !used.has(other.id)).slice(0, 19)]
+    if (sources.length < 2) continue
+    groups.push(sources)
+    for (const source of sources) used.add(source.id)
+  }
+  return groups
 }
