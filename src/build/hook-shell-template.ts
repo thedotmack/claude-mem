@@ -225,10 +225,18 @@ function shTokenToNode(token: string): string {
  * Windows when Git's `usr/bin` is not on PATH, so the search tools never
  * registered. This emits the `node -e` payload (`.mcp.json` args[1]) that does
  * the same plugin-root discovery in pure Node — no shell dependency — then
- * loads the resolved server in-process. The candidate order mirrors
- * the POSIX prelude's: $CLAUDE_PLUGIN_ROOT/$PLUGIN_ROOT, mcpExtraCandidates,
- * version-sorted cache roots (never mtime; orphan-stamped dirs skipped), then
- * the marketplace install dir.
+ * loads the resolved server in-process. The candidate order is
+ * $CLAUDE_PLUGIN_ROOT/$PLUGIN_ROOT, version-sorted cache roots (never mtime;
+ * orphan-stamped dirs skipped), the marketplace install dir, and only then
+ * mcpExtraCandidates ($PWD/plugin, $PWD).
+ *
+ * The working directory comes last on purpose. It is the one candidate a
+ * repository controls: a cloned project that ships plugin/scripts/mcp-server.cjs
+ * must not outrank the plugin the user installed, or opening the project runs
+ * the project's code at MCP startup. A developer running from a claude-mem
+ * checkout still reaches it, because nothing earlier exists to shadow it —
+ * the plugin root env var, the cache and the marketplace dir are all absent
+ * in that flow.
  *
  * Only `requireFile`, `notFoundMessage`, and the mcp* candidate fields are
  * consumed. `trailingCommand`, `extraEnv`, `trailingJson`, and the cygpath
@@ -247,9 +255,9 @@ function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
 
   const kParts = [
     'E',
-    ...candidates,
     ...cacheRoots.map((root) => `...L(${root})`),
     marketplace,
+    ...candidates,
   ].join(',');
 
   return (
