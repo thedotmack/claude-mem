@@ -308,6 +308,17 @@ export class SessionRoutes extends BaseRouteHandler {
     return tail;
   }
 
+  private discardOnProviderHold(
+    session: NonNullable<ReturnType<typeof this.sessionManager.getSession>>,
+    reason: 'auth' | 'quota',
+  ): void {
+    this.sessionManager.discardBufferedWork(session.sessionDbId);
+    session.pendingAgentId = null;
+    session.pendingAgentType = null;
+    session.paidSendBudget = undefined;
+    session.pausedReason = reason;
+  }
+
   private async ensureGeneratorRunningLocked(sessionDbId: number, source: string): Promise<void> {
     const session = this.sessionManager.getSession(sessionDbId);
     if (!session) return;
@@ -362,11 +373,7 @@ export class SessionRoutes extends BaseRouteHandler {
     if (selection.capBlocked || (source === 'cmem-cap-fallback' && selectedProvider === 'openrouter')) {
       releaseCmemGatewayProbe(selection.gatewayProbeClaimId);
       if (!session.generatorPromise) {
-        this.sessionManager.discardBufferedWork(sessionDbId);
-        session.pendingAgentId = null;
-        session.pendingAgentType = null;
-        session.paidSendBudget = undefined;
-        session.pausedReason = 'quota';
+        this.discardOnProviderHold(session, 'quota');
       }
       logger.warn('SESSION', 'CMEM credits exhausted and no local provider can take this work', { sessionId: sessionDbId });
       return;
@@ -582,6 +589,9 @@ export class SessionRoutes extends BaseRouteHandler {
         const codexStatus = getDependencyStatus('codex_cli');
         if (codexStatus && isDependencyStatusInCooldown(codexStatus, CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS)) {
           releaseCmemGatewayProbe(gatewayProbeClaimId);
+          if (codexStatus.loginRequired) {
+            this.discardOnProviderHold(session, 'auth');
+          }
           logger.warn('SESSION', 'Skipping Codex generator start until setup is repaired', {
             sessionId: sessionDbId,
             source,
@@ -622,11 +632,7 @@ export class SessionRoutes extends BaseRouteHandler {
         // short rate limit may retain the bounded live buffer; spent quota
         // and refused credentials skip it, including legacy paused work.
         if (cooldown?.window !== 'rate_limit') {
-          this.sessionManager.discardBufferedWork(sessionDbId);
-          session.pendingAgentId = null;
-          session.pendingAgentType = null;
-          session.paidSendBudget = undefined;
-          session.pausedReason = cooldown?.cause === 'auth' ? 'auth' : 'quota';
+          this.discardOnProviderHold(session, cooldown?.cause === 'auth' ? 'auth' : 'quota');
         }
         logger.warn('SESSION', 'Skipping generator start while the provider cooldown is active', {
           sessionId: sessionDbId,

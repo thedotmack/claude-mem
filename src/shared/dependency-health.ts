@@ -51,6 +51,8 @@ export interface DependencyStatus {
    */
   executablePath?: string;
   executableFingerprint?: string;
+  /** A Codex login hold must discard live inputs throughout the recheck window. */
+  loginRequired?: boolean;
 }
 
 export const CLAUDE_CLI_SETUP_RECHECK_COOLDOWN_MS = 30_000;
@@ -161,8 +163,14 @@ export function recordClaudeSetupRequired(error: { message: string; code?: strin
  * or effort Codex does not serve, an isolation it cannot attest); the install
  * and login steps cover the rest.
  */
-export function recordCodexCliSetupRequired(message: string, remediation: string = CODEX_CLI_SETUP_REMEDIATION): DependencyStatus {
-  return recordDependencyStatus('codex_cli', 'setup_required', message, remediation);
+export function recordCodexCliSetupRequired(
+  message: string,
+  remediation: string = CODEX_CLI_SETUP_REMEDIATION,
+  loginRequired = false,
+): DependencyStatus {
+  const status = recordDependencyStatus('codex_cli', 'setup_required', message, remediation);
+  if (loginRequired) status.loginRequired = true;
+  return status;
 }
 
 export function recordUvxVectorSearchUnavailable(message: string): DependencyStatus {
