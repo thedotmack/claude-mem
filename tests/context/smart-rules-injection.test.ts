@@ -141,16 +141,16 @@ describe('Smart two-tier rule injection (Layer 1 static + Layer 2 dynamic)', () 
     const dedup = new SessionRuleDedupStore();
     const staticIds = new Set(renderStaticRulesSection(rules, ['sample-app']).injectedRuleIds);
 
-    const turn1Exclude = new Set([...staticIds, ...dedup.getInjected('sess-1')]);
+    const turn1Exclude = new Set([...staticIds, ...dedup.getInjected('sess-1', rules)]);
     const turn1 = matchDynamicRules(rules, '帮我写本周项目周报和 PPT 汇报', {
       projects: ['sample-app'],
       excludeRuleIds: turn1Exclude,
     });
     expect(turn1.matched.length).toBeGreaterThanOrEqual(2);
-    dedup.markInjected('sess-1', turn1.matched.map((m) => m.rule.ruleId));
+    dedup.markInjected('sess-1', turn1.matched.map((m) => m.rule));
 
     // Same prompt in same session must not re-inject the same rules.
-    const turn2Exclude = new Set([...staticIds, ...dedup.getInjected('sess-1')]);
+    const turn2Exclude = new Set([...staticIds, ...dedup.getInjected('sess-1', rules)]);
     const turn2 = matchDynamicRules(rules, '继续完善这份项目周报和 PPT 汇报', {
       projects: ['sample-app'],
       excludeRuleIds: turn2Exclude,
@@ -158,7 +158,7 @@ describe('Smart two-tier rule injection (Layer 1 static + Layer 2 dynamic)', () 
     expect(turn2.matched).toHaveLength(0);
 
     // Different session gets the rules fresh.
-    const otherSessionExclude = new Set([...staticIds, ...dedup.getInjected('sess-2')]);
+    const otherSessionExclude = new Set([...staticIds, ...dedup.getInjected('sess-2', rules)]);
     const otherSession = matchDynamicRules(rules, '帮我写本周项目周报', {
       projects: ['sample-app'],
       excludeRuleIds: otherSessionExclude,
@@ -224,4 +224,18 @@ it('injects an applicable action once, without suppressing a later independent f
   expect(matchDynamicRules(rules, '', { projects, files, excludeRuleIds: new Set(injectedRuleIds) }).matched).toHaveLength(0);
   expect(matchDynamicRules(rules, '', { projects, files }).matched).toHaveLength(1);
   expect(matchDynamicRules(rules, '', { projects, files, excludeRuleIds: new Set(['ui']) }).matched[0].rule.ruleId).toBe('css');
+});
+
+it('reinjects an edited action or trigger once per revision in the same session', () => {
+  const store = new SessionRuleDedupStore();
+  const original = makeRule({ ruleId: 'same', when: 'files: src/**', then: 'Check formatting.' });
+  const edit = { ...original, then: 'Check types.' };
+  const moved = { ...edit, when: 'files: lib/**' };
+  store.markInjected('session', [original]);
+  expect(store.getInjected('session', [original]).has('same')).toBe(true);
+  expect(store.getInjected('session', [edit]).has('same')).toBe(false);
+  store.markInjected('session', [edit]);
+  expect(store.getInjected('session', [moved]).has('same')).toBe(false);
+  expect(store.getInjected('session', [original]).has('same')).toBe(false);
+  expect(store.getInjected('session', [edit]).has('same')).toBe(true);
 });

@@ -135,7 +135,7 @@ export function withoutLoadedStaticRules(contextText: string, paths: RulesImport
   if (!contextText.includes('## Active User Rules (standing)')) return contextText;
   if (!rulesAndToolsLoadedByClaudeCode(paths)) return contextText;
   return contextText
-    .replace(/(?:^|\n)## Active User Rules \(standing\)\n(?:- .*\n?)*/g, '\n')
+    .replace(/(?:^|\n)## Active User Rules \(standing\)\n(?:(?:- |  ).*\n?)*/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

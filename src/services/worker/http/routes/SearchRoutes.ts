@@ -682,7 +682,11 @@ export class SearchRoutes extends BaseRouteHandler {
         const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
         const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
         const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
-        rulesSection = renderStaticRulesSection(activeRules, projects, {
+        // Timeline projects can span every repository. Only checkout aliases
+        // authorize project instructions. Legacy requests may name one project.
+        const ruleProjects = request.cwd?.trim() ? getProjectContext(request.cwd).allProjects
+          : projects.length === 1 ? projects : [];
+        rulesSection = renderStaticRulesSection(activeRules, ruleProjects, {
           maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : DEFAULT_STATIC_RULES_MAX_CHARS,
           maxCount: Number.isFinite(maxCount) && maxCount > 0 ? maxCount : DEFAULT_STATIC_RULES_MAX_COUNT,
         }).section;
@@ -895,7 +899,7 @@ export class SearchRoutes extends BaseRouteHandler {
       }
       const checkout = getProjectContextWithRoot(hostCwd);
       repoRoot = checkout.repoRoot ?? hostCwd;
-      if (!projects.length) projects = checkout.context.allProjects;
+      projects = checkout.context.allProjects;
     }
     if (projects.length === 0 && project) projects = [project];
 
@@ -907,7 +911,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
 
     const sessionId = typeof req.body?.sessionId === 'string' && req.body.sessionId.trim() ? req.body.sessionId.trim() : undefined;
-    const excludeRuleIds = this.ruleDedupStore.getInjected(sessionId);
+    const excludeRuleIds = this.ruleDedupStore.getInjected(sessionId, activeRules);
     if (req.body?.skipStaticExclusion !== true) {
       const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
       const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
@@ -925,7 +929,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
     const result = matchDynamicRules(activeRules, query, { projects, excludeRuleIds, limit, minScore, files, cwd: hostCwd, repoRoot });
     const matchedRuleIds = result.matched.map(entry => entry.rule.ruleId);
-    this.ruleDedupStore.markInjected(sessionId, matchedRuleIds);
+    this.ruleDedupStore.markInjected(sessionId, result.matched.map(entry => entry.rule));
 
     res.json({
       context: result.section,

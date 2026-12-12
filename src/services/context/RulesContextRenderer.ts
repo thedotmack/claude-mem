@@ -10,6 +10,7 @@
  *   against the current user prompt using fast bilingual (CJK + Latin) anchor/n-gram scoring,
  *   deduplicated per session so a triggered rule is injected once when it becomes relevant.
  */
+import { createHash } from 'node:crypto';
 import { filePatterns, ruleActionKey } from '../work-view/rule-files.mjs';
 import { matchesRuleFile, ruleFiles, type RuleFileContext } from './RuleFileMatcher.js';
 import type { Database } from 'bun:sqlite';
@@ -140,7 +141,9 @@ export function renderStaticRulesSection(
     if (seen.has(key)) continue;
     seen.add(key);
     const prefix = rule.scopeTier === 'project' ? `[In ${rule.scopeName}] ` : '';
-    const line = `- ${prefix}${rule.then.trim()}`;
+    // Indent every continuation so the hook can remove the complete
+    // generated block without consuming the timeline.
+    const line = ('- ' + prefix + rule.then.trim()).replace(/\r\n?|\n/g, '\n  ');
     if (injectedRuleIds.length >= maxCount || charCount + 1 + line.length > maxChars) {
       overflowRuleIds.push(rule.ruleId);
       continue;
@@ -356,12 +359,18 @@ export function matchDynamicRules(
   return { section: lines.join('\n'), matched };
 }
 
+function injectionVersion(rule: SavedRule): string {
+  return createHash('sha256').update(JSON.stringify([
+    rule.scopeTier, rule.scopeName, rule.when, rule.then, rule.savedAt,
+  ])).digest('hex');
+}
+
 /**
  * Bounded per-session dedup store so a dynamically matched rule is injected once
  * per session instead of repeating on every follow-up turn.
  */
 export class SessionRuleDedupStore {
-  private readonly sessions = new Map<string, { ruleIds: Set<string>; lastUsedAt: number }>();
+  private readonly sessions = new Map<string, { versions: Map<string, string>; lastUsedAt: number }>();
   private readonly ttlMs: number;
   private readonly maxSessions: number;
 
@@ -370,7 +379,7 @@ export class SessionRuleDedupStore {
     this.maxSessions = options.maxSessions ?? 500;
   }
 
-  getInjected(sessionId: string | undefined, now: number = Date.now()): Set<string> {
+  getInjected(sessionId: string | undefined, rules: readonly SavedRule[], now: number = Date.now()): Set<string> {
     if (!sessionId) return new Set();
     const entry = this.sessions.get(sessionId);
     if (!entry) return new Set();
@@ -379,19 +388,20 @@ export class SessionRuleDedupStore {
       return new Set();
     }
     entry.lastUsedAt = now;
-    return new Set(entry.ruleIds);
+    return new Set(rules.filter(rule => entry.versions.has(rule.ruleId) &&
+      entry.versions.get(rule.ruleId) === injectionVersion(rule)).map(rule => rule.ruleId));
   }
 
-  markInjected(sessionId: string | undefined, ruleIds: readonly string[], now: number = Date.now()): void {
-    if (!sessionId || ruleIds.length === 0) return;
+  markInjected(sessionId: string | undefined, rules: readonly SavedRule[], now: number = Date.now()): void {
+    if (!sessionId || rules.length === 0) return;
     let entry = this.sessions.get(sessionId);
     if (!entry) {
       this.evictIfNeeded(now);
-      entry = { ruleIds: new Set(), lastUsedAt: now };
+      entry = { versions: new Map(), lastUsedAt: now };
       this.sessions.set(sessionId, entry);
     }
     entry.lastUsedAt = now;
-    for (const id of ruleIds) entry.ruleIds.add(id);
+    for (const rule of rules) entry.versions.set(rule.ruleId, injectionVersion(rule));
   }
 
   clear(): void {
