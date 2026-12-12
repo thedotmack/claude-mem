@@ -76,6 +76,8 @@ export interface OwnerRule {
   status: RuleStatus
   /** The rule now in force in its place, and when it was replaced (null when not recorded, as RuleQuote's `at`). */
   replacedBy?: { ruleId: string; at: string | null; atIso?: string }
+  mergeVersion?: string
+  similarTo?: WorkViewRule['similarTo']
   records: RuleRecord[]
 }
 
@@ -175,7 +177,11 @@ export const SAMPLE_OWNER_RULES: OwnerRule[] = [
 ]
 
 /** What the last learning run (request-progress) read and found. */
-export interface RulesLearning { preferencesFound: number; newSuggestions: number; reviewsRead: number }
+export interface RulesLearning {
+  preferencesFound: number; newSuggestions: number; reviewsRead: number
+  /** Suggestions held back because they read like a rule the owner rejected, each with that rule's words. */
+  closeToRejected?: { ruleId: string; when: string; then: string; rejectedRuleId: string; rejectedThen: string }[]
+}
 export const SAMPLE_RULES_LEARNING: RulesLearning = { preferencesFound: 14, newSuggestions: 3, reviewsRead: 23 }
 
 /** The file agents load: approved rules only. `loadedInClaudeCode`: the user-level CLAUDE.md (`instructionsPath`) imports it. */
@@ -184,8 +190,11 @@ export interface RulesFile { path: string; instructionsPath?: string; approvedCo
 /** One saved change to My Rules (POST /api/work-view/rules). */
 export interface RuleDraft { scopeTier: RuleTier; scopeName: string; when: string; then: string }
 export interface RuleChange {
-  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion'
+  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion' | 'merge'
   ruleId?: string
+  sourceRuleIds?: string[]
+  sourceVersions?: string[]
+  intoRuleId?: string
   rule?: RuleDraft
   /** Version shown when an editor opened. Checked by the UI transport before posting the draft. */
   expectedRuleVersion?: string | null

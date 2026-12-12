@@ -20,6 +20,7 @@ import { fileEditHandler } from './file-edit.js';
 import { fileContextHandler } from './file-context.js';
 import { postCompactHandler } from './post-compact.js';
 import { subagentContextHandler } from './subagent-context.js';
+import { toolResultPreviewHandler } from './tool-result-preview.js';
 
 export type EventType =
   | 'context'
@@ -33,7 +34,8 @@ export type EventType =
   | 'file-edit'
   | 'file-context'
   | 'post-compact'
-  | 'subagent-context';
+  | 'subagent-context'
+  | 'tool-result-preview';
 
 export const sessionInitContextHandler: EventHandler = {
   async execute(input) {
@@ -190,7 +192,8 @@ const handlers: Record<EventType, EventHandler> = {
   'file-edit': fileEditHandler,
   'file-context': fileContextHandler,
   'post-compact': postCompactHandler,
-  'subagent-context': subagentContextHandler
+  'subagent-context': subagentContextHandler,
+  'tool-result-preview': toolResultPreviewHandler
 };
 
 export function getEventHandler(eventType: string): EventHandler {
@@ -217,3 +220,4 @@ export { fileEditHandler } from './file-edit.js';
 export { fileContextHandler } from './file-context.js';
 export { postCompactHandler } from './post-compact.js';
 export { subagentContextHandler } from './subagent-context.js';
+export { toolResultPreviewHandler } from './tool-result-preview.js';

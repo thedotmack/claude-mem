@@ -75,10 +75,11 @@ export interface HookResult {
   suppressOutput?: boolean;
   hookSpecificOutput?: {
     hookEventName: string;
-    additionalContext: string;
+    additionalContext?: string;
     permissionDecision?: 'allow' | 'deny';
     permissionDecisionReason?: string;
     updatedInput?: Record<string, unknown>;
+    updatedToolOutput?: unknown;
   };
   systemMessage?: string;
   decision?: 'block' | 'approve';
