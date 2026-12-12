@@ -347,6 +347,9 @@ The local SQLite migration chain runs in `src/services/sqlite/SessionStore.ts`.
 - Migration 006: FTS5 virtual tables and triggers
 - Migration 007-010: Various improvements and user prompts table
 - Migration 051: `tool_uses` durable raw tool I/O index
+- Migration 078: Recovers original project destinations from historical chat
+  import receipts. Its `json_extract` calls work with the system SQLite 3.37
+  library that Bun uses on macOS Monterey.
 - Migration 079: Removes the legacy `observations.type` constraint and carries
   the `AUTOINCREMENT` counter through the rebuild so future saves cannot reuse
   a deleted observation ID.
