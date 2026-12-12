@@ -210,7 +210,7 @@ const spawnSyncSpy = spyOn(childProcess, 'spawnSync').mockImplementation(((comma
 
 // Loopback to the fixture worker is real. Signup and account pairing are recorded locally.
 const realFetch = globalThis.fetch;
-const { CMEM_INSTALLER_OAUTH_START_URL, CMEM_INSTALLER_OAUTH_POLL_URL } = await import('../../src/npx-cli/cmem-pro-costs.js');
+const { CMEM_INSTALLER_OAUTH_START_URL, CMEM_INSTALLER_OAUTH_POLL_URL, CMEM_PUBLIC_CLOUD_SYNC_OFFER_URL } = await import('../../src/npx-cli/cmem-pro-costs.js');
 const pairingStarts: number[] = [];
 const pairingStartHeaders: Headers[] = [];
 /** What cmem.ai's pairing poll answers next, in order (a 410 is a cancelled or expired checkout). */
@@ -237,6 +237,9 @@ const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (input: an
   if (url === CMEM_INSTALLER_OAUTH_POLL_URL) {
     const answer = pollAnswers.shift() ?? { status: 202, body: { status: 'pending', stage: 'awaiting_checkout' } };
     return Response.json(answer.body, { status: answer.status });
+  }
+  if (url === CMEM_PUBLIC_CLOUD_SYNC_OFFER_URL) {
+    return Response.json({ error: 'unavailable' }, { status: 503 });
   }
   if (url === CMEM_INSTALLER_OAUTH_START_URL) {
     pairingStarts.push(Date.now());

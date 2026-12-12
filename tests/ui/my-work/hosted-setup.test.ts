@@ -13,7 +13,15 @@ const compiled = buildSync({
       import { ScanScreen } from './src/setup/screens/scan-screen';
       import { RevealScreen } from './src/setup/screens/reveal-screen';
       import { InstallScreen } from './src/setup/screens/install-screen';
+      import { FinishSetupScreen } from './src/setup/screens/finish-setup-screen';
+      import { ChoiceScreen } from './src/setup/screens/choice-screen';
+      import { LaunchScreen } from './src/setup/screens/launch-screen';
+      import { WorkspaceScreen } from './src/setup/screens/workspace-screen';
       export const renderReveal = (agents, reveal, extraction, uploadedAgents = null, hostedNotice = null, skipped = false, options = {}) => renderToStaticMarkup(<RevealScreen agents={agents} reveal={reveal} extraction={extraction} uploadedAgents={uploadedAgents} recentPrompts={[]} hostedNotice={hostedNotice} skipped={skipped} onContinue={() => {}} {...options} />);
+      export const renderFinish = (tools) => renderToStaticMarkup(<FinishSetupScreen branch="home" tools={tools} selected={[]} onSelect={() => {}} history={null} importStatus="none" importResult={null} stoppingImport={false} onImport={() => {}} onStopImport={() => {}} onContinue={() => {}} />);
+      export const renderChoice = (branch) => renderToStaticMarkup(<ChoiceScreen branch={branch} onChoose={() => {}} />);
+      export const renderLaunch = () => renderToStaticMarkup(<LaunchScreen tools={[]} onDone={() => {}} />);
+      export const renderWorkspace = () => renderToStaticMarkup(<WorkspaceScreen suggestions={[]} search={async () => []} keepNote={async () => 0} forgetNote={async () => {}} onContinue={() => {}} />);
       export { localSetupSource, EMPTY_SETUP_DATA, setupPending, setupToolsForInstall, toSetupFailure, SetupRequestError, connectionFailureAbove } from './src/setup/setup-data';
       export const renderInstall = (install) => renderToStaticMarkup(<InstallScreen install={install} onInstall={async () => {}} />);
       export { SAMPLE_REQUESTS } from './src/data';
@@ -101,6 +109,30 @@ describe('browser installation', () => {
     const tools = app.setupToolsForInstall(state);
     expect(tools.filter((tool: any) => tool.installed).map((tool: any) => tool.id)).toEqual(['cursor', 'codex-cli']);
     expect(tools.some((tool: any) => tool.id === 'chatgpt')).toBe(true);
+  });
+
+  it('does not say Claude Code is connected when it is not installed', () => {
+    const app = fixture();
+    const state = installState('ready');
+    state.selection = { ...state.catalog.defaults, agents: ['claude-code', 'cursor'], installClaudeCode: false } as any;
+    const tools = app.setupToolsForInstall(state);
+    expect(tools.find((tool: any) => tool.id === 'claude-code').installed).toBe(false);
+    expect(tools.find((tool: any) => tool.id === 'cursor').installed).toBe(true);
+    const html = app.renderFinish(tools);
+    expect(html).not.toMatch(/Claude Code[\s\S]{0,120}Connected/);
+    const installed = installState('ready');
+    installed.selection = { ...installed.catalog.defaults, agents: ['claude-code'], installClaudeCode: true } as any;
+    expect(app.setupToolsForInstall(installed).find((tool: any) => tool.id === 'claude-code').installed).toBe(true);
+  });
+
+  it('shows the free local plan before Cloud Sync and tells the person to return to the terminal', () => {
+    const app = fixture();
+    const choice = app.renderChoice('go');
+    expect(choice).toContain('This computer is free. Cloud Sync is optional.');
+    expect(choice).toContain('Free');
+    expect(choice.indexOf('value="home"')).toBeLessThan(choice.indexOf('value="go"'));
+    expect(app.renderLaunch()).toContain('Return to your terminal. Setup will finish there.');
+    expect(app.renderWorkspace()).toContain('Return to your terminal. Setup will finish there.');
   });
 
   it('shows install failures with an explicit retry and respects environment skill controls', () => {

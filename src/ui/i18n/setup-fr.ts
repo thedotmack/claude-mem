@@ -233,6 +233,7 @@ export const setupFr: Record<string, string> = {
 
   // Step 7: Launch
   'Opening your memory workspace': 'Ouverture de votre espace de mémoire',
+  'Return to your terminal. Setup will finish there.': 'Retournez à votre terminal. L’installation s’y termine.',
   'Bringing your tools and memory together.': 'Rassemblement de vos outils et de votre mémoire.',
 
   // Step 8: Workspace ("What's next?")
@@ -422,6 +423,7 @@ export const setupFr: Record<string, string> = {
   "$0 today. Then $12/month after 30 days. Card required.": "0 $ aujourd’hui, puis 12 $ par mois après 30 jours. Carte bancaire requise.",
   "Try Cloud Sync free for 30 days": "Essayer Cloud Sync gratuitement pendant 30 jours",
   "Choose your memory plan": "Choisissez votre formule de mémoire",
+  'This computer is free. Cloud Sync is optional.': 'Cet ordinateur est gratuit. Cloud Sync est facultatif.',
   "Get annual Cloud Sync for $99": "Souscrire à Cloud Sync pour 99 $ par an",
   "A modern silver desktop computer displaying the CMEM brain mark": "Un ordinateur de bureau argenté moderne affichant le logo CMEM en forme de cerveau",
   "An iPhone displaying a memory feed with project context, decisions, and preferences": "Un iPhone affichant un fil de mémoire avec le contexte des projets, les décisions et les préférences",

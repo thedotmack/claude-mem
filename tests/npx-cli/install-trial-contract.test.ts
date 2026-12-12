@@ -788,6 +788,28 @@ describe('installer trial-ready contract', () => {
     });
   });
 
+  it('reads cloud_sync.trial_ends_at when the older trial.ends_at field is absent', () => {
+    const ready = parseTrialReadyBody({
+      status: 'ready',
+      user_id: 'user_123',
+      setup_token: 'setup_secret',
+      hub_url: 'https://sync.cmem.ai',
+      plan: 'cloud_sync',
+      cloud_sync: { offer_id: 'cloud_sync_monthly', status: 'trialing', trial_ends_at: '2026-12-01T00:00:00.000Z' },
+    });
+    expect(ready?.trialEndsAt).toBe('2026-12-01T00:00:00.000Z');
+    expect(ready?.plan).toBe('cloud_sync');
+    const both = parseTrialReadyBody({
+      status: 'ready',
+      user_id: 'user_123',
+      setup_token: 'setup_secret',
+      hub_url: 'https://sync.cmem.ai',
+      trial: { ends_at: '2026-09-02T12:00:00.000Z' },
+      cloud_sync: { trial_ends_at: '2026-12-01T00:00:00.000Z' },
+    });
+    expect(both?.trialEndsAt).toBe('2026-09-02T12:00:00.000Z');
+  });
+
   it('writes the sync connection and the plan, and no observer settings, for a body without observer credentials', () => {
     const settings = buildTrialReadySettings(parseTrialReadyBody({
       status: 'ready',

@@ -233,6 +233,7 @@ export const setupZh: Record<string, string> = {
 
   // Step 7: Launch
   'Opening your memory workspace': '正在打开您的记忆工作区',
+  'Return to your terminal. Setup will finish there.': '请返回终端。安装将在那里完成。',
   'Bringing your tools and memory together.': '正在将您的工具与记忆整合在一起。',
 
   // Step 8: Workspace ("What's next?")
@@ -422,6 +423,7 @@ export const setupZh: Record<string, string> = {
   "$0 today. Then $12/month after 30 days. Card required.": "今天 $0，30 天后每月 $12。需要银行卡。",
   "Try Cloud Sync free for 30 days": "免费试用 Cloud Sync 30 天",
   "Choose your memory plan": "选择你的记忆方案",
+  'This computer is free. Cloud Sync is optional.': '这台电脑免费。Cloud Sync 是可选项。',
   "Get annual Cloud Sync for $99": "以 $99 订阅年度 Cloud Sync",
   "A modern silver desktop computer displaying the CMEM brain mark": "一台显示 CMEM 大脑标志的现代银色台式电脑",
   "An iPhone displaying a memory feed with project context, decisions, and preferences": "一部显示包含项目上下文、决策和偏好的记忆流的 iPhone",

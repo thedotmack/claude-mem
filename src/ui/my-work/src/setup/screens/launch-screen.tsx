@@ -48,6 +48,7 @@ export function LaunchScreen({ tools, back, onDone }: { tools: SetupTool[]; back
       <div className="page-heading">
         <h1 id="launch-title" tabIndex={-1}>{t('Opening your memory workspace')}</h1>
         <p className="lead" role="status" aria-live="polite">{t('Bringing your tools and memory together.')}</p>
+        <p className="lead" role="status">{t('Return to your terminal. Setup will finish there.')}</p>
       </div>
       <SetupActions back={back}>
         <SetupButton look="outline" onClick={() => doneRef.current()}>{t('Skip')}</SetupButton>

@@ -46,6 +46,18 @@ export const CMEM_INSTALLER_OAUTH_START_URL = `${CMEM_PRO_ORIGIN}/api/installer/
 /** Reads authentication and, after Pro selection, enrollment progress. */
 export const CMEM_INSTALLER_OAUTH_POLL_URL = `${CMEM_PRO_ORIGIN}/api/pro/trial/poll`;
 
+/** Sends a one-time sign-in code. Success is HTTP 200 and status code_sent. */
+export const CMEM_AGENT_SIGNUP_EMAIL_URL = `${CMEM_PRO_ORIGIN}/api/agent/signup/email`;
+
+/** Exchanges that code and binds the pairing. Returns a bearer token to store, never to print. */
+export const CMEM_AGENT_SIGNUP_VERIFY_URL = `${CMEM_PRO_ORIGIN}/api/agent/signup/email/verify`;
+
+/** Starts the no-card Cloud Sync trial. The body is pairing_id, secret, and user_code only. */
+export const CMEM_AGENT_CLOUD_SYNC_TRIAL_URL = `${CMEM_PRO_ORIGIN}/api/agent/cloud-sync/trial`;
+
+/** Public price, trial length, and cancel terms. Copy reads this. It does not hardcode them. */
+export const CMEM_PUBLIC_CLOUD_SYNC_OFFER_URL = `${CMEM_PRO_ORIGIN}/api/public/cloud-sync/offer`;
+
 /** Generic OpenAI-compatible settings used by the CMEM observer. */
 export const CMEM_PRO_BASE_URL = `${CMEM_PRO_ORIGIN}/api/inference/v1`;
 export const CMEM_PRO_MODEL = 'cmem-observer';

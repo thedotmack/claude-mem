@@ -131,6 +131,7 @@ export function WorkspaceScreen({ suggestions, back, search, keepNote, forgetNot
       <div className="page-heading">
         <h1 id="workspace-title" tabIndex={-1}>{t('Hi, I remember stuff so you don’t have to.')}</h1>
         <p className="lead">{t('Everything you’ve done in Claude-Mem is right here at your fingertips.')}</p>
+        <p className="lead" role="status">{t('Return to your terminal. Setup will finish there.')}</p>
       </div>
       <form ref={formRef} className="workspace-search" onSubmit={submit}>
         <label className="workspace-label" htmlFor="workspace-query">{t('Search your memory across projects')}</label>

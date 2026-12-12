@@ -45,9 +45,24 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
   return (
     <section aria-labelledby="choice-title">
       <PageHeading id="choice-title" title={t('Choose your memory plan')} />
+      <p className="lead">{t('This computer is free. Cloud Sync is optional.')}</p>
       <form onSubmit={submit}>
         <fieldset className="memory-cards" disabled={saving}>
           <legend className="sr-only">{t('Choose where to store and access your memory')}</legend>
+          <label className="memory-card">
+            <input className="memory-radio sr-only" type="radio" name="memory-option" value="home" aria-label={t('This computer, free')} checked={selected === 'home'} onChange={() => setSelected('home')} />
+            <span className="memory-card-marks" aria-hidden="true"><span className="radio-mark"><CheckIcon strokeWidth={3} /></span><span className="selected-badge">{t('Selected')}</span></span>
+            <span className="memory-art memory-art-home"><img className="memory-artwork" src={atHome} alt={t('A modern silver desktop computer displaying the CMEM brain mark')} width={840} height={840} loading="eager" decoding="async" /></span>
+            <span className="card-copy">
+              <span className="card-title">{t(BRANCH_NAMES.home)}</span>
+              <span className="card-price">{t('Free')}</span>
+              <span className="card-gets">
+                <span><CheckIcon aria-hidden="true" />{t('Memory stays on this computer')}</span>
+                <span><CheckIcon aria-hidden="true" />{t('Your Claude account writes the memories')}</span>
+                <span><CheckIcon aria-hidden="true" />{t('No claude-mem account needed')}</span>
+              </span>
+            </span>
+          </label>
           <label className="memory-card is-go">
             <input className="memory-radio sr-only" type="radio" name="memory-option" value="go" aria-label={t(alreadyPro ? 'Cloud Sync, existing plan' : offer === 'cloud_sync_annual' ? 'Cloud Sync, annual' : 'Cloud Sync, monthly trial')} checked={selected === 'go'} onChange={() => setSelected('go')} />
             <span className="memory-card-marks" aria-hidden="true"><span className="radio-mark"><CheckIcon strokeWidth={3} /></span><span className="selected-badge">{t('Selected')}</span></span>
@@ -66,20 +81,6 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
                 <span><CheckIcon aria-hidden="true" />{t('Your memory on every device')}</span>
                 <span><CheckIcon aria-hidden="true" />{goTools}</span>
                 <span><CheckIcon aria-hidden="true" />{t('Keep your existing memory provider')}</span>
-              </span>
-            </span>
-          </label>
-          <label className="memory-card">
-            <input className="memory-radio sr-only" type="radio" name="memory-option" value="home" aria-label={t('This computer, free')} checked={selected === 'home'} onChange={() => setSelected('home')} />
-            <span className="memory-card-marks" aria-hidden="true"><span className="radio-mark"><CheckIcon strokeWidth={3} /></span><span className="selected-badge">{t('Selected')}</span></span>
-            <span className="memory-art memory-art-home"><img className="memory-artwork" src={atHome} alt={t('A modern silver desktop computer displaying the CMEM brain mark')} width={840} height={840} loading="eager" decoding="async" /></span>
-            <span className="card-copy">
-              <span className="card-title">{t(BRANCH_NAMES.home)}</span>
-              <span className="card-price">{t('Free')}</span>
-              <span className="card-gets">
-                <span><CheckIcon aria-hidden="true" />{t('Memory stays on this computer')}</span>
-                <span><CheckIcon aria-hidden="true" />{t('Your Claude account writes the memories')}</span>
-                <span><CheckIcon aria-hidden="true" />{t('No claude-mem account needed')}</span>
               </span>
             </span>
           </label>
