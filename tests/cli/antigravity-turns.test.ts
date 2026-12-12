@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { getProjectContext } from '../../src/utils/project-name.js';
 import {
   antigravityCliAdapter,
   inspectAntigravityTurn,
@@ -212,7 +213,8 @@ describe('PreInvocation file rules', () => {
       path: '/api/sessions/native-prompt-capability', method: 'GET', body: undefined, timeoutMs: expect.any(Number),
     }, {
       path: '/api/context/rules', method: 'POST',
-      body: { q: '', files: [absoluteFile], cwd: workspace, sessionId: 'conv-1' },
+      body: { q: '', files: [absoluteFile], cwd: workspace, sessionId: 'conv-1',
+        project: getProjectContext(workspace).primary, projects: getProjectContext(workspace).allProjects },
       timeoutMs: expect.any(Number),
     }]);
     expect(calls[0].timeoutMs).toBeLessThanOrEqual(1200);
@@ -248,7 +250,8 @@ describe('PreInvocation file rules', () => {
       tool_calls: files.map(Path => ({ name: 'view_file', args: { Path } })),
     });
     expect(calls).toHaveLength(2);
-    expect(calls[1].body).toEqual({ q: '', files: files.slice(0, 32), cwd: workspace, sessionId: 'conv-1' });
+    expect(calls[1].body).toEqual({ q: '', files: files.slice(0, 32), cwd: workspace, sessionId: 'conv-1',
+        project: getProjectContext(workspace).primary, projects: getProjectContext(workspace).allProjects });
     expect(calls[0].timeoutMs).toBeLessThanOrEqual(2000);
     expect(antigravityCliAdapter.formatOutput(result)).toEqual({ injectSteps: [{ ephemeralMessage: 'Rule' }] });
   });

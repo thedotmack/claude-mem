@@ -138,6 +138,16 @@ describe('SearchRoutes Welcome Hint', () => {
       expect(input.projects).toEqual(projects);
       expect(input.rulesSection).toContain('Use instructions for ' + project);
       expect(input.rulesSection).not.toContain('unrelated');
+
+      const remote = join(cwd, 'missing', 'unrelated');
+      for (const scope of [projects, [project]]) {
+        generateContextStub.mockClear();
+        await handler({ query: { projects: scope.join(','), cwd: remote } } as any, createMockRes() as any);
+        await new Promise(resolve => setImmediate(resolve));
+        const request = (generateContextStub.mock.calls[0] as unknown[])[0] as { rulesSection: string };
+        expect(request.rulesSection).not.toContain('unrelated');
+        if (scope.length === 1) expect(request.rulesSection).toContain('Use instructions for ' + project);
+      }
     } finally {
       db.close();
       rmSync(cwd, { recursive: true, force: true });

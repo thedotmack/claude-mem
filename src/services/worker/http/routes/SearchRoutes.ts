@@ -152,7 +152,18 @@ const semanticContextSchema = z.object({
   budgetMs: z.number().int().nonnegative().max(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX).optional(),
 }).passthrough();
 
+// A remote checkout root is a lexical anchor for files only. Never use it
+// for filesystem access or let an unrelated root reinterpret the paths.
+function clientRuleRoot(cwd: string, root?: string): string {
+  if (!root) return cwd;
+  const paths = /^[a-z]:[\\/]/i.test(cwd) ? path.win32 : path.posix;
+  if (!paths.isAbsolute(root) || !paths.isAbsolute(cwd)) return cwd;
+  const relative = paths.relative(root, cwd);
+  return relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative) ? cwd : root;
+}
+
 const dynamicRulesContextSchema = z.object({
+  repoRoot: z.string().optional(),
   q: z.string().optional(),
   files: z.array(z.string().max(1024)).max(32).optional(),
   project: z.string().optional(),
@@ -684,7 +695,8 @@ export class SearchRoutes extends BaseRouteHandler {
         const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
         // Timeline projects can span every repository. Only checkout aliases
         // authorize project instructions. Legacy requests may name one project.
-        const ruleProjects = request.cwd?.trim() ? getProjectContext(request.cwd).allProjects
+        const ruleProjects = request.cwd?.trim() && fs.existsSync(request.cwd)
+          ? getProjectContext(request.cwd).allProjects
           : projects.length === 1 ? projects : [];
         rulesSection = renderStaticRulesSection(activeRules, ruleProjects, {
           maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : DEFAULT_STATIC_RULES_MAX_CHARS,
@@ -897,9 +909,19 @@ export class SearchRoutes extends BaseRouteHandler {
         res.json({ context: '', count: 0, matchedRuleIds: [] });
         return;
       }
-      const checkout = getProjectContextWithRoot(hostCwd);
-      repoRoot = checkout.repoRoot ?? hostCwd;
-      projects = checkout.context.allProjects;
+      // This POST carries the hook's checkout keys, never the SessionStart
+      // timeline. A remote worker cannot infer those keys from a missing cwd.
+      if (fs.existsSync(hostCwd)) {
+        const checkout = getProjectContextWithRoot(hostCwd);
+        repoRoot = checkout.repoRoot ?? hostCwd;
+        projects = checkout.context.allProjects;
+      } else {
+        repoRoot = clientRuleRoot(hostCwd, req.body?.repoRoot);
+        // Hooks identify their primary key together with its checkout aliases.
+        // A bare multi-project list could be a memory timeline, not a checkout.
+        if (projects.length > 1 && !project) projects = [];
+        if (project && !projects.includes(project)) projects = [project];
+      }
     }
     if (projects.length === 0 && project) projects = [project];
 

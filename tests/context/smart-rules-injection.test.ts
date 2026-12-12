@@ -239,3 +239,55 @@ it('reinjects an edited action or trigger once per revision in the same session'
   expect(store.getInjected('session', [original]).has('same')).toBe(false);
   expect(store.getInjected('session', [edit]).has('same')).toBe(true);
 });
+
+it('preserves remote checkout keys and file roots without overriding local checkout isolation', async () => {
+  const { Database } = await import('bun:sqlite');
+  const { default: express } = await import('express');
+  const { SearchRoutes } = await import('../../src/services/worker/http/routes/SearchRoutes.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { getProjectContext } = await import('../../src/utils/project-name.js');
+  const local = mkdtempSync(join(tmpdir(), 'rule-worker-'));
+  const root = join(local, 'client-only', 'web');
+  const cwd = join(root, 'src');
+  const db = new Database(':memory:');
+  const app = express();
+  app.use(express.json());
+  new SearchRoutes({ getSessionStore: () => ({ db, getLocalSyncDeviceId: () => '' }) } as any).setupRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  try {
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test port');
+    const lookup = async (body: object) => {
+      const response = await fetch('http://127.0.0.1:' + address.port + '/api/context/rules', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()).matchedRuleIds.sort();
+    };
+    db.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+    for (const [key, name, when] of [
+      ['web', 'org/web', 'files: **'], ['alias', 'old/web', 'files: src/**'],
+      ['wrong', 'src', 'files: **'], ['local', getProjectContext(local).primary, 'files: **'],
+    ]) {
+      db.prepare("INSERT INTO work_state_entries(project,list_name,fields,created_at_epoch) VALUES ('home','my-rules',?,1)").run(JSON.stringify({
+        task: 'Rule: own_' + key, rule_id: 'own_' + key, status: 'on', set_by: 'owner', scope_tier: 'project',
+        scope_name: name, when, then: 'Check ' + key,
+      }));
+    }
+    const client = { cwd, project: 'org/web', projects: ['old/web', 'org/web'], files: ['card.ts'] };
+    expect(await lookup({ cwd, project: 'org/web', q: 'Review card.ts' })).toEqual(['own_web']);
+    expect(await lookup({ ...client, repoRoot: root })).toEqual(['own_alias', 'own_web']);
+    expect(await lookup({ cwd, projects: ['org/web'], files: ['card.ts'] })).toEqual(['own_web']);
+    expect(await lookup({ cwd, projects: ['org/web', 'unrelated'], files: ['card.ts'] })).toEqual([]);
+    expect(await lookup({ ...client, repoRoot: join(local, 'elsewhere') })).toEqual(['own_web']);
+    expect(await lookup({ ...client, cwd: local, repoRoot: root })).toEqual(['own_local']);
+    expect(await lookup({ ...client, repoRoot: root, files: ['../../outside.ts'] })).toEqual([]);
+  } finally {
+    server.close();
+    db.close();
+    rmSync(local, { recursive: true, force: true });
+  }
+});

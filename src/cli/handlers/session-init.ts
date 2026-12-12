@@ -10,7 +10,7 @@ import {
   consumeWorkerOutageNotice as defaultConsumeWorkerOutageNotice,
   type WorkerFallbackOptions,
 } from '../../shared/worker-utils.js';
-import { getProjectContext, getProjectContextWithRoot } from '../../utils/project-name.js';
+import { getProjectContextWithRoot } from '../../utils/project-name.js';
 import { logger } from '../../utils/logger.js';
 import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { shouldTrackProject as defaultShouldTrackProject } from '../../shared/should-track-project.js';
@@ -148,6 +148,7 @@ function smartRulesEnabled(mode: string | undefined): boolean {
 }
 
 interface RulesQuery {
+  repoRoot?: string;
   q: string;
   cwd: string;
   sessionId: string;
@@ -187,7 +188,7 @@ async function antigravityFileRules(cwd: string, sessionId: string, paths: unkno
     const startedAt = Date.now();
     const settings = dependencies.loadFromFileOnce();
     if (!smartRulesEnabled(settings.CLAUDE_MEM_RULES_INJECT_MODE)) return '';
-    const { repoRoot } = getProjectContextWithRoot(cwd);
+    const { context, repoRoot } = getProjectContextWithRoot(cwd);
     // Check containment locally before sending paths. Keep the original spelling
     // so a worker resolving relative paths from a nested cwd does so only once.
     const files = paths.slice(0, 32).filter((file): file is string =>
@@ -196,7 +197,9 @@ async function antigravityFileRules(cwd: string, sessionId: string, paths: unkno
     if (!files.length) return '';
     const budgetMs = remainingSessionInitTimeoutMs(startedAt,
       Math.min(DYNAMIC_RULES_TIMEOUT_MS, dependencies.getSessionInitRequestTimeoutMs()));
-    return fetchDynamicRules({ q: '', files, cwd, sessionId }, budgetMs);
+    return fetchDynamicRules({
+      q: '', files, cwd, sessionId, project: context.primary, projects: context.allProjects, repoRoot: repoRoot ?? undefined,
+    }, budgetMs);
   } catch {
     // A failed project lookup must not discard the file timeline.
     return '';
@@ -320,7 +323,7 @@ const sessionInit = {
     const effectivePrompt = submittedPrompt ?? rawPrompt;
     const prompt = (!effectivePrompt || !effectivePrompt.trim()) ? '[media prompt]' : effectivePrompt;
 
-    const projectContext = getProjectContext(cwd);
+    const { context: projectContext, repoRoot } = getProjectContextWithRoot(cwd);
     const project = projectContext.primary;
     const platformSource = normalizePlatformSource(input.platform);
     const settings = dependencies.loadFromFileOnce();
@@ -478,7 +481,7 @@ const sessionInit = {
       const q = stripMemoryTags(prompt);
       if (q.length >= 2) {
         const rules = await fetchDynamicRules(
-          { q, cwd, project, projects: projectContext.allProjects, sessionId },
+          { q, cwd, project, projects: projectContext.allProjects, sessionId, repoRoot: repoRoot ?? undefined },
           remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
         );
         if (rules) contextSections.push(rules);
