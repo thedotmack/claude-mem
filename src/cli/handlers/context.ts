@@ -250,6 +250,92 @@ export function sessionStartBodyRoom(notices: string, limit: number = CONTEXT_OU
   return Math.max(0, limit - notices.length - (notices ? 2 : 0));
 }
 
+/** Predict model-bound notices without dispatching messages or marking them as shown. */
+function readSessionStartNotices(
+  input: NormalizedHookInput,
+  settings: ReturnType<typeof loadFromFileOnce>,
+  runtime: ReturnType<typeof resolveRuntimeContext>['runtime'],
+  port: number,
+) {
+  let onboardingNotice: string | null = null;
+  if (runtime === 'worker') {
+    try {
+      onboardingNotice = pendingSetupNotice(readSetupState(), getViewerBaseUrl(port));
+    } catch (error) {
+      logger.debug('HOOK', 'Could not read pending onboarding', { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const pendingMessage = onboardingNotice ? undefined : nextClaudeMemMessage(input, settings);
+  const messageText = pendingMessage ? formatClaudeMemMessage(pendingMessage) : '';
+  const notices: string[] = [];
+  if (onboardingNotice) notices.push(onboardingNotice);
+
+  // Issue #2215: surface stale OAuth token marker as a session-start hint.
+  // Marker is written by EnvManager.buildIsolatedEnvWithFreshOAuth() when
+  // a previous worker spawn detected an expired keychain entry.
+  // Other observer providers do not use Claude credentials. Keep the hint
+  // for a configured Claude route, including the gateway's active fallback.
+  // Any source can be mapped to its own provider, so a mapped route counts
+  // like the global one: a mapped gateway is memory's provider for its
+  // sessions, and its expiry notice below must still reach the user.
+  const mappedProviders = providersMappedBySource(settings.CLAUDE_MEM_PROVIDER_BY_SOURCE);
+  const gatewayRole = cmemGatewayRole(
+    mappedProviders.includes('openrouter') ? { ...settings, CLAUDE_MEM_PROVIDER: 'openrouter' } : settings,
+  );
+  // Empty is the default fallback, the Anthropic plan (provider-dispatch's readQuotaFallbackProvider).
+  const fallbackSetting = String(settings.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER ?? '').trim();
+  const usesClaudeCredentials = (settings.CLAUDE_MEM_PROVIDER || 'claude') === 'claude'
+    || mappedProviders.includes('claude')
+    || fallbackSetting === 'claude' || fallbackSetting === ''
+    || (gatewayRole === 'primary' && Boolean(settings.CLAUDE_MEM_PRO_FALLBACK_AT));
+  const staleReason = usesClaudeCredentials ? readStaleMarker() : null;
+  if (staleReason) {
+    // The observer authenticates with the Claude Code CLI credentials
+    // (keychain service "Claude Code-credentials", see oauth-token.ts), not
+    // Claude Desktop. Point the remedy at the CLI so the user runs the right
+    // login (#4150).
+    // The marker is a file, so bound its reason before reserving the hint.
+    const hint = `[claude-mem] Claude Code OAuth token is stale: ${clipUtf16(staleReason, 1_000)}\nRun /login in Claude Code (or \`claude auth login\` in a terminal) to refresh it.`;
+    notices.push(hint);
+  }
+
+  // Trial-expiry fallback notice (plan 2026-08-26 Phase 6): the worker wrote
+  // CLAUDE_MEM_PRO_FALLBACK_AT when the cmem gateway terminally rejected the
+  // delivered key, and dispatch now runs memory on the Anthropic plan. Tell
+  // the user exactly once (DATA_DIR marker file, oauth-stale pattern); the
+  // marker resets whenever the fallback is cleared.
+  //
+  // The gateway's own words, stored with the marker, say what happened and
+  // what to do. They enter model context, so proFallbackNotice relays them
+  // as plain bounded lines and keeps only an https cmem.ai link.
+  //
+  // The gateway as the opt-in quota fallback gets the same notice with its
+  // own consequence: dispatch skips it while it turns the account away, and
+  // without this the user would never learn why the fallback stopped.
+  const fallbackActive = settings.CLAUDE_MEM_PRO_FALLBACK_AT !== '' && gatewayRole !== null;
+  const showFallbackNotice = fallbackActive && !hasShownProFallbackNotice();
+  if (showFallbackNotice) {
+    const fallbackNotice = proFallbackNotice({
+      message: settings.CLAUDE_MEM_PRO_FALLBACK_MESSAGE,
+      action: settings.CLAUDE_MEM_PRO_FALLBACK_ACTION,
+      url: settings.CLAUDE_MEM_PRO_FALLBACK_URL,
+    }, gatewayRole, cmemCapExhaustedAt() !== null);
+    notices.unshift(fallbackNotice);
+
+  }
+
+  const noticeText = [...notices, messageText].filter(Boolean).join('\n\n');
+  return { notices, fallbackActive, showFallbackNotice, messageText, pendingMessage, noticeText, onboardingNotice };
+}
+
+/** Reserve the same notice room as an interactive Codex SessionStart without dispatching notices. */
+export function previewCodexSessionStartNoticeReserve(cwd: string, settings: ReturnType<typeof loadFromFileOnce>): number {
+  const input: NormalizedHookInput = { platform: 'codex', sessionId: '', cwd, sessionSource: 'startup', hookEventName: 'SessionStart' };
+  const { noticeText } = readSessionStartNotices(input, settings, 'worker', getWorkerPort());
+  return CONTEXT_OUTPUT_LIMIT - sessionStartBodyRoom(noticeText);
+}
+
 /**
  * The model-bound SessionStart field: the notices, the TeamBrain brief, then
  * the memory body last. The body is the timeline and ends on its newest entry,
@@ -507,14 +593,8 @@ export const contextHandler: EventHandler = {
     // A deferred agent install is explicit. A missing setup file on an older
     // installation does not interrupt normal sessions or force onboarding.
     const runtime = resolveRuntimeContext();
-    let onboardingNotice: string | null = null;
-    if (runtime.runtime === 'worker') {
-      try {
-        onboardingNotice = pendingSetupNotice(readSetupState(), getViewerBaseUrl(port));
-      } catch (error) {
-        logger.debug('HOOK', 'Could not read pending onboarding', { error: error instanceof Error ? error.message : String(error) });
-      }
-    }
+    const { onboardingNotice, notices, fallbackActive, showFallbackNotice, messageText, pendingMessage, noticeText } =
+      readSessionStartNotices(input, settings, runtime.runtime, port);
 
     // Disclosures belong to the user, including with the timeline banner off.
     // Consume only when returning a result, so a failed async read cannot mark
@@ -526,8 +606,6 @@ export const contextHandler: EventHandler = {
     ].filter(Boolean).join('\n\n') || null;
     // Reserve room before reading the timeline. Commit delivery only when the
     // hook is returning context. Onboarding takes precedence over release notes.
-    const pendingMessage = onboardingNotice ? undefined : nextClaudeMemMessage(input, settings);
-    const messageText = pendingMessage ? formatClaudeMemMessage(pendingMessage) : '';
     const claimMessage = (): string => pendingMessage && dispatchClaudeMemMessage(pendingMessage.id) ? messageText : '';
     // The worker-outage notice goes to the agent as well as the user: when it
     // says to restart, the agent is the one that restarts.
@@ -540,65 +618,7 @@ export const contextHandler: EventHandler = {
       };
     };
 
-    const notices: string[] = [];
-    if (onboardingNotice) notices.push(onboardingNotice);
-
-    // Issue #2215: surface stale OAuth token marker as a session-start hint.
-    // Marker is written by EnvManager.buildIsolatedEnvWithFreshOAuth() when
-    // a previous worker spawn detected an expired keychain entry.
-    // Other observer providers do not use Claude credentials. Keep the hint
-    // for a configured Claude route, including the gateway's active fallback.
-    // Any source can be mapped to its own provider, so a mapped route counts
-    // like the global one: a mapped gateway is memory's provider for its
-    // sessions, and its expiry notice below must still reach the user.
-    const mappedProviders = providersMappedBySource(settings.CLAUDE_MEM_PROVIDER_BY_SOURCE);
-    const gatewayRole = cmemGatewayRole(
-      mappedProviders.includes('openrouter') ? { ...settings, CLAUDE_MEM_PROVIDER: 'openrouter' } : settings,
-    );
-    // Empty is the default fallback, the Anthropic plan (provider-dispatch's readQuotaFallbackProvider).
-    const fallbackSetting = String(settings.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER ?? '').trim();
-    const usesClaudeCredentials = (settings.CLAUDE_MEM_PROVIDER || 'claude') === 'claude'
-      || mappedProviders.includes('claude')
-      || fallbackSetting === 'claude' || fallbackSetting === ''
-      || (gatewayRole === 'primary' && Boolean(settings.CLAUDE_MEM_PRO_FALLBACK_AT));
-    const staleReason = usesClaudeCredentials ? readStaleMarker() : null;
-    if (staleReason) {
-      // The observer authenticates with the Claude Code CLI credentials
-      // (keychain service "Claude Code-credentials", see oauth-token.ts), not
-      // Claude Desktop. Point the remedy at the CLI so the user runs the right
-      // login (#4150).
-      // The marker is a file, so bound its reason before reserving the hint.
-      const hint = `[claude-mem] Claude Code OAuth token is stale: ${clipUtf16(staleReason, 1_000)}\nRun /login in Claude Code (or \`claude auth login\` in a terminal) to refresh it.`;
-      notices.push(hint);
-    }
-
-    // Trial-expiry fallback notice (plan 2026-08-26 Phase 6): the worker wrote
-    // CLAUDE_MEM_PRO_FALLBACK_AT when the cmem gateway terminally rejected the
-    // delivered key, and dispatch now runs memory on the Anthropic plan. Tell
-    // the user exactly once (DATA_DIR marker file, oauth-stale pattern); the
-    // marker resets whenever the fallback is cleared.
-    //
-    // The gateway's own words, stored with the marker, say what happened and
-    // what to do. They enter model context, so proFallbackNotice relays them
-    // as plain bounded lines and keeps only an https cmem.ai link.
-    //
-    // The gateway as the opt-in quota fallback gets the same notice with its
-    // own consequence: dispatch skips it while it turns the account away, and
-    // without this the user would never learn why the fallback stopped.
-    const fallbackActive = settings.CLAUDE_MEM_PRO_FALLBACK_AT !== '' && gatewayRole !== null;
-    const showFallbackNotice = fallbackActive && !hasShownProFallbackNotice();
-    if (showFallbackNotice) {
-      const fallbackNotice = proFallbackNotice({
-        message: settings.CLAUDE_MEM_PRO_FALLBACK_MESSAGE,
-        action: settings.CLAUDE_MEM_PRO_FALLBACK_ACTION,
-        url: settings.CLAUDE_MEM_PRO_FALLBACK_URL,
-      }, gatewayRole, cmemCapExhaustedAt() !== null);
-      notices.unshift(fallbackNotice);
-
-    }
-
-    const noticeText = [...notices, messageText].filter(Boolean).join('\n\n');
-    const noticeReserveChars = noticeText ? noticeText.length + 2 : 0;
+    const noticeReserveChars = CONTEXT_OUTPUT_LIMIT - sessionStartBodyRoom(noticeText);
 
     // TeamBrain brief: a per-session notice, never part of the cacheable
     // context body. Asked now so its budget overlaps the local context read;

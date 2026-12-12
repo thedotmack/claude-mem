@@ -1214,6 +1214,18 @@ async function buildHooks() {
     const npxCliStats = fs.statSync(`${npxCliOutDir}/index.js`);
     console.log(`✓ npx-cli built (${(npxCliStats.size / 1024).toFixed(2)} KB)`);
 
+    await build({
+      entryPoints: ['src/npx-cli/codex-capture.ts'],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: 'plugin/scripts/codex-capture.cjs',
+      minify: true,
+      logLevel: 'error',
+      external: ['bun:sqlite'],
+    });
+
     console.log(`\n🔧 Building bug-report CLI...`);
     const bugReportOutDir = 'dist/bug-report';
     if (!fs.existsSync(bugReportOutDir)) {
@@ -1332,6 +1344,8 @@ async function buildHooks() {
     ]);
     const requiredDistributionFiles = [
       'plugin/skills/mem-search/SKILL.md',
+      'plugin/skills/codex-mem-setup/SKILL.md',
+      'plugin/ui/claude-mem-logo-stylized.png',
       'plugin/skills/mode-creator/SKILL.md',
       'plugin/skills/mode-creator/scripts/install-mode.mjs',
       'plugin/skills/mode-creator/scripts/configure-telegram.mjs',

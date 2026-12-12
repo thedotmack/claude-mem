@@ -104,6 +104,30 @@ This exec form (`"command": "claude-mem", "args": [...]`) needs **Claude Code 2.
 - `npx claude-mem doctor` shows a **Hook launcher** row with where `claude-mem` resolves on PATH and whether it is the launcher. See [claude-mem: command not found in hooks](/troubleshooting#claude-mem-command-not-found-in-hooks).
 - `npx claude-mem uninstall` removes the launcher binary. It leaves your shell rc file and user Path alone and prints the line to remove.
 
+## Use Codex-Mem
+
+After installing the Codex integration, launch the terminal with
+`npx claude-mem codex`. The launcher shows the Codex-Mem banner before
+handing your terminal to Codex. Use `npx claude-mem codex desktop .` to open
+the current workspace in Codex Desktop. Both commands use the installed Codex
+client and its existing account and settings.
+
+In a local Desktop chat, choose the Codex-Mem plugin’s **Verify Codex-Mem
+capture and fresh-session recall** prompt or invoke the `codex-mem-setup`
+skill. It walks through a disposable edit, checks the local worker's capture
+receipt, then gives you a prompt for a separate fresh chat to verify automatic
+recall. Capture can finish before the worker writes the detailed summary.
+The skill provides a readiness check for the fresh chat. The plugin ships
+the receipt checker, so this flow needs no npm
+download. If Codex asks you to approve local worker access, the checker reads
+only the capture evidence for the current checkout. If Codex asks you to
+review the Codex-Mem hooks, do that in Codex
+and start a new chat after approval. The check can read scoped Codex capture records from older workers that expose them. Pending work counts require the current worker.
+
+For release verification on macOS or Linux, run
+`python3 scripts/smoke-codex-experience.py` after building the checkout.
+Pass `--codex /path/to/codex` to check the runtime bundled with Desktop.
+
 ## Verify a harness connection
 
 In the checkout you want to test, start a new agent session. Ask it to perform
@@ -113,6 +137,18 @@ comfortable storing in project memory. Then check the worker from that checkout:
 ```bash
 npx claude-mem connection codex
 ```
+
+After the Codex capture turn ends, check the exact file and detail from the same checkout:
+
+```bash
+npx claude-mem connection codex --session "<capture session ID>" \
+  --file "<test filename>" --fact "<exact test detail>" --startup --wait 30
+```
+
+The indicator reports whether the worker is waiting for capture, waiting for
+startup context, or ready. When ready, open a fresh Codex chat to verify
+automatic recall. Omit `--wait` for one read. A wait that expires returns exit
+code 2. Add `--json` to read `recallReadiness` in scripts.
 
 Use the capture source for your harness: `codex`, `cursor`, `devin`,
 `opencode`, `hermes`, `grok-build`, or `grok-bot`. The command shows

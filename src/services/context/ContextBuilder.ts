@@ -141,6 +141,7 @@ interface ContextParts {
   fullObservationIds: Set<Observation['id']>;
   /** The last session's summary when its fields are shown, else null. */
   lastSummary: SessionSummary | null;
+  expandedSummaryId?: SessionSummary['id'];
   priorMessages: PriorMessages;
 }
 
@@ -150,14 +151,24 @@ function selectContextParts(
   config: ContextConfig,
   cwd: string,
   sessionId: string | undefined,
+  retainSummaryDetail: boolean,
 ): ContextParts {
   const displaySummaries = summaries.slice(0, config.sessionCount);
   const summariesForTimeline = prepareSummariesForTimeline(displaySummaries, summaries);
+  const latestSummary = summaries[0];
+  const lastSummary = shouldShowSummary(config, latestSummary, observations[0]) ? latestSummary : null;
+  // Keep the newest saved Codex summary attached to its timeline row when a
+  // newer observation would otherwise leave only the summary title.
+  const expandedSummaryId = retainSummaryDetail && !lastSummary
+    && displaySummaries.length > 0 && shouldShowSummary(config, latestSummary, undefined)
+    ? latestSummary.id
+    : undefined;
   return {
     economics: calculateTokenEconomics(observations),
     timeline: buildTimeline(observations, summariesForTimeline),
     fullObservationIds: getFullObservationIds(observations, config.fullObservationCount),
-    lastSummary: shouldShowSummary(config, summaries[0], observations[0]) ? summaries[0] : null,
+    lastSummary,
+    expandedSummaryId,
     priorMessages: getPriorSessionMessages(observations, config, sessionId, cwd),
   };
 }
@@ -167,7 +178,8 @@ function selectContextParts(
  * then the lead sections, then the timeline. It ends on the newest timeline
  * entry with no footer, so a later update can append rows to the timeline. The
  * last summary's fields are that newest entry's details: the summary row is
- * shown only when it is newer than every observation.
+ * expanded here when it is newer than every observation. Codex can also
+ * expand its latest summary inline before newer observations.
  */
 function buildAgentContextOutput(
   observations: Observation[],
@@ -176,14 +188,15 @@ function buildAgentContextOutput(
   cwd: string,
   sessionId: string | undefined,
   leads: AgentLeadSections,
+  retainSummaryDetail: boolean,
 ): string {
-  const parts = selectContextParts(observations, summaries, config, cwd, sessionId);
+  const parts = selectContextParts(observations, summaries, config, cwd, sessionId, retainSummaryDetail);
   const output: string[] = [...renderHeader(config, false)];
   for (const section of [leads.healthWarning, leads.workStateSection]) {
     if (section) output.push(section, '');
   }
   output.push(...renderPreviouslySection(parts.priorMessages, false));
-  output.push(...renderAgentTimeline(parts.timeline, parts.fullObservationIds, config));
+  output.push(...renderAgentTimeline(parts.timeline, parts.fullObservationIds, config, parts.expandedSummaryId));
   if (parts.lastSummary) output.push(...renderSummaryFields(parts.lastSummary, false));
   return output.join('\n').trimEnd();
 }
@@ -199,14 +212,15 @@ function buildHumanContextOutput(
   config: ContextConfig,
   cwd: string,
   sessionId: string | undefined,
+  retainSummaryDetail: boolean,
 ): RenderedContext {
-  const parts = selectContextParts(observations, summaries, config, cwd, sessionId);
+  const parts = selectContextParts(observations, summaries, config, cwd, sessionId, retainSummaryDetail);
   const output: string[] = [...renderHeader(config, true)];
 
   const previousStart = output.join('\n').length + 1;
   output.push(...renderPreviouslySection(parts.priorMessages, true));
 
-  const entries = buildHumanTimelineEntries(parts.timeline, parts.fullObservationIds, config, cwd);
+  const entries = buildHumanTimelineEntries(parts.timeline, parts.fullObservationIds, config, cwd, parts.expandedSummaryId);
   const timelineStart = output.join('\n').length + 1;
   output.push(...renderHumanTimelineEntries(entries));
   const timelineEnd = output.join('\n').length;
@@ -575,6 +589,7 @@ export function renderContextFromRows(
     ? { ...scope.config, fullObservationCount: 1, fullObservationField: 'facts' as const }
     : scope.config;
   const workStateSection = input?.workStateSection ?? '';
+  const retainSummaryDetail = input?.platformSource === 'codex';
 
   if (observations.length === 0 && summaries.length === 0) {
     return {
@@ -595,13 +610,13 @@ export function renderContextFromRows(
     // terminal preview paints this same warning red after truncating (#4252).
     healthWarningForContext(input),
     (items, cfg, healthWarning) =>
-      buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, workStateSection }),
+      buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, workStateSection }, retainSummaryDetail),
     input?.full
       ? Number.POSITIVE_INFINITY
       : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
     Boolean(input?.full),
     forHuman ? (items, cfg) =>
-      buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id) : undefined
+      buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id, retainSummaryDetail) : undefined
   );
 }
 

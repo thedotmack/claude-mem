@@ -95,6 +95,22 @@ describe('installed skill selection', () => {
     expect(readFileSync(join(root, 'skills', 'do', 'SKILL.md'), 'utf-8')).toBe('# do');
     expect(applyDisabledSkills(root, selected()).enabled).toEqual([]);
   });
+  it('updates the Codex manifest when onboarding is disabled and restored', () => {
+    const onboardingSkill = './skills/codex-mem-setup/SKILL.md';
+    const manifest = join(root, '.codex-plugin', 'plugin.json');
+    mkdirSync(join(root, '.codex-plugin'));
+    writeFileSync(manifest, JSON.stringify({
+      name: 'claude-mem', extensions: { 'com.openai': { onboardingSkill } },
+    }));
+    addSkill('codex-mem-setup');
+    const extension = () => JSON.parse(readFileSync(manifest, 'utf8')).extensions['com.openai'];
+
+    applyDisabledSkills(root, selected('codex-mem-setup'));
+    expect(extension()).toEqual({});
+    applyDisabledSkills(root, selected());
+    expect(extension()).toEqual({ onboardingSkill });
+  });
+
   it('changing the list restores deselected names while disabling new ones', () => {
     applyDisabledSkills(root, selected('do'));
     expect(applyDisabledSkills(root, selected('make-plan'))).toEqual({ disabled: ['make-plan'], enabled: ['do'], warnings: [] });

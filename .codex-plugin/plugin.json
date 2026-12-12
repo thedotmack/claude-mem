@@ -26,9 +26,9 @@
   "mcpServers": "./plugin/.mcp.json",
   "hooks": "./plugin/hooks/codex-no-bundled-hooks.json",
   "interface": {
-    "displayName": "claude-mem",
-    "shortDescription": "Persistent memory: the next session starts where the last one left off.",
-    "longDescription": "While you work, an observer watches what Codex reads, edits and runs, and writes short notes called observations. The next session starts with a compact index of the ones that matter, so you stop re-explaining the codebase and re-discovering decisions.",
+    "displayName": "Codex-Mem",
+    "shortDescription": "Codex-Mem carries project memory across Codex chats.",
+    "longDescription": "Codex-Mem observes what Codex reads, edits and runs, and writes short notes called observations. The next session starts with a compact index of the ones that matter, so you stop re-explaining the codebase and re-discovering decisions.",
     "developerName": "Alex Newman",
     "category": "Productivity",
     "capabilities": [
@@ -37,10 +37,17 @@
     ],
     "websiteURL": "https://github.com/thedotmack/claude-mem",
     "defaultPrompt": [
+      "Verify Codex-Mem capture and fresh-session recall in this Codex checkout.",
       "Find what I already learned about this codebase before I start a new task.",
-      "Show recent observations related to the files I am editing right now.",
-      "Summarize the last session and inject the most relevant context into this one."
+      "Show recent observations related to the files I am editing right now."
     ],
-    "brandColor": "#1F6FEB"
+    "brandColor": "#1F6FEB",
+    "composerIcon": "./plugin/ui/claude-mem-logo-stylized.png",
+    "logo": "./plugin/ui/claude-mem-logo-stylized.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./plugin/skills/codex-mem-setup/SKILL.md"
+    }
   }
 }
