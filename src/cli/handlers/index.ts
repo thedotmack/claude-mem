@@ -118,7 +118,9 @@ export const observationWithPendingTimelineHandler: EventHandler = {
       return observationResult;
     }
 
-    const contextResult = await contextHandler.execute(input);
+    // The marker says this thread just compacted, so the one-time note about
+    // its active thread rides the same re-injection.
+    const contextResult = await contextHandler.execute({ ...input, sessionSource: 'compact' });
     // The once-per-session worker-outage notice, if the context hook consumed
     // it. It is passed on even without a timeline, or nobody would see it.
     const outageNotice = contextResult.systemMessage ? { systemMessage: contextResult.systemMessage } : {};

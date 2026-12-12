@@ -1,6 +1,6 @@
 {
   "name": "claude-mem-server-runtime",
-  "version": "17.3.7",
+  "version": "17.3.8",
   "private": true,
   "description": "Optional dependencies installed when starting a Claude-Mem server",
   "optionalDependencies": {
