@@ -1,6 +1,7 @@
 import path from 'path';
 import { homedir } from 'os';
 import { existsSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync } from 'fs';
+import { isMap, parseDocument } from 'yaml';
 import { writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { MARKETPLACE_ROOT } from '../../shared/paths.js';
 import { replaceOwnedFiles } from '../../shared/owned-file-install.js';
@@ -97,6 +98,42 @@ function readReceipt(): HermesReceipt | null {
 
 function readConfig(): string {
   return existsSync(hermesConfigPath()) ? readFileSync(hermesConfigPath(), 'utf-8') : '';
+}
+
+/** Inspect the selected profile on disk without starting a backend or MCP server. */
+export function reportHermesIntegrationStatus(): number {
+  const profile = hermesHome();
+  const configPath = hermesConfigPath();
+  console.log(`Hermes profile home: ${profile}`);
+  console.log(`Hermes backend configuration: ${configPath}${existsSync(configPath) ? '' : ' (missing)'}`);
+  const config = parseDocument(readConfig(), { logLevel: 'silent' });
+  if (config.errors.length > 0 || (config.contents !== null && !isMap(config.contents))) {
+    console.error('The selected Hermes config is not a valid YAML mapping.');
+    return 1;
+  }
+  const provider = config.getIn(['memory', 'provider']);
+  const mcpKey = ['mcp_servers', HERMES_PLUGIN_NAME];
+  const mcpConfigured = config.hasIn(mcpKey);
+  const mcpEnabled = mcpConfigured && config.getIn([...mcpKey, 'enabled']) !== false;
+  const nativeSelected = provider === HERMES_PLUGIN_NAME;
+  const providerInstalled = OWNED_FILES.every(name => existsSync(path.join(hermesPluginDirectory(), name)));
+  const providerName = typeof provider === 'string' && /^[\w.-]+$/.test(provider) ? provider : null;
+  console.log(`Selected memory provider: ${providerName ?? (provider == null ? 'Hermes built-in memory' : 'unrecognized value')}`);
+  console.log(`Claude-Mem provider files: ${providerInstalled ? 'present' : 'missing or incomplete'}`);
+  console.log(`Claude-Mem MCP entry: ${mcpEnabled ? 'configured' : mcpConfigured ? 'disabled' : 'missing'}`);
+  if (nativeSelected && !providerInstalled) {
+    console.error('Automatic capture is selected, but the provider files are incomplete. Run claude-mem install --ide hermes in this profile.');
+    return 1;
+  }
+  if (nativeSelected) {
+    console.log('Native Claude-Mem provider selected. Verify capture and context in a fresh backend session.');
+  } else if (mcpEnabled) {
+    console.log('Claude-Mem MCP tools are configured for recall and explicit save. The native Claude-Mem provider is inactive.');
+  } else {
+    console.log('Claude-Mem is not connected in this profile.');
+  }
+  console.log('This inspects configuration on disk. Match this profile to the one used by your running Hermes backend.');
+  return 0;
 }
 
 function writeConfig(text: string): void {

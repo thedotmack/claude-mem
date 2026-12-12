@@ -634,7 +634,6 @@ const MCP_EXPECTED = buildShellCommand({
   // trailingCommand, so none is passed (see buildMcpNodeLauncher).
   host: 'mcp', requireFile: 'mcp-server.cjs',
   notFoundMessage: 'claude-mem: mcp server not found',
-  mcpExtraCandidates: ['$PWD/plugin', '$PWD'],
   mcpExtraCacheRoots: [
     '$HOME/.codex/plugins/cache/claude-mem-local/claude-mem',
     '$HOME/.codex/plugins/cache/thedotmack/claude-mem',

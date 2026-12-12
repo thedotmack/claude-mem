@@ -47,6 +47,7 @@ import {
   saveContextProjectCatalog,
 } from '../../shared/context-cache.js';
 import { clearTimelinePending } from '../../shared/codex-compaction-gate.js';
+import { claimCursorContext, cursorContextDelivered, cursorRuleHoldsTimeline } from '../../shared/cursor-context-gate.js';
 import { readSetupState, type SetupStateFile } from '../../shared/setup-state.js';
 import { hasPendingInstallSetup } from '../../shared/setup-install.js';
 import { projectsQueryString, type ProjectExclusionCatalog } from '../../shared/project-list.js';
@@ -480,6 +481,10 @@ export const contextHandler: EventHandler = {
       clearTimelinePending(input.sessionId, input.agentId);
     }
 
+    if (input.platform === 'cursor' && cursorContextDelivered(input.sessionId)) {
+      return emptyResult;
+    }
+
     // --continue, --resume and /resume restore the existing conversation.
     // A fresh timeline would change its prompt prefix and invalidate the cache.
     // Also guard direct calls from older hook registrations that include resume.
@@ -774,6 +779,13 @@ export const contextHandler: EventHandler = {
 
     const platform = input.platform;
     const teamSection = teamBriefRequest ? teamBriefSection(await teamBriefRequest) : '';
+    if (platform === 'cursor') {
+      // Claimed only now, so a hook whose read failed leaves the conversation to
+      // the next one, and before any once-only notice below is used up.
+      if (!claimCursorContext(input.sessionId)) return emptyResult;
+      // The local worker refreshes the rule, so in server runtime it can be old.
+      if (!serverRuntime && cursorRuleHoldsTimeline(context.primary, cwd)) additionalContext = '';
+    }
     // Only the process that atomically claims the marker may deliver the
     // fallback notice. Waiting until all reads finish keeps failed attempts
     // retryable. A lost claim merely leaves a little unused render budget.

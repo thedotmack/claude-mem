@@ -40,6 +40,15 @@ const REQUIRED_MARKETPLACE_FILES = [
 ];
 export { readTomlBooleanInTable };
 
+export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boolean {
+  try {
+    const lines = tomlStructuralLines(readFileSync(configPath, 'utf8').split(/\r?\n/));
+    return findTomlAssignmentInTable(lines, '[features]', 'codex_hooks') !== null;
+  } catch {
+    return false;
+  }
+}
+
 const WINDOWS_CODEX_EXTENSIONS = new Set(['.cmd', '.exe', '.bat', '.com']);
 const MACOS_CODEX_BUNDLE_PATHS = [
   '/Applications/ChatGPT.app/Contents/Resources/codex',
