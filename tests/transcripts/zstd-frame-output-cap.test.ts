@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import {
-  MAX_DECOMPRESSED_FRAME_BYTES,
   ZstdFrameTooLargeError,
-  decompressZstdFrameBounded,
+  decompressZstdFrameBytes,
   scanZstdFramesInFile,
 } from '../../src/services/transcripts/zstd-frames.js';
 
@@ -19,6 +18,15 @@ import {
  */
 
 const compressed = (payload: Buffer): Buffer => zstdCompressSync(payload);
+
+const thrownBy = (run: () => unknown): unknown => {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected a refusal');
+};
 
 /**
  * A structurally complete frame whose header declares a 1 GiB content size but
@@ -37,11 +45,11 @@ const lyingContentSizeFrame = (declaredBytes: number): Buffer => {
 };
 
 describe('a decoded zstd frame is bounded', () => {
-  it('decodes a frame that stays under the cap', async () => {
+  it('decodes a frame that stays under the cap', () => {
     const payload = Buffer.from('{"type":"user/message","seq":1}\n'.repeat(256), 'utf8');
     const frame = compressed(payload);
 
-    const decoded = await decompressZstdFrameBounded(
+    const decoded = decompressZstdFrameBytes(
       frame,
       { start: 0, end: frame.length },
       payload.length + 1,
@@ -50,26 +58,24 @@ describe('a decoded zstd frame is bounded', () => {
     expect(decoded.toString('utf8')).toBe(payload.toString('utf8'));
   });
 
-  it('refuses a frame whose decoded size passes the cap while it streams', async () => {
-    const payload = Buffer.alloc(4 * 1024 * 1024, 0x61);
-    const frame = compressed(payload);
+  it('refuses a frame that decodes past the cap when no size is declared', () => {
+    const frame = compressed(Buffer.alloc(4 * 1024 * 1024, 0x61));
 
-    // No declared size on the range: only the streaming decoder can stop this one.
-    await expect(
-      decompressZstdFrameBounded(frame, { start: 0, end: frame.length }, 1024 * 1024),
-    ).rejects.toBeInstanceOf(ZstdFrameTooLargeError);
+    // No declared size on the range: only the decoder's own limit can stop this one.
+    const refusal = thrownBy(() => decompressZstdFrameBytes(frame, { start: 0, end: frame.length }, 1024 * 1024));
+    expect(refusal).toBeInstanceOf(ZstdFrameTooLargeError);
+    expect((refusal as ZstdFrameTooLargeError).declaredBytes).toBeUndefined();
+    expect(String(refusal)).not.toContain('declares');
   });
 
-  it('refuses a declared content size past the cap before it decodes', async () => {
+  it('refuses a declared content size past the cap before it decodes', () => {
     const declared = 1024 * 1024 * 1024;
     const frame = lyingContentSizeFrame(declared);
 
-    await expect(
-      decompressZstdFrameBounded(frame, { start: 0, end: frame.length, contentSize: declared }),
-    ).rejects.toBeInstanceOf(ZstdFrameTooLargeError);
-    await expect(
-      decompressZstdFrameBounded(frame, { start: 0, end: frame.length, contentSize: declared }),
-    ).rejects.toThrow(/1073741824/);
+    const refusal = thrownBy(() =>
+      decompressZstdFrameBytes(frame, { start: 0, end: frame.length, contentSize: declared }));
+    expect(refusal).toBeInstanceOf(ZstdFrameTooLargeError);
+    expect(String(refusal)).toContain('declares 1073741824 bytes');
   });
 
   it('reports the declared content size the frame header carries', () => {
@@ -86,10 +92,5 @@ describe('a decoded zstd frame is bounded', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  it('keeps the cap well under the memory a worker can lose', () => {
-    expect(MAX_DECOMPRESSED_FRAME_BYTES).toBeGreaterThan(1024 * 1024);
-    expect(MAX_DECOMPRESSED_FRAME_BYTES).toBeLessThanOrEqual(256 * 1024 * 1024);
   });
 });

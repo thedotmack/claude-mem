@@ -13,7 +13,7 @@ import {
   type TranscriptObservationTransport,
 } from './processor.js';
 import { recordTimeEpochMs } from './field-utils.js';
-import { decompressZstdFrameBounded, isZstdSupported, scanZstdFramesInFile, ZstdFrameTooLargeError, type ZstdScanResult } from './zstd-frames.js';
+import { decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, ZstdFrameTooLargeError, type ZstdScanResult } from './zstd-frames.js';
 
 interface TailState {
   /**
@@ -156,7 +156,7 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
       const compressed = await readByteRange(filePath, frame.start, frame.end - frame.start);
       let bytes: Buffer;
       try {
-        bytes = await decompressZstdFrameBounded(compressed, { start: 0, end: compressed.length });
+        bytes = decompressZstdFrameBytes(compressed, { start: 0, end: compressed.length, contentSize: frame.contentSize });
       } catch (error: unknown) {
         // A first line this large cannot be read from the frames the caller
         // allowed anyway; the watcher logs the frame it skipped and reads the
@@ -553,14 +553,15 @@ class FileTailer {
     for (const frame of scan.frames) {
       let plain: Buffer;
       try {
-        plain = await decompressZstdFrameBounded(bytes, { start: frame.start - start, end: frame.end - start, contentSize: frame.contentSize });
+        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start, contentSize: frame.contentSize });
       } catch (error) {
         if (error instanceof ZstdFrameTooLargeError) {
           // Skip the frame rather than park the cursor on it: the JSONL path
           // skips a record past MAX_RECORD_BYTES the same way, and a frame that
           // is over the cap every time would otherwise be retried on every
-          // change event and never make progress. Its lines never dispatch, and
-          // the carried prefix cannot be completed by content we refuse to read.
+          // change event and never make progress. Unlike that path, one frame can
+          // hold several records, and every one of them is lost here, along with
+          // the carried prefix its first line would have completed.
           logger.warn('TRANSCRIPT', 'zstd frame decodes past the output cap; skipping the frame', {
             file: this.filePath,
             frameStart: frame.start,

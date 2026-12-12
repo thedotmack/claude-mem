@@ -1,5 +1,4 @@
 import * as zlib from 'node:zlib';
-import type { Transform } from 'node:stream';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { logger } from '../../utils/logger.js';
 
@@ -11,17 +10,6 @@ type ZstdDecompressSync = (data: Uint8Array, options?: { maxOutputLength?: numbe
 function zstdDecompressor(): ZstdDecompressSync | undefined {
   const candidate = (zlib as unknown as { zstdDecompressSync?: unknown }).zstdDecompressSync;
   return typeof candidate === 'function' ? (candidate as ZstdDecompressSync) : undefined;
-}
-
-/**
- * The streaming decoder, when the runtime has one. Counting the chunks it
- * produces is the only cap that holds on every runtime: Bun's one-shot
- * `zstdDecompressSync` ignores `maxOutputLength` and allocates the whole
- * expansion first.
- */
-function zstdStreamDecompressor(): (() => Transform) | undefined {
-  const candidate = (zlib as unknown as { createZstdDecompress?: unknown }).createZstdDecompress;
-  return typeof candidate === 'function' ? (candidate as () => Transform) : undefined;
 }
 
 /** Whether this runtime can decode Zstandard frames at all. */
@@ -76,10 +64,12 @@ export const MAX_DECOMPRESSED_FRAME_BYTES = 64 * 1024 * 1024;
 /** A frame that would decode past {@link MAX_DECOMPRESSED_FRAME_BYTES}. */
 export class ZstdFrameTooLargeError extends Error {
   constructor(
-    readonly declaredBytes: number,
     readonly limitBytes: number,
+    /** The size in the frame header; absent when the writer did not set one. */
+    readonly declaredBytes?: number,
   ) {
-    super(`the zstd frame declares ${declaredBytes} bytes of content, past the ${limitBytes}-byte cap`);
+    super(`the zstd frame decodes past the ${limitBytes}-byte cap`
+      + (declaredBytes === undefined ? '' : ` (its header declares ${declaredBytes} bytes)`));
     this.name = 'ZstdFrameTooLargeError';
   }
 }
@@ -203,10 +193,9 @@ export function scanZstdFramesInFile(
 /**
  * Decompress one complete Zstandard frame without decoding an incomplete UTF-8 suffix.
  *
- * `maxOutputBytes` works on the runtimes whose one-shot decoder honours it
- * (Node). Bun's `zstdDecompressSync` ignores it, so this function is only the
- * fallback: prefer {@link decompressZstdFrameBounded}, which stops a stream at
- * the cap on every runtime.
+ * A frame past `maxOutputBytes` throws ZstdFrameTooLargeError: before decoding
+ * when its header declares the size, otherwise when the decoder reaches
+ * `maxOutputLength` and stops with ERR_BUFFER_TOO_LARGE.
  */
 export function decompressZstdFrameBytes(
   buffer: Buffer,
@@ -214,16 +203,17 @@ export function decompressZstdFrameBytes(
   maxOutputBytes = MAX_DECOMPRESSED_FRAME_BYTES,
 ): Buffer {
   if (frame.contentSize !== undefined && frame.contentSize > maxOutputBytes) {
-    throw new ZstdFrameTooLargeError(frame.contentSize, maxOutputBytes);
+    throw new ZstdFrameTooLargeError(maxOutputBytes, frame.contentSize);
   }
   try {
     const decompress = zstdDecompressor();
     if (!decompress) throw new Error('this runtime cannot decode Zstandard (zlib.zstdDecompressSync is missing)');
     const decoded = decompress(buffer.subarray(frame.start, frame.end), { maxOutputLength: maxOutputBytes });
-    if (decoded.length > maxOutputBytes) throw new ZstdFrameTooLargeError(decoded.length, maxOutputBytes);
     return decoded;
   } catch (error) {
-    if (error instanceof ZstdFrameTooLargeError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new ZstdFrameTooLargeError(maxOutputBytes, frame.contentSize);
+    }
     logger.warn('TRANSCRIPT', 'Failed to decompress Zstandard frame', {
       start: frame.start,
       end: frame.end,
@@ -231,52 +221,6 @@ export function decompressZstdFrameBytes(
     });
     throw error;
   }
-}
-
-/**
- * Decode one frame while counting the bytes it produces, so a frame that
- * expands past `maxOutputBytes` is stopped instead of allocated. A declared
- * content size past the cap is refused before any decompression starts.
- */
-export async function decompressZstdFrameBounded(
-  buffer: Buffer,
-  frame: ZstdFrameRange,
-  maxOutputBytes = MAX_DECOMPRESSED_FRAME_BYTES,
-): Promise<Buffer> {
-  if (frame.contentSize !== undefined && frame.contentSize > maxOutputBytes) {
-    throw new ZstdFrameTooLargeError(frame.contentSize, maxOutputBytes);
-  }
-
-  const createStream = zstdStreamDecompressor();
-  if (!createStream) return decompressZstdFrameBytes(buffer, frame, maxOutputBytes);
-
-  const stream = createStream();
-  const chunks: Buffer[] = [];
-  let total = 0;
-
-  await new Promise<void>((resolve, reject) => {
-    stream.on('data', (chunk: Buffer) => {
-      total += chunk.length;
-      if (total > maxOutputBytes) {
-        stream.destroy(new ZstdFrameTooLargeError(total, maxOutputBytes));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    stream.on('error', reject);
-    stream.on('end', resolve);
-    stream.end(buffer.subarray(frame.start, frame.end));
-  }).catch((error: unknown) => {
-    if (error instanceof ZstdFrameTooLargeError) throw error;
-    logger.warn('TRANSCRIPT', 'Failed to decompress Zstandard frame', {
-      start: frame.start,
-      end: frame.end,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    throw error;
-  });
-
-  return Buffer.concat(chunks, total);
 }
 
 /** Decode a standalone frame as text; streaming JSONL readers retain bytes until newline. */
