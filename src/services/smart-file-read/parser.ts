@@ -786,9 +786,9 @@ function isHashComment(trimmed: string, row: number, language: string): boolean 
   return HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(row === 0 && trimmed.startsWith("#!"));
 }
 
-// Languages whose decorators sit above the captured declaration. Java, Kotlin,
-// Swift and Scala annotations belong to the declaration itself; a Ruby `@` line
-// assigns an instance or class variable and a CSS one is an at-rule.
+// Languages whose decorators sit above the captured declaration. Java, Swift
+// and Scala annotations belong to the declaration itself; a Ruby `@` line is
+// an instance or class variable expression and a CSS one is an at-rule.
 const DECORATOR_LANGUAGES = new Set(["python", "javascript", "typescript", "tsx"]);
 
 function findCommentAbove(lines: string[], startRow: number, language: string): string | undefined {
@@ -1979,9 +1979,12 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
           if (trimmed.startsWith("/*")) inBlockComment = false;
           continue;
         }
+        // The Kotlin grammar can leave annotations outside the declaration.
         if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
             trimmed.startsWith("///") || trimmed.startsWith("//") ||
-            isHashComment(trimmed, i, file.language) || trimmed.startsWith("@") || trimmed === "*/") {
+            isHashComment(trimmed, i, file.language) ||
+            ((DECORATOR_LANGUAGES.has(file.language) || file.language === "kotlin") && trimmed.startsWith("@")) ||
+            trimmed === "*/") {
           start = i;
           if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
               !trimmed.startsWith("//") && !trimmed.startsWith("#")) inBlockComment = true;
