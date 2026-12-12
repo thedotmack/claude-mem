@@ -155,3 +155,19 @@ describe('WorkerClient.context', () => {
     expect(query.get('cwd')).toBe('/work/excluded')
   })
 })
+
+describe('WorkerClient connection reuse', () => {
+  it('opts POSTs out of it, so a lost reply cannot resend them, and leaves reads alone', async () => {
+    const requests: RequestInit[] = []
+    stubFetchGlobal(mock(async (_url: unknown, init: RequestInit = {}) => {
+      requests.push(init)
+      return Response.json({})
+    }))
+    const client = new WorkerClient(limits)
+    await client.sessionSummarize({ contentSessionId: 'session' })
+    await client.search({ query: 'q' })
+    expect(requests[0]).toMatchObject({ method: 'POST', keepalive: false })
+    expect(requests[1]!.method).toBe('GET')
+    expect(requests[1]!.keepalive).toBeUndefined()
+  })
+})

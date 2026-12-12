@@ -1,6 +1,7 @@
 // Per-session marker files for hook gates: one empty-ish file per key under
 // <data dir>/state/<directoryName>/, so a fact about a session survives across
-// the short-lived hook processes (kimi-context-gate, codex-compaction-gate).
+// the short-lived hook processes (kimi-context-gate,
+// codex-compaction-gate, cursor-context-gate).
 //
 // Fail-open throughout: a filesystem error must never break a hook. Errors are
 // logged and reported as "no marker"; each gate documents what that means for it.
@@ -16,6 +17,12 @@ export interface SessionMarkerFiles {
   /** True when the key's marker exists. */
   has(key: string): boolean;
   mark(key: string): void;
+  /**
+   * Creates the key's marker and reports whether this call created it. When
+   * several hook processes race, exactly one of them gets true. A filesystem
+   * error also answers true: a repeat is better than losing the output.
+   */
+  claim(key: string): boolean;
   clear(key: string): void;
   /**
    * Removes the key's marker and reports whether this call removed it. When
@@ -57,6 +64,19 @@ export function sessionMarkerFiles(directoryName: string, logLabel: string): Ses
         writeFileSync(marker, new Date().toISOString());
       } catch (error) {
         warnFailedOpen('mark', error);
+      }
+    },
+
+    claim(key) {
+      try {
+        const marker = markerPath(key);
+        mkdirSync(dirname(marker), { recursive: true });
+        writeFileSync(marker, new Date().toISOString(), { flag: 'wx' });
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+        warnFailedOpen('claim', error);
+        return true;
       }
     },
 

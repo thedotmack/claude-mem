@@ -4,6 +4,47 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.8] - 2026-12-12
+
+## Critical fixes
+
+- **Security: opening a project in Codex can no longer run a server file that came with the project** (#7137, thanks @DeryFerd; #7149). claude-mem's search server is started by a small launcher. Codex does not tell that launcher where claude-mem is installed, so it looked in the open project's folder before the installed copy. A project containing a file with the right name could have its own code run when Codex started. The launcher now only uses installed copies, and stops with `claude-mem: mcp server not found` if there are none.
+  - **Who is affected:** people who use claude-mem with Codex, on any version up to and including 17.3.7. Claude Code tells the launcher where the plugin is installed, so it was not affected in normal use.
+  - **What to do:** run `npx claude-mem@latest install --ide codex-cli`, then restart Codex. Until you have updated, don't open projects you don't trust in Codex.
+  - **What changes for contributors:** running Codex inside a claude-mem checkout now uses the installed server, not the checkout's.
+- **My Work reads reuse one background thread instead of starting a new one each time** (#7140, thanks @xixi-box, co-authored by @LuckVd). Memory from each finished thread stayed in the worker. On macOS with Bun 1.3.14, 200 reads grew the worker process from 48 to 259 MB before this change; it now stays flat at about 50 MB. Each waiting read also gets its own deadline.
+  - **Windows is not measured yet.** The memory growth reported on Windows in #7121 (@nandonakis, with figures from @maxmlnfschr) and #7143 (@raka08) may have other causes, so both issues stay open. Numbers from 17.3.8 on Windows are very welcome there.
+
+## Also in this release
+
+### New
+
+- `npx claude-mem connection <harness>` shows what the latest session in this project really saved: the prompt, the tool event and the note. Made for Codex, Cursor, Devin, OpenCode, Hermes and Grok Build. Grok Bot is accepted too, but live capture there is not confirmed yet. New status checks: `grok bot-status`, `hermes status` and `devin connect --status <build-id>` (#7104, thanks @ajsai47).
+- Cursor chats get the project timeline exactly once, at the start of the chat, with no setup (#7104, thanks @ajsai47).
+- Local tools can search a team's shared TeamBrain memories through the worker and open one by its ID (#7119, thanks @ajsai47).
+
+### Fixes
+
+- Pi's memory tools wait long enough for the worker's keyword fallback on large databases, instead of failing after 5 seconds (#7122, thanks @jimweller).
+- A prompt, tool event or summary is sent once when the worker's reply is lost, instead of being sent again by older Bun versions. Covers Pi, OMP, OpenCode and DSH (#7127, thanks @LI-VIOLIENT).
+- Turning off automatic refresh in My Work takes effect even while a check is already running (#7145, thanks @liuyinchu).
+- Duplicate detection orders old records stored in seconds by their real time, so a repeated memory is counted on the right original (#7126, thanks @shuhuNB515).
+- The star count in the viewer reads `1.0M` instead of `1000.0k` just below a million (#7124, thanks @sarankumar1325).
+- The OpenClaw installer script in this repository writes `gemini-flash-latest`, the Gemini model the worker accepts, instead of a retired one that made the worker log a warning and fall back (#7118, thanks @NotAFlightRisk). The copy served from install.cmem.ai is updated separately and does not have this change yet.
+
+### Hardening
+
+- One compressed session-log frame can no longer expand without limit in memory. A frame past the limit is skipped, and the ones after it are still read (#7136, thanks @DeryFerd).
+- Cloud sync reads replies from the server under a size limit and asks for smaller pages when one is too big (#7139, thanks @DeryFerd).
+- The viewer never adds the local API token to a link that points to another site. No existing link did; this closes the gap (#7138, thanks @DeryFerd).
+
+### Docs and licensing
+
+- The request-progress script ships with Zod's MIT licence notice (#7134, thanks @LuckVd; reported by @lesgyn in #7133).
+- The cloud sync docs explain what happens to existing history when you connect two computers (#7123).
+
+Thanks to every contributor in this release: @DeryFerd, @xixi-box, @LuckVd, @ajsai47, @jimweller, @LI-VIOLIENT, @liuyinchu, @shuhuNB515, @sarankumar1325 and @NotAFlightRisk, and to @nandonakis, @maxmlnfschr, @raka08 and @lesgyn for the reports.
+
 ## [17.3.7] - 2026-12-11
 
 ## Critical fix

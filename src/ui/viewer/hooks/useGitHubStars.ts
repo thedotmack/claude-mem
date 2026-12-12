@@ -155,9 +155,13 @@ export function useGitHubStars(username: string, repo: string, enabled = true) {
   return { stars, isLoading, failed, repoUrl: `https://github.com/${username}/${repo}` };
 }
 
-/** "117.4k" for the compact count beside the word Star. */
+/**
+ * "117.4k" for the compact count beside the word Star. The unit is read from the rounded
+ * value, so 999,950 stars reads "1.0M" and not "1000.0k".
+ */
 export function formatStarCount(count: number): string {
   if (count < 1000) return count.toString();
-  if (count < 1000000) return `${(count / 1000).toFixed(1)}k`;
+  const thousands = (count / 1000).toFixed(1);
+  if (Number(thousands) < 1000) return `${thousands}k`;
   return `${(count / 1000000).toFixed(1)}M`;
 }

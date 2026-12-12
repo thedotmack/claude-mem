@@ -63,6 +63,8 @@ Cloud sessions run on a fresh VM each time, and a Devin Bot runs its conversatio
 | Organization blueprint | Installs the claude-mem runtime (Bun, uv, worker, MCP server) on every VM |
 | CMEM Pro org secrets | Run the observer and sync memory through your cmem.ai account, so every session shares one memory |
 
+After submitting a build, run `npx claude-mem devin connect --status <build-id>` with the same organization API key to check the snapshot without changing the organization. A successful snapshot confirms the environment built. Verify capture and recall from a fresh session before relying on shared memory.
+
 ### 1. Install the plugin for the organization
 
 In Devin, open **Customize → Plugins → Add plugin → From repository** at the organization scope and add the `plugin` folder of this repository:

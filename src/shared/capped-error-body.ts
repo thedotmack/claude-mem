@@ -29,8 +29,17 @@ export async function readCappedErrorBody(response: Response, maxBytes: number =
   }
 }
 
+/** A response body `readCappedBodyText` refused because it passed the caller's cap. */
+export class ResponseBodyTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`response body exceeds the ${maxBytes} byte cap`);
+    this.name = 'ResponseBodyTooLargeError';
+  }
+}
+
 /**
- * Read a response body of at most `maxBytes` as text, refusing anything larger.
+ * Read a response body of at most `maxBytes` as text, refusing anything larger
+ * with a `ResponseBodyTooLargeError`.
  *
  * Unlike `readCappedErrorBody`, a body past the cap is an error: a caller that
  * parses what it read must never parse a silently truncated document.
@@ -47,7 +56,7 @@ export async function readCappedBodyText(response: Response, maxBytes: number): 
       if (done) break;
       bytesRead += value.byteLength;
       if (bytesRead > maxBytes) {
-        throw new Error(`response body exceeds the ${maxBytes} byte cap`);
+        throw new ResponseBodyTooLargeError(maxBytes);
       }
       text += decoder.decode(value, { stream: true });
     }
