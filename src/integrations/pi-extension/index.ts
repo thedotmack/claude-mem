@@ -89,7 +89,7 @@ interface Session {
 interface RuleQuery {
   q: string;
   files?: string[];
-  result?: Promise<string[]>;
+  result?: Promise<string>;
 }
 
 // The hint block shares OpenCode's same-turn guidance budget, so a system
@@ -176,7 +176,7 @@ function captureToolInput(toolName: string, input: unknown): unknown {
 function ruleFiles(input: unknown): string[] {
   const paths = new Set<string>();
   const add = (value: unknown) => {
-    if (typeof value !== 'string' || value.length > 1024 || paths.size >= 32) return;
+    if (typeof value !== 'string') return;
     const path = value.trim();
     if (path && !/^[a-z]+:\/\//i.test(path) && stripMemoryTags(path) === path) paths.add(path);
   };
@@ -187,23 +187,28 @@ function ruleFiles(input: unknown): string[] {
   };
   addFile(input);
   const fields = input as { filePaths?: unknown; edits?: unknown } | undefined;
-  if (Array.isArray(fields?.filePaths)) fields.filePaths.slice(0, 32).forEach(add);
-  if (Array.isArray(fields?.edits)) fields.edits.slice(0, 32).forEach(addFile);
+  if (Array.isArray(fields?.filePaths)) fields.filePaths.forEach(add);
+  if (Array.isArray(fields?.edits)) fields.edits.forEach(addFile);
   return [...paths];
 }
 
 export default function claudeMemPi(pi: PiExtensionAPI): void {
   const worker = createHarnessWorkerClient();
-  async function matchRules(cwd: string, { q, files }: RuleQuery): Promise<string[]> {
-    if (q.length < 2 && !files?.length) return [];
+  /**
+   * The worker's section of saved rules for this turn, or ''. It is used whole:
+   * a rule can span lines, and the last line counts the rules that did not fit.
+   * `transient`, because Pi builds the system message again for every model
+   * call: the worker must offer the same rules again for the next one.
+   */
+  async function matchRules(session: Session, { q, files }: RuleQuery): Promise<string> {
+    // One character is never a subject, so it matches no rule (RuleWordMatcher.ts).
+    if (q.length < 2 && !files?.length) return '';
     try {
-      const response = await worker.post('/api/context/rules', { q, cwd, files });
+      const response = await worker.post('/api/context/rules', { q, cwd: session.cwd, files, sessionId: session.id, transient: true });
       const data = await response.json() as { context?: unknown } | null;
-      if (typeof data?.context !== 'string') return [];
-      const lines = data.context.split('\n').map(line => line.trim()).filter(line => line.startsWith('- '));
-      return [...new Set(lines)].slice(0, 8);
+      return typeof data?.context === 'string' ? data.context.trim() : '';
     } catch {
-      return []; // Optional recall must never disarm capture.
+      return ''; // Optional recall must never disarm capture.
     }
   }
   let current: Session | undefined;
@@ -236,7 +241,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     worker.reset();
     try {
       await worker.ready();
-      const query = new URLSearchParams({ cwd: session.cwd, platform_source: 'pi' });
+      const query = new URLSearchParams({ cwd: session.cwd, platform_source: 'pi', sessionId: session.id });
       session.memory = (await worker.context(query)).trim();
     } catch (error) { warn(ctx, error); }
   };
@@ -371,9 +376,9 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     // Match outside the capture queue. A new turn or file replaces the entire
     // query, so even a late response cannot populate its successor.
     const rules = session.rules;
-    let dynamicRules: string[] = [];
+    let rulesSection = '';
     if (rules && session.anchored && !session.excluded) {
-      dynamicRules = await (rules.result ??= matchRules(session.cwd, rules));
+      rulesSection = await (rules.result ??= matchRules(session, rules));
       if (current !== session || session.rules !== rules) return;
       try {
         if (selectEntry()?.entry.id !== session.entryId) return;
@@ -385,17 +390,15 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       : undefined;
     session.pendingToolHints.clear();
     const wantsContext = session.anchored && !session.excluded && session.memory.length > 0;
-    const wantsDynamicRules = session.anchored && !session.excluded && dynamicRules.length > 0;
-    if (!wantsContext && !wantsDynamicRules && !hint) return;
+    const wantsRules = session.anchored && !session.excluded && rulesSection.length > 0;
+    if (!wantsContext && !wantsRules && !hint) return;
     const injected = [...messages];
     let content = base;
     if (wantsContext) {
       content += '\n\n<claude-mem-context>\n' + session.memory + '\n</claude-mem-context>';
     }
-    if (wantsDynamicRules) {
-      content += '\n\n<claude-mem-rules>\n## Applicable User Rules (matched for this prompt)\n'
-        + dynamicRules.join('\n')
-        + '\n</claude-mem-rules>';
+    if (wantsRules) {
+      content += '\n\n<claude-mem-rules>\n' + rulesSection + '\n</claude-mem-rules>';
     }
     if (hint) {
       content += '\n\n' + hint;
