@@ -128,7 +128,9 @@ def main():
     # Preserve the wrapper path because the Desktop wrapper locates its
     # embedded runtime relative to that path.
     binary = os.path.abspath(binary)
-    with tempfile.TemporaryDirectory(prefix="cmem-codex-experience-") as folder:
+    # Codex clones its plugin catalog in the background and can still be writing to the
+    # profile when the checks are done, so a leftover file is not a failure.
+    with tempfile.TemporaryDirectory(prefix="cmem-codex-experience-", ignore_cleanup_errors=True) as folder:
         root = pathlib.Path(folder)
         profile = root / "profile"
         profile.mkdir()
