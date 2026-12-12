@@ -711,7 +711,7 @@ export class SessionRoutes extends BaseRouteHandler {
     );
     // Read-only admission probe: older workers must not silently ignore nativePromptId.
     app.get('/api/sessions/native-prompt-capability', (_req: Request, res: Response) => {
-      res.json({ nativePromptId: 1 });
+      res.json({ nativePromptId: 1, dynamicRules: 1 });
     });
     app.post(
       '/api/sessions/init',

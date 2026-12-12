@@ -115,6 +115,8 @@ function initializeDatabase(): Database | null {
 interface AgentLeadSections {
   /** The observer/sync health warning, or `''` when healthy or opted out. */
   healthWarning: string;
+  /** Layer 1 standing user rules (ContextInput.rulesSection), or `''`. */
+  rulesSection: string;
   /** The open work-state lists, or `''` (ContextInput.workStateSection). */
   workStateSection: string;
 }
@@ -179,7 +181,7 @@ function buildAgentContextOutput(
 ): string {
   const parts = selectContextParts(observations, summaries, config, cwd, sessionId);
   const output: string[] = [...renderHeader(config, false)];
-  for (const section of [leads.healthWarning, leads.workStateSection]) {
+  for (const section of [leads.healthWarning, leads.rulesSection, leads.workStateSection]) {
     if (section) output.push(section, '');
   }
   output.push(...renderPreviouslySection(parts.priorMessages, false));
@@ -569,12 +571,13 @@ export function renderContextFromRows(
   const { observations, summaries } = rows;
   const { config, cwd } = scope;
   const workStateSection = input?.workStateSection ?? '';
+  const rulesSection = forHuman ? '' : input?.rulesSection ?? '';
 
   if (observations.length === 0 && summaries.length === 0) {
     return {
       text: forHuman
         ? prependObserverHealthWarning(healthWarningForContext(input, true), renderHumanEmptyState(renderHeader(config, true)))
-        : renderAgentEmptyState(renderHeader(config, false), [healthWarningForContext(input), workStateSection]),
+        : renderAgentEmptyState(renderHeader(config, false), [healthWarningForContext(input), rulesSection, workStateSection]),
       stats: null,
     };
   }
@@ -589,7 +592,7 @@ export function renderContextFromRows(
     // terminal preview paints this same warning red after truncating (#4252).
     healthWarningForContext(input),
     (items, cfg, healthWarning) =>
-      buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, workStateSection }),
+      buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection }),
     input?.full
       ? Number.POSITIVE_INFINITY
       : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
@@ -697,7 +700,8 @@ export async function generateContextWithStats(
   const rawDb = initializeDatabase();
   if (!rawDb) {
     const workStateSection = forHuman ? '' : input?.workStateSection ?? '';
-    return { text: [healthWarningForContext(input, forHuman), workStateSection].filter(Boolean).join('\n\n'), stats: null };
+    const rulesSection = forHuman ? '' : input?.rulesSection ?? '';
+    return { text: [healthWarningForContext(input, forHuman), rulesSection, workStateSection].filter(Boolean).join('\n\n'), stats: null };
   }
 
   try {

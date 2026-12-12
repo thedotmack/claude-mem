@@ -403,6 +403,11 @@ export interface SettingsDefaults {
   CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: string;
+  CLAUDE_MEM_RULES_INJECT_MODE: string;
+  CLAUDE_MEM_RULES_STATIC_MAX_CHARS: string;
+  CLAUDE_MEM_RULES_STATIC_MAX_COUNT: string;
+  CLAUDE_MEM_RULES_DYNAMIC_LIMIT: string;
+  CLAUDE_MEM_RULES_DYNAMIC_MIN_SCORE: string;
   CLAUDE_MEM_TIER_ROUTING_ENABLED: string;
   CLAUDE_MEM_TIER_SIMPLE_MODEL: string;
   CLAUDE_MEM_TIER_SUMMARY_MODEL: string;
@@ -793,6 +798,11 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
+    CLAUDE_MEM_RULES_INJECT_MODE: 'smart',           // 'smart' = two-tier SessionStart (standing) + per-prompt dynamic rules; 'file' = MY-RULES.md only; 'off' = disabled
+    CLAUDE_MEM_RULES_STATIC_MAX_CHARS: '2500',       // Max characters for SessionStart standing rules section
+    CLAUDE_MEM_RULES_STATIC_MAX_COUNT: '15',         // Max standing rules injected at SessionStart
+    CLAUDE_MEM_RULES_DYNAMIC_LIMIT: '3',             // Max dynamically matched rules injected per user prompt
+    CLAUDE_MEM_RULES_DYNAMIC_MIN_SCORE: '0.22',      // Minimum relevance score [0..1] for dynamic per-prompt rule injection
     CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',         // Route observations to models by complexity
     CLAUDE_MEM_TIER_SIMPLE_MODEL: 'haiku', // Portable tier alias — works across Direct API, Bedrock, Vertex, Azure (see #1463)
     CLAUDE_MEM_TIER_SUMMARY_MODEL: '',                // Empty = use default model for summaries

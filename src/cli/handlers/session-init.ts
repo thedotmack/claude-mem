@@ -10,7 +10,7 @@ import {
   consumeWorkerOutageNotice as defaultConsumeWorkerOutageNotice,
   type WorkerFallbackOptions,
 } from '../../shared/worker-utils.js';
-import { getProjectContext } from '../../utils/project-name.js';
+import { getProjectContextWithRoot } from '../../utils/project-name.js';
 import { logger } from '../../utils/logger.js';
 import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { shouldTrackProject as defaultShouldTrackProject } from '../../shared/should-track-project.js';
@@ -18,8 +18,11 @@ import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-s
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
+import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
+import { parseRulesInjectMode } from '../../services/context/RulesContextRenderer.js';
+import { rulesAndToolsLoadedByClaudeCode } from '../../shared/claude-code-rules-import.js';
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
-import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../utils/tag-stripping.js';
+import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../utils/tag-stripping.js';
 import {
   resolveRuntimeContext as defaultResolveRuntimeContext,
   logServerFallback as defaultLogServerFallback,
@@ -61,6 +64,7 @@ let dependencies = defaultDependencies;
 const SESSION_INIT_SERVER_TIMEOUT_DIVISOR = 2;
 const SESSION_INIT_MIN_REMAINING_TIMEOUT_MS = 500;
 const CODEX_SESSION_INIT_REQUEST_TIMEOUT_MS = 2_000;
+const DYNAMIC_RULES_TIMEOUT_MS = 2_000;
 
 export function setSessionInitDependenciesForTesting(
   overrides: Partial<typeof defaultDependencies> = {},
@@ -137,6 +141,86 @@ export const isQwenCodeHookEvent = (
   return isQwenTranscriptPath(transcriptPath);
 };
 
+// SettingsDefaultsManager supplies 'smart' even for pre-rules settings files.
+// A partial/legacy settings provider without this key keeps its old call sequence.
+function smartRulesEnabled(mode: string | undefined): boolean {
+  return mode != null && parseRulesInjectMode(mode) === 'smart';
+}
+
+interface RulesQuery {
+  repoRoot?: string;
+  q: string;
+  cwd: string;
+  sessionId: string;
+  project?: string;
+  projects?: string[];
+  files?: string[];
+}
+
+// Probe without prompt or path data. The probe and match share one deadline,
+// including worker startup. Neither may interrupt semantic or file context.
+async function fetchDynamicRules(query: RulesQuery, budgetMs: number): Promise<string> {
+  if (budgetMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) return '';
+  const startedAt = Date.now();
+  const timeoutMs = Math.min(DYNAMIC_RULES_TIMEOUT_MS, budgetMs);
+  try {
+    const capability = await dependencies.executeWithWorkerFallback<{ dynamicRules?: number }>(
+      '/api/sessions/native-prompt-capability', 'GET', undefined, { timeoutMs },
+    );
+    if (dependencies.isWorkerFallback(capability) || capability?.dynamicRules !== 1) return '';
+
+    const remainingMs = remainingSessionInitTimeoutMs(startedAt, timeoutMs);
+    if (remainingMs < SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) return '';
+    const result = await dependencies.executeWithWorkerFallback<{ context?: string }>(
+      '/api/context/rules', 'POST', query, { timeoutMs: remainingMs },
+    );
+    return !dependencies.isWorkerFallback(result) && typeof result?.context === 'string' ? result.context : '';
+  } catch {
+    logger.debug('HOOK', 'session-init: dynamic rules unavailable, continuing without them');
+    return '';
+  }
+}
+
+// A PreInvocation can carry the previous prompt and model output. Neither
+// belongs in a file match, even when semantic injection is enabled.
+async function antigravityFileRules(cwd: string, sessionId: string, paths: unknown[]): Promise<string> {
+  try {
+    const startedAt = Date.now();
+    const settings = dependencies.loadFromFileOnce();
+    if (!smartRulesEnabled(settings.CLAUDE_MEM_RULES_INJECT_MODE)) return '';
+    const { context, repoRoot } = getProjectContextWithRoot(cwd);
+    // Check containment locally before sending paths. Keep the original spelling
+    // so a worker resolving relative paths from a nested cwd does so only once.
+    const files = paths.slice(0, 32).filter((file): file is string =>
+      typeof file === 'string' && !/[\r\n]|<private\b/i.test(file) &&
+      ruleFiles('', { files: [file], cwd, repoRoot: repoRoot ?? cwd }).length > 0);
+    if (!files.length) return '';
+    const budgetMs = remainingSessionInitTimeoutMs(startedAt,
+      Math.min(DYNAMIC_RULES_TIMEOUT_MS, dependencies.getSessionInitRequestTimeoutMs()));
+    return fetchDynamicRules({
+      q: '', files, cwd, sessionId, project: context.primary, projects: context.allProjects, repoRoot: repoRoot ?? undefined,
+    }, budgetMs);
+  } catch {
+    // A failed project lookup must not discard the file timeline.
+    return '';
+  }
+}
+
+async function antigravityFileContext(input: NormalizedHookInput, paths: unknown[]): Promise<HookResult> {
+  // file-context imports the Qwen predicate from this module.
+  const { fileContextHandler } = await import('./file-context.js');
+  const [history, rules] = await Promise.all([
+    fileContextHandler.execute({ ...input, submittedPrompt: null }),
+    antigravityFileRules(input.cwd, input.sessionId, paths),
+  ]);
+  if (!rules) return history;
+  const additionalContext = [rules, history.hookSpecificOutput?.additionalContext].filter(Boolean).join('\n\n');
+  return {
+    ...history,
+    hookSpecificOutput: { hookEventName: 'PreToolUse', ...history.hookSpecificOutput, additionalContext },
+  };
+}
+
 const sessionInit = {
   async run(input: NormalizedHookInput, requireRecordedPrompt: boolean): Promise<HookResult> {
     // The transcript anchor has no original event time. A real hook does.
@@ -155,6 +239,20 @@ const sessionInit = {
     if (!dependencies.shouldTrackProject(cwd)) {
       logger.info('HOOK', 'Project excluded from tracking', { cwd });
       return { continue: true, suppressOutput: true };
+    }
+
+    // Only the adapter's continuation carries filePaths. Never fall through
+    // to prompt recording (including the media placeholder) on this branch.
+    if (submittedPrompt == null && normalizePlatformSource(input.platform) === 'antigravity-cli') {
+      const paths = (input.toolInput as { filePaths?: unknown } | undefined)?.filePaths;
+      if (Array.isArray(paths)) {
+        if (requireRecordedPrompt || !paths.length || !input.cwd || input.agentId ||
+            (rawPrompt && (/<private\b/i.test(rawPrompt) || isInternalProtocolPayload(rawPrompt))) ||
+            dependencies.resolveRuntimeContext().runtime === 'server') {
+          return { continue: true, suppressOutput: true };
+        }
+        return antigravityFileContext(input, paths);
+      }
     }
 
     if (rawPrompt && isInternalProtocolPayload(rawPrompt)) {
@@ -225,7 +323,7 @@ const sessionInit = {
     const effectivePrompt = submittedPrompt ?? rawPrompt;
     const prompt = (!effectivePrompt || !effectivePrompt.trim()) ? '[media prompt]' : effectivePrompt;
 
-    const projectContext = getProjectContext(cwd);
+    const { context: projectContext, repoRoot } = getProjectContextWithRoot(cwd);
     const project = projectContext.primary;
     const platformSource = normalizePlatformSource(input.platform);
     const settings = dependencies.loadFromFileOnce();
@@ -372,7 +470,23 @@ const sessionInit = {
       return { continue: true, suppressOutput: true };
     }
 
-    let additionalContext = '';
+    const contextSections: string[] = [];
+
+    // Layer 2 dynamic rule injection: match conditional/situation rules relevant to this prompt.
+    // Skipped on Claude Code only when the user already loads the full MY-RULES.md via CLAUDE.md.
+    // Transcript anchoring has no model-bound output. It must not consume the
+    // session's rule matches before the host can inject them.
+    if (!requireRecordedPrompt && smartRulesEnabled(settings.CLAUDE_MEM_RULES_INJECT_MODE) &&
+        prompt !== '[media prompt]' && !(input.platform === 'claude-code' && rulesAndToolsLoadedByClaudeCode())) {
+      const q = stripMemoryTags(prompt);
+      if (q.length >= 2) {
+        const rules = await fetchDynamicRules(
+          { q, cwd, project, projects: projectContext.allProjects, sessionId, repoRoot: repoRoot ?? undefined },
+          remainingSessionInitTimeoutMs(sessionInitStartedAt, sessionInitTimeoutMs),
+        );
+        if (rules) contextSections.push(rules);
+      }
+    }
 
     if (semanticInject && prompt && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
       const limit = settings.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT || '5';
@@ -397,10 +511,12 @@ const sessionInit = {
         );
         if (!dependencies.isWorkerFallback(semanticResult) && semanticResult?.context) {
           logger.debug('HOOK', `Semantic injection: ${semanticResult.count} observations for prompt`, { sessionId: sessionDbId, count: semanticResult.count });
-          additionalContext = semanticResult.context;
+          contextSections.push(semanticResult.context);
         }
       }
     }
+
+    const additionalContext = contextSections.join('\n\n');
 
     logger.info('HOOK', `INIT_COMPLETE | sessionDbId=${sessionDbId} | promptNumber=${promptNumber} | project=${project}`, {
       sessionId: sessionDbId

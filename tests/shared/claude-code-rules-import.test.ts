@@ -14,6 +14,7 @@ import {
   rulesAndToolsLoadedByClaudeCode,
   rulesAndToolsPointerLine,
   withoutLoadedRulesPointer,
+  withoutLoadedStaticRules,
   type RulesImportPaths,
 } from '../../src/shared/claude-code-rules-import.js';
 
@@ -122,4 +123,17 @@ describe('SessionStart pointer line', () => {
     writeChain();
     expect(withoutLoadedRulesPointer(`# warning\n${pointer}`, paths)).toBe(`# warning\n${pointer}`);
   });
+});
+
+it('removes the entire generated multiline rules section without touching adjacent context', async () => {
+  writeChain();
+  const { renderStaticRulesSection } = await import('../../src/services/context/RulesContextRenderer.js');
+  const { buildRules } = await import('../../src/services/work-view/my-rules.mjs');
+  const rules = buildRules({ lists: [] }, { story: { preferences: ['First\n\n## Details\nMore text', 'Second'].map(
+    preference => ({ preference, kind: 'directive', supportCount: 2, quotes: [{ quote: preference }] })) } }).rules;
+  const { section } = renderStaticRulesSection(rules.map(rule => ({ ...rule, setBy: 'owner', status: 'on' })), []);
+  expect(section).toContain('More text');
+  expect(section).toContain('Second');
+  expect(withoutLoadedStaticRules('Before\n\n' + section + '\n\n## Timeline\n- keep', paths))
+    .toBe('Before\n\n## Timeline\n- keep');
 });
