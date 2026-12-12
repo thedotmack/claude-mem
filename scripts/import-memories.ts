@@ -6,7 +6,7 @@ import { USER_SETTINGS_PATH } from '../src/shared/paths.js';
 import { formatHostForUrl, normalizeWorkerBaseUrl } from '../src/shared/worker-url.js';
 import { readJsonFileWithBom } from '../src/shared/atomic-json.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../src/shared/worker-http-limits.js';
-import { REJECTED_PARENT_REASON, rejectedMemorySessionIds } from '../src/shared/import-session-rejections.js';
+import { REJECTED_PARENT_REASON } from '../src/shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../src/shared/platform-source.js';
 
 const IMPORT_KINDS = ['sessions', 'summaries', 'observations', 'prompts'] as const;
@@ -41,7 +41,9 @@ async function importExportRows(baseUrl: string, payload: Record<ImportKind, any
   const stats: Record<string, number> = {};
   const rejected: Record<string, Array<{ index: number; reason: string }>> = {};
   const memoryIds = new Map<string, string>();
-  let rejectedParents = new Set<string>();
+  // Only the worker can tell which rejected parents are really another local
+  // session; a child request alone looks like a reference to a local one.
+  const rejectedParents = new Set<string>();
   const contentIds = new Map<string, Array<{ id: number; platformSource: string }>>();
   const remap = (kind: ImportKind, row: any) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
@@ -64,9 +66,6 @@ async function importExportRows(baseUrl: string, payload: Record<ImportKind, any
   // Carry those identities across requests instead of re-importing parents.
   for (const kind of IMPORT_KINDS) {
     if (kind === 'summaries') {
-      // All parent chunks have completed. Child requests alone cannot tell a
-      // rejected parent from an intentional reference to a local session.
-      rejectedParents = rejectedMemorySessionIds(payload.sessions, rejected.sessions ?? []);
       // Existing destination identities can be longer than the exported ones.
       // They are now known: check all resolved children before sending any.
       for (const childKind of IMPORT_KINDS.slice(1)) {
@@ -108,8 +107,9 @@ async function importExportRows(baseUrl: string, payload: Record<ImportKind, any
           .map(row => ({ ...row, index: sourceIndexes[row.index] })));
       }
       if (kind === 'sessions') {
-        if (!result.sessionIdentities) throw new Error('Update the worker before importing a file that requires multiple requests; it must return imported session identities.');
+        if (!result.sessionIdentities?.rejectedMemorySessionIds) throw new Error('Update the worker before importing a file that requires multiple requests; it must return imported session identities.');
         for (const [source, local] of result.sessionIdentities.memorySessionIds) memoryIds.set(source, local);
+        for (const id of result.sessionIdentities.rejectedMemorySessionIds) rejectedParents.add(id);
         for (const [content, contexts] of result.sessionIdentities.contentSessionIds) {
           contentIds.set(content, [...(contentIds.get(content) ?? []), ...contexts]);
         }

@@ -990,7 +990,9 @@ export class DataRoutes extends BaseRouteHandler {
       }
     });
 
-    const rejectedParents = rejectedMemorySessionIds(sessions, rejected.sessions);
+    const rejectedParents = rejectedMemorySessionIds(sessions, rejected.sessions, memorySessionId =>
+      store.db.query('SELECT content_session_id FROM sdk_sessions WHERE memory_session_id = ?')
+        .get(memorySessionId) as { content_session_id: string } | null);
     const remapImportedMemorySession = <T extends { memory_session_id: string }>(row: T): T => {
       if (rejectedParents.has(row.memory_session_id)) throw new Error(REJECTED_PARENT_REASON);
       const memorySessionId = importedMemorySessionIds.get(row.memory_session_id);
@@ -1207,6 +1209,7 @@ export class DataRoutes extends BaseRouteHandler {
       sessionIdentities: {
         memorySessionIds: [...importedMemorySessionIds],
         contentSessionIds: [...sessionContextsByContentId],
+        rejectedMemorySessionIds: [...rejectedParents],
       },
     });
   });

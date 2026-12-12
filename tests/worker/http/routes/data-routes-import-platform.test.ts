@@ -138,6 +138,7 @@ describe('DataRoutes import platform scoping', () => {
           { id: store.findSessionDbIdByContentSessionId(contentSessionId, 'claude'), platformSource: 'claude' },
           { id: store.findSessionDbIdByContentSessionId(contentSessionId, 'cursor'), platformSource: 'cursor' },
         ]]],
+        rejectedMemorySessionIds: [],
       },
     });
 

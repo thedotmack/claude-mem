@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { DataRoutes } from '../../src/services/worker/http/routes/DataRoutes.js';
+import { applySyncedObservation } from '../fixtures/worker/synced-observation.js';
 import { createMiddleware } from '../../src/services/worker/http/middleware.js';
 import { errorHandler } from '../../src/services/server/ErrorHandler.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../../src/shared/worker-http-limits.js';
@@ -196,6 +197,38 @@ describe('memory import request sizes', () => {
     expect(result.stdout).toContain('observations[3] rejected:');
     expect(store.getObservationsForSession(memoryId)).toHaveLength(0);
     expect(store.getSummaryForSession(memoryId)).toBeFalsy();
+  }, 30_000);
+
+  it.each(['export from before v12', 'Cloud Sync stub', 'invalid parent row'] as const)('restores children of a rejected parent that is the same local session (%s)', async (reason) => {
+    const payload = exportedMemory();
+    const parent = payload.sessions.find(row => row.platform_source === 'codex') as any;
+    const memoryId = parent.memory_session_id;
+    if (reason === 'Cloud Sync stub') {
+      applySyncedObservation(store, memoryId, 'import-project');
+    } else {
+      store.ensureMemorySessionIdRegistered(
+        store.createSDKSession('shared-content', 'import-project', 'Local prompt', undefined, 'codex'), memoryId);
+    }
+    if (reason === 'invalid parent row') parent.started_at = null;
+    // Without a platform the row reads as a Claude session, so it is the only
+    // one in this file that may use the shared content ID as Claude's.
+    if (reason === 'export from before v12') {
+      delete parent.platform_source;
+      payload.sessions = payload.sessions.filter(row => row.platform_source !== 'claude');
+      for (const kind of ['observations', 'summaries'] as const) {
+        payload[kind] = (payload[kind] as any[]).filter(row => row.memory_session_id !== 'exported-claude') as any;
+      }
+      payload.observations.push({ ...payload.observations[0], title: 'Second row', narrative: '知识'.repeat(350_001) });
+    }
+
+    const result = await run({ ...payload, prompts: [] });
+    expect(requests.length).toBeGreaterThan(1);
+    expect(result.stdout).toMatch(/Sessions: .* 1 rejected/);
+    expect(result.stdout).toMatch(/Summaries: .* 0 rejected/);
+    expect(result.stdout).toMatch(/Observations: .* 0 rejected/);
+    expect(store.getObservationsForSession(memoryId).map(row => row.title)).toContain('codex Unicode export');
+    expect(store.getSummaryForSession(memoryId)?.request).toBe('codex request');
+    expect(store.db.query('PRAGMA foreign_key_check').all()).toEqual([]);
   }, 30_000);
 
   it('sends no empty child requests when a later session chunk rejects the only parent', async () => {
