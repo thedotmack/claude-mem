@@ -160,6 +160,7 @@ def worker_json(base, route):
         return json.load(response)
 
 
+# Bound each host subprocess so failed fixture turns leave time for diagnostic output.
 def run_checked(args, cwd, env, timeout=90):
     try:
         result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
@@ -237,6 +238,7 @@ def run_smoke(binary, root):
 
                     # The first v1 turn resolves the provider and plugin packages into its
                     # intentionally empty profile. Warm turns retain the normal deadline.
+                    # OpenCode 1 can take longer to initialize its fixture provider on a cold runner.
                     turn(f"{CAPTURE} {identifier} and read README.md.", timeout=180 if major == 1 else 90)
                     captured = eventually(lambda: [
                         row for row in worker_json(base, "/api/prompts?limit=40")["items"]
@@ -271,6 +273,7 @@ def run_smoke(binary, root):
                 finally:
                     worker.terminate()
                     try:
+                        # Allow graceful shutdown before the cleanup path kills the worker.
                         worker.wait(timeout=8)
                     except subprocess.TimeoutExpired:
                         worker.kill()

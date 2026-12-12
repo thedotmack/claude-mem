@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +12,8 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
   execFileSync('git', ['init', '-q', checkout]);
   const record = { id: 7, project: 'fixture', platform_source: 'codex', content_session_id: 'test-turn', created_at_epoch: 500 };
   const requests: URL[] = [];
+  const staleMarker = join(dir, 'oauth-stale.marker');
+  writeFileSync(staleMarker, 'test notice');
   let showCapture = true;
   let showDetail = false;
   let includeAllSources = false;
@@ -42,7 +44,7 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
             { ...record, id: 14, files_modified: '["sub/fixture.md"]', title: 'Set the test label', facts: '["MARZIPAN-6419"]' },
           ] });
         case '/api/context/inject':
-          return new Response(showDetail
+          return new Response(showDetail && !Number(url.searchParams.get('reserveChars'))
             ? 'The exact detail MARZIPAN-6419 is in fixture.md'
             : 'Started with the observation title only');
         default:
@@ -53,14 +55,14 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
   const entry = new URL('../../src/npx-cli/commands/connection.ts', import.meta.url).href;
   const runChecker = async (...options: string[]) => {
     const args = ['codex', '--project', 'fixture', '--since', '100', '--session', 'test-turn',
-      '--file', 'fixture.md', '--fact', 'MARZIPAN-6419', '--startup', ...options];
+      '--file', './fixture.md', '--fact', 'MARZIPAN-6419', '--startup', ...options];
     const child = Bun.spawn([
       process.execPath, '-e', `const {runConnectionCommand} = await import(${JSON.stringify(entry)});
       await runConnectionCommand(${JSON.stringify(args)});`,
     ], {
       cwd: subdirectory,
       env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir,
-        CLAUDE_MEM_CONTEXT_PROJECTS: 'current',
+        CLAUDE_MEM_CONTEXT_PROJECTS: 'current', CLAUDE_MEM_PROVIDER: 'claude',
         CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: String(includeAllSources), CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
         CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_AUTO_UPDATE: 'false', DO_NOT_TRACK: '1' },
       stdout: 'pipe',
@@ -72,6 +74,7 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
     return { stdout, stderr, status };
   };
   try {
+    showDetail = true;
     const { stdout, stderr, status } = await runChecker('--json');
     if (status !== 0) throw new Error(stderr || stdout);
     expect(JSON.parse(stdout.trim().split('\n').at(-1)!)).toEqual({
@@ -91,6 +94,7 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
       expect(query.get('contentSessionId')).toBe('test-turn');
     }
     const startup = requests.find(url => url.pathname === '/api/context/inject')!.searchParams;
+    expect(Number(startup.get('reserveChars'))).toBeGreaterThan(0);
     expect(startup.get('platformSource')).toBe('codex');
     expect(startup.get('projects')).toBe('fixture');
     expect(startup.toString()).not.toContain('MARZIPAN-6419');
@@ -101,6 +105,8 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
     expect(JSON.parse(expired.stdout).recallReadiness).toBe('capture-pending');
 
     showCapture = true;
+    showDetail = false;
+    rmSync(staleMarker);
     includeAllSources = true;
     const makeReady = setTimeout(() => { showDetail = true; }, 500);
     try {

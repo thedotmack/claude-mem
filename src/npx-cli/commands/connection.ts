@@ -1,15 +1,21 @@
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { getProjectContextWithRoot } from '../../utils/project-name.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
-import { resolveSessionStartProjects } from '../../cli/handlers/context.js';
+import { previewCodexSessionStartNoticeReserve, resolveSessionStartProjects } from '../../cli/handlers/context.js';
+import { hasDeprecatedCodexHooksFlag } from '../../services/integrations/CodexCliInstaller.js';
+import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
+import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { MAX_LISTING_OFFSET } from '../../shared/listing-offset-cap.js';
 import { projectsQueryString } from '../../shared/project-list.js';
 import type { readHarnessCaptureReceipt } from '../../services/sqlite/harness-capture-receipt.js';
 
+// Limit the default receipt to a recent attempt without requiring its session ID.
 const DEFAULT_LOOKBACK_MS = 15 * 60 * 1000;
+// Keep a local worker receipt responsive when the worker is unavailable.
+const RECEIPT_REQUEST_TIMEOUT_MS = 2500;
 
 // Written by checkRecallReadiness on each read: capture pending → context pending → ready.
 const RECALL_READINESS = {
@@ -59,7 +65,7 @@ function stringList(value: string | string[] | null | undefined): string[] {
 }
 
 async function readCodexPage(route: string, key: 'items' | 'toolUses', scope: URLSearchParams): Promise<{ rows: ListingRow[]; hasMore: boolean }> {
-  const response = await workerHttpRequest(`/api/${route}?${scope}`, { timeoutMs: 2500 });
+  const response = await workerHttpRequest(`/api/${route}?${scope}`, { timeoutMs: RECEIPT_REQUEST_TIMEOUT_MS });
   if (!response.ok) throw new Error('The running worker does not support scoped Codex capture checks. Update the worker.');
   const body = await response.json() as Partial<Record<typeof key, ListingRow[]>> & { hasMore?: boolean };
   if (!Array.isArray(body[key])) throw new Error('The running worker returned an unexpected capture listing.');
@@ -71,6 +77,7 @@ async function readCodexListing(route: string, key: 'items' | 'toolUses', scope:
 }
 
 async function readCodexFileObservation(project: string, since: number, session: string, file: string, fact: string, root: string): Promise<Receipt['fileObservation']> {
+  // Batch evidence reads without fetching a full history while the observer is still writing.
   const pageSize = 50;
   const scope = new URLSearchParams({ project, platformSource: 'codex', contentSessionId: session, limit: String(pageSize) });
   const target = resolve(file);
@@ -88,16 +95,28 @@ async function readCodexFileObservation(project: string, since: number, session:
   return null;
 }
 
-async function readCodexStartupPreview(checkoutProjects: string[], file: string, fact: string): Promise<Receipt['startupPreview']> {
+async function readCodexStartupPreview(checkoutProjects: string[], file: string, fact: string, root: string): Promise<Receipt['startupPreview']> {
   const settings = loadFromFileOnce();
-  const { projects } = await resolveSessionStartProjects(settings, checkoutProjects, 'worker');
+  const cwd = process.cwd();
+  const runtime = resolveRuntimeContext();
+  if (runtime.runtime !== 'worker' || !shouldTrackProject(cwd)) return 'detail-missing';
+  const { projects } = await resolveSessionStartProjects(settings, checkoutProjects, runtime.runtime);
   if (!projects.length) return 'detail-missing';
-  const scope = new URLSearchParams({ cwd: process.cwd() });
+  const reserveChars = previewCodexSessionStartNoticeReserve(cwd, settings);
+  const scope = new URLSearchParams({ cwd, reserveChars: String(reserveChars) });
   if (settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES !== 'true') scope.set('platformSource', 'codex');
-  const response = await workerHttpRequest(`/api/context/inject?${projectsQueryString(projects)}&${scope}`, { timeoutMs: 2500 });
+  const response = await workerHttpRequest(`/api/context/inject?${projectsQueryString(projects)}&${scope}`, { timeoutMs: RECEIPT_REQUEST_TIMEOUT_MS });
   if (!response.ok) throw new Error(`The worker could not render the Codex startup preview (HTTP ${response.status}).`);
   const preview = await response.text();
-  return preview.includes(file) && preview.includes(fact) ? RECALL_READINESS.ready : 'detail-missing';
+  const target = resolve(cwd, file);
+  const paths = [target, relative(root, target), relative(cwd, target)]
+    .filter(Boolean).flatMap(path => [path, './' + path]).map(path => path.replaceAll('\\', '/'));
+  const normalized = preview.replaceAll('\\', '/');
+  const hasFile = paths.some(path => {
+    const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('(?<![\\w./-])' + escaped + '(?![\\w/-]|\\.[\\w])').test(normalized);
+  });
+  return hasFile && preview.includes(fact) ? RECALL_READINESS.ready : 'detail-missing';
 }
 
 /** During worker/CLI version skew, require explicit matching attribution from every listing. */
@@ -128,7 +147,7 @@ async function readCodexLegacyReceipt(project: string, since: number, contentSes
 }
 
 async function readCaptureReceipt(platformSource: string, project: string, query: URLSearchParams, session?: string): Promise<Receipt> {
-  const response = await workerHttpRequest(`/api/connections/capture?${query}`, { timeoutMs: 2500 });
+  const response = await workerHttpRequest(`/api/connections/capture?${query}`, { timeoutMs: RECEIPT_REQUEST_TIMEOUT_MS });
   let receipt: Receipt;
   if (response.status === 404 && platformSource === 'codex') {
     receipt = await readCodexLegacyReceipt(project, Number(query.get('since')), session);
@@ -140,9 +159,9 @@ async function readCaptureReceipt(platformSource: string, project: string, query
   return receipt;
 }
 
-async function checkRecallReadiness(observation: Receipt['fileObservation'], checkoutProjects: string[], file: string, fact: string): Promise<RecallReadiness> {
+async function checkRecallReadiness(observation: Receipt['fileObservation'], checkoutProjects: string[], file: string, fact: string, root: string): Promise<RecallReadiness> {
   if (!observation) return RECALL_READINESS.capturePending;
-  const preview = await readCodexStartupPreview(checkoutProjects, file, fact);
+  const preview = await readCodexStartupPreview(checkoutProjects, file, fact, root);
   return preview === RECALL_READINESS.ready ? RECALL_READINESS.ready : RECALL_READINESS.contextPending;
 }
 
@@ -170,11 +189,13 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
     && (platformSource !== 'codex' || !values.session || !values.file || !values.fact || (!values.json && !values.startup))) {
     throw new Error('Use --file and --fact with codex and --session. Add --startup for recall readiness or --json for a capture receipt.');
   }
+  // Bound interactive polling and leave longer validation to a later check.
   const waitSeconds = Number(values.wait ?? 0);
   if (values.wait !== undefined && (!values.startup || !/^[1-9]\d*$/.test(values.wait) || waitSeconds > 120)) {
     throw new Error('Use --wait <1–120 seconds> with --startup to wait for recall readiness.');
   }
   const { context, repoRoot } = getProjectContextWithRoot(process.cwd());
+  const root = repoRoot ?? process.cwd();
   const project = values.project ?? context.primary;
   const query = new URLSearchParams({ platformSource, project, since });
   if (values.session) query.set('contentSessionId', values.session);
@@ -184,10 +205,10 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
     const deadline = performance.now() + waitSeconds * 1000;
     let previous: RecallReadiness | undefined;
     for (;;) {
-      fileObservation = await readCodexFileObservation(project, Number(since), values.session, values.file, values.fact, repoRoot ?? process.cwd());
+      fileObservation = await readCodexFileObservation(project, Number(since), values.session, values.file, values.fact, root);
       if (!values.startup) break;
 
-      recallReadiness = await checkRecallReadiness(fileObservation, context.allProjects, values.file, values.fact);
+      recallReadiness = await checkRecallReadiness(fileObservation, context.allProjects, values.file, values.fact, root);
       if (!values.json && recallReadiness !== previous) {
         console.log(`Codex-Mem recall readiness — ${RECALL_LABELS[recallReadiness]}`);
         previous = recallReadiness;
@@ -199,6 +220,7 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
         process.exitCode = 2;
         break;
       }
+      // Avoid hammering the worker while the observer commits its next observation.
       await delay(Math.min(1000, remaining));
     }
   }
@@ -221,4 +243,7 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
   }
   if (receipt.pendingMessages != null) console.log(`Pending observer messages: ${receipt.pendingMessages}`);
   if (!values.startup) console.log('Verify automatic recall in a fresh host session with no search or file reads.');
+  if (platformSource === 'codex' && hasDeprecatedCodexHooksFlag()) {
+    console.log('Codex config uses the deprecated features.codex_hooks key. Migrate it to features.hooks.');
+  }
 }

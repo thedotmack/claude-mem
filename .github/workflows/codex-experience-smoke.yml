@@ -28,6 +28,7 @@ jobs:
   codex:
     name: Codex terminal and onboarding package · ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # Allow time for the full build and both local Codex launches on a cold runner.
     timeout-minutes: 20
     strategy:
       fail-fast: false

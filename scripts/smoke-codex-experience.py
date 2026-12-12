@@ -23,6 +23,7 @@ def stop_child(child):
     if child.poll() is None:
         os.killpg(child.pid, signal.SIGTERM)
         try:
+            # Bound fixture cleanup even if the child stops responding.
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
@@ -134,12 +135,15 @@ def main():
             env.pop(name, None)
         run_terminal(root, env)
 
+        # Bound the subprocess so CI can surface a stalled launcher or install.
         subprocess.run([binary, "plugin", "marketplace", "add", str(REPO), "--json"],
                        env=env, check=True, stdout=subprocess.DEVNULL, timeout=45)
+        # Bound the subprocess so CI can surface a stalled launcher or install.
         installation = subprocess.run([binary, "plugin", "add", "claude-mem@claude-mem-local", "--json"],
                                       env=env, check=True, capture_output=True, text=True, timeout=45)
         checker = pathlib.Path(json.loads(installation.stdout)["installedPath"]) / "scripts/codex-capture.cjs"
         # Exercise the installed checker before any request to the worker.
+        # Bound the subprocess so CI can surface a stalled launcher or install.
         invalid_request = subprocess.run(["node", str(checker), "--file", "fixture.md"], env=env,
                                          capture_output=True, text=True, timeout=10)
         if invalid_request.returncode != 1 or "Use --file and --fact" not in invalid_request.stderr:
