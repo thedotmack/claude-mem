@@ -313,7 +313,6 @@ export function recordTier1Candidates(
   ).all(project, newObsId, cfg.maxScan) as { id: number; title: string; created_at_epoch: number }[];
   const recent = window('>=');
   const legacy = window('<');
-  const truncated = recent.length === cfg.maxScan || legacy.length === cfg.maxScan;
   const rows = [...recent, ...legacy]
     .sort((a, b) => epochMs(b.created_at_epoch) - epochMs(a.created_at_epoch) || b.id - a.id)
     .slice(0, cfg.maxScan);
@@ -326,7 +325,7 @@ export function recordTier1Candidates(
     vetoThetaIdf: vetoThetaFor(cfg.idfVetoDf, docCount),
     minSharedTokens: cfg.minSharedTokens,
   };
-  if (truncated) {
+  if (rows.length === cfg.maxScan) {
     logger.debug('DEDUP', `Tier-1 scan hit MAX_SCAN=${cfg.maxScan} for project ${project}; older rows covered by dedup-scan`);
   }
   const ins = candidateInsert(db);
