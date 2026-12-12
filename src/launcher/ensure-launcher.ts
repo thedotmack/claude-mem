@@ -46,6 +46,8 @@
  * - Also prints that one object when re-applying
  *   CLAUDE_MEM_HOOKS_MODULE_DISABLED (hooks-module-selection.ts) changed the
  *   installed hooks.json, or could not, sharing the one systemMessage the same way.
+ *   CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED (tool-result-preview-hook-selection.ts)
+ *   does the same for the opt-in Bash result preview hook.
  * - Never exits non-zero. Diagnostics go to stderr, which for an exit-0 hook
  *   "goes to the debug log only, never the transcript" (same page).
  * - Fast when current: one `claude-mem --version` spawn plus the POSIX rc-file
@@ -53,8 +55,9 @@
  *   state (the install-shape checks run only for an attempt whose supervisor
  *   is gone), one settings.json read for the skill selection (the install
  *   checks and the lock run only when a skill is or was disabled), one
- *   settings.json and one hooks.json read for the hooks module selection (the
- *   install checks run only when hooks.json must change), no Bun lookup and —
+ *   settings.json and one hooks.json read each for the hooks module and the
+ *   Bash result preview selections (the install checks run only when
+ *   hooks.json must change), no Bun lookup and —
  *   unless this Windows version folder has not yet spent its one user-Path
  *   repair with `claude-mem` nowhere on the session PATH
  *   (WINDOWS_PATH_SELF_HEAL_MARKER, #6499) — no PowerShell spawn.
@@ -65,7 +68,8 @@
  *   auto-update state file's reader, and the skill selection
  *   (skill-selection.ts, with runtime-skills.ts, settings-document-shape.ts
  *   and atomic-json.ts) with the hooks module selection
- *   (hooks-module-selection.ts), never the worker.
+ *   (hooks-module-selection.ts) and the Bash result preview selection
+ *   (tool-result-preview-hook-selection.ts), never the worker.
  */
 import { applyConfiguredSkillSelection, skillSelectionFailureMessage } from '../shared/skill-selection.js';
 import {
@@ -73,6 +77,7 @@ import {
   HOOKS_MODULE_SELECTION_RESTART_NOTICE,
   hooksModuleSelectionFailureMessage,
 } from '../shared/hooks-module-selection.js';
+import { applyConfiguredToolResultPreviewHookSelection } from '../shared/tool-result-preview-hook-selection.js';
 import {
   applyConfiguredHooksLauncherSelection,
   applyHooksLauncherSelection,
@@ -403,6 +408,17 @@ try {
   hooksModuleSelectionNotice = hooksModuleSelectionFailureMessage(error);
 }
 
+// Same for the opt-in Bash result preview, which the shipped hooks.json never
+// lists. Before the launcher selection, so a new entry gets this machine's launcher.
+let toolResultPreviewNotice: string | null = null;
+try {
+  if (process.env.CLAUDE_PLUGIN_ROOT && applyConfiguredToolResultPreviewHookSelection(process.env.CLAUDE_PLUGIN_ROOT)) {
+    toolResultPreviewNotice = 'claude-mem: Bash result preview setting updated. Restart Claude Code to apply it.';
+  }
+} catch (error) {
+  toolResultPreviewNotice = `claude-mem: could not apply the Bash result preview setting: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 // A marketplace update also brings back the compiled-launcher hook entries.
 // Keep the installed hooks on the mode this machine can run; the fallback
 // marker is written when a Windows app-control policy refused the probe.
@@ -440,6 +456,6 @@ try {
 }
 if (failure !== null) writeStderrLine(failure.reason);
 const systemMessage = autoUpdateNotice ?? (failure === null ? null : launcherFailureMessage(failure));
-const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice, launcherSelectionNotice].filter(Boolean);
+const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice, toolResultPreviewNotice, launcherSelectionNotice].filter(Boolean);
 if (notices.length) printUserVisibleSystemMessage(notices.join('\n'));
 process.exit(0);
