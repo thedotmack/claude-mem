@@ -658,10 +658,15 @@ export async function startGeneratorWithProvider(
       if (reason === 'overflow:recycle') {
         resumeGeneratorLater(session, 0, 'overflow-recycle', ensureGeneratorRunning);
       }
-      // A queued batch answered with neither XML nor the skip sentinel gets its
-      // one more try now, in a fresh generation; ResponseProcessor bounds it to
-      // one retry per batch, so this cannot loop.
-      if (normalizedReason === 'output_retry') {
+      // A fresh generation, including a fallback after rejected output, shares
+      // the batch's remaining sends. A spent batch is parked and never resent;
+      // only work behind it, if any, is resumed.
+      const parked = normalizedReason === 'output_retry' || reason === 'transport:response_stall'
+        ? sessionManager.parkBatchOnSpentPaidSendBudget?.(session) ?? []
+        : [];
+      const nothingLeftAfterParking = parked.length > 0
+        && sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId) === 0;
+      if (normalizedReason === 'output_retry' && !nothingLeftAfterParking) {
         resumeGeneratorLater(session, 0, 'output-retry', ensureGeneratorRunning);
       }
       // A generation that kept drifting off the observation schema was ended
@@ -679,14 +684,6 @@ export async function startGeneratorWithProvider(
       // no later ingest guaranteed to pick it up. Resume after a delay, a
       // bounded number of times in a row; an answered queued-work turn resets
       // the count (#4066).
-      // The stalled prompt was a paid send of its batch (ClaudeProvider counts
-      // it): a batch whose budget is spent is parked rather than resumed, and
-      // only work behind it, if any, is.
-      const parkedOnStall = reason === 'transport:response_stall'
-        ? sessionManager.parkBatchOnSpentPaidSendBudget?.(session) ?? []
-        : [];
-      const nothingLeftAfterParking = parkedOnStall.length > 0
-        && sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId) === 0;
       if (reason === 'transport:response_stall' && !nothingLeftAfterParking) {
         const { resume, attempts } = planResponseStallResume(session);
         if (!resume) {
