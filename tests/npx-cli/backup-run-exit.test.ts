@@ -45,3 +45,9 @@ it('leaves a plain KiB reading alone', () => {
   const result = runBackup(200, { success: true, snapshot: { path: '/fixture/snapshot.db', bytes: 1536 } });
   expect(result.stdout).toContain('1.5 KiB');
 });
+
+it('steps a rounded MiB size up to GiB', () => {
+  const result = runBackup(200, { success: true, snapshot: { path: '/fixture/snapshot.db', bytes: 1024 ** 3 - 1 } });
+  expect(result.stdout).toContain('1.00 GiB');
+  expect(result.stdout).not.toContain('1024.0 MiB');
+});
