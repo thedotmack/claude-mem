@@ -28,6 +28,12 @@ export interface NormalizedHookInput {
   model?: string;
   sessionSource?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork';
   /**
+   * This prompt is the first since the agent's context was emptied. Set by the
+   * handler that noticed it, so saved rules the session had are sent again.
+   * A session-start event says the same with `sessionSource`.
+   */
+  contextRestarted?: boolean;
+  /**
    * Claude Code SessionStart only: the file claude-mem's session-start card
    * will read the terminal banner from (src/shared/session-start-card-slot.ts).
    * Set when the card can draw; the context hook then writes the banner there
@@ -69,10 +75,11 @@ export interface HookResult {
   suppressOutput?: boolean;
   hookSpecificOutput?: {
     hookEventName: string;
-    additionalContext: string;
+    additionalContext?: string;
     permissionDecision?: 'allow' | 'deny';
     permissionDecisionReason?: string;
     updatedInput?: Record<string, unknown>;
+    updatedToolOutput?: unknown;
   };
   systemMessage?: string;
   decision?: 'block' | 'approve';

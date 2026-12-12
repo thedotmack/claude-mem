@@ -61,7 +61,7 @@ import {
 } from './dedup-store.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource, sortPlatformSources } from '../../shared/platform-source.js';
 import { isSubagentEvent } from '../../shared/subagent-predicate.js';
-import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord } from './prompts/get.js';
+import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord, getMainThreadPromptHistory, type ThreadPromptHistory } from './prompts/get.js';
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
 import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
@@ -525,7 +525,7 @@ export class SessionStore {
   private ensureNativePromptIdentity(): void {
     this.db.transaction(() => {
       const columns = this.db.query('PRAGMA table_info(user_prompts)').all() as TableColumnInfo[];
-      for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account']) {
+      for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account', 'submitted_by_agent_id']) {
         if (!columns.some(existing => existing.name === column)) this.db.run(`ALTER TABLE user_prompts ADD COLUMN ${column} TEXT`);
       }
       // A source survives deletion of its local row only as an identity tombstone (never prompt text).
@@ -4187,6 +4187,12 @@ export class SessionStore {
     return row?.at ?? null;
   }
 
+  /** What the main thread of one host's session was asked, or null when that host has no such session. */
+  getMainThreadPrompts(contentSessionId: string, platformSource: string): ThreadPromptHistory | null {
+    const sessionDbId = this.resolvePromptSessionDbId(contentSessionId, undefined, platformSource);
+    return sessionDbId === null ? null : getMainThreadPromptHistory(this.db, sessionDbId);
+  }
+
   getLatestPromptTextFromUserPrompts(contentSessionId: string, sessionDbId?: number): string | null {
     const resolvedSessionDbId = this.resolvePromptSessionDbId(contentSessionId, sessionDbId);
     const whereClause = resolvedSessionDbId !== null ? 'session_db_id = ?' : 'content_session_id = ?';
@@ -4394,7 +4400,7 @@ export class SessionStore {
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
   }
 
-  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number): number {
+  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string): number {
     const now = new Date(createdAtEpoch ?? Date.now());
     const nowEpoch = now.getTime();
     const storedPromptText = normalizeStoredPromptText(promptText);
@@ -4402,11 +4408,11 @@ export class SessionStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO user_prompts
-      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null);
+    const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null);
     this.promptCommitted('saveUserPrompt', resolvedSessionDbId);
     return result.lastInsertRowid as number;
   }

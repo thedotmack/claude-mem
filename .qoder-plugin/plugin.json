@@ -1,6 +1,6 @@
 {
   "name": "claude-mem",
-  "version": "17.3.7",
+  "version": "17.3.8",
   "description": "Persistent memory for Qoder: the next session starts where the last one left off.",
   "author": {
     "name": "Alex Newman",

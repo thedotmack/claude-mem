@@ -40,7 +40,7 @@ function section(prompt: OwnerPrompt, trim: boolean): string {
     const trimmed = characters - MAXIMUM_KEPT_PROMPT_CHARACTERS;
     if (trimmed > 0) text = `${text.slice(0, end)}\n\n[... ${trimmed} more characters, mostly pasted material, trimmed]`;
   }
-  const project = prompt.cwd ? basename(prompt.cwd) : prompt.project || '?';
+  const project = (prompt.project || (prompt.cwd && basename(prompt.cwd)) || '?').replace(/[\r\n]/g, ' ');
   return `## ${promptMinute(prompt.at)} · ${TOOL_NAMES[prompt.agent] ?? prompt.agent} · ${project}\nsession \`${prompt.sessionId.slice(0, 8)}\`\n\n${text}\n`;
 }
 
@@ -80,6 +80,13 @@ export async function writeOwnerPromptsFile(options: {
     key: createHash('sha256').update(JSON.stringify([prompt.agent, prompt.sessionId, prompt.nativePromptId, prompt.at, prompt.cwd, prompt.project, prompt.text])).digest('hex'),
     markdown: section(prompt, true),
   }));
+  // Paths and full session IDs are for local human review only. Key them
+  // to the exact exported section so a stale index can never relabel a quote.
+  const origins = sections.map(({ markdown }, i) => ({
+    digest: createHash('sha256').update(markdown.trim()).digest('hex'),
+    session: result.ownerPrompts[i].sessionId, folder: result.ownerPrompts[i].cwd,
+  }));
+  writeFileSync(join(options.folder, 'owner-prompt-origins.json'), JSON.stringify(origins), { mode: 0o600 });
   writeFileSync(path, render('Owner prompts (typed by the owner, not written by an agent), last ' + days + ' days', sections.map(prompt => prompt.markdown)), { mode: 0o600 });
   writeFileSync(join(options.folder, 'excluded-agent-written-prompts.md'), render('Excluded: prompts an agent wrote first (audit file)', result.agentWritten.map(prompt => section(prompt, false))), { mode: 0o600 });
   const since = options.sinceMinute;
