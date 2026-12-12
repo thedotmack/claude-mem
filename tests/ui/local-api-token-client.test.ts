@@ -1,5 +1,5 @@
 // Local API token mode (#5141), browser side: what the viewer does with `?token=`.
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { LOCAL_API_TOKEN_HEADER, installLocalApiToken, withLocalApiTokenQuery, type TokenWindow } from '../../src/ui/local-api-token-client.js';
 
 const TOKEN = 'ui-test-token';
@@ -25,6 +25,9 @@ function fakeWindow(href: string, stored?: string, storageBlocked = false) {
   };
   return { win: win as unknown as TokenWindow, raw: win, seen, store, nativeFetch, NativeEventSource: FakeEventSource };
 }
+
+// The installed token is module state, so a test that installs one must not leave it for other suites.
+afterEach(() => { installLocalApiToken(fakeWindow(`${ORIGIN}/`).win); });
 
 describe('reading the token', () => {
   it('takes the single ?token= of the page URL, keeps it for the tab, and removes it from the address bar', () => {
@@ -133,5 +136,31 @@ describe('withLocalApiTokenQuery', () => {
   it('leaves the URL alone when the page has no token', () => {
     installLocalApiToken(fakeWindow(`${ORIGIN}/`).win);
     expect(withLocalApiTokenQuery('/api/media/att_1/llm')).toBe('/api/media/att_1/llm');
+  });
+});
+
+// A query string does not stop at the origin: only the page's own origin may receive it.
+describe('withLocalApiTokenQuery origin guard', () => {
+  it('leaves a URL on another origin alone, absolute or protocol-relative', () => {
+    installLocalApiToken(fakeWindow(`${ORIGIN}/?token=${TOKEN}`).win);
+
+    expect(withLocalApiTokenQuery('https://example.com/api/media/att_1/llm')).toBe(
+      'https://example.com/api/media/att_1/llm',
+    );
+    expect(withLocalApiTokenQuery('//example.com/api/media/att_1/llm?x=1')).toBe(
+      '//example.com/api/media/att_1/llm?x=1',
+    );
+    expect(withLocalApiTokenQuery('http://localhost:4000/api/media/att_1/llm')).toBe(
+      'http://localhost:4000/api/media/att_1/llm',
+    );
+  });
+
+  it('still adds the token to a path or an absolute URL on this origin', () => {
+    installLocalApiToken(fakeWindow(`${ORIGIN}/?token=${TOKEN}`).win);
+
+    expect(withLocalApiTokenQuery('/api/media/att_1/llm')).toBe(`/api/media/att_1/llm?token=${TOKEN}`);
+    expect(withLocalApiTokenQuery(`${ORIGIN}/api/media/att_1/llm`)).toBe(
+      `${ORIGIN}/api/media/att_1/llm?token=${TOKEN}`,
+    );
   });
 });

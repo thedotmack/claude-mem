@@ -180,7 +180,7 @@ it('reports a decoder error after a complete frame passes the structural scan', 
   const path = join(directory, 'rollout-checksum.jsonl.zst');
   writeFileSync(path, bytes);
   expect(scanZstdFramesInFile(path, 0, bytes.length)).toEqual({
-    frames: [{ start: 0, end: bytes.length }], tornStart: null,
+    frames: [{ start: 0, end: bytes.length, contentSize: raw.length }], tornStart: null,
   });
   const collect = async () => {
     for await (const _line of readLines(path)) { /* consume the real decoder */ }

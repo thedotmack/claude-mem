@@ -511,6 +511,10 @@ export class SessionManager {
     return session;
   }
 
+  getPendingMessageCount(sessionDbId: number): number {
+    return this.buffer.peekPendingCount(sessionDbId);
+  }
+
   getSession(sessionDbId: number): ActiveSession | undefined {
     return this.sessions.get(sessionDbId);
   }

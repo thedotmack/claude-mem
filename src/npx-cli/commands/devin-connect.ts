@@ -12,6 +12,7 @@ const BUILD_POLL_INTERVAL_MS = 10_000;
 const DEVIN_CONNECT_PREVIEW_NOTICE = 'Preview: this command follows Devin\'s published API schema and has not yet been verified against a live Devin organization. The manual setup in the Devin integration docs is the verified path.';
 
 export const DEVIN_CONNECT_HELP = 'npx claude-mem devin connect [--org <org-id>] [--dry-run] [--yes] [--no-wait]\n' +
+  'npx claude-mem devin connect --status <build-id> [--org <org-id>]\n' +
   'Install Claude-Mem in an entire Devin organization, including Bots and child agents.\n' +
   'Use an organization-scoped Devin API key and a shared Claude-Mem account.\n' +
   'For automation, provide DEVIN_API_KEY and CLAUDE_MEM_CLOUD_SYNC_TOKEN through a secret manager.';
@@ -35,7 +36,7 @@ export async function runDevinConnect(argv: string[]): Promise<number> {
     ({ values } = parseArgs({
       args: argv, options: {
         org: { type: 'string' }, 'dry-run': { type: 'boolean' },
-        yes: { type: 'boolean' }, 'no-wait': { type: 'boolean' },
+        yes: { type: 'boolean' }, 'no-wait': { type: 'boolean' }, status: { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
     }));
@@ -47,17 +48,33 @@ export async function runDevinConnect(argv: string[]): Promise<number> {
     console.log(DEVIN_CONNECT_HELP);
     return 0;
   }
+  const statusBuildId = values.status?.trim();
+  if (values.status !== undefined && (!statusBuildId || values.yes || values['no-wait'] || values['dry-run'])) {
+    console.error('--status requires a build ID and cannot be combined with --yes, --no-wait, or --dry-run.');
+    return 1;
+  }
   const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  if (!interactive && !values.yes && !values['dry-run']) {
+  if (!interactive && !values.yes && !values['dry-run'] && !statusBuildId) {
     console.error('Use --yes to authorize organization-wide setup in a non-interactive shell.');
     return 1;
   }
+  let provisioningStarted = false;
   try {
-    console.log('Connect Claude-Mem to Devin\nGet your organization API key from Devin Settings → Service users.');
+    console.log(statusBuildId ? 'Check the Devin environment build' : 'Connect Claude-Mem to Devin\nGet your organization API key from Devin Settings → Service users.');
     const key = await secret('Devin organization API key', process.env.DEVIN_API_KEY, interactive, 'cog_');
     if (!key) return 1;
     const provisioner = new DevinProvisioner(key);
-    const plan = await provisioner.plan(readDevinPlugin(npmPackagePluginDirectory()), values.org || process.env.DEVIN_ORG_ID);
+    const requestedOrg = values.org || process.env.DEVIN_ORG_ID;
+    if (statusBuildId) {
+      const build = await provisioner.checkBuild(statusBuildId, requestedOrg);
+      console.log('Devin environment build status: ' + build.status);
+      if (build.status === 'succeeded') {
+        console.log('Start a fresh Devin session or Bot child session to verify capture and recall.');
+        return 0;
+      }
+      return ['pending', 'running'].includes(build.status) ? 2 : 1;
+    }
+    const plan = await provisioner.plan(readDevinPlugin(npmPackagePluginDirectory()), requestedOrg);
     console.log(DEVIN_CONNECT_PREVIEW_NOTICE);
     console.log('Organization: ' + plan.orgId);
     console.log('Claude-Mem version: ' + plan.plugin.version);
@@ -79,6 +96,7 @@ export async function runDevinConnect(argv: string[]): Promise<number> {
       syncKey = await secret('Shared Claude-Mem key', process.env.CLAUDE_MEM_CLOUD_SYNC_TOKEN, interactive, 'cm_pro_');
       if (!syncKey) return 1;
     }
+    provisioningStarted = true;
     let build = await provisioner.apply(plan, syncKey, message => console.log(message + '…'));
     if (!build.build_id) throw new Error('Devin did not return a build ID. Check the Environment page.');
     console.log('Devin build: ' + build.build_id);
@@ -96,13 +114,14 @@ export async function runDevinConnect(argv: string[]): Promise<number> {
     }
     if (['pending', 'running'].includes(build.status)) {
       console.log('Setup submitted. The Devin environment build is still ' + build.status + '. Check Settings → Environment before starting a new session.');
+      console.log('Check progress with: npx claude-mem devin connect --status ' + build.build_id);
       return values['no-wait'] ? 0 : 2;
     }
     console.error('Devin environment build status: ' + build.status + '. Check its build log in Settings → Environment.');
     return 1;
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Devin setup could not complete.');
-    console.error('Setup may be partially applied. Rerun with --dry-run to inspect it before retrying.');
+    if (provisioningStarted) console.error('Setup may be partially applied. Rerun with --dry-run to inspect it before retrying.');
     return 1;
   }
 }

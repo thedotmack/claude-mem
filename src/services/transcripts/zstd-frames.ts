@@ -2,7 +2,7 @@ import * as zlib from 'node:zlib';
 import { closeSync, openSync, readSync } from 'node:fs';
 import { logger } from '../../utils/logger.js';
 
-type ZstdDecompressSync = (data: Uint8Array) => Buffer;
+type ZstdDecompressSync = (data: Uint8Array, options?: { maxOutputLength?: number }) => Buffer;
 
 // zlib.zstdDecompressSync exists only on newer runtimes (Node 22.15+, recent
 // Bun). A named import would fail the whole transcript-watcher module at load
@@ -33,6 +33,12 @@ const ZSTD_MAGIC = 0xfd2fb528;
 export interface ZstdFrameRange {
   start: number;
   end: number;
+  /**
+   * The `Frame_Content_Size` the frame header declares, when the writer set it.
+   * A frame that streamed without knowing its size carries none, and only a
+   * decoder can say how large it is.
+   */
+  contentSize?: number;
 }
 
 export interface ZstdScanResult {
@@ -44,6 +50,42 @@ export interface ZstdScanResult {
 
 /** Header reads go through a window this large, so payloads are skipped rather than read. */
 const HEADER_WINDOW_BYTES = 64 * 1024;
+
+/**
+ * How much one frame may decode to. A compressed frame is a few KiB either
+ * way, so its compressed size says nothing about the bytes it asks the worker
+ * to allocate: a crafted frame of RLE blocks expands to gigabytes from a tiny
+ * window. This is the same bound the JSONL path applies to one record
+ * (`MAX_RECORD_BYTES` in watcher.ts), and it is far above any real transcript
+ * chunk.
+ */
+export const MAX_DECOMPRESSED_FRAME_BYTES = 64 * 1024 * 1024;
+
+/** A frame that would decode past {@link MAX_DECOMPRESSED_FRAME_BYTES}. */
+export class ZstdFrameTooLargeError extends Error {
+  constructor(
+    readonly limitBytes: number,
+    /** The size in the frame header; absent when the writer did not set one. */
+    readonly declaredBytes?: number,
+  ) {
+    super(`the zstd frame decodes past the ${limitBytes}-byte cap`
+      + (declaredBytes === undefined ? '' : ` (its header declares ${declaredBytes} bytes)`));
+    this.name = 'ZstdFrameTooLargeError';
+  }
+}
+
+/**
+ * Frame_Content_Size, the last field of the frame header (RFC 8878):
+ * [window descriptor][dictionary id][frame content size]. The decoder reads it
+ * raw except for the 2-byte form, which names size - 256.
+ */
+function readContentSize(field: Buffer, bytes: number): number {
+  if (bytes === 1) return field.readUInt8(0);
+  if (bytes === 2) return field.readUInt16LE(0) + 256;
+  if (bytes === 4) return field.readUInt32LE(0);
+  const value = field.readBigUInt64LE(0);
+  return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value);
+}
 
 /**
  * Locate complete Zstandard frames in [start, end) of a file without reading
@@ -111,6 +153,11 @@ export function scanZstdFramesInFile(
       const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
       const remainingHeaderBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
       if (offset + remainingHeaderBytes > end) return { frames, tornStart: frameStart };
+      let contentSize: number | undefined;
+      if (contentSizeBytes > 0) {
+        const field = bytesAt(offset + (singleSegment ? 0 : 1) + dictionaryBytes, contentSizeBytes);
+        if (field) contentSize = readContentSize(field, contentSizeBytes);
+      }
       offset += remainingHeaderBytes;
 
       for (;;) {
@@ -134,7 +181,7 @@ export function scanZstdFramesInFile(
         if (offset + 4 > end) return { frames, tornStart: frameStart };
         offset += 4;
       }
-      frames.push({ start: frameStart, end: offset });
+      frames.push(contentSize === undefined ? { start: frameStart, end: offset } : { start: frameStart, end: offset, contentSize });
     }
 
     return { frames, tornStart: null };
@@ -145,14 +192,28 @@ export function scanZstdFramesInFile(
 
 /**
  * Decompress one complete Zstandard frame without decoding an incomplete UTF-8 suffix.
+ *
+ * A frame past `maxOutputBytes` throws ZstdFrameTooLargeError: before decoding
+ * when its header declares the size, otherwise when the decoder reaches
+ * `maxOutputLength` and stops with ERR_BUFFER_TOO_LARGE.
  */
-export function decompressZstdFrameBytes(buffer: Buffer, frame: ZstdFrameRange): Buffer {
+export function decompressZstdFrameBytes(
+  buffer: Buffer,
+  frame: ZstdFrameRange,
+  maxOutputBytes = MAX_DECOMPRESSED_FRAME_BYTES,
+): Buffer {
+  if (frame.contentSize !== undefined && frame.contentSize > maxOutputBytes) {
+    throw new ZstdFrameTooLargeError(maxOutputBytes, frame.contentSize);
+  }
   try {
     const decompress = zstdDecompressor();
     if (!decompress) throw new Error('this runtime cannot decode Zstandard (zlib.zstdDecompressSync is missing)');
-    const decoded = decompress(buffer.subarray(frame.start, frame.end));
+    const decoded = decompress(buffer.subarray(frame.start, frame.end), { maxOutputLength: maxOutputBytes });
     return decoded;
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new ZstdFrameTooLargeError(maxOutputBytes, frame.contentSize);
+    }
     logger.warn('TRANSCRIPT', 'Failed to decompress Zstandard frame', {
       start: frame.start,
       end: frame.end,

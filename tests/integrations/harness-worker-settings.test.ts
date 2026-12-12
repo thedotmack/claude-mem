@@ -102,3 +102,19 @@ it('reads boolean harness settings with env override over settings.json and defa
     if (before === undefined) delete process.env[key]; else process.env[key] = before;
   }
 });
+
+it('disables connection reuse on live POSTs without changing context reads', async () => {
+  const original = globalThis.fetch;
+  const requests: RequestInit[] = [];
+  globalThis.fetch = (async (_url: string, init: RequestInit = {}) => {
+    requests.push(init);
+    return new Response('{}');
+  }) as typeof fetch;
+  try {
+    const worker = createHarnessWorkerClient();
+    await worker.post('/api/sessions/summarize', { contentSessionId: 'session' });
+    await worker.context(new URLSearchParams());
+    expect(requests[0]).toMatchObject({ method: 'POST', keepalive: false });
+    expect(requests[1].keepalive).toBeUndefined();
+  } finally { globalThis.fetch = original; }
+});
