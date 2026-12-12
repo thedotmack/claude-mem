@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { execFileSync } from 'node:child_process';
 import { getProjectContext } from '../../src/utils/project-name.js';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupIdFor, hasPlaceholderTitle, ledgerSignature, linkBackwards, MAX_READINGS, placeholderTitleFromAsk, readCandidates, readGoals, readLedger, refreshNeeds, runCli, shownGroupIds, storyChaptersToMerge, storyParts, textTarget, trimStoryPreferences, validateProgress, validateStory, validateSubFocusAnswer, validateTitleAnswer, type RefusedStoryPreference } from '../../src/services/work-view/request-groups.mjs';
 import { readFocus, readFocusAreas } from '../../src/services/work-view/data-source.mjs';
@@ -912,7 +913,14 @@ describe('overall requests and progress reviews', () => {
     run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }, { title: 'Pricing page', conversations: [key('c')] }] })]);
     const review = (session: string, percent: number, now: number) => run(['record-progress', write('r.json', { groupId: groupIdFor(key(session)), state: 'in-progress', percent, summary: 'Under way.', reviewBasis: run(['show', groupIdFor(key(session))], now).reviewBasis })], now);
     review('a', 40, NOW); review('c', 40, NOW);
-    expect(run(['story-input'])).toMatchObject({ update: false, reviews: [{ percent: 40, projects: ['repo/tree'] }, { percent: 40, projects: ['repo/other'] }] });
+    // Neither review has a start, so the group id orders them, whichever way the directory lists their files.
+    const reviews = [{ groupId: groupIdFor(key('a')), percent: 40, projects: ['repo/tree'] }, { groupId: groupIdFor(key('c')), percent: 40, projects: ['repo/other'] }]
+      .sort((a, b) => a.groupId < b.groupId ? -1 : 1);
+    const listed = readdirSync(join(dir, 'progress'));
+    for (const names of [listed, [...listed].reverse()]) {
+      const directory = spyOn(fs, 'readdirSync').mockImplementation((() => names) as any);
+      try { expect(run(['story-input'])).toMatchObject({ update: false, reviews }); } finally { directory.mockRestore(); }
+    }
     run(['record-story', write('s.json', { narrative: 'Two requests under way.' })], NOW + 1000);
     // Re-reviewed with the same state and percent: the story still holds.
     review('a', 40, NOW + 2000);
