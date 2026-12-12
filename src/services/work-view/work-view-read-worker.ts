@@ -68,29 +68,39 @@ if (workerData.kind === 'shared-work-sync') {
 } else if (workerData.kind === 'refresh-needs') {
   // The My Work auto-refresh's readNeeds (#7003): refreshNeeds walks most of a large database, so it runs in this
   // dedicated instance — never on the HTTP event loop and never in the projection reader's queue, where a
-  // multi-minute read would sit ahead of every requested snapshot.
-  const db = new Database(workerData.databasePath, { readonly: true, create: false });
-  db.exec('PRAGMA busy_timeout = 1500');
-  parentPort.on('message', (request: { now: number | null; localDeviceId: string }) => {
+  // multi-minute read would sit ahead of every requested snapshot. The instance is reused across scheduled checks
+  // (#7121), so each read opens and closes its own connection instead of holding one between checks.
+  parentPort.on('message', (request: { id: number; now: number | null; localDeviceId: string }) => {
+    let db: Database | null = null;
+    let result: unknown, error: unknown = null;
     try {
-      const result = refreshNeeds({ dir: workerData.dir, database: db, now: request.now ?? Date.now(), localDeviceId: request.localDeviceId });
-      parentPort!.postMessage({ ok: true, result });
-    } catch (error) {
-      parentPort!.postMessage({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      db = new Database(workerData.databasePath, { readonly: true, create: false });
+      db.exec('PRAGMA busy_timeout = 1500');
+      result = refreshNeeds({ dir: workerData.dir, database: db, now: request.now ?? Date.now(), localDeviceId: request.localDeviceId });
+    } catch (failure) {
+      error = failure;
+    } finally {
+      try { db?.close(); } catch { /* A failed close must not swallow the read's answer. */ }
     }
+    parentPort!.postMessage(error
+      ? { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
+      : { id: request.id, ok: true, result });
   });
 } else if (workerData.kind === 'refresh-cli') {
   // The refresh job's reads between agent questions (#7003): the read-only request-groups commands and the judge's
   // grouping input walk the same tables refreshNeeds does, so they run in this dedicated instance too. Only the
   // read-only commands: the job's writes go through the worker's shared-ledger writer, which this thread has not.
-  const db = new Database(workerData.databasePath, { readonly: true, create: false });
-  db.exec('PRAGMA busy_timeout = 1500');
-  type RefreshRead =
+  // Like refresh-needs, this instance is reused and opens its own connection per read (#7121).
+  type RefreshRead = (
     | { kind: 'cli'; argv: string[]; now: number; localDeviceId: string }
-    | { kind: 'grouping-input'; ledger: Parameters<typeof groupingInput>[0]; sinceEpoch: number; skip: string[]; localDeviceId: string };
+    | { kind: 'grouping-input'; ledger: Parameters<typeof groupingInput>[0]; sinceEpoch: number; skip: string[]; localDeviceId: string }
+  ) & { id: number };
   parentPort.on('message', (request: RefreshRead) => {
+    let db: Database | null = null;
+    let result: unknown, error: unknown = null;
     try {
-      let result: unknown;
+      db = new Database(workerData.databasePath, { readonly: true, create: false });
+      db.exec('PRAGMA busy_timeout = 1500');
       if (request.kind === 'grouping-input') {
         result = groupingInput(request.ledger, db, { sinceEpoch: request.sinceEpoch, limit: Infinity, skip: new Set(request.skip) });
       } else {
@@ -98,10 +108,14 @@ if (workerData.kind === 'shared-work-sync') {
         if (request.kind !== 'cli' || !REFRESH_CLI_READ_COMMANDS.includes(command)) throw new Error(`The refresh reader runs only read-only request-groups commands, not ${JSON.stringify(command)}.`);
         runCli(request.argv, { dir: workerData.dir, database: db, now: request.now, localDeviceId: request.localDeviceId, print: value => { result = value; } });
       }
-      parentPort!.postMessage({ ok: true, result });
-    } catch (error) {
-      parentPort!.postMessage({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    } catch (failure) {
+      error = failure;
+    } finally {
+      try { db?.close(); } catch { /* A failed close must not swallow the read's answer. */ }
     }
+    parentPort!.postMessage(error
+      ? { id: request.id, ok: false, error: error instanceof Error ? error.message : String(error) }
+      : { id: request.id, ok: true, result });
   });
 } else {
   const source = new WorkStateSource(workerData);
