@@ -135,3 +135,29 @@ describe('withLocalApiTokenQuery', () => {
     expect(withLocalApiTokenQuery('/api/media/att_1/llm')).toBe('/api/media/att_1/llm');
   });
 });
+
+// A query string does not stop at the origin: only the page's own origin may receive it.
+describe('withLocalApiTokenQuery origin guard', () => {
+  it('leaves a URL on another origin alone, absolute or protocol-relative', () => {
+    installLocalApiToken(fakeWindow(`${ORIGIN}/?token=${TOKEN}`).win);
+
+    expect(withLocalApiTokenQuery('https://example.com/api/media/att_1/llm')).toBe(
+      'https://example.com/api/media/att_1/llm',
+    );
+    expect(withLocalApiTokenQuery('//example.com/api/media/att_1/llm?x=1')).toBe(
+      '//example.com/api/media/att_1/llm?x=1',
+    );
+    expect(withLocalApiTokenQuery('http://localhost:4000/api/media/att_1/llm')).toBe(
+      'http://localhost:4000/api/media/att_1/llm',
+    );
+  });
+
+  it('still adds the token to a path or an absolute URL on this origin', () => {
+    installLocalApiToken(fakeWindow(`${ORIGIN}/?token=${TOKEN}`).win);
+
+    expect(withLocalApiTokenQuery('/api/media/att_1/llm')).toBe(`/api/media/att_1/llm?token=${TOKEN}`);
+    expect(withLocalApiTokenQuery(`${ORIGIN}/api/media/att_1/llm`)).toBe(
+      `${ORIGIN}/api/media/att_1/llm?token=${TOKEN}`,
+    );
+  });
+});

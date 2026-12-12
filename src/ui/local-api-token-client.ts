@@ -17,6 +17,9 @@ const STORAGE_KEY = 'claude-mem.local-api-token';
 
 // The token installLocalApiToken found for this tab; '' when the page has none.
 let installedToken = '';
+// The origin that token was installed for, so a URL builder can tell a worker URL
+// from a foreign one without re-reading `location`.
+let installedOrigin = '';
 
 type EventSourceConstructor = new (url: string | URL, init?: { withCredentials?: boolean }) => object;
 
@@ -55,6 +58,7 @@ function readToken(win: TokenWindow): string {
 export function installLocalApiToken(win: TokenWindow = globalThis as unknown as TokenWindow): string {
   const token = readToken(win);
   installedToken = token;
+  installedOrigin = win.location.origin;
   if (token === '') return '';
 
   const sameOrigin = (target: string | URL): URL | null => {
@@ -88,9 +92,23 @@ export function installLocalApiToken(win: TokenWindow = globalThis as unknown as
 
 /**
  * `url` with `?token=` added, for a same-origin worker URL that an element loads itself (an
- * `<img src>` or a link), which cannot send the header. Unchanged when the page has no token.
+ * `<img src>` or a link), which cannot send the header. Unchanged when the page has no token,
+ * and unchanged when the URL points at another origin: a query string does not stop at the
+ * origin boundary, so a foreign URL would carry the token to a host, a log and a Referer the
+ * page never meant to send it to.
  */
 export function withLocalApiTokenQuery(url: string): string {
   if (installedToken === '') return url;
+  if (!isOriginOf(url, installedOrigin)) return url;
   return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(installedToken)}`;
+}
+
+/** Whether `target` resolves to `origin`. A relative URL resolves against it, so it does. */
+function isOriginOf(target: string, origin: string): boolean {
+  if (origin === '') return false;
+  try {
+    return new URL(target, origin).origin === origin;
+  } catch {
+    return false;
+  }
 }
