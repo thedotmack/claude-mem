@@ -21,3 +21,8 @@ export function ruleRowFields(rule: Omit<SavedRule, 'scopeId' | 'kind' | 'savedA
 export function restoredSuggestionRowFields(rule: Pick<SavedRule, 'ruleId' | 'scopeTier' | 'scopeName' | 'when' | 'then' | 'source' | 'replacedBy' | 'replacedAt'>): Record<string, string | null>;
 /** `importLine` (an `@path` line) is appended after the rules, so Claude Code loads that file with them. */
 export function renderRulesFile(rules: SavedRule[], now?: number, options?: { importLine?: string }): { markdown: string; approvedCount: number };
+export function buildRules(state: any, ledger: any, options?: { includeHints?: boolean }): {
+  rules: SavedRule[];
+  ruleScopes: { id: string; tier: 'everywhere' | 'project' | 'situation'; name: string }[];
+  rulesLearning: { preferencesFound: number; newSuggestions: number; reviewsRead: number; writtenAt: string | null } | null;
+};

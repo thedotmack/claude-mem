@@ -1,0 +1,73 @@
+import path from 'node:path';
+
+// Match one path segment at a time. No filesystem traversal or user-generated regex.
+// '*' and '?' stay inside a segment. Only a whole '**' can span directories.
+function segmentMatches(pattern: string, value: string): boolean {
+  let i = 0, j = 0, star = -1, retry = 0;
+  while (j < value.length) {
+    if (pattern[i] === '*') { star = i++; retry = j; }
+    else if (pattern[i] === '?' || pattern[i] === value[j]) { i++; j++; }
+    else if (star >= 0) { i = star + 1; j = ++retry; }
+    else return false;
+  }
+  return /^\**$/.test(pattern.slice(i));
+}
+
+export function matchesRuleFile(pattern: string, file: string): boolean {
+  const parts = file.split('/');
+  const reachable = new Set([0]);
+  for (const piece of pattern.split('/')) {
+    if (!reachable.size) return false;
+    if (piece === '**') {
+      for (let i = Math.min(...reachable); i <= parts.length; i++) reachable.add(i);
+    } else {
+      const prior = [...reachable];
+      reachable.clear();
+      for (const i of prior) if (i < parts.length && segmentMatches(piece, parts[i])) reachable.add(i + 1);
+    }
+  }
+  return reachable.has(parts.length);
+}
+
+export interface RuleFileContext {
+  files?: readonly string[];
+  cwd?: string;
+  repoRoot?: string;
+}
+
+// Tool paths take precedence over stale examples in the prompt. In their
+// absence accept quoted paths, inline code, and ordinary path-like words.
+export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
+  const files = new Set<string>();
+  const slash = (value: string) => value.replaceAll('\\', '/');
+  const root = slash(options.repoRoot || options.cwd || '');
+  const cwd = slash(options.cwd || root);
+  const paths = /^[A-Za-z]:\//.test(root) ? path.win32 : path.posix;
+  function add(value: string) {
+    if (!value || value.length > 1024 || files.size >= 32) return;
+    let file = slash(value.trim()).replace(/:\d+(?::\d+)?$/, '');
+    if (/^[a-z]+:\/\//i.test(file) || file.includes('\0') || file.startsWith('~/')) return;
+    if (root && paths.isAbsolute(root)) {
+      file = slash(paths.relative(root, paths.resolve(cwd, file)));
+    }
+    file = file.replace(/^\.\//, '');
+    if (!file || file.includes(':') || file.split('/').some(part => !part || part === '..' || part === '.')) return;
+    files.add(file);
+  }
+  if (options.files?.length) {
+    for (const file of options.files.slice(0, 32)) add(file);
+  } else {
+    const tokens = /[`"'“‘]([^`"'”’\n]{1,1024})[`"'”’]|[^\s`"'“”‘’<>()[\]{},;，。；、：！？]+/gu;
+    for (const match of prompt.slice(0, 32768).matchAll(tokens)) {
+      if (files.size >= 32) break;
+      if (match[1]) { add(match[1]); continue; }
+      const word = match[0].replace(/^@/, '').replace(/[.!]+$/, '');
+      if (!/[.\/\\]/.test(word)) continue;
+      add(word);
+      // e.g. “修改src/ui/card.ts并测试” without spaces around the path.
+      const embedded = /^[\p{Script=Han}]+([a-zA-Z0-9_.-]+[\w./\\-]*\.[\w-]+)[\p{Script=Han}]*$/u.exec(word);
+      if (embedded) add(embedded[1]);
+    }
+  }
+  return [...files];
+}

@@ -44,10 +44,18 @@ import {
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { onContextInvalidation, type ContextInvalidation } from '../../shared/context-invalidation.js';
 import { isSessionStartWorkStateList } from '../context/sections/WorkStateRenderer.js';
+import { isMyRulesList } from '../work-view/my-rules.mjs';
 import { ContextReadTimeoutError } from '../context/ContextReadWorkerClient.js';
 import { logger } from '../../utils/logger.js';
 
 export const CONTEXT_CACHE_RENDER_DEBOUNCE_MS = 2_000;
+
+function changesMyRules(invalidation: ContextInvalidation): boolean {
+  const changes = invalidation.changes;
+  if (!changes?.kinds.includes('work_state')) return false;
+  const lists = changes.workStateLists;
+  return Boolean(lists && lists.some(list => isMyRulesList(list)));
+}
 
 /** A work-state change to a list the SessionStart section shows; one that names no lists counts. */
 function changesSessionStartWorkState(invalidation: ContextInvalidation): boolean {
@@ -300,14 +308,15 @@ export class ContextCacheService {
     // open. So when it touches a list the section shows, its matched files go
     // now, as a removal's do, and a render already in flight with the old
     // lists is discarded and re-queued.
-    const dropsFiles = removal || changesSessionStartWorkState(invalidation);
+    const rulesChanged = changesMyRules(invalidation);
+    const dropsFiles = removal || rulesChanged || changesSessionStartWorkState(invalidation);
     if (dropsFiles) this.removalGeneration++;
     let matched = 0;
     for (const [variantId, variant] of this.variants) {
       // Restored or refreshing variants may not know their full read scope
       // yet. Closing a task needs the same immediate eviction as a removal.
       const unresolvedScope = dropsFiles && (variant.readKeys.size === 0 || this.activeVariantIds.has(variantId));
-      if (unresolvedScope || invalidation.scope === 'all' || invalidation.scope.projects.some(project => {
+      if (rulesChanged || unresolvedScope || invalidation.scope === 'all' || invalidation.scope.projects.some(project => {
         const key = project.toLowerCase();
         return variant.readKeys.has(key) || variant.renderReadKeys?.has(key);
       })) {

@@ -126,3 +126,16 @@ export function withoutLoadedRulesPointer(contextText: string, paths: RulesImpor
   if (!rulesAndToolsLoadedByClaudeCode(paths)) return contextText;
   return contextText.slice(pointer.length).replace(/^\n+/, '');
 }
+
+/**
+ * Strip the SessionStart Layer 1 standing rules section when Claude Code already
+ * statically imports MY-RULES.md via user-level CLAUDE.md, preventing duplicates.
+ */
+export function withoutLoadedStaticRules(contextText: string, paths: RulesImportPaths = {}): string {
+  if (!contextText.includes('## Active User Rules (standing)')) return contextText;
+  if (!rulesAndToolsLoadedByClaudeCode(paths)) return contextText;
+  return contextText
+    .replace(/(?:^|\n)## Active User Rules \(standing\)\n(?:- .*\n?)*/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

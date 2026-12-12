@@ -46,6 +46,17 @@ interface ContextInjectRender {
   readKeys?: string[];
 }
 import { buildWorkStateContextSection } from '../../../context/sections/WorkStateRenderer.js';
+import {
+  DEFAULT_DYNAMIC_RULES_LIMIT,
+  DEFAULT_DYNAMIC_RULES_MIN_SCORE,
+  DEFAULT_STATIC_RULES_MAX_CHARS,
+  DEFAULT_STATIC_RULES_MAX_COUNT,
+  matchDynamicRules,
+  parseRulesInjectMode,
+  readActiveSavedRules,
+  renderStaticRulesSection,
+  SessionRuleDedupStore,
+} from '../../../context/RulesContextRenderer.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
 import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -53,7 +64,7 @@ import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { currentUserSettingsSaveCount } from '../../../../shared/context-invalidation.js';
-import { getProjectContext } from '../../../../utils/project-name.js';
+import { getProjectContext, getProjectContextWithRoot } from '../../../../utils/project-name.js';
 import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from '../../../sqlite/types.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
@@ -141,11 +152,24 @@ const semanticContextSchema = z.object({
   budgetMs: z.number().int().nonnegative().max(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX).optional(),
 }).passthrough();
 
+const dynamicRulesContextSchema = z.object({
+  q: z.string().optional(),
+  files: z.array(z.string().max(1024)).max(32).optional(),
+  project: z.string().optional(),
+  projects: z.union([z.array(z.string()), z.string()]).optional(),
+  cwd: z.string().optional(),
+  sessionId: z.string().max(256).optional(),
+  limit: z.union([z.string(), z.number()]).optional(),
+  minScore: z.union([z.string(), z.number()]).optional(),
+  skipStaticExclusion: z.boolean().optional(),
+}).passthrough();
+
 export class SearchRoutes extends BaseRouteHandler {
   private progressiveSearch?: ProgressiveMemorySearch;
   private cachedSettings: ReturnType<typeof SettingsDefaultsManager.loadFromFile> | null = null;
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
+  private readonly ruleDedupStore = new SessionRuleDedupStore();
   // Scope this cache to the route instance so separate server/test instances do
   // not inherit each other's positive memory state through shared modules.
   private readonly projectsKnownNonEmpty = new Set<string>();
@@ -264,6 +288,7 @@ export class SearchRoutes extends BaseRouteHandler {
     app.get('/api/context/preview', this.handleContextPreview.bind(this));
     app.get('/api/context/inject', this.handleContextInject.bind(this));
     app.post('/api/context/semantic', validateBody(semanticContextSchema), this.handleSemanticContext.bind(this));
+    app.post('/api/context/rules', validateBody(dynamicRulesContextSchema), this.handleDynamicRulesContext.bind(this));
     app.get('/api/onboarding/explainer', this.handleOnboardingExplainer.bind(this));
 
     app.get('/api/timeline/by-query', this.handleGetTimelineByQuery.bind(this));
@@ -647,8 +672,28 @@ export class SearchRoutes extends BaseRouteHandler {
     const workStateSection = forHuman || !workStateEnabled
       ? ''
       : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
-    const withWorkState = (text: string): string =>
-      workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
+    const rulesMode = parseRulesInjectMode(
+      process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? settings.CLAUDE_MEM_RULES_INJECT_MODE,
+    );
+    let rulesSection = '';
+    if (!forHuman && rulesMode === 'smart') {
+      try {
+        const store = this.searchManager.getSessionStore();
+        const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
+        const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
+        const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
+        rulesSection = renderStaticRulesSection(activeRules, projects, {
+          maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : DEFAULT_STATIC_RULES_MAX_CHARS,
+          maxCount: Number.isFinite(maxCount) && maxCount > 0 ? maxCount : DEFAULT_STATIC_RULES_MAX_COUNT,
+        }).section;
+      } catch (error) {
+        logger.debug('HTTP', 'Could not render SessionStart standing rules; continuing without them', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const withLeadSections = (text: string): string =>
+      [rulesSection, workStateSection, text].filter(Boolean).join('\n\n');
 
     // Env always wins over cached settings (mirrors SettingsDefaultsManager
     // applyEnvOverrides semantics). Reading process.env is free, so honoring it
@@ -668,7 +713,7 @@ export class SearchRoutes extends BaseRouteHandler {
         // A project with no memory is exactly where a failing observer
         // hides: without this the health warning (applied inside
         // generateContextWithStats) never reached the user this early-return serves.
-        return { body: withWorkState(withObserverHealthWarning(hintBody, forHuman)), stats: null, cacheable };
+        return { body: withLeadSections(withObserverHealthWarning(hintBody, forHuman)), stats: null, cacheable };
       }
     }
 
@@ -686,6 +731,7 @@ export class SearchRoutes extends BaseRouteHandler {
       projects: projects,
       ...(platformSource ? { platformSource } : {}),
       full,
+      rulesSection,
       workStateSection,
       // Room for what the hook adds ahead of this body once the install is in
       // a team (the TeamBrain brief). Env first, as the hook reads it.
@@ -812,6 +858,80 @@ export class SearchRoutes extends BaseRouteHandler {
     })));
 
     res.json({ context, count });
+  });
+
+  /**
+   * Layer 2 dynamic rule injection: match conditional (`when`), `situation`, and overflowed
+   * active rules against the user's current prompt, deduplicated per session.
+   */
+  private handleDynamicRulesContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Cross-origin rule requests are not allowed.' });
+      return;
+    }
+    const settings = this.getCachedSettings();
+    const rulesMode = parseRulesInjectMode(
+      process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? settings.CLAUDE_MEM_RULES_INJECT_MODE,
+    );
+    if (rulesMode !== 'smart') {
+      res.json({ context: '', count: 0, matchedRuleIds: [] });
+      return;
+    }
+    const query = SearchRoutes.firstString(req.body?.q) ?? '';
+    const files: string[] = req.body?.files ?? [];
+    if (query.trim().length < 2 && !files.length) {
+      res.json({ context: '', count: 0, matchedRuleIds: [] });
+      return;
+    }
+    const hostCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : '';
+    let projects = SearchRoutes.parseProjectsParam(req.body?.projects);
+    const project = SearchRoutes.firstString(req.body?.project);
+    let repoRoot: string | undefined;
+    if (hostCwd) {
+      const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS ?? settings.CLAUDE_MEM_EXCLUDED_PROJECTS;
+      if (isProjectExcluded(hostCwd, excludedProjects)) {
+        res.json({ context: '', count: 0, matchedRuleIds: [] });
+        return;
+      }
+      const checkout = getProjectContextWithRoot(hostCwd);
+      repoRoot = checkout.repoRoot ?? hostCwd;
+      if (!projects.length) projects = checkout.context.allProjects;
+    }
+    if (projects.length === 0 && project) projects = [project];
+
+    const store = this.searchManager.getSessionStore();
+    const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
+    if (activeRules.length === 0) {
+      res.json({ context: '', count: 0, matchedRuleIds: [] });
+      return;
+    }
+
+    const sessionId = typeof req.body?.sessionId === 'string' && req.body.sessionId.trim() ? req.body.sessionId.trim() : undefined;
+    const excludeRuleIds = this.ruleDedupStore.getInjected(sessionId);
+    if (req.body?.skipStaticExclusion !== true) {
+      const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
+      const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
+      const staticInjected = renderStaticRulesSection(activeRules, projects, {
+        maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : DEFAULT_STATIC_RULES_MAX_CHARS,
+        maxCount: Number.isFinite(maxCount) && maxCount > 0 ? maxCount : DEFAULT_STATIC_RULES_MAX_COUNT,
+      }).injectedRuleIds;
+      for (const id of staticInjected) excludeRuleIds.add(id);
+    }
+
+    const rawLimit = Number(req.body?.limit ?? process.env.CLAUDE_MEM_RULES_DYNAMIC_LIMIT ?? settings.CLAUDE_MEM_RULES_DYNAMIC_LIMIT);
+    const rawMinScore = Number(req.body?.minScore ?? process.env.CLAUDE_MEM_RULES_DYNAMIC_MIN_SCORE ?? settings.CLAUDE_MEM_RULES_DYNAMIC_MIN_SCORE);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : DEFAULT_DYNAMIC_RULES_LIMIT;
+    const minScore = Number.isFinite(rawMinScore) && rawMinScore >= 0 ? rawMinScore : DEFAULT_DYNAMIC_RULES_MIN_SCORE;
+
+    const result = matchDynamicRules(activeRules, query, { projects, excludeRuleIds, limit, minScore, files, cwd: hostCwd, repoRoot });
+    const matchedRuleIds = result.matched.map(entry => entry.rule.ruleId);
+    this.ruleDedupStore.markInjected(sessionId, matchedRuleIds);
+
+    res.json({
+      context: result.section,
+      count: matchedRuleIds.length,
+      matchedRuleIds,
+    });
   });
 
   /**

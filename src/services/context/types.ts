@@ -32,6 +32,11 @@ export interface ContextInput {
    */
   workStateSection?: string;
   /**
+   * Layer 1 standing user rules (RulesContextRenderer), placed under the header
+   * and above work state so every harness receives project-scoped standing rules once.
+   */
+  rulesSection?: string;
+  /**
    * Render the header time as a placeholder that `fillContextPlaceholders`
    * fills at read time, so the block can be cached (shared/context-cache.ts).
    * The fitter's limit shrinks by what the placeholder can grow by.

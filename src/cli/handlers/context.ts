@@ -25,7 +25,7 @@ import { isProjectExcluded } from '../../utils/project-filter.js';
 import { readStaleMarker } from '../../shared/oauth-token.js';
 import { clipUtf16 } from '../../shared/relayed-text.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
-import { withoutLoadedRulesPointer } from '../../shared/claude-code-rules-import.js';
+import { withoutLoadedRulesPointer, withoutLoadedStaticRules } from '../../shared/claude-code-rules-import.js';
 import { dispatchClaudeMemMessage, formatClaudeMemMessage, nextClaudeMemMessage } from '../../shared/claude-mem-messages.js';
 import { proTrialLine } from '../../shared/pro-promo.js';
 import { providersMappedBySource } from '../../shared/provider-by-source.js';
@@ -744,8 +744,10 @@ export const contextHandler: EventHandler = {
     let additionalContext: string;
     if (typeof contextResult === 'string') {
       additionalContext = contextResult.trim();
-      // Claude Code that loads RULES-AND-TOOLS.md through CLAUDE.md needs no pointer to it.
-      if (input.platform === 'claude-code') additionalContext = withoutLoadedRulesPointer(additionalContext);
+      // Claude Code that loads MY-RULES.md + RULES-AND-TOOLS.md through CLAUDE.md needs neither the pointer nor duplicate Layer 1 rules.
+      if (input.platform === 'claude-code') {
+        additionalContext = withoutLoadedStaticRules(withoutLoadedRulesPointer(additionalContext));
+      }
     } else if (contextResult === undefined) {
       additionalContext = '';
     } else {

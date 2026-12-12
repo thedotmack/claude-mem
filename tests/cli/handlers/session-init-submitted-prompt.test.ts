@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  recordSessionPrompt,
   sessionInitHandler,
   setSessionInitDependenciesForTesting,
 } from '../../../src/cli/handlers/session-init.js';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { normalizeSubmittedPrompt } from '../../../src/cli/adapters/claude-code.js';
 
 // Qwen Code fires UserPromptSubmit before every supported model invocation,
@@ -128,5 +130,74 @@ describe('sessionInitHandler host-submitted prompt', () => {
 
     expect(workerCalls).toHaveLength(1);
     expect(workerCalls[0].body.prompt).toBe('please review the diff');
+  });
+});
+
+describe('session-init dynamic rules compatibility', () => {
+  const turn = {
+    sessionId: 'rules-session',
+    cwd: join(tmpdir(), 'claude-mem-rule-hook'),
+    platform: 'codex',
+    prompt: 'Review the project source files',
+  };
+  const init = '/api/sessions/init';
+  const probe = '/api/sessions/native-prompt-capability';
+  const rules = '/api/context/rules';
+  const semantic = '/api/context/semantic';
+  const calls: { path: string; method: string; body: unknown }[] = [];
+
+  function install(capability: () => unknown, semanticEnabled = true) {
+    setSessionInitDependenciesForTesting({
+      shouldTrackProject: () => true,
+      loadFromFileOnce: () => ({
+        ...SettingsDefaultsManager.getAllDefaults(),
+        CLAUDE_MEM_SEMANTIC_INJECT: String(semanticEnabled),
+      }),
+      resolveRuntimeContext: () => ({ runtime: 'worker' }),
+      getSessionInitRequestTimeoutMs: () => 10_000,
+      executeWithWorkerFallback: async (path, method, body) => {
+        calls.push({ path, method, body });
+        if (path === init) return { sessionDbId: 42, promptNumber: 1 } as never;
+        if (path === probe) return capability() as never;
+        return { context: path === rules ? 'Applicable rule' : 'Semantic context' } as never;
+      },
+    });
+  }
+
+  afterEach(() => {
+    calls.length = 0;
+    setSessionInitDependenciesForTesting();
+  });
+
+  it('uses the shipped smart default and combines advertised rules with semantic context', async () => {
+    install(() => ({ nativePromptId: 1, dynamicRules: 1 }));
+    const result = await sessionInitHandler.execute(turn);
+    expect(calls.map(call => call.path)).toEqual([init, probe, rules, semantic]);
+    expect(calls[1]).toEqual({ path: probe, method: 'GET', body: undefined });
+    expect(calls[2]).toMatchObject({ method: 'POST', body: { q: turn.prompt, cwd: turn.cwd, sessionId: turn.sessionId } });
+    expect(result.hookSpecificOutput?.additionalContext).toBe('Applicable rule\n\nSemantic context');
+  });
+
+  it.each([
+    () => ({ nativePromptId: 1 }),
+    () => 'Not Found',
+    () => { throw new Error('probe timed out'); },
+  ])('preserves semantic injection when dynamic rules support is unavailable', async capability => {
+    install(capability);
+    const result = await sessionInitHandler.execute(turn);
+    expect(calls.map(call => call.path)).toEqual([init, probe, semantic]);
+    expect(result.hookSpecificOutput?.additionalContext).toBe('Semantic context');
+  });
+
+  it('keeps private spans out of the rules query', async () => {
+    install(() => ({ dynamicRules: 1 }), false);
+    await sessionInitHandler.execute({ ...turn, prompt: turn.prompt + ' <private>hidden.ts</private>' });
+    expect(calls.find(call => call.path === rules)?.body).toMatchObject({ q: turn.prompt });
+  });
+
+  it('leaves session rule matches available for the live hook when the watcher anchors a prompt', async () => {
+    install(() => ({ dynamicRules: 1 }), false);
+    await recordSessionPrompt(turn);
+    expect(calls.map(call => call.path)).toEqual([init]);
   });
 });
