@@ -32,7 +32,7 @@ function metered(db: Database): { db: Database; reads: { df: number; titles: num
         if (member === 'all') return (...args: unknown[]) => {
           const rows = (stmt.all as Function).apply(stmt, args);
           if (/SELECT token, df FROM token_df/.test(sql)) reads.df += rows.length;
-          if (/SELECT id, title FROM observations/.test(sql)) reads.titles += rows.length;
+          if (/SELECT id, title.*FROM observations/.test(sql)) reads.titles += rows.length;
           return rows;
         };
         const value = Reflect.get(stmt, member);
