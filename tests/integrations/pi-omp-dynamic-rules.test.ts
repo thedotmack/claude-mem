@@ -120,6 +120,19 @@ for (const host of ['pi', 'omp']) describe(`${host} transient rules`, () => {
     expect(queries).toHaveLength(0);
   });
 
+  if (host === 'pi') it('clears cached file matches on an immediate error before the duplicate tool_result', async () => {
+    await turn('continue');
+    await context();
+    await tool('read', { path: 'a.ts' }, { toolCallId: 'first' });
+    expect(await context()).toContain('- use a.ts');
+    const failure = { toolName: 'read', toolCallId: 'rejected', isError: true };
+    await emit('message_end', { message: { role: 'toolResult', ...failure, content: 'invalid path' } });
+    expect(await context()).toContain('- general');
+    await tool('read', { path: 'b.ts' }, failure);
+    expect(await context()).not.toContain('- use a.ts');
+    expect(queries.at(-1)).toEqual({ q: 'continue', cwd });
+  });
+
   it('ignores a late match after a file change and after a turn change', async () => {
     await turn('continue');
     await context();

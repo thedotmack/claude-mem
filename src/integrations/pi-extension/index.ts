@@ -456,6 +456,11 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       : Date.now();
     return enqueue(session, ctx, async () => {
       if (!session.anchored || session.excluded) return;
+      // message_end may claim a rejected call before tool_result. Drop both
+      // the last filename and its cached match, preserving the turn prompt.
+      if (session.rules && ['Read', 'Edit', 'Write'].includes(toolName)) {
+        session.rules = { q: session.rules.q };
+      }
       if (qualified.validationIssues?.length && readHarnessBooleanSetting('CLAUDE_MEM_PI_TOOL_HINT_ENABLED', false)) {
         rememberToolHint(session, toolName, qualified.validationIssues);
       } else {
