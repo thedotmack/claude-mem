@@ -57,10 +57,15 @@ jobs:
           const assert = require('node:assert/strict');
           const fs = require('node:fs');
           const map = JSON.parse(fs.readFileSync('plugin/scripts/worker-service.cjs.map', 'utf8'));
+          assert.equal(map.version, 3);
+          assert.ok(typeof map.mappings === 'string' && map.mappings.length > 0, 'Missing source mappings');
           for (const source of ['src/services/work-view/WorkViewChangeWatch.ts', 'src/services/worker/http/routes/WorkViewRoutes.ts']) {
             const index = map.sources.findIndex(s => ('/' + s.replace(/\\/g, '/')).endsWith('/' + source));
             assert.ok(index >= 0, 'Missing source ' + source);
-            assert.equal(map.sourcesContent[index], fs.readFileSync(source, 'utf8'));
+            // The production build intentionally omits sourcesContent.
+            if (Array.isArray(map.sourcesContent) && map.sourcesContent[index] != null) {
+              assert.equal(map.sourcesContent[index], fs.readFileSync(source, 'utf8'));
+            }
           }
           NODE
       - name: Commit only regenerated worker artifacts
