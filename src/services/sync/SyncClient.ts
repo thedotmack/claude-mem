@@ -63,6 +63,7 @@ import { isLoopbackHostname } from '../../shared/worker-url.js';
 import type { SyncDownloadStatus } from '../../shared/viewer-sync-status.js';
 import type { SyncApply, SyncOp, UndecodableOp } from './SyncApply.js';
 import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
+import { readSyncErrorBody, readSyncJson } from './http-body.js';
 import {
   assertCanonicalDecimal,
   canonicalDecimalToSafeInteger,
@@ -745,10 +746,12 @@ export class SyncClient {
           }
         );
         if (!res.ok) {
-          const body = await res.text().catch(() => '');
+          const body = await readSyncErrorBody(res).catch(() => '');
           throw new SyncRequestError(res.status, 'sync hub pull', body);
         }
-        const page = await res.json() as ChangesPage | null;
+        // Bounded: a hostile or broken hub must not make the worker buffer a whole page it
+        // will not parse. readSyncJson refuses a body past MAX_SYNC_RESPONSE_BYTES.
+        const page = await readSyncJson<ChangesPage | null>(res);
         if (!page || page.protocol_version !== 2 || !Array.isArray(page.ops)) {
           throw new Error('sync hub pull: malformed /changes response');
         }
@@ -963,10 +966,10 @@ export class SyncClient {
       signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
+      const body = await readSyncErrorBody(res).catch(() => '');
       throw new RealtimeTokenError(res.status, 'sync realtime-token', body);
     }
-    const json = await res.json() as Record<string, unknown> | null;
+    const json = await readSyncJson<Record<string, unknown> | null>(res);
     const accessToken = json?.access_token;
     const expiresAt = json?.expires_at;
     const realtimeUrl = json?.realtime_url;
