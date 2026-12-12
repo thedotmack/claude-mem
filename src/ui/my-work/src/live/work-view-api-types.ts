@@ -270,7 +270,7 @@ export interface WorkViewRule {
   /** ISO time of the latest quote or save; null when not recorded. */
   latestAt: string | null
   /** `at` is ISO or null. */
-  quotes: { at: string | null; quote: string; kind: string }[]
+  quotes: SavedRule['quotes']
   /** Absent on older workers. Local evidence can still include omitted saved quotes. */
   quotesOmitted?: SavedRule['quotesOmitted']
   replacedBy: string | null

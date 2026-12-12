@@ -199,7 +199,7 @@ const recordText = (record: RuleRecord) => !record.fact || (record.fact === 'you
 function sourceRows(rule: OwnerRule, current: RuleQuote) {
   const quoteTimes = new Set(rule.quotes.map((quote) => quote.at))
   return [
-    ...rule.quotes.map((quote) => ({ key: `quote:${quote.at}:${quote.quote}`, kind: t(QUOTE_WHERE_WORDS[quote.where]), text: `“${quote.quote}”`, at: quote.at, atIso: quote.atIso, current: quote === current })),
+    ...rule.quotes.map((quote, index) => ({ key: `quote:${index}`, kind: t(QUOTE_WHERE_WORDS[quote.where]), text: `“${quote.quote}”`, at: quote.at, atIso: quote.atIso, current: quote === current })),
     ...rule.records.filter((record) => !(record.kind === 'Prompt' && quoteTimes.has(record.at)))
       .map((record) => ({ key: `record:${record.kind}:${record.label}:${record.at}`, kind: t(RULE_RECORD_KIND_WORDS[record.kind]), text: recordText(record), at: record.at, atIso: record.atIso, current: false })),
   ]
@@ -212,17 +212,21 @@ function sourceRows(rule: OwnerRule, current: RuleQuote) {
 function Quote({ quote, rule }: { quote: RuleQuote; rule: OwnerRule }) {
   const titleId = useId()
   const [open, setOpen] = useState(false)
+  const unknown = t('Unknown')
+  const date = rule.status !== 'suggested' ? ruleTimeWords(quote.at, quote.atIso)
+    : quote.atIso ? new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(quote.atIso))
+    : quote.at ? ruleTimeWords(quote.at) : t('Date unknown')
   return (
     <Req ids={['R14.3', 'R14.8']}>
       <blockquote className="space-y-1.5 border-l-2 border-goal-border pl-4 text-base text-muted-foreground">
         <InlineCitation>
-          <InlineCitationText>“{quote.quote}”</InlineCitationText>
+          <InlineCitationText className="whitespace-pre-wrap [overflow-wrap:anywhere]">“{quote.quote}”</InlineCitationText>
         </InlineCitation>
         <footer className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption">
           <cite className="not-italic">{t(QUOTE_WHERE_WORDS[quote.where])}</cite>
           <span aria-hidden="true">·</span>
           <InlineCitationCard open={open} onOpenChange={setOpen}>
-            <InlineCitationCardTrigger sources={[ruleTimeWords(quote.at, quote.atIso)]} className="mono-number ml-0 w-fit">
+            <InlineCitationCardTrigger sources={[date]} className="mono-number ml-0 w-fit">
               <span className="sr-only">{t('Source records')}</span>
             </InlineCitationCardTrigger>
             <InlineCitationCardBody aria-labelledby={titleId} align="start" className="w-[min(36rem,calc(100vw-2rem))] p-0">
@@ -246,6 +250,14 @@ function Quote({ quote, rule }: { quote: RuleQuote; rule: OwnerRule }) {
               </table>
             </InlineCitationCardBody>
           </InlineCitationCard>
+          {rule.status === 'suggested' && (
+            <span data-slot="quote-origin" className="basis-full [overflow-wrap:anywhere]">
+              {interpolate(t('Project {project} · Folder {folder} · Conversation ID {id}'), {
+                project: quote.project?.trim() || unknown, folder: quote.folder?.trim() || unknown, id: quote.conversationId?.trim() || unknown,
+              })}
+              {quote.promptId != null && <> · {interpolate(t('Prompt {id}'), { id: quote.promptId })}</>}
+            </span>
+          )}
         </footer>
       </blockquote>
     </Req>
@@ -264,7 +276,7 @@ export function RuleEvidenceNotice({ rule }: { rule: OwnerRule }) {
 /** Each quote once (c-rules-rule-block M1). */
 export function RuleEvidence({ rule }: { rule: OwnerRule }) {
   return <div className="space-y-3">
-    {rule.quotes.length ? rule.quotes.map((quote) => <Quote key={quote.quote} quote={quote} rule={rule} />)
+    {rule.quotes.length ? rule.quotes.map((quote, index) => <Quote key={index} quote={quote} rule={rule} />)
       : <p className="text-xs text-muted-foreground">{t(rule.source === 'you'
         ? 'You wrote this rule in My Rules, so there are no quotes behind it.'
         : 'No supporting quotes are available on this computer.')}</p>}
