@@ -49,11 +49,15 @@ interface ContextInjectRequest {
   /** "Include last message" for this render; false for any block that may be cached. */
   includePriorMessage: boolean;
   reserveChars?: number;
+  /** The person's standing rules. Left out of any block that may be cached: which rules a session still needs is its own. */
+  standingRules?: RuleSectionInput;
   /** A compaction note in place of the open work-state lists, and the length the whole block may have with it. */
   compactionNote?: { text: string; maxBodyChars: number };
 }
 
 interface ContextInjectRender {
+  /** Which of the offered standing rules the body carries. */
+  shownStandingRuleIndexes?: number[];
   /** The block with its time placeholders. */
   body: string;
   stats: ContextInjectStats | null;
@@ -66,6 +70,19 @@ import {
   WORK_STATE_SECTION_CHARACTER_LIMIT,
 } from '../../../context/sections/WorkStateRenderer.js';
 import { buildCompactionNote } from '../../../../shared/compaction-note.js';
+import {
+  MATCHED_RULES_HEADING,
+  readActiveSavedRules,
+  ruleLine,
+  selectMatchingRules,
+  selectStandingRules,
+  SessionRuleStore,
+  STANDING_RULES_HEADING,
+} from '../../../context/RulesContextRenderer.js';
+import { fitRuleSection, type RuleSectionInput } from '../../../context/RuleSection.js';
+import type { SavedRule } from '../../../work-view/my-rules.mjs';
+import { parseRulesInjectMode } from '../../../../shared/rules-inject-mode.js';
+import { homeRelativePath, myRulesFilePath } from '../../../../shared/claude-code-rules-import.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
 import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -73,7 +90,7 @@ import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { currentUserSettingsSaveCount } from '../../../../shared/context-invalidation.js';
-import { getProjectContext } from '../../../../utils/project-name.js';
+import { getProjectContext, getProjectContextWithRoot } from '../../../../utils/project-name.js';
 import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from '../../../sqlite/types.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
@@ -161,11 +178,52 @@ const semanticContextSchema = z.object({
   budgetMs: z.number().int().nonnegative().max(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX).optional(),
 }).passthrough();
 
+// A remote checkout root is a lexical anchor for files only. Never use it
+// for filesystem access or let an unrelated root reinterpret the paths.
+function clientRuleRoot(cwd: string, root?: string): string {
+  if (!root) return cwd;
+  const paths = /^[a-z]:[\\/]/i.test(cwd) ? path.win32 : path.posix;
+  if (!paths.isAbsolute(root) || !paths.isAbsolute(cwd)) return cwd;
+  const relative = paths.relative(root, cwd);
+  return relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative) ? cwd : root;
+}
+
+// No list or length limits of its own: the worker's JSON body limit bounds the
+// request, and a cut list would silently skip the rules for the files left out.
+const matchingRulesSchema = z.object({
+  q: z.string().optional(),
+  files: z.array(z.string()).optional(),
+  project: z.string().optional(),
+  projects: z.union([z.array(z.string()), z.string()]).optional(),
+  cwd: z.string().optional(),
+  repoRoot: z.string().optional(),
+  sessionId: z.string().optional(),
+  contextRestarted: z.boolean().optional(),
+  transient: z.boolean().optional(),
+  reserveChars: z.number().int().nonnegative().optional(),
+}).passthrough();
+
+/** The checkout a request's rules are for. */
+interface RuleCheckout {
+  projects: string[];
+  repoRoot?: string;
+  /** The checkout is on the worker's own disk, so the agent can read the worker's files too. */
+  isOnWorkerDisk: boolean;
+}
+
+/** The standing rules one session-start request offers, and the session that gets them. */
+interface OfferedStandingRules {
+  rules: SavedRule[];
+  section: RuleSectionInput;
+  sessionId: string | undefined;
+}
+
 export class SearchRoutes extends BaseRouteHandler {
   private progressiveSearch?: ProgressiveMemorySearch;
   private cachedSettings: ReturnType<typeof SettingsDefaultsManager.loadFromFile> | null = null;
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
+  private readonly sessionRules = new SessionRuleStore();
   // Scope this cache to the route instance so separate server/test instances do
   // not inherit each other's positive memory state through shared modules.
   private readonly projectsKnownNonEmpty = new Set<string>();
@@ -284,6 +342,7 @@ export class SearchRoutes extends BaseRouteHandler {
     app.get('/api/context/preview', this.handleContextPreview.bind(this));
     app.get('/api/context/inject', this.handleContextInject.bind(this));
     app.post('/api/context/semantic', validateBody(semanticContextSchema), this.handleSemanticContext.bind(this));
+    app.post('/api/context/rules', validateBody(matchingRulesSchema), this.handleMatchingRules.bind(this));
     app.get('/api/onboarding/explainer', this.handleOnboardingExplainer.bind(this));
 
     app.get('/api/timeline/by-query', this.handleGetTimelineByQuery.bind(this));
@@ -503,7 +562,8 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     // A host that cannot run the project resolver itself (the OMP hook) sends
     // its cwd instead: read the keys the CLI context hook sends for that checkout.
-    if (!projectsParam && hostCwd.trim()) {
+    const projectsComeFromCwd = !projectsParam && Boolean(hostCwd.trim());
+    if (projectsComeFromCwd) {
       let resolvedProjects: string[];
       try {
         resolvedProjects = this.contextReader
@@ -555,9 +615,18 @@ export class SearchRoutes extends BaseRouteHandler {
     const invalidationGenerationAtStart = this.contextCache?.invalidationGenerationNow?.();
     // A queued re-render that starts after this one must win, even if it finishes first.
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
+    const standingRules = forHuman || req.query.omitSavedRules === 'true' ? null : this.offerStandingRules({
+      cwd: hostCwd,
+      // The timeline's projects can span every repository, so they only count
+      // as this checkout's keys when they are: resolved from its cwd, or one.
+      checkoutKeys: req.query.checkoutProject !== undefined ? parseProjectList(req.query.checkoutProject)
+        : projectsComeFromCwd || projects.length === 1 ? projects : [],
+      sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
+      contextRestarted: req.query.contextRestarted === 'true',
+    });
     let rendered: ContextInjectRender;
     try {
-      const request = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars };
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -594,13 +663,14 @@ export class SearchRoutes extends BaseRouteHandler {
     // answer with the prior reply is not persisted either, since the reply was
     // chosen for this session: its variant is warmed instead, without a reply.
     // A per-session notice reserve must not replace the normal cache variant,
-    // but still learns and warms that variant for later offline sessions. Nor
-    // must a compaction note, which quotes one thread's prompts.
+    // but still learns and warms that variant for later offline sessions. The
+    // same goes for standing rules, which are chosen for the session too, and for
+    // a compaction note, which quotes one thread's prompts.
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
-        if (showLastMessage || reserveChars > 0 || compactedThread) {
+        if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
           await this.contextCache.recordLiveRender(
@@ -622,6 +692,12 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
 
+    if (standingRules?.sessionId) {
+      const { sessionId, rules } = standingRules;
+      const shownRules = (rendered.shownStandingRuleIndexes ?? []).map(index => rules[index]);
+      // 'finish' does not fire for a hook that gave up waiting: its session got no rules.
+      res.once('finish', () => this.sessionRules.recordSessionStart(sessionId, shownRules));
+    }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send(fillContextPlaceholders(rendered.body, respondedAtEpochMs));
   });
@@ -670,6 +746,12 @@ export class SearchRoutes extends BaseRouteHandler {
     const withWorkState = (text: string): string =>
       workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
 
+    // Room for what the hook adds ahead of this body once the install is in
+    // a team (the TeamBrain brief). Env first, as the hook reads it.
+    const reserveChars = (request.reserveChars ?? 0) + teamBriefReserveChars({
+      CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
+    });
+
     // Env always wins over cached settings (mirrors SettingsDefaultsManager
     // applyEnvOverrides semantics). Reading process.env is free, so honoring it
     // here keeps the welcome-hint toggle responsive without waiting out the
@@ -688,7 +770,10 @@ export class SearchRoutes extends BaseRouteHandler {
         // A project with no memory is exactly where a failing observer
         // hides: without this the health warning (applied inside
         // generateContextWithStats) never reached the user this early-return serves.
-        return { body: withWorkState(withObserverHealthWarning(hintBody, forHuman)), stats: null, cacheable };
+        const hint = withWorkState(withObserverHealthWarning(hintBody, forHuman));
+        if (!request.standingRules) return { body: hint, stats: null, cacheable };
+        const rules = fitRuleSection(request.standingRules, CONTEXT_OUTPUT_LIMIT - reserveChars - hint.length - '\n\n'.length);
+        return { body: `${rules.text}\n\n${hint}`, stats: null, cacheable, shownStandingRuleIndexes: rules.shownLineIndexes };
       }
     }
 
@@ -706,20 +791,17 @@ export class SearchRoutes extends BaseRouteHandler {
       projects: projects,
       ...(platformSource ? { platformSource } : {}),
       full,
+      ...(request.standingRules ? { standingRules: request.standingRules } : {}),
       workStateSection,
-      // Room for what the hook adds ahead of this body once the install is in
-      // a team (the TeamBrain brief). Env first, as the hook reads it.
       // A compaction note's block is held to the ordinary block it replaces,
       // which was already fitted with that room left.
-      reserveChars: request.compactionNote
-        ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars
-        : (request.reserveChars ?? 0) + teamBriefReserveChars({
-          CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
-        }),
+      reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
     }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
-    return { body: contextResult.text, stats: contextResult.stats, cacheable, ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}) };
+    return { body: contextResult.text, stats: contextResult.stats, cacheable,
+      ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
+      ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };
   }
 
   /**
@@ -881,6 +963,122 @@ export class SearchRoutes extends BaseRouteHandler {
     })));
 
     res.json({ context, count });
+  });
+
+  private rulesInjectMode() {
+    return parseRulesInjectMode(process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? this.getCachedSettings().CLAUDE_MEM_RULES_INJECT_MODE);
+  }
+
+  /**
+   * The checkout on this disk when there is one, else the keys the client
+   * resolved for its own. A client's keys never replace a checkout found here.
+   */
+  private ruleCheckout(cwd: string, clientKeys: string[], clientRepoRoot?: string): RuleCheckout {
+    if (cwd && fs.existsSync(cwd)) {
+      const { context, repoRoot } = getProjectContextWithRoot(cwd);
+      return { projects: context.allProjects, repoRoot: repoRoot ?? cwd, isOnWorkerDisk: true };
+    }
+    return { projects: clientKeys, ...(cwd ? { repoRoot: clientRuleRoot(cwd, clientRepoRoot) } : {}), isOnWorkerDisk: false };
+  }
+
+  private whereToReadTheRest({ isOnWorkerDisk }: RuleCheckout): string {
+    return isOnWorkerDisk && fs.existsSync(myRulesFilePath())
+      ? `Read them in ${homeRelativePath(myRulesFilePath())}.`
+      : 'They are in My Rules in the claude-mem viewer.';
+  }
+
+  /**
+   * The standing rules for a session-start block, or null when there are none
+   * to add: always in `file` mode, so that block is the one main renders.
+   * A failure here must not cost the session its memory, so it is logged.
+   */
+  private offerStandingRules(request: {
+    cwd: string;
+    checkoutKeys: string[];
+    sessionId: string | undefined;
+    contextRestarted: boolean;
+  }): OfferedStandingRules | null {
+    if (this.rulesInjectMode() !== 'smart') return null;
+    try {
+      const { sessionId } = request;
+      if (sessionId && request.contextRestarted) this.sessionRules.forget(sessionId);
+      const store = this.searchManager.getSessionStore();
+      const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
+      const checkout = this.ruleCheckout(request.cwd.trim(), request.checkoutKeys);
+      const rules = selectStandingRules(activeRules, {
+        projects: checkout.projects,
+        deliveredRuleIds: this.sessionRules.deliveredWithPrompts(sessionId, activeRules),
+      });
+      if (rules.length === 0) return null;
+      const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? this.getCachedSettings().CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
+      return {
+        rules,
+        sessionId,
+        section: {
+          heading: STANDING_RULES_HEADING,
+          lines: rules.map(ruleLine),
+          whereToReadTheRest: this.whereToReadTheRest(checkout),
+          ...(Number.isFinite(maxChars) && maxChars > 0 ? { maxChars } : {}),
+        },
+      };
+    } catch (error) {
+      logger.warn('HTTP', 'Could not read the standing rules; the session starts without them', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  /**
+   * The saved rules that apply to one prompt, or to the files a tool touched.
+   * With a `sessionId`, a rule the session already has is left out and a rule
+   * sent now is remembered. `transient` is for hosts that add the answer to a
+   * single model call and ask again for the next: nothing is remembered.
+   */
+  private handleMatchingRules = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    if (isForeignBrowserRead(req)) {
+      res.status(403).json({ error: 'Cross-origin rule requests are not allowed.' });
+      return;
+    }
+    const body = req.body as z.infer<typeof matchingRulesSchema>;
+    const cwd = body.cwd?.trim() ?? '';
+    const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS ?? this.getCachedSettings().CLAUDE_MEM_EXCLUDED_PROJECTS;
+    if (this.rulesInjectMode() !== 'smart' || (cwd && isProjectExcluded(cwd, excludedProjects))) {
+      res.json({ context: '', matchedRuleIds: [] });
+      return;
+    }
+    // Hooks name their primary key together with its aliases. A bare list of
+    // several projects could be a memory timeline, not a checkout.
+    const { project } = body;
+    const aliases = SearchRoutes.parseProjectsParam(body.projects);
+    let checkoutKeys = project ? (aliases.includes(project) ? aliases : [project]) : aliases.length === 1 ? aliases : [];
+    // Pi sends only its cwd: the folder name, which is what its memory is filed under here.
+    if (!project && aliases.length === 0 && cwd) checkoutKeys = getProjectContext(cwd).allProjects;
+    const checkout = this.ruleCheckout(cwd, checkoutKeys, body.repoRoot);
+
+    const sessionId = body.sessionId?.trim() || undefined;
+    if (sessionId && body.contextRestarted) this.sessionRules.forget(sessionId);
+    const store = this.searchManager.getSessionStore();
+    const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
+    const matchingRules = selectMatchingRules(activeRules, body.q ?? '', {
+      projects: checkout.projects,
+      repoRoot: checkout.repoRoot,
+      cwd,
+      files: body.files,
+      deliveredRuleIds: this.sessionRules.delivered(sessionId, activeRules),
+    });
+    // The section shares the prompt hook's output with what the hook reserved,
+    // under the same delivery limit as the session-start block.
+    const { text, shownLineIndexes } = fitRuleSection({
+      heading: MATCHED_RULES_HEADING,
+      lines: matchingRules.map(ruleLine),
+      whereToReadTheRest: this.whereToReadTheRest(checkout),
+    }, CONTEXT_OUTPUT_LIMIT - (body.reserveChars ?? 0));
+    const shownRules = shownLineIndexes.map(index => matchingRules[index]);
+    if (sessionId && !body.transient) {
+      res.once('finish', () => this.sessionRules.recordPrompt(sessionId, shownRules));
+    }
+    res.json({ context: text, matchedRuleIds: shownRules.map(rule => rule.ruleId) });
   });
 
   /**

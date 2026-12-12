@@ -10,7 +10,7 @@ import {
   consumeWorkerOutageNotice as defaultConsumeWorkerOutageNotice,
   type WorkerFallbackOptions,
 } from '../../shared/worker-utils.js';
-import { getProjectContext } from '../../utils/project-name.js';
+import { getProjectContext, getProjectContextWithRoot } from '../../utils/project-name.js';
 import { logger } from '../../utils/logger.js';
 import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { shouldTrackProject as defaultShouldTrackProject } from '../../shared/should-track-project.js';
@@ -18,8 +18,11 @@ import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-s
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
+import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
+import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
+import { hostLoadsSavedRules, isQwenCodeHookEvent } from '../claude-code-host.js';
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
-import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../utils/tag-stripping.js';
+import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../utils/tag-stripping.js';
 import {
   resolveRuntimeContext as defaultResolveRuntimeContext,
   logServerFallback as defaultLogServerFallback,
@@ -106,39 +109,78 @@ export function recordSessionPrompt(input: NormalizedHookInput): Promise<HookRes
   return sessionInit.run(input, true);
 }
 
-/**
- * Is this transcript under Qwen Code's default home, `~/.qwen/`?
- *
- * Matched as a whole path segment so a project directory like `~/.qwen-notes/`
- * is not mistaken for the host.
- */
-export const isQwenTranscriptPath = (transcriptPath: string | undefined): boolean => {
-  if (!transcriptPath) return false;
-  return transcriptPath.replace(/\\/g, '/').includes('/.qwen/');
-};
+const PRIVATE_TAG = /<private\b/i;
+
+
+/** What /api/context/rules matches saved rules against. */
+interface SavedRulesQuery {
+  q?: string;
+  files?: string[];
+  cwd: string;
+  sessionId: string;
+  contextRestarted?: boolean;
+  /** Characters of the hook's output that are already spoken for. */
+  reserveChars: number;
+}
 
 /**
- * Is this hook event from Qwen Code?
- *
- * Qwen runs the same `hook claude-code session-init` command as Claude Code, so
- * `platform` cannot tell the two hosts apart. Qwen sets QWEN_PROJECT_DIR in the
- * environment of every command hook, wherever its transcripts live: they move
- * with QWEN_RUNTIME_DIR, `advanced.runtimeOutputDir` or QWEN_HOME. A transcript
- * under `~/.qwen/` is the fallback signal.
- *
- * Only a host hook's stdin carries `transcript_path`, so an event without one
- * is never Qwen's. That keeps the transcript watcher out: it records prompts
- * without a transcript path, from a worker that may have inherited
- * QWEN_PROJECT_DIR from the Qwen hook that spawned it.
+ * The saved rules that apply to a prompt or to files, or '' when there are none
+ * or the worker cannot say: rules never hold up or fail the prompt. The worker
+ * is asked first whether it matches rules, so the text of a prompt or a path
+ * never goes to one that does not. Both calls spend what is left of the prompt's
+ * one budget, like semantic injection, rather than a limit of their own.
  */
-export const isQwenCodeHookEvent = (
-  transcriptPath: string | undefined,
-  environment: NodeJS.ProcessEnv = process.env,
-): boolean => {
-  if (!transcriptPath) return false;
-  if (environment.QWEN_PROJECT_DIR) return true;
-  return isQwenTranscriptPath(transcriptPath);
-};
+async function fetchMatchingRules(query: SavedRulesQuery, platformSource: string, startedAt: number, budgetMs: number): Promise<string> {
+  const optionsForTimeLeft = (): WorkerFallbackOptions | null => {
+    const leftMs = remainingSessionInitTimeoutMs(startedAt, budgetMs);
+    if (leftMs >= SESSION_INIT_MIN_REMAINING_TIMEOUT_MS) return workerSessionInitOptions(platformSource, leftMs);
+    logger.warn('HOOK', 'session-init: skipping saved rules because the prompt budget is spent', { contentSessionId: query.sessionId, remainingMs: leftMs });
+    return null;
+  };
+  try {
+    const probeOptions = optionsForTimeLeft();
+    if (!probeOptions) return '';
+    const capability = await dependencies.executeWithWorkerFallback<{ dynamicRules?: number }>(
+      '/api/sessions/native-prompt-capability', 'GET', undefined, probeOptions,
+    );
+    if (dependencies.isWorkerFallback(capability) || capability?.dynamicRules !== 1) return '';
+
+    const matchOptions = optionsForTimeLeft();
+    if (!matchOptions) return '';
+    // A worker on another computer cannot resolve this checkout itself.
+    const { context, repoRoot } = getProjectContextWithRoot(query.cwd);
+    const result = await dependencies.executeWithWorkerFallback<{ context?: string }>(
+      '/api/context/rules', 'POST',
+      { ...query, project: context.primary, projects: context.allProjects, ...(repoRoot ? { repoRoot } : {}) },
+      matchOptions,
+    );
+    return !dependencies.isWorkerFallback(result) && typeof result?.context === 'string' ? result.context : '';
+  } catch (error) {
+    logger.warn('HOOK', 'session-init: could not match saved rules, continuing without them', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return '';
+  }
+}
+
+/**
+ * The saved rules for files an Antigravity tool step just read, sent beside the
+ * file history. Only the paths are matched: a PreInvocation can also carry the
+ * previous prompt and model output, and neither belongs in a file match.
+ */
+export async function savedRulesForFiles(input: NormalizedHookInput, filePaths: string[], reserveChars: number): Promise<string> {
+  if (parseRulesInjectMode(dependencies.loadFromFileOnce().CLAUDE_MEM_RULES_INJECT_MODE) !== 'smart') return '';
+  const { sessionId, cwd, prompt } = input;
+  if (!sessionId || !cwd || input.agentId || !dependencies.shouldTrackProject(cwd)) return '';
+  if (dependencies.resolveRuntimeContext().runtime === 'server') return '';
+  if (prompt && (PRIVATE_TAG.test(prompt) || isInternalProtocolPayload(prompt))) return '';
+  // A path outside the checkout matches no rule, so it is not sent at all.
+  const root = getProjectContextWithRoot(cwd).repoRoot ?? cwd;
+  const files = filePaths.filter(file => !PRIVATE_TAG.test(file) && ruleFiles('', { files: [file], cwd, repoRoot: root }).length > 0);
+  if (files.length === 0) return '';
+  return fetchMatchingRules({ files, cwd, sessionId, reserveChars }, normalizePlatformSource(input.platform),
+    Date.now(), dependencies.getSessionInitRequestTimeoutMs());
+}
 
 const sessionInit = {
   async run(input: NormalizedHookInput, requireRecordedPrompt: boolean): Promise<HookResult> {
@@ -408,6 +450,20 @@ const sessionInit = {
           additionalContext = semanticResult.context;
         }
       }
+    }
+
+    // The transcript watcher records prompts without showing anything to a
+    // model, and Windsurf's hook cannot, so neither may use up the session's rules.
+    if (!requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
+        && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart' && !hostLoadsSavedRules(input, dependencies.readHookEnvironment())) {
+      const rules = await fetchMatchingRules({
+        q: stripMemoryTags(prompt),
+        cwd,
+        sessionId,
+        ...(input.contextRestarted ? { contextRestarted: true } : {}),
+        reserveChars: additionalContext ? additionalContext.length + '\n\n'.length : 0,
+      }, platformSource, sessionInitStartedAt, sessionInitTimeoutMs);
+      additionalContext = [rules, additionalContext].filter(Boolean).join('\n\n');
     }
 
     logger.info('HOOK', `INIT_COMPLETE | sessionDbId=${sessionDbId} | promptNumber=${promptNumber} | project=${project}`, {

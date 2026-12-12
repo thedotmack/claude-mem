@@ -27,6 +27,8 @@ import { readStaleMarker } from '../../shared/oauth-token.js';
 import { clipUtf16 } from '../../shared/relayed-text.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { withoutLoadedRulesPointer } from '../../shared/claude-code-rules-import.js';
+import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
+import { hostLoadsSavedRules } from '../claude-code-host.js';
 import { dispatchClaudeMemMessage, formatClaudeMemMessage, nextClaudeMemMessage } from '../../shared/claude-mem-messages.js';
 import { proTrialLine } from '../../shared/pro-promo.js';
 import { providersMappedBySource } from '../../shared/provider-by-source.js';
@@ -51,7 +53,7 @@ import { clearTimelinePending } from '../../shared/codex-compaction-gate.js';
 import { claimCursorContext, cursorContextDelivered, cursorRuleHoldsTimeline } from '../../shared/cursor-context-gate.js';
 import { readSetupState, type SetupStateFile } from '../../shared/setup-state.js';
 import { hasPendingInstallSetup } from '../../shared/setup-install.js';
-import { projectsQueryString, type ProjectExclusionCatalog } from '../../shared/project-list.js';
+import { projectsQueryString, projectsQueryValues, type ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { CONTEXT_OUTPUT_LIMIT } from '../../services/context/ContextBudget.js';
 import { consumeTelemetryNotice } from '../../services/telemetry/consent.js';
 import { awaitSessionStartCardSlotForRequest, writeSessionStartCardSlot } from '../session-start-card-slot-writer.js';
@@ -655,23 +657,34 @@ export const contextHandler: EventHandler = {
     // "Include last message" picks the prior session's reply by excluding this
     // one, so the worker gets the session id and SessionStart is answered live.
     const showLastMessage = settings.CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE === 'true';
+    // Standing rules (CLAUDE_MEM_RULES_INJECT_MODE=smart) are chosen for this
+    // session too, so they come from the worker as well. Claude Code that
+    // already loads them asks for a block without them, as the cached one is.
+    // So does a Cursor checkout whose rule file holds them with the timeline:
+    // this block is dropped below, and its rules must not count as received.
+    const rulesAreSent = !serverRuntime && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart';
+    const asksForRules = rulesAreSent && !hostLoadsSavedRules(input)
+      && !(input.platform === 'cursor' && cursorRuleHoldsTimeline(context.primary, cwd));
+
+    const contextWasCompacted = input.sessionSource === 'compact' || hookEventName === 'PostCompaction';
 
     // Opt-in: after a compaction the block opens with what this thread was
     // asked. A child thread shares its parent's session id but was not asked
     // those things, so it gets the ordinary block. The server runtime keeps no
     // prompts for this, so there the setting changes nothing.
     const wantsCompactionNote = isCompactionNoteEnabled(settings.CLAUDE_MEM_COMPACTION_NOTE_ENABLED)
-      && (input.sessionSource === 'compact' || hookEventName === 'PostCompaction')
+      && contextWasCompacted
       && !serverRuntime && Boolean(input.sessionId && input.platform) && !input.agentId;
-    // Both are about the session that asks, so the model's block is read live
+    // All three are about the session that asks, so the model's block is read live
     // and the shared cache only stands in for a worker that cannot answer.
-    const needsLiveRender = showLastMessage || wantsCompactionNote;
+    const needsLiveRender = showLastMessage || asksForRules || wantsCompactionNote;
 
     // Precomputed SessionStart context (liveness plan, Phase 6): the worker
     // keeps each variant it has served rendered on disk, keyed exactly like
     // the inject URLs below. A hit needs no worker at all; a miss takes the
-    // live path. A cached block never carries the prior reply or a compaction
-    // note, so with either on it is read only when the worker cannot answer.
+    // live path. A cached block never carries the prior reply, standing rules or
+    // a compaction note, so with any of them on it is read only when the worker
+    // cannot answer.
     const cacheNowEpochMs = Date.now();
     const cacheSource = platformSourceParam ? normalizedPlatformSource : undefined;
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
@@ -718,9 +731,16 @@ export const contextHandler: EventHandler = {
       }
       return null;
     };
-    const sessionParam = showLastMessage && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
+    const sessionParam = (showLastMessage || asksForRules) && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
+    const contextRestarted = contextWasCompacted || input.sessionSource === 'clear';
+    // This checkout's own keys: `projects` can name every repository, and a
+    // worker on another computer cannot resolve `cwd`.
+    const rulesParam = asksForRules
+      ? projectsQueryValues(context.allProjects).map(value => `&checkoutProject=${encodeURIComponent(value)}`).join('')
+        + (contextRestarted ? '&contextRestarted=true' : '')
+      : rulesAreSent ? '&omitSavedRules=true' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
-    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${noticeBudgetParam}`;
+    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${rulesParam}${noticeBudgetParam}`;
     // The terminal preview is for the person, so only the model's read asks for the note.
     const modelApiPath = wantsCompactionNote
       ? `${apiPath}&compactedSessionId=${encodeURIComponent(input.sessionId)}&compactedSessionPlatformSource=${encodeURIComponent(normalizedPlatformSource!)}`
@@ -766,7 +786,9 @@ export const contextHandler: EventHandler = {
         : timelineSkipNotice ?? '');
     } catch (error) {
       if (!isWorkerUnavailableError(error)) throw error;
-      const cachedFallback = wantsCompactionNote ? readCachedRender(false) : null;
+      // Asking for rules or the note must not cost the session the memory it
+      // would have read from the cache without them.
+      const cachedFallback = asksForRules || wantsCompactionNote ? readCachedRender(false) : null;
       if (cachedFallback === null && input.platform !== 'claude-code') throw error;
       await recordWorkerUnreachable();
       workerOutageNotice = await consumeWorkerOutageNotice(input.sessionId);

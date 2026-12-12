@@ -6,7 +6,7 @@ import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { isWorkerUnavailableError } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { contextHandler } from './context.js';
-import { sessionInitHandler } from './session-init.js';
+import { savedRulesForFiles, sessionInitHandler } from './session-init.js';
 import { hasInjected, markInjected } from '../../shared/kimi-context-gate.js';
 import { takeTimelinePending } from '../../shared/codex-compaction-gate.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
@@ -39,7 +39,9 @@ export const sessionInitContextHandler: EventHandler = {
   async execute(input) {
     let sessionInitResult: HookResult | undefined;
     try {
-      sessionInitResult = await sessionInitHandler.execute(input);
+      // Kimi's first prompt, and the first after a compaction, starts from an empty context.
+      const contextRestarted = input.platform === 'kimi' && Boolean(input.sessionId) && !hasInjected(input.sessionId);
+      sessionInitResult = await sessionInitHandler.execute(contextRestarted ? { ...input, contextRestarted } : input);
     } catch (error: unknown) {
       if (isWorkerUnavailableError(error)) {
         throw error;
@@ -118,8 +120,8 @@ export const observationWithPendingTimelineHandler: EventHandler = {
       return observationResult;
     }
 
-    // The marker says this thread just compacted, so the one-time note about
-    // its active thread rides the same re-injection.
+    // The marker says this thread just compacted, so its standing rules and the
+    // note about what it was asked ride the same re-injection.
     const contextResult = await contextHandler.execute({ ...input, sessionSource: 'compact' });
     // The once-per-session worker-outage notice, if the context hook consumed
     // it. It is passed on even without a timeline, or nobody would see it.
@@ -153,7 +155,18 @@ export async function runAntigravityPreInvocation(input: NormalizedHookInput): P
   if (filePaths.length === 0) {
     return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
   }
-  return fileContextHandler.execute(resolved);
+  const history = await fileContextHandler.execute(resolved);
+  const historyText = history.hookSpecificOutput?.additionalContext;
+  const rules = await savedRulesForFiles(resolved, filePaths, historyText ? historyText.length + '\n\n'.length : 0);
+  if (!rules) return history;
+  return {
+    ...history,
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      ...history.hookSpecificOutput,
+      additionalContext: [rules, historyText].filter(Boolean).join('\n\n'),
+    },
+  };
 }
 
 export const sessionInitWithAntigravityTurnsHandler: EventHandler = {

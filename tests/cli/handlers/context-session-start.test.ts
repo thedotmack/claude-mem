@@ -33,6 +33,9 @@ import { loadContextConfig } from '../../../src/services/context/ContextConfigLo
 import { queryObservationsMulti, querySummariesMulti } from '../../../src/services/context/ObservationCompiler.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { ServerClient } from '../../../src/services/hooks/server-client.js';
+import * as rulesImport from '../../../src/shared/claude-code-rules-import.js';
+import * as cursorContextGate from '../../../src/shared/cursor-context-gate.js';
+import { normalizePlatformSource } from '../../../src/shared/platform-source.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
 /**
@@ -66,6 +69,8 @@ let proFallbackAt = '';
 let openRouterBaseUrl = '';
 let staleReason: string | null = null;
 let workerContext = 'context from worker';
+/** CLAUDE_MEM_RULES_INJECT_MODE, or undefined as in a settings file that predates it. */
+let rulesInjectMode: string | undefined;
 /** What the worker gives the model, when it differs from the terminal render (the `colors=true` request); null when the same. */
 let workerModelContext: string | null = null;
 const outageNoticeRequests: Array<string | undefined> = [];
@@ -89,6 +94,7 @@ mock.module('../../../src/shared/hook-settings.js', () => ({
     CLAUDE_MEM_PRO_FALLBACK_AT: proFallbackAt,
     CLAUDE_MEM_OPENROUTER_BASE_URL: openRouterBaseUrl,
     ...(compactionNoteSetting === undefined ? {} : { CLAUDE_MEM_COMPACTION_NOTE_ENABLED: compactionNoteSetting }),
+    ...(rulesInjectMode === undefined ? {} : { CLAUDE_MEM_RULES_INJECT_MODE: rulesInjectMode }),
   }),
 }));
 
@@ -143,6 +149,7 @@ beforeEach(() => {
   openRouterBaseUrl = '';
   staleReason = null;
   workerContext = 'context from worker';
+  rulesInjectMode = undefined;
   workerModelContext = null;
   setupState = { ...realSetupStateSnapshot.INITIAL_SETUP_STATE };
 });
@@ -723,6 +730,70 @@ describe('contextHandler SessionStart path', () => {
       undefined,
       { workerStartupTimeoutMs: 15_000, timeoutMs: 2_000 },
     ]]);
+  });
+
+  describe('saved rules (CLAUDE_MEM_RULES_INJECT_MODE)', () => {
+    const hosts = ['claude-code', 'codex', 'cursor', 'devin', 'gemini', 'kimi', 'kiro', 'mcode', 'muse-code', 'windsurf', 'zcode', 'antigravity-cli', 'atomcode', 'raw'];
+    const plainUrl = (host: string) => '/api/context/inject?projects=parent-project%2Crepo-project'
+      + `&platformSource=${encodeURIComponent(normalizePlatformSource(host))}&cwd=%2Ftmp%2Frepo`;
+    const sessionStart = async (input: object) => {
+      calls.length = 0;
+      const { contextHandler } = await import('../../../src/cli/handlers/context.js');
+      const result = await contextHandler.execute({ sessionId: 's1', cwd: '/tmp/repo', ...input } as any);
+      return { urls: calls.map(call => call[0]), context: result.hookSpecificOutput?.additionalContext };
+    };
+
+    it.each([undefined, 'file', 'off'])('asks exactly what it asked before on every host with mode %j, a compaction included', async mode => {
+      rulesInjectMode = mode;
+      for (const platform of hosts) {
+        for (const extra of [{}, { sessionSource: 'compact' }, { sessionSource: 'clear' }, { hookEventName: 'PostCompaction' }]) {
+          // Cursor gets the block once per chat, so every case is its own.
+          expect(await sessionStart({ platform, sessionId: crypto.randomUUID(), ...extra })).toEqual({ urls: [plainUrl(platform)], context: 'context from worker' });
+        }
+      }
+    });
+
+    it('names the session and its own checkout keys when turned on, past the shared cache', async () => {
+      rulesInjectMode = 'smart';
+      const keys = contextCacheKeys(['parent-project', 'repo-project'], 'codex', false, '/tmp/repo');
+      writeContextCache(keys, 'cached block', Date.now());
+      try {
+        const rulesQuery = '&sessionId=s1&checkoutProject=parent-project%2Crepo-project';
+        expect(await sessionStart({ platform: 'codex' })).toEqual({ urls: [plainUrl('codex') + rulesQuery], context: 'context from worker' });
+        // Devin names a compaction by its event, the other hosts by the session's source.
+        for (const restart of [{ platform: 'codex', sessionSource: 'compact' }, { platform: 'codex', sessionSource: 'clear' }, { platform: 'devin', hookEventName: 'PostCompaction' }]) {
+          expect((await sessionStart(restart)).urls).toEqual([plainUrl(restart.platform) + rulesQuery + '&contextRestarted=true']);
+        }
+        // Asking for rules never costs a session its memory.
+        workerContext = { continue: true, reason: 'worker_unreachable' } as any;
+        expect((await sessionStart({ platform: 'codex' })).context).toContain('cached block');
+      } finally {
+        removeContextCache(keys);
+      }
+    });
+
+    it('asks for no rules where a Cursor rule file already holds them', async () => {
+      rulesInjectMode = 'smart';
+      const ruleFile = spyOn(cursorContextGate, 'cursorRuleHoldsTimeline').mockReturnValue(true);
+      try {
+        expect((await sessionStart({ platform: 'cursor', sessionId: crypto.randomUUID() })).urls).toEqual([plainUrl('cursor') + '&omitSavedRules=true']);
+        ruleFile.mockReturnValue(false);
+        expect((await sessionStart({ platform: 'cursor', sessionId: crypto.randomUUID() })).urls[0]).toContain('checkoutProject=');
+      } finally {
+        ruleFile.mockRestore();
+      }
+    });
+
+    it('asks for no rules where Claude Code loads them itself, but does for Qwen Code on the same command', async () => {
+      rulesInjectMode = 'smart';
+      const imports = spyOn(rulesImport, 'rulesAndToolsLoadedByClaudeCode').mockReturnValue(true);
+      try {
+        expect((await sessionStart({ platform: 'claude-code' })).urls).toEqual([plainUrl('claude-code') + '&omitSavedRules=true']);
+        expect((await sessionStart({ platform: 'claude-code', transcriptPath: '/home/me/.qwen/tmp/a.jsonl' })).urls[0]).toContain('checkoutProject=');
+      } finally {
+        imports.mockRestore();
+      }
+    });
   });
 
   it('passes the Codex host budget to the server context renderer', async () => {
