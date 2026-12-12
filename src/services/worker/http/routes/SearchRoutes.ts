@@ -38,6 +38,23 @@ import type { ContextCacheService, ContextVariantRender } from '../../ContextCac
 import { ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
+interface ContextInjectRequest {
+  projects: string[];
+  platformSource: string | undefined;
+  forHuman: boolean;
+  full: boolean;
+  cwd?: string;
+  /** The asking host session, excluded when the prior reply is chosen. */
+  sessionId?: string;
+  /** "Include last message" for this render; false for any block that may be cached. */
+  includePriorMessage: boolean;
+  reserveChars?: number;
+  /** The person's standing rules. Left out of any block that may be cached: which rules a session still needs is its own. */
+  standingRules?: RuleSectionInput;
+  /** A compaction note in place of the open work-state lists, and the length the whole block may have with it. */
+  compactionNote?: { text: string; maxBodyChars: number };
+}
+
 interface ContextInjectRender {
   /** Which of the offered standing rules the body carries. */
   shownStandingRuleIndexes?: number[];
@@ -47,7 +64,12 @@ interface ContextInjectRender {
   cacheable: boolean;
   readKeys?: string[];
 }
-import { buildWorkStateContextSection } from '../../../context/sections/WorkStateRenderer.js';
+import {
+  buildWorkStateContextSection,
+  COMPACTION_NOTE_WORK_STATE_HEADING,
+  WORK_STATE_SECTION_CHARACTER_LIMIT,
+} from '../../../context/sections/WorkStateRenderer.js';
+import { buildCompactionNote } from '../../../../shared/compaction-note.js';
 import {
   MATCHED_RULES_HEADING,
   readActiveSavedRules,
@@ -560,6 +582,14 @@ export class SearchRoutes extends BaseRouteHandler {
     const reserveChars = Number.isFinite(rawReserve)
       ? Math.min(CONTEXT_OUTPUT_LIMIT, Math.max(0, Math.floor(rawReserve))) : 0;
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
+    // Only a hook with CLAUDE_MEM_COMPACTION_NOTE_ENABLED on names these. The
+    // host is named on its own because `platformSource` is left out when the
+    // timeline covers every host, and two hosts can share a session id.
+    const compactedSessionId = SearchRoutes.firstString(req.query.compactedSessionId);
+    const compactedSessionPlatformSource = SearchRoutes.firstString(req.query.compactedSessionPlatformSource);
+    const compactedThread = !forHuman && compactedSessionId && compactedSessionPlatformSource
+      ? { contentSessionId: compactedSessionId, platformSource: compactedSessionPlatformSource }
+      : null;
 
     if (!projectsParam) {
       this.badRequest(res, 'Project(s) parameter is required');
@@ -596,7 +626,9 @@ export class SearchRoutes extends BaseRouteHandler {
     });
     let rendered: ContextInjectRender;
     try {
-      rendered = await this.renderContextInjectBody({ projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) });
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      rendered = await this.renderContextInjectBody(request);
+      if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       // context_injected is HOOK-level (no sessionDbId in scope) → null key,
@@ -632,12 +664,13 @@ export class SearchRoutes extends BaseRouteHandler {
     // chosen for this session: its variant is warmed instead, without a reply.
     // A per-session notice reserve must not replace the normal cache variant,
     // but still learns and warms that variant for later offline sessions. The
-    // same goes for standing rules, which are chosen for the session too.
+    // same goes for standing rules, which are chosen for the session too, and for
+    // a compaction note, which quotes one thread's prompts.
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
-        if (showLastMessage || reserveChars > 0 || standingRules) {
+        if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
           await this.contextCache.recordLiveRender(
@@ -691,20 +724,7 @@ export class SearchRoutes extends BaseRouteHandler {
    * placeholders (shared/context-cache.ts): the live route fills them on send,
    * the hook fills them when it reads the cached copy.
    */
-  private async renderContextInjectBody(request: {
-    projects: string[];
-    platformSource: string | undefined;
-    forHuman: boolean;
-    full: boolean;
-    cwd?: string;
-    /** The asking host session, excluded when the prior reply is chosen. */
-    sessionId?: string;
-    /** "Include last message" for this render; false for any block that may be cached. */
-    includePriorMessage: boolean;
-    reserveChars?: number;
-    /** The person's standing rules. Left out of any block that may be cached: which rules a session still needs is its own. */
-    standingRules?: RuleSectionInput;
-  }): Promise<ContextInjectRender> {
+  private async renderContextInjectBody(request: ContextInjectRequest): Promise<ContextInjectRender> {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
     // session that asked: a block that may carry either is served live only.
@@ -720,7 +740,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const workStateEnabled = isWorkStateEnabled(
       process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED,
     );
-    const workStateSection = forHuman || !workStateEnabled
+    const workStateSection = request.compactionNote ? request.compactionNote.text : forHuman || !workStateEnabled
       ? ''
       : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
     const withWorkState = (text: string): string =>
@@ -773,13 +793,60 @@ export class SearchRoutes extends BaseRouteHandler {
       full,
       ...(request.standingRules ? { standingRules: request.standingRules } : {}),
       workStateSection,
-      reserveChars,
+      // A compaction note's block is held to the ordinary block it replaces,
+      // which was already fitted with that room left.
+      reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
     }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
       ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };
+  }
+
+  /**
+   * The ordinary block with its open work-state lists replaced by a record of
+   * what the compacted thread was asked (CLAUDE_MEM_COMPACTION_NOTE_ENABLED).
+   * The note takes the lists' place and their character limit, and what it
+   * needs beyond their length comes out of the timeline, so the block is never
+   * longer than `ordinary`. `ordinary` is returned when there is nothing to
+   * quote, no room to quote it in, or the note fails: memory comes first.
+   */
+  private async withCompactionNote(
+    ordinary: ContextInjectRender,
+    request: ContextInjectRequest,
+    thread: { contentSessionId: string; platformSource: string },
+  ): Promise<ContextInjectRender> {
+    try {
+      const history = this.searchManager.getSessionStore().getMainThreadPrompts(thread.contentSessionId, thread.platformSource);
+      if (!history || history.prompts.length === 0) return ordinary;
+      const settings = this.getCachedSettings();
+      const workStateEntries = isWorkStateEnabled(process.env.CLAUDE_MEM_WORK_STATE_ENABLED ?? settings.CLAUDE_MEM_WORK_STATE_ENABLED)
+        ? await this.readWorkStateEntries(request.projects)
+        : [];
+      const now = Date.now();
+      const maxBodyChars = fillContextPlaceholders(ordinary.body, now).length;
+      const render = async (characterLimit: number) => {
+        const text = buildCompactionNote({
+          ...history,
+          renderWorkState: room => buildWorkStateContextSection(workStateEntries, now, room, COMPACTION_NOTE_WORK_STATE_HEADING),
+          characterLimit,
+        });
+        if (!text) return null;
+        const rendered = await this.renderContextInjectBody({ ...request, compactionNote: { text, maxBodyChars } });
+        return { rendered, noteLength: text.length, excess: fillContextPlaceholders(rendered.body, now).length - maxBodyChars };
+      };
+      let attempt = await render(WORK_STATE_SECTION_CHARACTER_LIMIT);
+      // Over means the timeline is already down to what the fitter never
+      // drops, so the note gives up the rest itself.
+      if (attempt && attempt.excess > 0) attempt = await render(attempt.noteLength - attempt.excess);
+      return attempt && attempt.excess <= 0 ? attempt.rendered : ordinary;
+    } catch (error) {
+      logger.warn('HTTP', 'Could not add the compaction note; the thread gets the ordinary block', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return ordinary;
+    }
   }
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
