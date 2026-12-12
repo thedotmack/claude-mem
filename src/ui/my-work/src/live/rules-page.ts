@@ -2,8 +2,23 @@
 // suggestions waiting on the owner and the rules the owner rejected. The one rule: the page draws its tabs and their
 // counts from here, the store reads and writes the address with it, and the tests take the tabs from here. Pure, with
 // .ts imports, so the store's and node's tests load it.
-import { filePatterns } from '../../../../services/work-view/rule-files.mjs'
-import type { OwnerRule, RuleStatus, RuleTier } from '../data-rules.ts'
+import { filePatterns, ruleActionKey } from '../../../../services/work-view/rule-files.mjs'
+import { ruleInMyRulesFile, type OwnerRule, type RuleStatus, type RuleTier } from '../data-rules.ts'
+import { ruleVersion } from './rule-actions.ts'
+
+// Sample rules have no worker-issued version.
+export const mergeVersion = (rule: OwnerRule) => rule.mergeVersion ?? ruleVersion(rule)!
+
+export function previewRules(rules: readonly OwnerRule[]) {
+  const seen = new Set<string>()
+  return rules.filter((rule) => {
+    if (!ruleInMyRulesFile(rule)) return false
+    const key = JSON.stringify([rule.scopeId, filePatterns(rule.when) ?? rule.when.trim(), ruleActionKey(rule)])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
 
 /**
  * The tabs, in order: In use (where My Rules opens: its address has no `tab`), Suggestions and Dismissed. The one list:

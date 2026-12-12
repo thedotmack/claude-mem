@@ -276,6 +276,7 @@ export interface WorkViewRule {
   replacedBy: string | null
   replacedAt: string | null
   savedAt: string | null
+  mergeVersion?: string
   similarTo?: SavedRule['similarTo']
 }
 

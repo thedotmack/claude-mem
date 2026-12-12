@@ -129,6 +129,7 @@ const requireSetupPageReadOrigin = workViewReadOrigin('The device code is availa
 const ruleBody = z.object({
   action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
   ruleId: z.string().min(1).max(80).optional(),
+  sourceVersions: z.array(z.string().length(64)).min(2).max(20).optional(),
   sourceRuleIds: z.array(z.string().min(1).max(80)).min(2).max(20).optional(),
   intoRuleId: z.string().min(1).max(80).optional(),
   rule: z.object({
@@ -1482,7 +1483,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   private saveRule = async (req: Request, res: Response): Promise<void> => {
-    const { action, ruleId, sourceRuleIds, intoRuleId, rule } = req.body as z.infer<typeof ruleBody>;
+    const { action, ruleId, sourceRuleIds, sourceVersions, intoRuleId, rule } = req.body as z.infer<typeof ruleBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving rules is unavailable on this worker.' }); return; }
     const snapshot = await this.ownerStateSnapshot();
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before changing rules.' }); return; }
@@ -1512,7 +1513,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const uniqueIds = [...new Set(sourceRuleIds ?? [])];
       if (uniqueIds.length < 2) { this.badRequest(res, 'Select at least two distinct rules to merge.'); return; }
       const sources = uniqueIds.map(id => rules.find(entry => entry.ruleId === id)).filter((entry): entry is SavedRule => Boolean(entry));
-      if (sources.length !== uniqueIds.length) { this.notFound(res, 'One or more rules to merge were not found.'); return; }
+      // Owner edits are serialized. Compare every selected version on the fresh
+      // snapshot before appending any replacement or survivor row.
+      if (sources.length !== sourceRuleIds?.length || sources.length !== sourceVersions?.length ||
+          sources.some((source, i) => source.mergeVersion !== sourceVersions[i])) {
+        res.status(409).json({ error: 'The source rules changed. Close this window and select them again.', snapshot });
+        return;
+      }
       if (intoRuleId && !uniqueIds.includes(intoRuleId)) { this.badRequest(res, 'Target rule must be one of the merged rules.'); return; }
       if (sources.some(source => !['on', 'off', 'suggested'].includes(source.status) || !sameRuleScope(source, sources[0]))) {
         this.badRequest(res, 'Select current rules with the same scope and trigger.');

@@ -39,11 +39,11 @@ import { Req } from '@/spec/req'
 import { SAMPLE_DEVICES } from '@/data'
 import { type RuleChangeRecord, type RuleSaveOutcome, useStore, useWorkModel, useWorkspace } from '@/store'
 import { RULE_CHANGED_SINCE_EDIT } from '@/store/slices/rules-slice'
-import { compareRuleScopes, RULE_TIERS, ruleElementId, ruleInMyRulesFile, type OwnerRule, type RuleChange, type RuleQuote, type RuleRecord, type RuleRecordFact, type RuleScope, type RuleStatus, type RuleTier } from '@/data-rules'
+import { compareRuleScopes, RULE_TIERS, ruleElementId, type OwnerRule, type RuleChange, type RuleQuote, type RuleRecord, type RuleRecordFact, type RuleScope, type RuleStatus, type RuleTier } from '@/data-rules'
 import { addedRuleFromSave, currentRuleDecisions, ruleUndoIsCurrent, ruleVersion, type RuleDecision } from '@/live/rule-actions'
 import { currentIn, inShownOrder, keepShownOrder, upNextAfter } from '@/live/rule-queue'
 import { filePatterns } from '../../../../services/work-view/rule-files.mjs'
-import { activeMergeGroups, canMergeRules, distinctQuoteCount, fileConditionError, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
+import { activeMergeGroups, canMergeRules, mergeVersion, previewRules, distinctQuoteCount, fileConditionError, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
 import { matchesWords } from '@/live/find-work'
 import { recordedTime } from '@/live/to-work-model'
 import type { AutoRefresh, RuleSaveResult } from '@/live/work-data-source'
@@ -832,7 +832,7 @@ const SET_BY_ORDER: Record<OwnerRule['setBy'], number> = { owner: 0, approved: 1
 
 /** The rules file as claude-mem writes it (my-rules.mjs renderRulesFile): approved rules that are on, by scope, set by you first, then strength. */
 function rulesFileLines(rules: OwnerRule[], scopes: RuleScope[]) {
-  const loaded = rules.filter(ruleInMyRulesFile)
+  const loaded = previewRules(rules)
   // The file is agent input, not UI chrome: keep its headings and whitespace verbatim.
   const ordered = [...scopes].sort(compareRuleScopes)
   return [
@@ -881,7 +881,7 @@ function RulesFileDialog({ rules, changed, open, onOpenChange }: { rules: OwnerR
   const { sourceKind, ruleScopes, rulesFile } = useWorkModel()
   const [loadError, setLoadError] = useState<string | null>(null)
   const { copied, copy, reset } = useCopy()
-  const loaded = rules.filter(ruleInMyRulesFile).length
+  const loaded = previewRules(rules).length
   const lines = rulesFileLines(rules, ruleScopes)
   const path = rulesFile?.path ?? '~/.claude-mem/MY-RULES.md'
   const instructionsPath = rulesFile?.instructionsPath ?? '~/.claude/CLAUDE.md'
@@ -967,7 +967,7 @@ function EvidenceStrengthDialog({ open, onOpenChange }: { open: boolean; onOpenC
 // ---------- Editor ----------
 
 /** `scopeId` is a loaded scope's id, or NEW_PROJECT / NEW_SITUATION with `newScopeName`. */
-interface Draft { id: string | null; scopeId: string; newScopeName: string; when: string; then: string; approving: boolean; expectedRuleVersion?: string | null; mergeSourceIds?: string[]; mergeIntoId?: string }
+interface Draft { id: string | null; scopeId: string; newScopeName: string; when: string; then: string; approving: boolean; expectedRuleVersion?: string | null; mergeSourceIds?: string[]; sourceVersions?: string[]; mergeIntoId?: string }
 const FILE_EXAMPLE = 'files: src/foo/**, tests/*.ts'
 const NEW_SCOPE: Record<string, RuleTier> = { 'new:project': 'project', 'new:situation': 'situation' }
 
@@ -1027,15 +1027,18 @@ function RuleEditorFields({ draft, error, saving, onChange, onSave }: { draft: D
     : []
   const target = mergeSources.find((entry) => entry.id === draft.mergeIntoId)
   const sourcesChanged = isMerging && (!target || mergeSources.length !== draft.mergeSourceIds!.length ||
-    mergeSources.some((entry) => entry !== target && !canMergeRules(target, entry)))
+    mergeSources.some((entry, i) => mergeVersion(entry) !== draft.sourceVersions?.[i] ||
+      (entry !== target && !canMergeRules(target, entry))))
   const candidates = target && !sourcesChanged && mergeSources.length < 20
     ? rules.filter((entry) => canMergeRules(target, entry) && !draft.mergeSourceIds!.includes(entry.id))
     : []
   const recommended = new Set(mergeSources.flatMap((src) => similarMergeCandidates(src, candidates).map(({ other }) => other.id)))
   const sourceScope = (entry: OwnerRule) => displayScope(ruleScopes.find((scope) => scope.id === entry.scopeId)!)
   const toggleSource = (picked: OwnerRule) => {
+    if (sourcesChanged) return
     const selection = target && toggleMergeSource(mergeSources, target, draft.then, picked)
-    if (selection) onChange({ ...draft, ...selection })
+    if (selection) onChange({ ...draft, ...selection, sourceVersions: selection.mergeSourceIds.map((id) =>
+      id === picked.id ? mergeVersion(picked) : draft.sourceVersions![draft.mergeSourceIds!.indexOf(id)]) })
   }
   const [example, setExample] = useState(0)
   const [thenLeftEmpty, setThenLeftEmpty] = useState(false)
@@ -1369,7 +1372,7 @@ export function MyRules() {
     onToggle: (rule, on) => save({ action: on ? 'turn-on' : 'turn-off', ruleId: rule.id },
       (saved) => ({ change: { ...ruleReceipt(on ? 'Turned on {name}' : 'Turned off {name}', { name: ruleName(savedRule(saved, rule)) }), ruleId: rule.id, undo: { action: on ? 'turn-off' : 'turn-on', ruleId: rule.id }, madeOnTab: 'in-use' } })),
     onEdit: (rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: false, expectedRuleVersion: ruleVersion(rule) }),
-    onMerge: (rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: false, mergeSourceIds: [rule.id], mergeIntoId: rule.id }),
+    onMerge: (rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: false, mergeSourceIds: [rule.id], sourceVersions: [mergeVersion(rule)], mergeIntoId: rule.id }),
   }
   const closeDraft = () => { setDraft(null); setDraftStart(null) }
   const saveDraft = async () => {
@@ -1381,7 +1384,7 @@ export function MyRules() {
     const before = draft.id ? rules.find((entry) => entry.id === draft.id) : undefined
     const previousRule = before && { ...draftToRule({ ...draft, scopeId: before.scopeId, when: before.when, then: before.then }, ruleScopes) }
     const change: RuleChange = draft.mergeSourceIds?.length
-      ? { action: 'merge', sourceRuleIds: draft.mergeSourceIds, intoRuleId: draft.mergeIntoId, rule }
+      ? { action: 'merge', sourceRuleIds: draft.mergeSourceIds, sourceVersions: draft.sourceVersions, intoRuleId: draft.mergeIntoId, rule }
       : draft.id
         ? { action: draft.approving ? 'approve' : 'edit', ruleId: draft.id, rule, expectedRuleVersion: draft.expectedRuleVersion }
         : { action: 'add', rule }
@@ -1426,6 +1429,7 @@ export function MyRules() {
       then: mergedWording(sources),
       approving: false,
       mergeSourceIds: sources.map((entry) => entry.id),
+      sourceVersions: sources.map(mergeVersion),
       mergeIntoId: into.id,
     })
   }

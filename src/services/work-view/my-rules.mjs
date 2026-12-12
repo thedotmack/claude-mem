@@ -325,7 +325,7 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
         scopeTier: saved.scope_tier ?? 'everywhere', scopeName: saved.scope_name, when: saved.when,
       });
       if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
-      else if (!same && rule.ruleId === legacyId && saved.then === rule.then && saved.scope_tier === 'project') {
+      else if (!same && rule.ruleId === legacyId && saved.then === rule.then) {
         // A scoped legacy decision already occupies the global text hash.
         rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
         if (evidenceChecked.has(legacyId)) evidenceChecked.add(rule.ruleId);
@@ -434,6 +434,8 @@ export function buildRules(state, ledger, { includeHints = true } = {}) {
       const similarTo = similarById.get(rule.ruleId)?.slice(0, 3);
       return {
         ...rule,
+        // Fingerprint the source before adding hints or local display metadata.
+        mergeVersion: createHash('sha256').update(JSON.stringify(rule)).digest('hex'),
         scopeId: ruleScopeId(rule.scopeTier, rule.scopeName),
         ...(similarTo?.length ? { similarTo } : {}),
       };

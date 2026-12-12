@@ -59,6 +59,17 @@ describe('rule boundaries and suggestion evidence', () => {
     expect(saved.map(r => r.status).sort()).toEqual(['dismissed', 'on']);
   });
 
+  it('keeps legacy situations and conditional rejections separate from global suggestions', () => {
+    for (const conditional of [{ ...sample, scopeTier: 'situation', scopeName: 'publishing' },
+      { ...sample, when: 'before publishing' }]) {
+      const [first] = read([conditional]);
+      const row = ruleRowFields({ ...first, ruleId: ruleIdForPreference(sentence), status: 'dismissed' });
+      const rules = read([sample, conditional], [row]);
+      expect(rules.filter(rule => rule.status === 'suggested')).toMatchObject([{ scopeTier: 'everywhere', when: '' }]);
+      expect(rules.filter(rule => rule.status === 'dismissed')).toHaveLength(1);
+    }
+  });
+
   it('does not infer mandatory approval from a request to explain the plan', () => {
     const rule = { ...sample, preference: '先列出调色方案，等确认再修改。' };
     expect(read([{ ...rule, quotes: [{ quote: '说一下配色方案' }] }])).toHaveLength(0);

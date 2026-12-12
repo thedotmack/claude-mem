@@ -34,6 +34,7 @@ export interface SavedRule {
   quotesOmitted?: number;
   replacedBy: string | null; replacedAt: string | null; savedAt: string | null;
   /** Close sibling rules (active or suggested) suggested by the story model or by wording. */
+  mergeVersion?: string;
   similarTo?: SimilarRuleHint[];
 }
 export function mergeRuleRows(

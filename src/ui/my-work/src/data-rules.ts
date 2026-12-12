@@ -70,6 +70,7 @@ export interface OwnerRule {
   status: RuleStatus
   /** The rule now in force in its place, and when it was replaced (null when not recorded, as RuleQuote's `at`). */
   replacedBy?: { ruleId: string; at: string | null; atIso?: string }
+  mergeVersion?: string
   similarTo?: WorkViewRule['similarTo']
   records: RuleRecord[]
 }
@@ -182,6 +183,7 @@ export interface RuleChange {
   action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion' | 'merge'
   ruleId?: string
   sourceRuleIds?: string[]
+  sourceVersions?: string[]
   intoRuleId?: string
   rule?: RuleDraft
   /** Version shown when an editor opened. Checked by the UI transport before posting the draft. */

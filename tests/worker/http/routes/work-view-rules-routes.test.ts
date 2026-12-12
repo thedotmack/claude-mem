@@ -306,3 +306,25 @@ describe('My Rules routes', () => {
     expect(ruleById(await snapshot(), SUGGESTED_ID).status).toBe('off');
   });
 });
+
+for (const changed of [0, 1]) {
+  it(`rejects a stale merge after editing source ${changed}, then accepts a fresh selection`, async () => {
+    const draft = (then: string) => ({ scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then });
+    const ids: string[] = [];
+    for (const text of ['Check spelling.', 'Check links.']) {
+      ids.push((await (await saveRule({ action: 'add', rule: draft(text) })).json()).savedRuleId);
+    }
+    const select = (view: any) => ({ action: 'merge', sourceRuleIds: ids, intoRuleId: ids[0],
+      sourceVersions: ids.map(id => ruleById(view, id).mergeVersion), rule: draft('Check both.') });
+    const stale = select(await snapshot());
+    expect((await saveRule({ action: 'edit', ruleId: ids[changed], rule: draft('New wording.') })).status).toBe(200);
+    const before = nextId;
+    expect((await saveRule(stale)).status).toBe(409);
+    expect((await saveRule({ ...stale, sourceVersions: undefined })).status).toBe(409);
+    expect(nextId).toBe(before);
+    const fresh = await snapshot();
+    expect(ruleById(fresh, ids[changed]).then).toBe('New wording.');
+    expect((await saveRule(select(fresh))).status).toBe(200);
+    expect(ruleById(await snapshot(), ids[1]).status).toBe('replaced');
+  });
+}
