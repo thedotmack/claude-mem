@@ -1,6 +1,6 @@
 import { GROK_BUILD_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
-import { reportGrokBotStatus } from './GrokBotStatus.js';
+import { reportGrokBotStatus } from '../../npx-cli/commands/grok-bot-status.js';
 import {
   grokBuildContextStatus,
   grokRulesFile,

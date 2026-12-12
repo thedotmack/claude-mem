@@ -40,6 +40,9 @@ interface SemanticContextResponse {
   count: number;
 }
 
+// Treat a Grok Bot transcript as current only while it could belong to this turn.
+const GROK_BOT_TRANSCRIPT_FRESHNESS_MS = 5 * 60_000;
+
 const defaultDependencies = {
   executeWithWorkerFallback: defaultExecuteWithWorkerFallback,
   getSessionInitRequestTimeoutMs: defaultGetSessionInitRequestTimeoutMs,
@@ -145,7 +148,7 @@ const sessionInit = {
     const transcriptTime = input.eventOccurredAtEpochMs;
     const telemetryPromptEpochMs = !requireRecordedPrompt ? now
       : input.platform === 'grok-bot' && typeof transcriptTime === 'number'
-        && transcriptTime <= now && transcriptTime > now - 5 * 60_000 ? transcriptTime : undefined;
+        && transcriptTime <= now && transcriptTime > now - GROK_BOT_TRANSCRIPT_FRESHNESS_MS ? transcriptTime : undefined;
     // Separate from telemetry: the transcript anchor passes its line's own
     // timestamp, so a deleted session takes only prompts made after deletion.
     const eventOccurredAtEpochMs = input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs;

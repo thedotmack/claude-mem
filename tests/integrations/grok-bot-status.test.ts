@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { inspectGrokBotWatches, reportGrokBotStatus } from '../../src/services/integrations/GrokBotStatus.js';
+import { reportGrokBotStatus } from '../../src/npx-cli/commands/grok-bot-status.js';
+import { inspectGrokBotWatches } from '../../src/services/integrations/GrokBotStatus.js';
 import type { WatchTarget } from '../../src/services/transcripts/types.js';
 
 let scratch: string;
