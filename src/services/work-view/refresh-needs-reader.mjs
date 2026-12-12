@@ -1,9 +1,13 @@
-// Reads for the My Work auto-refresh (#7003), each in a worker thread of its own. On a multi-GiB database these
-// reads walk most of claude-mem.db — refreshNeeds measured at 5–20 minutes on a 4 GiB one — and on the worker's own
-// event loop they took /api/health down, so the wedged-worker reclaim killed a busy worker, which booted and ran the
-// same read again. Two kinds of read run here: the scheduled check's "what is due" (refreshNeeds) and the refresh
-// job's own reads between agent questions (the read-only request-groups commands and the judge's grouping input).
-// One read, one thread, one deadline; the thread is always terminated afterwards, so nothing idles between reads.
+// Reads for the My Work auto-refresh (#7003) in a worker thread, so a multi-GiB database walk (refreshNeeds measured
+// at 5–20 minutes on a 4 GiB one) never blocks /api/health. Two kinds of read run here: the scheduled check's "what
+// is due" (refreshNeeds) and the refresh job's own reads between agent questions (the read-only request-groups
+// commands and the judge's grouping input).
+//
+// One reader thread is kept per role and database folder, not one per read. The scheduled check runs every ten
+// minutes for the life of the worker; starting and terminating a thread on every check left the terminated threads'
+// native memory in the worker, so its private bytes grew with uptime even while idle (#7121). The thread opens its
+// database connection for one read and closes it before replying, so it holds no file handle between checks. A read
+// that misses its deadline retires the thread (bounded terminate) and the next read opens a replacement.
 import { createWorkViewReadWorker } from './WorkViewReadWorkerClient.js';
 
 /** A read that gets no reply by this deadline is abandoned and its thread terminated (bounded, below). These reads
@@ -29,51 +33,88 @@ export class RefreshNeedsSpawnError extends Error {
   }
 }
 
-/** One message to a fresh thread of the packaged work-view reader entry in `workerData.kind`'s role, one reply. */
+/** One reader thread per role and database folder, reused by every read instead of started per read (#7121). */
+const readers = new Map();
+let nextReadId = 0;
+
+const readerKey = (workerData) => JSON.stringify([workerData.kind, workerData.databasePath, workerData.dir]);
+
+/** Drop this reader and reject everything waiting on it. terminate() is bounded: a thread stuck in native SQLite
+ * code may never settle (#5374). */
+function retireReader(reader, error) {
+  if (reader.closed) return;
+  reader.closed = true;
+  if (readers.get(reader.key) === reader) readers.delete(reader.key);
+  const pending = [...reader.pending.values()];
+  reader.pending.clear();
+  for (const entry of pending) {
+    clearTimeout(entry.timer);
+    entry.reject(error);
+  }
+  reader.worker.unref?.();
+  const bounded = new Promise(done => { const t = setTimeout(done, REFRESH_NEEDS_TERMINATE_TIMEOUT_MS); unrefTimer(t); });
+  void Promise.race([reader.worker.terminate().catch(() => {}), bounded]);
+}
+
+function openReader(workerData) {
+  const key = readerKey(workerData);
+  const existing = readers.get(key);
+  if (existing && !existing.closed) return existing;
+  const worker = createWorkViewReadWorker(workerData);
+  const role = workerData.kind;
+  const reader = { key, role, worker, pending: new Map(), closed: false };
+  worker.on('message', (reply) => {
+    const entry = reader.pending.get(reply?.id);
+    if (!entry) return;
+    reader.pending.delete(reply.id);
+    clearTimeout(entry.timer);
+    if (!reader.pending.size) worker.unref?.();
+    if (reply.ok) entry.resolve(reply.result);
+    else entry.reject(new Error(String(reply?.error ?? `Work view ${role} read failed`)));
+  });
+  worker.on('error', (error) => retireReader(reader, new RefreshNeedsSpawnError(error, role)));
+  worker.on('exit', (code) => {
+    if (!reader.closed) retireReader(reader, new Error(`Work view ${role} reader exited before replying (code ${code})`));
+  });
+  readers.set(key, reader);
+  worker.unref?.();
+  return reader;
+}
+
+/** One message to the role's reader thread, one reply carrying the request's id. */
 function readInThread(workerData, message, timeoutMs) {
   const role = workerData.kind;
+  let reader;
+  try { reader = openReader(workerData); }
+  catch (error) { return Promise.reject(new RefreshNeedsSpawnError(error, role)); }
+  const id = ++nextReadId;
   return new Promise((resolve, reject) => {
-    let worker;
-    try { worker = createWorkViewReadWorker(workerData); }
-    catch (error) {
-      reject(new RefreshNeedsSpawnError(error, role));
-      return;
-    }
-    let settled = false;
-    const finish = (settle) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      worker.removeAllListeners('message');
-      worker.removeAllListeners('error');
-      worker.removeAllListeners('exit');
-      // terminate() on a thread stuck in native SQLite code may never settle; stop waiting after the bound.
-      const bounded = new Promise(done => { const t = setTimeout(done, REFRESH_NEEDS_TERMINATE_TIMEOUT_MS); unrefTimer(t); });
-      void Promise.race([worker.terminate().catch(() => {}), bounded]);
-      settle();
-    };
     const timer = setTimeout(
-      () => finish(() => reject(new Error(`Work view ${role} read timed out after ${timeoutMs}ms`))),
+      () => {
+        if (!reader.pending.has(id) || reader.closed) return;
+        retireReader(reader, new Error(`Work view ${role} read timed out after ${timeoutMs}ms`));
+      },
       timeoutMs,
     );
     unrefTimer(timer);
-    worker.unref();
-    worker.on('message', (reply) => {
-      if (reply?.ok) finish(() => resolve(reply.result));
-      else finish(() => reject(new Error(String(reply?.error ?? `Work view ${role} read failed`))));
-    });
-    worker.on('error', (error) => finish(() => reject(new RefreshNeedsSpawnError(error, role))));
-    worker.on('exit', (code) => {
-      if (!settled) finish(() => reject(new Error(`Work view ${role} reader exited before replying (code ${code})`)));
-    });
-    worker.postMessage(message);
+    reader.pending.set(id, { resolve, reject, timer });
+    reader.worker.ref?.();
+    try { reader.worker.postMessage({ ...message, id }); }
+    catch (error) {
+      if (!reader.pending.has(id)) return;
+      reader.pending.delete(id);
+      clearTimeout(timer);
+      if (!reader.pending.size) reader.worker.unref?.();
+      reject(error instanceof Error ? error : new Error(String(error)));
+      retireReader(reader, error instanceof Error ? error : new Error(String(error)));
+    }
   });
 }
 
 /**
- * Computes refreshNeeds() in a dedicated thread and resolves with it. Same packaged entrypoint as the other
- * work-view readers; the `refresh-needs` role keeps its own database connection so a long walk neither stalls
- * HTTP nor sits ahead of a requested work-view projection.
+ * Computes refreshNeeds() in the reusable `refresh-needs` reader thread and resolves with it. Same packaged
+ * entrypoint as the other work-view readers; the role opens its own connection per read, so a long walk neither
+ * stalls HTTP nor sits ahead of a requested work-view projection.
  * @param {object} options
  * @param {string} options.databasePath claude-mem.db (read read-only inside the thread)
  * @param {string} options.dir          ledger folder (~/.claude-mem/work-view)
