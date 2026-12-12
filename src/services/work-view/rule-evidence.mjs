@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 const minute = epoch => Math.floor(epoch / 60_000);
 const normalize = value => value.replace(/\s+/g, ' ').trim();
 
-export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir) {
+export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir, unfilteredPrompts = records.prompts) {
   const wanted = new Set();
   for (const rule of rules) for (const quote of rule.quotes) {
     const epoch = Date.parse(quote.at ?? '');
@@ -16,6 +16,15 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir)
   }
   if (!wanted.size) return;
   let archive;
+  // A synced exclusion may still occur in an older local export. Do not
+  // let that archive restore the excluded prompt as a source.
+  const excluded = new Map();
+  if (excludedPromptIds?.size) for (const prompt of unfilteredPrompts) {
+    const key = minute(prompt.created_at_epoch);
+    if (!wanted.has(key) || !excludedPromptIds.has(prompt.id)) continue;
+    if (!excluded.has(key)) excluded.set(key, []);
+    excluded.get(key).push(normalize(prompt.prompt_text ?? ''));
+  }
   const sessions = new Map(records.sessions.map(session => [session.id, session]));
   const byMinute = new Map();
   for (const prompt of records.prompts) {
@@ -32,19 +41,30 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir)
     if (!words) continue;
     const inScope = project => rule.scopeTier !== 'project' || rule.scopeName === project;
     const candidates = (byMinute.get(minute(epoch)) ?? []).filter(({ session, words: prompt }) =>
-      inScope(session.storedProject || session.project) && prompt.includes(words));
+      inScope(session.project || session.storedProject) && prompt.includes(words));
     // Rows written to My Rules retain minutes, original reviews can have ms.
     // Do not guess a folder from a project name, nearby timestamp or model text.
     const exact = candidates.filter(item => item.prompt.created_at_epoch === epoch);
     const matches = epoch % 60_000 === 0 ? candidates : exact;
-    if (matches.length <= 1 && !matches[0]?.session.cwd && ledgerDir && Number.isFinite(epoch)) {
+    if (matches.length > 1) continue;
+    if (ledgerDir && Number.isFinite(epoch)) {
+      // The activity read is bounded. A single local match can still have
+      // another candidate in the archive, even if its folder is known.
       archive ??= exportedPrompts(ledgerDir, wanted);
-      const sources = (archive.get(minute(epoch)) ?? []).filter(item => inScope(item.project)
-        && item.words.includes(words) && (!matches.length || item.session === matches[0].session.content_session_id));
-      if (sources.length === 1) {
-        quote.conversationId = sources[0].session;
-        if (sources[0].folder) quote.folder = sources[0].folder;
-        if (sources[0].project !== '?') quote.project = sources[0].project;
+      const sources = (archive.get(minute(epoch)) ?? []).filter(item =>
+        inScope(item.project) && item.words.includes(words));
+      if (sources.length > 1) continue;
+      const source = sources[0];
+      if (source) {
+        if (excluded.get(minute(epoch))?.some(prompt => prompt.includes(words))) continue;
+        const local = matches[0]?.session;
+        const id = local?.content_session_id;
+        if (id && id !== source.session && !(source.legacy && id.slice(0, 8) === source.session)) continue;
+        if (source.legacy && id && records.sessions.some(other => other.id !== local.id &&
+          other.content_session_id?.slice(0, 8) === source.session)) continue;
+        quote.conversationId = id ?? source.session;
+        if (source.folder) quote.folder = source.folder;
+        if (source.project !== '?') quote.project = source.project;
       }
     }
     if (matches.length !== 1) continue;
@@ -52,7 +72,7 @@ export function attachRuleEvidence(rules, records, excludedPromptIds, ledgerDir)
     quote.promptId = prompt.id;
     quote.conversationId = session.content_session_id;
     if (session.cwd) quote.folder = session.cwd;
-    if (session.storedProject || session.project) quote.project = session.storedProject || session.project;
+    if (session.project && session.project !== '?') quote.project = session.project;
   }
 }
 
@@ -72,8 +92,7 @@ function originIndex(folder) {
   return index;
 }
 
-function exportedPrompts(ledgerDir, wanted) {
-  const index = new Map();
+function activeExport(ledgerDir) {
   try {
     const root = join(ledgerDir, 'owner-goals');
     const days = readdirSync(root, { withFileTypes: true })
@@ -83,21 +102,42 @@ function exportedPrompts(ledgerDir, wanted) {
       const file = join(root, day, 'owner-prompts.md');
       const stat = statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile() || stat.size > 4 * 1024 * 1024) continue;
-      const origins = originIndex(join(root, day));
-      for (const block of readFileSync(file, 'utf8').split(/\n---\n\n/)) {
-        const header = /^## (\d{4}-\d\d-\d\d \d\d:\d\d) · [^\n]+? · ([^\n]+)\nsession `([^`\n]{1,8})`\n\n/m.exec(block);
-        if (!header) continue;
-        const key = minute(Date.parse(header[1].replace(' ', 'T')));
-        if (!wanted.has(key)) continue;
-        const words = normalize(block.slice(header.index + header[0].length));
-        if (!index.has(key)) index.set(key, []);
-        const digest = createHash('sha256').update(block.slice(header.index).trim()).digest('hex');
-        const row = origins.get(digest);
-        const origin = row?.session.slice(0, 8) === header[3] ? row : null;
-        const folder = typeof origin?.folder === 'string' && isAbsolute(origin.folder) ? origin.folder : undefined;
-        index.get(key).push({ session: origin?.session || header[3], project: header[2], words, folder });
-      }
-      break;
+      return join(root, day);
+    }
+  } catch { /* Local exports are optional. */ }
+  return null;
+}
+
+export function evidenceSignature(ledgerDir) {
+  const folder = activeExport(ledgerDir);
+  if (!folder) return '';
+  return [folder, ...['owner-prompts.md', 'owner-prompt-origins.json'].map(name => {
+    try {
+      const stat = statSync(join(folder, name), { bigint: true });
+      return [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    } catch { return 'missing'; }
+  })].join('|');
+}
+
+function exportedPrompts(ledgerDir, wanted) {
+  const index = new Map();
+  const directory = activeExport(ledgerDir);
+  if (!directory) return index;
+  try {
+    const file = join(directory, 'owner-prompts.md');
+    const origins = originIndex(directory);
+    for (const block of readFileSync(file, 'utf8').split(/\n---\n\n/)) {
+      const header = /^## (\d{4}-\d\d-\d\d \d\d:\d\d) · [^\n]+? · ([^\n]+)\nsession `([^`\n]{1,8})`\n\n/m.exec(block);
+      if (!header) continue;
+      const key = minute(Date.parse(header[1].replace(' ', 'T')));
+      if (!wanted.has(key)) continue;
+      const words = normalize(block.slice(header.index + header[0].length));
+      if (!index.has(key)) index.set(key, []);
+      const digest = createHash('sha256').update(block.slice(header.index).trim()).digest('hex');
+      const row = origins.get(digest);
+      const origin = row?.session.slice(0, 8) === header[3] ? row : null;
+      const folder = typeof origin?.folder === 'string' && isAbsolute(origin.folder) ? origin.folder : undefined;
+      index.get(key).push({ session: origin?.session || header[3], legacy: !origin, project: header[2], words, folder });
     }
   } catch { /* Older installations have no local transcript export. */ }
   return index;

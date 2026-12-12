@@ -75,3 +75,68 @@ test('refresh recovers full paths locally, separates same-minute projects, and i
     assert.equal(load('a/web').folder, undefined);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('checks the archive even with a local folder and accepts only unique legacy prefixes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rule-source-'));
+  try {
+    const day = join(dir, 'owner-goals', '2026-12-11');
+    mkdirSync(day, { recursive: true });
+    const block = '## 2026-12-11 08:00 · Claude · org/web\nsession `1234abcd`\n\nAlways run tests';
+    const epoch = new Date(2026, 11, 11, 8).getTime();
+    const load = (archive, cwd) => {
+      writeFileSync(join(day, 'owner-prompts.md'), archive);
+      const quote = { at: new Date(epoch).toISOString(), quote: 'Always run tests' };
+      const sessions = [{ id: 1, cwd, content_session_id: '1234abcd-full' }];
+      const prompts = [{ id: 1, session_db_id: 1, created_at_epoch: epoch, prompt_text: quote.quote }];
+      attachRuleEvidence([{ quotes: [quote] }], { sessions, prompts }, undefined, dir);
+      return quote;
+    };
+    assert.equal(load(block, null).project, 'org/web');
+    assert.equal(load(block, null).conversationId, '1234abcd-full');
+    const other = block.replace('1234abcd', '8765dcba');
+    for (const archive of [other, block + '\n---\n\n' + other, block + '\n---\n\n' + block]) {
+      assert.equal(load(archive, '/work/web').conversationId, undefined);
+      assert.equal(load(archive, '/work/web').folder, undefined);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('refreshes a cached source after export changes and respects shared prompt exclusions', async () => {
+  const { SessionStore } = await import('../../../src/services/sqlite/SessionStore.ts');
+  const { WorkStateSource } = await import('../../../src/services/work-view/data-source.mjs');
+  const { publishSharedRecords } = await import('../../../src/services/work-view/shared-record-store.mjs');
+  const { stableEvidenceRef, isSharedProjectionValue } = await import('../../../src/services/work-view/shared-projection.mjs');
+  const { writeOwnerPromptsFile } = await import('../../../src/services/prompt-import/owner-prompts-file.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'cached-rule-source-'));
+  const databasePath = join(dir, 'test.db');
+  const writer = new SessionStore(databasePath);
+  const reader = new WorkStateSource({ databasePath, ledgerDir: dir, localDeviceId: 'a' });
+  try {
+    const text = 'Always test before release.';
+    const sessionId = 'example-native-id';
+    const id = writer.createSDKSession(sessionId, 'org/web', text, undefined, 'claude');
+    writer.saveUserPrompt(sessionId, 1, text, id);
+    const prompt = writer.db.query('SELECT id, created_at_epoch FROM user_prompts').get();
+    const quote = { quote: text, at: new Date(prompt.created_at_epoch).toISOString() };
+    writeFileSync(join(dir, 'story.json'), JSON.stringify({ preferences: [{ preference: text, supportCount: 2, quotes: [quote] }] }));
+    const read = () => reader.read({ maxActivityAgeMs: 60000 }).agentView.rules[0].quotes[0];
+    assert.equal(read().conversationId, sessionId);
+    const folder = join(dir, 'owner-goals', '2026-12-11');
+    await writeOwnerPromptsFile({ folder, scan: async () => ({ agentWritten: [], ownerPrompts: [
+      { agent: 'claude-code', cwd: '/work/web', sessionId, project: 'org/web', at: prompt.created_at_epoch, text },
+    ] }) });
+    assert.equal(read().folder, '/work/web');
+    rmSync(join(folder, 'owner-prompt-origins.json'));
+    assert.equal(read().folder, undefined);
+    const ref = stableEvidenceRef(writer.db, 'prompt', prompt.id, 'a');
+    publishSharedRecords(writer.db, { deviceId: 'a', project: 'repo', validateValue: isSharedProjectionValue,
+      updates: [{ kind: 'exclusion', key: JSON.stringify(ref), value: { ref, opening: true } }] });
+    assert.equal(read().conversationId, undefined);
+    rmSync(join(folder, 'owner-prompts.md'));
+    assert.equal(read().promptId, undefined);
+  } finally {
+    reader.close();
+    writer.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
