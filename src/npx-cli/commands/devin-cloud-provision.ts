@@ -173,11 +173,16 @@ export class DevinProvisioner {
     } catch { throw new Error('Could not download existing Devin blueprint.'); }
   }
 
-  async plan(plugin: PluginPackage, requestedOrg?: string): Promise<DevinPlan> {
+  async resolveOrganization(requestedOrg?: string): Promise<string> {
     const self = await this.json<{ org_id?: string | null }>('GET', '/v3/self');
     const orgId = requestedOrg || self.org_id;
     if (!orgId || !/^org-[\w-]+$/.test(orgId)) throw new Error('Use an organization-scoped Devin API key or specify --org <org-id>.');
     if (self.org_id && self.org_id !== orgId) throw new Error('Devin API key belongs to a different organization.');
+    return orgId;
+  }
+
+  async plan(plugin: PluginPackage, requestedOrg?: string): Promise<DevinPlan> {
+    const orgId = await this.resolveOrganization(requestedOrg);
     const org = '/v3/organizations/' + encodeURIComponent(orgId);
     const beta = '/v3beta1/organizations/' + encodeURIComponent(orgId);
     const [secrets, bundles, blueprints] = await Promise.all([
@@ -249,5 +254,10 @@ export class DevinProvisioner {
 
   async buildStatus(orgId: string, buildId: string): Promise<Build> {
     return this.json<Build>('GET', '/v3/organizations/' + encodeURIComponent(orgId) + '/snapshot-setup/builds/' + encodeURIComponent(buildId));
+  }
+
+  async checkBuild(buildId: string, requestedOrg?: string): Promise<Build> {
+    const orgId = await this.resolveOrganization(requestedOrg);
+    return this.buildStatus(orgId, buildId);
   }
 }

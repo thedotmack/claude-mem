@@ -213,6 +213,8 @@ export class AutoRefreshWorker {
     try {
       const needs = await this.readNeeds();
       if (this.closed) return 'closed';
+      // The owner can turn scheduled refresh off while the off-thread read is pending.
+      if (!this.enabled()) return 'disabled';
       // A Refresh now that landed while this check read (minutes on a large database, #7003) has already dealt with
       // what was due: a run still in flight keeps this check out ('running'), and a run that finished inside the
       // read window makes this needs snapshot stale ('superseded') — the next tick re-reads instead of refreshing

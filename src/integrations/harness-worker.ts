@@ -175,7 +175,9 @@ export function createHarnessWorkerClient({ startIfNeeded = true }: { startIfNee
       return (await this.request('/api/context/inject?' + query, {}, contextTimeoutMs)).text();
     },
     async post(route: string, body: unknown): Promise<Response> {
-      return this.request(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      // Bun before 1.4 can transparently replay a POST if a reused socket closes
+      // before the acknowledgement. Give each live handoff a fresh socket.
+      return this.request(route, { method: 'POST', keepalive: false, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     },
   };
 }

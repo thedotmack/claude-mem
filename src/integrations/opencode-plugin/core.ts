@@ -167,6 +167,7 @@ async function postToWorker(fetchImpl: typeof fetch, path: string, payload: stri
   try {
     const response = await fetchImpl(`${WORKER_BASE_URL}${path}`, {
       method: "POST",
+      keepalive: false, // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
       headers: JSON_HEADERS,
       body: payload,
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
@@ -191,7 +192,8 @@ async function workerPost(path: string, body: Record<string, unknown>): Promise<
   if (path === '/api/sessions/observations' || path === '/api/sessions/summarize') {
     try {
       await deliverLiveObserverHandoff(timeoutMs => fetchImpl(`${WORKER_BASE_URL}${path}`, {
-        method: 'POST', headers: JSON_HEADERS, body: payload,
+        // Bun before 1.4 can resend a POST when a reused socket closes before the reply.
+        method: 'POST', keepalive: false, headers: JSON_HEADERS, body: payload,
         signal: AbortSignal.timeout(timeoutMs),
       }));
     } catch (error) {

@@ -78,7 +78,12 @@ export function isNonBlockingHookInputError(error: unknown): boolean {
  * environment, which tells its sessions apart from Claude Code's (#6419).
  */
 export function hookHostPlatform(platform: string, environment: NodeJS.ProcessEnv = process.env): string {
-  if (platform === 'claude-code' && environment.GROK_HOOK_EVENT) return GROK_BUILD_PLATFORM_SOURCE;
+  if (platform === 'claude-code') {
+    if (environment.GROK_HOOK_EVENT) return GROK_BUILD_PLATFORM_SOURCE;
+    // Cursor can run a Claude-format marketplace plugin. The plugin root and
+    // version supplied by the host distinguish it from Claude in an IDE shell.
+    if (environment.CURSOR_VERSION && environment.CURSOR_PLUGIN_ROOT) return 'cursor';
+  }
   return platform;
 }
 

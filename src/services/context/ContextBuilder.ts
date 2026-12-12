@@ -567,7 +567,13 @@ export function renderContextFromRows(
   scope: Pick<ContextScope, 'config' | 'cwd'>,
 ): { text: string; stats: ContextInjectStats | null } {
   const { observations, summaries } = rows;
-  const { config, cwd } = scope;
+  const { cwd } = scope;
+  const host = input?.platformSource;
+  // These hosts can finish a turn without supplying a detailed session summary.
+  // Give the latest observation's saved facts a chance to carry exact details.
+  const config = (host === 'cursor' || host === 'devin') && scope.config.fullObservationCount === 0
+    ? { ...scope.config, fullObservationCount: 1, fullObservationField: 'facts' as const }
+    : scope.config;
   const workStateSection = input?.workStateSection ?? '';
 
   if (observations.length === 0 && summaries.length === 0) {

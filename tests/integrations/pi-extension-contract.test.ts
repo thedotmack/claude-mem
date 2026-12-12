@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import extension, { extractTextContent, type PiExtensionAPI } from '../../src/integrations/pi-extension/index.js';
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../src/ui/memory-search-contract.js';
 
 type Handler = (event: any, context: any) => any;
 let originalFetch: typeof fetch;
@@ -261,6 +262,23 @@ describe('native Pi capture', () => {
     const invalid = await tools.get('mem_timeline').execute('id', { anchor: 1, query: 'two anchors' });
     expect(invalid.content[0].text).toContain('exactly one');
     expect(extractTextContent([{ type: 'image', data: 'secret' }, { type: 'text', text: 'safe' }])).toBe('safe');
+  });
+
+  it('lets the memory tools wait for the worker keyword fallback, like the MCP search tool', async () => {
+    const timeout = spyOn(AbortSignal, 'timeout');
+    try {
+      for (const [name, params] of [
+        ['mem_search', { query: 'test' }],
+        ['mem_timeline', { query: 'test' }],
+        ['mem_get_observations', { ids: [1] }],
+      ] as const) {
+        timeout.mockClear();
+        await tools.get(name).execute('id', params);
+        expect(timeout).toHaveBeenCalledWith(MEMORY_SEARCH_CALLER_TIMEOUT_MS);
+      }
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('distinguishes equal text in distinct native entries even when their timestamps are equal', async () => {
