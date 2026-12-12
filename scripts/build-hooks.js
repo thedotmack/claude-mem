@@ -327,7 +327,6 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         // no trailingCommand is needed (it is ignored for this host).
         host: 'mcp', requireFile: 'mcp-server.cjs',
         notFoundMessage: 'claude-mem: mcp server not found',
-        mcpExtraCandidates: ['$PWD/plugin', '$PWD'],
         mcpExtraCacheRoots: [
           '$HOME/.codex/plugins/cache/claude-mem-local/claude-mem',
           '$HOME/.codex/plugins/cache/thedotmack/claude-mem',
@@ -1216,7 +1215,9 @@ async function buildHooks() {
       target: 'node18',
       format: 'esm',
       outfile: `${npxCliOutDir}/index.js`,
-      banner: { js: '#!/usr/bin/env node' },
+      // Bundled CommonJS dependencies (such as YAML) still load Node built-ins.
+      // Keep them bundled so the npm package needs no extra runtime install.
+      banner: { js: '#!/usr/bin/env node\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
       minify: true,
       logLevel: 'error',
       external: [

@@ -107,6 +107,18 @@ describe('agent SessionStart block layout', () => {
     expect(text).toEndWith('**Next Steps**: SUMMARY_NEXT_STEPS');
   });
 
+  it.each(['cursor', 'devin'])('includes saved facts for %s when only observation titles would render', platformSource => {
+    store.storeObservations(memorySessionId, PROJECT, [{
+      type: 'discovery', title: 'Recorded the handoff', subtitle: null,
+      facts: ['Handoff code mint-fir-3107 is recorded in handoff.md.'], narrative: null,
+      concepts: ['how-it-works'], files_read: [], files_modified: ['handoff.md'],
+    }], null, 1, 50_000, NOW);
+    const text = render({ platformSource });
+    expect(text).toContain('mint-fir-3107');
+    expect(text).toContain('handoff.md');
+    expect(render()).not.toContain('mint-fir-3107');
+  });
+
   it('puts an unhealthy observer warning under the header, above the timeline', () => {
     const healthPath = join(paths.dataDir(), OBSERVER_HEALTH_FILENAME);
     mkdirSync(paths.dataDir(), { recursive: true });

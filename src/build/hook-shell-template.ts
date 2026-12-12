@@ -22,10 +22,9 @@
  *   1. ${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-}}   (host-injected env)
  *   2. cache directories (highest version first, .orphaned_at dirs skipped)
  *   3. $_C/plugins/marketplaces/thedotmack/plugin (marketplace install)
- *   4. (mcp only) $PWD/plugin, $PWD               (repo/dev checkout)
  *
- * The working directory stays last for security: a repository controls it, so
- * it must never outrank a plugin the user installed.
+ * The working directory is never a candidate. A repository controls it, so a
+ * cloned project could otherwise have its own script run at startup.
  */
 
 export type ShellTemplateHost = 'claude-code-setup' | 'codex-cli' | 'mcp';
@@ -59,11 +58,6 @@ export interface ShellTemplateOptions {
   trailingJson?: object;
   /** stderr message when no candidate root resolves. */
   notFoundMessage: string;
-  /**
-   * MCP-only: extra candidate roots tried after every installed location
-   * (e.g. '$PWD/plugin', '$PWD'). Ignored for non-mcp hosts.
-   */
-  mcpExtraCandidates?: string[];
   /**
    * MCP-only: additional cache roots tried (newest first) BEFORE the Claude
    * cache root (e.g. Codex caches). Each entry is the cache root WITHOUT the
@@ -181,14 +175,12 @@ const CYGPATH_CLAUSE =
 const NOT_FOUND_EXIT_CODE = '1';
 
 /**
- * Translate a shell-token candidate (`$PWD`, `$PWD/x`, `$HOME/x`, `$_C/x`) into
- * an equivalent Node path expression for the cross-platform MCP launcher.
- * `d` = process.cwd(), `h` = os.homedir(), `C` = resolved CLAUDE_CONFIG_DIR.
+ * Translate a shell-token candidate (`$HOME/x`, `$_C/x`) into an
+ * equivalent Node path expression for the cross-platform MCP launcher.
+ * `h` = os.homedir(), `C` = resolved CLAUDE_CONFIG_DIR.
  */
 function shTokenToNode(token: string): string {
-  if (token === '$PWD') return 'd';
   const map: Array<[string, string]> = [
-    ['$PWD/', 'd'],
     ['$HOME/', 'h'],
     ['$_C/', 'C'],
   ];
@@ -209,15 +201,12 @@ function shTokenToNode(token: string): string {
  * the same plugin-root discovery in pure Node — no shell dependency — then
  * loads the resolved server in-process. The candidate order is
  * $CLAUDE_PLUGIN_ROOT/$PLUGIN_ROOT, version-sorted cache roots (never mtime;
- * orphan-stamped dirs skipped), the marketplace install dir, and only then
- * mcpExtraCandidates ($PWD/plugin, $PWD).
+ * orphan-stamped dirs skipped), then the marketplace install dir.
  *
- * The working directory comes last on purpose. It is the one candidate a
- * repository controls: a cloned project that ships plugin/scripts/mcp-server.cjs
- * must not outrank the plugin the user installed, or opening the project runs
- * the project's code at MCP startup. On a machine with no claude-mem install,
- * a developer in a claude-mem checkout still reaches it. With an install, the
- * installed server wins.
+ * Codex starts this in the project directory and passes no plugin root. Never
+ * add that directory as a candidate: opening a cloned project that ships
+ * plugin/scripts/mcp-server.cjs would run the project's code. When nothing is
+ * installed, the launcher exits 1 with `notFoundMessage` instead.
  *
  * Only `requireFile`, `notFoundMessage`, and the mcp* candidate fields are
  * consumed. `trailingCommand`, `extraEnv`, `trailingJson`, and the cygpath
@@ -225,7 +214,6 @@ function shTokenToNode(token: string): string {
  * solely from `requireFile`, and the Node launcher needs no shell scaffolding.
  */
 function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
-  const candidates = (options.mcpExtraCandidates ?? []).map(shTokenToNode);
   const cacheRoots = [
     ...(options.mcpExtraCacheRoots ?? []),
     '$_C/plugins/cache/thedotmack/claude-mem',
@@ -238,7 +226,6 @@ function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
     'E',
     ...cacheRoots.map((root) => `...L(${root})`),
     marketplace,
-    ...candidates,
   ].join(',');
 
   return (
@@ -246,7 +233,6 @@ function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
     `const h=o.homedir();` +
     `const C=process.env.CLAUDE_CONFIG_DIR||p.join(h,'.claude');` +
     `const E=process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||'';` +
-    `const d=process.cwd();` +
     // S/W mirror compareVersionsDescending in src/shared/worker-utils.ts and
     // L skips Claude Code's .orphaned_at-stamped cache dirs, same as
     // cacheWorkerScriptCandidates — every resolver ranking candidates

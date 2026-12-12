@@ -1,13 +1,16 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, unlinkSync, mkdirSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, unlinkSync, mkdirSync, statSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
-import { DATA_DIR } from '../../shared/paths.js';
+import { DATA_DIR, USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { shouldTrackProject } from '../../shared/should-track-project.js';
+import { isProjectExcluded } from '../../utils/project-filter.js';
 import { publishContextRefresh } from './context-refresh.js';
 import {
   readCursorRegistry as readCursorRegistryFromFile,
@@ -15,6 +18,8 @@ import {
   unregisterCursorProject as unregisterCursorProjectInFile,
   configureCursorMcp as configureCursorMcpFile,
   writeContextFile,
+  cursorContextFile,
+  CURSOR_CONTEXT_PENDING,
   type CursorMcpConfig,
   type CursorProjectRegistry
 } from '../../utils/cursor-utils.js';
@@ -155,10 +160,8 @@ export async function installCursorHooks(target: CursorInstallTarget): Promise<n
   const hooksJson: CursorHooksJson = {
     version: 1,
     hooks: {
-      beforeSubmitPrompt: [
-        { command: makeHookCommand('session-init') },
-        { command: makeHookCommand('context') }
-      ],
+      sessionStart: [{ command: makeHookCommand('context') }],
+      beforeSubmitPrompt: [{ command: makeHookCommand('session-init') }],
       afterMCPExecution: [
         { command: makeHookCommand('observation') }
       ],
@@ -351,8 +354,9 @@ Next steps:
   3. Check Cursor Settings → Hooks tab to verify
 
 Context Injection:
-  Context from past sessions is stored in .cursor/rules/claude-mem-context.mdc
-  and automatically included in every chat. It updates after each session ends.
+  ${target === 'project'
+    ? 'Context from past sessions is stored in .cursor/rules/claude-mem-context.mdc\n  and automatically included in every chat. It updates after each session ends.'
+    : 'Each new chat receives the context from past sessions when it starts.'}
 `);
 }
 
@@ -375,8 +379,8 @@ async function setupProjectContext(targetDir: string, workspaceRoot: string): Pr
     }
   }
 
-  if (!contextGenerated) {
-    const rulesFile = path.join(rulesDir, 'claude-mem-context.mdc');
+  const rulesFile = cursorContextFile(workspaceRoot);
+  if (!contextGenerated && !existsSync(rulesFile)) {
     const placeholderContent = `---
 alwaysApply: true
 description: "Claude-mem context from past sessions (auto-updated)"
@@ -384,7 +388,7 @@ description: "Claude-mem context from past sessions (auto-updated)"
 
 # Memory Context from Past Sessions
 
-*No context yet. Complete your first session and context will appear here.*
+${CURSOR_CONTEXT_PENDING}
 
 Use claude-mem's MCP search tools for manual memory queries.
 `;
@@ -394,6 +398,72 @@ Use claude-mem's MCP search tools for manual memory queries.
 
   registerCursorProject(projectName, workspaceRoot);
   console.log(`  Registered for auto-context updates`);
+}
+
+/** Prepare recall for this checkout without duplicating the user-level capture hooks. */
+export async function handleCursorContextCommand(action: string | undefined): Promise<number> {
+  const cwd = process.cwd();
+  const project = getProjectContext(cwd).primary;
+  const registry = readCursorRegistry();
+  const registered = Object.hasOwn(registry, project) ? registry[project] : undefined;
+  const owned = registered?.workspacePath === cwd;
+  const rule = cursorContextFile(cwd);
+  switch (action) {
+    case 'status': {
+      const userHooks = readJsonSafe<Record<string, unknown> | null>(
+        path.join(homedir(), '.cursor', 'hooks.json'), null,
+      );
+      const projectHooks = readJsonSafe<Record<string, unknown> | null>(
+        path.join(cwd, '.cursor', 'hooks.json'), null,
+      );
+      if (userHooks && projectHooks && allCursorHookEntries(userHooks).some(isClaudeMemCursorHook)
+          && allCursorHookEntries(projectHooks).some(isClaudeMemCursorHook)) {
+        console.warn('Claude-Mem hooks are present at both user and project scope. A turn may be captured twice.');
+      }
+      if (!owned) {
+        console.log('Cursor project recall is not registered here, so new chats receive the timeline from the Cursor hooks. Run `npx claude-mem cursor install` to keep it in a project rule instead.');
+      } else if (!existsSync(rule)) {
+        console.log('Cursor project recall is registered, but the context rule is missing. Run `npx claude-mem cursor install` to restore it.');
+      } else {
+        const pending = readFileSync(rule, 'utf8').includes(CURSOR_CONTEXT_PENDING);
+        console.log(pending
+          ? 'Cursor project recall is registered and waiting for its first context refresh.'
+          : `Cursor project context rule last written ${statSync(rule).mtime.toISOString()}.`);
+        console.log(`Rule: ${rule}`);
+      }
+      return 0;
+    }
+    case 'install': {
+      const excluded = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }).CLAUDE_MEM_EXCLUDED_PROJECTS;
+      if (!shouldTrackProject(cwd) || isProjectExcluded(cwd, excluded)) {
+        console.error('Claude-Mem does not track this folder.');
+        return 1;
+      }
+      const staleRegistration = registered && !owned && !existsSync(registered.workspacePath);
+      const movedRule = staleRegistration && existsSync(rule) && !lstatSync(rule).isSymbolicLink()
+        && lstatSync(rule).isFile()
+        && readFileSync(rule, 'utf8').startsWith('---\nalwaysApply: true\ndescription: "Claude-mem context from past sessions (auto-updated)"\n');
+      if ((registered && !owned && !staleRegistration) || (existsSync(rule) && !owned && !movedRule)) {
+        console.error('Cursor project recall would replace an existing rule or another checkout registration.');
+        return 1;
+      }
+      await setupProjectContext(path.join(cwd, '.cursor'), cwd);
+      console.log(`Open a fresh Cursor session in this checkout. Keep ${rule} out of source control because it contains project memory.`);
+      return 0;
+    }
+    case 'uninstall':
+      if (owned) {
+        unregisterCursorProject(project);
+        if (existsSync(rule)) unlinkSync(rule);
+        console.log('Removed Cursor project recall. User-level capture hooks and saved memories are kept.');
+      } else {
+        console.log('Cursor project recall is not registered here.');
+      }
+      return 0;
+    default:
+      console.error('Usage: npx claude-mem cursor install|status|uninstall');
+      return 1;
+  }
 }
 
 async function fetchInitialContextFromWorker(

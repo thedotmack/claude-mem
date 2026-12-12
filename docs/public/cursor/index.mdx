@@ -38,11 +38,28 @@ Other provider choices: your Gemini key, your OpenRouter key, or your Anthropic 
 
 Do not clone this repository to install. Clone is for people changing the code.
 
+## Automatic recall
+
+Recall needs no setup. The installed hooks give each new chat the project's timeline once, when the chat starts. If your hooks come from an older install, the chat gets it with the first prompt instead; run `npx claude-mem install` again to move it to the start.
+
+### Keep the timeline in a project rule instead
+
+If your Cursor version does not pass hook context to the agent, keep the timeline in a rule file. Run this in the checkout:
+
+```bash
+npx claude-mem cursor install
+npx claude-mem cursor status
+```
+
+This creates `.cursor/rules/claude-mem-context.mdc`, which Cursor adds to every chat, and refreshes it after each session summary. It adds no second set of capture hooks. While the rule holds the timeline, the hooks leave it out, so a chat never gets it twice. The rule lists recent work from all your agents. The hooks list Cursor's own work and add the saved facts of the latest observation.
+
+The status command shows whether the rule is present and when it was written. Keep the generated file out of source control because it contains project memory. Run `npx claude-mem cursor uninstall` in that checkout to remove the rule and go back to the hooks. Capture and saved memories stay.
+
 ## How it works
 
 1. **Hooks** record what the agent does in Cursor.
 2. **Worker** stores those notes on your machine (default `127.0.0.1`, port in `~/.claude-mem/.worker.port`).
-3. **Next chat** gets relevant past notes.
+3. **Next chat** starts with the project timeline. MCP search can fetch full observations.
 4. **Viewer** at the worker URL shows the knowledge base.
 
 Claude-Mem's own `search`, `timeline`, `get_observations` and `get_tool_uses` calls through its installed MCP servers are not recorded as new observations.

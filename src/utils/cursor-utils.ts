@@ -12,6 +12,13 @@ export interface CursorProjectRegistry {
   };
 }
 
+/** The rule file's body until the first refresh writes the timeline. */
+export const CURSOR_CONTEXT_PENDING = '*No context yet. Complete your first session and context will appear here.*';
+
+export function cursorContextFile(workspacePath: string): string {
+  return join(workspacePath, '.cursor', 'rules', 'claude-mem-context.mdc');
+}
+
 export interface CursorMcpConfig {
   mcpServers: {
     [name: string]: {

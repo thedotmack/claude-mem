@@ -60,6 +60,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem restart')}              Restart worker service
   ${styleText('cyan', 'npx claude-mem status')}               Show worker status
   ${styleText('cyan', 'npx claude-mem doctor')}               Diagnose install/runtime health (bun, uv, hook launcher, worker)
+  ${styleText('cyan', 'npx claude-mem connection <platform>')}  Check recent local capture receipts in the current project
   ${styleText('cyan', 'npx claude-mem telemetry status|enable|disable')}   Manage anonymous telemetry (on by default, opt-out)
   ${styleText('cyan', 'npx claude-mem server start')}         Start server service
   ${styleText('cyan', 'npx claude-mem server stop')}          Stop server service
@@ -84,6 +85,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem antigravity-cli install|status|uninstall')}   Manage Antigravity CLI hooks + MCP config
   ${styleText('cyan', 'npx claude-mem kimi install|status|uninstall')}   Manage Kimi Code CLI hooks + MCP config
   ${styleText('cyan', 'npx claude-mem hermes install --mcp-only --project-cwd <absolute-directory>')}   Connect Hermes MCP without selecting a memory provider
+  ${styleText('cyan', 'npx claude-mem hermes status')}   Inspect the selected Hermes profile, provider, and MCP registration
   ${styleText('cyan', 'npx claude-mem hermes uninstall')}   Remove the owned Hermes integration; keep other settings and memories
   ${styleText('cyan', 'npx claude-mem imessage setup')}       Connect a Photon iMessage line for the group chat observer
   ${styleText('cyan', 'npx claude-mem imessage observe')}     Turn every group chat the line is in into Claude-Mem observations (one project per chat)
@@ -92,6 +94,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem gemini install|status|uninstall')}   Manage Gemini CLI capture hooks
   ${styleText('cyan', 'npx claude-mem devin connect')}      Connect a Devin cloud organization and its Bots
   ${styleText('cyan', 'npx claude-mem devin install|status|uninstall')}   Manage Devin CLI / Devin Desktop hooks + MCP
+  ${styleText('cyan', 'npx claude-mem cursor install|status|uninstall')}  Manage automatic recall in the current Cursor checkout
   ${styleText('cyan', 'npx claude-mem zcode install|status|uninstall')}   Manage ZCode hooks + MCP
   ${styleText('cyan', 'npx claude-mem kiro install|status|uninstall')}   Manage Kiro IDE hooks + MCP
   ${styleText('cyan', 'npx claude-mem mcode install|status|uninstall')}   Manage MiniMax Code hooks + MCP
@@ -193,10 +196,10 @@ function parseInstallOptions(argv: string[]): InstallOptions {
 // help, and search accepts a free-form query that can contain either help flag.
 const HELP_AWARE_COMMANDS = new Set([
   '', 'install', 'update', 'upgrade', 'uninstall', 'remove', 'repair', 'prune',
-  'start', 'stop', 'restart', 'status', 'doctor', 'mcp', 'hook',
+  'start', 'stop', 'restart', 'status', 'doctor', 'connection', 'mcp', 'hook',
   'adopt', 'cleanup', 'work-state',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
-  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
+  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'cursor', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
 async function main(): Promise<void> {
@@ -330,6 +333,12 @@ async function runCommand(): Promise<void> {
       break;
     }
 
+    case 'connection': {
+      const { runConnectionCommand } = await import('./commands/connection.js');
+      await runConnectionCommand(args.slice(1));
+      break;
+    }
+
     case 'prune': {
       const { runPruneCommand } = await import('./commands/prune.js');
       await runPruneCommand(args.slice(1));
@@ -415,6 +424,11 @@ async function runCommand(): Promise<void> {
       if (typeof exitCode === 'number') {
         process.exit(exitCode);
       }
+      break;
+    }
+    case 'cursor': {
+      const { handleCursorContextCommand } = await import('../services/integrations/CursorHooksInstaller.js');
+      process.exitCode = await handleCursorContextCommand(args[1]?.toLowerCase());
       break;
     }
     case 'devin': {

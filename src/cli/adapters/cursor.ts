@@ -51,7 +51,8 @@ export const cursorAdapter: PlatformAdapter = {
     if (!isValidCwd(cwd)) {
       throw new AdapterRejectedInput('invalid_cwd');
     }
-    const sessionId = r.conversation_id || r.generation_id || r.id;
+    // sessionStart documents session_id as the same value as conversation_id.
+    const sessionId = r.conversation_id || r.session_id || r.generation_id || r.id;
     let toolName = isShellCommand ? 'Bash' : r.tool_name;
     if (typeof toolName === 'string' && CLAUDE_MEM_MCP_SERVERS.has(r.mcp_server_name)) {
       // afterMCPExecution sends the server key separately from the tool name.
@@ -78,11 +79,16 @@ export const cursorAdapter: PlatformAdapter = {
       // does write a JSONL transcript to disk under ~/.cursor/projects/...,
       // so we derive the path from cwd + conversation id.
       transcriptPath: deriveCursorTranscriptPath(cwd, sessionId),
+      hookEventName: typeof r.hook_event_name === 'string' ? r.hook_event_name : undefined,
       filePath: r.file_path,
       edits: r.edits,
     };
   },
   formatOutput(result) {
-    return { continue: result.continue ?? true };
+    const context = result.hookSpecificOutput?.additionalContext;
+    return {
+      continue: result.continue ?? true,
+      ...(context ? { additional_context: context } : {}),
+    };
   }
 };

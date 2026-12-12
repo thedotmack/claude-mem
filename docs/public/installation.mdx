@@ -104,6 +104,42 @@ This exec form (`"command": "claude-mem", "args": [...]`) needs **Claude Code 2.
 - `npx claude-mem doctor` shows a **Hook launcher** row with where `claude-mem` resolves on PATH and whether it is the launcher. See [claude-mem: command not found in hooks](/troubleshooting#claude-mem-command-not-found-in-hooks).
 - `npx claude-mem uninstall` removes the launcher binary. It leaves your shell rc file and user Path alone and prints the line to remove.
 
+## Verify a harness connection
+
+In the checkout you want to test, start a new agent session. Ask it to perform
+a harmless file action involving a distinctive test fact. Use a fact you are
+comfortable storing in project memory. Then check the worker from that checkout:
+
+```bash
+npx claude-mem connection codex
+```
+
+Use the capture source for your harness: `codex`, `cursor`, `devin`,
+`opencode`, `hermes`, `grok-build`, or `grok-bot`. The command shows
+local evidence for the latest matching session started in the last 15 minutes.
+It lists the stored prompt, tool event, and observer-generated note separately.
+A pending observer count is a snapshot of live work. A missing note can also
+mean the observer found nothing to keep.
+
+Use `--since <epoch-ms>` to anchor the check to the start of your test,
+`--session <content-session-id>` for a particular turn's session, or
+`--project <name>` when the harness uses a different saved project key.
+`--json` prints the same receipt for scripted checks. The command reads the
+local worker. Hosted workers and MCP-only connections require verification in
+their own execution environment.
+
+For automatic recall, remove the test fact from the checkout, open a new
+session in the same harness, and ask what changed without giving the answer.
+Confirm the model did not use memory tools or read the file. Then allow memory
+tools and check exact-detail recall separately. A saved observation and a
+correct startup summary can coexist with a missing detail in startup context.
+
+For hooks that can return context on prompt submission, including Codex and
+Devin, see [semantic context settings](/configuration). The opt-in
+`CLAUDE_MEM_SEMANTIC_INJECT` setting adds a bounded set of relevant notes.
+Use explicit observation retrieval when those notes still omit the requested
+detail.
+
 ## System Requirements
 
 - **Node.js**: 20.19 or later in the 20.x line, or 22.12 or later
