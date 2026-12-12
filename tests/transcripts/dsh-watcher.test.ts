@@ -33,8 +33,7 @@ import * as zstdFrames from '../../src/services/transcripts/zstd-frames.js';
 /** Compress JSONL lines into one independently decodable zstd frame. */
 const zstdFrame = (lines: string[]): Buffer => zstdCompressSync(Buffer.from(`${lines.join('\n')}\n`, 'utf8'));
 
-/** Structurally complete frame with a wrong checksum: scanned, but not decompressible. */
-const corruptZstdFrame = (): Buffer => {
+/** Structurally complete frame with a wrong checksum: scanned, but not decompressible. */const corruptZstdFrame = (): Buffer => {
   const b = Buffer.alloc(21);
   b.writeUInt32LE(0xfd2fb528, 0); // magic
   b.writeUInt8(0x24, 4); // descriptor: single-segment + checksum
@@ -42,6 +41,21 @@ const corruptZstdFrame = (): Buffer => {
   b.writeUIntLE(0x41, 6, 3); // block header: last(1) + raw(0) + size 8
   b.fill(0xab, 9, 17); // 8 payload bytes
   b.fill(0xff, 17, 21); // wrong 4-byte checksum
+  return b;
+};
+
+/**
+ * A frame whose header declares a 1 GiB content size over a single 8-byte raw
+ * block. A decoder is asked to prepare 1 GiB for it; the scan accepts it.
+ */
+const bombZstdFrame = (declaredBytes: number): Buffer => {
+  const b = Buffer.alloc(24);
+  b.writeUInt32LE(0xfd2fb528, 0); // magic
+  b.writeUInt8(0xa4, 4); // single-segment + 4-byte frame content size + checksum
+  b.writeUInt32LE(declaredBytes, 5);
+  b.writeUIntLE(0x41, 9, 3); // block header: last(1) + raw(0) + size 8
+  b.fill(0x61, 12, 20); // 8 payload bytes
+  b.fill(0x00, 20, 24); // checksum the decoder never reaches
   return b;
 };
 
@@ -112,6 +126,40 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
     const prompts = sessionInitCalls.map(call => call.prompt);
     expect(prompts).toContain('first prompt');
     expect(prompts).toContain('second prompt');
+  });
+
+  it('skips a frame that declares more output than the cap and reads the frame after it', async () => {
+    const sessionId = 'b1f0e2b7-6a4e-4d54-9f2c-1f6a4c1d9f11';
+    const sessionDir = join(tmpRoot, `session-${sessionId}`);
+    mkdirSync(sessionDir, { recursive: true });
+    const filePath = join(sessionDir, 'session.jsonl.zstd');
+    const statePath = join(tmpRoot, 'state.json');
+
+    const watch: WatchTarget = {
+      name: 'dsh',
+      path: join(tmpRoot, '**', '*.jsonl.zstd'),
+      schema: dshSchema,
+    };
+    const watcher = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
+
+    // A frame that asks a decoder for 1 GiB, then a complete readable frame.
+    // Before the cap, the first frame threw, the cursor parked on it, and the
+    // frame behind it was never read — the pipeline stalled on a file it could
+    // never decode.
+    writeFileSync(filePath, Buffer.concat([
+      bombZstdFrame(1024 * 1024 * 1024),
+      zstdFrame([
+        JSON.stringify({ type: 'session', id: `session-${sessionId}`, cwd: '/tmp/project', createdAt: Date.now() }),
+        userMessageEvent(0, 'after the bomb'),
+      ]),
+    ]));
+
+    await (watcher as any).addTailer(filePath, watch, dshSchema);
+    await (watcher as any).tailers.get(filePath).readTask;
+    watcher.stop();
+
+    expect(sessionInitCalls.map(call => call.prompt)).toContain('after the bomb');
+    expect(sessionInitCalls.map(call => call.prompt)).not.toContain('aaaaaaaa');
   });
 
   it('only replays frames appended after the stored offset (no duplicates)', async () => {
