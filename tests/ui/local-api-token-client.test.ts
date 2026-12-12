@@ -1,5 +1,5 @@
 // Local API token mode (#5141), browser side: what the viewer does with `?token=`.
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { LOCAL_API_TOKEN_HEADER, installLocalApiToken, withLocalApiTokenQuery, type TokenWindow } from '../../src/ui/local-api-token-client.js';
 
 const TOKEN = 'ui-test-token';
@@ -25,6 +25,9 @@ function fakeWindow(href: string, stored?: string, storageBlocked = false) {
   };
   return { win: win as unknown as TokenWindow, raw: win, seen, store, nativeFetch, NativeEventSource: FakeEventSource };
 }
+
+// The installed token is module state, so a test that installs one must not leave it for other suites.
+afterEach(() => { installLocalApiToken(fakeWindow(`${ORIGIN}/`).win); });
 
 describe('reading the token', () => {
   it('takes the single ?token= of the page URL, keeps it for the tab, and removes it from the address bar', () => {
