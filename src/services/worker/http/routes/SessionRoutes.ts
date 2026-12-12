@@ -21,7 +21,7 @@ import type { WorkerService } from '../../../worker-service.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { SessionEventBroadcaster } from '../../events/SessionEventBroadcaster.js';
 import { PrivacyCheckValidator } from '../../validation/PrivacyCheckValidator.js';
-import { MEDIA_PROMPT_PLACEHOLDER } from '../../../sqlite/prompt-storage.js';
+import { MAIN_THREAD_AGENT_ID, MEDIA_PROMPT_PLACEHOLDER } from '../../../sqlite/prompt-storage.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH, ensureObserverSessionsDir } from '../../../../shared/paths.js';
@@ -1226,7 +1226,10 @@ export class SessionRoutes extends BaseRouteHandler {
       savedUserPromptId = nativeAnchor.id;
     } else {
       store.reopenCompletedSession(sessionDbId);
-      savedUserPromptId = store.saveUserPrompt(contentSessionId, promptNumber, cleanedPrompt, sessionDbId);
+      savedUserPromptId = store.saveUserPrompt(
+        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, undefined,
+        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
+      );
     }
 
     recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);

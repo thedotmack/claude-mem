@@ -20,6 +20,7 @@ import { getProjectContext } from '../../utils/project-name.js';
 import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { logger } from '../../utils/logger.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { isCompactionNoteEnabled } from '../../shared/compaction-note.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { readStaleMarker } from '../../shared/oauth-token.js';
@@ -655,11 +656,22 @@ export const contextHandler: EventHandler = {
     // one, so the worker gets the session id and SessionStart is answered live.
     const showLastMessage = settings.CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE === 'true';
 
+    // Opt-in: after a compaction the block opens with what this thread was
+    // asked. A child thread shares its parent's session id but was not asked
+    // those things, so it gets the ordinary block. The server runtime keeps no
+    // prompts for this, so there the setting changes nothing.
+    const wantsCompactionNote = isCompactionNoteEnabled(settings.CLAUDE_MEM_COMPACTION_NOTE_ENABLED)
+      && (input.sessionSource === 'compact' || hookEventName === 'PostCompaction')
+      && !serverRuntime && Boolean(input.sessionId && input.platform) && !input.agentId;
+    // Both are about the session that asks, so the model's block is read live
+    // and the shared cache only stands in for a worker that cannot answer.
+    const needsLiveRender = showLastMessage || wantsCompactionNote;
+
     // Precomputed SessionStart context (liveness plan, Phase 6): the worker
     // keeps each variant it has served rendered on disk, keyed exactly like
     // the inject URLs below. A hit needs no worker at all; a miss takes the
-    // live path. A cached block never carries the prior reply, so with
-    // "Include last message" on it is read only when the worker cannot answer.
+    // live path. A cached block never carries the prior reply or a compaction
+    // note, so with either on it is read only when the worker cannot answer.
     const cacheNowEpochMs = Date.now();
     const cacheSource = platformSourceParam ? normalizedPlatformSource : undefined;
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
@@ -684,7 +696,7 @@ export const contextHandler: EventHandler = {
     // Cache first (#6403): with every project and no exclusions, the variant
     // under the last stored catalog is served without asking the worker. The
     // catalog is asked only on a miss.
-    const storedScope = serverRuntime || showLastMessage ? null : storedCatalogScope(settings, context.allProjects);
+    const storedScope = serverRuntime || needsLiveRender ? null : storedCatalogScope(settings, context.allProjects);
     const storedHit = storedScope ? readCachedVariant(storedScope, false) : null;
     const { projects: scopeProjects, timelineSkip, cacheFallbackProjects } = storedScope && storedHit !== null
       ? { projects: storedScope, timelineSkip: null, cacheFallbackProjects: null }
@@ -709,6 +721,10 @@ export const contextHandler: EventHandler = {
     const sessionParam = showLastMessage && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
     const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${noticeBudgetParam}`;
+    // The terminal preview is for the person, so only the model's read asks for the note.
+    const modelApiPath = wantsCompactionNote
+      ? `${apiPath}&compactedSessionId=${encodeURIComponent(input.sessionId)}&compactedSessionPlatformSource=${encodeURIComponent(normalizedPlatformSource!)}`
+      : apiPath;
     const coloredPreview = input.platform === 'claude-code';
     const colorApiPath = coloredPreview ? `${apiPath}&colors=true` : apiPath;
 
@@ -728,7 +744,7 @@ export const contextHandler: EventHandler = {
         )
       : null;
 
-    const cachedModelContext = showLastMessage ? null : storedHit ?? readCachedRender(false);
+    const cachedModelContext = needsLiveRender ? null : storedHit ?? readCachedRender(false);
 
     // ponytail: Codex's MCP normally starts the worker; this one bounded
     // fallback covers cold sessions without the old startup process chain.
@@ -746,14 +762,18 @@ export const contextHandler: EventHandler = {
     let contextResult: WorkerCallResult<string>;
     try {
       contextResult = serverRender?.model ?? cachedModelContext ?? (hasTimelineScope
-        ? await executeWithWorkerFallback<string>(apiPath, 'GET', undefined, workerOptions)
+        ? await executeWithWorkerFallback<string>(modelApiPath, 'GET', undefined, workerOptions)
         : timelineSkipNotice ?? '');
     } catch (error) {
-      if (input.platform !== 'claude-code' || !isWorkerUnavailableError(error)) throw error;
+      if (!isWorkerUnavailableError(error)) throw error;
+      const cachedFallback = wantsCompactionNote ? readCachedRender(false) : null;
+      if (cachedFallback === null && input.platform !== 'claude-code') throw error;
       await recordWorkerUnreachable();
-      return noticeOnlyResult(await consumeWorkerOutageNotice(input.sessionId));
+      workerOutageNotice = await consumeWorkerOutageNotice(input.sessionId);
+      if (cachedFallback === null) return noticeOnlyResult(workerOutageNotice);
+      contextResult = cachedFallback;
     }
-    if (showLastMessage && isWorkerFallback(contextResult)) {
+    if (needsLiveRender && isWorkerFallback(contextResult)) {
       const cachedFallback = readCachedRender(false);
       if (cachedFallback !== null) {
         contextResult = cachedFallback;
