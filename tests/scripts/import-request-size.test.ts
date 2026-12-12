@@ -177,6 +177,46 @@ describe('memory import request sizes', () => {
     expect(store.db.query('PRAGMA foreign_key_check').all()).toEqual([]);
   }, 30_000);
 
+  it('withholds children of rejected sessions across requests and preserves original indexes', async () => {
+    const payload = exportedMemory();
+    const memoryId = payload.observations[1].memory_session_id;
+    const local = store.createSDKSession('unrelated', 'import-project', 'Local only');
+    store.ensureMemorySessionIdRegistered(local, memoryId);
+    const summaryIndex = payload.summaries.findIndex(row => row.memory_session_id === memoryId);
+    // This independent validation failure follows a locally withheld row.
+    payload.observations.push({ ...payload.observations[2], memory_session_id: '', narrative: 'invalid' });
+
+    const result = await run({ ...payload, prompts: [] });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('Sessions:     2 imported, 0 skipped, 1 rejected');
+    expect(result.stdout).toContain('Summaries:    2 imported, 0 skipped, 1 rejected');
+    expect(result.stdout).toContain('Observations: 2 imported, 0 skipped, 2 rejected');
+    expect(result.stdout).toContain(`summaries[${summaryIndex}] rejected:`);
+    expect(result.stdout).toContain('observations[1] rejected:');
+    expect(result.stdout).toContain('observations[3] rejected:');
+    expect(store.getObservationsForSession(memoryId)).toHaveLength(0);
+    expect(store.getSummaryForSession(memoryId)).toBeFalsy();
+  }, 30_000);
+
+  it('sends no empty child requests when a later session chunk rejects the only parent', async () => {
+    const payload = exportedMemory(false);
+    for (const session of payload.sessions) session.user_prompt = '知识'.repeat(350_000);
+    const id = payload.sessions[2].memory_session_id!;
+    const local = store.createSDKSession('unrelated', 'import-project', 'Local only');
+    store.ensureMemorySessionIdRegistered(local, id);
+    const result = await run({
+      sessions: payload.sessions,
+      observations: payload.observations.filter(row => row.memory_session_id === id),
+      summaries: payload.summaries.filter(row => row.memory_session_id === id),
+      prompts: [],
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('sessions[2] rejected:');
+    expect(result.stdout).toContain('Summaries:    0 imported, 0 skipped, 1 rejected');
+    expect(result.stdout).toContain('Observations: 0 imported, 0 skipped, 1 rejected');
+    expect(requests).toHaveLength(2);
+  }, 30_000);
+
   it('reports a rejected row using its original export index after a request boundary', async () => {
     const payload = exportedMemory();
     payload.observations.push({ ...payload.observations[0], memory_session_id: null } as any);

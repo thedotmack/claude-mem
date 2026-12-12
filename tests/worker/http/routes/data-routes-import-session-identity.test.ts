@@ -162,6 +162,35 @@ describe('memory import into an existing content session', () => {
     expect((syncObservation.mock.calls[0][3] as { merged_into_project: string | null }).merged_into_project).toBe('app');
   });
 
+  it.each(['collision', 'invalid'] as const)('rejects children of a rejected session (%s)', async (failure) => {
+    const payload = exportedMemory();
+    const memoryId = payload.sessions[0].memory_session_id!;
+    const local = store.createSDKSession('unrelated', project, 'Keep this session');
+    store.ensureMemorySessionIdRegistered(local, memoryId);
+    if (failure === 'invalid') payload.sessions[0].content_session_id = '';
+
+    const result = await importMemory({ ...payload, prompts: [] });
+    expect(result.stats).toMatchObject({
+      sessionsRejected: 1, observationsRejected: 1, summariesRejected: 1,
+      observationsImported: 0, summariesImported: 0,
+    });
+    for (const kind of ['observations', 'summaries']) {
+      expect(result.rejected[kind][0].index).toBe(0);
+      expect(result.rejected[kind][0].reason).toContain('parent session');
+    }
+    expect(store.getObservationsForSession(memoryId)).toHaveLength(0);
+    expect(store.getSummaryForSession(memoryId)).toBeFalsy();
+    expect(syncObservation).not.toHaveBeenCalled();
+  });
+
+  it('accepts child-only imports for a known local memory ID', async () => {
+    const payload = exportedMemory();
+    const local = store.createSDKSession(contentId, project, 'Existing session');
+    store.ensureMemorySessionIdRegistered(local, payload.sessions[0].memory_session_id!);
+    const result = await importMemory({ ...payload, sessions: [], prompts: [] });
+    expect(result.stats).toMatchObject({ summariesImported: 1, observationsImported: 1 });
+  });
+
   it('still rejects memories whose exported parent session is missing', async () => {
     const payload = exportedMemory();
     const restored = await importMemory({ ...payload, sessions: [], prompts: [] });

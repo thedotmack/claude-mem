@@ -17,6 +17,7 @@ import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
+import { REJECTED_PARENT_REASON, rejectedMemorySessionIds } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { getObservationsByFilePath } from '../../../sqlite/observations/get.js';
 import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recent.js';
@@ -931,10 +932,6 @@ export class DataRoutes extends BaseRouteHandler {
     const importedSummaryIds: number[] = [];
     const importedPrompts: Array<{ id: number; platformSource: string }> = [];
     const importedMemorySessionIds = new Map<string, string>();
-    const remapImportedMemorySession = <T extends { memory_session_id: string }>(row: T): T => {
-      const memorySessionId = importedMemorySessionIds.get(row.memory_session_id);
-      return memorySessionId === undefined ? row : { ...row, memory_session_id: memorySessionId };
-    };
     const sessionContextByKey = new Map<string, { id: number; platformSource: string }>();
     const sessionContextsByContentId = new Map<string, Array<{ id: number; platformSource: string }>>();
     const sessionContextKey = (platformSource: string, contentSessionId: string): string =>
@@ -992,6 +989,13 @@ export class DataRoutes extends BaseRouteHandler {
         stats.sessionsSkipped++;
       }
     });
+
+    const rejectedParents = rejectedMemorySessionIds(sessions, rejected.sessions);
+    const remapImportedMemorySession = <T extends { memory_session_id: string }>(row: T): T => {
+      if (rejectedParents.has(row.memory_session_id)) throw new Error(REJECTED_PARENT_REASON);
+      const memorySessionId = importedMemorySessionIds.get(row.memory_session_id);
+      return memorySessionId === undefined ? row : { ...row, memory_session_id: memorySessionId };
+    };
 
     importEachRow('summaries', summaries, (summary) => {
       const result = store.importSessionSummary(remapImportedMemorySession(summary));
