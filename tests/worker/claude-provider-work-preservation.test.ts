@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } fr
 import { installScriptedClaudeSdk, createScriptedSession, settle, withTimeout } from '../fixtures/worker/scripted-claude-sdk.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
+import { paidSendBudgetForClaimedBatch } from '../../src/services/worker/paid-send-budget.js';
 import * as observerHealth from '../../src/shared/observer-health.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -190,6 +191,54 @@ describe('work preservation — a failed result frame', () => {
 });
 
 describe('work preservation — the SDK stream ends or breaks', () => {
+  it('parks the batch after two ambiguous SDK exits and leaves fresh work sendable', async () => {
+    const h = createHarness(2);
+    liveSessions.push(h.session);
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const previous = sdkFixture.currentSdk;
+      const run = h.provider.startSession(h.session);
+      const stream = await sdkStarted(previous);
+      await stream.until(() => stream.prompts.length === 1, 'combined observation');
+      expect(stream.prompts[0]).toContain('step 0');
+      if (attempt === 0) {
+        stream.end();
+        await withTimeout(run, 'EOF');
+      } else {
+        stream.fail(new Error('socket exploded'));
+        await expect(withTimeout(run, 'broken stream')).rejects.toThrow('socket exploded');
+      }
+      await h.exit();
+    }
+    expect(h.pending()).toBe(1);
+    expect(h.sessionManager.getMessageBuffer().getParkedMessages(SESSION_ID)).toHaveLength(1);
+    const next = h.sessionManager.getMessageBuffer().claimNextMatching(SESSION_ID, () => true);
+    expect(next?.tool_input).toEqual({ command: 'step 1' });
+  });
+
+  it('skips an exhausted provider batch before Claude can send it on fallback', async () => {
+    const h = createHarness(2);
+    liveSessions.push(h.session);
+    const first = h.sessionManager.getMessageBuffer().claimNextMatching(SESSION_ID, () => true)!;
+    h.session.claimedMessageIds.push(first._persistentId);
+    const budget = paidSendBudgetForClaimedBatch(h.session)!;
+    budget.recordPaidSend();
+    budget.recordPaidSend();
+    await h.sessionManager.resetProcessingToPending(SESSION_ID);
+
+    const run = h.provider.startSession(h.session);
+    await sdkStarted();
+    await sdk().until(() => sdk().prompts.length === 1, 'init');
+    sdk().answer(SKIP_REPLY);
+    await sdk().until(() => sdk().prompts.length === 2, 'fresh observation');
+    expect(sdk().prompts[1]).toContain('step 1');
+    expect(sdk().prompts[1]).not.toContain('step 0');
+    h.session.abortController.abort();
+    await withTimeout(run, 'abort after fallback');
+  });
+
   it('clean EOF mid-batch releases the claim and leaves the session for the next generation', async () => {
     const h = createHarness(1);
     liveSessions.push(h.session);
@@ -308,6 +357,7 @@ describe('work preservation — the SDK stream ends or breaks', () => {
     await sdk().until(() => sdk().inputFinished, 'generator released after init EOF');
 
     expect(sdk().prompts.length).toBe(1);
+    expect(h.session.paidSendBudget).toBeUndefined();
     expect(h.pending()).toBe(1);
     const outcome = await h.exit();
     expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 1 });
