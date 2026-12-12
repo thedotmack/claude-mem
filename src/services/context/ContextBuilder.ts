@@ -34,6 +34,7 @@ import { colors } from './types.js';
 import { previewTruncationNote } from '../../ui/context-preview-note.js';
 import { loadContextConfig } from './ContextConfigLoader.js';
 import { fitContextToBudget, CONTEXT_OUTPUT_LIMIT, TERMINAL_BANNER_RESERVE_CHARS } from './ContextBudget.js';
+import { fitRuleSection, type RuleSectionInput } from './RuleSection.js';
 import { calculateTokenEconomics } from './TokenCalculator.js';
 import {
   queryObservationsMulti,
@@ -115,11 +116,14 @@ function initializeDatabase(): Database | null {
 interface AgentLeadSections {
   /** The observer/sync health warning, or `''` when healthy or opted out. */
   healthWarning: string;
-  /** Layer 1 standing user rules (ContextInput.rulesSection), or `''`. */
+  /** The person's standing rules, already fitted, or `''` (ContextInput.standingRules). */
   rulesSection: string;
   /** The open work-state lists, or `''` (ContextInput.workStateSection). */
   workStateSection: string;
 }
+
+/** What buildAgentContextOutput adds after a lead section: the end of its last line and one empty line. */
+const LEAD_SECTION_SEPARATOR_CHARS = 2;
 
 /**
  * The terminal preview with the offsets its truncation cuts at, in layout
@@ -557,6 +561,18 @@ function resolveContextScope(input: ContextInput | undefined, configSnapshot?: C
   return { config, cwd, projects, project, platformSource };
 }
 
+/** A block with no timeline: the standing rules get all the room the rest leaves. */
+function renderWithStandingRules(
+  standingRules: RuleSectionInput | undefined,
+  limit: number,
+  render: (rulesSection: string) => string,
+): { text: string; stats: null; shownStandingRuleIndexes?: number[] } {
+  const withoutRules = render('');
+  if (!standingRules) return { text: withoutRules, stats: null };
+  const rules = fitRuleSection(standingRules, limit - withoutRules.length - LEAD_SECTION_SEPARATOR_CHARS);
+  return { text: render(rules.text), stats: null, shownStandingRuleIndexes: rules.shownLineIndexes };
+}
+
 /**
  * Render rows that were already fetched. DB-free: the SQLite path and the server
  * runtime both end here, so both get the same renderer, budget fitter, health
@@ -567,39 +583,53 @@ export function renderContextFromRows(
   input: ContextInput | undefined,
   forHuman: boolean,
   scope: Pick<ContextScope, 'config' | 'cwd'>,
-): { text: string; stats: ContextInjectStats | null } {
+): { text: string; stats: ContextInjectStats | null; shownStandingRuleIndexes?: number[] } {
   const { observations, summaries } = rows;
   const { config, cwd } = scope;
   const workStateSection = input?.workStateSection ?? '';
-  const rulesSection = forHuman ? '' : input?.rulesSection ?? '';
+  const limit = input?.full
+    ? Number.POSITIVE_INFINITY
+    : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0);
+  // Rules are for the agent: the terminal preview goes without them.
+  const standingRules = forHuman ? undefined : input?.standingRules;
 
   if (observations.length === 0 && summaries.length === 0) {
-    return {
-      text: forHuman
-        ? prependObserverHealthWarning(healthWarningForContext(input, true), renderHumanEmptyState(renderHeader(config, true)))
-        : renderAgentEmptyState(renderHeader(config, false), [healthWarningForContext(input), rulesSection, workStateSection]),
-      stats: null,
-    };
+    if (forHuman) {
+      return {
+        text: prependObserverHealthWarning(healthWarningForContext(input, true), renderHumanEmptyState(renderHeader(config, true))),
+        stats: null,
+      };
+    }
+    const healthWarning = healthWarningForContext(input);
+    return renderWithStandingRules(standingRules, limit, rulesSection =>
+      renderAgentEmptyState(renderHeader(config, false), [healthWarning, rulesSection, workStateSection]));
   }
+
+  const renderAgentBlock = (items: Observation[], cfg: ContextConfig, healthWarning: string, rulesSection: string): string =>
+    buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection });
+  // The model's form: selection is fitted on the model render, and the
+  // terminal preview paints this same warning red after truncating (#4252).
+  const healthWarning = healthWarningForContext(input);
+  // The rules get what the block has left once the timeline is at its smallest
+  // (a limit of 0 gives up everything that can be given up), so however many
+  // there are, the block still fits with its newest observation.
+  const rules = standingRules && fitRuleSection(standingRules, limit - LEAD_SECTION_SEPARATOR_CHARS
+    - fitContextToBudget(observations, config, (items, cfg) => renderAgentBlock(items, cfg, healthWarning, ''), 0).text.length);
 
   // `--full` is an explicit human request for everything; only the block that
   // has to survive a hook's 10,000-character delivery limit is fitted (#3802).
-  return fitContextForDelivery(
+  const delivered = fitContextForDelivery(
     observations,
     summaries,
     config,
-    // The model's form: selection is fitted on the model render, and the
-    // terminal preview paints this same warning red after truncating (#4252).
-    healthWarningForContext(input),
-    (items, cfg, healthWarning) =>
-      buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection }),
-    input?.full
-      ? Number.POSITIVE_INFINITY
-      : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
+    healthWarning,
+    (items, cfg, warning) => renderAgentBlock(items, cfg, warning, rules?.text ?? ''),
+    limit,
     Boolean(input?.full),
     forHuman ? (items, cfg) =>
       buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id) : undefined
   );
+  return rules ? { ...delivered, shownStandingRuleIndexes: rules.shownLineIndexes } : delivered;
 }
 
 interface ServerContextRead {
@@ -700,8 +730,9 @@ export async function generateContextWithStats(
   const rawDb = initializeDatabase();
   if (!rawDb) {
     const workStateSection = forHuman ? '' : input?.workStateSection ?? '';
-    const rulesSection = forHuman ? '' : input?.rulesSection ?? '';
-    return { text: [healthWarningForContext(input, forHuman), rulesSection, workStateSection].filter(Boolean).join('\n\n'), stats: null };
+    const healthWarning = healthWarningForContext(input, forHuman);
+    return renderWithStandingRules(forHuman ? undefined : input?.standingRules, CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
+      rulesSection => [healthWarning, rulesSection, workStateSection].filter(Boolean).join('\n\n'));
   }
 
   try {

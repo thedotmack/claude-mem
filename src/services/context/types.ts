@@ -1,3 +1,5 @@
+import type { RuleSectionInput } from './RuleSection.js';
+
 
 export interface ContextInput {
   session_id?: string;
@@ -32,10 +34,11 @@ export interface ContextInput {
    */
   workStateSection?: string;
   /**
-   * Layer 1 standing user rules (RulesContextRenderer), placed under the header
-   * and above work state so every harness receives project-scoped standing rules once.
+   * The person's standing rules (RulesContextRenderer), placed above the work
+   * state and fitted here, where what the rest of the block needs is known.
+   * Absent unless CLAUDE_MEM_RULES_INJECT_MODE is `smart`.
    */
-  rulesSection?: string;
+  standingRules?: RuleSectionInput;
   /**
    * Render the header time as a placeholder that `fillContextPlaceholders`
    * fills at read time, so the block can be cached (shared/context-cache.ts).

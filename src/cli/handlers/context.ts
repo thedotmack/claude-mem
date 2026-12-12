@@ -25,7 +25,9 @@ import { isProjectExcluded } from '../../utils/project-filter.js';
 import { readStaleMarker } from '../../shared/oauth-token.js';
 import { clipUtf16 } from '../../shared/relayed-text.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
-import { withoutLoadedRulesPointer, withoutLoadedStaticRules } from '../../shared/claude-code-rules-import.js';
+import { withoutLoadedRulesPointer } from '../../shared/claude-code-rules-import.js';
+import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
+import { hostLoadsSavedRules } from '../claude-code-host.js';
 import { dispatchClaudeMemMessage, formatClaudeMemMessage, nextClaudeMemMessage } from '../../shared/claude-mem-messages.js';
 import { proTrialLine } from '../../shared/pro-promo.js';
 import { providersMappedBySource } from '../../shared/provider-by-source.js';
@@ -49,7 +51,7 @@ import {
 import { clearTimelinePending } from '../../shared/codex-compaction-gate.js';
 import { readSetupState, type SetupStateFile } from '../../shared/setup-state.js';
 import { hasPendingInstallSetup } from '../../shared/setup-install.js';
-import { projectsQueryString, type ProjectExclusionCatalog } from '../../shared/project-list.js';
+import { projectsQueryString, projectsQueryValues, type ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { CONTEXT_OUTPUT_LIMIT } from '../../services/context/ContextBudget.js';
 import { consumeTelemetryNotice } from '../../services/telemetry/consent.js';
 import { awaitSessionStartCardSlotForRequest, writeSessionStartCardSlot } from '../session-start-card-slot-writer.js';
@@ -629,12 +631,19 @@ export const contextHandler: EventHandler = {
     // "Include last message" picks the prior session's reply by excluding this
     // one, so the worker gets the session id and SessionStart is answered live.
     const showLastMessage = settings.CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE === 'true';
+    // Standing rules (CLAUDE_MEM_RULES_INJECT_MODE=smart) are chosen for this
+    // session too, so they come from the worker as well. Claude Code that
+    // already loads them asks for a block without them, as the cached one is.
+    const rulesAreSent = !serverRuntime && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart';
+    const asksForRules = rulesAreSent && !hostLoadsSavedRules(input);
+    const answeredLive = showLastMessage || asksForRules;
 
     // Precomputed SessionStart context (liveness plan, Phase 6): the worker
     // keeps each variant it has served rendered on disk, keyed exactly like
     // the inject URLs below. A hit needs no worker at all; a miss takes the
     // live path. A cached block never carries the prior reply, so with
     // "Include last message" on it is read only when the worker cannot answer.
+    // Nor does it carry standing rules, with the same consequence.
     const cacheNowEpochMs = Date.now();
     const cacheSource = platformSourceParam ? normalizedPlatformSource : undefined;
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
@@ -659,7 +668,7 @@ export const contextHandler: EventHandler = {
     // Cache first (#6403): with every project and no exclusions, the variant
     // under the last stored catalog is served without asking the worker. The
     // catalog is asked only on a miss.
-    const storedScope = serverRuntime || showLastMessage ? null : storedCatalogScope(settings, context.allProjects);
+    const storedScope = serverRuntime || answeredLive ? null : storedCatalogScope(settings, context.allProjects);
     const storedHit = storedScope ? readCachedVariant(storedScope, false) : null;
     const { projects: scopeProjects, timelineSkip, cacheFallbackProjects } = storedScope && storedHit !== null
       ? { projects: storedScope, timelineSkip: null, cacheFallbackProjects: null }
@@ -681,9 +690,16 @@ export const contextHandler: EventHandler = {
       }
       return null;
     };
-    const sessionParam = showLastMessage && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
+    const sessionParam = answeredLive && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
+    const contextRestarted = input.contextRestarted || input.sessionSource === 'compact' || input.sessionSource === 'clear';
+    // This checkout's own keys: `projects` can name every repository, and a
+    // worker on another computer cannot resolve `cwd`.
+    const rulesParam = asksForRules
+      ? projectsQueryValues(context.allProjects).map(value => `&checkoutProject=${encodeURIComponent(value)}`).join('')
+        + (contextRestarted ? '&contextRestarted=true' : '')
+      : rulesAreSent ? '&omitSavedRules=true' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
-    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${noticeBudgetParam}`;
+    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${rulesParam}${noticeBudgetParam}`;
     const coloredPreview = input.platform === 'claude-code';
     const colorApiPath = coloredPreview ? `${apiPath}&colors=true` : apiPath;
 
@@ -703,7 +719,7 @@ export const contextHandler: EventHandler = {
         )
       : null;
 
-    const cachedModelContext = showLastMessage ? null : storedHit ?? readCachedRender(false);
+    const cachedModelContext = answeredLive ? null : storedHit ?? readCachedRender(false);
 
     // ponytail: Codex's MCP normally starts the worker; this one bounded
     // fallback covers cold sessions without the old startup process chain.
@@ -726,9 +742,15 @@ export const contextHandler: EventHandler = {
     } catch (error) {
       if (input.platform !== 'claude-code' || !isWorkerUnavailableError(error)) throw error;
       await recordWorkerUnreachable();
-      return noticeOnlyResult(await consumeWorkerOutageNotice(input.sessionId));
+      // Asking for rules must not cost the session the memory it would have
+      // read from the cache without them.
+      const cachedWithoutRules = asksForRules ? readCachedRender(false) : null;
+      const outageNotice = await consumeWorkerOutageNotice(input.sessionId);
+      if (cachedWithoutRules === null) return noticeOnlyResult(outageNotice);
+      contextResult = cachedWithoutRules;
+      workerOutageNotice = outageNotice;
     }
-    if (showLastMessage && isWorkerFallback(contextResult)) {
+    if (answeredLive && isWorkerFallback(contextResult)) {
       const cachedFallback = readCachedRender(false);
       if (cachedFallback !== null) {
         contextResult = cachedFallback;
@@ -744,10 +766,8 @@ export const contextHandler: EventHandler = {
     let additionalContext: string;
     if (typeof contextResult === 'string') {
       additionalContext = contextResult.trim();
-      // Claude Code that loads MY-RULES.md + RULES-AND-TOOLS.md through CLAUDE.md needs neither the pointer nor duplicate Layer 1 rules.
-      if (input.platform === 'claude-code') {
-        additionalContext = withoutLoadedStaticRules(withoutLoadedRulesPointer(additionalContext));
-      }
+      // Claude Code that loads RULES-AND-TOOLS.md through CLAUDE.md needs no pointer to it.
+      if (input.platform === 'claude-code') additionalContext = withoutLoadedRulesPointer(additionalContext);
     } else if (contextResult === undefined) {
       additionalContext = '';
     } else {

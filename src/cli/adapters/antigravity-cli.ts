@@ -163,9 +163,9 @@ function antigravityInvocationResponse(transcriptPath: string | undefined): stri
   return text?.trim() ? text : '';
 }
 
-// A new turn keeps its submitted text. With files, let session-init dispatch
-// the read-only file branch (history plus rules) before any prompt handling.
-// A continuation without files stays on the dispatcher's null/no-op path.
+// Session-init input for an agy PreInvocation. A new user turn keeps the
+// prompt (as `submittedPrompt`); a follow-up call gets `submittedPrompt: null`,
+// session-init's "not a user turn", plus the files its tool step read.
 export function resolveAntigravityPreInvocation(
   input: NormalizedHookInput,
   homeDirectory: string = homedir(),
@@ -176,9 +176,8 @@ export function resolveAntigravityPreInvocation(
   }
   return {
     ...input,
-    platform: 'antigravity-cli',
-    submittedPrompt: filePaths.length ? undefined : null,
-    toolInput: { filePaths },
+    submittedPrompt: null,
+    toolInput: { prompt: input.prompt ?? 'User Query', filePaths },
   };
 }
 

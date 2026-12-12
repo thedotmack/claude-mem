@@ -146,12 +146,13 @@ describe('session-init dynamic rules compatibility', () => {
   const semantic = '/api/context/semantic';
   const calls: { path: string; method: string; body: unknown }[] = [];
 
-  function install(capability: () => unknown, semanticEnabled = true) {
+  function install(capability: () => unknown, { semanticEnabled = true, mode = 'smart' }: { semanticEnabled?: boolean; mode?: string } = {}) {
     setSessionInitDependenciesForTesting({
       shouldTrackProject: () => true,
       loadFromFileOnce: () => ({
         ...SettingsDefaultsManager.getAllDefaults(),
         CLAUDE_MEM_SEMANTIC_INJECT: String(semanticEnabled),
+        ...(mode ? { CLAUDE_MEM_RULES_INJECT_MODE: mode } : {}),
       }),
       resolveRuntimeContext: () => ({ runtime: 'worker' }),
       getSessionInitRequestTimeoutMs: () => 10_000,
@@ -169,12 +170,27 @@ describe('session-init dynamic rules compatibility', () => {
     setSessionInitDependenciesForTesting();
   });
 
-  it('uses the shipped smart default and combines advertised rules with semantic context', async () => {
+  it.each(['', 'file', 'Smarter'])('asks for no rules with the shipped default or anything but smart (%j)', async mode => {
+    install(() => ({ nativePromptId: 1, dynamicRules: 1 }), { mode });
+    const result = await sessionInitHandler.execute(turn);
+    expect(calls.map(call => call.path)).toEqual([init, semantic]);
+    expect(result.hookSpecificOutput?.additionalContext).toBe('Semantic context');
+  });
+
+  it.each(['cursor', 'windsurf'])('asks for none where %s could not show them', async platform => {
+    install(() => ({ dynamicRules: 1 }), { semanticEnabled: false });
+    await sessionInitHandler.execute({ ...turn, platform });
+    expect(calls.map(call => call.path)).toEqual([init]);
+  });
+
+  it('puts advertised rules above semantic context and reserves the room it takes', async () => {
     install(() => ({ nativePromptId: 1, dynamicRules: 1 }));
     const result = await sessionInitHandler.execute(turn);
-    expect(calls.map(call => call.path)).toEqual([init, probe, rules, semantic]);
-    expect(calls[1]).toEqual({ path: probe, method: 'GET', body: undefined });
-    expect(calls[2]).toMatchObject({ method: 'POST', body: { q: turn.prompt, cwd: turn.cwd, sessionId: turn.sessionId } });
+    expect(calls.map(call => call.path)).toEqual([init, semantic, probe, rules]);
+    expect(calls[2]).toEqual({ path: probe, method: 'GET', body: undefined });
+    expect(calls[3]).toMatchObject({ method: 'POST', body: {
+      q: turn.prompt, cwd: turn.cwd, sessionId: turn.sessionId, reserveChars: 'Semantic context\n\n'.length,
+    } });
     expect(result.hookSpecificOutput?.additionalContext).toBe('Applicable rule\n\nSemantic context');
   });
 
@@ -185,18 +201,18 @@ describe('session-init dynamic rules compatibility', () => {
   ])('preserves semantic injection when dynamic rules support is unavailable', async capability => {
     install(capability);
     const result = await sessionInitHandler.execute(turn);
-    expect(calls.map(call => call.path)).toEqual([init, probe, semantic]);
+    expect(calls.map(call => call.path)).toEqual([init, semantic, probe]);
     expect(result.hookSpecificOutput?.additionalContext).toBe('Semantic context');
   });
 
   it('keeps private spans out of the rules query', async () => {
-    install(() => ({ dynamicRules: 1 }), false);
+    install(() => ({ dynamicRules: 1 }), { semanticEnabled: false });
     await sessionInitHandler.execute({ ...turn, prompt: turn.prompt + ' <private>hidden.ts</private>' });
     expect(calls.find(call => call.path === rules)?.body).toMatchObject({ q: turn.prompt });
   });
 
   it('leaves session rule matches available for the live hook when the watcher anchors a prompt', async () => {
-    install(() => ({ dynamicRules: 1 }), false);
+    install(() => ({ dynamicRules: 1 }), { semanticEnabled: false });
     await recordSessionPrompt(turn);
     expect(calls.map(call => call.path)).toEqual([init]);
   });

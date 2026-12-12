@@ -111,12 +111,14 @@ describe('SearchRoutes Welcome Hint', () => {
     delete process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED;
     delete process.env.CLAUDE_MEM_WORK_STATE_ENABLED;
     delete process.env.CLAUDE_MEM_WORKER_PORT;
+    delete process.env.CLAUDE_MEM_RULES_INJECT_MODE;
     if (existsSync(observerHealthPath)) rmSync(observerHealthPath, { force: true });
   });
 
   it('keeps the full memory timeline but only loads rules for the requesting checkout', async () => {
     process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED = 'false';
     process.env.CLAUDE_MEM_WORK_STATE_ENABLED = 'false';
+    process.env.CLAUDE_MEM_RULES_INJECT_MODE = 'smart';
     const db = new Database(':memory:');
     const cwd = mkdtempSync(join(tmpdir(), 'rules-checkout-'));
     try {
@@ -134,19 +136,17 @@ describe('SearchRoutes Welcome Hint', () => {
       const handler = captureContextInjectHandler(new SearchRoutes(mockSearchManager));
       await handler({ query: { projects: projects.join(','), cwd } } as any, createMockRes() as any);
       await new Promise(resolve => setImmediate(resolve));
-      const input = (generateContextStub.mock.calls[0] as unknown[])[0] as { projects: string[]; rulesSection: string };
+      const input = (generateContextStub.mock.calls[0] as unknown[])[0] as { projects: string[]; standingRules: { lines: string[] } };
       expect(input.projects).toEqual(projects);
-      expect(input.rulesSection).toContain('Use instructions for ' + project);
-      expect(input.rulesSection).not.toContain('unrelated');
+      expect(input.standingRules.lines).toEqual([`- [In ${project}] Use instructions for ${project}`]);
 
       const remote = join(cwd, 'missing', 'unrelated');
       for (const scope of [projects, [project]]) {
         generateContextStub.mockClear();
         await handler({ query: { projects: scope.join(','), cwd: remote } } as any, createMockRes() as any);
         await new Promise(resolve => setImmediate(resolve));
-        const request = (generateContextStub.mock.calls[0] as unknown[])[0] as { rulesSection: string };
-        expect(request.rulesSection).not.toContain('unrelated');
-        if (scope.length === 1) expect(request.rulesSection).toContain('Use instructions for ' + project);
+        const request = (generateContextStub.mock.calls[0] as unknown[])[0] as { standingRules?: { lines: string[] } };
+        expect(request.standingRules?.lines).toEqual(scope.length === 1 ? [`- [In ${project}] Use instructions for ${project}`] : undefined);
       }
     } finally {
       db.close();

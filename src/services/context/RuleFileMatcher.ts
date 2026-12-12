@@ -36,7 +36,9 @@ export interface RuleFileContext {
 }
 
 // Tool paths take precedence over stale examples in the prompt. In their
-// absence accept quoted paths, inline code, and ordinary path-like words.
+// absence accept quoted paths, inline code, and ordinary path-like words. No
+// count or length limit: the worker's JSON body limit bounds the input, and a
+// skipped path would silently skip the rules for that file.
 export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   const files = new Set<string>();
   const slash = (value: string) => value.replaceAll('\\', '/');
@@ -44,7 +46,7 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
   const cwd = slash(options.cwd || root);
   const paths = /^[A-Za-z]:\//.test(root) ? path.win32 : path.posix;
   function add(value: string) {
-    if (!value || value.length > 1024 || files.size >= 32) return;
+    if (!value) return;
     let file = slash(value.trim()).replace(/:\d+(?::\d+)?$/, '');
     if (/^[a-z]+:\/\//i.test(file) || file.includes('\0') || file.startsWith('~/')) return;
     if (root && paths.isAbsolute(root)) {
@@ -55,18 +57,19 @@ export function ruleFiles(prompt: string, options: RuleFileContext): string[] {
     files.add(file);
   }
   if (options.files?.length) {
-    for (const file of options.files.slice(0, 32)) add(file);
+    for (const file of options.files) add(file);
   } else {
-    const tokens = /[`"'“‘]([^`"'”’\n]{1,1024})[`"'”’]|[^\s`"'“”‘’<>()[\]{},;，。；、：！？]+/gu;
-    for (const match of prompt.slice(0, 32768).matchAll(tokens)) {
-      if (files.size >= 32) break;
+    const tokens = /[`"'“‘]([^`"'“”‘’\n]+)[`"'”’]|[^\s`"'“”‘’<>()[\]{},;，。；、：！？]+/gu;
+    for (const match of prompt.matchAll(tokens)) {
       if (match[1]) { add(match[1]); continue; }
-      const word = match[0].replace(/^@/, '').replace(/[.!]+$/, '');
+      let end = match[0].length;
+      while (end > 0 && '.!'.includes(match[0][end - 1])) end--;
+      const word = match[0].slice(match[0].startsWith('@') ? 1 : 0, end);
       if (!/[.\/\\]/.test(word)) continue;
       add(word);
       // e.g. “修改src/ui/card.ts并测试” without spaces around the path.
-      const embedded = /^[\p{Script=Han}]+([a-zA-Z0-9_.-]+[\w./\\-]*\.[\w-]+)[\p{Script=Han}]*$/u.exec(word);
-      if (embedded) add(embedded[1]);
+      const embedded = /^\p{Script=Han}+([\w./\\-]+)\p{Script=Han}*$/u.exec(word)?.[1];
+      if (embedded?.includes('.')) add(embedded);
     }
   }
   return [...files];

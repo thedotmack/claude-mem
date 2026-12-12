@@ -39,6 +39,8 @@ import { ContextReadTimeoutError, type ContextReadWorkerClient } from '../../../
 import type { WorkStateEntry } from '../../../sqlite/work-state.js';
 
 interface ContextInjectRender {
+  /** Which of the offered standing rules the body carries. */
+  shownStandingRuleIndexes?: number[];
   /** The block with its time placeholders. */
   body: string;
   stats: ContextInjectStats | null;
@@ -47,16 +49,18 @@ interface ContextInjectRender {
 }
 import { buildWorkStateContextSection } from '../../../context/sections/WorkStateRenderer.js';
 import {
-  DEFAULT_DYNAMIC_RULES_LIMIT,
-  DEFAULT_DYNAMIC_RULES_MIN_SCORE,
-  DEFAULT_STATIC_RULES_MAX_CHARS,
-  DEFAULT_STATIC_RULES_MAX_COUNT,
-  matchDynamicRules,
-  parseRulesInjectMode,
+  MATCHED_RULES_HEADING,
   readActiveSavedRules,
-  renderStaticRulesSection,
-  SessionRuleDedupStore,
+  ruleLine,
+  selectMatchingRules,
+  selectStandingRules,
+  SessionRuleStore,
+  STANDING_RULES_HEADING,
 } from '../../../context/RulesContextRenderer.js';
+import { fitRuleSection, type RuleSectionInput } from '../../../context/RuleSection.js';
+import type { SavedRule } from '../../../work-view/my-rules.mjs';
+import { parseRulesInjectMode } from '../../../../shared/rules-inject-mode.js';
+import { homeRelativePath, myRulesFilePath } from '../../../../shared/claude-code-rules-import.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
 import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
@@ -162,25 +166,42 @@ function clientRuleRoot(cwd: string, root?: string): string {
   return relative === '..' || relative.startsWith('..' + paths.sep) || paths.isAbsolute(relative) ? cwd : root;
 }
 
-const dynamicRulesContextSchema = z.object({
-  repoRoot: z.string().optional(),
+// No list or length limits of its own: the worker's JSON body limit bounds the
+// request, and a cut list would silently skip the rules for the files left out.
+const matchingRulesSchema = z.object({
   q: z.string().optional(),
-  files: z.array(z.string().max(1024)).max(32).optional(),
+  files: z.array(z.string()).optional(),
   project: z.string().optional(),
   projects: z.union([z.array(z.string()), z.string()]).optional(),
   cwd: z.string().optional(),
-  sessionId: z.string().max(256).optional(),
-  limit: z.union([z.string(), z.number()]).optional(),
-  minScore: z.union([z.string(), z.number()]).optional(),
-  skipStaticExclusion: z.boolean().optional(),
+  repoRoot: z.string().optional(),
+  sessionId: z.string().optional(),
+  contextRestarted: z.boolean().optional(),
+  transient: z.boolean().optional(),
+  reserveChars: z.number().int().nonnegative().optional(),
 }).passthrough();
+
+/** The checkout a request's rules are for. */
+interface RuleCheckout {
+  projects: string[];
+  repoRoot?: string;
+  /** The checkout is on the worker's own disk, so the agent can read the worker's files too. */
+  isOnWorkerDisk: boolean;
+}
+
+/** The standing rules one session-start request offers, and the session that gets them. */
+interface OfferedStandingRules {
+  rules: SavedRule[];
+  section: RuleSectionInput;
+  sessionId: string | undefined;
+}
 
 export class SearchRoutes extends BaseRouteHandler {
   private progressiveSearch?: ProgressiveMemorySearch;
   private cachedSettings: ReturnType<typeof SettingsDefaultsManager.loadFromFile> | null = null;
   private cachedSettingsAt = 0;
   private cachedSettingsSaveCount = -1;
-  private readonly ruleDedupStore = new SessionRuleDedupStore();
+  private readonly sessionRules = new SessionRuleStore();
   // Scope this cache to the route instance so separate server/test instances do
   // not inherit each other's positive memory state through shared modules.
   private readonly projectsKnownNonEmpty = new Set<string>();
@@ -299,7 +320,7 @@ export class SearchRoutes extends BaseRouteHandler {
     app.get('/api/context/preview', this.handleContextPreview.bind(this));
     app.get('/api/context/inject', this.handleContextInject.bind(this));
     app.post('/api/context/semantic', validateBody(semanticContextSchema), this.handleSemanticContext.bind(this));
-    app.post('/api/context/rules', validateBody(dynamicRulesContextSchema), this.handleDynamicRulesContext.bind(this));
+    app.post('/api/context/rules', validateBody(matchingRulesSchema), this.handleMatchingRules.bind(this));
     app.get('/api/onboarding/explainer', this.handleOnboardingExplainer.bind(this));
 
     app.get('/api/timeline/by-query', this.handleGetTimelineByQuery.bind(this));
@@ -519,7 +540,8 @@ export class SearchRoutes extends BaseRouteHandler {
     }
     // A host that cannot run the project resolver itself (the OMP hook) sends
     // its cwd instead: read the keys the CLI context hook sends for that checkout.
-    if (!projectsParam && hostCwd.trim()) {
+    const projectsComeFromCwd = !projectsParam && Boolean(hostCwd.trim());
+    if (projectsComeFromCwd) {
       let resolvedProjects: string[];
       try {
         resolvedProjects = this.contextReader
@@ -563,9 +585,18 @@ export class SearchRoutes extends BaseRouteHandler {
     const invalidationGenerationAtStart = this.contextCache?.invalidationGenerationNow?.();
     // A queued re-render that starts after this one must win, even if it finishes first.
     const renderSequenceAtStart = this.contextCache?.beginRenderSequence?.();
+    const standingRules = forHuman || req.query.omitSavedRules === 'true' ? null : this.offerStandingRules({
+      cwd: hostCwd,
+      // The timeline's projects can span every repository, so they only count
+      // as this checkout's keys when they are: resolved from its cwd, or one.
+      checkoutKeys: req.query.checkoutProject !== undefined ? parseProjectList(req.query.checkoutProject)
+        : projectsComeFromCwd || projects.length === 1 ? projects : [],
+      sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
+      contextRestarted: req.query.contextRestarted === 'true',
+    });
     let rendered: ContextInjectRender;
     try {
-      rendered = await this.renderContextInjectBody({ projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars });
+      rendered = await this.renderContextInjectBody({ projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       // context_injected is HOOK-level (no sessionDbId in scope) → null key,
@@ -600,12 +631,13 @@ export class SearchRoutes extends BaseRouteHandler {
     // answer with the prior reply is not persisted either, since the reply was
     // chosen for this session: its variant is warmed instead, without a reply.
     // A per-session notice reserve must not replace the normal cache variant,
-    // but still learns and warms that variant for later offline sessions.
+    // but still learns and warms that variant for later offline sessions. The
+    // same goes for standing rules, which are chosen for the session too.
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
         const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
-        if (showLastMessage || reserveChars > 0) {
+        if (showLastMessage || reserveChars > 0 || standingRules) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
           await this.contextCache.recordLiveRender(
@@ -627,6 +659,12 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
 
+    if (standingRules?.sessionId) {
+      const { sessionId, rules } = standingRules;
+      const shownRules = (rendered.shownStandingRuleIndexes ?? []).map(index => rules[index]);
+      // 'finish' does not fire for a hook that gave up waiting: its session got no rules.
+      res.once('finish', () => this.sessionRules.recordSessionStart(sessionId, shownRules));
+    }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.send(fillContextPlaceholders(rendered.body, respondedAtEpochMs));
   });
@@ -664,6 +702,8 @@ export class SearchRoutes extends BaseRouteHandler {
     /** "Include last message" for this render; false for any block that may be cached. */
     includePriorMessage: boolean;
     reserveChars?: number;
+    /** The person's standing rules. Left out of any block that may be cached: which rules a session still needs is its own. */
+    standingRules?: RuleSectionInput;
   }): Promise<ContextInjectRender> {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
@@ -683,33 +723,14 @@ export class SearchRoutes extends BaseRouteHandler {
     const workStateSection = forHuman || !workStateEnabled
       ? ''
       : buildWorkStateContextSection(await this.readWorkStateEntries(projects), 'placeholders');
-    const rulesMode = parseRulesInjectMode(
-      process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? settings.CLAUDE_MEM_RULES_INJECT_MODE,
-    );
-    let rulesSection = '';
-    if (!forHuman && rulesMode === 'smart') {
-      try {
-        const store = this.searchManager.getSessionStore();
-        const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
-        const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
-        const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
-        // Timeline projects can span every repository. Only checkout aliases
-        // authorize project instructions. Legacy requests may name one project.
-        const ruleProjects = request.cwd?.trim() && fs.existsSync(request.cwd)
-          ? getProjectContext(request.cwd).allProjects
-          : projects.length === 1 ? projects : [];
-        rulesSection = renderStaticRulesSection(activeRules, ruleProjects, {
-          maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : DEFAULT_STATIC_RULES_MAX_CHARS,
-          maxCount: Number.isFinite(maxCount) && maxCount > 0 ? maxCount : DEFAULT_STATIC_RULES_MAX_COUNT,
-        }).section;
-      } catch (error) {
-        logger.debug('HTTP', 'Could not render SessionStart standing rules; continuing without them', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    const withLeadSections = (text: string): string =>
-      [rulesSection, workStateSection, text].filter(Boolean).join('\n\n');
+    const withWorkState = (text: string): string =>
+      workStateSection && text ? `${workStateSection}\n\n${text}` : workStateSection || text;
+
+    // Room for what the hook adds ahead of this body once the install is in
+    // a team (the TeamBrain brief). Env first, as the hook reads it.
+    const reserveChars = (request.reserveChars ?? 0) + teamBriefReserveChars({
+      CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
+    });
 
     // Env always wins over cached settings (mirrors SettingsDefaultsManager
     // applyEnvOverrides semantics). Reading process.env is free, so honoring it
@@ -729,7 +750,10 @@ export class SearchRoutes extends BaseRouteHandler {
         // A project with no memory is exactly where a failing observer
         // hides: without this the health warning (applied inside
         // generateContextWithStats) never reached the user this early-return serves.
-        return { body: withLeadSections(withObserverHealthWarning(hintBody, forHuman)), stats: null, cacheable };
+        const hint = withWorkState(withObserverHealthWarning(hintBody, forHuman));
+        if (!request.standingRules) return { body: hint, stats: null, cacheable };
+        const rules = fitRuleSection(request.standingRules, CONTEXT_OUTPUT_LIMIT - reserveChars - hint.length - '\n\n'.length);
+        return { body: `${rules.text}\n\n${hint}`, stats: null, cacheable, shownStandingRuleIndexes: rules.shownLineIndexes };
       }
     }
 
@@ -747,17 +771,15 @@ export class SearchRoutes extends BaseRouteHandler {
       projects: projects,
       ...(platformSource ? { platformSource } : {}),
       full,
-      rulesSection,
+      ...(request.standingRules ? { standingRules: request.standingRules } : {}),
       workStateSection,
-      // Room for what the hook adds ahead of this body once the install is in
-      // a team (the TeamBrain brief). Env first, as the hook reads it.
-      reserveChars: (request.reserveChars ?? 0) + teamBriefReserveChars({
-        CLAUDE_MEM_TEAMBRAIN_URL: process.env.CLAUDE_MEM_TEAMBRAIN_URL ?? settings.CLAUDE_MEM_TEAMBRAIN_URL,
-      }),
+      reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
     }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
-    return { body: contextResult.text, stats: contextResult.stats, cacheable, ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}) };
+    return { body: contextResult.text, stats: contextResult.stats, cacheable,
+      ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
+      ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };
   }
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -876,88 +898,120 @@ export class SearchRoutes extends BaseRouteHandler {
     res.json({ context, count });
   });
 
+  private rulesInjectMode() {
+    return parseRulesInjectMode(process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? this.getCachedSettings().CLAUDE_MEM_RULES_INJECT_MODE);
+  }
+
   /**
-   * Layer 2 dynamic rule injection: match conditional (`when`), `situation`, and overflowed
-   * active rules against the user's current prompt, deduplicated per session.
+   * The checkout on this disk when there is one, else the keys the client
+   * resolved for its own. A client's keys never replace a checkout found here.
    */
-  private handleDynamicRulesContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+  private ruleCheckout(cwd: string, clientKeys: string[], clientRepoRoot?: string): RuleCheckout {
+    if (cwd && fs.existsSync(cwd)) {
+      const { context, repoRoot } = getProjectContextWithRoot(cwd);
+      return { projects: context.allProjects, repoRoot: repoRoot ?? cwd, isOnWorkerDisk: true };
+    }
+    return { projects: clientKeys, ...(cwd ? { repoRoot: clientRuleRoot(cwd, clientRepoRoot) } : {}), isOnWorkerDisk: false };
+  }
+
+  private whereToReadTheRest({ isOnWorkerDisk }: RuleCheckout): string {
+    return isOnWorkerDisk && fs.existsSync(myRulesFilePath())
+      ? `Read them in ${homeRelativePath(myRulesFilePath())}.`
+      : 'They are in My Rules in the claude-mem viewer.';
+  }
+
+  /**
+   * The standing rules for a session-start block, or null when there are none
+   * to add: always in `file` mode, so that block is the one main renders.
+   * A failure here must not cost the session its memory, so it is logged.
+   */
+  private offerStandingRules(request: {
+    cwd: string;
+    checkoutKeys: string[];
+    sessionId: string | undefined;
+    contextRestarted: boolean;
+  }): OfferedStandingRules | null {
+    if (this.rulesInjectMode() !== 'smart') return null;
+    try {
+      const { sessionId } = request;
+      if (sessionId && request.contextRestarted) this.sessionRules.forget(sessionId);
+      const store = this.searchManager.getSessionStore();
+      const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
+      const checkout = this.ruleCheckout(request.cwd.trim(), request.checkoutKeys);
+      const rules = selectStandingRules(activeRules, {
+        projects: checkout.projects,
+        deliveredRuleIds: this.sessionRules.deliveredWithPrompts(sessionId, activeRules),
+      });
+      if (rules.length === 0) return null;
+      const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? this.getCachedSettings().CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
+      return {
+        rules,
+        sessionId,
+        section: {
+          heading: STANDING_RULES_HEADING,
+          lines: rules.map(ruleLine),
+          whereToReadTheRest: this.whereToReadTheRest(checkout),
+          ...(Number.isFinite(maxChars) && maxChars > 0 ? { maxChars } : {}),
+        },
+      };
+    } catch (error) {
+      logger.warn('HTTP', 'Could not read the standing rules; the session starts without them', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  /**
+   * The saved rules that apply to one prompt, or to the files a tool touched.
+   * With a `sessionId`, a rule the session already has is left out and a rule
+   * sent now is remembered. `transient` is for hosts that add the answer to a
+   * single model call and ask again for the next: nothing is remembered.
+   */
+  private handleMatchingRules = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     if (isForeignBrowserRead(req)) {
       res.status(403).json({ error: 'Cross-origin rule requests are not allowed.' });
       return;
     }
-    const settings = this.getCachedSettings();
-    const rulesMode = parseRulesInjectMode(
-      process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? settings.CLAUDE_MEM_RULES_INJECT_MODE,
-    );
-    if (rulesMode !== 'smart') {
-      res.json({ context: '', count: 0, matchedRuleIds: [] });
+    const body = req.body as z.infer<typeof matchingRulesSchema>;
+    const cwd = body.cwd?.trim() ?? '';
+    const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS ?? this.getCachedSettings().CLAUDE_MEM_EXCLUDED_PROJECTS;
+    if (this.rulesInjectMode() !== 'smart' || (cwd && isProjectExcluded(cwd, excludedProjects))) {
+      res.json({ context: '', matchedRuleIds: [] });
       return;
     }
-    const query = SearchRoutes.firstString(req.body?.q) ?? '';
-    const files: string[] = req.body?.files ?? [];
-    if (query.trim().length < 2 && !files.length) {
-      res.json({ context: '', count: 0, matchedRuleIds: [] });
-      return;
-    }
-    const hostCwd = typeof req.body?.cwd === 'string' ? req.body.cwd.trim() : '';
-    let projects = SearchRoutes.parseProjectsParam(req.body?.projects);
-    const project = SearchRoutes.firstString(req.body?.project);
-    let repoRoot: string | undefined;
-    if (hostCwd) {
-      const excludedProjects = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS ?? settings.CLAUDE_MEM_EXCLUDED_PROJECTS;
-      if (isProjectExcluded(hostCwd, excludedProjects)) {
-        res.json({ context: '', count: 0, matchedRuleIds: [] });
-        return;
-      }
-      // This POST carries the hook's checkout keys, never the SessionStart
-      // timeline. A remote worker cannot infer those keys from a missing cwd.
-      if (fs.existsSync(hostCwd)) {
-        const checkout = getProjectContextWithRoot(hostCwd);
-        repoRoot = checkout.repoRoot ?? hostCwd;
-        projects = checkout.context.allProjects;
-      } else {
-        repoRoot = clientRuleRoot(hostCwd, req.body?.repoRoot);
-        // Hooks identify their primary key together with its checkout aliases.
-        // A bare multi-project list could be a memory timeline, not a checkout.
-        if (projects.length > 1 && !project) projects = [];
-        if (project && !projects.includes(project)) projects = [project];
-      }
-    }
-    if (projects.length === 0 && project) projects = [project];
+    // Hooks name their primary key together with its aliases. A bare list of
+    // several projects could be a memory timeline, not a checkout.
+    const { project } = body;
+    const aliases = SearchRoutes.parseProjectsParam(body.projects);
+    let checkoutKeys = project ? (aliases.includes(project) ? aliases : [project]) : aliases.length === 1 ? aliases : [];
+    // Pi sends only its cwd: the folder name, which is what its memory is filed under here.
+    if (!project && aliases.length === 0 && cwd) checkoutKeys = getProjectContext(cwd).allProjects;
+    const checkout = this.ruleCheckout(cwd, checkoutKeys, body.repoRoot);
 
+    const sessionId = body.sessionId?.trim() || undefined;
+    if (sessionId && body.contextRestarted) this.sessionRules.forget(sessionId);
     const store = this.searchManager.getSessionStore();
     const activeRules = readActiveSavedRules(store.db, store.getLocalSyncDeviceId());
-    if (activeRules.length === 0) {
-      res.json({ context: '', count: 0, matchedRuleIds: [] });
-      return;
-    }
-
-    const sessionId = typeof req.body?.sessionId === 'string' && req.body.sessionId.trim() ? req.body.sessionId.trim() : undefined;
-    const excludeRuleIds = this.ruleDedupStore.getInjected(sessionId, activeRules);
-    if (req.body?.skipStaticExclusion !== true) {
-      const maxChars = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_CHARS ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_CHARS);
-      const maxCount = Number(process.env.CLAUDE_MEM_RULES_STATIC_MAX_COUNT ?? settings.CLAUDE_MEM_RULES_STATIC_MAX_COUNT);
-      const staticInjected = renderStaticRulesSection(activeRules, projects, {
-        maxChars: Number.isFinite(maxChars) && maxChars > 0 ? maxChars : DEFAULT_STATIC_RULES_MAX_CHARS,
-        maxCount: Number.isFinite(maxCount) && maxCount > 0 ? maxCount : DEFAULT_STATIC_RULES_MAX_COUNT,
-      }).injectedRuleIds;
-      for (const id of staticInjected) excludeRuleIds.add(id);
-    }
-
-    const rawLimit = Number(req.body?.limit ?? process.env.CLAUDE_MEM_RULES_DYNAMIC_LIMIT ?? settings.CLAUDE_MEM_RULES_DYNAMIC_LIMIT);
-    const rawMinScore = Number(req.body?.minScore ?? process.env.CLAUDE_MEM_RULES_DYNAMIC_MIN_SCORE ?? settings.CLAUDE_MEM_RULES_DYNAMIC_MIN_SCORE);
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : DEFAULT_DYNAMIC_RULES_LIMIT;
-    const minScore = Number.isFinite(rawMinScore) && rawMinScore >= 0 ? rawMinScore : DEFAULT_DYNAMIC_RULES_MIN_SCORE;
-
-    const result = matchDynamicRules(activeRules, query, { projects, excludeRuleIds, limit, minScore, files, cwd: hostCwd, repoRoot });
-    const matchedRuleIds = result.matched.map(entry => entry.rule.ruleId);
-    this.ruleDedupStore.markInjected(sessionId, result.matched.map(entry => entry.rule));
-
-    res.json({
-      context: result.section,
-      count: matchedRuleIds.length,
-      matchedRuleIds,
+    const matchingRules = selectMatchingRules(activeRules, body.q ?? '', {
+      projects: checkout.projects,
+      repoRoot: checkout.repoRoot,
+      cwd,
+      files: body.files,
+      deliveredRuleIds: this.sessionRules.delivered(sessionId, activeRules),
     });
+    // The section shares the prompt hook's output with what the hook reserved,
+    // under the same delivery limit as the session-start block.
+    const { text, shownLineIndexes } = fitRuleSection({
+      heading: MATCHED_RULES_HEADING,
+      lines: matchingRules.map(ruleLine),
+      whereToReadTheRest: this.whereToReadTheRest(checkout),
+    }, CONTEXT_OUTPUT_LIMIT - (body.reserveChars ?? 0));
+    const shownRules = shownLineIndexes.map(index => matchingRules[index]);
+    if (sessionId && !body.transient) {
+      res.once('finish', () => this.sessionRules.recordPrompt(sessionId, shownRules));
+    }
+    res.json({ context: text, matchedRuleIds: shownRules.map(rule => rule.ruleId) });
   });
 
   /**

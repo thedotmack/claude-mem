@@ -28,6 +28,12 @@ export interface NormalizedHookInput {
   model?: string;
   sessionSource?: 'startup' | 'resume' | 'clear' | 'compact' | 'fork';
   /**
+   * The agent's context was emptied since the last event (a compaction the host
+   * does not name in `sessionSource`). Set by the handler that noticed it, so
+   * saved rules the session had are sent again.
+   */
+  contextRestarted?: boolean;
+  /**
    * Claude Code SessionStart only: the file claude-mem's session-start card
    * will read the terminal banner from (src/shared/session-start-card-slot.ts).
    * Set when the card can draw; the context hook then writes the banner there

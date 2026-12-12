@@ -122,8 +122,8 @@ describe('resolveAntigravityPreInvocation', () => {
   it('marks a follow-up call as not a user turn and hands file-context the files read', () => {
     const transcriptPath = writeTranscript('resolve-follow.jsonl', [userInput('fix the bug'), plannerReadingFiles()]);
     const resolved = resolveAntigravityPreInvocation(preInvocation(transcriptPath, 'fix the bug'), fakeHome);
-    expect(resolved.submittedPrompt).toBeUndefined();
-    expect(resolved.toolInput).toEqual({ filePaths: [absoluteFile, homeFile] });
+    expect(resolved.submittedPrompt).toBeNull();
+    expect(resolved.toolInput).toEqual({ prompt: 'fix the bug', filePaths: [absoluteFile, homeFile] });
   });
 
   it('records no prompt when the transcript is missing', () => {
@@ -154,6 +154,16 @@ describe('runAntigravityPreInvocation dispatch', () => {
     expect(sessionInitSpy).toHaveBeenCalledTimes(1);
     expect((sessionInitSpy.mock.calls[0][0] as NormalizedHookInput).submittedPrompt).toBe('fix the bug');
     expect(fileContextSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends a follow-up call that read files to file-context, never session-init', async () => {
+    spyOnHandlers();
+    const transcriptPath = writeTranscript('dispatch-follow.jsonl', [userInput('fix the bug'), plannerReadingFiles()]);
+    await runAntigravityPreInvocation(preInvocation(transcriptPath, 'fix the bug'));
+    expect(sessionInitSpy).not.toHaveBeenCalled();
+    expect(fileContextSpy).toHaveBeenCalledTimes(1);
+    const toolInput = (fileContextSpy.mock.calls[0][0] as NormalizedHookInput).toolInput as { filePaths: string[] };
+    expect(toolInput.filePaths).toContain(absoluteFile);
   });
 
   it('does nothing for a missing transcript: no prompt row, no lookup', async () => {
@@ -213,13 +223,13 @@ describe('PreInvocation file rules', () => {
       path: '/api/sessions/native-prompt-capability', method: 'GET', body: undefined, timeoutMs: expect.any(Number),
     }, {
       path: '/api/context/rules', method: 'POST',
-      body: { q: '', files: [absoluteFile], cwd: workspace, sessionId: 'conv-1',
+      body: { files: [absoluteFile], cwd: workspace, sessionId: 'conv-1', reserveChars: 'History\n\n'.length,
         project: getProjectContext(workspace).primary, projects: getProjectContext(workspace).allProjects },
       timeoutMs: expect.any(Number),
     }]);
     expect(calls[0].timeoutMs).toBeLessThanOrEqual(1200);
     expect(calls[1].timeoutMs).toBeGreaterThan(0);
-    expect(calls[1].timeoutMs).toBeLessThanOrEqual(calls[0].timeoutMs!);
+    expect(calls[1].timeoutMs).toBeLessThanOrEqual(1200);
     expect(antigravityCliAdapter.formatOutput(result)).toEqual({ injectSteps: [{ ephemeralMessage: 'Rule\n\nHistory' }] });
   });
 
@@ -234,14 +244,14 @@ describe('PreInvocation file rules', () => {
     setup();
     const result = await followUp(undefined, {
       type: 'PLANNER_RESPONSE',
-      tool_calls: [homeFile, '../secret', '<private>hidden</private>', 'x'.repeat(1025), 'https://example.org/file']
+      tool_calls: [homeFile, '../secret', '<private>hidden</private>', 'https://example.org/file']
         .map(Path => ({ name: 'read_file', args: { Path } })),
     });
     expect(calls).toEqual([]);
     expect(result).toEqual(history);
   });
 
-  it('injects rules without prompt text and caps the lookup at 32 files and two seconds', async () => {
+  it('sends every file, without prompt text, when there is no history', async () => {
     setup();
     historySpy.mockResolvedValue({ continue: true, suppressOutput: true });
     const files = Array.from({ length: 34 }, (_, i) => `src/${i}.ts`);
@@ -250,23 +260,21 @@ describe('PreInvocation file rules', () => {
       tool_calls: files.map(Path => ({ name: 'view_file', args: { Path } })),
     });
     expect(calls).toHaveLength(2);
-    expect(calls[1].body).toEqual({ q: '', files: files.slice(0, 32), cwd: workspace, sessionId: 'conv-1',
+    expect(calls[1].body).toEqual({ files, cwd: workspace, sessionId: 'conv-1', reserveChars: 0,
         project: getProjectContext(workspace).primary, projects: getProjectContext(workspace).allProjects });
-    expect(calls[0].timeoutMs).toBeLessThanOrEqual(2000);
     expect(antigravityCliAdapter.formatOutput(result)).toEqual({ injectSteps: [{ ephemeralMessage: 'Rule' }] });
   });
 
   it.each([{ tracked: false }, { server: true }, { prompt: '<private>hide this</private>' }])(
-    'skips lookups for excluded, server or private turns %j', async options => {
+    'asks for no rules on excluded, server or private turns %j, and leaves the history alone', async options => {
       const { prompt, ...settings } = options;
       setup(settings);
-      await followUp(prompt);
-      expect(historySpy).not.toHaveBeenCalled();
+      expect(await followUp(prompt)).toEqual(history);
       expect(calls).toEqual([]);
     },
   );
 
-  it.each([{ mode: 'off' }, { mode: 'file' }, { budget: 100 }])(
+  it.each([{ mode: '' }, { mode: 'file' }, { budget: 100 }])(
     'keeps history without a rules request for %j', async options => {
       setup(options);
       expect(await followUp()).toEqual(history);
