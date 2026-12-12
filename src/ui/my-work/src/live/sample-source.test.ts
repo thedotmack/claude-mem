@@ -32,3 +32,21 @@ test('a move to a sub focus stays inside the request\'s own area, and a move to 
   const back = await sampleSource.saveFocusChange({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: before })
   assert.equal(back.requests.find((entry) => entry.id === 'r1')!.subFocusId, before)
 })
+
+test('a sample merge replaces only selected rules and agrees with the preview count', async () => {
+  const { mergeVersion, previewRules } = await import('./rules-page.ts')
+  const draft = { scopeTier: 'project' as const, scopeName: 'sample-merge', when: 'files: src/**', then: 'Verify links.' }
+  for (const then of ['Verify links.', 'Verify  links', 'Check spelling.']) {
+    await sampleSource.saveRuleChange({ action: 'add', rule: { ...draft, then } })
+  }
+  const before = await sampleSource.loadWorkModel()
+  const rules = before.rules.filter(rule => rule.scopeId === 'project:sample-merge')
+  assert.equal(previewRules(rules).length, 2)
+  assert.equal(before.rulesFile?.approvedCount, previewRules(before.rules).length)
+  const selected = [rules[0], rules[2]]
+  const change = { action: 'merge' as const, sourceRuleIds: selected.map(rule => rule.id),
+    sourceVersions: selected.map(mergeVersion), intoRuleId: rules[0].id, rule: { ...draft, then: 'Check both.' } }
+  const { model } = await sampleSource.saveRuleChange(change)
+  assert.deepEqual(model.rules.filter(rule => rules.some(r => r.id === rule.id)).map(rule => rule.status), ['on', 'on', 'replaced'])
+  await assert.rejects(sampleSource.saveRuleChange(change), /changed/)
+})

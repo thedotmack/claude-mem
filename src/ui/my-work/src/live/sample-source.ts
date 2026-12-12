@@ -1,7 +1,8 @@
 // The wireframe fixtures as a data source, for design review (`?source=sample`). Nothing here is real.
 import { assertConsistentRequest, OTHER_FOCUS_AREA_ID, SAMPLE_AGENTS, SAMPLE_DEVICES, SAMPLE_PEOPLE, SAMPLE_REQUESTS, SAMPLE_RUNS, type Agent, type FocusArea, type FocusChange, type Request } from '../data.ts'
 import { SAMPLE_CURRENT_PERIOD, SAMPLE_FOCUS_AREAS, SAMPLE_OTHER_ASKS, SAMPLE_PAST_PERIODS } from '../data-goals.ts'
-import { ruleInMyRulesFile, SAMPLE_OWNER_RULES, SAMPLE_RULE_SCOPES, SAMPLE_RULES_LEARNING, type OwnerRule, type RuleChange, type RuleScope } from '../data-rules.ts'
+import { canMergeRules, mergeVersion, previewRules } from './rules-page.ts'
+import { SAMPLE_OWNER_RULES, SAMPLE_RULE_SCOPES, SAMPLE_RULES_LEARNING, type OwnerRule, type RuleChange, type RuleScope } from '../data-rules.ts'
 import { getConnectionStatus } from './connection-status.ts'
 import { answerFocusShareCallsInPage, type FocusShare, type FocusShareAnswerInPage, type FocusShareComment } from './focus-shares.ts'
 import { byFocusPriority, resolveFocusAreaId } from './to-focus-model.ts'
@@ -21,10 +22,18 @@ let addedSampleRules = 0
 const sampleDeviceName = (deviceId: string) => SAMPLE_DEVICES.find((device) => device.id === deviceId)!.name
 
 /** The same change the worker saves, applied to the sample rules (see WorkViewRoutes `saveRule`). */
-function applySampleRuleChange({ action, ruleId, rule }: RuleChange) {
+function applySampleRuleChange({ action, ruleId, rule, sourceRuleIds = [], sourceVersions, intoRuleId }: RuleChange) {
+  const target = sampleRules.find(entry => entry.id === intoRuleId)
+  const selected = sampleRules.filter(entry => sourceRuleIds.includes(entry.id))
+  if (action === 'merge' && (!rule || !target || !selected.includes(target) || selected.length < 2 ||
+    selected.length !== sourceRuleIds.length || selected.some(entry =>
+      mergeVersion(entry) !== sourceVersions?.[sourceRuleIds.indexOf(entry.id)] ||
+      (entry !== target && !canMergeRules(target, entry))))) {
+    throw new Error('The source rules changed. Close this window and select them again.')
+  }
   const index = sampleRules.findIndex((entry) => entry.id === ruleId)
   const current = sampleRules[index]
-  if (action !== 'add' && !current) throw new Error(`No sample rule ${ruleId}`)
+  if (action !== 'add' && action !== 'merge' && !current) throw new Error(`No sample rule ${ruleId}`)
   let scopeId = current?.scopeId ?? 'everywhere'
   if (rule) {
     const name = rule.scopeTier === 'everywhere' ? 'Everywhere' : rule.scopeName.trim()
@@ -36,7 +45,15 @@ function applySampleRuleChange({ action, ruleId, rule }: RuleChange) {
   const ownRule = (): OwnerRule => ({ id: `added-${addedSampleRules++}`, scopeId, setBy: 'owner', when: '', then: '', ...written, quotes: [], timesSeen: 1, latestAt: 'today', latestDaysAgo: 0, source: 'you', status: 'on', records: [{ kind: 'Instructions', label: 'Written in My Rules', at: 'today' }] })
   const replaceAt = (next: OwnerRule) => { sampleRules = sampleRules.map((entry, at) => at === index ? next : entry) }
   if (action === 'add') sampleRules = [...sampleRules, ownRule()]
-  else if (action === 'replace') {
+  else if (action === 'merge' && target) {
+    sampleRules = sampleRules.map(entry => {
+      if (!selected.includes(entry)) return entry
+      if (entry !== target) return { ...entry, status: 'replaced', replacedBy: { ruleId: target.id, at: 'today' } }
+      return { ...entry, ...written, setBy: 'owner', status: 'on', source: 'you',
+        quotes: selected.flatMap(source => source.quotes), records: selected.flatMap(source => source.records),
+        timesSeen: selected.reduce((total, source) => total + source.timesSeen, 0) }
+    })
+  } else if (action === 'replace') {
     const replacement = ownRule()
     replaceAt({ ...current, status: 'replaced', replacedBy: { ruleId: replacement.id, at: 'today' } })
     sampleRules = [...sampleRules, replacement]
@@ -381,7 +398,7 @@ const sampleModel = (sampleState: SampleState | null): WorkModel => ({
     writtenAt: SAMPLE_RUNS.progress.lastRunAt,
   },
   // With failing saves, the rules are not loaded yet, so "Load my rules into Claude Code" shows (and fails).
-  rulesFile: { path: '~/.claude-mem/MY-RULES.md', approvedCount: sampleRules.filter(ruleInMyRulesFile).length, loadedInClaudeCode: sampleState !== 'rule-saves-fail' },
+  rulesFile: { path: '~/.claude-mem/MY-RULES.md', approvedCount: previewRules(sampleRules).length, loadedInClaudeCode: sampleState !== 'rule-saves-fail' },
   rulesReadError: sampleState === 'rules-unreadable' ? SAMPLE_RULES_READ_ERROR : null,
   lastRuns: {
     // As the mapper reads a goals run it cannot read: no run, and the reason in goalsReadError (live/to-work-model.ts).
@@ -405,7 +422,7 @@ export const sampleSource: WorkDataSource = {
   async saveRuleChange(change) {
     if (sampleStateFromAddress() === 'rule-saves-fail') throw new Error(SAMPLE_RULE_SAVE_REFUSAL)
     applySampleRuleChange(change)
-    return { model: await loadSampleWorkModel(), savedRuleId: null }
+    return { model: await loadSampleWorkModel(), savedRuleId: change.intoRuleId ?? null }
   },
   async saveFocusChange(change) {
     if (sampleStateFromAddress() === 'focus-saves-fail') throw new Error(SAMPLE_FOCUS_SAVE_REFUSAL)

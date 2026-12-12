@@ -70,6 +70,8 @@ export interface OwnerRule {
   status: RuleStatus
   /** The rule now in force in its place, and when it was replaced (null when not recorded, as RuleQuote's `at`). */
   replacedBy?: { ruleId: string; at: string | null; atIso?: string }
+  mergeVersion?: string
+  similarTo?: WorkViewRule['similarTo']
   records: RuleRecord[]
 }
 
@@ -178,8 +180,11 @@ export interface RulesFile { path: string; instructionsPath?: string; approvedCo
 /** One saved change to My Rules (POST /api/work-view/rules). */
 export interface RuleDraft { scopeTier: RuleTier; scopeName: string; when: string; then: string }
 export interface RuleChange {
-  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion'
+  action: 'approve' | 'edit' | 'turn-off' | 'turn-on' | 'dismiss' | 'add' | 'replace' | 'restore-suggestion' | 'merge'
   ruleId?: string
+  sourceRuleIds?: string[]
+  sourceVersions?: string[]
+  intoRuleId?: string
   rule?: RuleDraft
   /** Version shown when an editor opened. Checked by the UI transport before posting the draft. */
   expectedRuleVersion?: string | null

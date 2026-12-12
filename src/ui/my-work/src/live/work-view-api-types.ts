@@ -276,6 +276,8 @@ export interface WorkViewRule {
   replacedBy: string | null
   replacedAt: string | null
   savedAt: string | null
+  mergeVersion?: string
+  similarTo?: SavedRule['similarTo']
 }
 
 /** One live sub focus of an area: a named group of related requests inside it (my-focus.mjs). */

@@ -21,7 +21,8 @@ import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js'
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
 import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
-import { MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
+import { filePatterns } from '../../../work-view/rule-files.mjs';
+import { sameRuleScope, mergeRuleRows, MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
 import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
 import { ensureRulesAndToolsFile } from '../../../context/RulesAndToolsFile.js';
 import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, SUB_FOCUS_MIN_REQUESTS, subFocusPlacementRowFields, subFocusRowFields, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
@@ -126,8 +127,11 @@ export const requireWorkViewReadOrigin = workViewReadOrigin('Sharing is availabl
 const requireSetupPageReadOrigin = workViewReadOrigin('The device code is available only from the local setup page.');
 
 const ruleBody = z.object({
-  action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion']),
+  action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
   ruleId: z.string().min(1).max(80).optional(),
+  sourceVersions: z.array(z.string().length(64)).min(2).max(20).optional(),
+  sourceRuleIds: z.array(z.string().min(1).max(80)).min(2).max(20).optional(),
+  intoRuleId: z.string().min(1).max(80).optional(),
   rule: z.object({
     scopeTier: z.enum(['everywhere', 'project', 'situation']),
     scopeName: z.string().max(80),
@@ -1479,15 +1483,20 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   private saveRule = async (req: Request, res: Response): Promise<void> => {
-    const { action, ruleId, rule } = req.body as z.infer<typeof ruleBody>;
+    const { action, ruleId, sourceRuleIds, sourceVersions, intoRuleId, rule } = req.body as z.infer<typeof ruleBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving rules is unavailable on this worker.' }); return; }
     const snapshot = await this.ownerStateSnapshot();
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before changing rules.' }); return; }
     const rules = (snapshot.rules ?? []) as SavedRule[];
     const current = ruleId ? rules.find(entry => entry.ruleId === ruleId) : undefined;
-    if (action !== 'add' && !current) { this.notFound(res, 'That rule is not in your rules.'); return; }
-    if (['edit', 'add', 'replace'].includes(action) && !rule) { this.badRequest(res, 'Write the rule before saving it.'); return; }
+    if (action !== 'add' && action !== 'merge' && !current) { this.notFound(res, 'That rule is not in your rules.'); return; }
+    if (['edit', 'add', 'replace', 'merge'].includes(action) && !rule) { this.badRequest(res, 'Write the rule before saving it.'); return; }
     if (rule && rule.scopeTier !== 'everywhere' && !rule.scopeName.trim()) { this.badRequest(res, 'Name the project or situation this rule is for.'); return; }
+    const patterns = rule && filePatterns(rule.when);
+    if (patterns && (rule?.scopeTier !== 'project' || !patterns.length)) {
+      this.badRequest(res, 'File rules need a project and relative paths, for example files: src/ui/**, tests/*.ts');
+      return;
+    }
     const written = rule ? {
       scopeTier: rule.scopeTier, scopeName: rule.scopeTier === 'everywhere' ? 'Everywhere' : rule.scopeName.trim(),
       when: rule.when.trim(), then: rule.then.trim(),
@@ -1500,7 +1509,29 @@ export class WorkViewRoutes extends BaseRouteHandler {
     });
     const rows: Record<string, string | number | boolean | null>[] = [];
     if (action === 'add') rows.push(ruleRowFields(ownRule()));
-    else if (action === 'replace') {
+    else if (action === 'merge') {
+      const uniqueIds = [...new Set(sourceRuleIds ?? [])];
+      if (uniqueIds.length < 2) { this.badRequest(res, 'Select at least two distinct rules to merge.'); return; }
+      const sources = uniqueIds.map(id => rules.find(entry => entry.ruleId === id)).filter((entry): entry is SavedRule => Boolean(entry));
+      // Owner edits are serialized. Compare every selected version on the fresh
+      // snapshot before appending any replacement or survivor row.
+      if (sources.length !== sourceRuleIds?.length || sources.length !== sourceVersions?.length ||
+          sources.some((source, i) => source.mergeVersion !== sourceVersions[i])) {
+        res.status(409).json({ error: 'The source rules changed. Close this window and select them again.', snapshot });
+        return;
+      }
+      if (intoRuleId && !uniqueIds.includes(intoRuleId)) { this.badRequest(res, 'Target rule must be one of the merged rules.'); return; }
+      if (sources.some(source => !['on', 'off', 'suggested'].includes(source.status) || !sameRuleScope(source, sources[0]))) {
+        this.badRequest(res, 'Select current rules with the same scope and trigger.');
+        return;
+      }
+      const merged = mergeRuleRows(sources, written as { scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string; when: string; then: string }, {
+        now,
+        intoRuleId: intoRuleId ?? null,
+        newRuleId: `own_${randomBytes(6).toString('hex')}`,
+      });
+      rows.push(...merged.rows);
+    } else if (action === 'replace') {
       const replacement = ownRule();
       rows.push(ruleRowFields(replacement), ruleRowFields({ ...current!, status: 'replaced', replacedBy: replacement.ruleId, replacedAt: now }));
     } else if (action === 'approve') rows.push(ruleRowFields({ ...current!, ...written, setBy: current!.setBy === 'learned' ? 'approved' : current!.setBy, status: 'on' }));
