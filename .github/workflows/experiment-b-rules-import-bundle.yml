@@ -1,0 +1,82 @@
+name: Experiment B rules import bundle and portable verification
+on:
+  push:
+    branches: [experiment/realtime-20261210-b-rules-import-events]
+    paths: [.github/workflows/experiment-b-rules-import-bundle.yml]
+permissions:
+  contents: read
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun test tests/work-view/work-view-change-watch.test.ts
+      - if: runner.os == 'macOS'
+        run: npm install --no-audit --no-fund
+      - if: runner.os == 'macOS'
+        run: bun test tests/worker/http/routes/work-view-routes.test.ts
+  regenerate:
+    needs: portable
+    if: github.ref == 'refs/heads/experiment/realtime-20261210-b-rules-import-events'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --no-audit --no-fund
+      - name: Rebuild worker
+        run: |
+          set -euo pipefail
+          node scripts/build-hooks.js
+          test -s plugin/scripts/worker-service.cjs
+          test -s plugin/scripts/worker-service.cjs.map
+          node --check plugin/scripts/worker-service.cjs
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const map = JSON.parse(fs.readFileSync('plugin/scripts/worker-service.cjs.map', 'utf8'));
+          for (const source of ['src/services/work-view/WorkViewChangeWatch.ts', 'src/services/worker/http/routes/WorkViewRoutes.ts']) {
+            const index = map.sources.findIndex(s => ('/' + s.replace(/\\/g, '/')).endsWith('/' + source));
+            assert.ok(index >= 0, 'Missing source ' + source);
+            assert.equal(map.sourcesContent[index], fs.readFileSync(source, 'utf8'));
+          }
+          NODE
+      - name: Commit only regenerated worker artifacts
+        env:
+          PUSH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          target=refs/heads/experiment/realtime-20261210-b-rules-import-events
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git ls-remote origin "$target" | cut -f1)" = "$EXPECTED_HEAD"
+          git add -- plugin/scripts/worker-service.cjs plugin/scripts/worker-service.cjs.map
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'build(work-view): regenerate rules import notification worker'
+          auth=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:"$target"
