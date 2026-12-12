@@ -111,8 +111,8 @@ function skillExists(parent: string, name: string): boolean {
   return directory(skill) && regularFile(join(skill, 'SKILL.md'));
 }
 
-const CODEX_ONBOARDING_SKILL = 'codex-mem-setup';
-const CODEX_ONBOARDING_PATH = './skills/codex-mem-setup/SKILL.md';
+const CODEX_ONBOARDING_SKILL = 'codex-setup';
+const CODEX_ONBOARDING_PATH = './skills/codex-setup/SKILL.md';
 
 function reconcileCodexOnboarding(pluginRoot: string, enabled: boolean): void {
   const manifestDir = join(pluginRoot, '.codex-plugin');

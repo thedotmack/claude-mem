@@ -112,7 +112,7 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
     try {
       const ready = await runChecker('--wait', '3');
       expect(ready.status).toBe(0);
-      expect(ready.stdout).toContain('Codex-Mem recall readiness — Ready.');
+      expect(ready.stdout).toContain('Claude-Mem recall readiness — Ready.');
       expect(requests.filter(url => url.pathname === '/api/context/inject').at(-1)?.searchParams.has('platformSource')).toBe(false);
       expect(requests.some(url => url.searchParams.get('offset') === '50')).toBe(true);
     } finally {

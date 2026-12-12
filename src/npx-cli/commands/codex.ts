@@ -17,7 +17,7 @@ export function codexStartupCard(columns: number, rows: number, color: boolean):
       lines.push(color ? `\x1b[38;2;216;100;65m${line}\x1b[0m` : line);
     }
   }
-  lines.push('Codex-Mem');
+  lines.push('Claude-Mem');
   return lines.join('\n');
 }
 

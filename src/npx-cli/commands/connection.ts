@@ -121,7 +121,7 @@ async function readCodexStartupPreview(checkoutProjects: string[], file: string,
 
 /** During worker/CLI version skew, require explicit matching attribution from every listing. */
 async function readCodexLegacyReceipt(project: string, since: number, contentSessionId?: string): Promise<Receipt> {
-  const scope = new URLSearchParams({ project, platformSource: 'codex', limit: '10' });
+  const scope = new URLSearchParams({ project, platformSource: 'codex' });
   if (contentSessionId) scope.set('contentSessionId', contentSessionId);
   const matches = (row: ListingRow) => row.project === project && row.platform_source === 'codex'
     && typeof row.content_session_id === 'string' && row.content_session_id.length > 0
@@ -210,13 +210,13 @@ export async function runConnectionCommand(args: string[]): Promise<void> {
 
       recallReadiness = await checkRecallReadiness(fileObservation, context.allProjects, values.file, values.fact, root);
       if (!values.json && recallReadiness !== previous) {
-        console.log(`Codex-Mem recall readiness — ${RECALL_LABELS[recallReadiness]}`);
+        console.log(`Claude-Mem recall readiness — ${RECALL_LABELS[recallReadiness]}`);
         previous = recallReadiness;
       }
       if (recallReadiness === RECALL_READINESS.ready || waitSeconds === 0) break;
       const remaining = deadline - performance.now();
       if (remaining <= 0) {
-        if (!values.json) console.log('Codex-Mem recall readiness check timed out. You can run it again after the capture turn ends.');
+        if (!values.json) console.log('Claude-Mem recall readiness check timed out. You can run it again after the capture turn ends.');
         process.exitCode = 2;
         break;
       }

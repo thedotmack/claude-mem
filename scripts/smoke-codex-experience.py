@@ -17,6 +17,9 @@ import time
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 CLI = REPO / "dist/npx-cli/index.js"
+# This whole script takes 1 to 5 seconds on the CI runners, so one wait for Codex to
+# answer that lasts this long is stuck, not slow.
+CODEX_WAIT_SECONDS = 20
 
 
 def stop_child(child):
@@ -44,7 +47,7 @@ def run_terminal(cwd, env):
         ready_markers = (b"OpenAI Codex", b"Sign in with ChatGPT", b"Welcome to Codex")
         answered = 0
         try:
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + CODEX_WAIT_SECONDS
             while time.monotonic() < deadline:
                 if not select.select([master], [], [], .25)[0]:
                     continue
@@ -63,11 +66,11 @@ def run_terminal(cwd, env):
         finally:
             stop_child(child)
             os.close(master)
-    if b"Codex-Mem" not in output or b"\x1b[38;2;216;100;65m" not in output:
-        raise RuntimeError("Codex-Mem did not render the shared brand mark in an interactive terminal")
+    if b"Claude-Mem" not in output or b"\x1b[38;2;216;100;65m" not in output:
+        raise RuntimeError("Claude-Mem did not render the shared brand mark in an interactive terminal")
     if not any(marker in output for marker in ready_markers):
         raise RuntimeError("The actual Codex terminal did not open after the startup card")
-    print("PASS: Codex-Mem banner and Codex rendered in the same terminal")
+    print("PASS: Claude-Mem banner and Codex rendered in the same terminal")
 
 
 def read_onboarding(binary, env):
@@ -85,7 +88,7 @@ def read_onboarding(binary, env):
             server.stdin.flush()
             if request_id is None:
                 return None
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + CODEX_WAIT_SECONDS
             while time.monotonic() < deadline:
                 while b"\n" in buffer:
                     line, _, tail = buffer.partition(b"\n")
@@ -150,11 +153,11 @@ def main():
             raise RuntimeError(f"The installed plugin could not run its receipt checker: {invalid_request.stderr}")
         plugin = read_onboarding(binary, env)
         onboarding = plugin.get("onboardingSkill") or {}
-        if not onboarding.get("enabled") or not onboarding.get("name", "").endswith(":codex-mem-setup"):
+        if not onboarding.get("enabled") or not onboarding.get("name", "").endswith(":codex-setup"):
             raise RuntimeError("Codex did not resolve the Desktop onboarding entry point")
         interface = plugin["summary"]["interface"]
-        if interface.get("displayName") != "Codex-Mem":
-            raise RuntimeError("Codex did not resolve the Codex-Mem display name")
+        if interface.get("displayName") != "claude-mem":
+            raise RuntimeError("Codex did not resolve the Claude-Mem display name")
         if not all(pathlib.Path(interface.get(field) or "").name == "claude-mem-logo-stylized.png"
                    for field in ("logo", "composerIcon")):
             raise RuntimeError("Codex did not resolve the branded plugin assets")
