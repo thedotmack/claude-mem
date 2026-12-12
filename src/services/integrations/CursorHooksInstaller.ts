@@ -1,7 +1,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, unlinkSync, mkdirSync, statSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, unlinkSync, mkdirSync, statSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
@@ -441,7 +441,11 @@ export async function handleCursorContextCommand(action: string | undefined): Pr
         console.error('Claude-Mem does not track this folder.');
         return 1;
       }
-      if ((registered && !owned) || (existsSync(rule) && !owned)) {
+      const staleRegistration = registered && !owned && !existsSync(registered.workspacePath);
+      const movedRule = staleRegistration && existsSync(rule) && !lstatSync(rule).isSymbolicLink()
+        && lstatSync(rule).isFile()
+        && readFileSync(rule, 'utf8').startsWith('---\nalwaysApply: true\ndescription: "Claude-mem context from past sessions (auto-updated)"\n');
+      if ((registered && !owned && !staleRegistration) || (existsSync(rule) && !owned && !movedRule)) {
         console.error('Cursor project recall would replace an existing rule or another checkout registration.');
         return 1;
       }
