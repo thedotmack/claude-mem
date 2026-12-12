@@ -38,6 +38,32 @@ describe('auto refresh reads what is due off the event loop (#7003)', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  for (const needed of [true, false]) {
+    it(`does not start a scheduled job or write status if refresh is disabled during the read (needed=${needed})`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-offthread-'));
+      try {
+        const jobs: Array<{ needs: any }> = [];
+        let enabled = true;
+        let releaseRead!: (value: ReturnType<typeof due>) => void;
+        const read = new Promise<ReturnType<typeof due>>(resolve => { releaseRead = resolve; });
+        let reads = 0;
+        const worker = new AutoRefreshWorker({
+          localDeviceId: () => '', dir, openDatabase: neverOpen, enabled: () => enabled,
+          readNeedsOffThread: () => { reads += 1; return read; },
+          now: () => NOW, runJob: okJob(jobs),
+        });
+        const checking = worker.check();
+        expect(reads).toBe(1);
+        enabled = false;
+        releaseRead(due(needed));
+        const result = await checking;
+        expect(jobs).toHaveLength(0);
+        expect(worker.status()).toBeNull();
+        expect(result).toBe('disabled');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  }
+
   it('a check that is still reading is not a second run: the next check returns "reading"', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-offthread-'));
     try {

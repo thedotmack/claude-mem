@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import vm from 'node:vm';
 import { isDeepStrictEqual } from 'node:util';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { allowScriptsMap } from './postinstall-allowlist.js';
 import { refusedEventsHooked } from './code-mode-refused-events.js';
@@ -45,6 +46,25 @@ const POSTHOG_OPTIONAL_IMPORTS = ['@opentelemetry/api'];
 // bundle. Bun and Node symbolicate stack traces against the adjacent .map, so a
 // worker crash names the real symbol instead of a two-letter minified id.
 const SOURCEMAP_OPTS = { sourcemap: true, sourcesContent: false };
+
+// Bundles that inline Zod must keep its MIT copyright and permission notice
+// with the distributed copy (#7133). The notice is read from the resolved
+// zod package so the version and text stay in sync; a missing LICENSE fails
+// the build instead of shipping without it.
+function buildZodLicenseBanner() {
+  const require = createRequire(import.meta.url);
+  const zodPkgPath = require.resolve('zod/package.json');
+  const zodManifest = JSON.parse(fs.readFileSync(zodPkgPath, 'utf-8'));
+  const zodLicense = fs.readFileSync(path.join(path.dirname(zodPkgPath), 'LICENSE'), 'utf-8').trim();
+  return [
+    '/*!',
+    ` * This file bundles code from Zod v${zodManifest.version} (https://zod.dev),`,
+    ' * distributed under the MIT License below:',
+    ' *',
+    ...zodLicense.split('\n').map((line) => (line.length > 0 ? ` * ${line}` : ' *')),
+    ' */',
+  ].join('\n');
+}
 
 // A bundle must parse and must not carry an absolute build path. esbuild emits a
 // closed, self-consistent module graph and we now ship it verbatim, so either
@@ -307,7 +327,6 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         // no trailingCommand is needed (it is ignored for this host).
         host: 'mcp', requireFile: 'mcp-server.cjs',
         notFoundMessage: 'claude-mem: mcp server not found',
-        mcpExtraCandidates: ['$PWD/plugin', '$PWD'],
         mcpExtraCacheRoots: [
           '$HOME/.codex/plugins/cache/claude-mem-local/claude-mem',
           '$HOME/.codex/plugins/cache/thedotmack/claude-mem',
@@ -907,6 +926,8 @@ async function buildHooks() {
       outfile: REQUEST_GROUPS_CLI,
       logLevel: 'error',
       external: ['bun:sqlite'],
+      // The bundle inlines Zod; MIT requires its notice with the shipped code (#7133).
+      banner: { js: buildZodLicenseBanner() },
       // The `judge` command can call Drex, which names this version on every call.
       define: { '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
     });
