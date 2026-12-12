@@ -10,8 +10,8 @@ import {
   sweepStaleAppServerWorkdirs,
   CODEX_ISOLATION_UNATTESTED_CODE,
   CODEX_NO_AGENT_MESSAGE_CODE,
-  CODEX_SETUP_REQUIRED_CODE,
 } from '../../src/services/worker/CodexAppServerClient.js';
+import { CODEX_LOGIN_REQUIRED_CODE } from '../../src/services/worker/provider-errors.js';
 import { CodexProvider } from '../../src/services/worker/CodexProvider.js';
 import { CodexAppServerPool } from '../../src/services/worker/CodexAppServerPool.js';
 import { logger } from '../../src/utils/logger.js';
@@ -313,7 +313,7 @@ for (const otherAuth of [
     try {
       const error = await client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
         prompt: 'Summarize.', timeoutMs: 5000 }).then(() => null, error => error);
-      expect(error).toHaveProperty('code', CODEX_SETUP_REQUIRED_CODE);
+      expect(error).toHaveProperty('code', CODEX_LOGIN_REQUIRED_CODE);
       expect(readTrace(fake.trace)).toHaveLength(0);
     } finally {
       await client.close(); rmSync(fake.root, { recursive: true, force: true });

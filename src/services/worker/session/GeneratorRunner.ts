@@ -59,6 +59,7 @@ function scopeContextOf(session: ActiveSession): ProviderScopeContext {
 import {
   CmemAllowanceExhaustedError,
   CODEX_COOLDOWN_REFUSAL_CODE,
+  CODEX_LOGIN_REQUIRED_CODE,
   DEADLINE_EXCEEDED_CODE,
   PAID_SEND_BUDGET_EXHAUSTED_CODE,
   isClassified,
@@ -267,7 +268,7 @@ export async function startGeneratorWithProvider(
         });
         return;
       }
-      // The same shape for Codex: a missing CLI or ChatGPT login, or a model,
+      // The same shape for Codex: a missing CLI, or a model,
       // effort or isolation Codex refuses, fails every retry the same way, so
       // the buffered work waits behind the codex_cli gate instead of being
       // finalized. Unlike a Claude setup failure it is booked in observer-health
@@ -276,11 +277,18 @@ export async function startGeneratorWithProvider(
       // booking it again would restart the recheck window and count one outage
       // many times.
       if (provider === 'codex' && isClassified(error) && error.kind === 'setup_required') {
-        skipGeneratorExitFinalization = true;
-        session.pausedReason = 'setup_required';
+        const loginRequired = error.code === CODEX_LOGIN_REQUIRED_CODE;
+        if (loginRequired) {
+          // Keep the local setup diagnostic and its five-minute recheck, but
+          // use the normal auth exit to discard inputs and preserve receipts.
+          session.abortReason = `auth:${CODEX_LOGIN_REQUIRED_CODE}`;
+        } else {
+          skipGeneratorExitFinalization = true;
+          session.pausedReason = 'setup_required';
+        }
         if (disableResume) session.recoveryFailureReason = 'setup_required';
         if (error.code !== CODEX_COOLDOWN_REFUSAL_CODE) {
-          recordCodexCliSetupRequired(error.message, error.action);
+          recordCodexCliSetupRequired(error.message, error.action, loginRequired);
           recordObserverFailure(provider, {
             message: error.message,
             kind: error.kind,

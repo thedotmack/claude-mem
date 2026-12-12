@@ -1,3 +1,4 @@
+import { CODEX_LOGIN_REQUIRED_CODE } from './provider-errors.js';
 import type { ObserverUsageSample } from './observer-usage.js';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
@@ -236,8 +237,8 @@ function resolveNativeCodexHome(explicitHome?: string): string {
  */
 export const CODEX_SETUP_REQUIRED_CODE = 'codex_setup_required';
 
-function codexSetupError(message: string): Error {
-  return Object.assign(new Error(message), { code: CODEX_SETUP_REQUIRED_CODE });
+function codexSetupError(message: string, code = CODEX_SETUP_REQUIRED_CODE): Error {
+  return Object.assign(new Error(message), { code });
 }
 
 /** Codex infers ChatGPT for legacy token files whose optional auth_mode is absent or null. */
@@ -478,7 +479,11 @@ function requireCodexChatGptLogin(nativeCodexHome: string): string {
   try {
     authStat = statSync(nativeAuth);
   } catch (error) {
-    throw codexSetupError(`No Codex ChatGPT login at ${nativeAuth} (run \`codex login\`): ${error instanceof Error ? error.message : String(error)}`);
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    throw codexSetupError(
+      `No Codex ChatGPT login at ${nativeAuth} (run \`codex login\`): ${error instanceof Error ? error.message : String(error)}`,
+      missing ? CODEX_LOGIN_REQUIRED_CODE : CODEX_SETUP_REQUIRED_CODE,
+    );
   }
   if (!authStat.isFile()) throw codexSetupError(`Codex ChatGPT auth is not a file: ${nativeAuth}`);
   if (process.platform !== 'win32') {
@@ -496,7 +501,7 @@ function requireCodexChatGptLogin(nativeCodexHome: string): string {
     throw codexSetupError(`Cannot read Codex ChatGPT auth: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!hasChatGptAuth(auth)) {
-    throw codexSetupError('claude-mem requires Codex CLI to be logged in with ChatGPT, not an API key');
+    throw codexSetupError('claude-mem requires Codex CLI to be logged in with ChatGPT, not an API key', CODEX_LOGIN_REQUIRED_CODE);
   }
   return nativeAuth;
 }
