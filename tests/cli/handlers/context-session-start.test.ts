@@ -34,6 +34,7 @@ import { queryObservationsMulti, querySummariesMulti } from '../../../src/servic
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { ServerClient } from '../../../src/services/hooks/server-client.js';
 import * as rulesImport from '../../../src/shared/claude-code-rules-import.js';
+import * as cursorContextGate from '../../../src/shared/cursor-context-gate.js';
 import { normalizePlatformSource } from '../../../src/shared/platform-source.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
@@ -667,7 +668,8 @@ describe('contextHandler SessionStart path', () => {
       rulesInjectMode = mode;
       for (const platform of hosts) {
         for (const extra of [{}, { sessionSource: 'compact' }, { contextRestarted: true }]) {
-          expect(await sessionStart({ platform, ...extra })).toEqual({ urls: [plainUrl(platform)], context: 'context from worker' });
+          // Cursor gets the block once per chat, so every case is its own.
+          expect(await sessionStart({ platform, sessionId: crypto.randomUUID(), ...extra })).toEqual({ urls: [plainUrl(platform)], context: 'context from worker' });
         }
       }
     });
@@ -685,6 +687,18 @@ describe('contextHandler SessionStart path', () => {
         expect((await sessionStart({ platform: 'codex' })).context).toContain('cached block');
       } finally {
         removeContextCache(keys);
+      }
+    });
+
+    it('asks for no rules where a Cursor rule file already holds them', async () => {
+      rulesInjectMode = 'smart';
+      const ruleFile = spyOn(cursorContextGate, 'cursorRuleHoldsTimeline').mockReturnValue(true);
+      try {
+        expect((await sessionStart({ platform: 'cursor', sessionId: crypto.randomUUID() })).urls).toEqual([plainUrl('cursor') + '&omitSavedRules=true']);
+        ruleFile.mockReturnValue(false);
+        expect((await sessionStart({ platform: 'cursor', sessionId: crypto.randomUUID() })).urls[0]).toContain('checkoutProject=');
+      } finally {
+        ruleFile.mockRestore();
       }
     });
 

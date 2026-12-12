@@ -639,8 +639,11 @@ export const contextHandler: EventHandler = {
     // Standing rules (CLAUDE_MEM_RULES_INJECT_MODE=smart) are chosen for this
     // session too, so they come from the worker as well. Claude Code that
     // already loads them asks for a block without them, as the cached one is.
+    // So does a Cursor checkout whose rule file holds them with the timeline:
+    // this block is dropped below, and its rules must not count as received.
     const rulesAreSent = !serverRuntime && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart';
-    const asksForRules = rulesAreSent && !hostLoadsSavedRules(input);
+    const asksForRules = rulesAreSent && !hostLoadsSavedRules(input)
+      && !(input.platform === 'cursor' && cursorRuleHoldsTimeline(context.primary, cwd));
     const answeredLive = showLastMessage || asksForRules;
 
     // Precomputed SessionStart context (liveness plan, Phase 6): the worker

@@ -111,8 +111,6 @@ export function recordSessionPrompt(input: NormalizedHookInput): Promise<HookRes
 
 const PRIVATE_TAG = /<private\b/i;
 
-/** Their prompt hook has no way to show a model anything, so rules sent there would count as received and never be seen. */
-const HOSTS_WITHOUT_PROMPT_CONTEXT = new Set(['cursor', 'windsurf']);
 
 /** What /api/context/rules matches saved rules against. */
 interface SavedRulesQuery {
@@ -455,8 +453,8 @@ const sessionInit = {
     }
 
     // The transcript watcher records prompts without showing anything to a
-    // model, so it must not use up the session's rules.
-    if (!requireRecordedPrompt && prompt !== '[media prompt]' && !HOSTS_WITHOUT_PROMPT_CONTEXT.has(input.platform ?? '')
+    // model, and Windsurf's hook cannot, so neither may use up the session's rules.
+    if (!requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
         && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart' && !hostLoadsSavedRules(input, dependencies.readHookEnvironment())) {
       const rules = await fetchMatchingRules({
         q: stripMemoryTags(prompt),
