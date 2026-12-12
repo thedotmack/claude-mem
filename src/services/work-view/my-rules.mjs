@@ -4,7 +4,7 @@
 // project, one task per rule ("Rule: <ruleId>"). Rows are append-only and the
 // latest write wins, so they sync like any other work state. No new table.
 import { createHash } from 'node:crypto';
-import { filePatterns, ruleActionKey } from './rule-files.mjs';
+import { filePatterns } from './rule-files.mjs';
 
 export const MY_RULES_LIST = 'my-rules';
 export const RULE_TASK_PREFIX = 'Rule: ';
@@ -32,21 +32,6 @@ export function sameRuleScope(a, b) {
 // Bind it to both original actions and their scope. An edit invalidates it.
 export function ruleMergePair(left, right) {
   return [left, right].map(rule => ruleIdForPreference(rule.then, rule)).sort().join(':');
-}
-
-const standingIntent = /以后|今后|往后|每次|一律|始终|记住|默认|长期|所有项目|统一要求|\b(?:always|never|remember|every time|from now on|by default)\b/i;
-
-// Apply this only to new local candidates. Legacy rows without an evidence
-// schema, restored decisions and hosted setup snapshots retain their contract.
-function unsupportedSuggestion(rule) {
-  if (!rule.quotes.length) return true;
-  // Explaining a plan and waiting for permission are different commitments.
-  // Do not promote a model-added approval step without words to support it.
-  const gate = /(?:等|待|经|得到|获得)(?:我|用户|本人|人工|我的|用户的)?(?:确认|批准|同意|许可)|(?:确认|批准|同意)后再|\b(?:wait for (?:my |user )?(?:approval|confirmation|permission)|ask (?:me )?before|require (?:my )?approval)\b/i;
-  const consent = /确认|批准|同意|许可|先问|问我|点头|授权|\b(?:ask|approv\w*|confirm\w*|permission|consent)\b/i;
-  if (gate.test(rule.then) && !rule.quotes.some(item => consent.test(item.quote))) return true;
-  if (rule.timesSeen > 1 || rule.kind === 'correction') return false;
-  return !rule.quotes.some(item => standingIntent.test(item.quote));
 }
 
 export const isMyRulesList = (name) => name === MY_RULES_LIST;
@@ -91,20 +76,18 @@ function parseQuoteLines(value, kind) {
 /** A rule's scope as one id: "everywhere", or "<tier>:<name>". */
 export const ruleScopeId = (tier, name) => tier === 'everywhere' ? 'everywhere' : `${tier}:${name}`;
 
-function suggestionsFromStory(story, evidenceChecked) {
+function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
   return preferences.filter((preference) => {
     if (!text(preference?.preference)) return false;
-    const tier = preference.scopeTier ?? 'everywhere';
+    // Saved before suggestions had a scope: it stays everywhere, with its trigger as written.
+    if (preference.scopeTier === undefined) return true;
+    const tier = preference.scopeTier;
     if (!RULE_SCOPE_TIERS.includes(tier) || (tier !== 'everywhere' && !text(preference.scopeName))) return false;
     const patterns = filePatterns(text(preference.when));
     return !patterns || (tier === 'project' && patterns.length > 0);
   }).map((preference) => {
     const ruleId = ruleIdForPreference(preference.preference, preference);
-    // A legacy shared snapshot without a write date can contain only the
-    // decision text. Current writers always verify and date their evidence.
-    const legacy = !story.writtenAt && !preference.quotes?.length;
-    if (!legacy && preference.supportCount != null && story.source !== 'hosted-intent') evidenceChecked.add(ruleId);
     const originalQuotes = (Array.isArray(preference.quotes) ? preference.quotes : []).filter((quote) => text(quote?.quote));
     // Cloud already validates its quote budget; retain that evidence in full in the setup snapshot.
     const quotes = (story.source === 'hosted-intent' ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES))
@@ -128,8 +111,7 @@ function suggestionsFromStory(story, evidenceChecked) {
 
 /** Story suggestions with the saved my-rules rows laid over them; owner-written rules added. */
 export function buildRules(state, ledger) {
-  const evidenceChecked = new Set();
-  const storySuggestions = suggestionsFromStory(ledger?.story, evidenceChecked);
+  const storySuggestions = suggestionsFromStory(ledger?.story);
   const rules = new Map();
   // Every row saves the whole rule. Two computers with different home folders save under different
   // projects, so after sync one rule can sit in several lists: apply them oldest first, the latest wins.
@@ -150,20 +132,20 @@ export function buildRules(state, ledger) {
       const same = sameRuleScope(rule, {
         scopeTier: saved.scope_tier ?? 'everywhere', scopeName: saved.scope_name, when: saved.when,
       });
+      // The owner already decided these exact words for everywhere and always, so a narrower copy is not a new question.
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? 'everywhere') === 'everywhere' && !text(saved.when)) continue;
       if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
-      else if (!same && rule.ruleId === legacyId && saved.then === rule.then) {
-        // A scoped legacy decision already occupies the global text hash.
+      else if (!same && saved.status === 'dismissed' && rule.ruleId === legacyId && saved.then === rule.then) {
+        // A rejection in one scope already occupies the global text hash. Any other saved row there is this very
+        // suggestion, approved with a scope or trigger the owner gave it, so it stays decided.
         rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
-        if (evidenceChecked.has(legacyId)) evidenceChecked.add(rule.ruleId);
       }
     }
     rules.set(rule.ruleId, rule);
   }
-  const savedRuleIds = new Set();
   for (const task of ruleTasks) {
     const fields = task.fields;
     const ruleId = text(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
-    savedRuleIds.add(ruleId);
     const base = rules.get(ruleId) ?? {
       ruleId, scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: '', setBy: 'owner', status: 'on',
       kind: 'directive', source: 'you', timesSeen: 1, latestAt: null, quotes: [], replacedBy: null, replacedAt: null, savedAt: null,
@@ -192,12 +174,6 @@ export function buildRules(state, ledger) {
       savedAt: task.updatedAt,
     });
   }
-
-  // Restored suggestions are explicit decisions, even after the original story expired.
-  for (const [id, rule] of rules) {
-    if (!savedRuleIds.has(id) && evidenceChecked.has(id) && unsupportedSuggestion(rule)) rules.delete(id);
-  }
-
   // An owner-written rule that was taken back (dismissed) is gone, not "rejected".
   const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === 'owner' && rule.status === 'dismissed'));
   const scopes = new Map([['everywhere', { id: 'everywhere', tier: 'everywhere', name: 'Everywhere' }]]);

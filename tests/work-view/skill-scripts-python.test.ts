@@ -252,6 +252,14 @@ describe('save_goals.py: focus areas, asks and rules', () => {
     }
   }));
 
+  it('saves a rule from before rules had a scope exactly as it was', () => withDir((dir) => {
+    const when = 'files: are renamed, moved or deleted, ' + 'or anything else in the repository changes its path '.repeat(5);
+    const result = dryRun(dir, { ...answer, rules: [{ ...answer.rules[0], when }] });
+    expect(result.stderr.toString()).toBe('');
+    expect(JSON.parse(result.stdout.toString()).rules[0]).toMatchObject({ when: when.trim() });
+    expect(JSON.parse(result.stdout.toString()).rules[0].scopeTier).toBeUndefined();
+  }));
+
   it('cannot use a quote from another project in the same minute', () => withDir((dir) => {
     writeFileSync(join(dir, 'owner-prompts.md'), PROMPTS + '\n## 2026-10-21 09:00 · codex · other\nsession `b`\n\nAlways run checks.\n');
     const run = (scopeName: string) => dryRun(dir, { rules: [{ ...answer.rules[0], scopeTier: 'project', scopeName }] });

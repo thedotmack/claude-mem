@@ -44,7 +44,7 @@ First save the focus areas already in My Focus, so the map can say which of them
 python3 "${CLAUDE_SKILL_DIR}/scripts/save_goals.py" --print-focus-areas > "<folder>/focus-areas.json"
 ```
 
-Then save the rules the owner rejected in My Rules, so you can respect each decision in its original scope:
+Then save the rules the owner rejected in My Rules, so no rule written here proposes one of them again:
 
 ```bash
 bun "${CLAUDE_SKILL_DIR}/../request-progress/scripts/request-groups.mjs" dismissed-rules > "<folder>/dismissed-rules.json"
@@ -75,7 +75,11 @@ bun "${CLAUDE_SKILL_DIR}/../request-progress/scripts/request-groups.mjs" dismiss
 >
 > Choose the narrowest scope supported by the quoted prompts. Use `scopeTier: "everywhere"` only for a general preference, with no `scopeName`. For `"project"`, copy the exact project key from the supporting prompt header into `scopeName`. For `"situation"`, name the recurring activity in `scopeName`. Use `when` for the trigger or an empty string for always. A file condition requires project scope and exactly the form `when="files: src/foo/**, tests/*.ts"` with comma-separated repo-relative patterns and no natural-language suffix. Never invent a project, path or glob. If the scope is unclear, omit the rule.
 >
-> `<folder>/dismissed-rules.json` lists rejected rules in `dismissedRules` and on/off decisions in `activeRules`. A plain dismissal string is unconditional and applies everywhere. For objects, compare the scope tier, name and condition together. Within the same scope and trigger, never re-propose a rejection or duplicate an active or other-source rule, even reworded. Keep independent evidence from other projects or triggers separate. Preserve existing owner decisions.
+> `<folder>/dismissed-rules.json` lists, under `dismissedRules`, the rules the owner rejected in My Rules. Never write one of them as a rule again, in any wording: a rule that says the same thing reworded, narrowed, widened or merged into another is that rejected rule. Leave it out. A plain string was rejected everywhere, so it covers every project and every trigger. An object was rejected in its own scope and trigger (`scopeTier`, `scopeName`, `when`): only a rule with its own quotes from another project or trigger is a different rule.
+>
+> The same file lists the rules already on or off under `activeRules`. Never write a rule that says one of them again in the same scope and trigger, in any wording.
+>
+> Never add an approval step the quotes do not ask for: "explain the plan" is not "wait for my approval".
 >
 > `<folder>/focus-areas.json` lists the focus areas already saved. For each focus area you write, judge whether it is one of those, whatever its name, and set `matches` to that area's `focusAreaId`, or to `null` when none is. Two of your areas never match the same saved area. Never match by name alone.
 >
@@ -107,8 +111,8 @@ When Goals were saved before (the saved `owner-goals.json`, or `work_state_read`
 
 - put each new statement through the three tests, in order; re-rank focus areas by recency × repetition × intensity, add new focus areas, asks and rules, and drop what the new prompts show is done or replaced;
 - keep each kept item's `title` exactly as it was, so the requests already linked to it stay linked; a goal that really changed gets a new title;
-- keep each retained rule's `scopeTier`, `scopeName`, `when`, `then` and supporting quotes exactly as they were, so the owner's decisions on it in My Rules stay attached;
-- respect rejections within their own scope and trigger as in step 2;
+- keep each kept rule's `when` and `then` exactly as they were, so the owner's decisions on it in My Rules stay attached, and its `scopeTier`, `scopeName` and quotes too (a rule saved without a scope stays without one);
+- never add a rule that `dismissed-rules.json` lists, in any wording (see step 2);
 - keep each kept focus area's `matches`, and set it for new ones from `focus-areas.json`;
 - add new quotes (newest first, two to four per item) copied exactly from `new-owner-prompts.md`, keep the older quotes as they are, and update `latest_at`, `times_asked` and `human_summary`.
 

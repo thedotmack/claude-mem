@@ -1,5 +1,7 @@
 // "files:" is reserved. A malformed file condition must never become a keyword
 // match or a standing instruction. Patterns are relative to the checkout.
+// My Rules keeps a condition to 300 characters (WorkViewRoutes ruleBody), so no pattern is
+// longer than that, and 12 paths of about 25 characters fill one.
 export function filePatterns(when) {
   const match = /^files\s*[:：](.*)$/is.exec(when.trim());
   if (!match) return null;

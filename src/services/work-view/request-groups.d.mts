@@ -143,7 +143,9 @@ export interface ActiveRuleSummary {
   status: 'on' | 'off';
 }
 export interface ValidatedStory { mergeSuggestions?: Array<Omit<PreferenceRule, 'then'> & { left: string; right: string }>; narrative: string; preferences: StoryPreference[] }
-export function validateStory(story: any, previousPreferences?: StoryPreference[]): ValidatedStory;
+/** A story preference left out, with why. keptSaved: the suggestion already saved under these words stays. */
+export interface RefusedStoryPreference { preference: string; reason: string; keptSaved: boolean }
+export function validateStory(story: any, previousPreferences?: StoryPreference[], refused?: RefusedStoryPreference[]): ValidatedStory;
 export function trimStoryPreferences(story: any, coercedFields?: Set<string>, droppedPreferences?: Set<string>): any;
 export interface StoryPart { part: string; chars: number; words: number; budgetChars: number; budgetWords: number; overBudgetChars: number }
 export interface StoryInput {

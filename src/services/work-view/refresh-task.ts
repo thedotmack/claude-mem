@@ -24,7 +24,7 @@ import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
-import { activeRuleStatements, dismissedRuleStatements, FOCUS_BATCH, groupingInput, preferenceRule, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type ActiveRuleSummary, type DismissedRule, type PreferenceRule, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
+import { activeRuleStatements, dismissedRuleStatements, FOCUS_BATCH, groupingInput, preferenceRule, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type ActiveRuleSummary, type DismissedRule, type RefusedStoryPreference, type PreferenceRule, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
 import { OWNER_REFRESH_REASON } from './auto-refresh-worker.mjs';
 import { FOCUS_AUTO_PLACE_THRESHOLD, judgeFocusBatch, placesAlone, type FocusJudge, type FocusJudgement } from './focus-judge.mjs';
 import { isWithdrawnArea, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, ownerGoalsSaveKey, PROPOSAL_KINDS, readFocusAreas, routerFocusRows, type FocusArea, type RouterFocusBody } from './my-focus.mjs';
@@ -1343,6 +1343,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         let previous: { narrative: string; preferences: any[] } | null = null;
         let remaining = storyInput.reviews as any[];
         let parts = 0, storyPreferencesTrimmed = 0, storyPreferencesDropped = 0;
+        const storyPreferencesRefused: RefusedStoryPreference[] = [];
         while (remaining.length) {
           const batch = packStoryBatch(remaining, previous);
           remaining = remaining.slice(batch.length);
@@ -1354,8 +1355,10 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             await step('story', storyQuestion(input), async (answer, retry) => {
               const trimmed = new Set<string>(), dropped = new Set<string>();
               if (retry) answer = trimStoryPreferences(answer, trimmed, dropped);
-              const checked = validateStory(answer, input.previousStory?.preferences);
+              const refused: RefusedStoryPreference[] = [];
+              const checked = validateStory(answer, input.previousStory?.preferences, refused);
               const saved = last ? cli(['record-story'], checked, { now: storyReadAt }) : (previous = checked);
+              storyPreferencesRefused.push(...refused, ...(last ? (saved as { refusedPreferences?: RefusedStoryPreference[] }).refusedPreferences ?? [] : []));
               storyPreferencesTrimmed += trimmed.size;
               storyPreferencesDropped += dropped.size;
               return saved;
@@ -1365,6 +1368,13 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         }
         const storyNotes = [...(storyPreferencesTrimmed ? [`${storyPreferencesTrimmed} story preferences trimmed after retry`] : []),
           ...(storyPreferencesDropped ? [`${storyPreferencesDropped} weakest story preferences dropped after retry`] : [])];
+        const leftOut = storyPreferencesRefused.filter(refusal => !refusal.keptSaved);
+        if (leftOut.length) {
+          const reasons = new Map<string, number>();
+          for (const { reason: why } of leftOut) reasons.set(why, (reasons.get(why) ?? 0) + 1);
+          storyNotes.push(`${leftOut.length} new rule suggestions left out: ${[...reasons].map(([why, count]) => `${why} (${count})`).join(', ')}`);
+          logger.warn('WORKER', 'Work view refresh left out new rule suggestions the owner\'s prompts do not support', { suggestions: leftOut.map(refusal => `${refusal.preference}: ${refusal.reason}`).join('; ') });
+        }
         done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyNotes.length ? ` (${storyNotes.join(', ')})` : ''}`);
       }
       // Held so focus, sub focuses and the story still ran. When more than one failed, the run's error names each.

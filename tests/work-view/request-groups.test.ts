@@ -5,7 +5,7 @@ import { getProjectContext } from '../../src/utils/project-name.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupIdFor, hasPlaceholderTitle, ledgerSignature, linkBackwards, MAX_READINGS, placeholderTitleFromAsk, readCandidates, readGoals, readLedger, refreshNeeds, runCli, shownGroupIds, storyChaptersToMerge, storyParts, textTarget, trimStoryPreferences, validateProgress, validateStory, validateSubFocusAnswer, validateTitleAnswer } from '../../src/services/work-view/request-groups.mjs';
+import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupIdFor, hasPlaceholderTitle, ledgerSignature, linkBackwards, MAX_READINGS, placeholderTitleFromAsk, readCandidates, readGoals, readLedger, refreshNeeds, runCli, shownGroupIds, storyChaptersToMerge, storyParts, textTarget, trimStoryPreferences, validateProgress, validateStory, validateSubFocusAnswer, validateTitleAnswer, type RefusedStoryPreference } from '../../src/services/work-view/request-groups.mjs';
 import { readFocus, readFocusAreas } from '../../src/services/work-view/data-source.mjs';
 import { focusAreaRowFields, placementRowFields, routerFocusRows, subFocusPlacementRowFields, type RouterFocusBody } from '../../src/services/work-view/my-focus.mjs';
 import { buildHumanRequests } from '../../src/services/work-view/request-projection.mjs';
@@ -112,10 +112,23 @@ describe('overall requests and progress reviews', () => {
       quotes: [{ quote: 'Always run checks in ' + name, at: null }] }));
     const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, prior).preferences;
     expect(check(project('beta'), project('alpha'))).toEqual([prior[1], prior[0]]);
+    // A repeat that does not say which of the two it means leaves both as they were saved.
     expect(check({ preference }, { preference, quotes: prior[0].quotes }, { preference, scopeName: 'alpha' },
       { preference, scopeTier: 'project' }, { preference, scopeTier: 'project', scopeName: 'alpha' },
-      { ...project('alpha'), when: 'files: tests/**' }, { ...project('alpha'), quotes: prior[1].quotes }, project('gamma'), { preference: 'No evidence.' })).toEqual([]);
+      { ...project('alpha'), when: 'files: tests/**' }, { ...project('alpha'), quotes: prior[1].quotes }, project('gamma'), { preference: 'No evidence.' })).toEqual(prior);
+    const refused: RefusedStoryPreference[] = [];
+    validateStory({ narrative: 'Story.', preferences: [project('gamma'), { preference: 'No evidence.' }] }, prior, refused);
+    expect(refused.map(({ preference, keptSaved }) => [preference, keptSaved])).toEqual([[preference, true], ['No evidence.', false]]);
     expect(validateStory({ narrative: 'Story.', preferences: [{ preference }] }, [prior[0]]).preferences).toEqual([prior[0]]);
+  });
+
+  it('keeps a suggestion saved before scopes or quotes existed, however the answer repeats it', () => {
+    const saved = { preference: 'Write plain words.', kind: 'directive', supportCount: 4, quotes: [{ quote: 'plain words please', at: '2026-10-01T10:00:00Z' }] };
+    const unquoted = { preference: 'Keep it short.', kind: 'directive', supportCount: 2, quotes: [] };
+    const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, [saved, unquoted]).preferences;
+    expect(check(saved, unquoted)).toEqual([saved, unquoted]);
+    expect(check({ ...saved, scopeTier: 'project', scopeName: 'org/web' })).toMatchObject([{ ...saved, scopeName: 'org/web' }]);
+    expect(check({ ...saved, scopeTier: 'project', scopeName: '?' })).toEqual([saved]);
   });
 
   it('a review records the owner\'s move while the next action is theirs, and never on a finished request', () => {
@@ -799,6 +812,61 @@ describe('overall requests and progress reviews', () => {
         { ...preference, scopeTier: 'project', scopeName: 'repo/other' },
         { ...preference, preference: 'Fabricated.', quotes: [{ at, quote: 'Always push to production.' }] }] });
       expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a true quote however its time, case or quote marks were written, and says what it leaves out', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      let printed: any;
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: (output: unknown) => { printed = output; }, localDeviceId: '' });
+      };
+      const said = NOW - 2 * DAY + 123;
+      database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (1, 2, ?, ?)')
+        .run('Écris “simplement”,\n  always. ' + 'pasted '.repeat(6000) + 'And never use jargon.', said);
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      const times = [exact, exact.replace('.123', ''), exact.slice(0, 16) + 'Z', exact.slice(0, 10), '2026-01-01T00:00:00Z', null];
+      const story = (quote: string) => times.map((at, index) => ({ preference: `${quote} ${index}`, scopeTier: 'everywhere', supportCount: 9, quotes: [{ quote, at }] }));
+      for (const quote of ['Écris "simplement", always', 'And never use jargon.', 'écris … never use jargon']) {
+        run(['record-story'], { narrative: 'Working.', preferences: story(quote) });
+        expect(readLedger(dir).story.preferences.map((preference: any) => [preference.supportCount, preference.quotes])).toEqual(times.map(() => [1, [{ quote, at: exact }]]));
+        expect(printed.refusedPreferences).toBeUndefined();
+      }
+      run(['record-story'], { narrative: 'Working.', preferences: [...story('Push straight to main.').slice(0, 2), { preference: 'Unquoted.' }] });
+      expect(readLedger(dir).story.preferences).toEqual([]);
+      expect(printed.refusedPreferences.map((refusal: any) => refusal.reason)).toEqual(['no owner quote', "its quote is not in the owner's prompts", "its quote is not in the owner's prompts"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a quote it cannot check, from a review whose prompts are on another computer', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const ledger = readLedger(dir);
+      const [id] = Object.keys(ledger.progress);
+      const path = join(dir, 'progress', `${id}.json`);
+      const review = JSON.parse(readFileSync(path, 'utf8'));
+      writeFileSync(path, JSON.stringify({ ...review, reviewedConversations: [...review.reviewedConversations, key('elsewhere')] }));
+      const away = { preference: 'Read the notes first.', supportCount: 3, kind: 'directive', quotes: [{ quote: 'read the notes first', at: new Date(NOW - 5 * DAY).toISOString() }] };
+      // A prompt recorded here at that very time, without those words, still settles it.
+      const settled = { ...away, preference: 'Invented.', quotes: [{ quote: 'never said', at: new Date(NOW - 3 * DAY).toISOString() }] };
+      run(['record-story'], { narrative: 'Working.', preferences: [away, settled] });
+      expect(readLedger(dir).story.preferences).toEqual([away]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

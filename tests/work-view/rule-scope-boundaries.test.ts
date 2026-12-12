@@ -70,11 +70,34 @@ describe('rule boundaries and suggestion evidence', () => {
     }
   });
 
-  it('does not infer mandatory approval from a request to explain the plan', () => {
-    const rule = { ...sample, preference: '先列出调色方案，等确认再修改。' };
-    expect(read([{ ...rule, quotes: [{ quote: '说一下配色方案' }] }])).toHaveLength(0);
-    expect(read([{ ...rule, quotes: [{ quote: '选色后等我确认' }] }])).toHaveLength(1);
-    expect(read([{ ...rule, preference: 'Wait for approval.', quotes: [{ quote: 'Explain the plan' }] }])).toHaveLength(0);
+  it('shows every suggestion that has no scope yet, however it was said and in any language', () => {
+    for (const [preference, quote] of [
+      ['Write plain words.', 'write plain words, no jargon please'],
+      ['Do not use emojis.', "don't use emojis anymore"],
+      ['Toujours lancer les tests.', 'il faut toujours lancer les tests'],
+      ['常にテストを実行する。', '今後は必ずテストを先に実行して'],
+      ['항상 테스트를 실행한다.', '앞으로 항상 테스트를 먼저 실행해'],
+      ['Sempre rode os testes.', 'sempre rode os testes daqui pra frente'],
+      ['Всегда запускать тесты.', 'всегда запускай тесты'],
+      ['先列出调色方案，等确认再修改。', '说一下配色方案'],
+      ['Wait for approval.', 'Explain the plan'],
+    ]) {
+      const once = { preference, supportCount: 1, kind: 'directive', quotes: [{ at: '2026-12-10T10:00:00.000Z', quote }] };
+      const { rules } = buildRules(workStateWithRows([]), { story: { writtenAt: '2026-12-12T00:00:00Z', preferences: [once] } });
+      expect(rules).toMatchObject([{ status: 'suggested', then: preference, timesSeen: 1 }]);
+    }
+    // Saved by an older version with no quotes, or with a trigger that only looks like a file condition.
+    expect(read([{ ...sample, quotes: [] }, { ...sample, when: 'files: are renamed' }])).toHaveLength(2);
+  });
+
+  it('does not ask again about words the owner decided for everywhere, or approved with a scope of their own', () => {
+    const [everywhere] = read([sample]);
+    for (const status of ['dismissed', 'on', 'off'] as const) {
+      const row = ruleRowFields({ ...everywhere, setBy: status === 'dismissed' ? 'learned' : 'approved', status });
+      expect(read([sample, scoped('org/a'), { ...sample, when: 'release' }], [row]).map(rule => rule.status)).toEqual([status]);
+    }
+    const narrowed = ruleRowFields({ ...everywhere, setBy: 'approved', status: 'on', scopeTier: 'project', scopeName: 'org/a' });
+    expect(read([sample], [narrowed])).toMatchObject([{ status: 'on', scopeName: 'org/a' }]);
   });
 
   it('does not suppress opposite instructions, numeric changes or different target files', () => {
@@ -88,13 +111,7 @@ describe('rule boundaries and suggestion evidence', () => {
     }
   });
 
-  it('retains explicit standing requests, skips unsupported one-offs and refuses invalid scopes', () => {
-    const once = { ...sample, supportCount: 1 };
-    expect(read([once])).toHaveLength(0);
-    expect(buildRules(workStateWithRows([]), { story: { writtenAt: '2026-12-12T00:00:00Z',
-      preferences: [{ ...sample, quotes: [] }] } }).rules).toHaveLength(0);
-    expect(read([{ ...once, quotes: [{ quote: '以后每次都要验证' }] }])).toHaveLength(1);
-    expect(read([{ ...once, kind: 'correction' }])).toHaveLength(1);
-    expect(read([scoped(''), scoped('demo', 'files: ../api'), { ...sample, when: 'files: src/**' }])).toEqual([]);
+  it('refuses a suggestion whose stated scope is not valid', () => {
+    expect(read([scoped(''), scoped('demo', 'files: ../api'), { ...sample, scopeTier: 'everywhere', when: 'files: src/**' }])).toEqual([]);
   });
 });

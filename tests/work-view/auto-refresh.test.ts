@@ -1560,6 +1560,7 @@ describe('story in parts (#6226)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-story-parts-moved-'));
     const database = storyDatabase(50);
     try {
+      storyQuote(database, 'Always keep parts small.');
       const groupIds = seedMovedReviews(database, dir, 50);
       const LATER = NOW + 60_000;
       let clock = NOW;
@@ -1623,7 +1624,9 @@ describe('story in parts (#6226)', () => {
       seedMovedReviews(database, dir, 4);
       const { asks, ask } = storyAskRecorder();
       const task = storyTask(database, dir, 4);
-      expect(await task.run(ask, 'api')).toBe('4 requests placed, story written.');
+      // The answer's one new suggestion quotes words nobody typed: it is left out, and the run says so.
+      expect(await task.run(ask, 'api')).toBe("4 requests placed, story written (1 new rule suggestions left out: its quote is not in the owner's prompts (1)).");
+      expect(readLedger(dir).story.preferences).toEqual([]);
       expect(asks).toHaveLength(1);
       expect(asks[0].input.reviews).toHaveLength(4);
       expect(task.steps.filter(timing => timing.step === 'story')).toHaveLength(1);

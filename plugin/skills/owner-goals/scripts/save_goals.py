@@ -285,11 +285,17 @@ def rule_scope(rule):
             raise ValueError('"scopeName" must be a real project or situation of 1-80 characters')
     elif "scopeName" in rule and not (tier == "everywhere" and name == "Everywhere"):
         raise ValueError('"scopeName" requires project or situation scopeTier')
-    if not isinstance(when, str) or len(when) > MAX_RULE_CHARS or (when and not when.strip()):
+    if not isinstance(when, str):
+        raise ValueError('"when" must be text (empty for always)')
+    # A rule saved before rules had a scope is kept word for word, so one old trigger cannot stop every later save.
+    if "scopeTier" not in rule:
+        return {"when": when.strip()}
+    if len(when) > MAX_RULE_CHARS or (when and not when.strip()):
         raise ValueError('"when" must be text of at most 200 characters (empty for always)')
     when = when.strip()
     if re.match(r"^files\s*[:：]", when, re.I):
         patterns = when[len("files: "):].split(", ")
+        # 12: the same count filePatterns (rule-files.mjs) reads; that many ordinary paths fill the trigger.
         if (tier != "project" or not when.startswith("files: ") or len(patterns) > 12
                 or any(pattern.startswith("~/") or re.search(r"[\s,，:\\：\0\[\]{}]", pattern)
                        or any(part in ("", ".", "..") or ("**" in part and part != "**")
