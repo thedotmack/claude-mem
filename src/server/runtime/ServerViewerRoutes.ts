@@ -273,6 +273,7 @@ export class ServerViewerRoutes implements RouteHandler {
       });
     };
     app.get('/api/logs', read, logUnavailable);
+    app.get('/api/logs/events', read, logUnavailable);
     app.post('/api/logs/clear', read, logUnavailable);
   }
 

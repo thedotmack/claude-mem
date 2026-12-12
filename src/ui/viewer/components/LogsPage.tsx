@@ -42,7 +42,7 @@ export const SEVERITY_WORDS: Record<LogSeverity, (t: Translate) => string> = {
 };
 const ALL_COMPONENTS = (): Set<LogComponent> => new Set(LOG_COMPONENT_KEYS);
 
-/** Auto-refresh period. GET /api/logs answers in 4-6 ms for its 1,000 lines (about 300 KB, measured on the owner's worker on 2026-11-16), so a read every 2 s costs little and keeps the page close to live. */
+/** Compatibility only: workers without a log change stream retain the older refresh behavior. */
 const AUTO_REFRESH_MS = 2000;
 /** The worker empties the file in one synchronous write; a clear with no answer in 5 s has lost its answer, so the page stops waiting and reads the file to see what happened. */
 const CLEAR_TIMEOUT_MS = 5000;
@@ -124,6 +124,7 @@ export function LogsPage() {
   const [jumpRequest, setJumpRequest] = useState(0);
   const requestSeqRef = useRef(0);
   const clearingRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
   // The one read of GET /api/logs on its way, if any: an auto-refresh tick skips while it runs, Refresh and Clear
   // replace it, and leaving the page stops it. So the page never holds more than one read open.
   const readRef = useRef<AbortController | null>(null);
@@ -148,10 +149,13 @@ export function LogsPage() {
    * while another read is on its way. A failure stays on the page, said once, until a read succeeds: clearing it at
    * the start of every tick made the alert go and come back every 2 s, so a screen reader repeated it.
    */
-  const fetchLogs = useCallback(async ({ isAutoRefreshTick }: { isAutoRefreshTick: boolean }) => {
-    if (clearingRef.current) return;
+  const fetchLogs = useCallback(async function readLogs({ isAutoRefreshTick, retainInvalidation = false }: { isAutoRefreshTick: boolean; retainInvalidation?: boolean }): Promise<void> {
+    if (clearingRef.current) {
+      if (retainInvalidation) pendingRefreshRef.current = true;
+      return;
+    }
     if (readRef.current) {
-      if (isAutoRefreshTick) return;
+      if (isAutoRefreshTick) { if (retainInvalidation) pendingRefreshRef.current = true; return; }
       readRef.current.abort();
     }
     const request = ++requestSeqRef.current;
@@ -190,6 +194,10 @@ export function LogsPage() {
       clearTimeout(timeout);
       if (readRef.current === controller) readRef.current = null;
       if (ownsPage()) setIsLoading(false);
+      if (!readRef.current && !clearingRef.current && pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        void readLogs({ isAutoRefreshTick: true });
+      }
     }
   }, []);
 
@@ -258,8 +266,12 @@ export function LogsPage() {
       clearingRef.current = false;
       setIsClearing(false);
       if (request === requestSeqRef.current) setIsLoading(false);
+      if (pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        void fetchLogs({ isAutoRefreshTick: true });
+      }
     }
-  }, [focusActions]);
+  }, [focusActions, fetchLogs]);
 
   const cancelClear = useCallback(() => {
     setAskingClear(false);
@@ -274,8 +286,29 @@ export function LogsPage() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => fetchLogs({ isAutoRefreshTick: true }), AUTO_REFRESH_MS);
-    return () => clearInterval(interval);
+    let interval: ReturnType<typeof setInterval> | undefined;
+    let source: EventSource | undefined;
+    const refresh = () => { void fetchLogs({ isAutoRefreshTick: true, retainInvalidation: true }); };
+    const fallback = () => {
+      source?.close();
+      if (interval === undefined) interval = setInterval(() => void fetchLogs({ isAutoRefreshTick: true }), AUTO_REFRESH_MS);
+    };
+    if (typeof EventSource === 'undefined') fallback();
+    else {
+      source = new EventSource('/api/logs/events');
+      source.onopen = refresh; // reconcile the connection gap
+      source.addEventListener('changed', refresh);
+      source.onerror = () => {
+        // A transient disconnect reconnects natively; only a terminal
+        // response (e.g. a legacy worker's 404) activates compatibility.
+        if (source?.readyState === EventSource.CLOSED) fallback();
+      };
+    }
+    return () => {
+      source?.close();
+      clearInterval(interval);
+      pendingRefreshRef.current = false;
+    };
   }, [autoRefresh, fetchLogs]);
 
   /** "Clear logs…" chosen while its question is already open: the question stays, and focus goes to its Cancel. */
