@@ -24,7 +24,7 @@ import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
-import { FOCUS_BATCH, groupingInput, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
+import { activeRuleStatements, dismissedRuleStatements, FOCUS_BATCH, groupingInput, preferenceRule, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type ActiveRuleSummary, type DismissedRule, type PreferenceRule, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
 import { OWNER_REFRESH_REASON } from './auto-refresh-worker.mjs';
 import { FOCUS_AUTO_PLACE_THRESHOLD, judgeFocusBatch, placesAlone, type FocusJudge, type FocusJudgement } from './focus-judge.mjs';
 import { isWithdrawnArea, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, ownerGoalsSaveKey, PROPOSAL_KINDS, readFocusAreas, routerFocusRows, type FocusArea, type RouterFocusBody } from './my-focus.mjs';
@@ -373,7 +373,7 @@ const quoteMinute = (at: string) => {
 
 /** The saved goals as the owner-goals.json the skill writes, so an update starts from them: the focus areas and
  * asks in owner-goals, and the rules owner-goals put in the build story's preferences. */
-function goalsJson(saved: ReturnType<typeof readGoals>, story: { preferences?: Array<Record<string, any>> } | null) {
+function goalsJson(saved: ReturnType<typeof readGoals>, story: { preferences?: Array<Record<string, any> & { preference: string }> } | null) {
   const items = (kind: string) => saved.goals.filter(goal => goal.kind === kind);
   return {
     generated_at: saved.generatedAt, window_days: 31, human_summary: saved.summary,
@@ -383,7 +383,7 @@ function goalsJson(saved: ReturnType<typeof readGoals>, story: { preferences?: A
       latest_at: goal.latestAt, times_asked: goal.timesAsked, evidence: goal.evidence })),
     rules: (story?.preferences ?? []).filter(preference => preference.source === 'owner-goals').map(preference => {
       const evidence = (preference.quotes ?? []).map((quote: { quote: string; at: string }) => ({ at: quoteMinute(quote.at), quote: quote.quote }));
-      return { when: preference.when ?? '', then: preference.preference, times_asked: preference.supportCount,
+      return { ...preferenceRule(preference), times_asked: preference.supportCount,
         latest_at: evidence.map((quote: { at: string }) => quote.at).sort().at(-1) ?? null, evidence };
     }),
   };
@@ -393,6 +393,7 @@ function goalsJson(saved: ReturnType<typeof readGoals>, story: { preferences?: A
 /** The worker refuses a new area named like a nav item (nav-words.mjs), so every prompt that names areas says so. */
 const NAV_LABEL_RULE = `A focus area's name never reuses a nav label as whole words, in any case: ${NAV_LABELS.map(label => `"${label}"`).join(', ')}. The worker refuses such a name and the whole answer fails.`;
 const focusAreasNote = (path: string) => `The focus areas already saved in My Focus are in ${path} (id, name, goal, status; do not run --print-focus-areas). For each focus area you write, set "matches" to the id of the saved area it already is, whatever its name, or null when none is. Never match by name alone. ${NAV_LABEL_RULE}`;
+const rulesContextNote = (path: string) => `Existing My Rules context is in ${path} (dismissedRules, activeRules, and otherSourceRules from request-progress; do not run dismissed-rules). Respect dismissals and avoid duplicates only in the same scope and condition. Keep prior rules verbatim including scopeTier, scopeName and when. Require owner quotes showing an explicit lasting preference or repeated requests. Never invent a project or path.`;
 
 export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
   steps: StepTiming[];
@@ -410,6 +411,9 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
   // with saved goals, it also writes the prompts typed since they were saved (new-owner-prompts.md).
   let savedGoals: ReturnType<typeof readGoals> | null = null;
   let savedAreas: FocusArea[] = [];
+  let savedDismissedRules: DismissedRule[] = [];
+  let savedActiveRules: ActiveRuleSummary[] = [];
+  let savedOtherSourceRules: PreferenceRule[] = [];
   let since: string | null = null;
   let exported: OwnerPromptsFile | null = null;
   let exportedAt = new Date(now()).toISOString();
@@ -434,8 +438,18 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
   };
   const prepareGoals = async () => {
     const database = openDatabase();
+    const deviceId = options.localDeviceId();
     // A withdrawn area (a seed undo) is no match target: the owner never had it, so it is left out of the saved areas.
-    try { savedGoals = readGoals(database); savedAreas = readFocusAreas(database, { localDeviceId: options.localDeviceId() }).filter(area => !isWithdrawnArea(area)); } finally { database.close(); }
+    try {
+      savedGoals = readGoals(database);
+      savedAreas = readFocusAreas(database, { localDeviceId: deviceId }).filter(area => !isWithdrawnArea(area));
+      savedDismissedRules = dismissedRuleStatements(database, { localDeviceId: deviceId });
+      savedActiveRules = activeRuleStatements(database, { localDeviceId: deviceId });
+    } finally { database.close(); }
+    const storyPrefs = readLedger(ledgerDir).story?.preferences ?? [];
+    savedOtherSourceRules = storyPrefs
+      .filter((preference: { source?: string; preference?: string }) => preference?.source !== 'owner-goals' && typeof preference?.preference === 'string' && preference.preference.trim())
+      .map(preferenceRule);
     goalsCheckpoint = readOwnerGoalsCheckpoint(checkpointPath);
     discardedCheckpointNote = null;
     if (goalsCheckpoint && !mappingSnapshotMatches(goalsCheckpoint, savedGoals.generatedAt)) {
@@ -704,6 +718,11 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         };
         const previousMap = saved.mapPath && existsSync(saved.mapPath) ? saved.mapPath : null;
         const focusPath = writeInput('focus-areas', savedAreas);
+        const rulesContextPath = writeInput('rules-context', {
+          dismissedRules: savedDismissedRules,
+          activeRules: savedActiveRules,
+          otherSourceRules: savedOtherSourceRules,
+        });
         // Reuse the real single-map question for the size decision, including the skill and files.
         // step() appends the run's language line to the question, so size the single map against the
         // question as it will actually be asked: a map packed to the budget must not push it past the ask limit.
@@ -712,6 +731,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           inlineSkill(paths.ownerGoalsSkill), '---', readOnly,
           `Step 1 is done: the owner's prompts are in ${promptsPath}. Do step 2 yourself (no subagent). Instead of writing owner-map.md and owner-goals.json, reply with only one JSON object: {"map": "<the owner-map.md markdown>", "goals": <the owner-goals.json object>}. The worker saves it with step 3.`,
           focusAreasNote(focusPath),
+          rulesContextNote(rulesContextPath),
         ].join('\n\n');
         const initialRule = languageRule();
         if (goalsCheckpoint || (!since && ownerPrompts > 0 && Buffer.byteLength(expandedQuestion(`${initialQuestion}\n\n${initialRule}`), 'utf8') > OWNER_GOALS_QUESTION_BYTES)) {
@@ -766,10 +786,11 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
                 inlineSkill(paths.ownerGoalsSkill), '---', readOnly,
                 'This is a bounded batch in the first mapping of the whole owner-prompt window. Step 1 is already done. Read only the supplied batch, not owner-prompts.md or another export, and do not delegate.',
                 previousPath
-                  ? 'The checked cumulative goals are in ' + previousPath + '. Apply "Update the saved goals" using this batch, keeping prior areas, asks, rules and quotes unless the new prompts show they are done or replaced. Keep titles, rule wording and matches as the skill requires.'
+                  ? 'The checked cumulative goals are in ' + previousPath + '. Apply "Update the saved goals" using this batch, keeping prior areas, asks, rules and quotes unless the new prompts show they are done or replaced. Keep titles, rule wording, scopeTier, scopeName, when and matches as the skill requires.'
                   : 'Do step 2 using this batch. Later batches will update the checked goals, so do not guess what the rest of the window says.',
                 'The next prompts, oldest first, are in ' + batchPath + '. Return only {"map": "<the map of this batch, with dated quotes>", "goals": <the complete cumulative owner-goals.json object>}. The worker checks every quote against the full window, keeps this batch map for audit and saves the final cumulative snapshot after all batches. If there have been no actionable goals at all so far, use "goals": null; do not invent an item just to fill a batch. Never replace a nonempty checked draft with null.',
                 focusAreasNote(focusPath),
+                rulesContextNote(rulesContextPath),
               ].join('\n\n');
               // step() appends the run's language line to the question, so size the batch against the question
               // as it will actually be asked: a batch packed to the budget must not push it past the ask limit.
@@ -878,6 +899,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
               `Do "Update the saved goals" yourself (no subagent). The saved goals are in ${previousPath}; the ${newPrompts} prompts the owner typed since they were saved are in ${join(goalsFolder, 'new-owner-prompts.md')}. Reply with only the updated owner-goals.json object. The worker saves it with step 3.`,
               ...(needsSorting ? ['Some saved items were not sorted with the three tests (a focus area with no "goal" or "matches", or an item with no "focus_area"). Apply the three tests to every saved item again, in order, and give each the fields its kind needs.'] : []),
               focusAreasNote(writeInput('focus-areas', savedAreas)),
+              rulesContextNote(rulesContextPath),
             ].join('\n\n'), answer => save({ ...answer, generated_at: exportedAt }, previousMap));
             done.push('goals updated');
           }
@@ -1288,13 +1310,14 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         const batchPath = writeInput('story-input', '');
         const storyQuestion = (input: any) => [
           requestProgress, '---', readOnly,
-          `Do only section 5 (${input.update ? 'update' : 'write'} the build story). The \`story-input\` output is in ${batchPath}. Reply with only the JSON that \`record-story\` takes ({"narrative": "...", "preferences": [...]}).`,
+          `Do only section 5 (${input.update ? 'update' : 'write'} the build story). The \`story-input\` output is in ${batchPath}. Reply with only the JSON that \`record-story\` takes ({"narrative": "...", "preferences": [...], "mergeSuggestions": [...]}).`,
         ].join('\n\n');
         // The first part answers story-input as read; each later part updates the story the part before returned,
         // shaped as story-input reads a recorded one back, with the same rules the owner rejected.
         const storyInputFor = (reviews: any[], previous: { narrative: string; preferences: any[] } | null) => previous === null
           ? { ...storyInput, reviews }
-          : buildStoryInput(storyInput.groups, reviews, { ...previous, writtenAt: new Date(storyReadAt).toISOString() }, storyInput.dismissedRules);
+          : { ...buildStoryInput(storyInput.groups, reviews, { ...previous, writtenAt: new Date(storyReadAt).toISOString() }, storyInput.dismissedRules, storyInput.activeRules),
+              ownerGoalsRules: storyInput.ownerGoalsRules };
         /** Write the part's input file and measure the question exactly as step() will ask it. */
         const storyQuestionBytes = (input: any) => measuredQuestionBytes(batchPath, JSON.stringify(input, null, 2), storyQuestion(input));
         const packStoryBatch = (remaining: any[], previous: { narrative: string; preferences: any[] } | null) => {
@@ -1331,7 +1354,8 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             await step('story', storyQuestion(input), async (answer, retry) => {
               const trimmed = new Set<string>(), dropped = new Set<string>();
               if (retry) answer = trimStoryPreferences(answer, trimmed, dropped);
-              const saved = last ? cli(['record-story'], answer, { now: storyReadAt }) : (previous = validateStory(answer));
+              const checked = validateStory(answer, input.previousStory?.preferences);
+              const saved = last ? cli(['record-story'], checked, { now: storyReadAt }) : (previous = checked);
               storyPreferencesTrimmed += trimmed.size;
               storyPreferencesDropped += dropped.size;
               return saved;

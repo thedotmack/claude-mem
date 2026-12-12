@@ -86,6 +86,36 @@ describe('overall requests and progress reviews', () => {
   expect(() => validateProgress({ ...base, reviewBasis: undefined }, groups)).toThrow(/reviewBasis/);
 });
 
+  it('keeps conditional preferences through reviews and stories and never widens malformed scopes', () => {
+    const review = { groupId: 'g', state: 'in-progress', percent: 40, summary: 'Checking.',
+      reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+    const scope = { scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/foo/**, tests/*.ts' };
+    const preference = { kind: 'directive', preference: 'Run checks.', quote: 'Always run checks.', ...scope };
+    const check = (fields: object) => validateProgress({ ...review, preferences: [{ ...preference, ...fields }] }, { g: {} });
+    expect(check({}).preferences[0]).toMatchObject(preference);
+    const candidate = { ...preference, quotes: [{ quote: preference.quote }] };
+    for (const invalid of [{ scopeTier: 'typo' }, { scopeTier: null }, { scopeTier: undefined }, { scopeName: null },
+      { scopeName: '' }, { scopeName: 'Everywhere' }, { scopeName: 'x'.repeat(81) }, { when: 42 }, { scopeTier: 'situation' },
+      { when: 'files: /src/**' }, { when: 'files: ../src/**' }, { when: 'files: src/** when testing' }]) {
+      expect(() => check(invalid)).toThrow();
+      expect(validateStory({ narrative: 'Story.', preferences: [{ ...candidate, ...invalid }, candidate] }).preferences)
+        .toMatchObject([{ ...scope, preference: preference.preference }]);
+    }
+  });
+
+  it('only borrows evidence from one matching statement, scope and trigger', () => {
+    const preference = 'Run checks.';
+    const project = (scopeName: string) => ({ preference, scopeTier: 'project' as const, scopeName, when: 'files: src/**' });
+    const prior = ['alpha', 'beta'].map(name => ({ ...project(name), kind: 'directive', supportCount: 2,
+      quotes: [{ quote: 'Always run checks in ' + name, at: null }] }));
+    const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, prior).preferences;
+    expect(check(project('beta'), project('alpha'))).toEqual([prior[1], prior[0]]);
+    expect(check({ preference }, { preference, quotes: prior[0].quotes }, { preference, scopeName: 'alpha' },
+      { preference, scopeTier: 'project' }, { preference, scopeTier: 'project', scopeName: 'alpha' },
+      { ...project('alpha'), when: 'files: tests/**' }, { ...project('alpha'), quotes: prior[1].quotes }, project('gamma'), { preference: 'No evidence.' })).toEqual([]);
+    expect(validateStory({ narrative: 'Story.', preferences: [{ preference }] }, [prior[0]]).preferences).toEqual([prior[0]]);
+  });
+
   it('a review records the owner\'s move while the next action is theirs, and never on a finished request', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'The card PR is open and waits on a merge.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
@@ -749,6 +779,27 @@ describe('overall requests and progress reviews', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+  it('checks new story quotes against the original prompt and bounds support by reviewed requests', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const at = new Date(NOW - 3 * DAY).toISOString();
+      const preference = { preference: 'Build the release cards.', supportCount: 97, quotes: [{ quote: 'Build the release cards', at }] };
+      run(['record-story'], { narrative: 'Working.', preferences: [preference,
+        { ...preference, scopeTier: 'project', scopeName: 'repo/other' },
+        { ...preference, preference: 'Fabricated.', quotes: [{ at, quote: 'Always push to production.' }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('story-input lists every review without a story, then only reviews whose facts changed', () => {
   const dir = ledgerDir();
   try {
@@ -759,7 +810,7 @@ describe('overall requests and progress reviews', () => {
     run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }, { title: 'Pricing page', conversations: [key('c')] }] })]);
     const review = (session: string, percent: number, now: number) => run(['record-progress', write('r.json', { groupId: groupIdFor(key(session)), state: 'in-progress', percent, summary: 'Under way.', reviewBasis: run(['show', groupIdFor(key(session))], now).reviewBasis })], now);
     review('a', 40, NOW); review('c', 40, NOW);
-    expect(run(['story-input'])).toMatchObject({ update: false, reviews: [{ percent: 40 }, { percent: 40 }] });
+    expect(run(['story-input'])).toMatchObject({ update: false, reviews: [{ percent: 40, projects: ['repo/tree'] }, { percent: 40, projects: ['repo/other'] }] });
     run(['record-story', write('s.json', { narrative: 'Two requests under way.' })], NOW + 1000);
     // Re-reviewed with the same state and percent: the story still holds.
     review('a', 40, NOW + 2000);
@@ -771,7 +822,7 @@ describe('overall requests and progress reviews', () => {
     // Rules owner-goals put in the story are carried by record-story but never shown to the story model, so it
     // cannot echo copies of them back without their source.
     const ownerGoalsRule = { preference: 'Ship daily.', when: '', kind: 'directive', supportCount: 1, quotes: [], source: 'owner-goals' };
-    writeFileSync(join(dir, 'story.json'), JSON.stringify({ ...readLedger(dir).story, preferences: [{ preference: 'Keep the design.', quotes: [] }, ownerGoalsRule] }));
+    writeFileSync(join(dir, 'story.json'), JSON.stringify({ ...readLedger(dir).story, preferences: [{ preference: 'Keep the design.', quotes: [{ quote: 'Always keep the design.' }] }, ownerGoalsRule] }));
     expect(run(['story-input']).previousStory.preferences.map((preference: { preference: string }) => preference.preference)).toEqual(['Keep the design.']);
     run(['record-story', write('s3.json', { narrative: 'Two requests under way.', preferences: [{ preference: 'Keep the design.' }] })], NOW + 4000);
     expect(readLedger(dir).story.preferences.map((preference: { preference: string; source?: string }) => [preference.preference, preference.source ?? null]))
@@ -843,7 +894,7 @@ describe('overall requests and progress reviews', () => {
 
   it('a preference one character over its cap is refused, then trimmed on the retry without losing the others', () => {
   const words = 'Show honest empty states and never fabricate fallback data. '.repeat(4).slice(0, 201);
-  const story = { narrative: 'Recap.', preferences: [{ preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [] }, { preference: words, kind: 'directive', supportCount: 1, quotes: [] }] };
+  const story = { narrative: 'Recap.', preferences: [{ preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [{ quote: 'Keep me.' }] }, { preference: words, kind: 'directive', supportCount: 1, quotes: [{ quote: 'Never fabricate.' }] }] };
   expect(() => validateStory(story)).toThrow('preferences[1].preference is 201 characters; it must be 1–200.');
   const trimmed = validateStory(trimStoryPreferences(story));
   expect(trimmed.preferences).toHaveLength(2);
@@ -853,7 +904,7 @@ describe('overall requests and progress reviews', () => {
 });
 
 it('a story over its 30 preferences is refused, then keeps the 30 most supported on the retry, in the model order (#6568)', () => {
-  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [] }));
+  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [{ quote: `Always do ${index}.` }] }));
   // Three preferences seen once, room for one of them: the earliest listed is kept.
   preferences[31].supportCount = 1;
   const story = { narrative: 'Recap.', preferences };
@@ -879,7 +930,7 @@ it('a story over its 30 preferences is refused, then keeps the 30 most supported
   // A suggestion's id is a hash of its exact words (my-rules.mjs), so a rejected rule reworded came back as a new
   // suggestion (design pass Phase 10): the story step is told what the owner rejected, and owner-goals reads the same
   // words through dismissed-rules.
-  it('story-input and dismissed-rules give the words of every rule the owner rejected in My Rules, and nothing else from the my-rules rows', () => {
+  it('story-input and dismissed-rules keep active and rejected rules in their own scopes', () => {
     const dir = ledgerDir();
     try {
       const database = fixtureDatabase();
@@ -891,7 +942,7 @@ it('a story over its 30 preferences is refused, then keeps the 30 most supported
           replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
         })), at);
       expect(run(['story-input']).dismissedRules).toEqual([]);
-      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: [] });
+      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: [], activeRules: [] });
       saveRule('pref_00000000000a', 'Explain findings as slide decks.', 'learned', 'dismissed', NOW - 3 * DAY);
       saveRule('pref_00000000000b', 'Use decks to explain plans.', 'approved', 'on', NOW - 3 * DAY);
       // An owner's own rule taken back is gone, not rejected.
@@ -904,7 +955,17 @@ it('a story over its 30 preferences is refused, then keeps the 30 most supported
       // Another list's row naming a dismissed status is no rule.
       database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', 'release-cards', JSON.stringify({ task: 'Rule: x', then: 'Not a rule.', status: 'dismissed', set_by: 'learned' }), NOW - DAY);
       expect(run(['story-input']).dismissedRules).toEqual(['Explain findings as slide decks.']);
-      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: ['Explain findings as slide decks.'] });
+      const scoped = { scopeTier: 'project' as const, scopeName: 'repo/tree', when: 'files: tests/*.ts', then: 'Check types.' };
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({
+        ...scoped, ruleId: 'pref_00000000000e', setBy: 'learned', status: 'dismissed', source: 'request-progress',
+        replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
+      })), NOW);
+      const context = run(['dismissed-rules']);
+      expect(context.dismissedRules).toHaveLength(2);
+      expect(context.dismissedRules).toContainEqual(scoped);
+      expect(context.activeRules).toEqual([{ ruleId: 'pref_00000000000b', scopeTier: 'everywhere', scopeName: 'Everywhere',
+        when: '', then: 'Use decks to explain plans.', status: 'on' }]);
+      expect(run(['story-input'])).toMatchObject(context);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -1431,3 +1492,27 @@ function cliRunner(dir: string, database: Database, saveFocus: (body: RouterFocu
   const write = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
   return { run, write };
 }
+
+it('persists only fingerprints of current, valid semantic pairs, without changing saved rules', () => {
+  const dir = ledgerDir(), database = fixtureDatabase();
+  try {
+    const scope = { scopeTier: 'project' as const, scopeName: 'org/web', when: 'files: docs/**' };
+    const left = '引用必须给出原始链接。', right = 'Cite the original link for every reference.';
+    const add = (then: string, ruleId: string) => database.prepare(
+      'INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)',
+    ).run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({ ...scope, then, ruleId, setBy: 'owner', status: 'on',
+      source: 'you', timesSeen: 1, quotes: [], latestAt: null, replacedBy: null, replacedAt: null })), NOW);
+    add(left, 'own_left');
+    add(right, 'own_right');
+    const file = join(dir, 'model.json');
+    const pair = { ...scope, left, right };
+    writeFileSync(file, JSON.stringify({ narrative: 'Story.', preferences: [], mergeSuggestions: [pair,
+      { ...pair, right: 'Made up.' }, { ...pair, scopeName: 'elsewhere' }, { ...pair, when: '' }, null, {}] }));
+    runCli(['record-story', file], { database, dir, now: NOW, localDeviceId: '', print: () => {} });
+    const story = readLedger(dir).story;
+    expect(story.ruleMergePairs).toHaveLength(1);
+    expect(story.ruleMergePairs[0]).toMatch(/^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/);
+    expect(JSON.stringify(story)).not.toContain(left);
+    expect(database.prepare('SELECT count(*) AS n FROM work_state_entries').get()).toEqual({ n: 2 });
+  } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+});

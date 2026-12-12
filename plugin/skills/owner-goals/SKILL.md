@@ -44,7 +44,7 @@ First save the focus areas already in My Focus, so the map can say which of them
 python3 "${CLAUDE_SKILL_DIR}/scripts/save_goals.py" --print-focus-areas > "<folder>/focus-areas.json"
 ```
 
-Then save the rules the owner rejected in My Rules, so no rule written here proposes one of them again:
+Then save the rules the owner rejected in My Rules, so you can respect each decision in its original scope:
 
 ```bash
 bun "${CLAUDE_SKILL_DIR}/../request-progress/scripts/request-groups.mjs" dismissed-rules > "<folder>/dismissed-rules.json"
@@ -67,13 +67,15 @@ bun "${CLAUDE_SKILL_DIR}/../request-progress/scripts/request-groups.mjs" dismiss
 >
 > Then sort what sections 3, 5 and 6 found into `<folder>/owner-goals.json`. Put every statement through these three tests, in this order, and stop at the first that says yes:
 >
-> 1. Is it about *how* work is done? Then it is a **rule**.
+> 1. Does a dated owner quote state a durable preference for *how* to work, or do independent requests repeatedly show the same preference? Only then is it a **rule**. A one-off task, a temporary constraint, repeated follow-ups on one task or frustration alone do not qualify. Keep one-off work as an ask. Omit any rule the quotes do not support.
 > 2. Is it one ask that can be marked done? Then it is an **ask**.
 > 3. Could you ask for things *inside* it? Then it is a **focus area**.
 >
-> A statement that holds two parts is split. "Ship everything end to end without me publishing" is a focus area (releases) and a rule (carry work through release without the owner publishing). Each part gets its own quotes. A statement is never saved as two kinds of the same thing: an ask is never also an area, and a rule is never also an ask.
+> A statement that holds two parts is split. "From now on, always ship everything end to end without me publishing" is a focus area (releases) and a rule (carry work through release without the owner publishing). Each part gets its own quotes. A statement is never saved as two kinds of the same thing: an ask is never also an area, and a rule is never also an ask.
 >
-> `<folder>/dismissed-rules.json` lists, under `dismissedRules`, the rules the owner rejected in My Rules. Never write one of them as a rule again, in any wording: a rule that says the same thing reworded, narrowed, widened or merged into another is that rejected rule. Leave it out.
+> Choose the narrowest scope supported by the quoted prompts. Use `scopeTier: "everywhere"` only for a general preference, with no `scopeName`. For `"project"`, copy the exact project key from the supporting prompt header into `scopeName`. For `"situation"`, name the recurring activity in `scopeName`. Use `when` for the trigger or an empty string for always. A file condition requires project scope and exactly the form `when="files: src/foo/**, tests/*.ts"` with comma-separated repo-relative patterns and no natural-language suffix. Never invent a project, path or glob. If the scope is unclear, omit the rule.
+>
+> `<folder>/dismissed-rules.json` lists rejected rules in `dismissedRules` and on/off decisions in `activeRules`. A plain dismissal string is unconditional and applies everywhere. For objects, compare the scope tier, name and condition together. Within the same scope and trigger, never re-propose a rejection or duplicate an active or other-source rule, even reworded. Keep independent evidence from other projects or triggers separate. Preserve existing owner decisions.
 >
 > `<folder>/focus-areas.json` lists the focus areas already saved. For each focus area you write, judge whether it is one of those, whatever its name, and set `matches` to that area's `focusAreaId`, or to `null` when none is. Two of your areas never match the same saved area. Never match by name alone.
 >
@@ -91,12 +93,13 @@ bun "${CLAUDE_SKILL_DIR}/../request-progress/scripts/request-groups.mjs" dismiss
 >                    "evidence": [{"at": "YYYY-MM-DD HH:MM", "quote": "<exact words>"}]}],
 >   "asks": [{"rank": 1, "title": "<the ask>", "focus_area": "<a title from focus_areas>" or null,
 >             "latest_at": "YYYY-MM-DD HH:MM", "times_asked": <prompts cited>, "evidence": [<same shape>]}],
->   "rules": [{"when": "<the situation, or empty for always>", "then": "<what to do, one sentence>",
+>   "rules": [{"scopeTier": "project", "scopeName": "<exact project key>",
+>              "when": "<the situation, or empty for always>", "then": "<what to do, one sentence>",
 >              "latest_at": "YYYY-MM-DD HH:MM", "times_asked": <prompts cited>, "evidence": [<same shape>]}]
 > }
 > ```
 >
-> Rank focus areas by recency × repetition × intensity, and asks by position in section 5. An ask names the focus area it sits in by that area's `title` in this file, or `null` when it fits none. Give each item two to four quotes, newest first, each under 240 characters, copied exactly from the prompt with that header time. Use `...` between pieces when skipping words.
+> Rank focus areas by recency × repetition × intensity, and asks by position in section 5. An ask names the focus area it sits in by that area's `title` in this file, or `null` when it fits none. Give each item two to four quotes (one suffices for an explicit standing instruction), newest first, each under 240 characters, copied exactly from the prompt with that header time. Use `...` between pieces when skipping words.
 
 ## Or update the saved goals
 
@@ -104,8 +107,8 @@ When Goals were saved before (the saved `owner-goals.json`, or `work_state_read`
 
 - put each new statement through the three tests, in order; re-rank focus areas by recency × repetition × intensity, add new focus areas, asks and rules, and drop what the new prompts show is done or replaced;
 - keep each kept item's `title` exactly as it was, so the requests already linked to it stay linked; a goal that really changed gets a new title;
-- keep each kept rule's `when` and `then` exactly as they were, so the owner's decisions on it in My Rules stay attached;
-- never add a rule that `dismissed-rules.json` lists, in any wording (see step 2);
+- keep each retained rule's `scopeTier`, `scopeName`, `when`, `then` and supporting quotes exactly as they were, so the owner's decisions on it in My Rules stay attached;
+- respect rejections within their own scope and trigger as in step 2;
 - keep each kept focus area's `matches`, and set it for new ones from `focus-areas.json`;
 - add new quotes (newest first, two to four per item) copied exactly from `new-owner-prompts.md`, keep the older quotes as they are, and update `latest_at`, `times_asked` and `human_summary`.
 

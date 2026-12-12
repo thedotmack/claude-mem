@@ -144,6 +144,7 @@ export function isSharedProjectionValue(kind, key, value, deleted = false, write
     // 200: the writer's cap for ownerMove.what (request-groups.mjs validateProgress, the milestone text cap).
     && optional(value.ownerMove, move => object(move) && string(move.what, 200) && move.what.trim().length > 0 && optional(move.since, date));
   if (kind === 'story') return optional(value.narrative, narrative => string(narrative, 48000)) && list(value.preferences, preference, 100)
+    && optional(value.ruleMergePairs, pairs => list(pairs, pair => typeof pair === 'string' && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20))
     && optional(value.writtenAt, date) && optional(value.generatedAt, at => date(at) || epoch(at)) && optional(value.source, source => string(source, 80));
   if (kind === 'refresh') return value.originDeviceId === key && ['idle', 'running', 'ok', 'failed', 'waiting-for-agent'].includes(value.state)
     && ['reason', 'agent', 'result'].every(key => optional(value[key], text => string(text, 12000)))
@@ -347,7 +348,7 @@ export function buildSharedProjectionUpdates(database, { ledger, records = {}, v
   }
   for (const [key, ignored] of Object.entries(ledger?.groups?.ignored ?? {})) add('ignored', key, portableWorkValue(database, ignored, deviceId));
   for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add('progress', id, portableWorkValue(database, pick(progress, ['groupId', 'state', 'percent', 'startedAt', 'shippedAt', 'lastActivityAt', 'summary', 'narrative', 'milestones', 'preferences', 'outcome', 'ownerMove', 'evidence', 'reviewedThrough', 'reviewedConversations', 'coercedFields', 'checkedAt', 'changedAt', 'readings', 'title']), deviceId));
-  if (ledger?.story) add('story', 'current', portableWorkValue(database, pick(ledger.story, ['narrative', 'preferences', 'writtenAt', 'generatedAt', 'source']), deviceId));
+  if (ledger?.story) add('story', 'current', portableWorkValue(database, pick(ledger.story, ['narrative', 'preferences', 'ruleMergePairs', 'writtenAt', 'generatedAt', 'source']), deviceId));
   if (ledger?.refresh) {
     const fields = ['state', 'reason', 'agent', 'result', 'startedAt', 'finishedAt', 'checkedAt'];
     add('refresh', deviceId, { originDeviceId: deviceId, ...Object.fromEntries(fields.filter(key => ledger.refresh[key] !== undefined).map(key => [key, ledger.refresh[key]])) });
