@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
@@ -49,6 +49,18 @@ describe('Cursor project recall command', () => {
     expect(run('install').code).toBe(0);
     expect(readFileSync(rule, 'utf8')).toBe('Previously fetched timeline');
     expect(run('status').output).toContain('last written');
+    expect(run('uninstall').code).toBe(0);
+    expect(existsSync(rule)).toBe(false);
+  });
+
+  it('re-registers the generated recall rule when the checkout moves', () => {
+    expect(run('install').code).toBe(0);
+    const moved = join(root, 'moved', 'checkout');
+    mkdirSync(dirname(moved));
+    renameSync(checkout, moved);
+    checkout = moved;
+    rule = join(checkout, '.cursor', 'rules', 'claude-mem-context.mdc');
+    expect(run('install').code).toBe(0);
     expect(run('uninstall').code).toBe(0);
     expect(existsSync(rule)).toBe(false);
   });

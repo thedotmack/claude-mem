@@ -22,6 +22,7 @@ export function readHarnessCaptureReceipt(
            s.started_at_epoch AS startedAtEpoch
     FROM sdk_sessions s
     WHERE s.project = ? AND s.platform_source = ? AND s.started_at_epoch >= ?
+      AND s.content_session_id NOT GLOB 'manual-content-*'
       AND (? IS NULL OR s.content_session_id = ?)
     ORDER BY s.started_at_epoch DESC, s.id DESC LIMIT 1
   `).get(project, platformSource, since, contentSessionId ?? null, contentSessionId ?? null);

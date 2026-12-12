@@ -17,7 +17,8 @@ describe('readHarnessCaptureReceipt', () => {
         (1, 'capture', 'memory', 200, 'demo', 'codex'),
         (2, 'another-project', 'foreign', 250, 'elsewhere', 'codex'),
         (3, 'another-host', 'cursor-memory', 300, 'demo', 'cursor'),
-        (4, 'fresh-empty', NULL, 350, 'demo', 'codex');
+        (4, 'fresh-empty', NULL, 350, 'demo', 'codex'),
+        (5, 'manual-content-demo', 'manual-demo', 450, 'demo', 'codex');
       INSERT INTO user_prompts VALUES (5, 1, 201), (7, 2, 251);
       INSERT INTO tool_uses VALUES (6, 1, 202, 'demo', 'codex'), (8, 1, 600, 'demo', 'cursor');
       INSERT INTO observations VALUES (9, 'memory', 203, 'demo'), (10, 'memory', 700, 'elsewhere');
@@ -36,6 +37,7 @@ describe('readHarnessCaptureReceipt', () => {
     const missing = { session: null, prompt: null, tool: null, observation: null };
     expect(readHarnessCaptureReceipt(db, 'demo', 'codex', 201, 'capture')).toEqual(missing);
     expect(readHarnessCaptureReceipt(db, 'demo', 'codex', 100, 'another-project')).toEqual(missing);
+    expect(readHarnessCaptureReceipt(db, 'demo', 'codex', 100, 'manual-content-demo')).toEqual(missing);
     expect(readHarnessCaptureReceipt(db, 'demo', 'devin', 100)).toEqual(missing);
   });
 
