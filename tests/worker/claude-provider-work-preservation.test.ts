@@ -218,6 +218,48 @@ describe('work preservation — the SDK stream ends or breaks', () => {
     expect(next?.tool_input).toEqual({ command: 'step 1' });
   });
 
+  it.each(['assistant text', 'error result'])('keeps the last paid send after a 429 in %s', async (frame) => {
+    const h = createHarness(1);
+    liveSessions.push(h.session);
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+    const start = async () => {
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const previous = sdkFixture.currentSdk;
+      const run = h.provider.startSession(h.session);
+      const stream = await sdkStarted(previous);
+      await stream.until(() => stream.prompts.length === 1, 'queued observation');
+      expect(stream.prompts[0]).toContain('step 0');
+      return { run, stream };
+    };
+
+    const first = await start();
+    first.stream.end();
+    await withTimeout(first.run, 'ambiguous EOF');
+    await h.exit();
+    const budget = h.session.paidSendBudget!;
+    expect(budget.spentPaidSends).toBe(1);
+
+    const retry = await start();
+    const refusal = 'API Error: 429 Too Many Requests';
+    if (frame === 'assistant text') retry.stream.answer(refusal);
+    else retry.stream.result({ subtype: 'error_during_execution', is_error: true, errors: [refusal] });
+    await withTimeout(retry.run, 'throttle');
+    await h.exit();
+    expect(h.session.pausedReason).toBe('rate_limit');
+    expect(h.session.paidSendBudget).toBe(budget);
+    expect(budget.spentPaidSends).toBe(1);
+
+    // The next admitted generation can still send the same batch. A real
+    // answer quoting the error spends the last send exactly once.
+    const admitted = await start();
+    admitted.stream.answer(`<skip_summary reason="${refusal}" />`);
+    await admitted.stream.until(() => h.pending() === 0, 'confirmed observation');
+    h.session.abortController.abort();
+    await withTimeout(admitted.run, 'abort after confirmation');
+    expect(budget.spentPaidSends).toBe(2);
+  });
+
   it('skips an exhausted provider batch before Claude can send it on fallback', async () => {
     const h = createHarness(2);
     liveSessions.push(h.session);

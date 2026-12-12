@@ -37,7 +37,7 @@ import {
 // @ts-ignore - Agent SDK types may not be available
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { buildHardenedSdkOptions, resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
-import { describeObserverOutputShape, formatEmptyOutputReason } from '../../sdk/output-classifier.js';
+import { describeObserverOutputShape, formatEmptyOutputReason, isRateLimitedObserverOutput } from '../../sdk/output-classifier.js';
 import { ClassifiedProviderError, isClassified, PAID_SEND_BUDGET_EXHAUSTED_CODE } from './provider-errors.js';
 import { resolveSummaryTierModel, resolveTierAlias } from './model-aliases.js';
 import { accumulateClaudeUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ClaudeUsageSample } from './observer-usage.js';
@@ -176,9 +176,11 @@ interface ClaudeTurn {
   liveSend?: PaidSendBudget;
 }
 
-function recordLiveSend(turn: ClaudeTurn): void {
+function settleLiveSend(turn: ClaudeTurn, throttled = false): void {
   // Text, a result frame and stream termination can all describe one send.
-  turn.liveSend?.recordPaidSend();
+  // A CLI 429 ends the turn before inference. Clear its marker so a later
+  // frame or stream exit cannot charge the refused send.
+  if (!throttled) turn.liveSend?.recordPaidSend();
   turn.liveSend = undefined;
 }
 
@@ -940,7 +942,7 @@ export class ClaudeProvider {
           const reportedModel = message.message.model;
           const servedModel = typeof reportedModel === 'string' && reportedModel ? reportedModel : modelId;
 
-          recordLiveSend(activeResponseContext);
+          settleLiveSend(activeResponseContext, isRateLimitedObserverOutput(textContent));
           pacer.processingStarted();
           try {
             const stored = await processAgentResponse(
@@ -1109,8 +1111,11 @@ export class ClaudeProvider {
               }
               break;
             }
-            recordLiveSend(activeResponseContext);
-            if (resultIsError && !retriedAfterErrorResult) {
+            // A textless error result can carry the same 429 as an assistant
+            // frame. Give it to the normal throttle handler before any retry.
+            const throttled = resultIsError && isRateLimitedObserverOutput(resultErrorFeedback);
+            settleLiveSend(activeResponseContext, throttled);
+            if (resultIsError && !throttled && !retriedAfterErrorResult) {
               retriedAfterErrorResult = true;
               logger.warn('SDK', 'SDK turn failed before emitting text, re-queueing the claimed batch', {
                 sessionId: session.sessionDbId,
@@ -1121,7 +1126,7 @@ export class ClaudeProvider {
               pacer.processingStarted();
               try {
                 await processAgentResponse(
-                  '',
+                  throttled ? resultErrorFeedback : '',
                   session,
                   this.dbManager,
                   this.sessionManager,
@@ -1166,7 +1171,7 @@ export class ClaudeProvider {
       // The abort also wakes a generator parked in the message drain between
       // turns, which pacer.close() alone does not reach.
       if (!session.abortReason) {
-        recordLiveSend(activeResponseContext);
+        settleLiveSend(activeResponseContext);
         await this.releaseClaimedBatchForTransportExit(session, 'transport:sdk_eof');
       }
     } catch (error) {
@@ -1228,7 +1233,7 @@ export class ClaudeProvider {
         !isClassified(error) &&
         classifyClaudeError(error).kind === 'transient'
       ) {
-        recordLiveSend(activeResponseContext);
+        settleLiveSend(activeResponseContext);
         await this.releaseClaimedBatchForTransportExit(session, 'transport:sdk_stream');
       }
       throw error;
@@ -1884,7 +1889,7 @@ export class ClaudeProvider {
       // loop, and killing the stream first means no late frame can be processed
       // between the release and the abort.
       session.abortReason = 'transport:response_stall';
-      recordLiveSend(turn);
+      settleLiveSend(turn);
       try {
         session.abortController.abort();
       } catch {
