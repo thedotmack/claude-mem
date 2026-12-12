@@ -1508,7 +1508,8 @@ export function MyRules() {
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button variant="outline" size="sm" onClick={() => setFileOpen(true)}>{t('View in MY-RULES.md')}</Button>
                 {rules.some((rule) => rule.id === receipt.ruleId && RULES_TAB_OF_STATUS[rule.status] === OPENING_RULES_TAB) && <Button variant="outline" size="sm" onClick={() => showRule(receipt.ruleId!)}>{t('Show the rule')}</Button>}
-                <Button variant="outline" size="sm" onClick={() => void undoLastChange()} disabled={saving || !canUndoLast}>{t('Undo')}</Button>
+                {/* A merge has no Undo, so it shows none. */}
+                {receipt.undo && <Button variant="outline" size="sm" onClick={() => void undoLastChange()} disabled={saving || !canUndoLast}>{t('Undo')}</Button>}
               </div>
             </div>
           </Req>
