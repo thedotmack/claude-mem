@@ -128,12 +128,13 @@ def main():
     # Preserve the wrapper path because the Desktop wrapper locates its
     # embedded runtime relative to that path.
     binary = os.path.abspath(binary)
-    # Codex clones its plugin catalog in the background and can still be writing to the
-    # profile when the checks are done, so a leftover file is not a failure.
-    with tempfile.TemporaryDirectory(prefix="cmem-codex-experience-", ignore_cleanup_errors=True) as folder:
+    with tempfile.TemporaryDirectory(prefix="cmem-codex-experience-") as folder:
         root = pathlib.Path(folder)
         profile = root / "profile"
         profile.mkdir()
+        # The terminal otherwise starts a background app server that outlives it, with its
+        # own copy of Codex in this profile, so neither would go away after the run.
+        (profile / "config.toml").write_text("[features]\ndaemon_auto_start = false\n")
         env = dict(os.environ, CODEX_HOME=str(profile), DO_NOT_TRACK="1", TERM="xterm-256color")
         env["PATH"] = os.pathsep.join((str(pathlib.Path(binary).parent), env.get("PATH", "")))
         for name in ("CI", "NO_COLOR", "CLAUDE_MEM_NO_BANNER"):
