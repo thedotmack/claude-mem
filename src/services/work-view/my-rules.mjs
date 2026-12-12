@@ -4,6 +4,7 @@
 // project, one task per rule ("Rule: <ruleId>"). Rows are append-only and the
 // latest write wins, so they sync like any other work state. No new table.
 import { createHash } from 'node:crypto';
+import { filePatterns } from './rule-files.mjs';
 
 export const MY_RULES_LIST = 'my-rules';
 export const RULE_TASK_PREFIX = 'Rule: ';
@@ -15,8 +16,31 @@ const MAX_QUOTES = 3;
 const MAX_QUOTE_CHARS = 200;
 const DAY_MS = 86400000;
 
+// Similar wording is only useful inside the same scope and trigger. Do not
+// let a longer shared condition outweigh two completely different actions.
+function boundary(rule) {
+  const patterns = filePatterns(text(rule.when));
+  return JSON.stringify([rule.scopeTier, rule.scopeTier === 'everywhere' ? '' : text(rule.scopeName),
+    patterns ?? text(rule.when)]);
+}
+
+export function sameRuleScope(a, b) {
+  return boundary(a) === boundary(b);
+}
+
+// A semantic match is a review hint, never a dismissal, edit or instruction.
+// Bind it to both original actions and their scope. An edit invalidates it.
+export function ruleMergePair(left, right) {
+  return [left, right].map(rule => ruleIdForPreference(rule.then, rule)).sort().join(':');
+}
+
 export const isMyRulesList = (name) => name === MY_RULES_LIST;
-export const ruleIdForPreference = (preference) => `pref_${createHash('sha256').update(String(preference)).digest('hex').slice(0, 12)}`;
+export function ruleIdForPreference(preference, scope = {}) {
+  const { scopeTier = 'everywhere', scopeName = '', when = '' } = scope;
+  const key = scopeTier === 'everywhere' && !text(when)
+    ? String(preference) : JSON.stringify([preference, boundary({ scopeTier, scopeName, when })]);
+  return `pref_${createHash('sha256').update(key).digest('hex').slice(0, 12)}`;
+}
 export const ruleTaskName = (ruleId) => `${RULE_TASK_PREFIX}${ruleId}`;
 
 const text = (value) => typeof value === 'string' ? value.trim() : '';
@@ -54,15 +78,26 @@ export const ruleScopeId = (tier, name) => tier === 'everywhere' ? 'everywhere' 
 
 function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference) => text(preference?.preference)).map((preference) => {
-    const originalQuotes = (preference.quotes ?? []).filter((quote) => text(quote?.quote));
+  return preferences.filter((preference) => {
+    if (!text(preference?.preference)) return false;
+    // Saved before suggestions had a scope: it stays everywhere, with its trigger as written.
+    if (preference.scopeTier === undefined) return true;
+    const tier = preference.scopeTier;
+    if (!RULE_SCOPE_TIERS.includes(tier) || (tier !== 'everywhere' && !text(preference.scopeName))) return false;
+    const patterns = filePatterns(text(preference.when));
+    return !patterns || (tier === 'project' && patterns.length > 0);
+  }).map((preference) => {
+    const ruleId = ruleIdForPreference(preference.preference, preference);
+    const originalQuotes = (Array.isArray(preference.quotes) ? preference.quotes : []).filter((quote) => text(quote?.quote));
     // Cloud already validates its quote budget; retain that evidence in full in the setup snapshot.
     const quotes = (story.source === 'hosted-intent' ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES))
-      .map((quote) => ({ at: quote.at ?? null, quote: story.source === 'hosted-intent' ? String(quote.quote) : shortQuote(text(quote.quote)), kind: preference.kind }));
+      .map((quote) => ({ at: quote.at ?? null, quote: story.source === 'hosted-intent' ? String(quote.quote) : shortQuote(text(quote.quote)), kind: preference.kind ?? 'directive' }));
     const latest = quotes.map((quote) => Date.parse(quote.at ?? '')).filter(Number.isFinite);
+    const scopeTier = RULE_SCOPE_TIERS.includes(preference.scopeTier) ? preference.scopeTier : 'everywhere';
+    const scopeName = scopeTier === 'everywhere' ? 'Everywhere' : text(preference.scopeName) || 'Everywhere';
     return {
-      ruleId: ruleIdForPreference(preference.preference),
-      scopeTier: 'everywhere', scopeName: 'Everywhere',
+      ruleId,
+      scopeTier, scopeName,
       // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
       // would need a model call, which this view never makes; owner-goals' rules already carry their own.
       when: text(preference.when), then: story.source === 'hosted-intent' ? String(preference.preference) : text(preference.preference),
@@ -76,7 +111,8 @@ function suggestionsFromStory(story) {
 
 /** Story suggestions with the saved my-rules rows laid over them; owner-written rules added. */
 export function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+  const storySuggestions = suggestionsFromStory(ledger?.story);
+  const rules = new Map();
   // Every row saves the whole rule. Two computers with different home folders save under different
   // projects, so after sync one rule can sit in several lists: apply them oldest first, the latest wins.
   // Events are newest first in canonical write order. Local row IDs only identify each task's
@@ -86,6 +122,27 @@ export function buildRules(state, ledger) {
     .filter((task) => task.name.startsWith(RULE_TASK_PREFIX))
     .sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0)
       || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  // Older versions hashed only the action. Reuse a saved ID only in its
+  // original scope, so a decision in project A never mutates project B.
+  const savedById = new Map(ruleTasks.map(({ fields }) => [fields.rule_id, fields]));
+  for (const rule of storySuggestions) {
+    const legacyId = ruleIdForPreference(rule.then);
+    const saved = savedById.get(legacyId);
+    if (saved) {
+      const same = sameRuleScope(rule, {
+        scopeTier: saved.scope_tier ?? 'everywhere', scopeName: saved.scope_name, when: saved.when,
+      });
+      // The owner already decided these exact words for everywhere and always, so a narrower copy is not a new question.
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? 'everywhere') === 'everywhere' && !text(saved.when)) continue;
+      if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
+      else if (!same && saved.status === 'dismissed' && rule.ruleId === legacyId && saved.then === rule.then) {
+        // A rejection in one scope already occupies the global text hash. Any other saved row there is this very
+        // suggestion, approved with a scope or trigger the owner gave it, so it stays decided.
+        rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
+      }
+    }
+    rules.set(rule.ruleId, rule);
+  }
   for (const task of ruleTasks) {
     const fields = task.fields;
     const ruleId = text(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
