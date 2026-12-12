@@ -21,6 +21,9 @@ MODEL = "fixture/local"
 CAPTURE = "Capture the fixture ledger identifier"
 AUTO = "Recall the fixture note using supplied context"
 EXPLICIT = "Search the memory index for the fixture note"
+# The whole OpenCode 2 run, with worker startup and five turns, takes 13 seconds on the
+# CI runner, so one wait on the local worker that lasts this long is stuck, not slow.
+WORKER_WAIT_SECONDS = 40
 
 
 def local_model(project, automatic, query, detail, model_log):
@@ -135,8 +138,8 @@ def clean_env(root, port):
     return env
 
 
-def eventually(check, description, timeout=40):
-    until = time.monotonic() + timeout
+def eventually(check, description):
+    until = time.monotonic() + WORKER_WAIT_SECONDS
     while time.monotonic() < until:
         result = check()
         if result:
@@ -149,14 +152,14 @@ def boot_ready(base, worker):
     if worker.poll() is not None:
         raise RuntimeError(f"Fixture worker exited with status {worker.returncode}")
     try:
-        with urlopen(f"{base}/api/readiness", timeout=2) as response:
+        with urlopen(f"{base}/api/readiness", timeout=WORKER_WAIT_SECONDS) as response:
             return response.status == 200
     except OSError:
         return False
 
 
 def worker_json(base, route):
-    with urlopen(base + route, timeout=8) as response:
+    with urlopen(base + route, timeout=WORKER_WAIT_SECONDS) as response:
         return json.load(response)
 
 
@@ -169,10 +172,10 @@ def run_checked(args, cwd, env, timeout=90):
         stdout = (error.stdout or b"").decode(errors="replace")
         stderr = (error.stderr or b"").decode(errors="replace")
         raise RuntimeError(
-            f"{Path(args[0]).name} timed out after {timeout}s:\n{stdout[-3000:]}\n{stderr[-3000:]}"
+            f"{Path(args[0]).name} timed out after {timeout}s:\n{stdout}\n{stderr}"
         ) from error
     if result.returncode != 0:
-        raise RuntimeError(f"{Path(args[0]).name} exited {result.returncode}:\n{result.stdout[-3000:]}\n{result.stderr[-3000:]}")
+        raise RuntimeError(f"{Path(args[0]).name} exited {result.returncode}:\n{result.stdout}\n{result.stderr}")
     return result.stdout
 
 
@@ -274,17 +277,17 @@ def run_smoke(binary, root):
                     worker.terminate()
                     try:
                         # Allow graceful shutdown before the cleanup path kills the worker.
-                        worker.wait(timeout=8)
+                        worker.wait(timeout=WORKER_WAIT_SECONDS)
                     except subprocess.TimeoutExpired:
                         worker.kill()
         except Exception:
             log.flush()
-            print((root / "worker.log").read_text(errors="replace")[-4000:])
+            print((root / "worker.log").read_text(errors="replace"))
             worker_logs = sorted((root / "worker/logs").glob("claude-mem-*.log"))
             if worker_logs:
-                print(worker_logs[-1].read_text(errors="replace")[-4000:])
+                print(worker_logs[-1].read_text(errors="replace"))
             if model_log.exists():
-                print(model_log.read_text(errors="replace")[-4000:])
+                print(model_log.read_text(errors="replace"))
             raise
 
 

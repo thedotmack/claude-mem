@@ -18,6 +18,8 @@ import {
   unregisterCursorProject as unregisterCursorProjectInFile,
   configureCursorMcp as configureCursorMcpFile,
   writeContextFile,
+  cursorContextFile,
+  CURSOR_CONTEXT_PENDING,
   type CursorMcpConfig,
   type CursorProjectRegistry
 } from '../../utils/cursor-utils.js';
@@ -29,11 +31,6 @@ import {
 } from './install-paths.js';
 
 const CURSOR_REGISTRY_FILE = path.join(DATA_DIR, 'cursor-projects.json');
-const CONTEXT_PENDING = '*No context yet. Complete your first session and context will appear here.*';
-
-function cursorContextFile(workspace: string): string {
-  return path.join(workspace, '.cursor', 'rules', 'claude-mem-context.mdc');
-}
 
 export function readCursorRegistry(): CursorProjectRegistry {
   return readCursorRegistryFromFile(CURSOR_REGISTRY_FILE);
@@ -357,8 +354,9 @@ Next steps:
   3. Check Cursor Settings → Hooks tab to verify
 
 Context Injection:
-  Context from past sessions is stored in .cursor/rules/claude-mem-context.mdc
-  and automatically included in every chat. It updates after each session ends.
+  ${target === 'project'
+    ? 'Context from past sessions is stored in .cursor/rules/claude-mem-context.mdc\n  and automatically included in every chat. It updates after each session ends.'
+    : 'Each new chat receives the context from past sessions when it starts.'}
 `);
 }
 
@@ -390,7 +388,7 @@ description: "Claude-mem context from past sessions (auto-updated)"
 
 # Memory Context from Past Sessions
 
-${CONTEXT_PENDING}
+${CURSOR_CONTEXT_PENDING}
 
 Use claude-mem's MCP search tools for manual memory queries.
 `;
@@ -423,11 +421,11 @@ export async function handleCursorContextCommand(action: string | undefined): Pr
         console.warn('Claude-Mem hooks are present at both user and project scope. A turn may be captured twice.');
       }
       if (!owned) {
-        console.log('Cursor project recall is not registered here. Run `npx claude-mem cursor install` in the checkout.');
+        console.log('Cursor project recall is not registered here, so new chats receive the timeline from the Cursor hooks. Run `npx claude-mem cursor install` to keep it in a project rule instead.');
       } else if (!existsSync(rule)) {
         console.log('Cursor project recall is registered, but the context rule is missing. Run `npx claude-mem cursor install` to restore it.');
       } else {
-        const pending = readFileSync(rule, 'utf8').includes(CONTEXT_PENDING);
+        const pending = readFileSync(rule, 'utf8').includes(CURSOR_CONTEXT_PENDING);
         console.log(pending
           ? 'Cursor project recall is registered and waiting for its first context refresh.'
           : `Cursor project context rule last written ${statSync(rule).mtime.toISOString()}.`);
