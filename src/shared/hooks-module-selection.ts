@@ -35,27 +35,34 @@ export function parseHooksModuleDisabled(value: unknown): boolean {
   throw new Error(`${SETTING} must be true or false`);
 }
 
-export function readHooksModuleDisabled(): boolean {
-  // An explicitly empty environment variable turns the module back on.
-  if (process.env[SETTING] !== undefined) return parseHooksModuleDisabled(process.env[SETTING]);
+/** The saved value of a setting that edits the installed hooks.json. A set environment variable wins, even empty. */
+export function readHookSelectionSetting(name: string): unknown {
+  if (process.env[name] !== undefined) return process.env[name];
   const settingsPath = join(resolveDataDir(), 'settings.json');
-  if (!existsSync(settingsPath)) return false;
+  if (!existsSync(settingsPath)) return undefined;
   const raw = parseJsonWithBom<unknown>(readFileSync(settingsPath, 'utf-8'));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Cannot apply the hooks module selection: settings.json must be an object');
+    throw new Error(`Cannot apply ${name}: settings.json must be an object`);
   }
-  return parseHooksModuleDisabled(settingsTarget(raw as Record<string, unknown>)[SETTING]);
+  return settingsTarget(raw as Record<string, unknown>)[name];
+}
+
+export function readHooksModuleDisabled(): boolean {
+  return parseHooksModuleDisabled(readHookSelectionSetting(SETTING));
 }
 
 /**
- * Bring the installed hooks.json in line with `disabled`. Writes only when the
- * `modules` list has to change, and only inside an installed claude-mem cache
- * version or marketplace plugin. Other module entries and every hook are kept.
- * A restored entry goes first, as in the shipped hooks.json, which lists only it.
+ * Rewrite the installed hooks.json with what `change` returns; null leaves it.
+ * Writes only inside an installed claude-mem cache version or marketplace
+ * plugin. False when nothing was written.
  */
-export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean): HooksModuleSelectionResult {
+export function rewriteInstalledHooksJson(
+  pluginRoot: string,
+  purpose: string,
+  change: (hooksJson: Record<string, unknown>, hooksJsonPath: string) => Record<string, unknown> | null,
+): boolean {
   const hooksJsonPath = join(pluginRoot, 'hooks', 'hooks.json');
-  if (!existsSync(hooksJsonPath)) return 'unchanged';
+  if (!existsSync(hooksJsonPath)) return false;
   // The atomic writer follows a symbolic link at the target, so a linked hooks/
   // or hooks.json would carry the write out of the installed copy. Note it
   // before reading: a linked file is only ever read, never written back, and
@@ -66,39 +73,10 @@ export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean)
   if (!document || typeof document !== 'object' || Array.isArray(document)) {
     throw new Error(`${hooksJsonPath} must hold a JSON object`);
   }
-  const hooks = document as Record<string, unknown>;
-  const modules = hooks.modules;
-  if (modules !== undefined && (!Array.isArray(modules) || modules.some(entry => typeof entry !== 'string'))) {
-    throw new Error(`${hooksJsonPath} has a modules entry that is not a list of paths`);
-  }
-  const listed = (modules as string[] | undefined) ?? [];
-  const isListed = listed.includes(HOOKS_MODULE_ENTRY);
-
-  let next: Record<string, unknown>;
-  let result: HooksModuleSelectionResult;
-  if (disabled && isListed) {
-    const kept = listed.filter(entry => entry !== HOOKS_MODULE_ENTRY);
-    next = {};
-    for (const [key, value] of Object.entries(hooks)) {
-      if (key !== 'modules') next[key] = value;
-      else if (kept.length) next[key] = kept;
-    }
-    result = 'removed';
-  } else if (!disabled && !isListed && existsSync(join(pluginRoot, 'hooks', HOOKS_MODULE_ENTRY))) {
-    const restored = [HOOKS_MODULE_ENTRY, ...listed];
-    next = {};
-    for (const [key, value] of Object.entries(hooks)) {
-      // The shipped file lists modules before hooks; put a dropped key back there.
-      if (key === 'hooks' && modules === undefined) next.modules = restored;
-      next[key] = key === 'modules' ? restored : value;
-    }
-    if (!('modules' in next)) next.modules = restored;
-    result = 'restored';
-  } else {
-    return 'unchanged';
-  }
+  const next = change(document as Record<string, unknown>, hooksJsonPath);
+  if (next === null) return false;
   if (linked) throw new Error(`Refusing a symbolic link in ${join(pluginRoot, 'hooks')}`);
-  checkInstalledRoot(pluginRoot, 'Hooks module selection');
+  checkInstalledRoot(pluginRoot, purpose);
   // An install, update or repair may have replaced hooks.json (or the whole
   // version folder) since it was read. Write only over the content this
   // decision was made from; otherwise leave it to the next session start.
@@ -106,9 +84,47 @@ export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean)
   // meantime must stop the write here rather than be recreated half-empty.
   refuseLink(join(pluginRoot, 'hooks'), 'directory');
   refuseLink(hooksJsonPath, 'file');
-  if (readFileSync(hooksJsonPath, 'utf-8') !== raw) return 'unchanged';
+  if (readFileSync(hooksJsonPath, 'utf-8') !== raw) return false;
   writeJsonFileAtomic(hooksJsonPath, next);
-  return result;
+  return true;
+}
+
+/**
+ * Bring the installed hooks.json in line with `disabled`. Writes only when the
+ * `modules` list has to change. Other module entries and every hook are kept.
+ * A restored entry goes first, as in the shipped hooks.json, which lists only it.
+ */
+export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean): HooksModuleSelectionResult {
+  const written = rewriteInstalledHooksJson(pluginRoot, 'Hooks module selection', (hooks, hooksJsonPath) => {
+    const modules = hooks.modules;
+    if (modules !== undefined && (!Array.isArray(modules) || modules.some(entry => typeof entry !== 'string'))) {
+      throw new Error(`${hooksJsonPath} has a modules entry that is not a list of paths`);
+    }
+    const listed = (modules as string[] | undefined) ?? [];
+    const isListed = listed.includes(HOOKS_MODULE_ENTRY);
+    const next: Record<string, unknown> = {};
+    if (disabled && isListed) {
+      const kept = listed.filter(entry => entry !== HOOKS_MODULE_ENTRY);
+      for (const [key, value] of Object.entries(hooks)) {
+        if (key !== 'modules') next[key] = value;
+        else if (kept.length) next[key] = kept;
+      }
+      return next;
+    }
+    if (!disabled && !isListed && existsSync(join(pluginRoot, 'hooks', HOOKS_MODULE_ENTRY))) {
+      const restored = [HOOKS_MODULE_ENTRY, ...listed];
+      for (const [key, value] of Object.entries(hooks)) {
+        // The shipped file lists modules before hooks; put a dropped key back there.
+        if (key === 'hooks' && modules === undefined) next.modules = restored;
+        next[key] = key === 'modules' ? restored : value;
+      }
+      if (!('modules' in next)) next.modules = restored;
+      return next;
+    }
+    return null;
+  });
+  if (!written) return 'unchanged';
+  return disabled ? 'removed' : 'restored';
 }
 
 function isLink(path: string): boolean {

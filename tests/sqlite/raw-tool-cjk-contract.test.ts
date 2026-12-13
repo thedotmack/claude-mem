@@ -10,9 +10,14 @@ const cases = [
   ['Han', '修改了项目配置', '项目'],
   ['supplementary Han', '𠮷野家の記録', '𠮷野'],
   ['Japanese', '設定を変更しました', '変更'],
+  ['supplementary Hiragana', 'prefix\u{1B100}\u{1B101}\u{1B102}suffix', '\u{1B101}'],
+  ['supplementary Katakana', 'prefix\u{1B164}\u{1B165}\u{1B166}suffix', '\u{1B165}'],
   ['halfwidth Katakana', 'ﾒﾓﾘ設定', 'ﾒﾓﾘ'],
   ['Katakana extensions', 'アイヌㇰ語', 'ㇰ'],
   ['Korean', '설정을변경했습니다', '설정'],
+  ['decomposed Hangul', '설정변경', '정'],
+  ['Myanmar extended', '\uAA60\uAA61\uAA62\uAA63', '\uAA61\uAA62'],
+  ['mixed decomposed Hangul', 'worker 설정변경', 'worker 정'],
   ['Thai', 'ทดสอบภาษาไทย', 'ภาษาไทย'],
   ['mixed separated terms', 'worker 修改了连接池配置', 'worker 连接池'],
   ['mixed case', 'API設定', 'api設定'],
@@ -53,6 +58,13 @@ for (const [name, text, query] of cases) {
     } finally { f.close(); }
   });
 }
+
+it.each(['정', '\uAA61\uAA62', '\u{1B101}', '\u{1B165}'])('keeps extended-script searches conjunctive for %s', term => {
+  const f = fixture(`worker ${term}`);
+  try {
+    expect(f.find(`missing ${term}`)).toEqual({ observation: 0, raw: 0, serverMemory: 0 });
+  } finally { f.close(); }
+});
 
 it.each([['项目 配置', '项目+配置'], ['数据库连接池', '数据%池']])('records existing server punctuation differences for %s / %s', (body, query) => {
   const f = fixture(body);

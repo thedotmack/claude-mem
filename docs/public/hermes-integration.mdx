@@ -45,6 +45,8 @@ Hermes runs one external memory provider at a time. If another one was selected,
 
 ## How it works
 
+Run `npx claude-mem hermes status` with `HERMES_HOME` set to the profile your backend uses. It reports the profile and configuration paths, selected memory provider, provider files, and MCP registration. This inspects files on disk. Verify automatic capture and context in a fresh backend session.
+
 | Hermes event | claude-mem call | Purpose |
 | --- | --- | --- |
 | `on_turn_start` | `POST /api/sessions/init` | Record each user prompt, in order |

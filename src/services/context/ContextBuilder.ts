@@ -34,6 +34,7 @@ import { colors } from './types.js';
 import { previewTruncationNote } from '../../ui/context-preview-note.js';
 import { loadContextConfig } from './ContextConfigLoader.js';
 import { fitContextToBudget, CONTEXT_OUTPUT_LIMIT, TERMINAL_BANNER_RESERVE_CHARS } from './ContextBudget.js';
+import { fitRuleSection, type RuleSectionInput } from './RuleSection.js';
 import { calculateTokenEconomics } from './TokenCalculator.js';
 import {
   queryObservationsMulti,
@@ -115,9 +116,14 @@ function initializeDatabase(): Database | null {
 interface AgentLeadSections {
   /** The observer/sync health warning, or `''` when healthy or opted out. */
   healthWarning: string;
+  /** The person's standing rules, already fitted, or `''` (ContextInput.standingRules). */
+  rulesSection: string;
   /** The open work-state lists, or `''` (ContextInput.workStateSection). */
   workStateSection: string;
 }
+
+/** What buildAgentContextOutput adds after a lead section: the end of its last line and one empty line. */
+const LEAD_SECTION_SEPARATOR_CHARS = 2;
 
 /**
  * The terminal preview with the offsets its truncation cuts at, in layout
@@ -141,6 +147,7 @@ interface ContextParts {
   fullObservationIds: Set<Observation['id']>;
   /** The last session's summary when its fields are shown, else null. */
   lastSummary: SessionSummary | null;
+  expandedSummaryId?: SessionSummary['id'];
   priorMessages: PriorMessages;
 }
 
@@ -150,14 +157,24 @@ function selectContextParts(
   config: ContextConfig,
   cwd: string,
   sessionId: string | undefined,
+  retainSummaryDetail: boolean,
 ): ContextParts {
   const displaySummaries = summaries.slice(0, config.sessionCount);
   const summariesForTimeline = prepareSummariesForTimeline(displaySummaries, summaries);
+  const latestSummary = summaries[0];
+  const lastSummary = shouldShowSummary(config, latestSummary, observations[0]) ? latestSummary : null;
+  // Keep the newest saved Codex summary attached to its timeline row when a
+  // newer observation would otherwise leave only the summary title.
+  const expandedSummaryId = retainSummaryDetail && !lastSummary
+    && displaySummaries.length > 0 && shouldShowSummary(config, latestSummary, undefined)
+    ? latestSummary.id
+    : undefined;
   return {
     economics: calculateTokenEconomics(observations),
     timeline: buildTimeline(observations, summariesForTimeline),
     fullObservationIds: getFullObservationIds(observations, config.fullObservationCount),
-    lastSummary: shouldShowSummary(config, summaries[0], observations[0]) ? summaries[0] : null,
+    lastSummary,
+    expandedSummaryId,
     priorMessages: getPriorSessionMessages(observations, config, sessionId, cwd),
   };
 }
@@ -167,7 +184,8 @@ function selectContextParts(
  * then the lead sections, then the timeline. It ends on the newest timeline
  * entry with no footer, so a later update can append rows to the timeline. The
  * last summary's fields are that newest entry's details: the summary row is
- * shown only when it is newer than every observation.
+ * expanded here when it is newer than every observation. Codex can also
+ * expand its latest summary inline before newer observations.
  */
 function buildAgentContextOutput(
   observations: Observation[],
@@ -176,14 +194,15 @@ function buildAgentContextOutput(
   cwd: string,
   sessionId: string | undefined,
   leads: AgentLeadSections,
+  retainSummaryDetail: boolean,
 ): string {
-  const parts = selectContextParts(observations, summaries, config, cwd, sessionId);
+  const parts = selectContextParts(observations, summaries, config, cwd, sessionId, retainSummaryDetail);
   const output: string[] = [...renderHeader(config, false)];
-  for (const section of [leads.healthWarning, leads.workStateSection]) {
+  for (const section of [leads.healthWarning, leads.rulesSection, leads.workStateSection]) {
     if (section) output.push(section, '');
   }
   output.push(...renderPreviouslySection(parts.priorMessages, false));
-  output.push(...renderAgentTimeline(parts.timeline, parts.fullObservationIds, config));
+  output.push(...renderAgentTimeline(parts.timeline, parts.fullObservationIds, config, parts.expandedSummaryId));
   if (parts.lastSummary) output.push(...renderSummaryFields(parts.lastSummary, false));
   return output.join('\n').trimEnd();
 }
@@ -199,14 +218,15 @@ function buildHumanContextOutput(
   config: ContextConfig,
   cwd: string,
   sessionId: string | undefined,
+  retainSummaryDetail: boolean,
 ): RenderedContext {
-  const parts = selectContextParts(observations, summaries, config, cwd, sessionId);
+  const parts = selectContextParts(observations, summaries, config, cwd, sessionId, retainSummaryDetail);
   const output: string[] = [...renderHeader(config, true)];
 
   const previousStart = output.join('\n').length + 1;
   output.push(...renderPreviouslySection(parts.priorMessages, true));
 
-  const entries = buildHumanTimelineEntries(parts.timeline, parts.fullObservationIds, config, cwd);
+  const entries = buildHumanTimelineEntries(parts.timeline, parts.fullObservationIds, config, cwd, parts.expandedSummaryId);
   const timelineStart = output.join('\n').length + 1;
   output.push(...renderHumanTimelineEntries(entries));
   const timelineEnd = output.join('\n').length;
@@ -555,6 +575,18 @@ function resolveContextScope(input: ContextInput | undefined, configSnapshot?: C
   return { config, cwd, projects, project, platformSource };
 }
 
+/** A block with no timeline: the standing rules get all the room the rest leaves. */
+function renderWithStandingRules(
+  standingRules: RuleSectionInput | undefined,
+  limit: number,
+  render: (rulesSection: string) => string,
+): { text: string; stats: null; shownStandingRuleIndexes?: number[] } {
+  const withoutRules = render('');
+  if (!standingRules) return { text: withoutRules, stats: null };
+  const rules = fitRuleSection(standingRules, limit - withoutRules.length - LEAD_SECTION_SEPARATOR_CHARS);
+  return { text: render(rules.text), stats: null, shownStandingRuleIndexes: rules.shownLineIndexes };
+}
+
 /**
  * Render rows that were already fetched. DB-free: the SQLite path and the server
  * runtime both end here, so both get the same renderer, budget fitter, health
@@ -565,38 +597,60 @@ export function renderContextFromRows(
   input: ContextInput | undefined,
   forHuman: boolean,
   scope: Pick<ContextScope, 'config' | 'cwd'>,
-): { text: string; stats: ContextInjectStats | null } {
+): { text: string; stats: ContextInjectStats | null; shownStandingRuleIndexes?: number[] } {
   const { observations, summaries } = rows;
-  const { config, cwd } = scope;
+  const { cwd } = scope;
+  const host = input?.platformSource;
+  // These hosts can finish a turn without supplying a detailed session summary.
+  // Give the latest observation's saved facts a chance to carry exact details.
+  const config = (host === 'cursor' || host === 'devin') && scope.config.fullObservationCount === 0
+    ? { ...scope.config, fullObservationCount: 1, fullObservationField: 'facts' as const }
+    : scope.config;
   const workStateSection = input?.workStateSection ?? '';
+  const limit = input?.full
+    ? Number.POSITIVE_INFINITY
+    : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0);
+  // Rules are for the agent: the terminal preview goes without them.
+  const standingRules = forHuman ? undefined : input?.standingRules;
+  const retainSummaryDetail = input?.platformSource === 'codex';
 
   if (observations.length === 0 && summaries.length === 0) {
-    return {
-      text: forHuman
-        ? prependObserverHealthWarning(healthWarningForContext(input, true), renderHumanEmptyState(renderHeader(config, true)))
-        : renderAgentEmptyState(renderHeader(config, false), [healthWarningForContext(input), workStateSection]),
-      stats: null,
-    };
+    if (forHuman) {
+      return {
+        text: prependObserverHealthWarning(healthWarningForContext(input, true), renderHumanEmptyState(renderHeader(config, true))),
+        stats: null,
+      };
+    }
+    const healthWarning = healthWarningForContext(input);
+    return renderWithStandingRules(standingRules, limit, rulesSection =>
+      renderAgentEmptyState(renderHeader(config, false), [healthWarning, rulesSection, workStateSection]));
   }
+
+  const renderAgentBlock = (items: Observation[], cfg: ContextConfig, healthWarning: string, rulesSection: string): string =>
+    buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, rulesSection, workStateSection }, retainSummaryDetail);
+  // The model's form: selection is fitted on the model render, and the
+  // terminal preview paints this same warning red after truncating (#4252).
+  const healthWarning = healthWarningForContext(input);
+  // The rules get what the block has left once the timeline is at its smallest
+  // (a limit of 0 gives up everything that can be given up), so however many
+  // there are, the block still fits with its newest observation.
+  const rules = standingRules && fitRuleSection(standingRules, limit - LEAD_SECTION_SEPARATOR_CHARS
+    - fitContextToBudget(observations, config, (items, cfg) => renderAgentBlock(items, cfg, healthWarning, ''), 0).text.length);
 
   // `--full` is an explicit human request for everything; only the block that
   // has to survive a hook's 10,000-character delivery limit is fitted (#3802).
-  return fitContextForDelivery(
+  const delivered = fitContextForDelivery(
     observations,
     summaries,
     config,
-    // The model's form: selection is fitted on the model render, and the
-    // terminal preview paints this same warning red after truncating (#4252).
-    healthWarningForContext(input),
-    (items, cfg, healthWarning) =>
-      buildAgentContextOutput(items, summaries, cfg, cwd, input?.session_id, { healthWarning, workStateSection }),
-    input?.full
-      ? Number.POSITIVE_INFINITY
-      : CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
+    healthWarning,
+    (items, cfg, warning) => renderAgentBlock(items, cfg, warning, rules?.text ?? ''),
+    limit,
     Boolean(input?.full),
     forHuman ? (items, cfg) =>
-      buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id) : undefined
+      buildHumanContextOutput(items, summaries, cfg, cwd, input?.session_id, retainSummaryDetail) : undefined
   );
+  return rules ? { ...delivered, shownStandingRuleIndexes: rules.shownLineIndexes } : delivered;
 }
 
 interface ServerContextRead {
@@ -697,7 +751,9 @@ export async function generateContextWithStats(
   const rawDb = initializeDatabase();
   if (!rawDb) {
     const workStateSection = forHuman ? '' : input?.workStateSection ?? '';
-    return { text: [healthWarningForContext(input, forHuman), workStateSection].filter(Boolean).join('\n\n'), stats: null };
+    const healthWarning = healthWarningForContext(input, forHuman);
+    return renderWithStandingRules(forHuman ? undefined : input?.standingRules, CONTEXT_OUTPUT_LIMIT - (input?.reserveChars ?? 0),
+      rulesSection => [healthWarning, rulesSection, workStateSection].filter(Boolean).join('\n\n'));
   }
 
   try {

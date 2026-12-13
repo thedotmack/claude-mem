@@ -13,6 +13,8 @@ import { createHash } from 'crypto';
 import type { Database } from 'bun:sqlite';
 import { exactTitleMatch, normalizeTitle, tokenizeWs } from '../dedup/normalize.js';
 import { streamRows } from './stream-rows.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { buildIdfFn, idf } from '../dedup/idf.js';
 import { classifyPair, type ClassifyThresholds } from '../dedup/nearDuplicate.js';
 import { logger } from '../../utils/logger.js';
@@ -74,7 +76,11 @@ export function findTier0Canonical(
   if (normKey === null) return null;
   const statement = db.prepare(
     'SELECT id, title, occurrence_count, created_at_epoch FROM observations ' +
-    'WHERE project = ? AND title_norm_key = ? ORDER BY created_at_epoch ASC, id ASC'
+    'WHERE project = ? AND title_norm_key = ? ' +
+    // A legacy seconds row is about a thousand times smaller than any millisecond row, so a raw
+    // ASC would file a 2025 row as older than a 2023 one and hand every later duplicate to it.
+    // The index narrows to this project and title key first, so ordering the instant costs nothing.
+    `ORDER BY ${asMs('created_at_epoch')} ASC, id ASC`
   );
   try {
     for (const value of streamRows(statement, project, normKey)) {
@@ -281,8 +287,9 @@ export function runDedupScan(db: Database, cfg: DedupRuntimeConfig): { project: 
 
 /**
  * Tier-1 (review-only) near-duplicate scan for a freshly-inserted observation.
- * Compares its title against up to `maxScan` recent same-project titles and
- * persists any 'candidate' verdicts into observation_dedup_candidates
+ * Compares its title against up to `maxScan` recent same-project titles — read
+ * as one bounded window per epoch unit — and persists any 'candidate' verdicts
+ * into observation_dedup_candidates
  * (INSERT OR IGNORE — UNIQUE(observation_id,duplicate_of_id) dedups). NEVER
  * merges. The full-corpus sweep is the offline dedup-scan command. Returns the
  * number of candidates persisted.
@@ -295,10 +302,20 @@ export function recordTier1Candidates(
   cfg: DedupRuntimeConfig
 ): number {
   if (!title) return 0;
-  const rows = db.prepare(
-    'SELECT id, title FROM observations WHERE project = ? AND id != ? AND title IS NOT NULL ' +
+  // One raw DESC window pushes the newest legacy rows past the limit — a seconds value is about a
+  // thousand times smaller than every millisecond one — so read each unit through its own index
+  // seek and keep the newest `maxScan` of the union.
+  const window = (range: '<' | '>=') => db.prepare(
+    'SELECT id, title, created_at_epoch FROM observations ' +
+    'WHERE project = ? AND id != ? AND title IS NOT NULL ' +
+    `AND created_at_epoch ${range} ${MILLIS_EPOCH_FLOOR} ` +
     'ORDER BY created_at_epoch DESC, id DESC LIMIT ?'
-  ).all(project, newObsId, cfg.maxScan) as { id: number; title: string }[];
+  ).all(project, newObsId, cfg.maxScan) as { id: number; title: string; created_at_epoch: number }[];
+  const recent = window('>=');
+  const legacy = window('<');
+  const rows = [...recent, ...legacy]
+    .sort((a, b) => epochMs(b.created_at_epoch) - epochMs(a.created_at_epoch) || b.id - a.id)
+    .slice(0, cfg.maxScan);
   if (rows.length === 0) return 0;
   const tokens = new Set(tokenizeWs(title));
   for (const row of rows) for (const token of tokenizeWs(row.title)) tokens.add(token);

@@ -12,7 +12,7 @@ import {
   type CodexAppServerTurnResult,
 } from './CodexAppServerClient.js';
 import { CodexAppServerPool, boundedInteger } from './CodexAppServerPool.js';
-import { ClassifiedProviderError, CODEX_AUTH_FROM_EXIT_TEXT_CODE, CODEX_COOLDOWN_REFUSAL_CODE, isClassified } from './provider-errors.js';
+import { ClassifiedProviderError, CODEX_AUTH_FROM_EXIT_TEXT_CODE, CODEX_COOLDOWN_REFUSAL_CODE, CODEX_LOGIN_REQUIRED_CODE, isClassified } from './provider-errors.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
 import { resolveLlmTimeoutMs, withRetry } from './retry.js';
 import {
@@ -175,6 +175,10 @@ export function classifyCodexError(cause: unknown): ClassifiedProviderError {
     return new ClassifiedProviderError(codexStoredMessage(message), {
       kind: 'unrecoverable', paidSendOutcome: 'output_failure', cause, code,
     });
+  } else if (code === CODEX_LOGIN_REQUIRED_CODE) {
+    // A missing auth.json also says ENOENT. Keep it distinct from a missing CLI.
+    kind = 'setup_required';
+    verdictCode = code;
   } else if (code === CODEX_ISOLATION_UNATTESTED_CODE) {
     kind = 'setup_required';
     action = CODEX_ISOLATION_REMEDY;
@@ -260,7 +264,7 @@ function publishCodexFailure(error: ClassifiedProviderError): void {
       });
       break;
     case 'setup_required':
-      recordCodexCliSetupRequired(error.message, error.action);
+      recordCodexCliSetupRequired(error.message, error.action, error.code === CODEX_LOGIN_REQUIRED_CODE);
       logger.warn('SDK', 'Codex CLI or login is not set up; pausing Codex starts until a recovery probe succeeds', {
         message: error.message,
       });
@@ -461,7 +465,10 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
             const setup = getDependencyStatus('codex_cli');
             if (setup && isDependencyStatusInCooldown(setup, CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS)) {
               throw new ClassifiedProviderError(setup.message, {
-                kind: 'setup_required', cause: null, code: CODEX_COOLDOWN_REFUSAL_CODE,
+                // The first failure owns the setup timer. A queued request
+                // withheld for missing credentials takes the normal auth discard.
+                kind: setup.loginRequired ? 'auth_invalid' : 'setup_required',
+                cause: null, code: CODEX_COOLDOWN_REFUSAL_CODE,
               });
             }
             const cooldown = getQuotaCooldown('codex');

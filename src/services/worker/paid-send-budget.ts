@@ -66,3 +66,13 @@ export function paidSendBudgetForClaimedBatch(session: ActiveSession): PaidSendB
   }
   return session.paidSendBudget;
 }
+
+/**
+ * Whether the claimed batch may not be sent again. A live batch only: a
+ * transient recovery run spends one budget over many batches and reports its
+ * own end.
+ */
+export function isClaimedBatchOutOfPaidSends(session: ActiveSession): boolean {
+  return !session.fixedPaidSendBudget
+    && paidSendBudgetForClaimedBatch(session)?.hasRemainingPaidSend() === false;
+}

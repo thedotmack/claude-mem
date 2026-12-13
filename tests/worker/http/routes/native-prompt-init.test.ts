@@ -113,6 +113,10 @@ describe('native prompt init HTTP contract', () => {
       const capability = await fetch('http://127.0.0.1:' + address.port + '/api/sessions/native-prompt-capability');
       expect(capability.status).toBe(200);
       expect(await capability.json()).toEqual({ nativePromptId: 1 });
+      process.env.CLAUDE_MEM_RULES_INJECT_MODE = 'smart';
+      const withRules = await fetch('http://127.0.0.1:' + address.port + '/api/sessions/native-prompt-capability');
+      delete process.env.CLAUDE_MEM_RULES_INJECT_MODE;
+      expect(await withRules.json()).toEqual({ nativePromptId: 1, dynamicRules: 1 });
       expect(store.db.query('SELECT COUNT(*) AS count FROM sdk_sessions').get()).toEqual({ count: 0 });
       const base = { contentSessionId: 'real-session', project: 'fixture', prompt: 'repeat me', platformSource: 'hermes' };
       const first = await init({ ...base, nativePromptId: 'native-1' });

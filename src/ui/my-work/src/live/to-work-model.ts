@@ -644,7 +644,10 @@ function toOwnerRule(rule: WorkViewRule, now: number): OwnerRule {
   // A time that is not recorded is null, which My Rules words in the reader's language (never English text as data).
   const quotes = rule.quotes.map((quote): RuleQuote => {
     const at = Date.parse(quote.at ?? '')
-    return { at: Number.isFinite(at) ? formatDateTime(at) : null, ...(Number.isFinite(at) ? { atIso: isoOf(at) } : {}), quote: quote.quote, kind: QUOTE_KINDS.includes(quote.kind as RuleQuote['kind']) ? quote.kind as RuleQuote['kind'] : 'directive', where: 'prompt' }
+    return {
+      ...quote, at: Number.isFinite(at) ? formatDateTime(at) : null, ...(Number.isFinite(at) ? { atIso: isoOf(at) } : {}),
+      kind: QUOTE_KINDS.includes(quote.kind as RuleQuote['kind']) ? quote.kind as RuleQuote['kind'] : 'directive', where: 'prompt',
+    }
   })
   const savedAt = Date.parse(rule.savedAt ?? '')
   // Each record also says what it is (`fact`), so My Rules words it in the reader's language and shows a prompt in
@@ -671,6 +674,8 @@ function toOwnerRule(rule: WorkViewRule, now: number): OwnerRule {
     source,
     status: rule.status,
     replacedBy: rule.replacedBy ? { ruleId: rule.replacedBy, at: Number.isFinite(replacedAt) ? formatRecordTime(replacedAt, now) : null, ...(Number.isFinite(replacedAt) ? { atIso: isoOf(replacedAt) } : {}) } : undefined,
+    ...(rule.mergeVersion ? { mergeVersion: rule.mergeVersion } : {}),
+    ...(rule.similarTo?.length ? { similarTo: rule.similarTo } : {}),
     records,
   }
 }
@@ -684,7 +689,7 @@ function toRulesModel(snapshot: Pick<WorkViewSnapshot, 'rules' | 'ruleScopes' | 
   const progressRun = Number.isFinite(writtenAt) ? { label: REQUEST_PROGRESS_SKILL, lastRunAt: formatDateTime(writtenAt), lastRunAtIso: isoOf(writtenAt), deviceName: THIS_COMPUTER.name.toLowerCase() } : null
   const base = {
     ruleScopes: snapshot.ruleScopes ?? [],
-    rulesLearning: learning ? { preferencesFound: learning.preferencesFound, newSuggestions: learning.newSuggestions, reviewsRead: learning.reviewsRead } : null,
+    rulesLearning: learning ? { preferencesFound: learning.preferencesFound, newSuggestions: learning.newSuggestions, reviewsRead: learning.reviewsRead, ...(learning.closeToRejected?.length ? { closeToRejected: learning.closeToRejected } : {}) } : null,
     rulesFile: snapshot.rulesFile ?? null,
     progressRun,
   }

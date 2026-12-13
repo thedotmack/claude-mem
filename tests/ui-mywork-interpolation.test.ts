@@ -8,6 +8,7 @@ import { interpolate } from '../src/ui/i18n/locale.ts';
 import { myworkZh } from '../src/ui/i18n/mywork-zh.ts';
 import { myworkKo } from '../src/ui/i18n/mywork-ko.ts';
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusChange, type Request } from '../src/ui/my-work/src/data.ts';
+import { previewRules } from '../src/ui/my-work/src/live/rules-page.ts';
 import { compareRuleScopes, ruleInMyRulesFile, type OwnerRule, type RuleScope } from '../src/ui/my-work/src/data-rules.ts';
 import { RULE_SET_BY, renderRulesFile, SAVED_RULE_STATUSES, type SavedRule } from '../src/services/work-view/my-rules.mjs';
 
@@ -163,9 +164,9 @@ const fileFormatter = [...sharedHelpers, ...rulesSource.statements.filter(node =
   (ts.isFunctionDeclaration(node) && fileHelpers.has(node.name?.text ?? '')) ||
   (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => fileHelpers.has(declaration.name.getText(rulesSource))))
 ).map(node => node.getText(rulesSource))].join('\n');
-const rulesFileLines = new Function('compareRuleScopes', 'ruleInMyRulesFile',
+const rulesFileLines = new Function('compareRuleScopes', 'previewRules',
   ts.transpileModule(fileFormatter, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nreturn rulesFileLines;'
-)(compareRuleScopes, ruleInMyRulesFile) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
+)(compareRuleScopes, previewRules) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
 
 test('rules preview matches renderRulesFile with whole-day recency, English headings and exact whitespace', () => {
   const now = Date.parse('2026-11-03T12:00:00Z');
@@ -184,6 +185,7 @@ test('rules preview matches renderRulesFile with whole-day recency, English head
     rule('approved', 'z', { setBy: 'approved', timesSeen: 100 }),
     rule('old', 'z', { latestDaysAgo: 7 }),
     rule('recent', 'z', { when: 'I write {then}', then: 'Keep $& and {name} unchanged' }),
+    rule('duplicate', 'z', { when: 'I write {then}', then: 'Keep  $& and {name} unchanged.' }),
     rule('global', 'global'), rule('situation', 'situation'), rule('alpha', 'a'),
     rule('off', 'a', { status: 'off' }), rule('suggested', 'a', { status: 'suggested' }),
     rule('learned', 'a', { setBy: 'learned' }), rule('replaced', 'a', { status: 'replaced' }),
@@ -197,6 +199,7 @@ test('rules preview matches renderRulesFile with whole-day recency, English head
   });
   const before = JSON.stringify({ rules, scopes });
   const lines = rulesFileLines(rules, scopes);
+  assert.equal(previewRules(rules).length, renderRulesFile(saved, now).approvedCount);
   assert.doesNotMatch(lines[2].text, /localhost:\d+/);
   assert.equal(lines.map(line => line.text).join('\n') + '\n', renderRulesFile(saved, now).markdown);
   assert.deepEqual(lines.flatMap(line => line.ruleId ? [line.ruleId] : []), ['global', 'alpha', 'recent', 'old', 'approved', 'situation']);

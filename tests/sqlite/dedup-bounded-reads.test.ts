@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { backfillProjectDedup, buildProjectIdf, recordTier1Candidates, sweepProjectCandidates } from '../../src/services/sqlite/dedup-store.js';
 import { classifyPair } from '../../src/services/dedup/nearDuplicate.js';
 import { idf } from '../../src/services/dedup/idf.js';
+import { logger } from '../../src/utils/logger.js';
 
 const cfg = { cosineThreshold: 0.8, idfVetoDf: 3, minSharedTokens: 2, maxScan: 2, maxBackfillRows: 50000 };
 
@@ -32,7 +33,7 @@ function metered(db: Database): { db: Database; reads: { df: number; titles: num
         if (member === 'all') return (...args: unknown[]) => {
           const rows = (stmt.all as Function).apply(stmt, args);
           if (/SELECT token, df FROM token_df/.test(sql)) reads.df += rows.length;
-          if (/SELECT id, title FROM observations/.test(sql)) reads.titles += rows.length;
+          if (/SELECT id, title.*FROM observations/.test(sql)) reads.titles += rows.length;
           return rows;
         };
         const value = Reflect.get(stmt, member);
@@ -74,6 +75,23 @@ describe('dedup query memory bounds', () => {
       expect(recordTier1Candidates(measured.db, 'project', id, 'single new title', cfg)).toBe(0);
       expect(measured.reads.df).toBe(0);
     } finally { store.close(); }
+  });
+
+  it('logs MAX_SCAN when neither epoch window fills but the two together pass the cap', () => {
+    const store = new SessionStore(':memory:');
+    const debug = spyOn(logger, 'debug').mockImplementation(() => {});
+    try {
+      const ids = seed(store, Array.from({ length: 7 }, (_, index) => `title number ${index}`));
+      const setEpoch = store.db.prepare('UPDATE observations SET created_at_epoch = ? WHERE id = ?');
+      // Three legacy seconds rows, three millisecond rows, then the new millisecond row being scanned.
+      ids.forEach((id, index) => {
+        const instant = Date.UTC(2025, 0, index + 1);
+        setEpoch.run(index < 3 ? instant / 1000 : instant, id);
+      });
+      recordTier1Candidates(store.db, 'project', ids[6], 'title number 6', { ...cfg, maxScan: 4 });
+      const capped = debug.mock.calls.filter(([, message]) => String(message).includes('MAX_SCAN=4'));
+      expect(capped).toHaveLength(1);
+    } finally { debug.mockRestore(); store.close(); }
   });
 
   it('rejects an oversized full scan after reading at most one title beyond its cap', () => {

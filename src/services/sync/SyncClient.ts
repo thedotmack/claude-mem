@@ -60,9 +60,11 @@
 import { logger } from '../../utils/logger.js';
 import { classifySyncAuthFailure, friendlySyncError, type SyncAuthFailure } from '../../shared/sync-health.js';
 import { isLoopbackHostname } from '../../shared/worker-url.js';
+import { ResponseBodyTooLargeError } from '../../shared/capped-error-body.js';
 import type { SyncDownloadStatus } from '../../shared/viewer-sync-status.js';
 import type { SyncApply, SyncOp, UndecodableOp } from './SyncApply.js';
 import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
+import { readSyncErrorBody, readSyncJson } from './http-body.js';
 import {
   assertCanonicalDecimal,
   canonicalDecimalToSafeInteger,
@@ -709,8 +711,9 @@ export class SyncClient {
    * One pull cycle: page through /changes until !more, the page cap, or the
    * deadline. Single-flight. Applies each page through SyncApply (which owns
    * the cursor) and handles epoch resets by simply continuing — the cursor is
-   * already back at 0, so the next iteration re-pulls from the start. Never
-   * throws.
+   * already back at 0, so the next iteration re-pulls from the start. A page
+   * over the response cap is asked for again from the same cursor with half as
+   * many ops. Never throws.
    */
   private async pullCycle(deadlineMs: number): Promise<void> {
     if (this.pulling) return;
@@ -727,6 +730,7 @@ export class SyncClient {
     let hitPageCap = false;
     try {
       let pages = 0;
+      let pageLimit = this.pageLimit;
       for (;;) {
         if (this.stopped) return;
         const remaining = deadlineMs - this.now();
@@ -734,7 +738,7 @@ export class SyncClient {
         const cursor = this.apply.getCursor();
 
         const res = await this.fetchImpl(
-          `${this.hubUrl}/v1/sync/changes?since=${cursor}&limit=${this.pageLimit}`,
+          `${this.hubUrl}/v1/sync/changes?since=${cursor}&limit=${pageLimit}`,
           {
             method: 'GET',
             // Token-bearing: never follow a redirect to another origin.
@@ -745,10 +749,27 @@ export class SyncClient {
           }
         );
         if (!res.ok) {
-          const body = await res.text().catch(() => '');
+          const body = await readSyncErrorBody(res).catch(() => '');
           throw new SyncRequestError(res.status, 'sync hub pull', body);
         }
-        const page = await res.json() as ChangesPage | null;
+        // Bounded: a hostile or broken hub must not make the worker buffer a whole page it
+        // will not parse. readSyncJson refuses a body past MAX_SYNC_RESPONSE_BYTES.
+        let page: ChangesPage | null;
+        try {
+          page = await readSyncJson<ChangesPage | null>(res);
+        } catch (error) {
+          // A legal page can pass the cap too, and the same request would fail
+          // the same way forever. Nothing was applied and the cursor has not
+          // moved, so ask for fewer ops from the same place. At one op the body
+          // is not a legal page, and the failure is recorded like any other.
+          if (!(error instanceof ResponseBodyTooLargeError) || pageLimit <= 1) throw error;
+          const smallerPageLimit = Math.max(1, Math.floor(pageLimit / 2));
+          logger.info('SYNC_CLIENT', 'Sync page is over the response cap; asking for fewer changes', {
+            cursor, pageLimit, smallerPageLimit, capBytes: error.maxBytes,
+          });
+          pageLimit = smallerPageLimit;
+          continue;
+        }
         if (!page || page.protocol_version !== 2 || !Array.isArray(page.ops)) {
           throw new Error('sync hub pull: malformed /changes response');
         }
@@ -764,6 +785,7 @@ export class SyncClient {
           requireContiguous: true,
         });
         pages++;
+        pageLimit = this.pageLimit;
 
         if (result.epochReset) {
           // applyOps discarded the page and reset the cursor to 0; loop to
@@ -963,10 +985,10 @@ export class SyncClient {
       signal: AbortSignal.timeout(this.requestTimeoutMs),
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
+      const body = await readSyncErrorBody(res).catch(() => '');
       throw new RealtimeTokenError(res.status, 'sync realtime-token', body);
     }
-    const json = await res.json() as Record<string, unknown> | null;
+    const json = await readSyncJson<Record<string, unknown> | null>(res);
     const accessToken = json?.access_token;
     const expiresAt = json?.expires_at;
     const realtimeUrl = json?.realtime_url;

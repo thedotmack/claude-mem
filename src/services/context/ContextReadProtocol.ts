@@ -14,6 +14,8 @@ export interface ContextReadResult {
   text: string;
   stats: ContextInjectStats | null;
   readKeys?: string[];
+  /** Which `standingRules.lines` the block carries. Absent when none were offered. */
+  shownStandingRuleIndexes?: number[];
 }
 
 export interface ContextRenderRequest {

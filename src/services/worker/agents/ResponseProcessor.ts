@@ -32,6 +32,7 @@ import {
 import { recycleObserverConversation } from '../session/recycle-conversation.js';
 import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.js';
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
+import { isClaimedBatchOutOfPaidSends } from '../paid-send-budget.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
 import { sessionObserverProfileKey } from '../../../shared/observer-account.js';
@@ -953,10 +954,12 @@ export async function processAgentResponse(
     // confirming it lost the batch silently. It earns the batch one more try,
     // in a fresh generation (the reply stays out of the next request); a second
     // rejection of the same batch drops it with an error, so one stubborn batch
-    // can neither loop nor stall the queue behind it. An init reply has no
-    // batch, and is confirmed as before.
+    // can neither loop nor stall the queue behind it. An earlier send of the
+    // batch that ended without a reply counts too: with no paid send left there
+    // is no retry to ask for, and the failure is reported now. An init reply has
+    // no batch, and is confirmed as before.
     const answersQueuedWork = session.lastGeneratorSource !== 'init' && session.claimedMessageIds.length > 0;
-    if (answersQueuedWork && recordRejectedOutput(session) === 'retry') {
+    if (answersQueuedWork && recordRejectedOutput(session) === 'retry' && !isClaimedBatchOutOfPaidSends(session)) {
       logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response — asking for the queued batch again in a fresh generation`, {
         sessionId: session.sessionDbId,
         outputClass,
@@ -976,21 +979,22 @@ export async function processAgentResponse(
 
     if (answersQueuedWork) {
       clearRejectedOutput(session);
-      // A provider that answers the same batch twice without usable output is
-      // not serving it. When the fallback (by default the Anthropic plan) can
-      // take the work, hold the provider briefly and hand the batch there in a
-      // fresh generation instead of dropping it. Once there, the batch gets
-      // the same one retry; the fallback is never routed around itself.
+      // A provider that gives no usable output for the same batch in two tries
+      // is not serving it. When the fallback (by default the Anthropic plan) can
+      // take the work, hold the provider briefly and send what comes next there.
+      // This batch does not go along: its paid-send budget covers every
+      // provider and is spent, so the generator's exit parks it. The fallback
+      // is never routed around itself.
       const fallback = session.currentProvider && !session.isTransientRecovery
         ? routeAroundUnservableProviderIfLoaded(
           session.currentProvider,
-          `The observer answered a queued batch twice without observation XML (${outputClass})`,
+          `The observer gave no usable output for a queued batch in two tries (${outputClass})`,
           'unavailable',
           session.observerProfile,
         )
         : null;
       if (fallback !== null) {
-        logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response again for the same queued batch — handing it to the ${fallback} fallback`, {
+        logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response and the queued batch has no paid send left — not sending it again; new activity goes to the ${fallback} fallback`, {
           sessionId: session.sessionDbId,
           outputClass,
           preview,
@@ -1006,13 +1010,13 @@ export async function processAgentResponse(
         worker?.broadcastProcessingStatus?.();
         return null;
       }
-      logger.error('PARSER', `${agentName} returned non-XML ${outputClass} response again for the same queued batch — dropping it`, {
+      logger.error('PARSER', `${agentName} returned non-XML ${outputClass} response and the queued batch has no try left — dropping it`, {
         sessionId: session.sessionDbId,
         outputClass,
         preview,
         ...replyDiagnostics,
       });
-      recordObserverFailure(providerName, `The observer answered a queued batch twice without observation XML (${outputClass}); the batch was dropped`);
+      recordObserverFailure(providerName, `The observer gave no usable output for a queued batch in two tries (${outputClass}); the batch was dropped`);
       recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, session, sessionManager), session.sessionDbId, context.promptNumber);
     } else {
       logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response to a prompt with no queued batch`, {

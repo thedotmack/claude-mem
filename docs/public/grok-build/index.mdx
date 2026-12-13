@@ -49,7 +49,11 @@ claude-mem grok status
 grok inspect
 ```
 
-`grok inspect` lists `claude-mem-context.md` under project instructions once the folder is trusted.
+`claude-mem grok status` checks whether the worker has a prompt recorded as
+`grok-build` in the current project. It also shows when the local rule file was
+last written and reports a newer session summary if the file has not caught up.
+Run `grok inspect` in the trusted folder to confirm Grok loaded
+`claude-mem-context.md` as a project instruction.
 
 <Note>
 Grok Build reads the file when a session **starts**. A refresh that lands during a session shows up in the next one, and a new session opened before the last summary is stored won't have those notes yet.
@@ -90,7 +94,7 @@ This removes the rules file, the folder's refresh registration and the exclude l
 - Memory reaches the model at session start only, not on every prompt.
 - Context is one session behind: it is rebuilt after a summary and read at the next start.
 - The setup is per folder. Install at the repository root and sessions started in its subfolders load the file too, because Grok Build reads rules from the repository root down to the folder it starts in.
-- Sessions captured from Grok Build are recorded under the `claude-code` source, the same as the plugin's other Claude-format hosts.
+- Current releases identify Grok Build sessions as `grok-build`. Earlier records may still be labeled as Claude sessions.
 
 ## Next steps
 
