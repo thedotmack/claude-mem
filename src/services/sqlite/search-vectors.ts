@@ -238,20 +238,27 @@ export function listDocumentsMissingVectors(
   return missing;
 }
 
-export function countIndexed(db: Database, model: string, page?: SearchIndexPage): { indexed: number; total: number } {
-  const counts = { indexed: 0, total: 0 };
+export function countIndexed(
+  db: Database, model: string, page?: SearchIndexPage,
+): { indexed: number; quarantined: number; total: number } {
+  const counts = { indexed: 0, quarantined: 0, total: 0 };
   const bounds = page ? [page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE] : [];
   for (const kind of page ? [page.kind] : DOC_KINDS) {
     const { table } = SEARCH_DOCUMENTS[kind];
-    const results = db.query<{ indexed: number; total: number }, [DocKind, string, ...number[]]>(`
-      SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COUNT(*) AS total
+    const results = db.query<
+      { indexed: number; quarantined: number; total: number },
+      [DocKind, string, DocKind, string, ...number[]]
+    >(`
+      SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COALESCE(SUM(${HAS_FAILURE}), 0) AS quarantined, COUNT(*) AS total
       FROM ${table} d WHERE (${hasSearchText(kind)}) ${page ? 'AND id >= ? AND id < ?' : ''}
-    `).get(kind, model, ...bounds)!;
+    `).get(kind, model, kind, model, ...bounds)!;
     counts.indexed += results.indexed;
+    counts.quarantined += results.quarantined;
     counts.total += results.total;
   }
   return counts;
 }
+
 
 /** Call inside the same read transaction as the aggregate revision check. */
 export function refreshSearchIndexPages<T>(

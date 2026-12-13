@@ -65,7 +65,7 @@ it('backfills nonempty observations, summaries and prompts in bounded batches', 
   indexer.start();
 
   await waitFor(() => indexer!.progress().indexed === 3 && !indexer!.progress().running);
-  expect(indexer.progress()).toEqual({ indexed: 3, total: 3, running: false });
+  expect(indexer.progress()).toEqual({ indexed: 3, quarantined: 0, total: 3, running: false });
   expect(embeddings.seen).toEqual(['Title\nBody', 'Request', 'Prompt']);
 });
 

@@ -25,8 +25,10 @@ export interface MeaningSearchProgress {
 
 export interface MeaningSearchStatus extends MeaningSearchProgress {
   model: string | null;
+  quarantined?: number;
   reason?: string;
 }
+
 
 export const MEANING_SEARCH_STATE_WORDS = {
   off: 'Search by meaning is off',

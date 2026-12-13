@@ -42,7 +42,9 @@ export class VectorSearchStrategy implements VectorSearchSource {
     cache: VectorCache;
     model: string;
     embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
-    indexer: Pick<VectorIndexer, 'progress' | 'observeChanges' | 'unavailableReason'> & Partial<Pick<VectorIndexer, 'start'>>;
+    indexer: Pick<VectorIndexer, 'observeChanges' | 'unavailableReason'>
+      & { progress(): { indexed: number; total: number; running: boolean; quarantined?: number } }
+      & Partial<Pick<VectorIndexer, 'start'>>;
     timeoutMs?: number;
   }) {
     options.embeddings.onStateChange(state => {
@@ -56,18 +58,34 @@ export class VectorSearchStrategy implements VectorSearchSource {
 
   status(): MeaningSearchStatus {
     const { embeddings, indexer, model } = this.options;
-    let progress: ReturnType<VectorIndexer['progress']>;
+    let progress: ReturnType<typeof indexer.progress>;
     try {
       progress = this.readIndex(() => indexer.progress());
     } catch (error) {
       if (!(error instanceof MeaningSearchUnavailableError)) throw error;
       return { state: 'unavailable', indexed: 0, total: 0, model, reason: error.message };
     }
-    const { indexed, total } = progress;
+    const { indexed, total, quarantined = 0 } = progress;
     const reason = embeddings.unavailableReason() ?? indexer.unavailableReason();
     const embeddingState = embeddings.state();
-    const state = reason ? 'unavailable' : embeddingState === 'ready' && indexed < total ? 'loading' : embeddingState;
-    return { state, indexed, total, model, ...(reason && { reason }) };
+    const state = reason
+      ? 'unavailable'
+      : embeddingState === 'ready' && indexed + quarantined < total
+        ? 'loading'
+        : embeddingState;
+    const quarantinedReason = !reason && quarantined > 0
+      ? `${quarantined.toLocaleString('en-US')} ${quarantined === 1 ? 'record' : 'records'} could not be indexed`
+      : undefined;
+    const statusReason = reason ?? quarantinedReason;
+    return {
+      state,
+      indexed,
+      total,
+      model,
+      ...(quarantined > 0 && { quarantined }),
+      ...(statusReason && { reason: statusReason }),
+    };
+
   }
 
   private async embedWithinBudget(query: string): Promise<Float32Array> {

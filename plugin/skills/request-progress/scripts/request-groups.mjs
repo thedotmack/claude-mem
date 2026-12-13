@@ -1759,7 +1759,7 @@ var init_SettingsDefaultsManager = __esm({
             flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
           }
           const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
-          const legacyMaxThreads = typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
+          const legacyMaxThreads = typeof persistedMaxThreads === "number" && Number.isFinite(persistedMaxThreads) ? String(persistedMaxThreads) : typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
           if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
             flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
           }

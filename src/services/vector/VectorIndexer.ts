@@ -34,8 +34,8 @@ export class VectorIndexer {
   private activated = false;
   private stopped = false;
   private failure: { error: Error; busy: boolean; at: number } | undefined;
-  private counts: { documents: number; vectors: number; indexed: number; total: number } | undefined;
-  private countPages: SearchIndexPages<{ indexed: number; total: number }> = new Map();
+  private counts: { documents: number; vectors: number; indexed: number; quarantined: number; total: number } | undefined;
+  private countPages: SearchIndexPages<{ indexed: number; quarantined: number; total: number }> = new Map();
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
@@ -69,24 +69,26 @@ export class VectorIndexer {
     this.schedule(this.debounceMs);
   }
 
-  progress(): { indexed: number; total: number; running: boolean } {
-    const { indexed, total } = this.db.transaction(() => {
+  progress(): { indexed: number; quarantined: number; total: number; running: boolean } {
+    const { indexed, quarantined, total } = this.db.transaction(() => {
       const revisions = searchIndexRevisions(this.db);
       if (this.counts?.documents === revisions.documents && this.counts.vectors === revisions.vectors) return this.counts;
       this.countPages = refreshSearchIndexPages(this.db, this.countPages, page => page.documents + page.vectors,
         page => countIndexed(this.db, this.model, page));
-      const counts = { ...revisions, indexed: 0, total: 0 };
+      const counts = { ...revisions, indexed: 0, quarantined: 0, total: 0 };
       for (const { value } of this.countPages.values()) {
         counts.indexed += value.indexed;
+        counts.quarantined += value.quarantined;
         counts.total += value.total;
       }
       return this.counts = counts;
     })();
     // CLI imports commit through a different connection. Observe their
     // committed text on demand once search by meaning has been activated.
-    if (this.activated && indexed < total) this.noteDocumentsChanged();
-    return { indexed, total, running: this.active !== undefined };
+    if (this.activated && indexed + quarantined < total) this.noteDocumentsChanged();
+    return { indexed, quarantined, total, running: this.active !== undefined };
   }
+
 
   /** Search observes externally committed writes without counting records. */
   observeChanges(): void {
