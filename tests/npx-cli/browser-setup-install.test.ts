@@ -259,6 +259,7 @@ beforeEach(async () => {
   rmSync(statePath, { force: true });
   rmSync(sessionPath, { force: true });
   rmSync(intentCredentialsPath, { force: true });
+  rmSync(join(data, '.env'), { force: true });
   writeFileSync(settingsPath, JSON.stringify(baseSettings, null, 2));
   lines.length = 0; questions.length = 0; ranTasks.length = 0; offeredTasks.length = 0; opened.length = 0;
   textAnswers.length = 0; questionsAtOpen.length = 0; signupRequests.length = 0;
@@ -350,6 +351,22 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     await installing;
     // The untouched default changes nothing: the saved value stays as it was, and nothing threw.
     expect(readSettings().CLAUDE_MEM_MODEL).toBe('my-gateway-model');
+  });
+
+  it('At Home with existing billing keeps a configured api-key setup (#7058)', async () => {
+    writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key' }, null, 2));
+    writeFileSync(join(data, '.env'), 'ANTHROPIC_API_KEY=sk-ant-existing\n');
+    const installing = runInstallCommand({});
+    const waiting = await waitForInstall('waiting');
+    expect((await browserPost('/api/setup/install', { ...waiting.install.catalog.defaults, agents: ['claude-code'] })).status).toBe(200);
+    await waitForInstall('ready');
+    await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+    await waitForStage('home-ready');
+    await browserPost('/api/setup/complete', {});
+    await installing;
+    // The stored claude billing survives the reinstall: no subscription reset, no wiped credentials.
+    expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key' });
+    expect(readFileSync(join(data, '.env'), 'utf8')).toContain('ANTHROPIC_API_KEY=sk-ant-existing');
   });
 
   it('collects the work email and message in the terminal before opening setup', async () => {

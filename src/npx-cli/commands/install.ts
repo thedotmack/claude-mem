@@ -63,7 +63,7 @@ import {
 } from '../cmem-memory-credentials.js';
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
-import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
+import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState, type SetupMemoryBilling } from '../../shared/setup-state.js';
 import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
@@ -1343,6 +1343,17 @@ function resolveClaudeAuthMethod(): 'subscription' | 'api-key' | 'gateway' {
   return 'subscription';
 }
 
+/**
+ * A user-configured Anthropic credential in ~/.claude-mem/.env (the #2375
+ * single source of truth for non-OAuth billing). Non-empty means the machine
+ * bills claude through its own api-key/gateway credential, which a provider
+ * reset must not wipe (#7058).
+ */
+function hasLocalAnthropicCredentials(): boolean {
+  const env = loadClaudeMemEnv();
+  return Boolean(env.ANTHROPIC_API_KEY?.trim() || env.ANTHROPIC_BASE_URL?.trim() || env.ANTHROPIC_AUTH_TOKEN?.trim());
+}
+
 const DEFAULT_SERVER_RUNTIME_BASE_URL = 'http://127.0.0.1:37877';
 
 function requireSupportedRuntime(selectedIDEs: string[], runtime: RuntimeId): void {
@@ -1519,26 +1530,49 @@ export async function promptProvider(
   const initialProvider = (getSetting('CLAUDE_MEM_PROVIDER') as ProviderId) || 'claude';
   const persistedSettings = readPersistedInstallerSettings();
 
+  // The browser funnel's At Home pick with existing billing on a machine that
+  // already bills claude itself must not reset that billing (#7058): a stored
+  // claude provider survives like a persisted one, and user-configured
+  // Anthropic credentials in ~/.claude-mem/.env survive the migration from
+  // another provider.
+  const browserKeepsExistingBilling = options.providerSource === 'browser' && options.memoryBilling === 'existing';
+  const keepExistingClaudeSetup = browserKeepsExistingBilling
+    && persistedSettings.CLAUDE_MEM_PROVIDER === 'claude';
+  const preserveAnthropicCredentials = browserKeepsExistingBilling && hasLocalAnthropicCredentials();
+
   const useSubscriptionAuth = () => {
-    const wrote = mergeSettings(buildAnthropicMaxLocalSettings(persistedSettings));
+    const localSettings = buildAnthropicMaxLocalSettings(persistedSettings);
+    // Keep the stored auth method when the machine already bills claude
+    // through user-configured credentials: hard-coding 'subscription' here
+    // would flip api-key/gateway billing to the logged-in SDK account (#7058).
+    if (preserveAnthropicCredentials) delete localSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD;
+    const wrote = mergeSettings(localSettings);
     if (!wrote) {
       p.cancel('Could not save the local Anthropic Max configuration.');
       process.exit(1);
     }
-    saveClaudeMemEnv({
-      ANTHROPIC_API_KEY: '',
-      ANTHROPIC_BASE_URL: '',
-      ANTHROPIC_AUTH_TOKEN: '',
-    });
+    if (!preserveAnthropicCredentials) {
+      saveClaudeMemEnv({
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_BASE_URL: '',
+        ANTHROPIC_AUTH_TOKEN: '',
+      });
+    }
     log.info('Disabled cloud sync and saved local Anthropic Max configuration.');
-    log.info('Configured claude-mem to use your logged-in Claude SDK account.');
+    log.info(preserveAnthropicCredentials
+      ? 'Kept the Anthropic credentials and auth method already configured for claude-mem.'
+      : 'Configured claude-mem to use your logged-in Claude SDK account.');
   };
 
   // A provider reused from settings on an update or non-interactive run is already
   // configured. Re-running the claude branch would call useSubscriptionAuth(),
   // which blanks cloud-sync and the Pro memory key — a persisted Pro config
-  // must survive a non-TTY `npx claude-mem update` untouched.
-  if (options.providerSource === 'persisted' && options.provider) {
+  // must survive a non-TTY `npx claude-mem update` untouched. The browser
+  // funnel's At Home pick with existing billing is the same case when the
+  // persisted provider is already claude: the page means "keep using your own
+  // account and credentials", so the stored configuration survives untouched
+  // (#7058).
+  if ((options.providerSource === 'persisted' || keepExistingClaudeSetup) && options.provider) {
     return options.provider;
   }
 
@@ -2886,6 +2920,12 @@ export interface InstallOptions {
    * install_completed as `provider_source`.
    */
   providerSource?: 'flag' | 'default' | 'persisted' | 'prompt' | 'browser';
+  /**
+   * The setup page's memory-billing pick, carried by the browser funnel's At
+   * Home choice. `existing` on a machine that already bills claude keeps the
+   * stored auth method and ~/.claude-mem/.env credentials (#7058).
+   */
+  memoryBilling?: SetupMemoryBilling;
   model?: string;
   noAutoStart?: boolean;
   disableAutoMemory?: boolean;
@@ -3885,6 +3925,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               // At Home: the existing local branch (logged-in Claude SDK account, no claude-mem login).
               options.provider = 'claude';
               options.providerSource = 'browser';
+              // Existing billing on a machine already configured for claude
+              // keeps its auth method and credentials (#7058); promptProvider
+              // reads this instead of resetting to the subscription setup.
+              options.memoryBilling = choice.memoryBilling;
               browserProvider = await promptProvider(options, null, version);
               await promptClaudeModel(options, false);
               return 'home-ready';
