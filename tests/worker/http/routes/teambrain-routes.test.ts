@@ -165,6 +165,38 @@ describe('local TeamBrain workspace reads', () => {
     expect((await fetch(path, { headers: { Origin: 'https://outside.example' } })).status).toBe(403);
   });
 
+  it('checks optional project identity and remains compatible with older briefs', async () => {
+    const path = workerUrl + '/api/teambrain/brief/scoped?team_id=' + teamId + '&project=x';
+    const legacy = { team: { id: teamId, name: 'Acme Eng' }, text: 'Current project' };
+    upstream.state.brief = { body: legacy };
+    expect(await (await fetch(path)).json()).toEqual(legacy);
+    for (const projectKey of [null, '', '  ', 5, ['x'], 'x'.repeat(201)]) {
+      upstream.state.brief = { body: { ...legacy, projectKey } };
+      expect((await fetch(path)).status).toBe(502);
+    }
+    const boundary = { ...legacy, projectKey: 'x'.repeat(200) };
+    upstream.state.brief = { body: boundary };
+    expect(await (await fetch(path)).json()).toEqual(boundary);
+  });
+
+  it('checks optional author identity for both lists and details, accepting omission', async () => {
+    const path = workerUrl + '/api/teambrain/memories?team_id=' + teamId;
+    const memory = { id: '334282', author: 'Miles', project: 'cmem', title: 'Synthetic fixture',
+      observedAt: '2026-12-10T21:54:48Z' };
+    const page = { scopes: [{ authorId: 'miles', author: 'Miles', project: 'cmem' }], memories: [memory], next: null };
+    upstream.state.memories = { body: memory };
+    expect(await (await fetch(path + '&id=334282')).json()).toEqual(memory);
+    upstream.state.memories = { body: page };
+    expect(await (await fetch(path)).json()).toEqual(page);
+    for (const authorId of [null, '', '  ', 5, { value: 'miles' }]) {
+      const malformed = { ...memory, authorId };
+      upstream.state.memories = { body: malformed };
+      expect((await fetch(path + '&id=334282')).status).toBe(502);
+      upstream.state.memories = { body: { ...page, memories: [malformed] } };
+      expect((await fetch(path)).status).toBe(502);
+    }
+  });
+
   it('preserves missing or withdrawn memory status without exposing upstream details', async () => {
     upstream.state.memories = { status: 404, body: { error: 'Private diagnostic text from upstream' } };
     const response = await fetch(workerUrl + '/api/teambrain/memories?team_id=' + teamId + '&id=334282');
