@@ -17,6 +17,19 @@ describe('finite Retry-After hints', () => {
     });
   }
 
+  for (const [name, parse] of [['worker', parseRetryAfterMs], ['server', parseServerRetryAfterMs]] as const) {
+    it(`${name} ignores malformed values instead of retrying at once`, () => {
+      // Each of these used to parse: " " as 0 s, "0x10" as 16 s, "1e3" as 1000 s,
+      // and "-1" / "-5" through Date.parse as a past date, so a 0 ms retry.
+      for (const value of [' ', '-1', '-5', '0x10', '1e3', 'soon']) {
+        expect(parse(value)).toBeUndefined();
+      }
+      expect(parse(' 30 ')).toBe(30_000);
+      expect(parse('1.5')).toBe(1_500);
+      expect(parse('Sunday, 06-Nov-1994 08:49:37 GMT')).toBe(0);
+    });
+  }
+
   it('preserves gateway defaults only when the retry header is absent', () => {
     const input = { status: 429, bodyText: JSON.stringify({ error: { code: 'rate_limited' } }), cause: null };
     expect(classifyOpenRouterError(input).retryAfterMs).toBe(60_000);

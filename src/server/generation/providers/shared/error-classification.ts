@@ -86,13 +86,17 @@ export function serverPaidSendOutcomeOf(error: ServerClassifiedProviderError): S
  * retries match worker retry policy.
  */
 export function parseRetryAfterMs(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value);
-  const milliseconds = seconds * 1000;
-  if (Number.isFinite(milliseconds) && seconds >= 0) {
-    return Math.floor(milliseconds);
+  const text = value?.trim();
+  if (!text) return undefined;
+  // Delay-seconds is plain digits. Number() alone also reads "", "0x10" and "1e3",
+  // and Date.parse() reads "-1" as a date in 2001, which became a 0 ms (immediate) retry.
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const milliseconds = Number(text) * 1000;
+    return Number.isFinite(milliseconds) ? Math.floor(milliseconds) : undefined;
   }
-  const dateMs = Date.parse(value);
+  // Every HTTP-date form (IMF-fixdate, RFC 850, asctime) starts with the day name.
+  if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(text)) return undefined;
+  const dateMs = Date.parse(text);
   if (!Number.isNaN(dateMs)) {
     const delta = dateMs - Date.now();
     return delta > 0 ? delta : 0;
