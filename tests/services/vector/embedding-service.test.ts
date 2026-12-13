@@ -1,5 +1,13 @@
 import { afterEach, expect, it, spyOn } from 'bun:test';
-import { EmbeddingHostError, EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
+import {
+  buildEmbeddingHostCommand,
+  EmbeddingHostError,
+  EmbeddingService,
+  resolveEmbeddingBackfillPauseRatio,
+  resolveEmbeddingMaxThreads,
+  resolveEmbeddingNiceness,
+  setNiceAvailabilityProbeForTest,
+} from '../../../src/services/vector/EmbeddingService.js';
 import { LOAD_RETRY_MS } from '../../../src/services/vector/models.js';
 import { getSupervisor } from '../../../src/supervisor/index.js';
 import { meaningSearchNotice, type MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
@@ -9,6 +17,10 @@ const FAKE_HOST = `
     if (text === 'crash') process.exit(17);
     process.send({ type: 'processing', id });
     if (text === 'hang' || texts?.[0] === 'hang') return;
+    if (text === 'bad-query') {
+      process.send({ type: 'error', id, message: 'bad query input', fatal: false });
+      return;
+    }
     const vectors = texts ? texts.map(() => [Float32Array.of(1)]) : [Float32Array.of(Number(text))];
     if (texts?.[0] === 'long' || texts?.[0] === 'download') {
       let steps = 0;
@@ -184,4 +196,38 @@ it('the worker shutdown cascade terminates a registered host', async () => {
   await host.exited;
   expect(supervisor.getRegistry().getAll().some(record => record.pid === host.pid)).toBe(false);
   expect(() => process.kill(host.pid, 0)).toThrow();
+});
+
+it('keeps the host alive and search ready on a non-fatal per-request error', async () => {
+  const embeddings = setup();
+  expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
+  const [host] = hosts;
+  await expect(embeddings.embedQuery('bad-query')).rejects.toThrow('bad query input');
+  expect(embeddings.state()).toBe('ready');
+  expect(embeddings.unavailableReason()).toBeUndefined();
+  expect(await embeddings.embedQuery('3')).toEqual(Float32Array.of(3));
+  expect(hosts).toEqual([host]);
+});
+
+it('wraps the embedding host with nice on non-Windows and defaults threads to half the cores', () => {
+  setNiceAvailabilityProbeForTest(() => true);
+  try {
+    expect(buildEmbeddingHostCommand(['bun', 'host.cjs'], { niceness: 10, platform: 'linux' }))
+      .toEqual(['nice', '-n', '10', 'bun', 'host.cjs']);
+    expect(buildEmbeddingHostCommand(['bun', 'host.cjs'], { niceness: 0, platform: 'linux' }))
+      .toEqual(['bun', 'host.cjs']);
+    expect(buildEmbeddingHostCommand(['bun', 'host.cjs'], { niceness: 10, platform: 'win32' }))
+      .toEqual(['bun', 'host.cjs']);
+  } finally {
+    setNiceAvailabilityProbeForTest(null);
+  }
+  expect(resolveEmbeddingNiceness(undefined)).toBe(10);
+  expect(resolveEmbeddingNiceness('19')).toBe(19);
+  expect(resolveEmbeddingBackfillPauseRatio(undefined)).toBe(1);
+  expect(resolveEmbeddingBackfillPauseRatio('2.5')).toBe(2.5);
+  expect(resolveEmbeddingMaxThreads('', 8)).toBe(4);
+  expect(resolveEmbeddingMaxThreads('', 1)).toBe(1);
+  expect(resolveEmbeddingMaxThreads('0', 8)).toBe(0);
+  expect(resolveEmbeddingMaxThreads('3', 8)).toBe(3);
+  expect(resolveEmbeddingMaxThreads('99', 8)).toBe(8);
 });

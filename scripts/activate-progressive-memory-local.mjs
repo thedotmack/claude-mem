@@ -69,7 +69,7 @@ const targets = [
 ].filter(target => existsSync(target.root));
 if (targets.length === 0) fail('No supported installed claude-mem plugin found for this version');
 const artifacts = [
-  'scripts/worker-dependencies.cjs', 'scripts/embedding-host.cjs', 'scripts/worker-service.cjs',
+  'scripts/embedding-host.cjs', 'scripts/worker-service.cjs',
   'scripts/mcp-server.cjs', 'hooks/hooks.json', 'hooks/codex-hooks.json', 'skills/mem-search/SKILL.md',
 ];
 const changes = [];

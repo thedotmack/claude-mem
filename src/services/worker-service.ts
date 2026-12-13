@@ -1365,7 +1365,8 @@ export class WorkerService implements WorkerRef {
 
       logger.info('WORKER', 'Initializing search services...');
       const meaningSearch = this.dbManager.getMeaningSearch();
-      meaningSearch?.indexer.start();
+      // Defer runtime install, model download, and backfill until the first
+      // search-by-meaning request or an explicit POST /api/search/backfill.
       const vectorSearch = meaningSearch && new VectorSearchStrategy({
         ...meaningSearch,
         cache: new VectorCache(this.dbManager.getConnection(), meaningSearch.model),

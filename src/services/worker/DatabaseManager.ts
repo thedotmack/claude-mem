@@ -142,7 +142,7 @@ export class DatabaseManager {
       this.backupManager = new BackupManager(settings);
     }
 
-    this.meaningSearch = createMeaningSearchIndex(this.db, settings.CLAUDE_MEM_SEARCH_BY_MEANING);
+    this.meaningSearch = createMeaningSearchIndex(this.db, settings.CLAUDE_MEM_SEARCH_BY_MEANING, undefined, settings);
     logger.info('DB', 'Database initialized (shared connection)');
   }
 

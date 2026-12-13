@@ -1,17 +1,84 @@
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { accessSync, constants as fsConstants, existsSync } from 'node:fs';
+import { cpus } from 'node:os';
+import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseBoundedNumber } from '../../shared/bounded-setting.js';
 import { resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
-import type { EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
+import { defaultEmbeddingThreads } from './LocalEmbedder.js';
+import type { EmbeddingHostDocumentOutcome, EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
 import { LOAD_RETRY_MS, type EmbeddingModelName } from './models.js';
 import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
 
 type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
 type ReceiveReply = (reply: EmbeddingHostReply, host: HostProcess) => void;
-type Vectors = Extract<EmbeddingHostReply, { type: 'result' }>['vectors'];
+type HostResult = Extract<EmbeddingHostReply, { type: 'result' }>;
+
+export const DEFAULT_EMBEDDING_PROCESS_NICE = 10;
+export const EMBEDDING_PROCESS_NICE_BOUNDS = { min: 0, max: 19, integer: true } as const;
+export const DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO = 1;
+export const EMBEDDING_BACKFILL_PAUSE_RATIO_BOUNDS = { min: 0, max: 10, integer: false } as const;
+
+let niceAvailabilityProbe: ((env: Record<string, string | undefined>, platform: NodeJS.Platform) => boolean) | null = null;
+
+export function setNiceAvailabilityProbeForTest(
+  probe: ((env: Record<string, string | undefined>, platform: NodeJS.Platform) => boolean) | null,
+): void {
+  niceAvailabilityProbe = probe;
+}
+
+function isExecutableOnPath(command: string, env: Record<string, string | undefined>): boolean {
+  const pathValue = env.PATH ?? '';
+  for (const dir of pathValue.split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, command);
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      return true;
+    } catch {
+      // keep probing PATH entries
+    }
+  }
+  return false;
+}
+
+export function resolveEmbeddingNiceness(raw: string | undefined): number {
+  return parseBoundedNumber(raw, EMBEDDING_PROCESS_NICE_BOUNDS) ?? DEFAULT_EMBEDDING_PROCESS_NICE;
+}
+
+export function resolveEmbeddingMaxThreads(raw: string | undefined, coreCount: number = cpus().length): number {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return defaultEmbeddingThreads(coreCount);
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (parsed === 0) return 0;
+    return Math.min(Math.max(1, coreCount), parsed);
+  }
+  return defaultEmbeddingThreads(coreCount);
+}
+
+export function resolveEmbeddingBackfillPauseRatio(raw: string | undefined): number {
+  return parseBoundedNumber(raw, EMBEDDING_BACKFILL_PAUSE_RATIO_BOUNDS) ?? DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO;
+}
+
+export function buildEmbeddingHostCommand(
+  cmd: string[],
+  options: {
+    niceness?: number;
+    env?: Record<string, string | undefined>;
+    platform?: NodeJS.Platform;
+  } = {},
+): string[] {
+  const platform = options.platform ?? process.platform;
+  const niceness = options.niceness ?? DEFAULT_EMBEDDING_PROCESS_NICE;
+  if (platform === 'win32' || niceness <= 0) return cmd;
+  const env = options.env ?? process.env;
+  const hasNice = niceAvailabilityProbe ? niceAvailabilityProbe(env, platform) : isExecutableOnPath('nice', env);
+  if (!hasNice) return cmd;
+  return ['nice', '-n', String(niceness), ...cmd];
+}
 
 const HOST_REQUEST_TIMEOUT_MS = 180_000;
 // Leave room for the indexer's batch even while query callers are saturated.
@@ -23,7 +90,7 @@ export class EmbeddingHostError extends Error {
 
 interface PendingEmbedding {
   timer?: ReturnType<typeof setTimeout>;
-  resolve(vectors: Vectors): void;
+  resolve(result: HostResult): void;
   reject(error: Error): void;
 }
 
@@ -47,6 +114,8 @@ export class EmbeddingService {
     model: EmbeddingModelName;
     idleMs?: number;
     requestTimeoutMs?: number;
+    niceness?: number;
+    threads?: number;
     spawnHost?: (receive: ReceiveReply) => HostProcess;
     ensureRuntime?: typeof ensureVectorRuntime;
   }) {}
@@ -81,19 +150,37 @@ export class EmbeddingService {
   }
 
   async embedQuery(text: string): Promise<Float32Array> {
-    const [vector] = await this.request({ type: 'embedQuery', text });
+    const reply = await this.request({ type: 'embedQuery', text });
+    const [vector] = reply.vectors ?? [];
     if (!(vector instanceof Float32Array)) throw new Error('Invalid query embedding returned by the search model');
     return vector;
   }
 
-  async embedDocuments(texts: string[]): Promise<Float32Array[][]> {
+  async embedDocumentBatch(texts: string[]): Promise<EmbeddingHostDocumentOutcome[]> {
     if (texts.length === 0) return [];
-    const result = await this.request({ type: 'embedDocuments', texts });
-    if (!result.every(Array.isArray)) throw new Error('Invalid document embeddings returned by the search model');
-    return result;
+    const reply = await this.request({ type: 'embedDocuments', texts });
+    if (Array.isArray(reply.outcomes)) {
+      if (reply.outcomes.length !== texts.length) {
+        throw new Error('The search model returned an incomplete document batch');
+      }
+      return reply.outcomes;
+    }
+    const vectors = reply.vectors;
+    if (!Array.isArray(vectors) || !vectors.every(Array.isArray)) {
+      throw new Error('Invalid document embeddings returned by the search model');
+    }
+    return (vectors as Float32Array[][]).map(chunks => ({ vectors: chunks }));
   }
 
-  private async request(input: EmbeddingHostInput): Promise<Vectors> {
+  async embedDocuments(texts: string[]): Promise<Float32Array[][]> {
+    const outcomes = await this.embedDocumentBatch(texts);
+    return outcomes.map(outcome => {
+      if ('error' in outcome) throw new Error(outcome.error);
+      return outcome.vectors;
+    });
+  }
+
+  private async request(input: EmbeddingHostInput): Promise<HostResult> {
     if (this.disposed) throw new Error('Embedding service was disposed');
     const failure = this.expireFailure();
     if (failure) throw failure;
@@ -153,11 +240,22 @@ export class EmbeddingService {
       this.hostEntry ??= await this.resolveHostEntry(this.runtimeDir);
       if (this.disposed) throw new Error('Embedding service was disposed');
       supervisor.assertCanSpawn('embedding host');
-      host = Bun.spawn([
-        process.execPath, this.hostEntry, this.options.model, this.runtimeDir, join(resolveDataDir(), 'models'),
+      const spawnEnv = sanitizeEnv(isStandaloneVectorRuntime() ? { ...process.env, BUN_BE_BUN: '1' } : process.env);
+      const threads = this.options.threads ?? defaultEmbeddingThreads();
+      const command = buildEmbeddingHostCommand([
+        process.execPath,
+        this.hostEntry,
+        this.options.model,
+        this.runtimeDir,
+        join(resolveDataDir(), 'models'),
+        String(threads),
       ], {
+        niceness: this.options.niceness ?? DEFAULT_EMBEDDING_PROCESS_NICE,
+        env: spawnEnv,
+      });
+      host = Bun.spawn(command, {
         cwd: this.runtimeDir,
-        env: sanitizeEnv(isStandaloneVectorRuntime() ? { ...process.env, BUN_BE_BUN: '1' } : process.env),
+        env: spawnEnv,
         stdio: ['ignore', 'ignore', 'ignore'],
         ipc: receive,
       });
@@ -191,6 +289,14 @@ export class EmbeddingService {
       return;
     }
     if (reply.type === 'error') {
+      if (reply.fatal === false) {
+        clearTimeout(pending.timer);
+        this.pending.delete(reply.id);
+        if (this.pending.size === 0) this.scheduleIdle();
+        this.setState('ready');
+        pending.reject(new Error(reply.message));
+        return;
+      }
       this.fail(new Error(reply.message));
       return;
     }
@@ -198,7 +304,7 @@ export class EmbeddingService {
     this.pending.delete(reply.id);
     if (this.pending.size === 0) this.scheduleIdle();
     this.setState('ready');
-    pending.resolve(reply.vectors);
+    pending.resolve(reply);
   }
 
   private armProcessingDeadline(pending: PendingEmbedding): void {

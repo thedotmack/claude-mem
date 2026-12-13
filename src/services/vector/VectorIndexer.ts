@@ -3,6 +3,7 @@ import {
   countIndexed,
   deleteVectorsForOtherModels,
   listDocumentsMissingVectors,
+  quarantineSearchDocument,
   readSearchDocument,
   refreshSearchIndexPages,
   searchIndexRevisions,
@@ -12,12 +13,25 @@ import {
 } from '../sqlite/search-vectors.js';
 import { logger } from '../../utils/logger.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
-import { EmbeddingHostError, EmbeddingService } from './EmbeddingService.js';
+import type { EmbeddingHostDocumentOutcome } from './embedding-host.js';
+import {
+  DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO,
+  EmbeddingHostError,
+  EmbeddingService,
+  resolveEmbeddingBackfillPauseRatio,
+  resolveEmbeddingMaxThreads,
+  resolveEmbeddingNiceness,
+} from './EmbeddingService.js';
 import { WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
+
+const MAX_BACKFILL_PAUSE_MS = 30_000;
 
 export class VectorIndexer {
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private pauseTimer: ReturnType<typeof setTimeout> | undefined;
+  private cancelPause: (() => void) | undefined;
   private active: Promise<void> | undefined;
+  private activated = false;
   private stopped = false;
   private failure: { error: Error; busy: boolean } | undefined;
   private counts: { documents: number; vectors: number; indexed: number; total: number } | undefined;
@@ -25,23 +39,27 @@ export class VectorIndexer {
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
+  private readonly pauseRatio: number;
 
   constructor(
     private readonly db: Database,
-    private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'> & Partial<Pick<EmbeddingService, 'unavailableReason'>>,
+    private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'> & Partial<Pick<EmbeddingService, 'embedDocumentBatch' | 'unavailableReason'>>,
     private readonly model: EmbeddingModelName,
-    options: { batchSize?: number; debounceMs?: number } = {},
+    options: { batchSize?: number; debounceMs?: number; pauseRatio?: number } = {},
   ) {
     this.batchSize = options.batchSize ?? 32;
     this.debounceMs = options.debounceMs ?? 1_000;
+    this.pauseRatio = options.pauseRatio ?? DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO;
   }
 
   start(): void {
+    this.activated = true;
     this.schedule(0);
   }
 
   /** A sync transaction can apply several records at once. */
   noteDocumentsChanged(): void {
+    if (!this.activated) return;
     this.schedule(this.debounceMs);
   }
 
@@ -59,13 +77,14 @@ export class VectorIndexer {
       return this.counts = counts;
     })();
     // CLI imports commit through a different connection. Observe their
-    // committed text on demand, using the same scheduler as in-process writes.
-    if (indexed < total) this.noteDocumentsChanged();
+    // committed text on demand once search by meaning has been activated.
+    if (this.activated && indexed < total) this.noteDocumentsChanged();
     return { indexed, total, running: this.active !== undefined };
   }
 
   /** Search observes externally committed writes without counting records. */
   observeChanges(): void {
+    this.activated = true;
     const revisions = searchIndexRevisions(this.db);
     if (this.completed?.documents !== revisions.documents || this.completed.vectors !== revisions.vectors) {
       this.noteDocumentsChanged();
@@ -79,6 +98,8 @@ export class VectorIndexer {
   async stop(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearTimeout(this.pauseTimer);
+    this.cancelPause?.();
     await this.active;
   }
 
@@ -116,23 +137,92 @@ export class VectorIndexer {
         this.completed = revisions;
         return;
       }
-      const vectors = await this.embeddings.embedDocuments(batch.map(doc => doc.text));
+      const embedStartedAt = Date.now();
+      const outcomes = await this.embedBatch(batch);
+      const embedElapsedMs = Date.now() - embedStartedAt;
       if (this.stopped) return;
-      if (vectors.length !== batch.length || vectors.some(chunks => chunks.length === 0)) {
-        throw new Error('The search model returned an incomplete document batch');
-      }
       this.db.transaction(() => {
         batch.forEach((doc, i) => {
           // The text may have changed or been deleted during the async embed.
           // Check under the same write lock as the insert, including across DB connections.
-          if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash === doc.textHash) {
-            writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, vectors[i]);
+          if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash !== doc.textHash) return;
+          const outcome = outcomes[i];
+          if (!outcome || 'error' in outcome || outcome.vectors.length === 0) {
+            const reason = !outcome
+              ? 'The search model returned an incomplete document batch'
+              : 'error' in outcome
+                ? outcome.error
+                : 'The search model returned no vectors for a non-empty document';
+            quarantineSearchDocument(this.db, doc.kind, doc.id, this.model, doc.textHash, reason);
+            logger.warn('SEARCH', 'Quarantined document after embedding failure', {
+              kind: doc.kind,
+              id: doc.id,
+              reason,
+            });
+            return;
           }
+          writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, outcome.vectors);
         });
       }).immediate();
       after = batch[batch.length - 1];
-      await new Promise<void>(resolve => setImmediate(resolve));
+      const pauseMs = this.pauseRatio > 0
+        ? Math.min(MAX_BACKFILL_PAUSE_MS, Math.round(embedElapsedMs * this.pauseRatio))
+        : 0;
+      if (pauseMs > 0) {
+        await this.sleepForBackfill(pauseMs);
+      } else {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        setImmediate(resolve);
+        await promise;
+      }
     }
+  }
+
+  private async embedBatch(batch: SearchDocument[]): Promise<EmbeddingHostDocumentOutcome[]> {
+    const texts = batch.map(doc => doc.text);
+    if (this.embeddings.embedDocumentBatch) {
+      return this.embeddings.embedDocumentBatch(texts);
+    }
+    try {
+      const vectors = await this.embeddings.embedDocuments(texts);
+      if (vectors.length !== batch.length) {
+        return batch.map((_, i) => (vectors[i] ? { vectors: vectors[i] } : { error: 'The search model returned an incomplete document batch' }));
+      }
+      return vectors.map(chunks => ({ vectors: chunks }));
+    } catch (error) {
+      if (error instanceof EmbeddingHostError) throw error;
+      if (batch.length === 1) {
+        return [{ error: error instanceof Error ? error.message : String(error) }];
+      }
+      // Isolate poison documents individually when a batch call throws a non-host error.
+      const outcomes: EmbeddingHostDocumentOutcome[] = [];
+      for (const doc of batch) {
+        if (this.stopped) return outcomes;
+        try {
+          const [chunks] = await this.embeddings.embedDocuments([doc.text]);
+          outcomes.push(chunks ? { vectors: chunks } : { error: 'The search model returned no vectors for a non-empty document' });
+        } catch (docError) {
+          if (docError instanceof EmbeddingHostError) throw docError;
+          outcomes.push({ error: docError instanceof Error ? docError.message : String(docError) });
+        }
+      }
+      return outcomes;
+    }
+  }
+
+  private async sleepForBackfill(ms: number): Promise<void> {
+    if (this.stopped || ms <= 0) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const finish = () => {
+      clearTimeout(this.pauseTimer);
+      this.pauseTimer = undefined;
+      this.cancelPause = undefined;
+      resolve();
+    };
+    this.cancelPause = finish;
+    this.pauseTimer = setTimeout(finish, ms);
+    this.pauseTimer.unref();
+    await promise;
   }
 }
 
@@ -142,13 +232,25 @@ export interface MeaningSearchIndex {
   indexer: VectorIndexer;
 }
 
+export interface MeaningSearchIndexSettings {
+  CLAUDE_MEM_EMBEDDING_PROCESS_NICE?: string;
+  CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO?: string;
+  CLAUDE_MEM_EMBEDDING_MAX_THREADS?: string;
+}
+
 export function createMeaningSearchIndex(
   db: Database,
   setting: string,
-  createEmbeddings: (model: EmbeddingModelName) => EmbeddingService = model => new EmbeddingService({ model }),
+  createEmbeddings?: (model: EmbeddingModelName) => EmbeddingService,
+  pacingSettings?: MeaningSearchIndexSettings,
 ): MeaningSearchIndex | null {
   if (setting === 'false') return null;
   const model = WORKER_DEFAULT_EMBEDDING_MODEL;
-  const embeddings = createEmbeddings(model);
-  return { model, embeddings, indexer: new VectorIndexer(db, embeddings, model) };
+  const niceness = resolveEmbeddingNiceness(pacingSettings?.CLAUDE_MEM_EMBEDDING_PROCESS_NICE);
+  const threads = resolveEmbeddingMaxThreads(pacingSettings?.CLAUDE_MEM_EMBEDDING_MAX_THREADS);
+  const pauseRatio = resolveEmbeddingBackfillPauseRatio(pacingSettings?.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO);
+  const embeddings = createEmbeddings
+    ? createEmbeddings(model)
+    : new EmbeddingService({ model, niceness, threads });
+  return { model, embeddings, indexer: new VectorIndexer(db, embeddings, model, { pauseRatio }) };
 }

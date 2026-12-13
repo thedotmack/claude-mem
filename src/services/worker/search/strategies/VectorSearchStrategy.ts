@@ -32,6 +32,7 @@ export interface VectorSearchSource {
   /** Return up to k ranked hits for each requested kind. */
   searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]>;
   status(): MeaningSearchStatus;
+  startBackfill?(): void;
 }
 
 export class VectorSearchStrategy implements VectorSearchSource {
@@ -41,12 +42,16 @@ export class VectorSearchStrategy implements VectorSearchSource {
     cache: VectorCache;
     model: string;
     embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
-    indexer: Pick<VectorIndexer, 'progress' | 'observeChanges' | 'unavailableReason'>;
+    indexer: Pick<VectorIndexer, 'progress' | 'observeChanges' | 'unavailableReason'> & Partial<Pick<VectorIndexer, 'start'>>;
     timeoutMs?: number;
   }) {
     options.embeddings.onStateChange(state => {
       if (state !== 'ready') options.cache.drop();
     });
+  }
+
+  startBackfill(): void {
+    this.options.indexer.start?.();
   }
 
   status(): MeaningSearchStatus {

@@ -49,6 +49,17 @@ export function createSearchVectorsSchema(db: Database): void {
     ) WITHOUT ROWID
   `);
   db.run(`
+    CREATE TABLE IF NOT EXISTS search_vector_failures (
+      doc_kind TEXT NOT NULL CHECK (doc_kind IN (${DOC_KINDS.map(kind => `'${kind}'`).join(', ')})),
+      doc_id INTEGER NOT NULL,
+      model TEXT NOT NULL,
+      text_hash TEXT NOT NULL,
+      error TEXT NOT NULL,
+      failed_at_epoch INTEGER NOT NULL,
+      PRIMARY KEY (doc_kind, doc_id, model)
+    ) WITHOUT ROWID
+  `);
+  db.run(`
     CREATE TABLE IF NOT EXISTS search_index_revisions (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       documents INTEGER NOT NULL,
@@ -59,6 +70,10 @@ export function createSearchVectorsSchema(db: Database): void {
   for (const action of ['INSERT', 'UPDATE', 'DELETE']) {
     db.run(`
       CREATE TRIGGER IF NOT EXISTS search_index_vectors_${action} AFTER ${action} ON search_vectors
+      BEGIN UPDATE search_index_revisions SET vectors = vectors + 1 WHERE id = 1; END
+    `);
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS search_index_failures_${action} AFTER ${action} ON search_vector_failures
       BEGIN UPDATE search_index_revisions SET vectors = vectors + 1 WHERE id = 1; END
     `);
   }
@@ -87,6 +102,8 @@ export function createSearchVectorsSchema(db: Database): void {
       const rows = action === 'UPDATE' ? ['OLD', 'NEW'] : [action === 'INSERT' ? 'NEW' : 'OLD'];
       db.run(`CREATE TRIGGER IF NOT EXISTS search_index_page_vectors_${action} AFTER ${action} ON search_vectors
         BEGIN ${rows.map(row => bumpPage(`${row}.doc_kind`, `${row}.doc_id`, 'vectors')).join(' ')} END`);
+      db.run(`CREATE TRIGGER IF NOT EXISTS search_index_page_failures_${action} AFTER ${action} ON search_vector_failures
+        BEGIN ${rows.map(row => bumpPage(`${row}.doc_kind`, `${row}.doc_id`, 'vectors')).join(' ')} END`);
       for (const kind of DOC_KINDS) {
         const { table } = SEARCH_DOCUMENTS[kind];
         const fields = ['id', ...SEARCH_DOCUMENT_FIELDS[kind]];
@@ -98,23 +115,10 @@ export function createSearchVectorsSchema(db: Database): void {
       }
     }
   }).immediate();
-  // Replace the original v79 trigger and invalidate only embeddings that
-  // could have missed the legacy text column.
-  const oldObservationTrigger = db.query(`
-    SELECT 1 FROM sqlite_master WHERE name = 'search_vectors_observation_update' AND type = 'trigger'
-      AND instr(sql, 'NEW.text IS NOT OLD.text') = 0
-  `).get();
-  if (oldObservationTrigger) {
-    db.run(`
-      DROP TRIGGER search_vectors_observation_update;
-      DELETE FROM search_vectors WHERE doc_kind = 'observation'
-        AND doc_id IN (SELECT id FROM observations WHERE text <> '');
-    `);
-  }
   for (const kind of DOC_KINDS) {
     const { table } = SEARCH_DOCUMENTS[kind];
     const fields = ['id', ...SEARCH_DOCUMENT_FIELDS[kind]];
-    const deleteVectors = `DELETE FROM search_vectors WHERE doc_kind = '${kind}' AND doc_id = OLD.id;`;
+    const deleteVectors = `DELETE FROM search_vectors WHERE doc_kind = '${kind}' AND doc_id = OLD.id; DELETE FROM search_vector_failures WHERE doc_kind = '${kind}' AND doc_id = OLD.id;`;
     const bumpDocuments = 'UPDATE search_index_revisions SET documents = documents + 1 WHERE id = 1;';
     const changedText = fields.map(field => `NEW.${field} IS NOT OLD.${field}`).join(' OR ');
     db.run(`
@@ -124,6 +128,12 @@ export function createSearchVectorsSchema(db: Database): void {
       AFTER UPDATE OF ${fields.join(', ')} ON ${table}
       WHEN ${changedText}
       BEGIN ${deleteVectors} END;
+      CREATE TRIGGER IF NOT EXISTS search_vector_failures_${kind}_delete AFTER DELETE ON ${table}
+      BEGIN DELETE FROM search_vector_failures WHERE doc_kind = '${kind}' AND doc_id = OLD.id; END;
+      CREATE TRIGGER IF NOT EXISTS search_vector_failures_${kind}_update
+      AFTER UPDATE OF ${fields.join(', ')} ON ${table}
+      WHEN ${changedText}
+      BEGIN DELETE FROM search_vector_failures WHERE doc_kind = '${kind}' AND doc_id = OLD.id; END;
       CREATE TRIGGER IF NOT EXISTS search_index_${kind}_insert AFTER INSERT ON ${table}
       BEGIN ${bumpDocuments} END;
       CREATE TRIGGER IF NOT EXISTS search_index_${kind}_delete AFTER DELETE ON ${table}
@@ -148,6 +158,7 @@ export function writeDocumentVectors(
   });
   db.transaction(() => {
     db.query('DELETE FROM search_vectors WHERE doc_kind = ? AND doc_id = ? AND model = ?').run(kind, id, model);
+    db.query('DELETE FROM search_vector_failures WHERE doc_kind = ? AND doc_id = ? AND model = ?').run(kind, id, model);
     const insert = db.query(`
       INSERT INTO search_vectors (doc_kind, doc_id, chunk, model, dims, scale, vector, text_hash, created_at_epoch)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -155,6 +166,26 @@ export function writeDocumentVectors(
     const now = Date.now();
     vectors.forEach(({ values, scale }, chunk) => insert.run(kind, id, chunk, model, dims, scale, values, hash, now));
   })();
+}
+
+export function quarantineSearchDocument(
+  db: Database, kind: DocKind, id: number, model: string, hash: string, error: string,
+): void {
+  db.query(`
+    INSERT INTO search_vector_failures (doc_kind, doc_id, model, text_hash, error, failed_at_epoch)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (doc_kind, doc_id, model) DO UPDATE SET
+      text_hash = excluded.text_hash,
+      error = excluded.error,
+      failed_at_epoch = excluded.failed_at_epoch
+  `).run(kind, id, model, hash, error.slice(0, 1000), Date.now());
+}
+
+export function countQuarantinedDocuments(db: Database, model: string): number {
+  const row = db.query<{ count: number }, [string]>(
+    'SELECT COUNT(*) AS count FROM search_vector_failures WHERE model = ?',
+  ).get(model);
+  return row?.count ?? 0;
 }
 
 // Match String.trim() so SQL can skip blank rows before applying LIMIT or COUNT.
@@ -175,6 +206,7 @@ function hasSearchText(kind: DocKind): string {
 }
 
 const HAS_VECTOR = `EXISTS (SELECT 1 FROM search_vectors v WHERE v.doc_kind = ? AND v.doc_id = d.id AND v.model = ?)`;
+const HAS_FAILURE = `EXISTS (SELECT 1 FROM search_vector_failures f WHERE f.doc_kind = ? AND f.doc_id = d.id AND f.model = ?)`;
 
 export function readSearchDocument(db: Database, kind: DocKind, id: number): SearchDocument | null {
   const { table, render } = SEARCH_DOCUMENTS[kind];
@@ -194,10 +226,10 @@ export function listDocumentsMissingVectors(
   for (const kind of DOC_KINDS.slice(start)) {
     if (missing.length >= limit) break;
     const { table, render } = SEARCH_DOCUMENTS[kind];
-    const rows = db.query<DocumentRow, [number, DocKind, string, number]>(`
+    const rows = db.query<DocumentRow, [number, DocKind, string, DocKind, string, number]>(`
       SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} d
-      WHERE id > ? AND NOT ${HAS_VECTOR} AND (${hasSearchText(kind)}) ORDER BY id LIMIT ?
-    `).all(after?.kind === kind ? after.id : Number.MIN_SAFE_INTEGER, kind, model, limit - missing.length);
+      WHERE id > ? AND NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND (${hasSearchText(kind)}) ORDER BY id LIMIT ?
+    `).all(after?.kind === kind ? after.id : Number.MIN_SAFE_INTEGER, kind, model, kind, model, limit - missing.length);
     for (const row of rows) {
       const text = render(row);
       missing.push({ kind, id: row.id, text, textHash: textHash(text) });
@@ -298,5 +330,6 @@ export function loadVectorMatrix(db: Database, model: string, page?: SearchIndex
 }
 
 export function deleteVectorsForOtherModels(db: Database, model: string): number {
+  db.query('DELETE FROM search_vector_failures WHERE model <> ?').run(model);
   return db.query('DELETE FROM search_vectors WHERE model <> ?').run(model).changes;
 }

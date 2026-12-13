@@ -214,6 +214,9 @@ export class SearchRoutes extends BaseRouteHandler {
     app.get('/api/search/status', this.wrapHandler(async (_req: Request, res: Response) => {
       res.json(this.getMeaningSearchStatus());
     }));
+    app.post('/api/search/backfill', this.wrapHandler(async (_req: Request, res: Response) => {
+      res.json(this.searchManager.startMeaningSearchBackfill());
+    }));
     // One telemetry site for every /api/search* endpoint (unified + dedicated
     // variants), so search adoption is not undercounted. Properties are the
     // endpoint name (OUR route segment, bounded to a known enum), outcome, and

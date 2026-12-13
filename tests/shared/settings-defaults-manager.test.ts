@@ -1571,3 +1571,83 @@ describe('transcript-watch config path follows the data dir', () => {
     expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH).toBe(legacyDefault);
   });
 });
+
+describe('legacy vector search settings carry-over', () => {
+  const ENV_KEYS = [
+    'CLAUDE_MEM_SEARCH_BY_MEANING',
+    'CLAUDE_MEM_DISABLE_VECTOR_SEARCH',
+    'CLAUDE_MEM_CHROMA_MODE',
+    'CLAUDE_MEM_CHROMA_ENABLED',
+    'CLAUDE_MEM_EMBEDDING_PROCESS_NICE',
+    'CLAUDE_MEM_CHROMA_PROCESS_NICE',
+    'CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO',
+    'CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO',
+    'CLAUDE_MEM_EMBEDDING_MAX_THREADS',
+    'CLAUDE_MEM_CHROMA_MAX_THREADS',
+  ] as const;
+  let tempDir: string;
+  let settingsPath: string;
+  let saved: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'cmem-legacy-vector-settings-'));
+    settingsPath = join(tempDir, 'settings.json');
+    saved = {};
+    for (const key of ENV_KEYS) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+    SettingsDefaultsManager.resetRemoteChromaWarningsForTest();
+  });
+
+  afterEach(() => {
+    for (const key of ENV_KEYS) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+    SettingsDefaultsManager.resetRemoteChromaWarningsForTest();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('maps CLAUDE_MEM_DISABLE_VECTOR_SEARCH=true to CLAUDE_MEM_SEARCH_BY_MEANING=false (env and persisted)', () => {
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_DISABLE_VECTOR_SEARCH: 'true' }));
+    expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+
+    const envOnlyPath = join(tempDir, 'env-only.json');
+    writeFileSync(envOnlyPath, JSON.stringify({}));
+    process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH = 'true';
+    expect(SettingsDefaultsManager.loadFromFile(envOnlyPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+  });
+
+  it('keeps search by meaning off and warns once when CLAUDE_MEM_CHROMA_MODE=remote', () => {
+    const warnings: string[] = [];
+    const warn = (...args: unknown[]) => warnings.push(args.map(String).join(' '));
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_MODE: 'remote' }));
+
+    expect(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true, warn }).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+    expect(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true, warn }).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+    expect(warnings.filter(w => w.includes('CLAUDE_MEM_CHROMA_MODE=remote'))).toHaveLength(1);
+
+    const envWarnings: string[] = [];
+    const envOnlyPath = join(tempDir, 'remote-env.json');
+    writeFileSync(envOnlyPath, JSON.stringify({}));
+    process.env.CLAUDE_MEM_CHROMA_MODE = 'remote';
+    expect(SettingsDefaultsManager.loadFromFile(envOnlyPath, true, {
+      readOnly: true,
+      warn: (...args: unknown[]) => envWarnings.push(args.map(String).join(' ')),
+    }).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+    expect(envWarnings.filter(w => w.includes('CLAUDE_MEM_CHROMA_MODE=remote'))).toHaveLength(1);
+  });
+
+  it('carries over legacy Chroma pacing knobs when renamed embedding knobs are absent', () => {
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_CHROMA_PROCESS_NICE: '15',
+      CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: '2',
+      CLAUDE_MEM_CHROMA_MAX_THREADS: '3',
+    }));
+    const loaded = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+    expect(loaded.CLAUDE_MEM_EMBEDDING_PROCESS_NICE).toBe('15');
+    expect(loaded.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO).toBe('2');
+    expect(loaded.CLAUDE_MEM_EMBEDDING_MAX_THREADS).toBe('3');
+  });
+});

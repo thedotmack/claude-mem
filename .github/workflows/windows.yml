@@ -145,6 +145,22 @@ jobs:
           $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
           & $bun test tests/scripts/test-lanes.test.ts
 
+      # The reuse suite (tests/shared/kill-process-tree-pid-reuse.test.ts) is
+      # describe.if(isPosix) throughout, so these Windows-native suites execute
+      # CIM enumeration, taskkill exit-code classification, and start-token
+      # format agreement directly on Windows.
+      - name: Tree-kill end-to-end (Windows implementations)
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
+          & $bun test tests/shared/kill-process-tree-cross-platform.test.ts --timeout 120000
+
+      - name: Process-identity format agreement
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
+          & $bun test tests/shared/kill-process-tree-identity.test.ts --timeout 120000
+
       # The installer's refusal boundaries: non-TTY and TTY cases that require
       # exit 1, require --runtime worker, untouched settings (mode included) and
       # zero bootstrap/HTTP/task calls. They only ran on Linux (the test-lanes

@@ -957,6 +957,13 @@ function markSettingsMigrationDone(settingsPath, markerTag) {
   } catch {
   }
 }
+function warnRemoteChromaUnsupportedOnce(target, warn = console.warn) {
+  if (warnedRemoteChromaTargets.has(target)) return;
+  warnedRemoteChromaTargets.add(target);
+  warn(
+    `[SETTINGS] CLAUDE_MEM_CHROMA_MODE=remote is no longer supported; search by meaning is disabled (${target}). Set CLAUDE_MEM_SEARCH_BY_MEANING=true to use the local in-process index instead.`
+  );
+}
 function migratedCloudSyncHubUrl(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -971,7 +978,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1015,6 +1022,7 @@ var init_SettingsDefaultsManager = __esm({
     settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
     SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
     SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
+    warnedRemoteChromaTargets = /* @__PURE__ */ new Set();
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1282,6 +1290,12 @@ var init_SettingsDefaultsManager = __esm({
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
+        CLAUDE_MEM_EMBEDDING_PROCESS_NICE: "10",
+        // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
+        CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: "1",
+        // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
+        CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
+        // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
@@ -1531,8 +1545,8 @@ var init_SettingsDefaultsManager = __esm({
       static normalizeWorkerHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
-      static finalizeSettings(settings2, applyEnvOverrides) {
-        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2) : settings2;
+      static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
+        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
@@ -1544,22 +1558,38 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
-      static environmentOverride(key) {
-        if (process.env[key] !== void 0 || key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return process.env[key];
+      static environmentOverride(key, warn = console.warn) {
+        if (process.env[key] !== void 0) return process.env[key];
+        if (key === "CLAUDE_MEM_EMBEDDING_PROCESS_NICE") return process.env.CLAUDE_MEM_CHROMA_PROCESS_NICE;
+        if (key === "CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO") return process.env.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO;
+        if (key === "CLAUDE_MEM_EMBEDDING_MAX_THREADS") {
+          const legacyThreads = process.env.CLAUDE_MEM_CHROMA_MAX_THREADS?.trim();
+          return legacyThreads && legacyThreads !== "0" ? legacyThreads : void 0;
+        }
+        if (key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return void 0;
+        if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === "true") return "false";
+        if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === "remote") {
+          warnRemoteChromaUnsupportedOnce("env", warn);
+          return "false";
+        }
         const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
         return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
       }
-      static applyEnvOverrides(settings2) {
+      /** Test seam to clear once-per-target remote Chroma warnings between isolated tests. */
+      static resetRemoteChromaWarningsForTest() {
+        warnedRemoteChromaTargets.clear();
+      }
+      static applyEnvOverrides(settings2, warn = console.warn) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          const override = this.environmentOverride(key);
+          const override = this.environmentOverride(key, warn);
           if (override !== void 0) result[key] = override;
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
-        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides);
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides, warn);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
           if (!existsSync7(settingsPath)) {
@@ -1713,8 +1743,46 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
-          if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
-            if (flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING === void 0 && coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false") {
+          const persistedDisableVector = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_DISABLE_VECTOR_SEARCH);
+          const persistedChromaMode = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MODE);
+          const legacyDisabledVector = typeof persistedDisableVector === "string" && persistedDisableVector.trim().toLowerCase() === "true";
+          const legacyRemoteChroma = typeof persistedChromaMode === "string" && persistedChromaMode.trim().toLowerCase() === "remote";
+          const legacyChromaDisabled = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false";
+          const explicitMeaningSetting = flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0;
+          if (!explicitMeaningSetting && legacyRemoteChroma) {
+            warnRemoteChromaUnsupportedOnce(settingsPath, warn);
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_PROCESS_NICE === void 0 && flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_PROCESS_NICE: flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE };
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO === void 0 && flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
+          }
+          const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
+          const legacyMaxThreads = typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
+          }
+          if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+            if (legacyDisabledVector && !options.readOnly && !existsSync7(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+              try {
+                writeJsonFileAtomic(
+                  settingsPath,
+                  hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                  { mode: 384 }
+                );
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+              } catch (error62) {
+                warn(
+                  "[SETTINGS] Failed to save the keyword-only search setting:",
+                  settingsPath,
+                  error62 instanceof Error ? error62.message : String(error62)
+                );
+              }
+            }
+          } else if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+            if (!explicitMeaningSetting && legacyChromaDisabled) {
               flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
               if (!options.readOnly) {
                 try {

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ensureVectorRuntime, vectorRuntimeDir } from '../../../src/services/vector/runtime.js';
+import { VECTOR_RUNTIME_LOCKFILE } from '../../../src/services/vector/runtime-lockfile.js';
 import lock from '../../../package-lock.json';
 
 let dir: string;
@@ -15,6 +16,7 @@ it('places the runtime under the worker data directory', () => {
 });
 
 function installTopLevelPackages(target: string) {
+  expect(readFileSync(join(target, 'bun.lock'), 'utf8')).toBe(VECTOR_RUNTIME_LOCKFILE);
   const manifest = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
   expect(manifest.dependencies['@huggingface/transformers'])
     .toBe(lock.packages['node_modules/@huggingface/transformers'].version);

@@ -8,6 +8,7 @@ import { bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js'
 import { ensurePrivateDir, resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
+import { VECTOR_RUNTIME_LOCKFILE } from './runtime-lockfile.js';
 
 // These are the resolved versions in the root lockfile. Keep the same ONNX
 // overrides as the server runtime so the transformer cannot pull in 1.30.
@@ -65,7 +66,7 @@ async function installVectorRuntime(dir: string): Promise<void> {
   }
   const supervisor = getSupervisor();
   supervisor.assertCanSpawn('search runtime installer');
-  const install = promisify(execFile)(process.execPath, ['install', '--ignore-scripts'], {
+  const install = promisify(execFile)(process.execPath, ['install', '--frozen-lockfile', '--ignore-scripts'], {
     cwd: dir,
     timeout: 120_000,
     maxBuffer: 1024 * 1024,
@@ -106,6 +107,7 @@ export function ensureVectorRuntime(options: {
           const staging = join(workspace, 'runtime');
           mkdirSync(staging);
           writeFileSync(join(staging, 'package.json'), JSON.stringify(RUNTIME_MANIFEST, null, 2));
+          writeFileSync(join(staging, 'bun.lock'), VECTOR_RUNTIME_LOCKFILE);
           await (options.install ?? installVectorRuntime)(staging);
           if (!vectorRuntimeInstalled(staging)) throw new Error('Search runtime install is incomplete');
           publishVectorRuntime(dir, staging, join(workspace, 'displaced'));

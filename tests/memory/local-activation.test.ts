@@ -19,7 +19,7 @@ function fixture() {
     write(path.join(folder, 'scripts/mcp-server.cjs'), folder === source ? 'dumb_search save_memory' : 'old mcp');
     for (const file of ['hooks/hooks.json','hooks/codex-hooks.json','skills/mem-search/SKILL.md']) write(path.join(folder, file), folder === source ? 'new instructions' : 'old instructions');
   }
-  for (const name of ['worker-dependencies.cjs', 'embedding-host.cjs']) {
+  for (const name of ['embedding-host.cjs']) {
     write(path.join(source, 'scripts', name), `new ${name}`);
   }
   write(path.join(root, 'source/src/shared/memory-instructions.ts'), 'export const MEMORY_PLUGIN_INSTRUCTIONS = `use plugin notes`;');
@@ -38,7 +38,7 @@ describe('reversible local activation', () => {
   it('boots the worker from an older cache and removes the new bundles on rollback', () => {
     const f = fixture();
     const [marketplace, cache] = f.targets;
-    const siblings = ['worker-dependencies.cjs', 'embedding-host.cjs'];
+    const siblings = ['embedding-host.cjs'];
     const shipped = path.resolve(import.meta.dir, '../../plugin/scripts');
     for (const name of ['worker-service.cjs', ...siblings]) {
       copyFileSync(path.join(shipped, name), path.join(f.source, 'scripts', name));

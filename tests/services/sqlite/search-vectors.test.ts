@@ -7,11 +7,14 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { VectorCache } from '../../../src/services/vector/VectorCache.js';
 import {
   countIndexed,
+  countQuarantinedDocuments,
   deleteVectorsForOtherModels,
   listDocumentsMissingVectors,
   loadVectorMatrix,
+  quarantineSearchDocument,
   writeDocumentVectors,
 } from '../../../src/services/sqlite/search-vectors.js';
+import { assertSchemaWriterCompatible, LATEST_SCHEMA_VERSION, readSchemaWriterStamp } from '../../../src/services/sqlite/connection.js';
 import { DOC_KINDS } from '../../../src/services/vector/doc-kind.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
 
@@ -193,4 +196,26 @@ it('removes old models after switching models', () => {
   expect(deleteVectorsForOtherModels(store.db, 'm2')).toBe(1);
   expect(loadVectorMatrix(store.db, 'm1').ids).toHaveLength(0);
   expect(loadVectorMatrix(store.db, 'm2').ids).toEqual(Float64Array.of(id));
+});
+
+it('keeps search_vectors additive so older workers can still open the database on downgrade', () => {
+  expect(readSchemaWriterStamp(store.db)).toBe(LATEST_SCHEMA_VERSION);
+  expect(() => assertSchemaWriterCompatible(store.db, LATEST_SCHEMA_VERSION)).not.toThrow();
+  const stampedAbove = store.db.query<{ count: number }, [number]>(
+    'SELECT COUNT(*) AS count FROM schema_versions WHERE version > ?',
+  ).get(LATEST_SCHEMA_VERSION);
+  expect(stampedAbove?.count).toBe(0);
+});
+
+it('quarantines poison documents and clears quarantine when the document is edited', () => {
+  const id = observation('Poison', 'bad input');
+  quarantineSearchDocument(store.db, 'observation', id, 'm', textHash('Poison\nbad input'), 'tensor error');
+  expect(countQuarantinedDocuments(store.db, 'm')).toBe(1);
+  expect(listDocumentsMissingVectors(store.db, 'm', 10)).toEqual([]);
+
+  store.db.run("UPDATE observations SET narrative = 'fixed input' WHERE id = ?", [id]);
+  expect(countQuarantinedDocuments(store.db, 'm')).toBe(0);
+  expect(listDocumentsMissingVectors(store.db, 'm', 10)).toEqual([
+    { kind: 'observation', id, text: 'Poison\nfixed input', textHash: textHash('Poison\nfixed input') },
+  ]);
 });

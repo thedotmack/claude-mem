@@ -97,6 +97,11 @@ export class SearchManager {
     return this.vectorSearch?.status() ?? { state: 'off', indexed: 0, total: 0, model: null };
   }
 
+  startMeaningSearchBackfill(): MeaningSearchStatus {
+    this.vectorSearch?.startBackfill?.();
+    return this.getMeaningSearchStatus();
+  }
+
   private async searchTimelineByMeaning(
     query: string, scope: { project?: string; platformSource?: string; projects?: string[] }, limit: number,
   ): Promise<ObservationSearchResult[]> {

@@ -1,6 +1,11 @@
+import { cpus } from 'node:os';
 import type { Embedder } from './types.js';
 import { DEFAULT_EMBEDDING_MODEL, LOAD_RETRY_MS, type EmbeddingModel } from './models.js';
 export { LOAD_RETRY_MS } from './models.js';
+
+export function defaultEmbeddingThreads(coreCount: number = cpus().length): number {
+  return Math.max(1, Math.floor(coreCount / 2));
+}
 
 /**
  * Documents per forward pass.
@@ -48,14 +53,17 @@ export class LocalEmbedder implements Embedder {
   private failed: { error: unknown; at: number } | null = null;
 
   /**
-   * `threads` caps onnxruntime's intra-op threads; unset, it takes every CPU
-   * thread. Fixed when the model loads.
+   * `threads` caps onnxruntime's intra-op threads: unset defaults to half the
+   * CPU cores, `0` leaves it uncapped. Fixed when the model loads.
    */
+  readonly threads: number;
+
   constructor(
     private readonly model: EmbeddingModel = DEFAULT_EMBEDDING_MODEL,
-    readonly threads?: number,
+    threads?: number,
     private readonly options: { loadTransformers?: () => Promise<Transformers>; revision?: string } = {},
   ) {
+    this.threads = threads === undefined ? defaultEmbeddingThreads() : threads;
     // The token limit is part of the identity: the same model truncated
     // elsewhere produces different vectors for long texts.
     this.modelId = `${model.repo}/${model.dtype}/${model.pooling}/l2/${model.maxTokens}`;

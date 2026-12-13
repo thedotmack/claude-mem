@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
+import { countQuarantinedDocuments, loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
 import { EmbeddingHostError } from '../../../src/services/vector/EmbeddingService.js';
