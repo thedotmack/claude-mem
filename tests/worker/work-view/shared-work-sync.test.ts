@@ -190,8 +190,12 @@ test('shared work ignores its own notification and cancels a queued commit wake 
   const f = fixture(), sync = createSync(f);
   sync.start();
   await sync.reconcile();
-  const runtime = sync as unknown as { commitWake: ReturnType<typeof setTimeout> | null };
-  expect(runtime.commitWake).toBeNull();
+  const runtime = sync as unknown as { commitWake: ReturnType<typeof setTimeout> | null; fileWatch: { close(): void } | null };
+  // macOS can report the fixture's own mkdir after the watch starts, which
+  // queues a wake. This test covers commit events only, so stop the file watch
+  // and let any wake it queued run first.
+  runtime.fileWatch?.close();
+  await waitForCommit(() => runtime.commitWake === null);
   emitContextInvalidation('all', 'SharedWorkSync.changed', 'additive', { kinds: ['work_state'] });
   expect(runtime.commitWake).toBeNull();
   emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
