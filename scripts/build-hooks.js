@@ -141,6 +141,9 @@ const WORKER_DEPENDENCIES = [
   '@anthropic-ai/claude-agent-sdk',
   '@modelcontextprotocol/sdk/client/index.js',
   '@modelcontextprotocol/sdk/client/stdio.js',
+  // The client throws this module's McpError and ChromaMcpManager checks it
+  // with instanceof, so both sides must load the same copy.
+  '@modelcontextprotocol/sdk/types.js',
   'express',
   'posthog-node',
   'zod',
@@ -724,8 +727,13 @@ async function buildHooks() {
       target: 'node18',
       format: 'cjs',
       outfile: `${hooksDir}/worker-dependencies.cjs`,
-      // The SDK's zod/v4 re-export must use the same initialized entry as the
-      // worker's schemas, including in a cache without node_modules.
+      // `zod/v4` (imported by @modelcontextprotocol/sdk) is a pure `export *`
+      // re-export of Zod's code. When Zod is wrapped in lazy initializers,
+      // esbuild emits no initializer call through that re-export, so the SDK's
+      // top-level `z.custom()` ran before Zod's classes existed and the worker
+      // crashed on load. One Zod entry point gets initialized correctly, and the
+      // SDK shares it with the worker's schemas. The self-contained bundle test
+      // (tests/infrastructure/worker-bundle-self-contained.test.ts) guards this.
       alias: { 'zod/v4': 'zod' },
       external: POSTHOG_OPTIONAL_IMPORTS,
       minify: true,
@@ -742,6 +750,8 @@ async function buildHooks() {
       target: 'node18',
       format: 'cjs',
       outfile: `${hooksDir}/${WORKER_SERVICE.name}.cjs`,
+      // Same alias as worker-dependencies.cjs above, so a `zod/v4` import here
+      // resolves to the shared copy too.
       alias: { 'zod/v4': 'zod' },
       minify: true,
       ...SOURCEMAP_OPTS,
