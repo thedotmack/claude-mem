@@ -33,6 +33,11 @@ const fileKinds = name => name === 'request-groups.json' ? ['group', 'ignored']
   : name === 'agent-written-prompts.json' ? ['exclusion']
   : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ['progress'] : [];
 
+// The filesystem wake path uses exactly the same input names as reconciliation.
+export function isSharedLedgerInputFile(name) {
+  return name === 'human-copy.json' || fileKinds(name).length > 0;
+}
+
 function load(path) {
   try {
     const raw = readFileSync(path);
@@ -138,8 +143,8 @@ function membershipSafeBatches(changes, shared, size) {
  * import the older file as a new decision on restart.
  */
 export class SharedLedgerAdapter {
-  constructor(db, { directory, deviceId, project = '__my_work__', notify = () => {} }) {
-    Object.assign(this, { db, directory, deviceId, project, notify });
+  constructor(db, { directory, deviceId, project = '__my_work__', notify = () => {}, onPendingMaterialization = () => {} }) {
+    Object.assign(this, { db, directory, deviceId, project, notify, onPendingMaterialization });
     this.errors = [];
     this.activity = null;
     this.copyHash = null;
@@ -375,6 +380,7 @@ export class SharedLedgerAdapter {
       }).immediate();
       return { materialization: 'complete' };
     } catch (error) {
+      this.wakePendingMaterialization();
       return { materialization: 'pending', reason: isTransientSqliteBusy(error)
         ? `another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms` : String(error?.message ?? error) };
     } finally { if (temporary) removeTemporary(temporary); }
@@ -391,18 +397,26 @@ export class SharedLedgerAdapter {
     catch { this.lastDiagnostic = null; }
   }
 
+  /** A durable decision needs a recovery pass, even if no file or DB event follows it.
+   * The callback only wakes the existing reconciler; it must never turn a saved
+   * decision into a failed action. The reconciler classifies subsequent failures. */
+  wakePendingMaterialization() {
+    try { this.onPendingMaterialization(); } catch { /* The recovery intent remains durable. */ }
+  }
+
   /** After the owning transaction commits, materialize its durable recovery intent. */
   materializeFile(stage) {
     this.notifyCommitted(stage);
     if (!stage) return { materialization: 'complete' };
     const { name, value, updates } = stage;
     try {
-      return { materialization: this.completePending(name, value, updates) ? 'complete' : 'pending' };
+      if (this.completePending(name, value, updates)) return { materialization: 'complete' };
     } catch {
       // The canonical action is already durable. Keep pending_json for the
       // normal reconciler and report a saved action, not a failed intention.
-      return { materialization: 'pending' };
     }
+    this.wakePendingMaterialization();
+    return { materialization: 'pending' };
   }
 
   /**
@@ -624,11 +638,13 @@ export class SharedLedgerAdapter {
       this.storyHash = storyHash;
       this.sharedRevision = final.revision;
     }
-    // Keep the database version from before capture. A concurrent connection
-    // may have committed after our snapshot and still needs the next pass.
+    // Keep the complete input signature from before capture. A concurrent
+    // connection or file writer may have committed after our snapshot. A
+    // post-pass stat would incorrectly mark that unread file as captured.
+    // Our own materializations can cause one extra pass, not another write.
     // A skipped projection also has newer records left to materialize, and a pending finish a receipt to finish.
     const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
-    this.lastSignature = retryNeeded ? null : this.signature(captureActivity, dataVersion);
+    this.lastSignature = retryNeeded ? null : signature;
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
     this.lastDiagnostic = { ...diagnostics, files: this.errors, ...(retryNeeded ? { retryNeeded: true } : {}) };
     return this.lastDiagnostic;

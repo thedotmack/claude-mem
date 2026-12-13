@@ -70,6 +70,29 @@ test('the registered real JSON writer commits canonical facts before its file an
   expect(f.store.getWorkStateEntries(['__my_work__'])).toEqual([]);
 });
 
+test('a progress file created during a pass is not cached as already captured', () => {
+  const f = fixture();
+  const id = groupIdFor(key('a'));
+  const progress = join(f.directory, 'progress');
+  let wrote = false;
+  const adapter = new SharedLedgerAdapter(f.store.db, { directory: f.directory, deviceId: f.deviceId,
+    notify: () => {
+      if (wrote) return;
+      wrote = true;
+      mkdirSync(progress);
+      writeFileSync(join(progress, id + '.json'), JSON.stringify({ groupId: id, state: 'in-progress', percent: 20 }));
+    } });
+  writeFileSync(join(f.directory, 'request-groups.json'), JSON.stringify(groups('a')));
+  adapter.reconcile({ captureActivity: false });
+  expect(wrote).toBe(true);
+  expect(state(f).records.has(sharedRecordKey('progress', id))).toBe(false);
+  adapter.reconcile({ captureActivity: false });
+  expect(state(f).records.get(sharedRecordKey('progress', id))?.value).toMatchObject({ percent: 20 });
+  const before = count(f);
+  adapter.reconcile({ captureActivity: false });
+  expect(count(f)).toBe(before);
+});
+
 test('pending JSON recovers a crash between canonical commit and file rename without reauthoring', () => {
   const f = fixture();
   f.adapter.beforeWrite('request-groups.json', groups('a')); // simulate crash before rename/finalizer

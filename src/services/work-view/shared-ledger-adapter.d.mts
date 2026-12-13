@@ -10,8 +10,9 @@ type StageOptions = {
   /** The hash of the file the value was built from (request-groups.mjs readHashOf): refused when the file changed since. */
   readHash?: string;
 };
+export function isSharedLedgerInputFile(name: string): boolean;
 export class SharedLedgerAdapter {
-  constructor(db: Database, options: { directory: string; deviceId: string; project?: string; notify?: (change?: { rules?: boolean }) => void });
+  constructor(db: Database, options: { directory: string; deviceId: string; project?: string; notify?: (change?: { rules?: boolean }) => void; onPendingMaterialization?: () => void });
   /** Commits the shared records; the returned finish writes the file under the write lock (finishWrite). */
   beforeWrite(name: string, value: unknown, options?: StageOptions): (((options?: { writeFile?: boolean }) => SharedFileMaterialization) & { value?: unknown }) | null;
   /** Never throws: the decision is already saved when it runs. */
