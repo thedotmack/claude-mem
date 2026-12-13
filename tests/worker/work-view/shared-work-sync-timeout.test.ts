@@ -18,16 +18,18 @@ class ScriptedWorker {
   readonly requests: string[] = [];
   terminateCalls = 0;
   private readonly messageListeners: Array<(reply: { changed?: boolean; rulesChanged?: boolean; diagnostic?: unknown }) => void> = [];
+  private readonly failureListeners: Array<() => void> = [];
+  fail(): void { for (const listener of this.failureListeners) listener(); }
 
   constructor(
-    private readonly behavior: 'silent' | 'reply' | 'reply-sync',
+    private readonly behavior: 'silent' | 'reply' | 'reply-sync' | 'diagnostic-error',
     private readonly terminateSettles: boolean,
   ) {}
 
   postMessage(message: string): void {
     this.requests.push(message);
     if (this.behavior === 'silent') return;
-    const answer = () => { for (const listener of this.messageListeners) listener({ changed: false, rulesChanged: false, diagnostic: null }); };
+    const answer = () => { for (const listener of this.messageListeners) listener({ changed: false, rulesChanged: false, diagnostic: this.behavior === 'diagnostic-error' && this.requests.length === 1 ? { error: 'failed' } : null }); };
     if (this.behavior === 'reply-sync') answer();
     else queueMicrotask(answer);
   }
@@ -37,6 +39,7 @@ class ScriptedWorker {
   on(event: 'exit', listener: (code: number) => void): void;
   on(event: 'message' | 'error' | 'exit', listener: (...args: unknown[]) => void): void {
     if (event === 'message') this.messageListeners.push(listener as (reply: { changed?: boolean }) => void);
+    else if (event === 'error') this.failureListeners.push(() => listener(new Error('worker failure')));
   }
 
   ref(): void {}
@@ -184,4 +187,53 @@ describe('shared work sync pass deadline', () => {
     expect(workers[0].terminateCalls).toBe(1);
     await expect(pass).resolves.toBeUndefined();
   }, 15_000);
+});
+
+describe('shared work sync failure-triggered wake', () => {
+  for (const failure of ['timeout', 'exit-error', 'startup', 'diagnostic-error'] as const) {
+    test(`automatically recovers from ${failure} without a commit or compatibility sweep`, async () => {
+      const f = fixture();
+      const workers: ScriptedWorker[] = [];
+      let attempts = 0;
+      const sync = new SharedWorkSync(f.store.db, f.options, {
+        passTimeoutMs: 100,
+        createWorker: () => {
+          attempts++;
+          if (attempts === 1 && failure === 'startup') throw new Error('startup failed');
+          const worker = new ScriptedWorker(attempts === 1 && failure !== 'startup'
+            ? failure === 'diagnostic-error' ? 'diagnostic-error' : 'silent'
+            : 'reply', true);
+          workers.push(worker);
+          return worker;
+        },
+      });
+      disposals.push(() => sync.close());
+      sync.start();
+      if (failure === 'exit-error') workers[0].fail();
+      const deadline = Date.now() + 3000;
+      // A worker reporting a pass-level failure stays alive; all others reopen.
+      while (sync.status().error || (failure === 'diagnostic-error' ? workers[0].requests.length < 2 : attempts < 2)) {
+        if (Date.now() >= deadline) throw new Error('no failure-triggered recovery');
+        await Bun.sleep(10);
+      }
+      const recovered = workers.at(-1)!;
+      const expected = failure === 'diagnostic-error' ? ['reconcile', 'reconcile'] : ['reconcile'];
+      expect(recovered.requests).toEqual(expected);
+      await Bun.sleep(350);
+      expect(recovered.requests).toEqual(expected);
+    });
+  }
+
+  test('close cancels a queued retry after a synchronous worker startup failure', async () => {
+    const f = fixture();
+    let attempts = 0;
+    const sync = new SharedWorkSync(f.store.db, f.options, {
+      createWorker: () => { attempts++; throw new Error('startup failed'); },
+    });
+    disposals.push(() => sync.close());
+    sync.start();
+    sync.close();
+    await Bun.sleep(350);
+    expect(attempts).toBe(1);
+  });
 });
