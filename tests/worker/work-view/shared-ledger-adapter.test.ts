@@ -165,7 +165,7 @@ test('a failed activity publication is retried after an unchanged SQLite writer 
   const version = f.store.db.query('PRAGMA data_version').get();
   lock.exec('BEGIN IMMEDIATE');
   try {
-    expect(f.adapter.reconcile().files).toEqual([expect.objectContaining({ file: 'activity' })]);
+    expect(f.adapter.reconcile()).toMatchObject({ retryNeeded: true, files: [expect.objectContaining({ file: 'activity' })] });
     expect([...state(f).records.values()].filter(record => record.kind === 'provenance')).toHaveLength(0);
   } finally {
     // A writer can roll back without changing data_version. No new source
@@ -201,9 +201,10 @@ test.each(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_RECOVERY'])('an a
   const provenance = () => [...state(f).records.values()].filter(record => record.kind === 'provenance');
   const diagnostic = f.adapter.reconcile();
   expect(diagnostic.files).toEqual([{ file: 'activity', message: 'database is locked' }]);
+  expect(diagnostic.retryNeeded).toBe(true);
   expect(provenance()).toHaveLength(0);
   // Nothing changed in the database since the failed pass; the retry must still happen.
-  f.adapter.reconcile();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
   expect(provenance()).toHaveLength(1);
   expect(provenance()[0].value).toMatchObject({ session: { content_session_id: 'owned', project: 'repo' } });
 });
@@ -215,9 +216,9 @@ test('an activity publish that fails for a lasting reason is not rebuilt on ever
   f.store.saveUserPrompt('owned', 1, 'Work this device did', owned);
   let attempts = 0;
   f.adapter.publish = () => { attempts++; throw new Error('Shared My Work has a conflicting decision; retained the previous complete state'); };
-  f.adapter.reconcile();
-  f.adapter.reconcile();
-  f.adapter.reconcile();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
   expect(attempts).toBe(1);
 });
 
@@ -402,10 +403,10 @@ test('a projection read before a newer record is not written over it; the next r
     }
     return updatesForFile(name, value);
   };
-  f.adapter.reconcile({ captureActivity: false });
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBe(true);
   expect(raced).toBe(true);
   expect(readLedger(f.directory).groups.groups[id].title).toBe('Request a');
-  f.adapter.reconcile({ captureActivity: false });
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBeUndefined();
   expect(readLedger(f.directory).groups.groups[id].title).toBe('Newer record');
   expect(f.adapter.pendingMaterialization()).toBe(0);
 });

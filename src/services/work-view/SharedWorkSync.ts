@@ -242,8 +242,15 @@ export class SharedWorkSync {
           if (reply.diagnostic && typeof reply.diagnostic === 'object' && 'error' in reply.diagnostic) {
             this.rejectPass(new Error('Shared work could not be refreshed; retrying.'));
           } else {
-            this.retryDelay = RETRY_MIN_MS;
+            // A partial pass may have preserved a durable write or lost a
+            // projection race. The adapter explicitly identifies recoverable
+            // work; keep owner-action diagnostics intact and retry without
+            // waiting for the compatibility sweep.
+            const retryNeeded = reply.diagnostic && typeof reply.diagnostic === 'object'
+              && 'retryNeeded' in reply.diagnostic && reply.diagnostic.retryNeeded === true;
+            if (!retryNeeded) this.retryDelay = RETRY_MIN_MS;
             this.settle();
+            if (retryNeeded) this.scheduleRetry();
           }
         });
         worker.on('error', () => this.retireWorker(worker, new Error('Shared work sync worker failed; reopening the worker.')));
