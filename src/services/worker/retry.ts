@@ -31,6 +31,12 @@ import { DEFAULT_LLM_TIMEOUT_MS, SettingsDefaultsManager } from '../../shared/Se
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { FIELD_OPTIMIZE_TIMEOUT_MS } from './field-optimizer.js';
 
+// The three HTTP-date forms (RFC 9110 5.6.7): IMF-fixdate, RFC 850 and asctime.
+// A partial value such as "Mon, 01" must not reach Date.parse, which reads it as a 2001 date.
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}(?:\d{2})? \d{2}:\d{2}:\d{2} GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+
 /**
  * Parse Retry-After header (seconds or HTTP-date).
  * Returns ms or undefined.
@@ -44,8 +50,7 @@ export function parseRetryAfterMs(value: string | null): number | undefined {
     const milliseconds = Number(text) * 1000;
     return Number.isFinite(milliseconds) ? Math.floor(milliseconds) : undefined;
   }
-  // Every HTTP-date form (IMF-fixdate, RFC 850, asctime) starts with the day name.
-  if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(text)) return undefined;
+  if (![IMF_FIXDATE, RFC850_DATE, ASCTIME_DATE].some((form) => form.test(text))) return undefined;
   const dateMs = Date.parse(text);
   if (!Number.isNaN(dateMs)) {
     const delta = dateMs - Date.now();
