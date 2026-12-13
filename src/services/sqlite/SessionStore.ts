@@ -409,7 +409,9 @@ export class SessionStore {
   private ensureSearchVectors(): void {
     this.db.transaction(() => {
       createSearchVectorsSchema(this.db);
-    })();
+      // It reads before it writes. Another process committing in between would fail a
+      // deferred transaction at once, without the busy wait.
+    }).immediate();
   }
 
   /**

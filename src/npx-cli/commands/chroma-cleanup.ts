@@ -142,6 +142,9 @@ export async function runChromaCleanup(
       // Windows cannot rename the directory while our file handle is open.
       await lock.close();
     }
+    // An older version indexes only records above the watermarks in this file.
+    // Remove it first, so a downgrade at any point rebuilds the whole index.
+    await rm(join(dataDir, 'chroma-sync-state.json'), { force: true });
     await rename(index.directory, join(quarantine, 'chroma'));
     detached = true;
   } finally {

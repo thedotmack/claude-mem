@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { getSupervisor, validateWorkerPidFile, type ValidateWorkerPidStatus } from '../../src/supervisor/index.js';
+import * as orphanChromaSweep from '../../src/supervisor/orphan-chroma-sweep.js';
 import { captureProcessStartToken } from '../../src/supervisor/process-registry.js';
 
 function makeTempDir(): string {
@@ -92,6 +93,19 @@ describe('validateWorkerPidFile', () => {
 });
 
 describe('Supervisor assertCanSpawn behavior', () => {
+  it('sweeps chroma-mcp trees left by an earlier version once at start', async () => {
+    const supervisor = getSupervisor();
+    const sweep = spyOn(orphanChromaSweep, 'sweepOrphanedChromaTrees').mockRejectedValue(new Error('no process table'));
+    await supervisor.stop();
+    try {
+      await supervisor.start();
+      expect(sweep).toHaveBeenCalledTimes(1);
+      expect(sweep).toHaveBeenCalledWith({ registry: supervisor.getRegistry() });
+    } finally {
+      await supervisor.stop();
+      sweep.mockRestore();
+    }
+  });
   it('starts the registry health check and prunes a dead child after one tick', async () => {
     const supervisor = getSupervisor();
     const registry = supervisor.getRegistry();

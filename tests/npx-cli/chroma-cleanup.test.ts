@@ -55,7 +55,8 @@ it.each([false, true])('deletes only the old index after approval (explicit --ye
   expect(asked).toBe(!yes);
   expect(existsSync(indexDir)).toBe(false);
   expect(existsSync(database)).toBe(true);
-  expect(existsSync(marker)).toBe(true);
+  // An older version indexes only records above the watermarks in this file.
+  expect(existsSync(marker)).toBe(false);
 });
 
 it('preserves the index when previewing even with --yes', async () => {
@@ -103,7 +104,7 @@ it.each([false, true])('removes a dead worker’s lock after approval (explicit 
     expect(existsSync(writerLock)).toBe(false);
     expect(existsSync(indexDir)).toBe(false);
     expect(existsSync(database)).toBe(true);
-    expect(existsSync(marker)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
   } finally {
     log.mockRestore();
   }
@@ -210,5 +211,5 @@ it('requires an explicit confirmation when cleanup runs without a terminal', () 
   expect(confirmed.exitCode).toBe(0);
   expect(existsSync(indexDir)).toBe(false);
   expect(existsSync(database)).toBe(true);
-  expect(existsSync(marker)).toBe(true);
+  expect(existsSync(marker)).toBe(false);
 });

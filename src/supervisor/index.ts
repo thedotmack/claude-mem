@@ -9,6 +9,7 @@ import {
 } from './process-registry.js';
 import { runShutdownCascade } from './shutdown.js';
 import { startHealthChecker, stopHealthChecker } from './health-checker.js';
+import { sweepOrphanedChromaTrees } from './orphan-chroma-sweep.js';
 import { paths } from '../shared/paths.js';
 
 // Moved beside worker PID verification so npx-cli callers can read the PID file
@@ -57,6 +58,16 @@ class Supervisor {
     }
 
     this.started = true;
+
+    // Reap chroma-mcp trees a crashed worker of an earlier version left behind (#3905). Detached and
+    // best-effort: the sweep reads the process table, so it must never gate boot. Nothing here starts
+    // Chroma any more; remove the sweep once upgrades from a Chroma version are no longer supported.
+    void sweepOrphanedChromaTrees({ registry: this.registry }).catch((error: unknown) => {
+      logger.warn('PROCESS', 'Orphaned chroma-mcp sweep failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+
     startHealthChecker();
   }
 

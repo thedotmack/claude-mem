@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -156,7 +156,8 @@ it('removes old models after switching models', () => {
   const id = observation('Title', null);
   writeDocumentVectors(store.db, 'observation', id, 'm1', textHash('Title'), [unitX]);
   writeDocumentVectors(store.db, 'observation', id, 'm2', textHash('Title'), [unitY]);
-  expect(deleteVectorsForOtherModels(store.db, 'm2')).toBe(1);
+  expect(deleteVectorsForOtherModels(store.db, 'm2', { kind: 'observation', page: 1 })).toBe(0);
+  expect(deleteVectorsForOtherModels(store.db, 'm2', { kind: 'observation', page: 0 })).toBe(1);
   expect(loadVectorMatrix(store.db, 'm1').ids).toHaveLength(0);
   expect(loadVectorMatrix(store.db, 'm2').ids).toEqual(Float64Array.of(id));
 });
@@ -168,6 +169,63 @@ it('keeps search_vectors additive so older workers can still open the database o
     'SELECT COUNT(*) AS count FROM schema_versions WHERE version > ?',
   ).get(LATEST_SCHEMA_VERSION);
   expect(stampedAbove?.count).toBe(0);
+});
+
+it('holds the write lock from its first read while it sets up the tables', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'search-vectors-lock-'));
+  const path = join(dir, 'claude-mem.db');
+  new SessionStore(path).close();
+  const other = new Database(path);
+  other.run('PRAGMA busy_timeout = 0');
+  // Another process that commits between the first read and the first write makes
+  // a deferred transaction fail with SQLITE_BUSY, whatever its busy timeout is.
+  const writes: string[] = [];
+  const run = Database.prototype.run;
+  let opened: SessionStore | undefined;
+  const spy = spyOn(Database.prototype, 'run').mockImplementation(function (this: Database, ...args: Parameters<typeof run>) {
+    const result = run.apply(this, args);
+    if (this !== other && args[0].includes('CREATE TABLE IF NOT EXISTS search_vectors ')) {
+      try {
+        run.call(other, 'BEGIN IMMEDIATE');
+        run.call(other, 'ROLLBACK');
+        writes.push('allowed');
+      } catch (error) {
+        writes.push((error as { code?: string }).code ?? String(error));
+      }
+    }
+    return result;
+  } as typeof run);
+  try {
+    opened = new SessionStore(path);
+    expect(writes).toEqual(['SQLITE_BUSY']);
+  } finally {
+    spy.mockRestore();
+    opened?.close();
+    other.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('loads a changed index in slices and lets other work run in between', async () => {
+  for (let n = 0; n < 1_000; n++) {
+    const id = observation(`Title ${n}`, null);
+    writeDocumentVectors(store.db, 'observation', id, 'm1', textHash(`Title ${n}`), [unitX]);
+  }
+  const cache = new VectorCache(store.db, 'm1' as never);
+  let clock = 0;
+  const now = spyOn(performance, 'now').mockImplementation(() => clock += 10);
+  let turns = 0;
+  let warm = false;
+  const count = () => { if (!warm) { turns++; setImmediate(count); } };
+  setImmediate(count);
+  try {
+    await cache.warm();
+  } finally {
+    warm = true;
+    now.mockRestore();
+  }
+  expect(turns).toBeGreaterThanOrEqual(4);
+  expect(cache.snapshot().reduce((total, matrix) => total + matrix.ids.length, 0)).toBe(1_000);
 });
 
 it('quarantines poison documents and clears quarantine when the document is edited', () => {
