@@ -128,6 +128,7 @@ export interface TeamBrainTeamRef {
 
 export interface TeamBrainBrief {
   team: TeamBrainTeamRef;
+  projectKey?: string;
   text: string;
 }
 
@@ -309,15 +310,26 @@ export async function fetchTeamBrief(
   connection: TeamBrainConnection,
   project: string,
   timeoutMs: number,
+  teamId?: string,
 ): Promise<TeamBrainResult<TeamBrainBrief>> {
   // URLSearchParams, not encodeURIComponent: a folder name with a lone
   // surrogate becomes U+FFFD instead of throwing out of the SessionStart hook.
   const query = new URLSearchParams({ project });
+  if (teamId !== undefined) query.set('team_id', teamId);
   const result = await callTeamBrain(connection, { method: 'GET', path: `/api/teambrain/brief?${query}` }, timeoutMs);
   if (!result.ok) return result;
   const team = parseTeamBrainTeamRef(result.value.team);
   if (!team || typeof result.value.text !== 'string') return unexpected(result.host, 'brief');
-  return { ok: true, value: { team, text: relayedBlock(result.value.text, TEAM_BRIEF_MAX_CHARS) } };
+  // Older hosts select the team automatically. A mismatched reply must not
+  // be relayed to a workspace-specific surface, even if its name matches.
+  if (teamId !== undefined && team.id !== teamId) return unexpected(result.host, 'scoped brief');
+  const text = relayedBlock(result.value.text, TEAM_BRIEF_MAX_CHARS);
+  const key = result.value.projectKey;
+  if (teamId !== undefined && key !== undefined) {
+    if (typeof key !== 'string' || !key.trim() || key.length > 200) return unexpected(result.host, 'scoped brief');
+    return { ok: true, value: { team, text, projectKey: key } };
+  }
+  return { ok: true, value: { team, text } };
 }
 
 /**
@@ -351,7 +363,7 @@ export async function searchTeamBrain(
 
 function parseMembership(value: unknown): TeamBrainMembership | null {
   const team = parseTeamBrainTeamRef(value);
-  if (!team || !isJsonObject(value)) return null;
+  if (!team || !isJsonObject(value) || (value.role !== 'owner' && value.role !== 'member')) return null;
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;
@@ -359,7 +371,7 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
     typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : null;
   return {
     ...team,
-    role: relayedLine(typeof value.role === 'string' ? value.role : '') || 'member',
+    role: value.role,
     broadcasting: value.broadcasting === true,
     projects,
     seatsUsed: count(value.seats_used),
@@ -380,8 +392,14 @@ export async function fetchTeamBrainStatus(
   if (!result.ok) return result;
   if (!Array.isArray(result.value.teams)) return unexpected(result.host, 'status');
   const teams = result.value.teams.map(parseMembership);
-  if (teams.some(team => team === null)) return unexpected(result.host, 'status');
-  return { ok: true, value: teams as TeamBrainMembership[] };
+  const ids = new Set<string>();
+  const memberships: TeamBrainMembership[] = [];
+  for (const team of teams) {
+    if (!team || ids.has(team.id.toLowerCase())) return unexpected(result.host, 'status');
+    ids.add(team.id.toLowerCase());
+    memberships.push(team);
+  }
+  return { ok: true, value: memberships };
 }
 
 /** Same consent-filtered board as the hosted app, using the install's sync identity. */
@@ -511,6 +529,7 @@ function isSharedMemory(value: unknown): value is JsonObject {
   return isJsonObject(value)
     && typeof value.id === 'string'
     && typeof value.author === 'string'
+    && (value.authorId === undefined || (typeof value.authorId === 'string' && value.authorId.trim() !== ''))
     && typeof value.project === 'string'
     && typeof value.title === 'string'
     && typeof value.observedAt === 'string'

@@ -66,10 +66,60 @@ describe('local TeamBrain workspace reads', () => {
     const response = await fetch(`${workerUrl}/api/teambrain/status`);
     const body = await response.json();
     expect(body.configured).toBe(true);
+    expect(body.scopedBrief).toBe(true);
     expect(body.teams[0].name).toBe(MOCK_TEAM.name);
     expect(body.teams[0].broadcasting).toBe(false);
     expect(JSON.stringify(body)).not.toContain(MOCK_SEAT_SETUP_TOKEN);
     expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
+  });
+
+  it('never advertises ambiguous memberships or unsupported roles to the workspace picker', async () => {
+    for (const roles of [['owner', 'member'], ['member', 'owner'], ['member', 'member'], ['admin'], [null]]) {
+      const teams = roles.map(role => ({ id: teamId, name: 'Private workspace', role, broadcasting: false, projects: null }));
+      upstream.state.status = { body: { teams } };
+      const response = await fetch(workerUrl + '/api/teambrain/status');
+      expect(response.status).toBe(502);
+      expect(await response.text()).not.toContain('Private workspace');
+    }
+  });
+
+  it('verifies the chosen workspace and returns only its uncached brief', async () => {
+    const team = { id: teamId, name: 'Acme Eng' };
+    upstream.state.brief = { body: { team, text: 'Current project', projectKey: 'mobile app', extra: 'private' } };
+    const path = `${workerUrl}/api/teambrain/brief/scoped?team_id=${teamId}&project=mobile%20app`;
+    const response = await fetch(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ team, text: 'Current project', projectKey: 'mobile app' });
+    const [request] = upstream.requestsTo('/api/teambrain/brief');
+    expect(request.query.getAll('team_id')).toEqual([teamId]);
+    expect(request.query.getAll('project')).toEqual(['mobile app']);
+    expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
+    expect(request.userId).toBe(MOCK_SEAT_USER_ID);
+  });
+
+  it('refuses missing, invalid and ambiguous scope before any upstream request', async () => {
+    const path = `${workerUrl}/api/teambrain/brief/scoped?project=x`;
+    for (const rest of ['', '&team_id=', '&team_id=bad', `&team_id=${teamId}&team_id=${teamId}`,
+      `&team_id=${teamId}&project=y`, `&team_id[]=${teamId}`]) {
+      expect((await fetch(path + rest)).status).toBe(400);
+    }
+    expect((await fetch(`${workerUrl}/api/teambrain/brief/scoped?team_id=${teamId}`)).status).toBe(400);
+    expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('blocks automatic fallback to a same-named workspace and propagates membership loss', async () => {
+    const path = `${workerUrl}/api/teambrain/brief/scoped?team_id=${teamId}&project=x`;
+    upstream.state.brief = { body: { team: { id: '22222222-2222-4222-8222-222222222222', name: 'Acme Eng' },
+      text: 'Other team private content' } };
+    const rejected = await fetch(path);
+    expect(rejected.status).toBe(502);
+    expect(await rejected.text()).not.toContain('Other team private content');
+    for (const status of [401, 403, 404]) {
+      upstream.state.brief = { status, body: { error: status === 404 ? 'not_a_member' : 'refused' } };
+      expect((await fetch(path)).status).toBe(status);
+    }
+    expect(upstream.requests).toHaveLength(4);
   });
 
   it('reads the consent-filtered board using only the sync identity', async () => {
@@ -85,8 +135,18 @@ describe('local TeamBrain workspace reads', () => {
     expect(JSON.stringify(settings)).toBe(before);
   });
 
+  it('rejects duplicate workspace or memory filters before issuing the upstream request', async () => {
+    const duplicate = workerUrl + '/api/teambrain/board?team_id=' + teamId + '&team_id=' + teamId;
+    expect((await fetch(duplicate)).status).toBe(400);
+    const path = workerUrl + '/api/teambrain/memories?team_id=' + teamId;
+    for (const rest of ['&team_id=' + teamId, '&author=a&author=b', '&id=12&id=34']) {
+      expect((await fetch(path + rest)).status).toBe(400);
+    }
+    expect(upstream.requests).toHaveLength(0);
+  });
+
   it('forwards teammate/project memory search and stable detail via the existing identity', async () => {
-    const memory = { id: '334282', author: 'Miles Wiesenthal', project: 'cmem', title: 'Gmail compose scrambled fields',
+    const memory = { id: '334282', authorId: 'miles', author: 'Miles Wiesenthal', project: 'cmem', title: 'Gmail compose scrambled fields',
       narrative: 'Synthetic fixture', observedAt: '2026-12-10T21:54:48Z' };
     const page = { scopes: [{ authorId: 'miles', author: memory.author, project: 'cmem' }], memories: [memory], next: null };
     upstream.state.memories = { body: page };
@@ -103,6 +163,14 @@ describe('local TeamBrain workspace reads', () => {
     expect(await (await fetch(path + '&id=334282')).json()).toEqual(memory);
     expect(upstream.requestsTo('/api/teambrain/cli/memories')[1].query.get('id')).toBe('334282');
     expect((await fetch(path, { headers: { Origin: 'https://outside.example' } })).status).toBe(403);
+  });
+
+  it('preserves missing or withdrawn memory status without exposing upstream details', async () => {
+    upstream.state.memories = { status: 404, body: { error: 'Private diagnostic text from upstream' } };
+    const response = await fetch(workerUrl + '/api/teambrain/memories?team_id=' + teamId + '&id=334282');
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: 'Shared memory not found.' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   it('rejects malformed upstream memory pages and detail replies', async () => {
@@ -162,6 +230,7 @@ describe('GET /api/teambrain/brief', () => {
     expect(request.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
     expect(request.userId).toBe(MOCK_SEAT_USER_ID);
     expect(request.query.get('project')).toBe('my-app');
+    expect(request.query.has('team_id')).toBe(false);
   });
 
   it('says so plainly when the team has nothing for the project', async () => {
@@ -232,7 +301,8 @@ describe('TeamBrain routes refuse other localhost pages', () => {
 
   it('rejects status, board and brief from a different localhost origin without contacting cloud', async () => {
     upstream.state.brief = { body: { team: MOCK_TEAM, items: [] } };
-    for (const path of ['/api/teambrain/status', `/api/teambrain/board?team_id=${teamId}`, '/api/teambrain/brief?project=shared-project']) {
+    for (const path of ['/api/teambrain/status', `/api/teambrain/board?team_id=${teamId}`, '/api/teambrain/brief?project=shared-project',
+      `/api/teambrain/brief/scoped?team_id=${teamId}&project=shared-project`]) {
       const response = await fetch(`${workerUrl}${path}`, { headers: foreign });
       expect({ path, status: response.status }).toEqual({ path, status: 403 });
     }
