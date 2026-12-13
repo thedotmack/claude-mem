@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { logger } from '../../utils/logger.js';
 import { MARKETPLACE_ROOT } from '../../shared/paths.js';
-import { getMcpServerAbsolutePath } from './install-paths.js';
 import { buildMcpServerEntry } from './McpIntegrations.js';
 
 /**
@@ -73,7 +72,7 @@ function ompProfile(value: string | undefined): string | undefined {
 /** Match OMP's getAgentDir() selection (oh-my-pi v18.18.8, utils/src/dirs.ts).
  * Named profiles own their agent directory even with an explicit agent override.
  * XDG moves OMP data, not its hook/config directory. Resolve per invocation. */
-export function ompAgentDir(): string {
+function ompAgentDir(): string {
   const configRoot = path.join(homedir(), process.env.PI_CONFIG_DIR || '.omp');
   const profile = ompProfile(process.env.OMP_PROFILE ?? process.env.PI_PROFILE);
   if (profile) {
@@ -91,24 +90,37 @@ export function ompAgentDir(): string {
   return override ? path.resolve(override) : path.join(configRoot, 'agent');
 }
 
-export function ompMcpConfigPath(): string {
+function ompHookDestination(): string {
+  return path.join(ompAgentDir(), 'hooks', 'pre', OMP_HOOK_FILENAME);
+}
+
+function ompMcpConfigPath(): string {
   return path.join(ompAgentDir(), OMP_MCP_FILENAME);
 }
 
-/** Trusted locations for the shipped hook. The marketplace root is the
- *  canonical, claude-mem-installed source. A repo/checkout source is honored
- *  only behind an explicit dev opt-in — never by default: process.cwd() could
- *  be an untrusted repository whose omp/hooks/ would then be installed as a
- *  persistent user-global OMP hook (~/.omp/agent/hooks/pre/). (Greptile P1.) */
-export function findOmpHookSourcePath(): string | null {
+/** Find a shipped file in a trusted location. The marketplace root is the
+ *  installer-managed copy; the current working directory is honored only with
+ *  the explicit CLAUDE_MEM_DEV_HOOK_SOURCE=1 dev opt-in, because cwd can be an
+ *  untrusted repository whose files would then be installed as a persistent
+ *  user-global OMP hook or MCP server command. (Greptile P1.) */
+function findTrustedFile(...segments: string[]): string | null {
   const roots = process.env.CLAUDE_MEM_DEV_HOOK_SOURCE === '1'
     ? [process.cwd(), MARKETPLACE_ROOT]
     : [MARKETPLACE_ROOT];
   for (const root of roots) {
-    const candidate = path.join(root, 'omp', 'hooks', OMP_HOOK_FILENAME);
+    const candidate = path.join(root, ...segments);
     if (existsSync(candidate)) return candidate;
   }
   return null;
+}
+
+export function findOmpHookSourcePath(): string | null {
+  return findTrustedFile('omp', 'hooks', OMP_HOOK_FILENAME);
+}
+
+// Not getMcpServerAbsolutePath(): that one also falls back to cwd without the opt-in.
+function findOmpMcpServerPath(): string | null {
+  return findTrustedFile('plugin', 'scripts', 'mcp-server.cjs');
 }
 
 export async function installOmpHooks(): Promise<number> {
@@ -122,39 +134,35 @@ export async function installOmpHooks(): Promise<number> {
   }
 
   try {
-    const agentDir = ompAgentDir();
-    const hooksPreDir = path.join(agentDir, 'hooks', 'pre');
-    const destination = path.join(hooksPreDir, OMP_HOOK_FILENAME);
-    const mcpPath = path.join(agentDir, OMP_MCP_FILENAME);
-    const mcpServerPath = getMcpServerAbsolutePath();
+    const destination = ompHookDestination();
+    const mcpPath = ompMcpConfigPath();
+    const mcpServerPath = findOmpMcpServerPath();
     // Validate existing mcp.json before writing the hook so a malformed config
     // fails cleanly without leaving a partial installation.
-    const existingMcp = mcpServerPath ? readOmpMcpConfig(mcpPath) : null;
+    const existingMcp = readOmpMcpConfig(mcpPath);
 
-    mkdirSync(hooksPreDir, { recursive: true });
+    mkdirSync(path.dirname(destination), { recursive: true });
     writeTextFileAtomic(destination, readFileSync(source, 'utf-8'));
     console.log(`  OMP hook installed to: ${destination}`);
     logger.info('OMP', 'Hook installed', { destination });
 
-    if (mcpServerPath && existingMcp) {
-      backupOnce(mcpPath);
-      const nextMcp: OmpMcpConfig = {
-        ...existingMcp,
-        mcpServers: {
-          ...existingMcp.mcpServers,
-          [OMP_MCP_SERVER_NAME]: {
-            type: 'stdio',
-            ...buildMcpServerEntry(mcpServerPath),
-          },
-        },
-      };
-      writeJsonFileAtomic(mcpPath, nextMcp);
-      console.log(`  OMP MCP server installed into: ${mcpPath}`);
-      logger.info('OMP', 'MCP server installed', { mcpPath, mcpServerPath });
-    } else {
-      console.warn('  Could not find mcp-server.cjs; skipped OMP MCP registration.');
+    if (!mcpServerPath) {
+      console.error('The OMP hook is installed, but the recall tools are not: could not find mcp-server.cjs.');
+      console.error(`   Expected at: ${path.join(MARKETPLACE_ROOT, 'plugin', 'scripts', 'mcp-server.cjs')}`);
+      console.error('   Run `npx claude-mem install --ide omp` again to restore it.');
+      return 1;
     }
 
+    backupOnce(mcpPath);
+    writeJsonFileAtomic(mcpPath, {
+      ...existingMcp,
+      mcpServers: {
+        ...existingMcp.mcpServers,
+        [OMP_MCP_SERVER_NAME]: { type: 'stdio', ...buildMcpServerEntry(mcpServerPath) },
+      },
+    });
+    console.log(`  OMP MCP server installed into: ${mcpPath}`);
+    logger.info('OMP', 'MCP server installed', { mcpPath, mcpServerPath });
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -163,41 +171,37 @@ export async function installOmpHooks(): Promise<number> {
   }
 }
 
+/** Remove only our server from mcp.json; returns whether it was there. */
+function removeOmpMcpServer(mcpPath: string): boolean {
+  const config = readOmpMcpConfig(mcpPath);
+  if (!config.mcpServers || !Object.hasOwn(config.mcpServers, OMP_MCP_SERVER_NAME)) return false;
+  backupOnce(mcpPath);
+  const { [OMP_MCP_SERVER_NAME]: _removed, ...siblings } = config.mcpServers;
+  const { mcpServers: _previous, ...rest } = config;
+  writeJsonFileAtomic(mcpPath, Object.keys(siblings).length > 0 ? { ...rest, mcpServers: siblings } : rest);
+  return true;
+}
+
 export function uninstallOmpHooks(): number {
   try {
-    const agentDir = ompAgentDir();
-    const destination = path.join(agentDir, 'hooks', 'pre', OMP_HOOK_FILENAME);
-    const mcpPath = path.join(agentDir, OMP_MCP_FILENAME);
-    const hasHook = existsSync(destination);
-    const mcpConfig = existsSync(mcpPath) ? readOmpMcpConfig(mcpPath) : null;
-    const servers = mcpConfig?.mcpServers;
-    const hasMcp = Boolean(servers && Object.hasOwn(servers, OMP_MCP_SERVER_NAME));
+    const destination = ompHookDestination();
+    const mcpPath = ompMcpConfigPath();
 
-    if (!hasHook && !hasMcp) {
-      console.log('  OMP hooks and MCP server not installed; nothing to remove.');
-      return 0;
-    }
-
-    if (hasHook) {
+    // The hook goes first, so an mcp.json we cannot read never leaves capture installed.
+    const hadHook = existsSync(destination);
+    if (hadHook) {
       rmSync(destination, { force: true });
       console.log(`  Removed OMP hook: ${destination}`);
     }
 
-    if (hasMcp && mcpConfig && servers) {
-      backupOnce(mcpPath);
-      const nextServers = { ...servers };
-      delete nextServers[OMP_MCP_SERVER_NAME];
-      const nextConfig: OmpMcpConfig = { ...mcpConfig };
-      if (Object.keys(nextServers).length > 0) nextConfig.mcpServers = nextServers;
-      else delete nextConfig.mcpServers;
-      writeJsonFileAtomic(mcpPath, nextConfig);
-      console.log(`  Removed OMP MCP server from: ${mcpPath}`);
-    }
-
+    const hadMcp = removeOmpMcpServer(mcpPath);
+    if (hadMcp) console.log(`  Removed OMP MCP server from: ${mcpPath}`);
+    if (!hadHook && !hadMcp) console.log('  OMP hooks and MCP server not installed; nothing to remove.');
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`Failed to remove OMP hooks + MCP: ${message}`);
+    console.error(`Failed to fully remove OMP hooks + MCP: ${message}`);
+    console.error(`   If OMP's mcp.json still lists "${OMP_MCP_SERVER_NAME}" under "mcpServers", remove that entry by hand.`);
     return 1;
   }
 }

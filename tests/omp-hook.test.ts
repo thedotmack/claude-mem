@@ -1382,6 +1382,23 @@ describe('OMP Claude Mem hook', () => {
     expect(requests.some(r => r.path === '/api/sessions/summarize')).toBe(false);
   });
 
+  it('keeps the last reply for the summary when /clear is followed by shutdown', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'first ask' }, { cwd: '/work/acme' });
+    await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'final answer' }] });
+    await handlers.session_clear?.();
+    await handlers.session_shutdown?.();
+    await drainMicrotasks();
+
+    const summaries = requests.filter(r => r.path === '/api/sessions/summarize');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].body.last_assistant_message).toBe('final answer');
+  });
+
   it('skips claude-mem MCP recall tools in tool_result to avoid recursive capture', async () => {
     const requests: CapturedRequest[] = [];
     installFetchCapture(requests);

@@ -703,17 +703,17 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
     }
     case 'omp': {
       return {
-        title: 'OMP: installing hooks + MCP',
+        title: 'OMP: installing hooks',
         task: async (message) => {
           message('Loading OMP installer…');
           const { installOmpHooks } = await import('../../services/integrations/OmpHooksInstaller.js');
-          message('Installing OMP hooks + MCP…');
+          message('Installing OMP hooks…');
           const { result, output } = await bufferConsole(() => installOmpHooks());
           if (result !== 0) {
-            recordFailure('OMP: hooks + MCP installation failed', output);
-            return `OMP: hooks + MCP installation failed ${styleText('red', 'FAIL')}`;
+            recordFailure('OMP: hook installation failed', output);
+            return `OMP: hook installation failed ${styleText('red', 'FAIL')}`;
           }
-          return `OMP: hooks + MCP installed ${styleText('green', 'OK')}`;
+          return `OMP: hooks installed ${styleText('green', 'OK')}`;
         },
       };
     }

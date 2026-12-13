@@ -800,11 +800,11 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   });
 
   // /clear resets context in place without changing session id, file, or
-  // history. Drop cached injected context and turn state so the next turn
-  // fetches fresh memory without rotating contentSessionId.
+  // history. Drop cached injected context and turn rules so the next turn
+  // fetches fresh memory without rotating contentSessionId. Keep lastAssistant:
+  // the same session is finalized later and its summary needs the last reply.
   pi.on("session_clear", async () => {
     ctxCache = null;
-    lastAssistant = "";
     if (session) session.rules = undefined;
   });
 
