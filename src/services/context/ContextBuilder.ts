@@ -32,6 +32,7 @@ import type {
 } from './types.js';
 import { colors } from './types.js';
 import { previewTruncationNote } from '../../ui/context-preview-note.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { loadContextConfig } from './ContextConfigLoader.js';
 import { fitContextToBudget, CONTEXT_OUTPUT_LIMIT, TERMINAL_BANNER_RESERVE_CHARS } from './ContextBudget.js';
 import { fitRuleSection, type RuleSectionInput } from './RuleSection.js';
@@ -432,7 +433,7 @@ function prependObserverHealthWarning(warning: string, text: string): string {
  * much of the prior reply (above the timeline) as still fits. The notice sits
  * where the cut is, just above the oldest entry still shown.
  */
-function truncateTerminalPreview(rendered: RenderedContext | string, limit: number): string {
+export function truncateTerminalPreview(rendered: RenderedContext | string, limit: number): string {
   // The note's words are shared with the classic viewer's Settings preview, which reads them (context-preview-note.ts).
   const truncationNotice = (omitted: boolean) =>
     `${colors.reset}\n\n${previewTruncationNote(omitted ? 'observations' : 'text')}\n`;
@@ -440,7 +441,10 @@ function truncateTerminalPreview(rendered: RenderedContext | string, limit: numb
     if (rendered.length <= limit) return rendered;
     // No row boundaries to cut at: keep the newest end, which ends the preview.
     const notice = truncationNotice(false);
-    return notice + rendered.slice(rendered.length - Math.max(0, limit - notice.length));
+    // Keep the newest end without cutting a surrogate pair: a plain slice can
+    // land between the halves of an emoji and render a replacement character.
+    const { tail } = retainTextHeadTail(rendered, 0, Math.max(0, limit - notice.length));
+    return notice + tail;
   }
   const { text, previousStart, timelineStart, timelineEnd, entries } = rendered;
   if (text.length <= limit) return text;
