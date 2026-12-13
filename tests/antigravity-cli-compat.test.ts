@@ -4,7 +4,7 @@ import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { antigravityCliAdapter } from '../src/cli/adapters/antigravity-cli.js';
-import { extractLastMessage } from '../src/shared/transcript-parser.js';
+import { extractLastAssistantModel, extractLastAssistantTurn, extractLastMessage } from '../src/shared/transcript-parser.js';
 import {
   buildAntigravityHooksConfig,
   describeAntigravityHooks,
@@ -203,6 +203,52 @@ describe('antigravityCliAdapter - normalizeInput (camelCase protojson stdin)', (
     expect(result.toolResponse).toEqual({ is_error: true, error: 'command failed' });
   });
 
+  it('preserves PostToolUse result output from agy 1.5+, including non-zero shell exits and error+result combinations', () => {
+    const ok = antigravityCliAdapter.normalizeInput({
+      workspacePaths: ['/tmp'],
+      conversationId: 'c',
+      toolCall: { id: 'call_1', name: 'run_command', args: { CommandLine: 'echo hi' } },
+      stepIdx: 2,
+      error: '',
+      result: 'Command exited with code 0.\n\nCommand output:\nhi\r\n',
+    });
+    expect(ok.toolResponse).toBe('Command exited with code 0.\n\nCommand output:\nhi\r\n');
+    expect(ok.toolUseId).toBe('c-step-2');
+
+    const nonZero = antigravityCliAdapter.normalizeInput({
+      workspacePaths: ['/tmp'],
+      conversationId: 'c',
+      toolCall: { id: 'call_2', name: 'run_command', args: { CommandLine: 'exit 7' } },
+      stepIdx: 4,
+      error: '',
+      result: 'Command exited with code 7.\n\nCommand output:\nstderr detail\r\n',
+    });
+    expect(nonZero.toolResponse).toBe('Command exited with code 7.\n\nCommand output:\nstderr detail\r\n');
+
+    const errWithResult = antigravityCliAdapter.normalizeInput({
+      workspacePaths: ['/tmp'],
+      conversationId: 'c',
+      toolCall: { id: 'call_3', name: 'run_command', args: { CommandLine: 'fail' } },
+      error: 'exit status 1',
+      result: 'partial output',
+    });
+    expect(errWithResult.toolResponse).toEqual({
+      is_error: true,
+      error: 'exit status 1',
+      result: 'partial output',
+    });
+    expect(errWithResult.toolUseId).toBe('c-call_3');
+
+    const emptyResult = antigravityCliAdapter.normalizeInput({
+      workspacePaths: ['/tmp'],
+      conversationId: 'c',
+      toolCall: { id: 'call_4', name: 'run_command', args: { CommandLine: 'true' } },
+      error: '',
+      result: '   ',
+    });
+    expect(emptyResult.toolResponse).toEqual({ status: 'completed' });
+  });
+
   it('makes no observation for an invocation payload without a transcript (#5665)', () => {
     const result = antigravityCliAdapter.normalizeInput({
       workspacePaths: ['/tmp'],
@@ -344,6 +390,47 @@ describe('transcript-parser - Antigravity PLANNER_RESPONSE / USER_INPUT nodes', 
       { type: 'VIEW_FILE', source: 'MODEL', content: 'file contents that must be ignored' },
     ]);
     expect(extractLastMessage(p, 'assistant')).toBe('the real answer');
+  });
+
+  it('extracts the newest top-level model from Antigravity PLANNER_RESPONSE entries', () => {
+    const p = writeTranscript([
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'hello' },
+      { type: 'PLANNER_RESPONSE', source: 'MODEL', model: 'gemini-3.8-flash', content: 'first' },
+      { type: 'PLANNER_RESPONSE', source: 'MODEL', model: 'gemini-4-neon-high', content: 'second' },
+    ]);
+    expect(extractLastAssistantModel(p)).toBe('gemini-4-neon-high');
+    expect(extractLastAssistantTurn(p, true)).toEqual({ text: 'second', model: 'gemini-4-neon-high' });
+  });
+
+  it('synthesizes a fallback description when Antigravity ends on tool-only PLANNER_RESPONSE entries, and prefers real text when present', () => {
+    const toolOnly = writeTranscript([
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'check files' },
+      {
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        model: 'gemini-4-neon-high',
+        tool_calls: [
+          { name: 'read_file', args: { Path: '"/home/user/project/app.ts"' } },
+          { name: 'run_command', args: { CommandLine: '"bun test"' } },
+        ],
+      },
+    ]);
+    expect(extractLastAssistantTurn(toolOnly, true)).toEqual({
+      text: '[Session ended mid-task. Last tools used: read_file(/home/user/project/app.ts), run_command(bun test)]',
+      model: 'gemini-4-neon-high',
+    });
+
+    const withEarlierText = writeTranscript([
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'check files' },
+      { type: 'PLANNER_RESPONSE', source: 'MODEL', model: 'gemini-4-neon-high', content: 'Summary before final tool.' },
+      {
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        model: 'gemini-4-neon-high',
+        tool_calls: [{ name: 'run_command', args: { CommandLine: '"bun test"' } }],
+      },
+    ]);
+    expect(extractLastMessage(withEarlierText, 'assistant')).toBe('Summary before final tool.');
   });
 });
 
