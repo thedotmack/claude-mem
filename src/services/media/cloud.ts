@@ -124,11 +124,19 @@ async function errorCodeOf(response: Response): Promise<MediaErrorCode | null> {
   }
 }
 
-function retryAfterMs(header: string | null): number | null {
-  if (!header) return null;
-  const seconds = Number(header.trim());
-  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 24 * 60 * 60) return null;
-  return Math.round(seconds * 1000);
+/**
+ * Retry-After as a delay in ms: delay-seconds, or an HTTP date (every form starts with the day
+ * name) measured from now. A long delay is returned as it is; clampUploadPause caps it at 24 hours,
+ * so a server asking for more than that waits the cap, not the shorter default.
+ */
+function retryAfterMs(header: string | null, now: number = Date.now()): number | null {
+  const value = header?.trim();
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return seconds < 0 ? null : Math.round(seconds * 1000);
+  if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(value)) return null;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - now) : null;
 }
 
 function clampUploadPause(delayMs: number): number {
