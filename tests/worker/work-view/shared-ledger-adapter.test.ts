@@ -559,6 +559,23 @@ test('a file replaced between capture and projection is imported by the next pas
   expect(f.adapter.pendingMaterialization()).toBe(0);
 });
 
+test('a file that cannot be read when a projection replaces it leaves no pending write behind', () => {
+  const f = fixture(); const id = groupIdFor(key('a')); const name = `progress/${id}.json`; const path = join(f.directory, name);
+  f.adapter.saveFile('request-groups.json', groups('a'));
+  f.adapter.saveFile(name, { groupId: id, state: 'in-progress', percent: 20 });
+  const shared = f.adapter.shared.bind(f.adapter);
+  let removed = false;
+  f.adapter.shared = () => { if (!removed) { removed = true; unlinkSync(path); } return shared(); };
+  const edited = editDuringProjection(f, name, () => writeFileSync(path, ' '.repeat(8 * 1024 * 1024 + 1)));
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBe(true);
+  expect(edited()).toBe(true);
+  expect(f.adapter.pendingMaterialization()).toBe(0);
+  // The writer corrects its file: a write left pending would refuse this edit on every later pass.
+  writeFileSync(path, JSON.stringify({ groupId: id, state: 'in-progress', percent: 40 }));
+  expect(f.adapter.reconcile({ captureActivity: false })).toMatchObject({ files: [] });
+  expect(state(f).records.get(sharedRecordKey('progress', id))?.value).toMatchObject({ percent: 40 });
+});
+
 test('ledger file names use forward slashes on every platform and stop at the ledger root', () => {
   const root = 'C:\\data\\work-view';
   expect(ledgerRelativeName(root, `${root}\\progress\\g_0123456789ab.json`, win32)).toBe('progress/g_0123456789ab.json');

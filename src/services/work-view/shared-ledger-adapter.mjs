@@ -430,7 +430,7 @@ export class SharedLedgerAdapter {
     return this.db.transaction(() => {
       // A later writer replaced this intent. Never overwrite it with older bytes.
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
-      if (staged && observedFileHash(join(this.directory, name)) !== (staged.captured?.observed_hash ?? digest(null))) {
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest(null))) {
         // Withdraw the intent and its bases, so the next pass imports the edit against the records it was based on.
         this.restoreState(name, staged.captured);
         return false;
@@ -440,6 +440,12 @@ export class SharedLedgerAdapter {
       this.remember(name, value, updates, shared ?? this.shared(), false);
       return true;
     }).immediate();
+  }
+
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash) {
+    try { return observedFileHash(join(this.directory, name)) === hash; }
+    catch { return false; }
   }
 
   restoreState(name, row) {
