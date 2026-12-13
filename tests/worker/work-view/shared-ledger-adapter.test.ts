@@ -511,6 +511,31 @@ test('a projection read before a newer record is not written over it; the next r
   expect(f.adapter.pendingMaterialization()).toBe(0);
 });
 
+test('external story replacement after the import scan survives an older projection', () => {
+  const f = fixture();
+  const path = join(f.directory, 'story.json');
+  f.adapter.saveFile('story.json', { narrative: 'Original', preferences: [] });
+  publishSharedRecords(f.store.db, { deviceId: f.deviceId, project: 'shared', validateValue: isSharedProjectionValue,
+    updates: [{ kind: 'story', key: 'current', value: { narrative: 'Older projection', preferences: [] },
+      expectedHash: state(f).records.get(sharedRecordKey('story', 'current'))?.hash ?? null }] });
+  const updatesForFile = f.adapter.updatesForFile.bind(f.adapter);
+  let raced = false;
+  f.adapter.updatesForFile = (name, value) => {
+    if (!raced && name === 'story.json') {
+      raced = true;
+      writeFileSync(path, JSON.stringify({ narrative: 'External replacement', preferences: [] }));
+    }
+    return updatesForFile(name, value);
+  };
+  const first = f.adapter.reconcile({ captureActivity: false });
+  expect(raced).toBe(true);
+  expect(readLedger(f.directory).story?.narrative).toBe('External replacement');
+  expect(first.retryNeeded).toBe(true);
+  expect(f.adapter.pendingMaterialization()).toBe(0);
+  f.adapter.reconcile({ captureActivity: false });
+  expect(state(f).records.get(sharedRecordKey('story', 'current'))?.value).toMatchObject({ narrative: 'External replacement' });
+});
+
 test('ledger file names use forward slashes on every platform and stop at the ledger root', () => {
   const root = 'C:\\data\\work-view';
   expect(ledgerRelativeName(root, `${root}\\progress\\g_0123456789ab.json`, win32)).toBe('progress/g_0123456789ab.json');

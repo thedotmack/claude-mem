@@ -446,7 +446,12 @@ export class SharedLedgerAdapter {
       return JSON.stringify([...source.records].filter(([, record]) => kinds.includes(record.kind)).map(([key, record]) => [key, record.hash]).sort());
     };
     return this.db.transaction(() => {
-      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      const prior = this.state(name);
+      if (prior.pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      // An external file writer can replace the file after the import scan,
+      // without changing SQLite. Do not stage an older projection over bytes
+      // we have not imported yet; the existing retry will capture them.
+      if (observedFileHash(join(this.directory, name)) !== (prior.observed_hash ?? digest(null))) return false;
       this.remember(name, value, updates, shared, true, pendingDelete);
       return true;
     }).immediate();
