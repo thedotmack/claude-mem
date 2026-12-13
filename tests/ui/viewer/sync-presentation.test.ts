@@ -72,6 +72,22 @@ describe('sync evidence presentation', () => {
     status.download!.lastSuccessAt = null;
     expect(presentSync(status, 0, 10).state).toBe('unknown');
   });
+  test('keeps fresh hosted same-head publication repair distinct from unknown or current', () => {
+    const status: SyncStatusForDisplay = {
+      ...current(), state: 'catching-up', mode: 'realtime', download: null,
+      message: 'Updating Work View review data.',
+      projection: { epoch: '1', headSeq: '17', projectedSeq: '17', remaining: '0' },
+    };
+    const shown = presentSync(status, 1000, 1000, 'cloud');
+    expect(shown.state).toBe('catching-up');
+    expect(shown.detail).toContain(status.message);
+    expect(shown.isCurrent).toBe(false);
+    expect(shown.detailParts?.remaining).toBeNull();
+    expect(presentSync(status, 1000, 60_001, 'cloud').state).toBe('stale');
+    expect(presentSync({ ...status, projection: { ...status.projection, remaining: '1' } }, 1000, 1000, 'cloud').state).toBe('unknown');
+    expect(presentSync({ ...status, projection: { ...status.projection, headSeq: '0', projectedSeq: '0' } }, 1000, 1000, 'cloud').state).toBe('unknown');
+    expect(presentSync({ ...status, projection: { ...status.projection, headSeq: '18', remaining: '1' } }, 1000, 1000, 'cloud').detailParts?.remaining).toBe('1');
+  });
   test('rejects malformed metadata and impossible clock evidence', () => {
     expect(isSyncStatus(current())).toBe(true);
     expect(isSyncStatus({ ...current(), state: 'green' })).toBe(false);
