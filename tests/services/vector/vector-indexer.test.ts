@@ -201,7 +201,8 @@ it('embeds a legacy observation whose only searchable field is text', async () =
 
 it('starts indexing while new observations keep arriving', async () => {
   const embeddings = fakeEmbeddings();
-  indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 100 });
+  indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 100, pauseRatio: 0 });
+  indexer.start();
   let saves = 0;
   const saving = setInterval(() => seedObservation(`Record ${++saves}`, 'Body'), 10);
   try {

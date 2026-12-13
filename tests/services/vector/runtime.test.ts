@@ -16,7 +16,6 @@ it('places the runtime under the worker data directory', () => {
 });
 
 function installTopLevelPackages(target: string) {
-  expect(readFileSync(join(target, 'bun.lock'), 'utf8')).toBe(VECTOR_RUNTIME_LOCKFILE);
   const manifest = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
   expect(manifest.dependencies['@huggingface/transformers'])
     .toBe(lock.packages['node_modules/@huggingface/transformers'].version);
@@ -33,6 +32,7 @@ it('shares installation across calls and reuses an existing complete install', a
   let installs = 0;
   const install = async (target: string) => {
     installs++;
+    expect(readFileSync(join(target, 'bun.lock'), 'utf8')).toBe(VECTOR_RUNTIME_LOCKFILE);
     installTopLevelPackages(target);
   };
   const first = ensureVectorRuntime({ dir, install });
