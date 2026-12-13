@@ -6,7 +6,7 @@ import { choiceLocked } from './setup-flow'
 import { revealFromSnapshot, type SnapshotWithSetup, type WorkerExtraction } from './setup-reveal'
 import { noteFor, searchUrl, toMemoryResults, type MemoryResult, type WorkerSearchResult } from './setup-search'
 import { applySseFrame } from '../live/parse-sse-frame'
-import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
+import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
 import { hasPendingInstallSetup, type SetupInstallSelection, type SetupInstallState } from '../../../../shared/setup-install.ts'
 
 /** Mirrors the worker's SetupScanState (src/services/prompt-import/setup-scan.ts), trimmed to what the screen shows. */
@@ -47,7 +47,7 @@ export interface SetupRecentPrompt { agent: string; at: string; text: string }
  * device code cmem.ai asks for while the checkout waits: a resumed installer runs hidden, so the page shows it.
  * `expiresAt` (ISO, or null without one) is when that code stops working; the page hides the code from then on.
  */
-export interface SetupCheckoutView { state: SetupCheckoutState; error: string | null; userCode?: string | null; expiresAt?: string | null }
+export interface SetupCheckoutView { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; userCode?: string | null; expiresAt?: string | null }
 /** What the installer did with the choice. A failed handoff can be retried from the setup page. */
 export interface SetupInstallerView { stage: InstallerStage; error: string | null }
 export type SetupExtraction = Pick<WorkerExtraction, 'state' | 'step'>
@@ -215,7 +215,7 @@ interface WorkerSetupState {
   install?: SetupInstallState | null
   status: SetupStatus; alreadyPro: boolean
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
-  checkout?: { state: SetupCheckoutState; error: string | null; deviceCodeWaiting?: true } | null
+  checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true } | null
   installer?: SetupInstallerView | null
   history?: SetupHistory | null; historyImport?: WorkerHistoryImport | null
 }
@@ -352,7 +352,7 @@ export const localSetupSource: SetupSource = {
       choice: state.choice ?? null,
       install: state.install ?? null,
       alreadyPro: state.alreadyPro,
-      checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, userCode, expiresAt } : null,
+      checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, ...(state.checkout.failure ? { failure: state.checkout.failure } : {}), userCode, expiresAt } : null,
       installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
       // Nothing to bring along on a new install: the import offer stays hidden.
       history: state.history && state.history.observations > 0 ? state.history : null,

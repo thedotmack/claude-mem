@@ -7,7 +7,7 @@ import { resolveDataDir } from './paths.js';
 import { randomUUID } from 'node:crypto';
 import type { SetupInstallState } from './setup-install.js';
 import {
-  isSetupId, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
+  isSetupId, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
   type SetupStatus, type SetupTelemetryContext,
 } from './setup-funnel.js';
 
@@ -32,6 +32,8 @@ export interface SetupCheckout {
   state: SetupCheckoutState; requests: number; error: string | null; updatedAt: string;
   /** Only while `waiting`, from the installer that holds the pairing. Never in GET /api/setup/state (SetupCheckoutServed). */
   deviceCode?: SetupDeviceCode;
+  /** Only while `failed`: the closed reason setup telemetry counts. `error` is what the person reads. */
+  failure?: SetupCheckoutFailure;
 }
 /**
  * The checkout as GET /api/setup/state and its `setup-state` event frame serve it. Any localhost page can read those,
