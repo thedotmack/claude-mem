@@ -7,6 +7,7 @@ import { findOmpHookSourcePath, installOmpHooks, uninstallOmpHooks } from '../..
 
 const ENV_KEYS = ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'CLAUDE_MEM_DEV_HOOK_SOURCE'] as const;
 const hookAt = (agentDir: string) => path.join(agentDir, 'hooks', 'pre', 'claude-mem.ts');
+const mcpAt = (agentDir: string) => path.join(agentDir, 'mcp.json');
 
 // OMP v18.18.8 discovers user hooks only beneath getAgentDir(), including its
 // active profile. These exercise the public installer and the copied module;
@@ -58,8 +59,18 @@ describe('OMP installation follows the host-selected agent directory', () => {
     hook.default({ on: (name: string) => handlers.push(name) });
     expect(handlers).toContain('before_agent_start');
     expect(handlers).toContain('tool_result');
+    expect(handlers).toContain('session_clear');
+    const mcpPath = mcpAt(agentDir);
+    expect(existsSync(mcpPath)).toBe(true);
+    const mcpConfig = JSON.parse(readFileSync(mcpPath, 'utf8')) as {
+      mcpServers?: Record<string, { type?: string; command?: string; args?: string[] }>;
+    };
+    expect(mcpConfig.mcpServers?.['claude-mem']?.type).toBe('stdio');
+    expect(mcpConfig.mcpServers?.['claude-mem']?.args?.[0]).toEndWith('mcp-server.cjs');
     expect(uninstallOmpHooks()).toBe(0);
     expect(existsSync(destination)).toBe(false);
+    const afterUninstall = JSON.parse(readFileSync(mcpPath, 'utf8')) as { mcpServers?: Record<string, unknown> };
+    expect(afterUninstall.mcpServers?.['claude-mem']).toBeUndefined();
   }
 
   it('installs and removes only the named profile, ahead of legacy and explicit agent overrides', async () => {
