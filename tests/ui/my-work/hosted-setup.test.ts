@@ -1001,6 +1001,20 @@ describe('setup page device code', () => {
     stop();
   }, 10_000);
 
+  it('keeps the closed reason a checkout failed for, which setup telemetry sends', async () => {
+    const app = fixture();
+    codeNetwork();
+    let latest: any;
+    const stop = app.localSetupSource.subscribe((data: any) => { latest = data; });
+    Stream.latest.send('setup-state', { status: 'pending', alreadyPro: false, checkout: { state: 'failed', error: 'Checkout did not finish.', failure: 'timed_out' } });
+    await until(() => latest?.checkout?.state === 'failed');
+    expect(latest.checkout.failure).toBe('timed_out');
+    Stream.latest.send('setup-state', { status: 'pending', alreadyPro: false, checkout: { state: 'requested', error: null } });
+    await until(() => latest.checkout?.state === 'requested');
+    expect(latest.checkout.failure).toBeUndefined();
+    stop();
+  });
+
   it('keeps asking however many reads fail, until the checkout no longer waits', async () => {
     const app = fixture();
     const reads = codeNetwork();
