@@ -97,6 +97,7 @@ import {
 } from './install-launcher.js';
 import { findBunExecutablePath } from '../npx-cli/install/tool-path.js';
 import { installedPluginsPath, marketplaceDirectory } from '../shared/claude-code-plugin-paths.js';
+import { findMissingPluginDependencies } from '../shared/plugin-dependency-closure.js';
 import { resolveDataDir } from '../shared/data-dir.js';
 import { readClaudeMemInstallShape } from '../services/auto-update/auto-update-install-shape.js';
 import {
@@ -119,10 +120,6 @@ const MISSING_DEPENDENCIES_LOG_LIMIT = 5;
 // The Setup installer's own `bun install` timeout is 120 s; leave it room to
 // finish and report rather than killing it at its own deadline.
 const DEPENDENCY_SELF_HEAL_TIMEOUT_MS = 130_000;
-// Created before the one self-heal attempt a version folder gets and never
-// removed, so a failing or hanging install blocks session start once, not on
-// every session, and two sessions starting together never run two installs.
-const DEPENDENCY_SELF_HEAL_MARKER = '.dependency-self-heal-attempted';
 // Created before the one Windows user-Path repair attempt a version folder
 // gets and never removed, so a failing repair delays the fix by one version,
 // not one session, and two sessions starting together never run two repairs.
@@ -243,48 +240,8 @@ function ensureResultFailure(ensureResult: LauncherEnsureResult): EnsureLauncher
 }
 
 /**
- * Declared dependencies with no `<pluginRoot>/node_modules/<dep>/package.json`.
- * Same tree-scoped stat check as plugin/scripts/version-check.js
- * (findMissingDependencies), which only runs on `claude --init`; a
- * marketplace-only install that never ran it would otherwise start every
- * session with a worker that cannot load and no visible warning.
- */
-function findMissingPluginDependencies(pluginRoot: string): string[] {
-  let declaredDependencies: string[];
-  try {
-    const packageManifest = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf-8'));
-    declaredDependencies = Object.keys((packageManifest && packageManifest.dependencies) || {});
-  } catch {
-    return [];
-  }
-  return declaredDependencies.filter((dependencyName) =>
-    !existsSync(join(pluginRoot, 'node_modules', ...dependencyName.split('/'), 'package.json')));
-}
-
-/**
- * Claim this version folder's single self-heal attempt by creating the marker
- * exclusively. False when an earlier or concurrent session already claimed it,
- * or when the marker cannot be written (then no install runs, so an unwritable
- * folder can never retry on every session).
- */
-function claimDependencySelfHealAttempt(pluginRoot: string): boolean {
-  const markerPath = join(pluginRoot, DEPENDENCY_SELF_HEAL_MARKER);
-  try {
-    closeSync(openSync(markerPath, 'wx'));
-    return true;
-  } catch (error: unknown) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'EEXIST') {
-      writeStderrLine(`skipped the plugin dependency self-heal: could not create ${markerPath} (${error instanceof Error ? error.message : String(error)})`);
-    }
-    return false;
-  }
-}
-
-/**
  * Claim this version folder's single Windows user-Path repair by creating the
- * marker exclusively, the way claimDependencySelfHealAttempt bounds the
- * dependency self-heal. False when an earlier or concurrent session already
+ * marker exclusively. False when an earlier or concurrent session already
  * claimed it, or when the marker cannot be written (then the repair waits for
  * the next version folder instead of spawning PowerShell on every session).
  */
@@ -306,20 +263,17 @@ function claimWindowsUserPathSelfHealAttempt(pluginRoot: string): boolean {
  * Run the plugin's own Setup dependency installer, the same version-check.js
  * hook `claude --init` runs. Claude Code's marketplace update writes a fresh
  * version folder without node_modules and never fires Setup, so the first
- * SessionStart after the update heals it here. Its stdout is discarded: that
- * script may print a Codex-shaped JSON hint, and this hook's stdout must stay
- * one systemMessage or empty. Its stderr carries the install diagnostics to
- * the hook debug log. A missing script, or an attempt already made in this
- * version folder, leaves the banner below as the fix.
+ * SessionStart after the update heals it here.
+ * Setup and SessionStart share one lock in version-check.js. Its private
+ * status is consumed here so hook stdout remains a single notice or empty.
  */
-function selfHealPluginDependencies(pluginRoot: string): void {
+function selfHealPluginDependencies(pluginRoot: string): string | undefined {
   const versionCheckPath = join(pluginRoot, 'scripts', 'version-check.js');
   if (!existsSync(versionCheckPath)) return;
-  if (!claimDependencySelfHealAttempt(pluginRoot)) return;
   // No env block: the installer inherits the hook's environment exactly as the
   // Setup hook gives it to version-check.js, so registry and proxy variables
   // that `bun install` needs are kept.
-  const result = spawnSync(process.execPath, [versionCheckPath], {
+  const result = spawnSync(process.execPath, [versionCheckPath, '--session-start'], {
     cwd: pluginRoot,
     encoding: 'utf-8',
     timeout: DEPENDENCY_SELF_HEAL_TIMEOUT_MS,
@@ -328,19 +282,26 @@ function selfHealPluginDependencies(pluginRoot: string): void {
   });
   if (result.stderr) process.stderr.write(result.stderr);
   if (result.error) writeStderrLine(`could not self-heal the plugin dependencies: ${result.error.message}`);
+  return result.status === 0 ? result.stdout?.trim() : undefined;
 }
 
 function missingDependenciesFailure(pluginRoot: string): EnsureLauncherFailure | null {
   let missingDependencies = findMissingPluginDependencies(pluginRoot);
   if (missingDependencies.length === 0) return null;
-  selfHealPluginDependencies(pluginRoot);
+  const outcome = selfHealPluginDependencies(pluginRoot);
+  // Node may still have the old package exports cached in this process.
+  if (outcome === 'ready') return null;
   missingDependencies = findMissingPluginDependencies(pluginRoot);
   if (missingDependencies.length === 0) return null;
   const listedDependencies = missingDependencies.slice(0, MISSING_DEPENDENCIES_LOG_LIMIT).join(', ');
   const remainingCount = missingDependencies.length - MISSING_DEPENDENCIES_LOG_LIMIT;
   return {
     reason: `plugin dependencies are missing (${listedDependencies}${remainingCount > 0 ? `, +${remainingCount} more` : ''})`,
-    fix: REINSTALL_FIX,
+    fix: outcome === 'busy'
+      ? 'Dependency repair is in progress. Retry after it finishes.'
+      : outcome === 'cooldown' || outcome === 'missing'
+        ? 'Automatic repair can retry on SessionStart after five minutes. ' + REINSTALL_FIX
+        : REINSTALL_FIX,
   };
 }
 
