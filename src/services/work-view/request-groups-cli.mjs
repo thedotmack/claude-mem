@@ -1,7 +1,6 @@
 // Entry point bundled into the request-progress skill's scripts folder.
 import { join } from 'node:path';
-import { resolveHarnessAuthHeaders, resolveHarnessHostPortOrigin, resolveHarnessWorkerUrl, withHarnessAuth } from '../../integrations/harness-worker.js';
-import { isLoopbackHostname } from '../../shared/worker-url.js';
+import { resolveHarnessAuthHeaders, resolveHarnessLocalWriterConnection, resolveHarnessWorkerUrl, withHarnessAuth } from '../../integrations/harness-worker.js';
 import { resolveDataDir } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { runCli } from './request-groups.mjs';
@@ -44,13 +43,14 @@ async function wakeLocalWorker() {
   if (!committed && !pending) return;
   try {
     // This command writes the local DB, never the configured remote worker.
-    const base = resolveHarnessHostPortOrigin();
-    if (!isLoopbackHostname(new URL(base).hostname)) return;
+    const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
+    if (!connection) return;
+    const { baseUrl: base, auth } = connection;
     await fetch(base + '/api/work-view/shared-ledger/wake', withHarnessAuth({
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ committed, rulesChanged }),
       signal: AbortSignal.timeout(1_000), redirect: 'error',
-    }, resolveHarnessAuthHeaders(base)));
+    }, auth));
   } catch { /* The save is durable; worker startup/compatibility catch-up still sees it. */ }
 }
 const command = process.argv[2];

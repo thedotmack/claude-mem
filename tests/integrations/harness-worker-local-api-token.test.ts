@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'node:url';
-import { resolveHarnessAuthHeaders, resolveHarnessWorkerUrl } from '../../src/integrations/harness-worker.js';
+import { resolveHarnessAuthHeaders, resolveHarnessLocalWriterConnection, resolveHarnessWorkerUrl } from '../../src/integrations/harness-worker.js';
 import { LOCAL_API_TOKEN_HEADER } from '../../src/shared/local-api-token.js';
 
 const TOKEN = 'harness-owner-test-secret';
@@ -206,5 +206,22 @@ describe('resolveHarnessAuthHeaders with the resolved worker address', () => {
     writeSettings(remote);
     process.env.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST = REMOTE;
     expect(resolveHarnessAuthHeaders()).toEqual({});
+  });
+});
+
+describe('local database writer connection', () => {
+  it('maps IPv6 wildcard binds to an authenticated loopback target', () => {
+    for (const host of ['::', '[::]', '0:0:0:0:0:0:0:0']) {
+      writeSettings({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, CLAUDE_MEM_WORKER_HOST: host, CLAUDE_MEM_WORKER_PORT: '37777' });
+      expect(resolveHarnessLocalWriterConnection(dataDir)).toEqual({
+        baseUrl: 'http://[::1]:37777', auth: { [LOCAL_API_TOKEN_HEADER]: TOKEN },
+      });
+    }
+  });
+
+  it('refuses a remote host even with remote token opt-in', () => {
+    writeSettings({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, CLAUDE_MEM_WORKER_HOST: 'worker.example.com',
+      CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: 'worker.example.com' });
+    expect(resolveHarnessLocalWriterConnection(dataDir)).toBeNull();
   });
 });

@@ -8,7 +8,7 @@ import { expandHome } from '../shared/expand-home.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../shared/hook-constants.js';
 import { getDefaultWorkerPort } from '../shared/install-port.js';
 import { localApiTokenHeadersFor, normalizeLocalApiToken } from '../shared/local-api-token.js';
-import { normalizeWorkerBaseUrl } from '../shared/worker-url.js';
+import { isLoopbackHostname, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
 const TIMEOUT_MS = 5_000;
 const CONTEXT_TIMEOUT_BOUNDS = { min: 500, max: 300_000 } as const;
@@ -51,13 +51,36 @@ export function readHarnessBooleanSetting(key: string, fallback = false): boolea
 }
 
 /** This machine's worker by CLAUDE_MEM_WORKER_HOST and _PORT, as the worker binds it. */
-export function resolveHarnessHostPortOrigin(): string {
-  const dataDir = dataDirectory();
+function resolveHarnessHostPortOrigin(dataDir = dataDirectory()): string {
   const setting = harnessSetting(dataDir);
   const configuredHost = setting('CLAUDE_MEM_WORKER_HOST', '127.0.0.1');
   const host = configuredHost === 'localhost' ? '127.0.0.1' : configuredHost;
   const port = setting('CLAUDE_MEM_WORKER_PORT', String(getDefaultWorkerPort(dataDir)));
   return 'http://' + (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port;
+}
+
+/**
+ * A writer of the local database must wake only the worker for that data
+ * directory. Unlike the general harness client, never use the remote URL or
+ * the default home's settings when the database has been relocated.
+ */
+export function resolveHarnessLocalWriterConnection(dataDir: string): { baseUrl: string; auth: Record<string, string> } | null {
+  const target = new URL(resolveHarnessHostPortOrigin(dataDir));
+  // Wildcard bind addresses listen on loopback but are not request destinations.
+  if (target.hostname === '0.0.0.0') target.hostname = '127.0.0.1';
+  if (target.hostname === '[::]') target.hostname = '[::1]';
+  if (!isLoopbackHostname(target.hostname) || target.username || target.password
+      || target.pathname !== '/' || target.search || target.hash) return null;
+  const baseUrl = target.origin;
+  const settings = readHarnessSettingsFile(dataDir);
+  const auth = localApiTokenHeadersFor({
+    token: normalizeLocalApiToken(settings.CLAUDE_MEM_LOCAL_API_TOKEN),
+    workerOrigin: baseUrl,
+    localOrigin: baseUrl,
+    configuredHost: target.hostname,
+    remoteTokenHost: '',
+  });
+  return { baseUrl, auth };
 }
 
 /**
