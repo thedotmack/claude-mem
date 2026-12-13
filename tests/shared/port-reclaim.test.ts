@@ -374,11 +374,11 @@ interface WedgedOverrides {
 
 function wedgedDeps(overrides: WedgedOverrides = {}): {
   deps: GhostPortReclaimDeps;
-  killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null }>;
+  killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null; requireStartToken?: true }>;
   healthProbes: () => number;
   sleeps: number[];
 } {
-  const killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null }> = [];
+  const killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null; requireStartToken?: true }> = [];
   const sleeps: number[] = [];
   const healthAnswers = [...(overrides.healthAnswers ?? [false, false])];
   let healthProbes = 0;
@@ -426,7 +426,7 @@ function wedgedDeps(overrides: WedgedOverrides = {}): {
       },
       killTree: async (pid, options) => {
         if (overrides.killFails) throw new Error('kill failed');
-        killed.push({ pid, signalMode: options.signalMode, expectedStartToken: options.expectedStartToken });
+        killed.push({ pid, signalMode: options.signalMode, expectedStartToken: options.expectedStartToken, ...(options.requireStartToken ? { requireStartToken: true as const } : {}) });
       },
     },
   };
@@ -801,4 +801,51 @@ describe('parsePidLines', () => {
     expect(parsePidLines('51000\n51000\n4242\n\n')).toEqual([51000, 4242]);
     expect(parsePidLines('')).toEqual([]);
   });
+});
+
+describe('loss of worker.pid after bind', () => {
+  const record = {
+    pid: WEDGED_WORKER_PID, port: 37777, startToken: WEDGED_WORKER_TOKEN,
+    startedAt: new Date(NOW_MS - 3_600_000).toISOString(),
+    beatAtMs: NOW_MS - 180_000, lastResponseAtMs: NOW_MS - 180_000,
+  };
+
+  it('recovers a silent sole listener with matching heartbeat, OS birth token and daemon command', async () => {
+    const { deps, killed, healthProbes } = wedgedDeps({ owned: null, readHeartbeat: () => record });
+    expect((await reclaimGhostListeningPort(37777, deps)).reclaimed).toBe(true);
+    expect(healthProbes()).toBe(2);
+    expect(killed).toEqual([{ pid: record.pid, signalMode: 'graceful', expectedStartToken: record.startToken, requireStartToken: true }]);
+  });
+
+  it('refuses a successor that replaces the heartbeat during identity validation', async () => {
+    let beat = record;
+    const { deps, killed } = wedgedDeps({ owned: null, readHeartbeat: () => beat });
+    const readIdentity = deps.readIdentity!;
+    deps.readIdentity = async pid => {
+      beat = { ...record, pid: pid + 1 };
+      return readIdentity(pid);
+    };
+    expect((await reclaimGhostListeningPort(37777, deps)).reclaimed).toBe(false);
+    expect(killed).toHaveLength(0);
+  });
+
+  for (const [name, changes] of Object.entries({
+    'another port': { readHeartbeat: () => ({ ...record, port: 10001 }) },
+    'a legacy beat': { heartbeat: { beatAgeMs: 180_000 }, readHeartbeat: undefined },
+    'fresh progress': { readHeartbeat: () => ({ ...record, beatAtMs: NOW_MS }) },
+    'startup grace': { readHeartbeat: () => ({ ...record, startedAt: new Date(NOW_MS - 1000).toISOString() }) },
+    'healthy second probe': { healthAnswers: [false, true] },
+    'two listeners': { listenersBefore: [record.pid, 991] },
+    'unrelated owner': { listenersBefore: [991] },
+    'unreadable token': { identity: { startToken: null, cmdline: 'bun worker-service.cjs --daemon' } },
+    'reused pid': { identity: { startToken: 'different', cmdline: 'bun worker-service.cjs --daemon' } },
+    'lookalike': { identity: { startToken: record.startToken, cmdline: 'node unrelated-worker-service.js' } },
+    'successor': { owned: { ...record, port: 12345 } },
+  })) {
+    it('leaves the listener alone for ' + name, async () => {
+      const { deps, killed } = wedgedDeps({ owned: null, readHeartbeat: () => record, ...changes });
+      expect((await reclaimGhostListeningPort(37777, deps)).reclaimed).toBe(false);
+      expect(killed).toHaveLength(0);
+    });
+  }
 });

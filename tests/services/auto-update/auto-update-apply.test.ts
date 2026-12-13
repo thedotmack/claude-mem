@@ -130,6 +130,7 @@ function writePluginFolder(directory: string, version: string, dependencies: Dep
   if (dependencies === 'installed') {
     mkdirSync(path.join(directory, 'node_modules', PLUGIN_DEPENDENCY), { recursive: true });
     writeFileSync(path.join(directory, 'node_modules', PLUGIN_DEPENDENCY, 'package.json'), JSON.stringify({ name: PLUGIN_DEPENDENCY, version: '1.9.0' }));
+    writeFileSync(path.join(directory, 'node_modules', PLUGIN_DEPENDENCY, 'index.js'), 'module.exports = {};\n');
   }
 }
 

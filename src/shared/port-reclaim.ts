@@ -4,7 +4,7 @@
  * TWO distinct failure modes reclaim the worker port here:
  *
  *   1. A WEDGED worker we own (all platforms) — reclaimWedgedOwnedWorker. Our
- *      PID file names a LIVE process that holds the port, but it has stopped
+ *      PID file or identity-bearing heartbeat names a LIVE process that holds the port, but it has stopped
  *      answering /health (e.g. a worker spinning at 100% CPU during a provider
  *      quota cooldown, #4127). It ignores SIGTERM and never yields the port, so
  *      every launcher gives up and the machine hard-blocks. This case is not
@@ -62,7 +62,8 @@
  */
 
 import { execFile } from 'node:child_process';
-import { readdirSync, readFileSync, readlinkSync, statSync, promises as fsPromises } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { linkSync, readdirSync, readFileSync, readlinkSync, statSync, promises as fsPromises } from 'node:fs';
 import { promisify } from 'node:util';
 import { logger } from '../utils/logger.js';
 import { killProcessTree } from './kill-process-tree.js';
@@ -531,6 +532,7 @@ export type GhostPortReclaimResult =
     };
 
 interface KillTreeOptions {
+  requireStartToken?: boolean;
   expectedStartToken?: string | null;
   signalMode: 'immediate' | 'graceful';
 }
@@ -543,6 +545,9 @@ export interface ProcessIdentity {
 
 /** A claude-mem worker daemon's command line names its bundle. */
 const WORKER_CMDLINE_PATTERN = /worker-service/i;
+// A heartbeat fallback must identify the actual daemon, never a hook or
+// another process with "worker-service" somewhere in an argument.
+const DAEMON_COMMAND = /(?:^|[\\/\s"])worker-service\.cjs"?\s+--daemon(?:\s|$)/i;
 
 /** Health re-probes before a wedged verdict: two probes, spaced apart. */
 const WEDGED_HEALTH_PROBE_TIMEOUT_MS = 1_500;
@@ -645,7 +650,11 @@ async function reclaimWedgedOwnedWorker(
   port: number,
   deps: WedgedReclaimDeps,
 ): Promise<GhostPortReclaimResult | null> {
-  const owned = deps.readOwnedWorker();
+  const primary = deps.readOwnedWorker();
+  // Only reclaim uses the secondary record. It never grants authority to
+  // installers, version switching, cache pruning or an unconditional stop.
+  const fallback = primary === null ? heartbeatOwner(deps.readHeartbeat()) : null;
+  const owned = primary ?? fallback;
   if (owned === null || owned.port !== port) return null;
   const refuse = (
     reason: 'owner-booting' | 'owner-responding' | 'owner-progressing' | 'owner-identity-mismatch' | 'netstat-unreadable' | 'out-of-budget',
@@ -713,6 +722,17 @@ async function reclaimWedgedOwnedWorker(
   }
 
   const identity = await deps.readIdentity(owned.pid);
+  if (fallback) {
+    // The first heartbeat may be stale. A successor or another listener
+    // appearing during the probes invalidates that observation. No legacy
+    // token tolerance or missing-token exception on this path.
+    const lastBeat = deps.readHeartbeat();
+    const latest = heartbeatOwner(lastBeat);
+    if (listeners.length !== 1 || !identity.cmdline || !DAEMON_COMMAND.test(identity.cmdline)
+      || identity.startToken !== fallback.startToken || latest?.startToken !== fallback.startToken
+      || latest?.pid !== fallback.pid || latest?.port !== port || latest.startedAt !== fallback.startedAt
+      || lastBeat?.beatAtMs !== heartbeat?.beatAtMs || deps.readOwnedWorker() !== null) return refuse('owner-identity-mismatch');
+  }
   // isSameProcessStartToken, not ===: a PID file written before the UTC pin
   // (#5311) holds a local-time token no pinned read can reproduce. A skew of a
   // possible UTC offset must fall through to the command-line check below
@@ -742,6 +762,7 @@ async function reclaimWedgedOwnedWorker(
       // No token at all → undefined, so killProcessTree self-captures at entry
       // and still revalidates across its own awaits.
       expectedStartToken: identity.startToken ?? owned.startToken ?? undefined,
+      ...(fallback ? { requireStartToken: true } : {}),
       signalMode: 'graceful',
     });
   } catch (error) {
@@ -795,8 +816,8 @@ async function readProcessIdentity(
  * only when the port is verified free again after the kill.
  *
  * Safety rules (all must hold before anything is signalled):
- *   - The wedged-worker path fires only for a live PID our OWN PID file claims
- *     for this exact port; a live FOREIGN owner is never matched there.
+ *   - The wedged-worker path requires the PID file or a matching token-bearing
+ *     heartbeat from this data directory for the exact port and daemon.
  *   - The ghost-listener path is Windows only; POSIX sockets die with their
  *     owner, so once the wedged path declines there is nothing left to reclaim
  *     and it resolves to not-supported.
@@ -1154,13 +1175,22 @@ export function readWorkerHeartbeatStaleMs(
 export const MAX_SILENT_PROTECTION_MS = 600_000;
 
 /** What the worker publishes about itself. Only the worker ever writes it. */
-export interface WorkerHeartbeat {
+export interface WorkerHeartbeat extends Partial<Pick<PidInfo, 'port' | 'startedAt' | 'startToken'>> {
   /** The worker process that wrote it; a heartbeat from any other pid is ignored. */
   pid: number;
   /** When the heartbeat timer last ran (ms epoch). Fresh means the event loop turns. */
   beatAtMs: number;
   /** When the worker last finished an HTTP response (ms epoch), or when it started if it has finished none. */
   lastResponseAtMs: number;
+}
+
+// Legacy beats continue to protect slow workers but confer no kill authority.
+function heartbeatOwner(beat: WorkerHeartbeat | null): PidInfo | null {
+  if (!beat || !Number.isSafeInteger(beat.pid) || beat.pid <= 0
+    || typeof beat.port !== 'number' || !Number.isInteger(beat.port) || beat.port < 1 || beat.port > 65535
+    || typeof beat.startToken !== 'string' || !beat.startToken.trim()
+    || typeof beat.startedAt !== 'string' || !(Date.parse(beat.startedAt) <= beat.beatAtMs)) return null;
+  return { pid: beat.pid, port: beat.port, startToken: beat.startToken, startedAt: beat.startedAt };
 }
 
 /** The worker's heartbeat, or null when there is none or it does not parse as one. */
@@ -1171,7 +1201,7 @@ export function readWorkerHeartbeat(heartbeatPath: string = paths.workerHeartbea
       && Number.isSafeInteger(parsed.pid)
       && Number.isFinite(parsed.beatAtMs)
       && Number.isFinite(parsed.lastResponseAtMs)) {
-      return { pid: parsed.pid!, beatAtMs: parsed.beatAtMs!, lastResponseAtMs: parsed.lastResponseAtMs! };
+      return { ...heartbeatOwner(parsed as WorkerHeartbeat), pid: parsed.pid!, beatAtMs: parsed.beatAtMs!, lastResponseAtMs: parsed.lastResponseAtMs! };
     }
   } catch {
     // No heartbeat yet (an older worker, or before the first beat).
@@ -1180,6 +1210,10 @@ export function readWorkerHeartbeat(heartbeatPath: string = paths.workerHeartbea
 }
 
 export interface WorkerHeartbeatOptions {
+  owner?: PidInfo;
+  /** Only the listening worker may replace its missing record. */
+  pidFilePath?: string;
+  isShuttingDown?: () => boolean;
   /** When the worker last finished an HTTP response (ms epoch), or null if it has finished none. */
   readLastResponseAtMs: () => number | null;
   heartbeatPath?: string;
@@ -1201,25 +1235,51 @@ export function startWorkerHeartbeat(options: WorkerHeartbeatOptions): () => voi
   const pid = options.pid ?? process.pid;
   const now = options.now ?? Date.now;
   const startedAtMs = now();
-  const tmpPath = `${heartbeatPath}.${pid}.tmp`;
-  // One write at a time: on a slow filesystem a second beat truncating the
-  // temp file while the first renames it could publish a torn heartbeat.
+  // Keep writes ordered even on a slow filesystem.
   let writing = false;
+  let stopped = false;
   const beat = () => {
     if (writing) return;
     writing = true;
+    const owner = options.owner;
     const heartbeat: WorkerHeartbeat = {
+      ...(owner?.pid === pid && owner.startToken ? { port: owner.port, startedAt: owner.startedAt, startToken: owner.startToken } : {}),
       pid,
       beatAtMs: now(),
       lastResponseAtMs: options.readLastResponseAtMs() ?? startedAtMs,
     };
-    void fsPromises.writeFile(tmpPath, JSON.stringify(heartbeat))
-      .then(() => fsPromises.rename(tmpPath, heartbeatPath))
-      .catch(() => {})
+    // Never reopen a previous temp file. It may have been linked to
+    // worker.pid just before a failed heartbeat rename or a crash.
+    const tmpPath = `${heartbeatPath}.${pid}.${randomUUID()}.tmp`;
+    void fsPromises.writeFile(tmpPath, JSON.stringify(heartbeat), { flag: 'wx', mode: 0o600 })
+      .then(async () => {
+        // Old launchers can mistake a UTC-prefixed token for PID reuse and
+        // unlink a healthy daemon's record. Publish only into an empty name.
+        // linkSync is exclusive and exposes a complete record in one step.
+        // The heartbeat is replaced by rename, never modified in place.
+        const pidFile = options.pidFilePath;
+        if (pidFile && pid === process.pid && heartbeat.startToken && options.isShuttingDown) {
+          try {
+            await fsPromises.lstat(pidFile);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !stopped && !options.isShuttingDown()) {
+              try {
+                linkSync(tmpPath, pidFile);
+              } catch {
+                // A successor won, or hard links are unavailable. Keep the beat.
+              }
+            }
+          }
+        }
+        await fsPromises.rename(tmpPath, heartbeatPath);
+      })
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') return fsPromises.unlink(tmpPath).catch(() => {});
+      })
       .finally(() => { writing = false; });
   };
   beat();
   const timer = setInterval(beat, options.intervalMs ?? WORKER_HEARTBEAT_INTERVAL_MS);
   timer.unref?.();
-  return () => clearInterval(timer);
+  return () => { stopped = true; clearInterval(timer); };
 }

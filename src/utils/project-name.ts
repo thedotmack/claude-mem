@@ -3,6 +3,7 @@ import { existsSync, realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { expandHome } from '../shared/expand-home.js';
+import { GIT_PROBE_TIMEOUT_MS } from '../shared/git-probe-timeout.js';
 import { CLAUDE_CONFIG_DIR, USER_SETTINGS_PATH } from '../shared/paths.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { logger } from './logger.js';
@@ -31,6 +32,37 @@ export function resolveHookProjectPath(cwd: string | null | undefined): string |
   return cwd;
 }
 
+// Git can block in getcwd before it even looks at a repository. These probes
+// also run on the worker's HTTP thread. Bound each child and avoid paying
+// the timeout again for every row of a batch from the same directory.
+// 30 s: one stuck directory holds the thread for at most 5 s in every 35, and
+// its real name is back within 30 s of git recovering.
+const GIT_TIMEOUT_FALLBACK_MS = 30_000;
+// Each entry costs a 5 s synchronous timeout, so at most 7 can be unexpired at
+// once. The cap only drops expired entries of directories never asked about
+// again, so a long-lived worker's map stays small.
+const MAX_GIT_TIMEOUT_ENTRIES = 128;
+const gitTimeouts = new Map<string, number>();
+function projectGit(dir: string, args: string[]): string | null {
+  const retryAt = gitTimeouts.get(dir);
+  if (retryAt !== undefined && retryAt > Date.now()) return null;
+  gitTimeouts.delete(dir);
+  try {
+    return execFileSync('git', args, {
+      cwd: dir, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true, timeout: GIT_PROBE_TIMEOUT_MS, killSignal: 'SIGKILL',
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
+      if (gitTimeouts.size >= MAX_GIT_TIMEOUT_ENTRIES) gitTimeouts.delete(gitTimeouts.keys().next().value!);
+      gitTimeouts.set(dir, Date.now() + GIT_TIMEOUT_FALLBACK_MS);
+      logger.warn('PROJECT_NAME', 'Git project lookup timed out. Using the path fallback for 30 seconds.');
+      return null;
+    }
+    throw error;
+  }
+}
+
 /**
  * Resolve the git repository ROOT for a directory, so a project's name is
  * stable across its subdirectories and worktrees (#2663). Returns the absolute
@@ -40,12 +72,7 @@ export function resolveHookProjectPath(cwd: string | null | undefined): string |
  */
 function findGitRepoRoot(dir: string): string | null {
   try {
-    const root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: dir,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-    }).replace(/\n$/, '');
+    const root = projectGit(dir, ['rev-parse', '--show-toplevel'])?.replace(/\n$/, '');
     // Git adds one LF. Whitespace before it belongs to the checkout path:
     // trim() collapses distinct repositories and can point worktree detection
     // at a different checkout (for example `topic ` versus `topic`).
@@ -245,12 +272,7 @@ export function parseOriginUrlToSlug(url: string): string | null {
 
 function deriveSlugFromRemote(repoRoot: string): string | null {
   try {
-    const url = execFileSync('git', ['remote', 'get-url', 'origin'], {
-      cwd: repoRoot,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-    }).trim();
+    const url = projectGit(repoRoot, ['remote', 'get-url', 'origin'])?.trim() ?? '';
     return parseOriginUrlToSlug(url);
   } catch (error: unknown) {
     const err = error instanceof Error ? error : new Error(String(error));
@@ -269,7 +291,8 @@ const remoteSlugByRepoRoot = new Map<string, string | null>();
 function gitRemoteProjectSlug(repoRoot: string): string | null {
   if (!useGitRemoteProjectNames()) return null;
   if (!remoteSlugByRepoRoot.has(repoRoot)) {
-    remoteSlugByRepoRoot.set(repoRoot, deriveSlugFromRemote(repoRoot));
+    const slug = deriveSlugFromRemote(repoRoot);
+    if (!gitTimeouts.has(repoRoot)) remoteSlugByRepoRoot.set(repoRoot, slug);
   }
   return remoteSlugByRepoRoot.get(repoRoot) ?? null;
 }
