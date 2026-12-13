@@ -136,7 +136,7 @@ export interface ServerOptions {
   memorySearch?: true;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
-  getMeaningSearchStatus?: () => MeaningSearchStatus | undefined;
+  getMeaningSearchStatus?: () => Promise<MeaningSearchStatus> | undefined;
   preBodyParserRoutes?: RouteHandler[];
   getQueueHealth?: () => ObservationQueueHealth | null | Promise<ObservationQueueHealth | null>;
   // #2572 — when true, install a minimal set of hardening response headers
@@ -670,7 +670,7 @@ export class Server {
       const hours = Math.floor(uptimeSeconds / 3600);
       const minutes = Math.floor((uptimeSeconds % 3600) / 60);
       const formattedUptime = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-      const meaningSearch = this.options.getMeaningSearchStatus?.();
+      const meaningSearch = await this.options.getMeaningSearchStatus?.();
       const queueHealth = this.options.getQueueHealth
         ? await this.options.getQueueHealth()
         : null;

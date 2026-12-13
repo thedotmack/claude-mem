@@ -239,7 +239,7 @@ it('announces keyword matching when the vector index has failed', async () => {
     expect(timeline.keywordFallback).toBe(true);
     expect(timeline.content[0].text).toContain('This search used keyword matching');
     expect(embed).not.toHaveBeenCalled();
-    expect(manager.getMeaningSearchStatus()).toMatchObject({ state: 'unavailable', reason: 'The index write failed' });
+    expect(await manager.getMeaningSearchStatus()).toMatchObject({ state: 'unavailable', reason: 'The index write failed' });
   } finally {
     failed.mockRestore();
     await indexer.stop();
@@ -260,7 +260,7 @@ it('returns typed unavailability and keyword matches when the vector revision ro
   const result = await manager.search({ query: 'Needle', type: 'observations', format: 'json' });
   expect(result.keywordFallback).toBe(true);
   expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
-  expect(manager.getMeaningSearchStatus()).toMatchObject({ state: 'unavailable', reason: expect.stringContaining('revision row is missing') });
+  expect(await manager.getMeaningSearchStatus()).toMatchObject({ state: 'unavailable', reason: expect.stringContaining('revision row is missing') });
 });
 
 it('reorders only the matching file rows by meaning and preserves explicit date order', async () => {
@@ -416,4 +416,20 @@ it('loads the vectors in slices after the model has started, not in one go', asy
   } finally {
     load.mockRestore();
   }
+});
+
+it('counts a large index in slices before it reports the state', async () => {
+  const steps: string[] = [];
+  const strategy = new VectorSearchStrategy({
+    model, cache,
+    indexer: {
+      observeChanges: () => {}, unavailableReason: () => undefined,
+      warm: async () => { await Bun.sleep(1); steps.push('slices'); },
+      progress: () => { steps.push('total'); return { indexed: 1, total: 1, running: false }; },
+    },
+    embeddings: { embedQuery: async () => aligned, state: () => 'ready', onStateChange: () => () => {}, unavailableReason: () => undefined },
+  });
+  const manager = new SearchManager(sqlite, store, strategy, new FormattingService(), new TimelineService());
+  expect(await manager.getMeaningSearchStatus()).toMatchObject({ state: 'ready', indexed: 1 });
+  expect(steps).toEqual(['slices', 'total']);
 });

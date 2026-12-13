@@ -104,15 +104,13 @@ export class SearchManager {
     return this.sessionStore;
   }
 
-  getMeaningSearchStatus(): MeaningSearchStatus {
+  /** Counts a large index in slices, so that other requests do not wait for it. */
+  async getMeaningSearchStatus(): Promise<MeaningSearchStatus> {
+    await this.vectorSearch?.warm?.();
     return this.vectorSearch?.status() ?? { state: 'off', indexed: 0, total: 0, model: null };
   }
 
-  async warmMeaningSearchStatus(): Promise<void> {
-    await this.vectorSearch?.warm?.();
-  }
-
-  startMeaningSearchBackfill(): MeaningSearchStatus {
+  startMeaningSearchBackfill(): Promise<MeaningSearchStatus> {
     this.vectorSearch?.startBackfill?.();
     return this.getMeaningSearchStatus();
   }

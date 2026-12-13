@@ -57,7 +57,11 @@ export class VectorSearchStrategy implements VectorSearchSource {
   }
 
   async warm(): Promise<void> {
-    await this.options.indexer.warm?.();
+    try {
+      await this.options.indexer.warm?.();
+    } catch {
+      // status() reads the same rows and reports why it cannot.
+    }
   }
 
   startBackfill(): void {

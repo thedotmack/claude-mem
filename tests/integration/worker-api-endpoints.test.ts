@@ -54,7 +54,7 @@ describe('Worker API Endpoints Integration', () => {
       }),
     };
 
-    mockOptions.getMeaningSearchStatus = () => ({
+    mockOptions.getMeaningSearchStatus = async () => ({
       state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
     });
 

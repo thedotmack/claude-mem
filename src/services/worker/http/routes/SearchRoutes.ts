@@ -313,8 +313,7 @@ export class SearchRoutes extends BaseRouteHandler {
         res.status(403).json({ error: 'Search status is only available to the worker\'s own viewer' });
         return;
       }
-      await this.searchManager.warmMeaningSearchStatus();
-      res.json(this.getMeaningSearchStatus());
+      res.json(await this.getMeaningSearchStatus());
     }));
     // This can start the first download of the model and its runtime.
     app.post('/api/search/backfill', this.wrapHandler(async (req: Request, res: Response) => {
@@ -322,8 +321,7 @@ export class SearchRoutes extends BaseRouteHandler {
         res.status(403).json({ error: 'Index builds from a different localhost origin are not allowed' });
         return;
       }
-      await this.searchManager.warmMeaningSearchStatus();
-      res.json(this.searchManager.startMeaningSearchBackfill());
+      res.json(await this.searchManager.startMeaningSearchBackfill());
     }));
     // One telemetry site for every /api/search* endpoint (unified + dedicated
     // variants), so search adoption is not undercounted. Properties are the
@@ -409,7 +407,7 @@ export class SearchRoutes extends BaseRouteHandler {
       return;
     }
     const result = await this.searchManager.search(args, searchTelemetry);
-    const { state, indexed, total } = this.searchManager.getMeaningSearchStatus();
+    const { state, indexed, total } = await this.searchManager.getMeaningSearchStatus();
     const meaningSearch = { state, indexed, total };
     const notice = meaningSearchResultNotice(meaningSearch, result.keywordFallback === true);
     const [first, ...remaining] = result.content ?? [];
