@@ -141,7 +141,9 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     }
     const read = this.beginRead(req, res);
     if (!read) return;
-    const result = await fetchTeamBrainBoard(read.connection, teamId, this.upstreamTimeoutMs, read.scoped);
+    // The host echoes its own lowercase ID and the reply is matched against it, so
+    // ask in lowercase (Swift's UUID.uuidString is uppercase). Echo it as requested.
+    const result = await fetchTeamBrainBoard(read.connection, teamId.toLowerCase(), this.upstreamTimeoutMs, read.scoped);
     if (!read.finish(result.ok)) return;
     if (!result.ok) { this.sendUpstreamFailure(res, 'board', result, read.bound); return; }
     if (read.scoped) res.setHeader(TEAM_ID_HEADER, teamId);
@@ -162,6 +164,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     if (!teamId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(teamId)) {
       this.badRequest(res, 'A valid team_id is required.'); return;
     }
+    query.set('team_id', teamId.toLowerCase()); // as in handleBoard
     const read = this.beginRead(req, res);
     if (!read) return;
     const result = await fetchTeamBrainMemories(read.connection, query, this.upstreamTimeoutMs, read.scoped);

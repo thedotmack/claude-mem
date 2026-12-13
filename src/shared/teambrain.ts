@@ -400,7 +400,7 @@ export async function searchTeamBrain(
 
 function parseMembership(value: unknown): TeamBrainMembership | null {
   const team = parseTeamBrainTeamRef(value);
-  if (!team || !isJsonObject(value) || (value.role !== 'owner' && value.role !== 'member')) return null;
+  if (!team || !isJsonObject(value)) return null;
   const projects = Array.isArray(value.projects)
     ? value.projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '')
     : null;
@@ -408,7 +408,7 @@ function parseMembership(value: unknown): TeamBrainMembership | null {
     typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : null;
   return {
     ...team,
-    role: value.role,
+    role: relayedLine(typeof value.role === 'string' ? value.role : '') || 'member',
     broadcasting: value.broadcasting === true,
     projects,
     seatsUsed: count(value.seats_used),
@@ -437,6 +437,9 @@ export async function fetchTeamBrainStatus(
       if (!isJsonObject(row) || typeof row.broadcasting !== 'boolean') return scopeMismatch();
       if (row.projects !== null && (!Array.isArray(row.projects) ||
           row.projects.some(project => typeof project !== 'string' || !project.trim()))) return scopeMismatch();
+      // The CLI and headerless reads only print the role, so a role added by the
+      // host later must not fail their whole status reply. A bound client acts on it.
+      if (row.role !== 'owner' && row.role !== 'member') return unexpected(result.host, 'status');
     }
   }
   const teams = result.value.teams.map(parseMembership);

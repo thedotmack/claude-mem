@@ -169,6 +169,19 @@ describe('local TeamBrain workspace reads', () => {
     }
   });
 
+  it('accepts an uppercase team ID on every scoped read', async () => {
+    const id = 'abcdef12-3456-4789-8abc-def123456789';
+    const headers = { ...proof().headers, ...scoped };
+    for (const [route, path, body] of reads) {
+      upstream.requests.length = 0;
+      upstream.state[route] = { body, headers: { 'X-CMEM-Team-Id': id } };
+      const response = await fetch(workerUrl + '/api/teambrain/' + path.replace(teamId, id.toUpperCase()), { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('X-CMEM-Team-Id')).toBe(id.toUpperCase());
+      expect(upstream.requests[0].query.get('team_id')).toBe(id);
+    }
+  });
+
   it('rejects contradictory or malformed team echoes even on legacy reads', async () => {
     const { headers } = proof();
     for (const [route, path, body] of reads) {
@@ -330,12 +343,16 @@ describe('local TeamBrain workspace reads', () => {
   });
 
   it('never advertises ambiguous memberships or unsupported roles to the workspace picker', async () => {
+    const { headers } = proof();
     for (const roles of [['owner', 'member'], ['member', 'owner'], ['member', 'member'], ['admin'], [null]]) {
       const teams = roles.map(role => ({ id: teamId, name: 'Private workspace', role, broadcasting: false, projects: null }));
       upstream.state.status = { body: { teams } };
-      const response = await fetch(workerUrl + '/api/teambrain/status');
+      const response = await fetch(workerUrl + '/api/teambrain/status', { headers });
       expect(response.status).toBe(502);
       expect(await response.text()).not.toContain('Private workspace');
+      const headerless = await fetch(workerUrl + '/api/teambrain/status');
+      if (roles.length > 1) expect(headerless.status).toBe(502);
+      else expect((await headerless.json()).teams[0].role).toBe(roles[0] ?? 'member');
     }
   });
 
