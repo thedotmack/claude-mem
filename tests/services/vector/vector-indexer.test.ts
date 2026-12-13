@@ -260,3 +260,58 @@ it('does not construct an embedding service when search by meaning is disabled',
   expect(search).toBeNull();
   expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
 });
+
+it('recovers from non-busy storage failures after retryMs or on explicit start()', async () => {
+  seedObservation('Recoverable', 'Body');
+  let failWrite = true;
+  let now = 1_000_000;
+  const nowSpy = spyOn(Date, 'now').mockImplementation(() => now);
+  const originalTransaction = store.db.transaction.bind(store.db);
+  // Wrap immediate transactions to simulate a transient disk-full write failure.
+  const txSpy = spyOn(store.db, 'transaction').mockImplementation(((fn: (...args: unknown[]) => unknown) => {
+    const wrapped = originalTransaction(fn);
+    const proxy = ((...args: unknown[]) => wrapped(...args)) as typeof wrapped;
+    proxy.immediate = ((...args: unknown[]) => {
+      if (failWrite) throw new Error('SQLITE_FULL: database or disk is full');
+      return wrapped.immediate(...args);
+    }) as typeof wrapped.immediate;
+    return proxy;
+  }) as typeof store.db.transaction);
+
+  try {
+    // 1. Explicit start() clears a non-busy failure immediately even with a long retryMs.
+    indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1, retryMs: 60_000 });
+    indexer.start();
+    await waitFor(() => Boolean(indexer!.unavailableReason()));
+    expect(indexer.unavailableReason()).toContain('SQLITE_FULL');
+
+    // Demand before retryMs stays paused.
+    indexer.observeChanges();
+    expect(indexer.progress().running).toBe(false);
+    expect(indexer.progress().indexed).toBe(0);
+
+    // Freeing disk space and calling start() (e.g. POST /api/search/backfill) recovers immediately.
+    failWrite = false;
+    indexer.start();
+    await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+    expect(indexer.unavailableReason()).toBeUndefined();
+
+    // 2. A subsequent non-busy failure also expires automatically once retryMs elapses.
+    await indexer.stop();
+    seedObservation('Second', 'Body');
+    failWrite = true;
+    indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1, retryMs: 60_000 });
+    indexer.start();
+    await waitFor(() => Boolean(indexer!.unavailableReason()));
+    expect(indexer.unavailableReason()).toContain('SQLITE_FULL');
+
+    failWrite = false;
+    now += 60_000;
+    expect(indexer.unavailableReason()).toBeUndefined();
+    indexer.observeChanges();
+    await waitFor(() => indexer!.progress().indexed === 2 && !indexer!.progress().running);
+  } finally {
+    txSpy.mockRestore();
+    nowSpy.mockRestore();
+  }
+});

@@ -19,7 +19,7 @@ Claude-mem uses an **MCP-based search architecture** that provides intelligent m
 5. **SQLite Database** - Persistent storage with FTS5 virtual tables
 6. **Local vector index** in the same SQLite database, with embeddings computed by a Bun child process
 
-The worker indexes stored observations, summaries, and prompts in the background. The Granite multilingual model uses q8 weights. Each record has up to four int8 chunk vectors in SQLite. A record ranks by the cosine similarity of its best chunk. SQLite applies project and other filters to the current records, and the worker combines vector and keyword ranks with reciprocal rank fusion.
+The worker indexes stored observations, summaries, and prompts in the background. The Granite multilingual model uses q8 weights. Each record is split into token-bounded int8 chunk vectors in SQLite. A record ranks by the cosine similarity of its best chunk. SQLite applies project and other filters to the current records, and the worker combines vector and keyword ranks with reciprocal rank fusion.
 
 Triggers remove vectors when searchable text changes or a record is deleted. The indexer reads the current text again before saving a vector. The worker starts `embedding-host.cjs` on the first embedding call and supervises it as a child process. The host exits after five minutes without embedding calls and starts again when needed.
 

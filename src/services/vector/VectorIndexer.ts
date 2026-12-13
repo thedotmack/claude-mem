@@ -22,7 +22,7 @@ import {
   resolveEmbeddingMaxThreads,
   resolveEmbeddingNiceness,
 } from './EmbeddingService.js';
-import { WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
+import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
 
 const MAX_BACKFILL_PAUSE_MS = 30_000;
 
@@ -33,27 +33,33 @@ export class VectorIndexer {
   private active: Promise<void> | undefined;
   private activated = false;
   private stopped = false;
-  private failure: { error: Error; busy: boolean } | undefined;
+  private failure: { error: Error; busy: boolean; at: number } | undefined;
   private counts: { documents: number; vectors: number; indexed: number; total: number } | undefined;
   private countPages: SearchIndexPages<{ indexed: number; total: number }> = new Map();
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
   private readonly pauseRatio: number;
+  private readonly retryMs: number;
 
   constructor(
     private readonly db: Database,
     private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'> & Partial<Pick<EmbeddingService, 'embedDocumentBatch' | 'unavailableReason'>>,
     private readonly model: EmbeddingModelName,
-    options: { batchSize?: number; debounceMs?: number; pauseRatio?: number } = {},
+    options: { batchSize?: number; debounceMs?: number; pauseRatio?: number; retryMs?: number } = {},
   ) {
     this.batchSize = options.batchSize ?? 32;
     this.debounceMs = options.debounceMs ?? 1_000;
     this.pauseRatio = options.pauseRatio ?? DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO;
+    this.retryMs = options.retryMs ?? LOAD_RETRY_MS;
   }
 
   start(): void {
     this.activated = true;
+    // An explicit backfill request clears a prior transient storage failure
+    // immediately so recovery (e.g. after freeing disk space) does not wait
+    // for retryMs or a worker restart.
+    this.failure = undefined;
     this.schedule(0);
   }
 
@@ -92,7 +98,14 @@ export class VectorIndexer {
   }
 
   unavailableReason(): string | undefined {
+    this.expireFailure();
     return this.failure?.error.message;
+  }
+
+  private expireFailure(): void {
+    if (this.failure && !this.failure.busy && Date.now() - this.failure.at >= this.retryMs) {
+      this.failure = undefined;
+    }
   }
 
   async stop(): Promise<void> {
@@ -104,6 +117,7 @@ export class VectorIndexer {
   }
 
   private schedule(delay: number): void {
+    this.expireFailure();
     if (this.stopped || (this.failure && !this.failure.busy) ||
         this.active || this.timer || this.embeddings.unavailableReason?.()) return;
     this.timer = setTimeout(() => {
@@ -112,7 +126,9 @@ export class VectorIndexer {
         if (this.stopped) return;
         const failure = error instanceof Error ? error : new Error(String(error));
         // EmbeddingService owns the host failure and its on-demand expiry.
-        if (!(failure instanceof EmbeddingHostError)) this.failure = { error: failure, busy: isTransientSqliteBusy(error) };
+        if (!(failure instanceof EmbeddingHostError)) {
+          this.failure = { error: failure, busy: isTransientSqliteBusy(error), at: Date.now() };
+        }
         logger.warn('SEARCH', 'Local search indexing stopped', {}, failure);
       }).finally(() => { this.active = undefined; });
     }, delay);
