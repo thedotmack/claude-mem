@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { SharedLedgerAdapter } from '../../../src/services/work-view/shared-ledger-adapter.mjs';
 import { build } from 'esbuild';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { removeTempDir } from '../../helpers/temp-dir.js';
@@ -104,6 +106,42 @@ test('a committed remote batch wakes local file materialization without a viewer
     try { return readFileSync(story, 'utf8').includes('A remote edit'); } catch { return false; }
   });
 }, 15_000);
+
+for (const direct of ['registered writer', 'staged materialization'] as const) {
+  test(`a pending ${direct} wakes recovery before the compatibility tick`, async () => {
+    const f = fixture();
+    const holder = new Database(f.databasePath);
+    disposals.push(() => holder.close());
+    let lockOnNotify = false;
+    f.options.notify = () => {
+      if (lockOnNotify) { lockOnNotify = false; holder.exec('BEGIN IMMEDIATE'); }
+    };
+    const sync = createSync(f);
+    sync.start(); await sync.reconcile();
+    f.store.db.exec('PRAGMA busy_timeout = 30');
+    const path = join(f.ledger, 'story.json');
+    const value = { narrative: 'Durable direct decision', preferences: [] };
+    lockOnNotify = true;
+    try {
+      if (direct === 'registered writer') writeJsonAtomic(path, value);
+      else {
+        const adapter = (sync as unknown as { adapter: SharedLedgerAdapter }).adapter;
+        const stage = adapter.stageFile('story.json', value);
+        expect(adapter.materializeFile(stage)).toMatchObject({ materialization: 'pending' });
+      }
+      expect(sync.status()).toMatchObject({ pendingLocalMaterialization: true });
+    } finally { holder.exec('ROLLBACK'); }
+    const count = () => (f.store.db.query('SELECT COUNT(*) AS count FROM work_state_entries').get() as { count: number }).count;
+    const committed = count();
+    await waitForCommit(() => !sync.status().pendingLocalMaterialization);
+    expect(readFileSync(path, 'utf8')).toContain('Durable direct decision');
+    expect(count()).toBe(committed);
+    const runtime = sync as unknown as { retryWake: ReturnType<typeof setTimeout> | null };
+    expect(runtime.retryWake).toBeNull();
+    sync.saveFile('story.json', { narrative: 'Successful direct decision', preferences: [] });
+    expect(runtime.retryWake).toBeNull();
+  }, 15_000);
+}
 
 test('shared work ignores its own notification and cancels a queued commit wake on close', async () => {
   const f = fixture(), sync = createSync(f);
