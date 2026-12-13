@@ -33,6 +33,11 @@ const fileKinds = name => name === 'request-groups.json' ? ['group', 'ignored']
   : name === 'agent-written-prompts.json' ? ['exclusion']
   : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ['progress'] : [];
 
+// The filesystem wake path uses exactly the same input names as reconciliation.
+export function isSharedLedgerInputFile(name) {
+  return name === 'human-copy.json' || fileKinds(name).length > 0;
+}
+
 function load(path) {
   try {
     const raw = readFileSync(path);
@@ -633,11 +638,13 @@ export class SharedLedgerAdapter {
       this.storyHash = storyHash;
       this.sharedRevision = final.revision;
     }
-    // Keep the database version from before capture. A concurrent connection
-    // may have committed after our snapshot and still needs the next pass.
+    // Keep the complete input signature from before capture. A concurrent
+    // connection or file writer may have committed after our snapshot. A
+    // post-pass stat would incorrectly mark that unread file as captured.
+    // Our own materializations can cause one extra pass, not another write.
     // A skipped projection also has newer records left to materialize, and a pending finish a receipt to finish.
     const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
-    this.lastSignature = retryNeeded ? null : this.signature(captureActivity, dataVersion);
+    this.lastSignature = retryNeeded ? null : signature;
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
     this.lastDiagnostic = { ...diagnostics, files: this.errors, ...(retryNeeded ? { retryNeeded: true } : {}) };
     return this.lastDiagnostic;
