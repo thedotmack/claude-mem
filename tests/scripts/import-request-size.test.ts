@@ -326,4 +326,27 @@ describe('memory import request sizes', () => {
     expect(store.db.query('SELECT count(*) AS n FROM observations').get()).toEqual({ n: 0 });
     expect(result.stdout).not.toContain('Import complete!');
   }, 30_000);
+
+  it('withholds the prompts of a rejected parent across requests', async () => {
+    const payload = exportedMemory();
+    // The cursor parent is rejected: the local session holding its memory ID is
+    // another session under another content ID, so its prompt would resolve to
+    // that one. Prompts name a content ID, not a memory ID, so the script has to
+    // be told which rejected parents own one.
+    const memoryId = payload.sessions.find(row => row.platform_source === 'cursor')!.memory_session_id;
+    const local = store.createSDKSession('unrelated', 'import-project', 'Local only');
+    store.ensureMemorySessionIdRegistered(local, memoryId);
+
+    const result = await run(payload);
+    // Rejected rows (the parent session and its prompt) make the run report them.
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain('Prompts:      2 imported, 0 skipped, 1 rejected');
+    expect(store.db.query(`SELECT s.platform_source, p.prompt_text FROM user_prompts p
+      JOIN sdk_sessions s ON s.id = p.session_db_id ORDER BY s.platform_source`).all()).toEqual([
+      { platform_source: 'claude', prompt_text: 'Original claude prompt' },
+      { platform_source: 'codex', prompt_text: 'Original codex prompt' },
+    ]);
+    expect(store.db.query(`SELECT count(*) AS n FROM user_prompts WHERE prompt_text = 'Original cursor prompt'`).get())
+      .toEqual({ n: 0 });
+  }, 30_000);
 });
