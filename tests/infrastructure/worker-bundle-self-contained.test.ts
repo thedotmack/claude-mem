@@ -60,7 +60,7 @@ function runCodexHookFromCache(scriptsToCopy: string[]) {
 
 describe('Worker bundle is self-contained', () => {
   it('runs a Codex hook from a plugin cache without node_modules', () => {
-    const hook = runCodexHookFromCache(['worker-service.cjs']);
+    const hook = runCodexHookFromCache(['worker-service.cjs', 'worker-dependencies.cjs']);
     expect(hook.stderr).toBe('');
     expect(hook.status).toBe(0);
     expect(JSON.parse(hook.stdout)).toEqual({ continue: true });

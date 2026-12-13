@@ -15,6 +15,7 @@ function fixture() {
   const write = (file: string, content: string) => { mkdirSync(path.dirname(file), {recursive: true}); writeFileSync(file, content); };
   for (const folder of [source, ...targets]) {
     write(path.join(folder, '.claude-plugin/plugin.json'), JSON.stringify({name: 'claude-mem', version: '13.34.2'}));
+    write(path.join(folder, 'scripts/worker-dependencies.cjs'), folder === source ? 'new worker-dependencies' : 'old worker-dependencies');
     write(path.join(folder, 'scripts/worker-service.cjs'), folder === source ? 'claude-mem-retrieved-data sourceFingerprint' : 'old worker');
     write(path.join(folder, 'scripts/mcp-server.cjs'), folder === source ? 'dumb_search save_memory' : 'old mcp');
     for (const file of ['hooks/hooks.json','hooks/codex-hooks.json','skills/mem-search/SKILL.md']) write(path.join(folder, file), folder === source ? 'new instructions' : 'old instructions');
