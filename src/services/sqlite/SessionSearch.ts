@@ -34,21 +34,35 @@ import { pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import type { DocKind } from '../vector/doc-kind.js';
+import { eventLoopSlices } from '../vector/event-loop-slices.js';
 
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
 type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
 
-/** Ascending row ids in one typed array: a scope can hold every row of a large store. */
-function compactScopeIds(rows: Iterable<{ id: number }>): { has(id: number): boolean } {
+// Records one read of a search scope covers. It takes about 1 ms, so a scope over
+// 735,000 records (0.2 s, or 0.5 s from a cold disk) can give other requests a turn.
+const SCOPE_IDS_PER_READ = 4_096;
+
+/**
+ * Ascending row ids in one typed array: a scope can hold every row of a large store.
+ * `read` returns the ids above `from`, up to and including `to`.
+ */
+async function compactScopeIds(
+  maxId: number, read: (from: number, to: number) => Iterable<{ id: number }>,
+): Promise<{ has(id: number): boolean }> {
   let ids = new Float64Array(256);
   let count = 0;
-  for (const { id } of rows) {
-    if (count === ids.length) {
-      const expanded = new Float64Array(count * 2);
-      expanded.set(ids);
-      ids = expanded;
+  const nextSlice = eventLoopSlices();
+  for (let from = 0; from < maxId; from += SCOPE_IDS_PER_READ) {
+    for (const { id } of read(from, from + SCOPE_IDS_PER_READ)) {
+      if (count === ids.length) {
+        const expanded = new Float64Array(count * 2);
+        expanded.set(ids);
+        ids = expanded;
+      }
+      ids[count++] = id;
     }
-    ids[count++] = id;
+    await nextSlice();
   }
   return {
     has(id) {
@@ -788,20 +802,19 @@ export class SessionSearch {
    * The rows a search by meaning may rank, by the same row predicates keyword
    * search applies. Undefined means every row of the kind.
    */
-  getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): { has(id: number): boolean } | undefined {
+  async getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Promise<{ has(id: number): boolean } | undefined> {
     const params: any[] = [];
-    const readScope = (sql: string) => compactScopeIds(
-      streamRows(this.db.query(sql), ...params) as Iterable<{ id: number }>,
-    );
+    const readScope = (table: string, id: string, from: string, where: string) => {
+      const statement = this.db.query(`SELECT ${id} FROM ${from} WHERE (${where}) AND ${id} > ? AND ${id} <= ? ORDER BY ${id}`);
+      const maxId = this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
+      return compactScopeIds(maxId, (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
+    };
     if (kind === 'prompt') {
       const conditions = this.promptFilterConditions(filters, params);
       this.addPromptScope(filters, conditions, params);
       if (filters.viewerSearch) conditions.push(VISIBLE_USER_PROMPT_SQL);
       if (conditions.length === 0) return undefined;
-      return readScope(`
-        SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
-        WHERE ${conditions.join(' AND ')} ORDER BY up.id
-      `);
+      return readScope('user_prompts', 'up.id', 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id', conditions.join(' AND '));
     }
 
     const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
@@ -809,7 +822,7 @@ export class SessionSearch {
     const where = this.buildFilterClause(scoped, params, alias);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
-    return readScope(`SELECT ${alias}.id FROM ${table} ${alias} WHERE ${where} ORDER BY ${alias}.id`);
+    return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
   }
 
   /**

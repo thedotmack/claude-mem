@@ -217,17 +217,19 @@ describe('semantic memory pagination', () => {
     });
   });
 
-  it('streams a compact scope and keeps matches beyond its first allocation', () => {
+  it('reads a compact scope in slices and keeps matches beyond its first allocation', async () => {
     fixture({ count: 260, observationsOnly: true });
+    store.db.run('UPDATE observations SET id = 20000 WHERE id = 260');
     const sqlite = new SessionSearch(store.db);
     const query = spyOn(store.db, 'query');
     try {
-      const ids = sqlite.getVectorScopeIds('observation', { project: 'auth-service' });
+      const ids = await sqlite.getVectorScopeIds('observation', { project: 'auth-service' });
       expect(ids).not.toBeInstanceOf(Set);
       expect(ids?.has(1)).toBe(true);
-      expect(ids?.has(260)).toBe(true);
+      expect(ids?.has(259)).toBe(true);
+      expect(ids?.has(20_000)).toBe(true);
       expect(ids?.has(261)).toBe(false);
-      expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY o.id'));
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('AND o.id > ? AND o.id <= ? ORDER BY o.id'));
     } finally {
       query.mockRestore();
     }

@@ -223,13 +223,13 @@ it('keeps the same owning-session requirements as the feed before ranking semant
   }
 });
 
-it('excludes orphaned summaries from the viewer semantic scope', () => {
+it('excludes orphaned summaries from the viewer semantic scope', async () => {
   seedRowsWithoutOwners();
   const search = new SessionSearch(store.db);
   const summaries = store.db.query<{ id: number }, []>('SELECT id FROM session_summaries ORDER BY id').all().map(row => row.id);
-  const scope = search.getVectorScopeIds('summary', { viewerSearch: true });
+  const scope = await search.getVectorScopeIds('summary', { viewerSearch: true });
   expect(summaries.filter(id => scope?.has(id))).toEqual(timelineRows().sessions.map(row => row.id).sort((a, b) => a - b));
-  expect(search.getVectorScopeIds('summary', {})).toBeUndefined();
+  expect(await search.getVectorScopeIds('summary', {})).toBeUndefined();
 });
 
 function managerWithObserverCandidates() {

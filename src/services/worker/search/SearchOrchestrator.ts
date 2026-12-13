@@ -157,7 +157,7 @@ export class SearchOrchestrator {
 
     const allowedIds = new Map<DocKind, { has(id: number): boolean }>();
     for (const kind of kinds) {
-      const ids = this.sessionSearch.getVectorScopeIds(kind, { ...scope, dateRange, ...observationFilters });
+      const ids = await this.sessionSearch.getVectorScopeIds(kind, { ...scope, dateRange, ...observationFilters });
       if (ids) allowedIds.set(kind, ids);
     }
     const votes = SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES;
@@ -168,7 +168,7 @@ export class SearchOrchestrator {
       : [];
     // Reading summaries by id takes no file filter, so that one is asked for again.
     if (files?.length && allowedIds.has('summary')) {
-      const current = this.sessionSearch.getVectorScopeIds('summary', { ...scope, dateRange, files });
+      const current = await this.sessionSearch.getVectorScopeIds('summary', { ...scope, dateRange, files });
       if (current) allowedIds.set('summary', current);
     }
     const ids: Record<DocKind, number[]> = { observation: [], summary: [], prompt: [] };
