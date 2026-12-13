@@ -176,6 +176,8 @@ export const AGENT_BROWSER_SETUP_HINT =
 export interface BrowserSetupDeps {
   /** e.g. http://127.0.0.1:37777 */
   workerBaseUrl: string;
+  /** Worker-only request headers. Never add these to the browser URL or log output. */
+  headers?: Record<string, string>;
   openBrowser: (url: string) => void;
   log: { info: (message: string) => void; warn: (message: string) => void };
   /** Install choices are collected before the memory/storage part of setup. */
@@ -199,11 +201,31 @@ export interface BrowserSetupOutcome {
   checkoutPaid: boolean;
 }
 
+/** Keep setup on this install's loopback port. A different worker URL
+ * (including a forwarded port) is not authority to send credentials here. */
+export function setupConnection(
+  port: number, configuredOrigin: string, auth: () => Record<string, string>,
+): Pick<BrowserSetupDeps, 'workerBaseUrl' | 'headers'> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local setup port');
+  const local = 'http://127.0.0.1:' + port;
+  // Preserve the configured loopback spelling for the exact-origin check.
+  const matches = [local, 'http://localhost:' + port, 'http://[::1]:' + port].includes(configuredOrigin);
+  return matches ? { workerBaseUrl: configuredOrigin, headers: auth() } : { workerBaseUrl: local };
+}
+
 export function setupPageUrl(workerBaseUrl: string): string {
   return `${workerBaseUrl}/?setup=1`;
 }
 
-async function workerResponseError(response: Response, action: string): Promise<Error> {
+async function workerResponseError(
+  response: Response, action: string, headers?: Record<string, string>,
+): Promise<Error> {
+  // An authenticated request may get a body echoing its headers. Never
+  // render that body in installer output or send it back as progress.
+  if (headers && Object.keys(headers).length) {
+    await response.body?.cancel().catch(() => {});
+    return new Error(`${action} (HTTP ${response.status}).`);
+  }
   const body = await response.text();
   let detail = body.trim();
   try {
@@ -231,11 +253,11 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
     const signal = AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await request(stateUrl, { cache: 'no-store', signal });
+      response = await request(stateUrl, { cache: 'no-store', signal, headers: deps.headers, redirect: 'manual' });
     } catch {
       return noteUnreachable();
     }
-    if (!response.ok) throw await workerResponseError(response, 'The worker refused the setup state');
+    if (!response.ok) throw await workerResponseError(response, 'The worker refused the setup state', deps.headers);
     try {
       const state = await response.json() as SetupStateView;
       unreachableNoted = false;
@@ -257,12 +279,12 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
   const report = async (stage: SetupInstallerStage, error: string | null = null, checkout?: Exclude<SetupCheckoutState, 'requested'>, deviceCode?: SetupDeviceCode | null): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/installer`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...deps.headers, 'Content-Type': 'application/json' }, redirect: 'manual',
       // Only a waiting checkout carries the code; paid and failed reports leave it out, which clears it.
       body: JSON.stringify(checkout ? { stage, error, checkout, ...(checkout === 'waiting' && deviceCode ? { deviceCode } : {}) } : { stage, error }),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) throw await workerResponseError(response, `The worker did not take the installer stage ${stage}`);
+    if (!response.ok) throw await workerResponseError(response, `The worker did not take the installer stage ${stage}`, deps.headers);
     // The report response has no data the installer needs.
     await response.body?.cancel().catch(() => {});
   };
@@ -270,11 +292,11 @@ export async function runBrowserSetup(deps: BrowserSetupDeps): Promise<BrowserSe
   const url = setupPageUrl(deps.workerBaseUrl);
   const reportInstall = async (status: SetupInstallStatus, error: string | null = null): Promise<void> => {
     const response = await request(`${deps.workerBaseUrl}/api/setup/install/installer`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { ...deps.headers, 'Content-Type': 'application/json' }, redirect: 'manual',
       body: JSON.stringify({ status, error, ...(status === 'waiting' ? { catalog: deps.install!.catalog } : {}) }),
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     });
-    if (!response.ok) throw await workerResponseError(response, 'The worker did not accept the installation progress');
+    if (!response.ok) throw await workerResponseError(response, 'The worker did not accept the installation progress', deps.headers);
     await response.body?.cancel().catch(() => {});
   };
   // Clear the previous run before exposing the page: opening it (or following the
@@ -445,12 +467,12 @@ export async function waitForBackgroundWorkToFinish(deps: Pick<BrowserSetupDeps,
     const signal = AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await request(`${deps.workerBaseUrl}/api/setup/state`, { cache: 'no-store', signal, ...headers });
+      response = await request(`${deps.workerBaseUrl}/api/setup/state`, { cache: 'no-store', signal, redirect: 'manual', ...headers });
     } catch (error) {
       if (signal.aborted) { await waitForSlowWorker(); continue; }
       throw readFailed(error);
     }
-    if (!response.ok) throw await workerResponseError(response, 'The worker refused the background work state');
+    if (!response.ok) throw await workerResponseError(response, 'The worker refused the background work state', deps.headers);
     let state: SetupStateView;
     try {
       state = await response.json() as SetupStateView;

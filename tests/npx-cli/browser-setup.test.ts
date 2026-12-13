@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { fileURLToPath } from 'node:url';
-import { AGENT_BROWSER_SETUP_HINT, runBrowserSetup, settingsChangesNeedingRestart, setupPageUrl, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish } from '../../src/npx-cli/install/browser-setup.js';
+import { AGENT_BROWSER_SETUP_HINT, runBrowserSetup, setupConnection, settingsChangesNeedingRestart, setupPageUrl, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish } from '../../src/npx-cli/install/browser-setup.js';
 import type { SetupStateView } from '../../src/shared/setup-state.js';
 import type { SetupInstallCatalog } from '../../src/shared/setup-install.js';
 
@@ -94,6 +94,70 @@ describe('runBrowserSetup', () => {
     agents: [{ id: 'codex-cli', label: 'Codex CLI', hint: '', detected: true }], skills: [], reinstall: false,
     defaults: { agents: ['codex-cli'], skills: [], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: false },
   };
+
+  it('binds authentication to the configured local worker and port', () => {
+    const auth = () => ({ 'x-claude-mem-token': 'fixture-value' });
+    for (const origin of ['http://127.0.0.1:4321', 'http://localhost:4321', 'http://[::1]:4321']) {
+      expect(setupConnection(4321, origin, auth)).toEqual({ workerBaseUrl: origin, headers: auth() });
+    }
+    for (const origin of ['http://127.0.0.1:5432', 'https://worker.example', 'http://127.0.0.1:4321/path']) {
+      const result = setupConnection(4321, origin, () => { throw new Error('unexpected auth read'); });
+      expect(result).toEqual({ workerBaseUrl: 'http://127.0.0.1:4321' });
+    }
+    for (const port of [0, 65536, NaN, 1.25]) expect(() => setupConnection(port, '', auth)).toThrow();
+  });
+
+  it('omits potentially reflected tokens when an authenticated request fails', async () => {
+    const logs: string[] = [];
+    const local = 'http://127.0.0.1:4321';
+    await expect(runBrowserSetup({
+      ...setupConnection(4321, local, () => ({ 'x-claude-mem-token': 'do-not-display' })),
+      openBrowser: url => logs.push(url),
+      log: { info: line => logs.push(line), warn: line => logs.push(line) },
+      fetch: (async () => Response.json({ message: 'Denied do-not-display' }, { status: 403 })) as typeof fetch,
+      applyChoice: async () => 'home-ready',
+    })).rejects.toThrow(/^The worker refused the setup state \(HTTP 403\)\.$/);
+    expect(logs.join(' ')).not.toContain('do-not-display');
+  });
+
+  for (const resume of [true, false]) it('authenticates setup reads and both progress paths, resume=' + resume, async () => {
+    const worker = fakeWorker({});
+    const local = 'http://127.0.0.1:4321';
+    const headers = { 'x-claude-mem-token': 'fixture-only' };
+    const paths = new Set<string>();
+    const opened: string[] = [];
+    const logs: string[] = [];
+    const choice = { branch: 'home', memoryBilling: 'existing', chosenAt: 'now' } as const;
+    if (resume) worker.set({ install: { catalog, status: 'installing', selection: catalog.defaults, error: null }, choice });
+    const transport = (async (url: string, init?: RequestInit) => {
+      const request = new Headers(init?.headers);
+      if (request.get('x-claude-mem-token') !== headers['x-claude-mem-token']) return new Response('denied', { status: 401 });
+      expect(init?.redirect).toBe('manual');
+      expect(new URL(url).origin).toBe(local);
+      expect(url).not.toContain('fixture-only');
+      expect(String(init?.body)).not.toContain('fixture-only');
+      if (init?.method === 'POST') expect(request.get('Content-Type')).toBe('application/json');
+      paths.add(new URL(url).pathname);
+      return worker.fetch(url, init);
+    }) as typeof globalThis.fetch;
+    let steps = 0;
+    await runBrowserSetup({
+      ...setupConnection(4321, local, () => headers), resume, fetch: transport,
+      openBrowser: url => opened.push(url), log: { info: m => logs.push(m), warn: m => logs.push(m) },
+      install: { catalog, apply: async () => {} }, applyChoice: async () => 'home-ready',
+      sleep: async () => {
+        if (++steps > 10) throw new Error('The worker did not reach completion');
+        const state = worker.get();
+        if (state.install?.status === 'waiting') {
+          worker.set({ install: { ...state.install, status: 'installing', selection: catalog.defaults } });
+        } else if (!state.choice) worker.set({ choice });
+        else worker.set({ status: 'complete' });
+      },
+    });
+    expect([...paths].sort()).toEqual(['/api/setup/install/installer', '/api/setup/installer', '/api/setup/state']);
+    expect(opened).toEqual(resume ? [] : [local + '/?setup=1']);
+    expect(logs.join(' ')).not.toContain('fixture-only');
+  });
 
   it('waits for browser install choices before applying memory configuration and retries only on a new submission', async () => {
     const worker = fakeWorker({});

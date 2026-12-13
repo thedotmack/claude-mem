@@ -17,7 +17,7 @@ import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { loadClaudeMemEnv, saveClaudeMemEnv } from '../../shared/EnvManager.js';
 import { ensureWorkerStarted, getLastWorkerBootFailure, type WorkerStartResult } from '../../services/worker-spawner.js';
 import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInstaller.js';
-import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
+import { clearPortCache, formatHostForUrl, getWorkerBaseUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
 import {
   ensureBun,
   ensureUv,
@@ -67,10 +67,16 @@ import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupSta
 import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
-import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
+import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, setupConnection, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
 
 function getSetting<K extends keyof SettingsDefaults>(key: K): SettingsDefaults[K] {
   return SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[key];
+}
+
+function localSetupConnection() {
+  const options = { readOnly: true };
+  return setupConnection(Number(getSetting('CLAUDE_MEM_WORKER_PORT')), getWorkerBaseUrl(options),
+    () => workerAuthHeaders(options));
 }
 
 const isInteractive = process.stdin.isTTY === true;
@@ -3831,7 +3837,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         throw new Error('The setup page needs the worker, which did not start. Run npx claude-mem doctor, then retry npx claude-mem install.');
       } else {
         browserOutcome = await runBrowserSetup({
-          workerBaseUrl: `http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}`,
+          ...localSetupConnection(),
           resume: resumeSetup,
           openBrowser,
           log,
@@ -4017,8 +4023,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
           message('Waiting for the worker to finish its setup work before it restarts...');
           // GET /api/setup/state takes the local API token when that mode is on (#5141).
           await waitForBackgroundWorkToFinish({
-            workerBaseUrl: `http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}`,
-            headers: workerAuthHeaders({ readOnly: true }),
+            ...localSetupConnection(),
             log: { info: message, warn: message },
           });
         }
