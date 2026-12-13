@@ -24,6 +24,10 @@ import {
 } from './EmbeddingService.js';
 import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
 
+// The pause is the batch time times the ratio, and only a slow machine reaches
+// this cap: a batch of 32 took 0.7 s (1.2 s at most) on an Apple laptop. It stays
+// well below the host's 5 minute idle exit, so a long backfill never reloads
+// the model between two batches.
 const MAX_BACKFILL_PAUSE_MS = 30_000;
 
 export class VectorIndexer {

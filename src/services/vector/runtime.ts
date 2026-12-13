@@ -68,7 +68,10 @@ async function installVectorRuntime(dir: string): Promise<void> {
   supervisor.assertCanSpawn('search runtime installer');
   const install = promisify(execFile)(process.execPath, ['install', '--frozen-lockfile', '--ignore-scripts'], {
     cwd: dir,
-    timeout: 120_000,
+    // The packages are 109 MB to download, 97 MB of it one file that a stopped
+    // install starts again from zero. Half an hour lets a 0.5 Mbit/s connection
+    // finish. Searches answer by keyword meanwhile, so this only ends a stuck install.
+    timeout: 30 * 60_000,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
     env: sanitizeEnv(compiled ? { ...process.env, BUN_BE_BUN: '1' } : process.env),

@@ -96,7 +96,7 @@ try {
   assert.equal(rows.length, watcher ? 1 : 3);
   // No keyword match can hide a missing semantic candidate through FTS fallback.
   assert.equal(search.searchObservations('deployment strategy', { project, platformSource: 'codex' }).length, 0);
-  assert.deepEqual(indexer.progress(), { indexed: expected, total: expected, running: false });
+  assert.deepEqual(indexer.progress(), { indexed: expected, quarantined: 0, total: expected, running: false });
   for (const row of rows) {
     const response = await fetch(`${baseUrl}/api/search?` + new URLSearchParams({
       query: 'deployment strategy', project, platformSource: row.platform_source, type: 'observations', format: 'json',

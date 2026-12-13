@@ -80,8 +80,14 @@ export function buildEmbeddingHostCommand(
   return ['nice', '-n', String(niceness), ...cmd];
 }
 
+// Time without any progress, not the time a request may take: the host reports
+// each downloaded chunk and every four text chunks. The longest silent step
+// measured is loading the model, under 1.5 s, so only a stuck host gets here.
 const HOST_REQUEST_TIMEOUT_MS = 180_000;
-// Leave room for the indexer's batch even while query callers are saturated.
+// Eight queries sent together during an indexing batch were all answered within
+// 32 ms, far inside the 2.5 s a search waits. A ninth gets keyword results
+// instead of joining a queue. Documents have their own slot, because there is
+// one indexer and full query slots must not stop it.
 const REQUEST_LIMITS = { embedQuery: 8, embedDocuments: 1 } satisfies Record<EmbeddingHostInput['type'], number>;
 
 export class EmbeddingHostError extends Error {
@@ -355,6 +361,8 @@ export class EmbeddingService {
   }
 
   private scheduleIdle(): void {
+    // A loaded host holds 360 to 700 MB, and loading it again costs a search about
+    // 1.4 s. Five minutes spans the searches of one working session.
     this.idleTimer = setTimeout(() => {
       if (this.pending.size > 0) return;
       const retired = this.retireHost();

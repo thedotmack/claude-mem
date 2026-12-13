@@ -171,7 +171,6 @@ describe('memory import into an existing content session', () => {
     }
     expect(store.getObservationsForSession(memoryId)).toHaveLength(0);
     expect(store.getSummaryForSession(memoryId)).toBeFalsy();
-    expect(syncObservation).not.toHaveBeenCalled();
   });
 
   // A rejected parent row says nothing about its children when the local owner

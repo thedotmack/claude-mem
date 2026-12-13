@@ -97,8 +97,8 @@ describe('DatabaseManager reads cloud sync from the settings claude-mem actually
   it('indexes a saved observation through DatabaseManager when meaning search is enabled', async () => {
     const prior = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
     process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'true';
-    const embed = spyOn(EmbeddingService.prototype, 'embedDocuments')
-      .mockImplementation(async texts => texts.map(() => [Float32Array.of(1)]));
+    const embed = spyOn(EmbeddingService.prototype, 'embedDocumentBatch')
+      .mockImplementation(async texts => texts.map(() => ({ vectors: [Float32Array.of(1)] })));
     try {
       manager = new DatabaseManager();
       await manager.initialize();

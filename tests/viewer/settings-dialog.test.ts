@@ -56,7 +56,6 @@ const NOTE = (shortening: PreviewShortening) => `${ESC}[0m\n\n${previewTruncatio
 it('translates the search switch, its worker states and index progress in every settings catalog', () => {
   const keys = [
     'Search by meaning',
-    'Restart the worker after saving to apply this setting.',
     '{indexed} of {total} records indexed',
     'Search status could not be loaded',
     ...Object.values(MEANING_SEARCH_STATE_WORDS),
@@ -67,10 +66,10 @@ it('translates the search switch, its worker states and index progress in every 
 });
 
 it('renders meaning search status without nested conditional expressions', () => {
-  const file = 'src/ui/viewer/components/ContextSettingsModal.tsx';
+  const file = 'src/ui/viewer/components/SettingsSearchStatus.tsx';
   const source = ts.createSourceFile(file, readFileSync(join(REPO, file), 'utf8'), ts.ScriptTarget.Latest, true);
   const statusLine = source.statements.find(node =>
-    ts.isFunctionDeclaration(node) && node.name?.text === 'MeaningSearchStatusLine');
+    ts.isFunctionDeclaration(node) && node.name?.text === 'SettingsSearchStatus');
   expect(statusLine).toBeDefined();
   function check(node: ts.Node, insideConditional = false): void {
     const isConditional = ts.isConditionalExpression(node);

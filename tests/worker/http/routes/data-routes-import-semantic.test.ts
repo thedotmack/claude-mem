@@ -42,6 +42,8 @@ describe('HTTP imports enter the semantic index', () => {
         return texts.map(() => [new Float32Array([1])]);
       },
     }, 'multilingual-e5-small', { debounceMs: 0 });
+    // Imports are indexed as they arrive once a first search has started the index.
+    indexer.start();
     const app = express();
     app.use(express.json());
     new DataRoutes({} as any, { getSessionStore: () => store } as any,

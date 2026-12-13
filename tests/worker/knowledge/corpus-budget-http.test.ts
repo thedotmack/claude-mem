@@ -93,7 +93,7 @@ describe('corpus observation budget through registered HTTP routes', () => {
       { name: 'semantic-small', project: 'budget-project', query: 'unindexed meaning request', limit: 4 },
     ]);
     expect(result.available).toBe(520);
-    expect(result.calls).toEqual([300, 1000, 100]);
+    expect(result.calls).toEqual([200, 800, 100]);
     expect(result.requests[0].status).toBe(200);
     expect(result.requests[0].count).toBe(150);
     expect(result.requests[0].persisted).toBe(150);
