@@ -108,6 +108,10 @@ export class SearchManager {
     return this.vectorSearch?.status() ?? { state: 'off', indexed: 0, total: 0, model: null };
   }
 
+  async warmMeaningSearchStatus(): Promise<void> {
+    await this.vectorSearch?.warm?.();
+  }
+
   startMeaningSearchBackfill(): MeaningSearchStatus {
     this.vectorSearch?.startBackfill?.();
     return this.getMeaningSearchStatus();

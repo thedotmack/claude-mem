@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { DOC_KINDS, type DocKind } from '../vector/doc-kind.js';
+import { eventLoopSlices } from '../vector/event-loop-slices.js';
 import { quantizeInt8 } from '../vector/quantize.js';
 import {
   SEARCH_DOCUMENT_FIELDS,
@@ -23,8 +24,8 @@ type DocumentRow = { id: number } & SearchDocumentFields<DocKind>;
 // invalidates only the ID range that contains the rows it changed.
 const PAGE_SHIFT = 8;
 const PAGE_SIZE = 1 << PAGE_SHIFT;
-interface SearchIndexPage { kind: DocKind; page: number; documents: number; vectors: number }
-export type SearchIndexPages<T> = Map<string, { revision: number; value: T }>;
+export interface SearchIndexPage { kind: DocKind; page: number; documents: number; vectors: number }
+export type SearchIndexPages<T> = Map<string, { kind: DocKind; page: number; revision: number; value: T }>;
 
 export interface SearchDocument {
   kind: DocKind;
@@ -218,41 +219,25 @@ export function readSearchDocument(db: Database, kind: DocKind, id: number): Sea
   return text ? { kind, id, text, textHash: textHash(text) } : null;
 }
 
-/** The IDs of each kind one backfill pass has already read, as one unbroken range. */
-export type ReadDocumentRanges = Record<DocKind, { oldest: number; newest: number }>;
-
-/** Empty ranges that start at the newest saved ID, so a pass can tell new records from its backlog. */
-export function startDocumentRanges(db: Database): ReadDocumentRanges {
-  return Object.fromEntries(DOC_KINDS.map(kind => {
-    const newest = db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${SEARCH_DOCUMENTS[kind].table}`).get()?.id ?? 0;
-    return [kind, { oldest: newest + 1, newest }];
-  })) as ReadDocumentRanges;
-}
-
-/**
- * Newest first, because a large backlog takes hours and people mostly search for
- * recent work. Records of any kind saved since the pass began come before the
- * backlog. They are read upwards, which keeps each range unbroken.
- */
+/** Newest first, within one page of records when `page` is given. */
 export function listDocumentsMissingVectors(
-  db: Database, model: string, limit: number, read: ReadDocumentRanges = startDocumentRanges(db),
+  db: Database, model: string, limit: number, page?: Pick<SearchIndexPage, 'kind' | 'page'>,
 ): SearchDocument[] {
   const missing: SearchDocument[] = [];
-  const collect = (kind: DocKind, range: 'newer' | 'older', bound: number) => {
-    if (missing.length >= limit) return;
+  const bounds = page ? [page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE] : [];
+  for (const kind of page ? [page.kind] : DOC_KINDS) {
+    if (missing.length >= limit) break;
     const { table, render } = SEARCH_DOCUMENTS[kind];
-    const rows = db.query<DocumentRow, [number, DocKind, string, DocKind, string, number]>(`
+    const rows = db.query<DocumentRow, [DocKind, string, DocKind, string, ...number[]]>(`
       SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} d
-      WHERE id ${range === 'newer' ? '>' : '<'} ? AND NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND (${hasSearchText(kind)})
-      ORDER BY id ${range === 'newer' ? 'ASC' : 'DESC'} LIMIT ?
-    `).all(bound, kind, model, kind, model, limit - missing.length);
+      WHERE NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND (${hasSearchText(kind)}) ${page ? 'AND id >= ? AND id < ?' : ''}
+      ORDER BY id DESC LIMIT ?
+    `).all(kind, model, kind, model, ...bounds, limit - missing.length);
     for (const row of rows) {
       const text = render(row);
       missing.push({ kind, id: row.id, text, textHash: textHash(text) });
     }
-  };
-  for (const kind of DOC_KINDS) collect(kind, 'newer', read[kind].newest);
-  for (const kind of DOC_KINDS) collect(kind, 'older', read[kind].oldest);
+  }
   return missing;
 }
 
@@ -284,17 +269,41 @@ export function countIndexed(
   return counts;
 }
 
+function readSearchIndexPages(db: Database): SearchIndexPage[] {
+  return db.query<SearchIndexPage, []>('SELECT * FROM search_index_pages').all();
+}
+
+/**
+ * Load the pages that are new or changed, and let other work run in between.
+ * A first read of 200,000 records would otherwise hold every request for about
+ * 0.3 s. Call refreshSearchIndexPages afterwards: it then loads only pages that
+ * changed meanwhile.
+ */
+export async function warmSearchIndexPages<T>(
+  db: Database, pages: SearchIndexPages<T>, revision: (page: SearchIndexPage) => number,
+  load: (page: SearchIndexPage) => T, stopped: () => boolean = () => false,
+): Promise<void> {
+  const changed = readSearchIndexPages(db)
+    .filter(page => pages.get(`${page.kind}:${page.page}`)?.revision !== revision(page));
+  const nextSlice = eventLoopSlices();
+  for (const page of changed) {
+    if (stopped()) return;
+    pages.set(`${page.kind}:${page.page}`, { kind: page.kind, page: page.page, revision: revision(page), value: load(page) });
+    await nextSlice();
+  }
+}
+
 /** Call inside the same read transaction as the aggregate revision check. */
 export function refreshSearchIndexPages<T>(
   db: Database, previous: SearchIndexPages<T>, revision: (page: SearchIndexPage) => number,
   load: (page: SearchIndexPage) => T,
 ): SearchIndexPages<T> {
   const next: SearchIndexPages<T> = new Map();
-  for (const page of db.query<SearchIndexPage, []>('SELECT * FROM search_index_pages').all()) {
+  for (const page of readSearchIndexPages(db)) {
     const key = `${page.kind}:${page.page}`;
     const cached = previous.get(key);
     const version = revision(page);
-    next.set(key, cached?.revision === version ? cached : { revision: version, value: load(page) });
+    next.set(key, cached?.revision === version ? cached : { kind: page.kind, page: page.page, revision: version, value: load(page) });
   }
   return next;
 }
@@ -360,7 +369,21 @@ export function loadVectorMatrix(db: Database, model: string, page?: SearchIndex
   })();
 }
 
-export function deleteVectorsForOtherModels(db: Database, model: string): number {
-  db.query('DELETE FROM search_vector_failures WHERE model <> ?').run(model);
-  return db.query('DELETE FROM search_vectors WHERE model <> ?').run(model).changes;
+/** By page, because one statement over 200,000 vectors held the event loop for 4.7 s. */
+export function deleteVectorsForOtherModels(db: Database, model: string, page: Pick<SearchIndexPage, 'kind' | 'page'>): number {
+  let deleted = 0;
+  const where = 'WHERE doc_kind = ? AND doc_id >= ? AND doc_id < ? AND model <> ?';
+  const bounds = [page.kind, page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE, model] as const;
+  for (const table of ['search_vector_failures', 'search_vectors']) {
+    // Look first: a delete takes the write lock even when it finds nothing.
+    if (db.query(`SELECT 1 FROM ${table} ${where} LIMIT 1`).get(...bounds)) {
+      deleted += db.query(`DELETE FROM ${table} ${where}`).run(...bounds).changes;
+    }
+  }
+  return deleted;
+}
+
+/** Give every quarantined document another try. */
+export function clearQuarantinedDocuments(db: Database, model: string): void {
+  db.query('DELETE FROM search_vector_failures WHERE model = ?').run(model);
 }

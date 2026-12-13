@@ -3,6 +3,7 @@ import type { VectorCache } from '../../../vector/VectorCache.js';
 import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
 import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
 import type { MeaningSearchStatus } from '../../../../ui/meaning-search-state.js';
+import { eventLoopSlices } from '../../../vector/event-loop-slices.js';
 import { scoreQuantized } from '../../../vector/quantize.js';
 import { logger } from '../../../../utils/logger.js';
 import { MeaningSearchUnavailableError } from '../errors.js';
@@ -31,6 +32,8 @@ export interface VectorSearchSource {
   /** Return up to k ranked hits for each requested kind. `deadlineMs` (epoch) can only shorten the wait for the model. */
   searchByMeaning(query: string, scope: VectorSearchScope, k: number, deadlineMs?: number): Promise<VectorSearchHit[]>;
   status(): MeaningSearchStatus;
+  /** Read the index in slices, so that the status() or search after it does not hold other requests. */
+  warm?(): Promise<void>;
   /** Which of these records the index holds. */
   indexedIds(kind: DocKind, ids: number[]): Set<number>;
   startBackfill?(): void;
@@ -45,12 +48,16 @@ export class VectorSearchStrategy implements VectorSearchSource {
     embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
     indexer: Pick<VectorIndexer, 'observeChanges' | 'unavailableReason'>
       & { progress(): { indexed: number; total: number; running: boolean; quarantined?: number } }
-      & Partial<Pick<VectorIndexer, 'start'>>;
+      & Partial<Pick<VectorIndexer, 'start' | 'warm'>>;
     timeoutMs?: number;
   }) {
     options.embeddings.onStateChange(state => {
       if (state !== 'ready') options.cache.drop();
     });
+  }
+
+  async warm(): Promise<void> {
+    await this.options.indexer.warm?.();
   }
 
   startBackfill(): void {
@@ -127,7 +134,9 @@ export class VectorSearchStrategy implements VectorSearchSource {
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
     this.readIndex(() => this.options.indexer.observeChanges());
     this.assertIndexAvailable();
-    const vector = await this.embedWithinBudget(query, deadlineMs);
+    const [vector] = await Promise.all([
+      this.embedWithinBudget(query, deadlineMs), this.warmIndex(),
+    ]);
     this.assertIndexAvailable();
     const matrices = this.readIndex(() => this.options.cache.snapshot());
 
@@ -137,7 +146,10 @@ export class VectorSearchStrategy implements VectorSearchSource {
     }));
     const compareHits = (a: VectorSearchHit, b: VectorSearchHit) => b.similarity - a.similarity || b.id - a.id;
     const kinds = new Set(scope.kinds);
+    // Scoring 735,000 records takes about 0.3 s, too long to hold a waiting hook.
+    const nextSlice = eventLoopSlices();
     for (const matrix of matrices) {
+      await nextSlice();
       if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
       let i = 0;
       // Chunks for the same document are adjacent in the matrix.
@@ -176,13 +188,25 @@ export class VectorSearchStrategy implements VectorSearchSource {
     if (reason) throw new MeaningSearchUnavailableError(reason);
   }
 
+  private async warmIndex(): Promise<void> {
+    try {
+      await Promise.all([this.options.cache.warm(), this.options.indexer.warm?.()]);
+    } catch (error) {
+      this.throwUnreadableIndex(error);
+    }
+  }
+
   private readIndex<T>(read: () => T): T {
     try {
       return read();
     } catch (error) {
-      const cause = error instanceof Error ? error : new Error(String(error));
-      logger.warn('SEARCH', 'Could not read the search vector index', {}, cause);
-      throw new MeaningSearchUnavailableError(`Could not read the search vector index: ${cause.message}`);
+      return this.throwUnreadableIndex(error);
     }
+  }
+
+  private throwUnreadableIndex(error: unknown): never {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    logger.warn('SEARCH', 'Could not read the search vector index', {}, cause);
+    throw new MeaningSearchUnavailableError(`Could not read the search vector index: ${cause.message}`);
   }
 }

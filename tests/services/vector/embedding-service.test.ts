@@ -114,21 +114,62 @@ it('reaps a live host that misses its processing deadline and rejects all reques
   expect(settled).toEqual(Array(2).fill({ status: 'rejected', reason: expect.objectContaining({ name: 'EmbeddingHostError', message }) }));
   await host.exited;
   expect(getSupervisor().getRegistry().getAll().some(record => record.pid === host.pid)).toBe(false);
-  await expect(embeddings.embedQuery('2')).rejects.toThrow(message);
-  expect(states).toEqual(['unavailable']);
-  expect(hosts).toHaveLength(1);
+  expect(states).toEqual(['standby']);
+  expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
+  expect(hosts).toHaveLength(2);
 });
 
-it('rejects all pending calls on a crash and reports unavailable once', async () => {
+it('restarts once after a loaded host stops, then backs off for LOAD_RETRY_MS', async () => {
   const embeddings = setup();
+  let now = Date.now();
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
   const states: MeaningSearchState[] = [];
   embeddings.onStateChange(state => states.push(state));
-  const results = await Promise.allSettled([embeddings.embedQuery('hang'), embeddings.embedQuery('crash')]);
-  expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: expect.any(EmbeddingHostError) }));
-  expect(embeddings.unavailableReason()).toBe('Embedding host exited with code 17');
-  await expect(embeddings.embedQuery('2')).rejects.toThrow('Embedding host exited with code 17');
-  expect(states).toEqual(['loading', 'unavailable']);
-  expect(hosts).toHaveLength(1);
+  try {
+    await embeddings.embedQuery('2');
+    const results = await Promise.allSettled([embeddings.embedQuery('hang'), embeddings.embedQuery('crash')]);
+    expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: expect.any(EmbeddingHostError) }));
+    expect(embeddings.unavailableReason()).toBeUndefined();
+    expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
+    expect(hosts).toHaveLength(2);
+
+    await expect(embeddings.embedQuery('crash')).rejects.toThrow('exited with code 17');
+    expect(embeddings.unavailableReason()).toBe('Embedding host exited with code 17');
+    await expect(embeddings.embedQuery('2')).rejects.toThrow('exited with code 17');
+    expect(hosts).toHaveLength(2);
+    expect(states).toEqual(['loading', 'ready', 'standby', 'loading', 'ready', 'unavailable']);
+
+    now += LOAD_RETRY_MS;
+    expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
+    expect(hosts).toHaveLength(3);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('answers the next search after a loaded host is killed while idle', async () => {
+  const embeddings = setup();
+  await embeddings.embedQuery('2');
+  hosts[0].kill('SIGKILL');
+  await hosts[0].exited;
+  await Bun.sleep(0);
+  expect(embeddings.state()).toBe('standby');
+  expect(await embeddings.embedQuery('3')).toEqual(Float32Array.of(3));
+});
+
+it('starts the real host without a console window on Windows', async () => {
+  let options: { windowsHide?: boolean } | undefined;
+  const spawn = spyOn(Bun, 'spawn').mockImplementation(((_command: string[], given: typeof options) => {
+    options = given;
+    throw new Error('not started in this test');
+  }) as unknown as typeof Bun.spawn);
+  try {
+    service = new EmbeddingService({ model: 'multilingual-e5-small', niceness: 0, ensureRuntime: async () => ({ ok: true, dir: import.meta.dir }) });
+    await expect(service.embedQuery('2')).rejects.toThrow('not started in this test');
+    expect(options?.windowsHide).toBe(true);
+  } finally {
+    spawn.mockRestore();
+  }
 });
 
 it('starts a replacement host only on demand after LOAD_RETRY_MS', async () => {

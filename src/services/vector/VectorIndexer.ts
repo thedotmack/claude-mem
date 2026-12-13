@@ -1,12 +1,13 @@
 import type { Database } from 'bun:sqlite';
 import {
   countIndexed,
+  clearQuarantinedDocuments,
   deleteVectorsForOtherModels,
   listDocumentsMissingVectors,
-  startDocumentRanges,
   quarantineSearchDocument,
   readSearchDocument,
   refreshSearchIndexPages,
+  warmSearchIndexPages,
   searchIndexRevisions,
   writeDocumentVectors,
   type SearchDocument,
@@ -14,6 +15,8 @@ import {
 } from '../sqlite/search-vectors.js';
 import { logger } from '../../utils/logger.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
+import { DOC_KINDS, type DocKind } from './doc-kind.js';
+import { eventLoopSlices } from './event-loop-slices.js';
 import type { EmbeddingHostDocumentOutcome } from './embedding-host.js';
 import {
   DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO,
@@ -31,6 +34,14 @@ import { LOAD_RETRY_MS, WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName 
 // the model between two batches.
 const MAX_BACKFILL_PAUSE_MS = 30_000;
 
+const pageRevision = (page: { documents: number; vectors: number }) => page.documents + page.vectors;
+
+function failureReason(outcome: EmbeddingHostDocumentOutcome | undefined): string | undefined {
+  if (!outcome) return 'The search model returned an incomplete document batch';
+  if ('error' in outcome) return outcome.error;
+  return outcome.vectors.length === 0 ? 'The search model returned no vectors for a non-empty document' : undefined;
+}
+
 export class VectorIndexer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private pauseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -42,6 +53,7 @@ export class VectorIndexer {
   private counts: { documents: number; vectors: number; indexed: number; quarantined: number; total: number } | undefined;
   private countPages: SearchIndexPages<{ indexed: number; quarantined: number; total: number }> = new Map();
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
+  private otherModelsDeleted = false;
   private readonly batchSize: number;
   private readonly debounceMs: number;
   private readonly pauseRatio: number;
@@ -63,8 +75,9 @@ export class VectorIndexer {
     this.activated = true;
     // An explicit backfill request clears a prior transient storage failure
     // immediately so recovery (e.g. after freeing disk space) does not wait
-    // for retryMs or a worker restart.
+    // for retryMs or a worker restart. Quarantined records get another try too.
     this.failure = undefined;
+    clearQuarantinedDocuments(this.db, this.model);
     this.schedule(0);
   }
 
@@ -78,8 +91,7 @@ export class VectorIndexer {
     const { indexed, quarantined, total } = this.db.transaction(() => {
       const revisions = searchIndexRevisions(this.db);
       if (this.counts?.documents === revisions.documents && this.counts.vectors === revisions.vectors) return this.counts;
-      this.countPages = refreshSearchIndexPages(this.db, this.countPages, page => page.documents + page.vectors,
-        page => countIndexed(this.db, this.model, page));
+      this.refreshCountPages();
       const counts = { ...revisions, indexed: 0, quarantined: 0, total: 0 };
       for (const { value } of this.countPages.values()) {
         counts.indexed += value.indexed;
@@ -142,28 +154,58 @@ export class VectorIndexer {
     this.timer.unref();
   }
 
+  /** Count the index in slices, so that the progress() after it is short. */
+  async warm(): Promise<void> {
+    const pages = this.countPages;
+    await warmSearchIndexPages(this.db, pages, pageRevision, page => countIndexed(this.db, this.model, page),
+      () => this.stopped || this.countPages !== pages);
+  }
+
+  /**
+   * Records without a vector, from the newest pages first: a large backlog takes
+   * hours, and people mostly search for recent work. The newest page of each kind
+   * also holds whatever was saved meanwhile. Only pages that changed are read
+   * again, so one save does not read every record.
+   */
+  private nextBatch(): { batch: SearchDocument[]; revisions: ReturnType<typeof searchIndexRevisions> } {
+    return this.db.transaction(() => {
+      const revisions = searchIndexRevisions(this.db);
+      this.refreshCountPages();
+      const pages = [...this.countPages.values()];
+      const newest = new Map<DocKind, number>();
+      for (const { kind, page } of pages) newest.set(kind, Math.max(newest.get(kind) ?? page, page));
+      const age = ({ kind, page }: { kind: DocKind; page: number }) => newest.get(kind)! - page;
+      const incomplete = pages.filter(({ value }) => value.indexed + value.quarantined < value.total)
+        .sort((a, b) => age(a) - age(b) || DOC_KINDS.indexOf(a.kind) - DOC_KINDS.indexOf(b.kind));
+      const batch: SearchDocument[] = [];
+      for (const page of incomplete) {
+        if (batch.length >= this.batchSize) break;
+        batch.push(...listDocumentsMissingVectors(this.db, this.model, this.batchSize - batch.length, page));
+      }
+      return { batch, revisions };
+    })();
+  }
+
+  private refreshCountPages(): void {
+    this.countPages = refreshSearchIndexPages(this.db, this.countPages, pageRevision, page => countIndexed(this.db, this.model, page));
+  }
+
   private async backfill(): Promise<void> {
-    let read = startDocumentRanges(this.db);
-    let foundAny = false;
     while (!this.stopped) {
-      const { batch, revisions } = this.db.transaction(() => ({
-        revisions: searchIndexRevisions(this.db),
-        batch: listDocumentsMissingVectors(this.db, this.model, this.batchSize, read),
-      }))();
+      await this.warm();
+      if (this.stopped) return;
+      const { batch, revisions } = this.nextBatch();
       if (batch.length === 0) {
-        // Recheck every ID once at the end of the pass. A write could have
-        // changed a document while the host was embedding other rows.
-        if (foundAny) {
-          foundAny = false;
-          read = startDocumentRanges(this.db);
-          continue;
-        }
-        deleteVectorsForOtherModels(this.db, this.model);
+        await this.deleteOtherModels();
         this.completed = revisions;
         return;
       }
       const embedStartedAt = Date.now();
-      const outcomes = await this.embedBatch(batch);
+      const outcomes = await this.embed(batch.map(doc => doc.text));
+      for (const [i, doc] of batch.entries()) {
+        if (this.stopped) return;
+        if (failureReason(outcomes[i])) outcomes[i] = await this.embedAlone(doc);
+      }
       const embedElapsedMs = Date.now() - embedStartedAt;
       if (this.stopped) return;
       this.db.transaction(() => {
@@ -171,29 +213,16 @@ export class VectorIndexer {
           // The text may have changed or been deleted during the async embed.
           // Check under the same write lock as the insert, including across DB connections.
           if (readSearchDocument(this.db, doc.kind, doc.id)?.textHash !== doc.textHash) return;
-          const outcome = outcomes[i];
-          if (!outcome || 'error' in outcome || outcome.vectors.length === 0) {
-            const reason = !outcome
-              ? 'The search model returned an incomplete document batch'
-              : 'error' in outcome
-                ? outcome.error
-                : 'The search model returned no vectors for a non-empty document';
+          const outcome = outcomes[i]!;
+          const reason = failureReason(outcome);
+          if (reason) {
             quarantineSearchDocument(this.db, doc.kind, doc.id, this.model, doc.textHash, reason);
-            logger.warn('SEARCH', 'Quarantined document after embedding failure', {
-              kind: doc.kind,
-              id: doc.id,
-              reason,
-            });
-            return;
+            logger.warn('SEARCH', 'Quarantined document after embedding failure', { kind: doc.kind, id: doc.id, reason });
+          } else {
+            writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, (outcome as { vectors: Float32Array[] }).vectors);
           }
-          writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, outcome.vectors);
         });
       }).immediate();
-      foundAny = true;
-      for (const { kind, id } of batch) {
-        read[kind].oldest = Math.min(read[kind].oldest, id);
-        read[kind].newest = Math.max(read[kind].newest, id);
-      }
       const pauseMs = this.pauseRatio > 0
         ? Math.min(MAX_BACKFILL_PAUSE_MS, Math.round(embedElapsedMs * this.pauseRatio))
         : 0;
@@ -207,63 +236,48 @@ export class VectorIndexer {
     }
   }
 
-  private async embedBatch(batch: SearchDocument[]): Promise<EmbeddingHostDocumentOutcome[]> {
-    const texts = batch.map(doc => doc.text);
-    if (this.embeddings.embedDocumentBatch) {
-      try {
-        return await this.embeddings.embedDocumentBatch(texts);
-      } catch (error) {
-        if (this.stopped || !this.embeddings.retryAfterInferenceFailure?.()) throw error;
-        return this.embedOneByOne(batch);
-      }
+  /** Vectors of another model can only be left from an earlier worker, so look once. */
+  private async deleteOtherModels(): Promise<void> {
+    if (this.otherModelsDeleted) return;
+    const nextSlice = eventLoopSlices();
+    for (const page of [...this.countPages.values()]) {
+      if (this.stopped) return;
+      deleteVectorsForOtherModels(this.db, this.model, page);
+      await nextSlice();
     }
+    this.otherModelsDeleted = true;
+  }
+
+  private async requestOutcomes(texts: string[]): Promise<EmbeddingHostDocumentOutcome[]> {
+    if (this.embeddings.embedDocumentBatch) return this.embeddings.embedDocumentBatch(texts);
+    const vectors = await this.embeddings.embedDocuments(texts);
+    return texts.map((_, i) => ({ vectors: vectors[i] ?? [] }));
+  }
+
+  /** One outcome for each text. A host that stopped during the batch leaves an error for every text in it. */
+  private async embed(texts: string[]): Promise<EmbeddingHostDocumentOutcome[]> {
     try {
-      const vectors = await this.embeddings.embedDocuments(texts);
-      if (vectors.length !== batch.length) {
-        return batch.map((_, i) => (vectors[i] ? { vectors: vectors[i] } : { error: 'The search model returned an incomplete document batch' }));
-      }
-      return vectors.map(chunks => ({ vectors: chunks }));
+      return await this.requestOutcomes(texts);
     } catch (error) {
-      if (error instanceof EmbeddingHostError) throw error;
-      if (batch.length === 1) {
-        return [{ error: error instanceof Error ? error.message : String(error) }];
-      }
-      // Isolate poison documents individually when a batch call throws a non-host error.
-      const outcomes: EmbeddingHostDocumentOutcome[] = [];
-      for (const doc of batch) {
-        if (this.stopped) return outcomes;
-        try {
-          const [chunks] = await this.embeddings.embedDocuments([doc.text]);
-          outcomes.push(chunks ? { vectors: chunks } : { error: 'The search model returned no vectors for a non-empty document' });
-        } catch (docError) {
-          if (docError instanceof EmbeddingHostError) throw docError;
-          outcomes.push({ error: docError instanceof Error ? docError.message : String(docError) });
-        }
-      }
-      return outcomes;
+      if (this.stopped || (error instanceof EmbeddingHostError && !this.embeddings.retryAfterInferenceFailure?.(error))) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      return texts.map(() => ({ error: error instanceof EmbeddingHostError ? `The search model host stopped on this document: ${reason}` : reason }));
     }
   }
 
   /**
-   * A document in this batch may have crashed or hung the host. Embed each one
-   * alone. When one stops the host again, quarantine it only if the host then
-   * embeds a plain word: a host that fails on any text is broken, and blaming
-   * the document would quarantine the whole index.
+   * Try a document that failed in its batch on its own. It is to blame only if
+   * the model then still embeds a plain word. A model that fails on any text has
+   * a problem of its own, perhaps a temporary one, and blaming the documents
+   * would quarantine the whole index.
    */
-  private async embedOneByOne(batch: SearchDocument[]): Promise<EmbeddingHostDocumentOutcome[]> {
-    const embed = async (text: string) => (await this.embeddings.embedDocumentBatch!([text]))[0]!;
-    const outcomes: EmbeddingHostDocumentOutcome[] = [];
-    for (const doc of batch) {
-      if (this.stopped) return outcomes;
-      try {
-        outcomes.push(await embed(doc.text));
-      } catch (error) {
-        if (this.stopped || !this.embeddings.retryAfterInferenceFailure?.()) throw error;
-        await embed('memory');
-        outcomes.push({ error: `The search model host stopped on this document: ${error instanceof Error ? error.message : String(error)}` });
-      }
-    }
-    return outcomes;
+  private async embedAlone(doc: SearchDocument): Promise<EmbeddingHostDocumentOutcome> {
+    const [outcome] = await this.embed([doc.text]);
+    if (this.stopped || !failureReason(outcome)) return outcome!;
+    const [control] = await this.requestOutcomes(['memory']);
+    const reason = failureReason(control);
+    if (reason) throw new Error(`The search model could not embed any text: ${reason}`);
+    return { error: failureReason(outcome)! };
   }
 
   private async sleepForBackfill(ms: number): Promise<void> {

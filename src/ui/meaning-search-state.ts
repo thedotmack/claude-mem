@@ -6,6 +6,7 @@ export const MEANING_SEARCH_STATES = ['off', 'standby', 'installing', 'loading',
  * standby → installing → loading → ready → standby (idle)
  * standby ─────────────→ loading (runtime already installed)
  * ready → loading (backfill) → ready
+ * ready / loading → standby (the first stop of a loaded host; the next demand starts another)
  * standby / installing / loading / ready → unavailable (model or index failure)
  * unavailable → standby (next demand after a host failure expires)
  * unavailable → current model state (a busy index write has cleared)

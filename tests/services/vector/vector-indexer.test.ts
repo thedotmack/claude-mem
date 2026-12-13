@@ -108,25 +108,110 @@ it('resumes indexing on demand when the embedding host failure expires', async (
   expect(attempts).toBe(2);
 });
 
-it('indexes newest first, and records of any kind saved meanwhile before the backlog', async () => {
+it('indexes newest first, and takes records of any kind saved meanwhile before the backlog', async () => {
   store.db.run("UPDATE sdk_sessions SET user_prompt = '' WHERE id = ?", [session]);
-  for (const title of ['1', '2', '3', '4', '5']) seedObservation(title, '');
+  // 600 records fill more than two pages of the index.
+  store.db.transaction(() => { for (let n = 1; n <= 600; n++) seedObservation(`old ${n}`, ''); })();
   const embeddings = fakeEmbeddings();
   indexer = new VectorIndexer(store.db, {
     async embedDocuments(texts) {
       const vectors = await embeddings.embedDocuments(texts);
-      if (embeddings.seen.length === 2) {
-        seedObservation('new A', '');
-        seedObservation('new B', '');
-        seedObservation('new C', '');
+      if (embeddings.seen.length === 32) {
+        seedObservation('new', '');
         store.saveUserPrompt('content', 1, 'new prompt', session);
       }
       return vectors;
     },
-  }, model, { batchSize: 2, pauseRatio: 0 });
+  }, model, { pauseRatio: 0 });
   indexer.start();
-  await waitFor(() => indexer!.progress().indexed === 9 && !indexer!.progress().running);
-  expect(embeddings.seen).toEqual(['5', '4', 'new A', 'new B', 'new C', 'new prompt', '3', '2', '1']);
+  await waitFor(() => indexer!.progress().indexed === 602 && !indexer!.progress().running);
+  expect(embeddings.seen.slice(0, 33)).toEqual([...Array.from({ length: 32 }, (_, i) => `old ${600 - i}`), 'new']);
+  expect(embeddings.seen.indexOf('new prompt')).toBeLessThan(embeddings.seen.indexOf('old 500'));
+  expect(embeddings.seen.at(-1)).toBe('old 1');
+  expect(embeddings.seen).toHaveLength(602);
+});
+
+it('reads only the part of the index a save changed, and never the rest again', async () => {
+  store.db.transaction(() => { for (let n = 1; n <= 600; n++) seedObservation(`old ${n}`, ''); })();
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 1, pauseRatio: 0 });
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 600 && !indexer!.progress().running);
+  // Count the records SQLite reads for the next pass.
+  const query = store.db.query.bind(store.db);
+  const bounds: unknown[][] = [];
+  const spy = spyOn(store.db, 'query').mockImplementation(((sql: string) => {
+    const statement = query(sql);
+    if (!/FROM observations d/.test(sql)) return statement;
+    return new Proxy(statement, { get(target, key) {
+      const value = Reflect.get(target, key);
+      if (key !== 'get' && key !== 'all') return typeof value === 'function' ? value.bind(target) : value;
+      return (...args: unknown[]) => {
+        expect(sql).toContain('id >= ? AND id < ?');
+        bounds.push(args.slice(4, 6));
+        return value.apply(target, args);
+      };
+    } });
+  }) as typeof store.db.query);
+  try {
+    seedObservation('new', '');
+    await waitFor(() => embeddings.seen.includes('new') && !indexer!.progress().running);
+    await waitFor(() => indexer!.progress().indexed === 601);
+    expect(bounds.length).toBeGreaterThan(0);
+    expect(new Set(bounds.map(([from]) => from))).toEqual(new Set([512]));
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('does not blame documents while the model fails on any text, and tries them again later', async () => {
+  for (const title of ['First', 'Last']) seedObservation(title, 'Body');
+  let outOfMemory = true;
+  const embedded: string[] = [];
+  indexer = new VectorIndexer(store.db, {
+    async embedDocuments() { throw new Error('unused'); },
+    async embedDocumentBatch(texts) {
+      if (outOfMemory) return texts.map(() => ({ error: 'bad allocation' }));
+      embedded.push(...texts);
+      return texts.map(() => ({ vectors: [Float32Array.of(1, 0)] }));
+    },
+  }, model, { debounceMs: 1, pauseRatio: 0, retryMs: 50 });
+  indexer.start();
+  await waitFor(() => Boolean(indexer!.unavailableReason()));
+  expect(indexer.unavailableReason()).toContain('could not embed any text: bad allocation');
+  expect(countQuarantinedDocuments(store.db, model)).toBe(0);
+  outOfMemory = false;
+  await waitFor(() => !indexer!.unavailableReason() && indexer!.progress().indexed === 2);
+  expect(embedded).toContain('First\nBody');
+});
+
+it('keeps a document that fails only once, and gives a quarantined one another try on an explicit backfill', async () => {
+  for (const title of ['Once', 'Always']) seedObservation(title, 'Body');
+  const attempts = new Map<string, number>();
+  let modelFixed = false;
+  indexer = new VectorIndexer(store.db, {
+    async embedDocuments() { throw new Error('unused'); },
+    async embedDocumentBatch(texts) {
+      return texts.map(text => {
+        const attempt = (attempts.get(text) ?? 0) + 1;
+        attempts.set(text, attempt);
+        if (text.startsWith('Once') && attempt === 1) return { error: 'temporary' };
+        if (text.startsWith('Always') && !modelFixed) return { error: 'cannot read this text' };
+        return { vectors: [Float32Array.of(1, 0)] };
+      });
+    },
+  }, model, { debounceMs: 1, pauseRatio: 0 });
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+  expect(store.db.query('SELECT o.title, f.error FROM search_vector_failures f JOIN observations o ON o.id = f.doc_id').all())
+    .toEqual([{ title: 'Always', error: 'cannot read this text' }]);
+  modelFixed = true;
+  indexer.noteDocumentsChanged();
+  await Bun.sleep(30);
+  expect(indexer.progress()).toMatchObject({ indexed: 1, quarantined: 1 });
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 2);
+  expect(indexer.progress()).toMatchObject({ indexed: 2, quarantined: 0, total: 2 });
 });
 
 /** A real child process that stops on any text matching `fatal`, as a native crash does. */

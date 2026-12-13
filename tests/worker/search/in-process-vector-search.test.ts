@@ -358,3 +358,30 @@ it('reports ready with quarantined count instead of endless loading when only qu
     reason: '1 record could not be indexed',
   });
 });
+
+it('lets other requests run while it scores a large index', async () => {
+  const pages = Array.from({ length: 6 }, (_, page) => ({
+    kinds: Uint8Array.of(0), ids: Int32Array.of(page + 1), dims: 2,
+    values: Int8Array.of(127, 0), scales: Float32Array.of(1 / 127),
+  }));
+  const strategy = new VectorSearchStrategy({
+    model,
+    cache: { warm: async () => {}, snapshot: () => pages, indexedIds: () => new Set<number>() } as unknown as VectorCache,
+    embeddings: { embedQuery: async () => aligned, state: () => 'ready', onStateChange: () => () => {}, unavailableReason: () => undefined },
+    indexer: { observeChanges: () => {}, unavailableReason: () => undefined, progress: () => ({ indexed: 6, total: 6, running: false }) },
+  });
+  let clock = 0;
+  const now = spyOn(performance, 'now').mockImplementation(() => clock += 10);
+  let turns = 0;
+  let done = false;
+  const count = () => { if (!done) { turns++; setImmediate(count); } };
+  setImmediate(count);
+  try {
+    const hits = await strategy.searchByMeaning('query', { kinds: ['observation'] }, 10);
+    expect(hits.map(hit => hit.id)).toEqual([6, 5, 4, 3, 2, 1]);
+    expect(turns).toBeGreaterThanOrEqual(pages.length - 1);
+  } finally {
+    done = true;
+    now.mockRestore();
+  }
+});

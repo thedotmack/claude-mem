@@ -124,6 +124,8 @@ export class EmbeddingService {
   private runtimeDir: string | undefined;
   private hostEntry: string | undefined;
   private failure: { error: EmbeddingHostError; at: number } | undefined;
+  private modelLoaded = false;
+  private lastRestartAt = -Infinity;
   private disposed = false;
 
   constructor(private readonly options: {
@@ -151,10 +153,12 @@ export class EmbeddingService {
    * can find the document that stopped it. A failed install or model load keeps
    * its LOAD_RETRY_MS wait: trying again at once would fail the same way.
    */
-  retryAfterInferenceFailure(): boolean {
-    if (this.disposed || !this.failure?.error.duringInference) return false;
-    this.failure = undefined;
-    this.setState('standby');
+  retryAfterInferenceFailure(error: EmbeddingHostError): boolean {
+    if (this.disposed || !error.duringInference) return false;
+    if (this.failure) {
+      this.failure = undefined;
+      this.setState('standby');
+    }
     return true;
   }
 
@@ -284,11 +288,14 @@ export class EmbeddingService {
       host = Bun.spawn(command, {
         cwd: this.runtimeDir,
         env: spawnEnv,
+        // Windows opens a console window for a child of the windowless worker otherwise.
+        windowsHide: true,
         stdio: ['ignore', 'ignore', 'ignore'],
         ipc: receive,
       });
     }
     this.host = host;
+    this.modelLoaded = false;
     const id = `embedding-host:${host.pid}`;
     const exited = (error: Error) => {
       supervisor.unregisterProcess(id, host.pid);
@@ -310,6 +317,8 @@ export class EmbeddingService {
       for (const pending of this.pending.values()) this.armProcessingDeadline(pending);
       return;
     }
+    // The host answers 'processing' once its model has loaded.
+    if (reply.type === 'processing') this.modelLoaded = true;
     const pending = this.pending.get(reply.id);
     if (!pending) return;
     if (reply.type === 'processing') {
@@ -398,12 +407,17 @@ export class EmbeddingService {
       cause, duringInference: [...this.pending.values()].some(pending => pending.inferring),
     });
     if (this.failure || this.disposed) return this.failure?.error ?? error;
-    this.failure = { error, at: Date.now() };
+    // One stop of a host that had loaded its model says little about the next,
+    // so the next request starts another. A second within LOAD_RETRY_MS waits.
+    const now = Date.now();
+    const restart = this.modelLoaded && now - this.lastRestartAt >= LOAD_RETRY_MS;
+    if (restart) this.lastRestartAt = now;
+    else this.failure = { error, at: now };
     this.rejectPending(error);
     void this.retireHost('SIGKILL').catch(() => {
       // The supervisor still tracks a child if termination failed.
     });
-    this.setState('unavailable');
+    this.setState(restart ? 'standby' : 'unavailable');
     return error;
   }
 

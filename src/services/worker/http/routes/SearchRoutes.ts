@@ -313,6 +313,7 @@ export class SearchRoutes extends BaseRouteHandler {
         res.status(403).json({ error: 'Search status is only available to the worker\'s own viewer' });
         return;
       }
+      await this.searchManager.warmMeaningSearchStatus();
       res.json(this.getMeaningSearchStatus());
     }));
     // This can start the first download of the model and its runtime.
@@ -321,6 +322,7 @@ export class SearchRoutes extends BaseRouteHandler {
         res.status(403).json({ error: 'Index builds from a different localhost origin are not allowed' });
         return;
       }
+      await this.searchManager.warmMeaningSearchStatus();
       res.json(this.searchManager.startMeaningSearchBackfill());
     }));
     // One telemetry site for every /api/search* endpoint (unified + dedicated

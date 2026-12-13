@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import type { DocKind } from './doc-kind.js';
 import {
-  listIndexedIds, loadVectorMatrix, refreshSearchIndexPages, searchIndexRevisions, type SearchIndexPages, type VectorMatrix,
+  listIndexedIds, loadVectorMatrix, refreshSearchIndexPages, searchIndexRevisions, warmSearchIndexPages, type SearchIndexPages, type VectorMatrix,
 } from '../sqlite/search-vectors.js';
 
 export class VectorCache {
@@ -10,6 +10,13 @@ export class VectorCache {
   private matrices: VectorMatrix[] = [];
 
   constructor(private readonly db: Database, private readonly model: string) {}
+
+  /** Load the vectors in slices, so that the snapshot after it is short. */
+  async warm(): Promise<void> {
+    const pages = this.pages;
+    await warmSearchIndexPages(this.db, pages, page => page.vectors, page => loadVectorMatrix(this.db, this.model, page),
+      () => this.pages !== pages);
+  }
 
   snapshot(): VectorMatrix[] {
     return this.db.transaction(() => {
@@ -29,7 +36,7 @@ export class VectorCache {
   }
 
   drop(): void {
-    this.pages.clear();
+    this.pages = new Map();
     this.matrices = [];
     this.version = undefined;
   }
