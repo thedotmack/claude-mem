@@ -663,9 +663,10 @@ describe('SettingsDefaultsManager', () => {
       });
     });
 
-    // Every settings.json was seeded with xiaomi/mimo-v2-flash:free, which
-    // OpenRouter has since retired: each observer call 404s and nothing is
-    // remembered (#3659). Only the openrouter.ai tuple is rewritten.
+    // Installs were seeded with shipped OpenRouter defaults that OpenRouter
+    // has since stopped serving: xiaomi/mimo-v2-flash:free (#3659) and later
+    // cohere/north-mini-code:free (#7179). Each observer call to a retired id
+    // 404s and nothing is remembered. Only the openrouter.ai tuple is rewritten.
     describe('retired OpenRouter default model migration', () => {
       const RETIRED = 'xiaomi/mimo-v2-flash:free';
       const CURRENT = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENROUTER_MODEL;
@@ -676,7 +677,7 @@ describe('SettingsDefaultsManager', () => {
       }
 
       it('ships a default that is not itself retired', () => {
-        expect(CURRENT).toBe('cohere/north-mini-code:free');
+        expect(CURRENT).toBe('meta/muse-ember-1.1:free');
         expect(CURRENT).not.toBe(RETIRED);
       });
 
@@ -721,6 +722,23 @@ describe('SettingsDefaultsManager', () => {
         const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
         expect(second.value.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
         expect(migrationWarnings(second.warnings)).toEqual([]);
+      });
+
+      it('moves the cohere/north-mini-code:free default retired after 17.4.0 (#7179)', () => {
+        writeFileSync(settingsPath, JSON.stringify({
+          CLAUDE_MEM_PROVIDER: 'openrouter',
+          CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+          CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
+        }));
+
+        const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+
+        expect(first.value.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        const [logLine, ...extra] = migrationWarnings(first.warnings);
+        expect(extra).toEqual([]);
+        expect(logLine).toContain('cohere/north-mini-code:free to meta/muse-ember-1.1:free');
+        expect(logLine).toContain(settingsPath);
       });
 
       it('never touches a cmem gateway tuple', () => {

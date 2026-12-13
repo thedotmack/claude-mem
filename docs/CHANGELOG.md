@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Codex discards live observer inputs when ChatGPT login is missing (#7155).
 - Share the live paid-send budget across Claude SDK exits and fallback (#7153).
 - Worker and CLI imports reject children of failed sessions (#7157).
+- **New OpenRouter default model.** OpenRouter no longer serves `cohere/north-mini-code:free` — its endpoints list is empty, so installs that kept the default got a 404 on every observation and remembered nothing (#7179). The default is now `meta/muse-ember-1.1:free` (free, 1M-token context, served by two providers), and a stored `CLAUDE_MEM_OPENROUTER_MODEL` equal to the retired id is rewritten once when the base URL is blank or openrouter.ai. A retired or unknown model still fails with a `model_unavailable` error that names the setting.
 
 ## [17.3.8] - 2026-12-12
 
