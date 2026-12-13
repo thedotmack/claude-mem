@@ -138,8 +138,8 @@ function membershipSafeBatches(changes, shared, size) {
  * import the older file as a new decision on restart.
  */
 export class SharedLedgerAdapter {
-  constructor(db, { directory, deviceId, project = '__my_work__', notify = () => {} }) {
-    Object.assign(this, { db, directory, deviceId, project, notify });
+  constructor(db, { directory, deviceId, project = '__my_work__', notify = () => {}, onPendingMaterialization = () => {} }) {
+    Object.assign(this, { db, directory, deviceId, project, notify, onPendingMaterialization });
     this.errors = [];
     this.activity = null;
     this.copyHash = null;
@@ -375,6 +375,7 @@ export class SharedLedgerAdapter {
       }).immediate();
       return { materialization: 'complete' };
     } catch (error) {
+      this.wakePendingMaterialization();
       return { materialization: 'pending', reason: isTransientSqliteBusy(error)
         ? `another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms` : String(error?.message ?? error) };
     } finally { if (temporary) removeTemporary(temporary); }
@@ -391,18 +392,26 @@ export class SharedLedgerAdapter {
     catch { this.lastDiagnostic = null; }
   }
 
+  /** A durable decision needs a recovery pass, even if no file or DB event follows it.
+   * The callback only wakes the existing reconciler; it must never turn a saved
+   * decision into a failed action. The reconciler classifies subsequent failures. */
+  wakePendingMaterialization() {
+    try { this.onPendingMaterialization(); } catch { /* The recovery intent remains durable. */ }
+  }
+
   /** After the owning transaction commits, materialize its durable recovery intent. */
   materializeFile(stage) {
     this.notifyCommitted(stage);
     if (!stage) return { materialization: 'complete' };
     const { name, value, updates } = stage;
     try {
-      return { materialization: this.completePending(name, value, updates) ? 'complete' : 'pending' };
+      if (this.completePending(name, value, updates)) return { materialization: 'complete' };
     } catch {
       // The canonical action is already durable. Keep pending_json for the
       // normal reconciler and report a saved action, not a failed intention.
-      return { materialization: 'pending' };
     }
+    this.wakePendingMaterialization();
+    return { materialization: 'pending' };
   }
 
   /**
