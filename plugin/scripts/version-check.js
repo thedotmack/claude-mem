@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from 'child_process';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'fs';
+import { randomUUID } from 'crypto';
+import {
+  existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
+  renameSync, rmdirSync, unlinkSync, writeFileSync,
+} from 'fs';
 import { createRequire } from 'module';
 import { homedir } from 'os';
 import { join, dirname, relative, isAbsolute } from 'path';
@@ -95,12 +99,13 @@ function isInsideDir(candidatePath, dirPath) {
 //
 // Returns the list of specifiers that are missing; an empty array means the
 // install tree is complete.
-function findMissingDependencies(pluginRoot) {
+function findMissingDependencies(pluginRoot, verifying = false) {
   try {
     let pkg;
     try {
       pkg = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf-8'));
     } catch {
+      if (verifying) process.exit(1);
       // An unreadable or absent manifest is not this guard's problem to report:
       // the install-marker check further down already emits its own
       // `install marker unreadable` hint for exactly that state. Returning
@@ -142,37 +147,24 @@ function findMissingDependencies(pluginRoot) {
       }
     }
 
-    // zod is the one package whose subpaths must be probed by real resolution:
-    // they are `exports`-map entries, so a present-and-correct directory does
-    // not imply `zod/v3` resolves (setup-runtime.ts:282, gh #2730). Skip it
-    // when zod is absent or undeclared - the manifest may drop it later, and a
-    // missing zod is already reported above.
-    if (declared.indexOf('zod') !== -1 && missing.indexOf('zod') === -1) {
-      // Anchored inside the install tree so the installed package's `exports`
-      // map is what gets consulted (setup-runtime.ts:250-252).
-      const requireFromPlugin = createRequire(join(nodeModulesPath, 'noop.js'));
-      // Both sides are realpath'd before comparison: bun can materialise
-      // node_modules entries as links into a shared store, and Node returns
-      // the real path of what it resolved. Comparing the two literally would
-      // then report a healthy linked install as missing and loop the install
-      // forever.
-      const zodDir = realpathOrSelf(join(nodeModulesPath, 'zod'));
-      for (const subpath of ZOD_REQUIRED_SUBPATHS) {
-        let resolved;
-        try {
-          resolved = requireFromPlugin.resolve(subpath, { paths: [nodeModulesPath] });
-        } catch {
-          missing.push(subpath);
-          continue;
-        }
-        // Same ancestor/global escape as above: a host-level zod could answer
-        // for the plugin's. Only a path inside this plugin's own zod counts.
-        if (!isInsideDir(realpathOrSelf(resolved), zodDir)) missing.push(subpath);
+    // Reject partial JS packages and ancestor fallbacks. Compare real paths
+    // on both sides for Bun's linked store. Bin-only and grammar packages
+    // do not necessarily expose a JS entry point.
+    const requireFromPlugin = createRequire(join(nodeModulesPath, 'noop.js'));
+    for (const specifier of [...ZOD_REQUIRED_SUBPATHS, 'sharp', 'better-auth', '@better-auth/api-key', 'shell-quote']) {
+      const name = specifier.startsWith('zod/') ? 'zod' : specifier;
+      if (!declared.includes(name) || missing.includes(name)) continue;
+      const packageDir = realpathOrSelf(join(nodeModulesPath, ...name.split('/')));
+      try {
+        const resolved = requireFromPlugin.resolve(specifier, { paths: [nodeModulesPath] });
+        if (!isInsideDir(realpathOrSelf(resolved), packageDir)) missing.push(specifier);
+      } catch {
+        missing.push(specifier);
       }
     }
-
     return missing;
   } catch {
+    if (verifying) process.exit(1);
     // This probe runs inside the Setup hook. An unexpected throw (an exotic
     // createRequire failure, an EACCES walking the tree) must never take Setup
     // down - degrade to "assume complete" and let the worker surface the real
@@ -273,20 +265,13 @@ function ensurePluginDependencies(pluginRoot) {
     // still work. A half-installed tree still powers memory search (mcp-server.cjs
     // bundles zod, zero external requires), so nuking it turns a degraded
     // install into a dead one (gh #3755).
-    return findMissingDependencies(pluginRoot);
+    return verifyInstall(pluginRoot, missingBefore);
   } else {
     // A zero exit is NOT proof of a complete tree: `bun install` can exit 0
     // while its integrity check silently failed, leaving the closure short
     // (reported on gh #3755). Re-run the probe and report what actually
     // resolves now rather than trusting the exit code.
-    //
-    // This second probe assumes a resolver that does NOT negatively cache the
-    // lookups the first probe just missed. Node is that resolver, and the Setup
-    // hook invokes this script under node explicitly (plugin/hooks/hooks.json:11
-    // ends in `node "$_P/scripts/version-check.js"`). Bun caches negative CJS
-    // lookups process-wide, so running this file under bun would make the
-    // re-check cry wolf on every successful fresh install. Keep the hook on node.
-    const missingAfter = findMissingDependencies(pluginRoot);
+    const missingAfter = verifyInstall(pluginRoot, missingBefore);
     if (missingAfter.length === 0) {
       // Close the diagnostic loop: a Setup hook that can block for up to
       // 120s needs an explicit completion line so users can distinguish a
@@ -357,13 +342,131 @@ function resolveRoot() {
   return null;
 }
 
+// A previous release wrote this file once before installation and never
+// cleared it. Its mtime now limits automatic attempts, including interrupted
+// ones. Explicit Setup may retry immediately once the installer has exited.
+// Five minutes is the 300 s timeout of the Setup and SessionStart hooks that run
+// this script (plugin/hooks/hooks.json): an attempt younger than that may still
+// be installing, and a failing install costs a session start at most one wait
+// per window.
+const RETRY_MS = 5 * 60_000;
+// Past this age a lock is abandoned whatever its PID says. The OS reuses PIDs
+// (soon, in a container that keeps ~/.claude across restarts), so a live PID
+// alone would block every later repair. No real owner gets here: its install is
+// killed at BUN_INSTALL_TIMEOUT_MS and the hook around it at 300 s. Twice that
+// leaves room for a slow exit.
+const LOCK_MAX_AGE_MS = 2 * RETRY_MS;
+// The probe starts one Node process that reads package manifests (well under a
+// second when measured). Five seconds covers a cold disk or an antivirus scan;
+// on timeout the packages are reported as still missing and the next attempt
+// checks again.
+const VERIFY_TIMEOUT_MS = 5_000;
+
+function releaseClaim(dir, token) {
+  // A concurrent stale-lock cleanup can only unlink the exact owner it saw.
+  // Never recursively remove a directory that could belong to a successor.
+  try { unlinkSync(join(dir, token)); } catch { return; }
+  try { rmdirSync(dir); } catch {}
+}
+
+function clearAbandonedClaim(dir) {
+  if (!existsSync(dir)) return;
+  if (!lstatSync(dir).isDirectory()) throw new Error('invalid repair lock');
+  const entries = readdirSync(dir);
+  if (entries.length === 0) {
+    try { rmdirSync(dir); } catch {}
+    return;
+  }
+  const [token] = entries;
+  if (entries.length !== 1 || !/^[1-9]\d*-[a-f0-9-]{36}$/.test(token)) return;
+  // Give a child Bun process time to finish if its parent was interrupted.
+  const age = Date.now() - lstatSync(join(dir, token)).mtimeMs;
+  if (age >= 0 && age < RETRY_MS) return;
+  if (age >= LOCK_MAX_AGE_MS) {
+    releaseClaim(dir, token);
+    return;
+  }
+  try { process.kill(Number(token.split('-')[0]), 0); } catch (err) {
+    if (err.code === 'ESRCH') releaseClaim(dir, token);
+  }
+}
+
+function claimInstaller(root) {
+  const lock = join(root, '.dependency-repair.lock');
+  clearAbandonedClaim(lock);
+  if (existsSync(lock)) return null;
+  // Publish a *nonempty* directory in one rename. A second rename cannot
+  // replace it. No crash window between acquiring the lock and naming its owner.
+  const staging = mkdtempSync(join(root, '.dependency-repair-'));
+  const token = process.pid + '-' + randomUUID();
+  try {
+    writeFileSync(join(staging, token), '', { flag: 'wx' });
+    renameSync(staging, lock);
+    return () => releaseClaim(lock, token);
+  } catch (err) {
+    releaseClaim(staging, token);
+    if (existsSync(lock)) return null;
+    throw err;
+  }
+}
+
+function repairDependencies(root, automatic) {
+  const missing = findMissingDependencies(root);
+  if (!missing.length) return { missing, status: 'ready' };
+  let release;
+  try {
+    release = claimInstaller(root);
+    if (!release) return { missing, status: 'busy' };
+    const marker = join(root, '.dependency-self-heal-attempted');
+    if (existsSync(marker)) {
+      const info = lstatSync(marker);
+      if (!info.isFile()) throw new Error('invalid dependency retry marker');
+      const age = Date.now() - info.mtimeMs;
+      if (automatic && age >= 0 && age < RETRY_MS) return { missing, status: 'cooldown' };
+      unlinkSync(marker);
+    }
+    writeFileSync(marker, '', { flag: 'wx' });
+    const remaining = ensurePluginDependencies(root);
+    if (!remaining.length) unlinkSync(marker);
+    return { missing: remaining, status: remaining.length ? 'missing' : 'ready' };
+  } catch (err) {
+    console.error(VERSION_CHECK_LOG_PREFIX, 'could not coordinate dependency repair', err.code || err.message);
+    return { missing, status: 'failed' };
+  } finally {
+    release?.();
+  }
+}
+
+// Node caches package metadata after resolution, including a broken exports
+// map. Verify in a fresh resolver only after an install, never on healthy hooks.
+function verifyInstall(root, missingBefore) {
+  const check = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--verify-dependencies'], {
+    cwd: root, encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS, windowsHide: true,
+  });
+  if (check.status === 0) {
+    try {
+      const missing = JSON.parse(check.stdout);
+      if (Array.isArray(missing)) return missing;
+    } catch {}
+  }
+  console.error(VERSION_CHECK_LOG_PREFIX, 'could not verify installed dependencies');
+  return missingBefore;
+}
+
 const ROOT = resolveRoot();
 if (!ROOT) process.exit(0);
 
-const missingDependencies = ensurePluginDependencies(ROOT);
+if (process.argv[2] === '--verify-dependencies') {
+  console.log(JSON.stringify(findMissingDependencies(ROOT, true)));
+  process.exit(0);
+}
+
+const automatic = process.argv[2] === '--session-start';
+const { missing: missingDependencies, status } = repairDependencies(ROOT, automatic);
+if (automatic) console.log(status);
 
 function emitUpgradeHint(message) {
-  if (process.env.CLAUDE_MEM_CODEX_HOOK === '1') {
+  if (!automatic && process.env.CLAUDE_MEM_CODEX_HOOK === '1') {
     console.log(JSON.stringify({
       hookSpecificOutput: {
         hookEventName: 'SessionStart',
@@ -396,7 +499,11 @@ function readInstallMarkerVersion(markerPath) {
 try {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'));
   const markerPath = join(ROOT, '.install-version');
-  if (missingDependencies.length > 0) {
+  if (status === 'busy') {
+    // The npx installer does not take the repair lock, so sending the user to it
+    // now would run two installs in one folder.
+    emitUpgradeHint(`claude-mem: plugin dependency repair is already in progress (missing: ${formatMissing(missingDependencies)}) - start a new session after it finishes`);
+  } else if (missingDependencies.length > 0) {
     // The only state worth a hint: modules are still missing after the install
     // attempt, so the worker would crash. Name them (#3092).
     emitUpgradeHint(`claude-mem: plugin dependencies missing (${formatMissing(missingDependencies)}) - run: npx claude-mem@latest install`);
