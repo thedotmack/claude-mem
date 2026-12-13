@@ -36,7 +36,6 @@ describe('observer disable preserves spent-batch identity', () => {
         getSessionById: () => ({ content_session_id: 'content-disabled', project: 'project', platform_source: 'claude',
           user_prompt: 'prompt', memory_session_id: 'memory-disabled' }),
         getSessionStore: () => ({ getPromptNumberFromUserPrompts: () => 1 }),
-        getChromaSync: () => undefined,
       };
       const manager = new SessionManager(db as never);
       const session = manager.initializeSession(71, 'prompt', 1);

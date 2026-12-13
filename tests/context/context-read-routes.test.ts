@@ -64,7 +64,7 @@ const routeScript = `
   const inlineApp = express(); inline.setupRoutes(inlineApp);
   const app = express(); app.use('/wired', wiredApp); app.use('/inline', inlineApp);
   if (deleteObservation) {
-    new DataRoutes({}, { ...manager, getCloudSync: () => null, getChromaSync: () => null },
+    new DataRoutes({}, { ...manager, getCloudSync: () => null },
       {}, { broadcast: () => {} }, {}, Date.now()).setupRoutes(app);
   }
   cache.start();

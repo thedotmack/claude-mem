@@ -12,7 +12,6 @@ describe('stored native-memory previews', () => {
     return saveMemory({
       getSessionStore: () => store,
       getCloudSync: () => null,
-      getChromaSync: () => null,
     } as any, 'unicode-notes', { text, title });
   }
 

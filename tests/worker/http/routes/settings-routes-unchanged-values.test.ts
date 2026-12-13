@@ -89,6 +89,44 @@ describe('a viewer save is judged on what it changes', () => {
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OBSERVER_ENABLED).toBe('false');
   });
 
+  it('saves only boolean strings for search by meaning and ignores retired Chroma settings', () => {
+    writeFileSync(settingsPath, '{}');
+    const priorOverride = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    try {
+      const routes = handlers();
+      const save = routes['POST /api/settings'];
+      expect(call(save, { CLAUDE_MEM_SEARCH_BY_MEANING: 'off' }).status()).toBe(400);
+      expect(call(save, { CLAUDE_MEM_SEARCH_BY_MEANING: 'false', CLAUDE_MEM_CHROMA_ENABLED: 'true' })
+        .status()).toBe(200);
+      const onDisk = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+      expect(onDisk.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      expect(onDisk).not.toHaveProperty('CLAUDE_MEM_CHROMA_ENABLED');
+      expect(call(routes['GET /api/settings']).payload.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+    } finally {
+      if (priorOverride !== undefined) process.env.CLAUDE_MEM_SEARCH_BY_MEANING = priorOverride;
+    }
+  });
+
+  it('does not persist a search setting echoed from the legacy environment override', () => {
+    writeFileSync(settingsPath, '{}');
+    const previous = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+    const current = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+    try {
+      const routes = handlers();
+      const shown = call(routes['GET /api/settings']).payload;
+      expect(shown.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      expect(call(routes['POST /api/settings'], { ...shown, CLAUDE_MEM_CONTEXT_OBSERVATIONS: '60' }).status()).toBe(200);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).not.toHaveProperty('CLAUDE_MEM_SEARCH_BY_MEANING');
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_CHROMA_ENABLED;
+      else process.env.CLAUDE_MEM_CHROMA_ENABLED = previous;
+      if (current !== undefined) process.env.CLAUDE_MEM_SEARCH_BY_MEANING = current;
+    }
+  });
+
   it('shows "Keep images" on by default and persists turning it off from the viewer', () => {
     writeFileSync(settingsPath, JSON.stringify({}));
     const routes = handlers();
@@ -237,7 +275,6 @@ const SETTINGS_CASES: Array<[string, unknown[], unknown[]]> = [
 const FILE_ONLY_VALUES: Record<string, [string, string]> = {
   CLAUDE_CODE_PATH: ['/usr/local/bin/claude', '/untrusted/bin/claude'],
   CLAUDE_MEM_CODEX_PATH: ['/usr/local/bin/codex', '/untrusted/bin/codex'],
-  CLAUDE_MEM_CHROMA_UVX_PATH: ['C:\\Python313\\Scripts\\uvx.exe', '/untrusted/bin/uvx'],
   CLAUDE_MEM_DATA_DIR: ['/home/owner/.claude-mem', '/untrusted/data'],
   CLAUDE_MEM_WORKER_HOST: ['127.0.0.1', '0.0.0.0'],
   CLAUDE_MEM_WORKER_PORT: ['37742', '39000'],

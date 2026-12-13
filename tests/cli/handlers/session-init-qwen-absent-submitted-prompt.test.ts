@@ -135,7 +135,6 @@ describe('Qwen session prompts through the real session routes', () => {
       const dbManager = {
         getSessionStore: () => store,
         getSessionById: (id: number) => store.getSessionById(id),
-        getChromaSync: () => null,
         getCloudSync: () => null,
       } as unknown as DatabaseManager;
       const sessionManager = new SessionManager(dbManager);

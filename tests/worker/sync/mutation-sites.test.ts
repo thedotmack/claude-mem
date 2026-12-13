@@ -48,7 +48,7 @@ function gitOutput(cwd: string, ...args: string[]): string {
 // real chroma-mcp subprocess (uvx) that can outlast the test timeout under load.
 // Vector search is not under test here; the SQL remap and outbox op are.
 function disableChromaFor(dataDir: string): void {
-  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+  writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
 }
 
 interface OutboxRow {

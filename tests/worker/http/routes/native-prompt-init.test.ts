@@ -5,9 +5,6 @@ import { join } from 'node:path';
 import express from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
-import { ChromaMcpManager } from '../../../../src/services/sync/ChromaMcpManager.js';
-import { ChromaSync } from '../../../../src/services/sync/ChromaSync.js';
-import { ChromaSyncState } from '../../../../src/services/sync/ChromaSyncState.js';
 import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
@@ -15,6 +12,7 @@ import { SearchRoutes } from '../../../../src/services/worker/http/routes/Search
 import { SessionManager } from '../../../../src/services/worker/SessionManager.js';
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { setIngestContext } from '../../../../src/services/worker/http/shared.js';
+import { insertTestVectors, sqliteVectorSearch } from '../../../helpers/vector-search.js';
 import { onContextInvalidation } from '../../../../src/shared/context-invalidation.js';
 
 async function createRealSessionFixture() {
@@ -28,7 +26,6 @@ async function createRealSessionFixture() {
       return row;
     },
     getCloudSync: () => undefined,
-    getChromaSync: () => undefined,
   };
   const manager = new SessionManager(dbManager as any);
   const starts: { source: string; promptNumber?: number; userPrompt?: string }[] = [];
@@ -96,7 +93,7 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const routes = new SessionRoutes(manager as any,
-      { getSessionStore: () => store, getCloudSync: () => undefined, getChromaSync: () => undefined } as any,
+      { getSessionStore: () => store, getCloudSync: () => undefined } as any,
       {} as any, {} as any, {} as any, { broadcastNewPrompt() {}, broadcastSessionStarted() {} } as any,
       {} as any, {} as any);
     const app = express(); app.use(express.json({ limit: '1mb' })); routes.setupRoutes(app);
@@ -158,8 +155,12 @@ describe('native prompt init HTTP contract', () => {
     }
   });
 
-  it('broadcasts and vector-syncs each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
-    const store = new SessionStore(':memory:', { syncOpsEnabled: false });
+  it('broadcasts and schedules indexing for each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
+    const savedPromptIds: number[] = [];
+    const store = new SessionStore(':memory:', {
+      syncOpsEnabled: false,
+      onSearchDocumentSaved: (kind, id) => { if (kind === 'prompt') savedPromptIds.push(id); },
+    });
     const active = new Map<number, any>();
     const manager = {
       getSession: (id: number) => active.get(id),
@@ -171,10 +172,8 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const broadcast: { id: number; prompt_text: string }[] = [];
-    const synced: { id: number; text: string }[] = [];
     const routes = new SessionRoutes(manager as any, {
       getSessionStore: () => store, getCloudSync: () => undefined,
-      getChromaSync: () => ({ syncUserPrompt: async (id: number, _memorySessionId: unknown, _project: unknown, text: string) => { synced.push({ id, text }); } }),
     } as any, {} as any, {} as any, {} as any, {
       broadcastNewPrompt(prompt: { id: number; prompt_text: string }) { broadcast.push({ id: prompt.id, prompt_text: prompt.prompt_text }); },
       broadcastSessionStarted() {},
@@ -197,7 +196,7 @@ describe('native prompt init HTTP contract', () => {
       expect(rows[0]!.created_at_epoch).toBe(rows[1]!.created_at_epoch);
       const own = rows.map(row => ({ id: row.id, prompt_text: row.prompt_text }));
       expect(broadcast).toEqual(own);
-      expect(synced).toEqual(own.map(row => ({ id: row.id, text: row.prompt_text })));
+      expect(savedPromptIds).toEqual(rows.map(row => row.id));
     } finally {
       setSystemTime();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -373,58 +372,14 @@ describe('native prompt init HTTP contract', () => {
   });
 });
 
-it('finds a saved Cursor prompt by meaning before and after later prompts advance the project checkpoint', async () => {
-  type Metadata = Record<string, string | number>;
-  const matches = (where: Record<string, any> | undefined, metadata: Metadata): boolean =>
-    !where || Object.entries(where).every(([key, value]) => {
-      if (key === '$and') return value.every((clause: Record<string, any>) => matches(clause, metadata));
-      if (key === '$or') return value.some((clause: Record<string, any>) => matches(clause, metadata));
-      if (value && typeof value === 'object') {
-        return '$in' in value ? value.$in.includes(metadata[key]) : value.$eq === metadata[key];
-      }
-      return value === metadata[key];
-    });
+it('finds a saved Cursor prompt by meaning in its own project and platform', async () => {
   const project = 'payments/retry-worktree';
   const directory = mkdtempSync(join(tmpdir(), 'cmem-cursor-prompt-index-'));
-  const previousDataDir = process.env.CLAUDE_MEM_DATA_DIR;
-  ChromaSyncState.resetCacheForTests();
-  process.env.CLAUDE_MEM_DATA_DIR = directory;
   const store = new SessionStore(join(directory, 'claude-mem.db'), { syncOpsEnabled: false });
-  const indexed = new Map<string, { text: string; metadata: Metadata }>();
-  const transport = spyOn(ChromaMcpManager, 'getInstance').mockReturnValue({
-    acceptsMutations: () => true,
-    callTool: async (tool: string, args: any) => {
-      if (tool === 'chroma_create_collection') return {};
-      if (tool === 'chroma_get_documents') {
-        const ids: string[] = args.ids.filter((id: string) => indexed.has(id));
-        return { ids, documents: ids.map(id => indexed.get(id)!.text) };
-      }
-      if (tool === 'chroma_add_documents') {
-        if (args.ids.some((id: string) => indexed.has(id))) throw new Error('IDs already exist');
-        args.ids.forEach((id: string, index: number) => indexed.set(id, {
-          text: args.documents[index], metadata: args.metadatas[index],
-        }));
-        return {};
-      }
-      if (tool === 'chroma_query_documents') {
-        // Fix the embedding order and exercise Chroma's strict metadata
-        // comparisons, aligned results and raw-document limit.
-        const hits = [...indexed].filter(([, doc]) => matches(args.where, doc.metadata)).slice(0, args.n_results);
-        return {
-          ids: [hits.map(([id]) => id)], metadatas: [hits.map(([, doc]) => doc.metadata)],
-          distances: [hits.map(() => 0.1)],
-        };
-      }
-      throw new Error(`Unexpected Chroma operation: ${tool}`);
-    },
-  } as any);
-  const chroma = new ChromaSync('claude-mem');
-  const writes = spyOn(chroma, 'syncUserPrompt');
   const dbManager = {
     getSessionStore: () => store,
     getSessionById: (id: number) => store.getSessionById(id),
     getCloudSync: () => null,
-    getChromaSync: () => chroma,
   };
   const sessions = new SessionManager(dbManager as any);
   const started = spyOn(sessions, 'initializeSession');
@@ -436,7 +391,7 @@ it('finds a saved Cursor prompt by meaning before and after later prompts advanc
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
-  new SearchRoutes(new SearchManager(keywords, store, chroma,
+  new SearchRoutes(new SearchManager(keywords, store, sqliteVectorSearch(store.db),
     new FormattingService(), new TimelineService())).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
@@ -448,7 +403,9 @@ it('finds a saved Cursor prompt by meaning before and after later prompts advanc
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ skipped: false });
-    await Promise.all(writes.mock.results.map(result => result.value));
+    // The indexer embeds a saved prompt; this fixes its vector.
+    const { id } = store.db.query('SELECT MAX(id) AS id FROM user_prompts').get() as { id: number };
+    insertTestVectors(store.db, 'prompt', id, Float32Array.of(1, 0));
   };
   const query = 'prevent duplicate charges';
   const search = async (platformSource: string, scope = project, viewer = false) => {
@@ -474,30 +431,13 @@ it('finds a saved Cursor prompt by meaning before and after later prompts advanc
     expect(started).toHaveBeenCalledTimes(1);
     expect((await search('claude')).map(row => row.prompt_text)).toEqual(['Continue work on the retry handler']);
     expect(await search('cursor', 'other-project')).toEqual([]);
-    ChromaSyncState.resetCacheForTests();
-    expect(ChromaSyncState.get(project).prompts).toBeGreaterThan(cursor.id);
-    expect(await new ChromaSync('claude-mem').ensureBackfilled(project, store)).toBe('completed');
-
-    expect({
-      live: live.map(row => row.id),
-      viewer: viewer.map(row => row.id),
-      afterBackfill: (await search('cursor')).map(row => row.id),
-    }).toEqual({ live: [cursor.id], viewer: [cursor.id], afterBackfill: [cursor.id] });
+    expect({ live: live.map(row => row.id), viewer: viewer.map(row => row.id), later: (await search('cursor')).map(row => row.id) })
+      .toEqual({ live: [cursor.id], viewer: [cursor.id], later: [cursor.id] });
     expect(viewer).toMatchObject([{ matchedBy: 'meaning' }]);
-    expect(indexed.get(`prompt_${cursor.id}`)).toMatchObject({
-      text: saved.prompt_text,
-      metadata: { project, platform_source: 'cursor', doc_type: 'user_prompt', created_at_epoch: saved.created_at_epoch },
-    });
   } finally {
-    await Promise.allSettled(writes.mock.results.map(result => result.value));
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
-    writes.mockRestore();
-    transport.mockRestore();
     store.close();
-    ChromaSyncState.resetCacheForTests();
-    if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
-    else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
     rmSync(directory, { recursive: true, force: true });
   }
 });

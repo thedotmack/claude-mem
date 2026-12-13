@@ -51,7 +51,7 @@ describe('memory import request sizes', () => {
     });
     app.use(createMiddleware());
     app.get('/api/stats', (_req, res) => res.json({}));
-    new DataRoutes({} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
+    new DataRoutes({} as any, { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
     app.use(errorHandler);
     server = app.listen(0, '127.0.0.1');

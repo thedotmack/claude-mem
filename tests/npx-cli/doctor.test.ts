@@ -12,8 +12,6 @@ import {
   hookLauncherCheck,
   legacyAliasCheck,
   observerProviderCheck,
-  chromaChecksFromDoctorHealth,
-  probeChromaDiagnostics,
   probeWorkerDependencies,
   resolveDoctorOpenAICompatKeys,
   resolveDoctorOpenRouterCheckState,
@@ -52,22 +50,13 @@ import {
   type AutoUpdateState,
 } from '../../src/services/auto-update/auto-update-state.js';
 
-// `npx claude-mem doctor` reads the worker's /api/admin/doctor `health.chroma`
 // block (#3362). These rows are optional: a missing, malformed or unreachable
 // payload must never produce a row or change the worker's own status.
 
 const WORKER_URL = 'http://127.0.0.1:37777';
-const OVERRIDES = ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'];
 
 let fetchSpy: ReturnType<typeof spyOn> | null = null;
 let requestedUrls: string[] = [];
-
-function workerReportingChroma(chroma: unknown, status = 200): void {
-  fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
-    requestedUrls.push(String(input));
-    return new Response(JSON.stringify({ health: { chroma } }), { status });
-  });
-}
 
 function workerReportingDependencies(dependencies: unknown, status = 200): void {
   fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
@@ -75,186 +64,6 @@ function workerReportingDependencies(dependencies: unknown, status = 200): void 
     return new Response(JSON.stringify({ health: { dependencies } }), { status });
   });
 }
-
-function chromaState(overrides: Record<string, unknown> = {}) {
-  return {
-    count: 1,
-    lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-    chromaMcpVersion: '0.2.6',
-    dependencyOverrides: OVERRIDES,
-    prewarm: { consecutiveFailures: 0, state: 'ok' },
-    ...overrides,
-  };
-}
-
-const lagFixture = {
-  totalBehind: 12,
-  projectCount: 2,
-  projects: [
-    { project: 'maxma', behind: 9, kinds: { observations: 6, prompts: 3 } },
-    { project: 'other', behind: 3, kinds: { summaries: 3 } },
-  ],
-  truncatedProjectCount: 0,
-};
-
-describe('npx doctor Chroma diagnostics', () => {
-  beforeEach(() => {
-    requestedUrls = [];
-    fetchSpy = spyOn(globalThis, 'fetch');
-  });
-
-  afterEach(() => {
-    fetchSpy?.mockRestore();
-    fetchSpy = null;
-  });
-
-  it('reports the last exit by signal with versions and overrides', async () => {
-    workerReportingChroma(chromaState());
-
-    const [row, ...rest] = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(requestedUrls).toEqual([`${WORKER_URL}/api/admin/doctor`]);
-    expect(rest).toEqual([]);
-    expect(row).toMatchObject({ name: 'Chroma child exits', status: 'warn', required: false });
-    expect(row.detail).toContain('1 unexpected exit(s) since the worker started, last by signal SIGSEGV');
-    expect(row.detail).toContain('2026-07-23T12:00:00.000Z');
-    expect(row.detail).toContain('chroma-mcp 0.2.6');
-    expect(row.detail).toContain('onnxruntime>=1.20, protobuf<7, chromadb==1.5.9');
-  });
-
-  it('reports a crash inside chroma-mcp as uvx\'s exit code', async () => {
-    // uvx is the direct child: a SIGSEGV in the Python engine arrives as uvx's
-    // exit code, with no signal on uvx itself.
-    workerReportingChroma(chromaState({
-      count: 3,
-      lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: 139, signal: null },
-    }));
-
-    const [row] = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(row.detail).toContain('3 unexpected exit(s) since the worker started, last by exit code 139');
-  });
-
-  it('renders the lag row from a valid payload without a crash state', () => {
-    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: lagFixture } });
-
-    expect(checks).toHaveLength(1);
-    expect(checks[0]).toMatchObject({ name: 'Chroma index lag', status: 'warn', required: false });
-    expect(checks[0].detail).toContain('largest: maxma');
-  });
-
-  it('incoherent lag payload yields no lag row but keeps crash rows', () => {
-    const health = { chroma: { ...chromaState(), indexLag: { totalBehind: 5, projectCount: 3, truncatedProjectCount: 2, projects: [] } } };
-    const checks = chromaChecksFromDoctorHealth(health);
-
-    expect(checks.map(c => c.name)).toEqual(['Chroma child exits']);
-  });
-
-  it('zero-behind listed project or truncated-total mismatch is rejected', () => {
-    const zeroBehind = { ...lagFixture, projects: [{ project: 'p', behind: 0, kinds: {} }] };
-    expect(chromaChecksFromDoctorHealth({ chroma: { indexLag: zeroBehind } })).toEqual([]);
-    const mismatch = { ...lagFixture, truncatedProjectCount: 0, totalBehind: 999 };
-    expect(chromaChecksFromDoctorHealth({ chroma: { indexLag: mismatch } })).toEqual([]);
-  });
-
-  it('no row when indexLag is absent (older worker) or totalBehind is 0', () => {
-    expect(chromaChecksFromDoctorHealth({ chroma: {} })).toEqual([]);
-    const zero = { totalBehind: 0, projectCount: 0, projects: [], truncatedProjectCount: 0 };
-    expect(chromaChecksFromDoctorHealth({ chroma: { indexLag: zero } })).toEqual([]);
-  });
-
-  it('exotic project names are sanitised in the detail', () => {
-    const fx = {
-      totalBehind: 9,
-      projectCount: 1,
-      truncatedProjectCount: 0,
-      projects: [{ project: 'evil\n\x1b[31mname', behind: 9, kinds: { observations: 9 } }],
-    };
-    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: fx } });
-
-    expect(checks).toHaveLength(1);
-    expect(checks[0].detail).not.toContain('\n');
-    expect(checks[0].detail).not.toContain('\x1b');
-  });
-
-  it('empty project name renders as (empty)', () => {
-    const fx = {
-      totalBehind: 3,
-      projectCount: 1,
-      truncatedProjectCount: 0,
-      projects: [{ project: '', behind: 3, kinds: { observations: 3 } }],
-    };
-    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: fx } });
-
-    expect(checks).toHaveLength(1);
-    expect(checks[0].detail).toContain('(empty)');
-  });
-
-  it('truncation suffix when projects are omitted', () => {
-    const fx = { totalBehind: 20, projectCount: 6, truncatedProjectCount: 4, projects: lagFixture.projects };
-    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: fx } });
-
-    expect(checks).toHaveLength(1);
-    expect(checks[0].detail).toContain('+4 more');
-  });
-
-  it('warns when the prewarm breaker has paused or stopped spawning uvx', async () => {
-    workerReportingChroma(chromaState({ count: 0, lastExit: null, prewarm: { consecutiveFailures: 20, state: 'stopped' } }));
-    const stopped = await probeChromaDiagnostics(WORKER_URL);
-    expect(stopped).toHaveLength(1);
-    expect(stopped[0]).toMatchObject({ name: 'Chroma prewarm', status: 'warn', required: false });
-    expect(stopped[0].detail).toContain('stopped after 20 consecutive uvx failures');
-
-    workerReportingChroma(chromaState({ count: 0, lastExit: null, prewarm: { consecutiveFailures: 6, state: 'paused' } }));
-    const paused = await probeChromaDiagnostics(WORKER_URL);
-    expect(paused[0].detail).toContain('paused after 6 consecutive uvx failures');
-  });
-
-  it('warns when a corrupt collection was dropped and is being rebuilt (#3202)', async () => {
-    workerReportingChroma(chromaState({
-      count: 0,
-      lastExit: null,
-      collectionDrop: {
-        collection: 'cm__claude-mem',
-        droppedAt: '2026-09-30T10:00:00.000Z',
-        documentCount: 48213,
-        error: 'Failed to apply logs to the hnsw segment writer',
-      },
-    }));
-
-    const rows = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ name: 'Chroma collection', status: 'warn', required: false });
-    expect(rows[0].detail).toContain('cm__claude-mem had a corrupt HNSW segment and was dropped at 2026-09-30T10:00:00.000Z (48213 documents)');
-    expect(rows[0].detail).toContain('rebuilt from SQLite');
-  });
-
-  it('shows no rows for a healthy child, including from an older worker without prewarm state', async () => {
-    workerReportingChroma({ ...chromaState({ count: 0, lastExit: null }), prewarm: undefined });
-
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-
-  it('shows no rows when the worker is unreachable or the endpoint fails', async () => {
-    fetchSpy?.mockImplementation(async () => { throw new Error('connection refused'); });
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(chromaState(), 500);
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-
-  it('ignores a missing or malformed admin Chroma payload', async () => {
-    workerReportingChroma({ count: 'not-a-number' });
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(chromaState({ prewarm: { consecutiveFailures: 3, state: 'exploded' } }));
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(undefined);
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-});
 
 describe.skipIf(process.platform === 'win32')('npx doctor tree-sitter CLI row', () => {
   let root: string;
@@ -1346,20 +1155,16 @@ describe('npx doctor probeWorkerDependencies (#5359)', () => {
     expect(rows[0].detail).not.toContain('Codex CLI is installed');
   });
 
-  it('surfaces codex_cli, uvx, and chroma degraded statuses', () => {
+  it('surfaces Codex and observer directory setup requirements', () => {
     const statuses = [
       { dependency: 'codex_cli', kind: 'setup_required', message: 'Codex CLI missing', remediation: 'codex login' },
-      { dependency: 'uvx', kind: 'vector_search_unavailable', message: 'uvx not on PATH', remediation: 'brew install uv' },
-      { dependency: 'chroma', kind: 'vector_search_unavailable', message: 'port in use', remediation: 'stop worker' },
       { dependency: 'observer_dir', kind: 'setup_required', message: 'directory not writable', remediation: 'chmod' },
     ];
 
     const rows = workerDependencyChecks(statuses);
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(2);
     expect(rows.map(r => r.name)).toEqual([
       'Codex CLI setup',
-      'uvx (vector search)',
-      'Chroma vector search',
       'Observer data directory',
     ]);
     expect(rows.every(r => r.status === 'warn' && !r.required)).toBe(true);
@@ -1413,7 +1218,7 @@ describe('npx doctor single /api/admin/doctor read', () => {
       requestedUrls.push(String(input));
       return new Response(JSON.stringify({
         health: {
-          chroma: chromaState(),
+          meaningSearch: { state: 'unavailable', indexed: 1, total: 2, reason: 'runtime unavailable' },
           dependencies: { degraded: true, statuses: [{ dependency: 'claude_cli', kind: 'missing', message: 'not found' }] },
         },
       }), { status: 200 });
@@ -1422,20 +1227,22 @@ describe('npx doctor single /api/admin/doctor read', () => {
     const checks = await workerDoctorHealthChecks(WORKER_URL, true, true);
 
     expect(requestedUrls).toEqual([`${WORKER_URL}/api/admin/doctor`]);
-    expect(checks.chroma.some(row => row.name === 'Chroma child exits')).toBe(true);
+    expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
+      detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
     expect(checks.dependencies.length).toBeGreaterThan(0);
   });
 
-  it('keeps the Chroma rows when the dependencies block is malformed', async () => {
+  it('keeps the search status when the dependencies block is malformed', async () => {
     fetchSpy?.mockImplementation(async () => new Response(JSON.stringify({
       health: {
-        chroma: chromaState(),
+        meaningSearch: { state: 'unavailable', indexed: 1, total: 2, reason: 'runtime unavailable' },
         dependencies: { degraded: true, statuses: [null] },
       },
     }), { status: 200 }));
 
     const checks = await workerDoctorHealthChecks(WORKER_URL, true, true);
-    expect(checks.chroma.some(row => row.name === 'Chroma child exits')).toBe(true);
+    expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
+      detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
     expect(checks.dependencies).toEqual([]);
 
     expect(await probeWorkerDependencies(WORKER_URL)).toEqual([]);

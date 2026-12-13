@@ -19,7 +19,6 @@ describe('notes-only summary replies', () => {
     const dbManager = {
       getSessionById: (id: number) => store.getSessionById(id),
       getSessionStore: () => store,
-      getChromaSync: () => null,
       getCloudSync: () => null,
     } as unknown as DatabaseManager;
     const manager = new SessionManager(dbManager);

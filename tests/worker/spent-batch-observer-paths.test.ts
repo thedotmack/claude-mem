@@ -77,7 +77,6 @@ function build() {
       linkToolUsesToObservation: () => 0,
       markCommittedToolUses: () => {},
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   } as never;
   const sessionManager = new SessionManager(dbManager);

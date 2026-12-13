@@ -128,7 +128,7 @@ def clean_env(root, port):
         CLAUDE_CONFIG_DIR=str(root / "claude"), CLAUDE_PLUGIN_ROOT=str(REPO),
         CLAUDE_MEM_DATA_DIR=str(root / "worker"), CLAUDE_MEM_WORKER_PORT=str(port),
         CLAUDE_MEM_WORKER_HOST="127.0.0.1", CLAUDE_MEM_WORKER_AUTOSTART="false",
-        CLAUDE_MEM_CHROMA_ENABLED="false", CLAUDE_MEM_OBSERVER_ENABLED="true",
+        CLAUDE_MEM_SEARCH_BY_MEANING="false", CLAUDE_MEM_OBSERVER_ENABLED="true",
         CLAUDE_MEM_PROVIDER="openai-compatible",
         CLAUDE_MEM_OPENAI_COMPAT_API_KEY="fixture",
         CLAUDE_MEM_OPENAI_COMPAT_MODEL="fixture",

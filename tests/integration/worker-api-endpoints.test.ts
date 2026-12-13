@@ -17,7 +17,6 @@ mock.module('../../src/services/worker/http/middleware.js', () => ({
 
 import { Server } from '../../src/services/server/Server.js';
 import type { ServerOptions } from '../../src/services/server/Server.js';
-import type { ChromaIndexLag } from '../../src/services/sync/ChromaSyncState.js';
 import { WorkerService } from '../../src/services/worker-service.js';
 import {
   recordDependencyStatus,
@@ -27,13 +26,6 @@ import { listenOnEphemeralPort } from '../helpers/ephemeral-port.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
 const serialIt = it.serial;
-
-const lagFixture: ChromaIndexLag = {
-  totalBehind: 6,
-  projectCount: 1,
-  projects: [{ project: 'A', behind: 6, kinds: { observations: 3, prompts: 3 } }],
-  truncatedProjectCount: 0,
-};
 
 describe('Worker API Endpoints Integration', () => {
   let server: Server;
@@ -60,14 +52,11 @@ describe('Worker API Endpoints Integration', () => {
         authMethod: 'cli',
         lastInteraction: null,
       }),
-      getChromaCrashState: () => ({
-        count: 1,
-        lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-        chromaMcpVersion: '0.2.6',
-        dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
-        prewarm: { consecutiveFailures: 0, state: 'ok' },
-      }),
     };
+
+    mockOptions.getMeaningSearchStatus = async () => ({
+      state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
+    });
 
     testPort = 0;
   });
@@ -115,10 +104,10 @@ describe('Worker API Endpoints Integration', () => {
 
       serialIt('includes dependency health and stays HTTP 200 for dependency-only degradation', async () => {
         recordDependencyStatus(
-          'uvx',
-          'vector_search_unavailable',
-          'uvx executable not found on effective PATH for vector search',
-          'Install uv and restart claude-mem',
+          'codex_cli',
+          'setup_required',
+          'Codex executable not found',
+          'Install Codex CLI',
         );
 
         server = new Server(mockOptions);
@@ -133,12 +122,12 @@ describe('Worker API Endpoints Integration', () => {
           degraded: true,
           statuses: [
             {
-              dependency: 'uvx',
-              kind: 'vector_search_unavailable',
+              dependency: 'codex_cli',
+              kind: 'setup_required',
               // The probe is unauthenticated, so it names the status with its
               // fixed label; the recorded message stays on /api/admin/doctor.
-              message: 'uvx unavailable for vector search',
-              remediation: 'Install uv and restart claude-mem',
+              message: 'Codex CLI setup required',
+              remediation: 'Install Codex CLI',
             },
           ],
         });
@@ -208,55 +197,9 @@ describe('Worker API Endpoints Integration', () => {
           },
         ],
       });
-      expect(body.health.chroma).toEqual({
-        count: 1,
-        lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-        chromaMcpVersion: '0.2.6',
-        dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
-        prewarm: { consecutiveFailures: 0, state: 'ok' },
+      expect(body.health.meaningSearch).toEqual({
+        state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
       });
-    });
-
-    serialIt('admin doctor exposes indexLag alongside the crash state', async () => {
-      mockOptions.getChromaIndexLag = () => lagFixture;
-
-      server = new Server(mockOptions);
-      testPort = await listenOnEphemeralPort(server);
-
-      const response = await fetch(`http://127.0.0.1:${testPort}/api/admin/doctor`);
-      expect(response.status).toBe(200);
-
-      const body = await response.json();
-      expect(body.health.chroma.indexLag).toEqual(lagFixture);
-      expect(body.health.chroma.count).toBeDefined();
-    });
-
-    serialIt('admin doctor emits a lag-only chroma block when no crash state is provided', async () => {
-      mockOptions.getChromaCrashState = undefined;
-      mockOptions.getChromaIndexLag = () => lagFixture;
-
-      server = new Server(mockOptions);
-      testPort = await listenOnEphemeralPort(server);
-
-      const response = await fetch(`http://127.0.0.1:${testPort}/api/admin/doctor`);
-      expect(response.status).toBe(200);
-
-      const body = await response.json();
-      expect(body.health.chroma).toEqual({ indexLag: lagFixture });
-    });
-
-    serialIt('a throwing lag provider yields 200 without indexLag, other blocks intact', async () => {
-      mockOptions.getChromaIndexLag = () => { throw new Error('db gone'); };
-
-      server = new Server(mockOptions);
-      testPort = await listenOnEphemeralPort(server);
-
-      const response = await fetch(`http://127.0.0.1:${testPort}/api/admin/doctor`);
-      expect(response.status).toBe(200);
-
-      const body = await response.json();
-      expect(body.health.chroma.count).toBeDefined();
-      expect(body.health.chroma.indexLag).toBeUndefined();
     });
 
     describe('404 Not Found', () => {

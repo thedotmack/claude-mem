@@ -31,7 +31,7 @@ const seedScript = `
   }
   store.close();
   // This fixture uses SQLite only. The CLI also remaps Chroma metadata when enabled.
-  process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+  process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'false';
   await mergeProjectInto({ from: 'old, app', into: 'middle-app' });
   await mergeProjectInto({ from: 'middle-app', into: 'renamed-app' });
 `;

@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits, sqliteVectorSearch } from '../../../helpers/vector-search.js';
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
 import express, { type Request, type Response } from 'express';
 import type { Server } from 'node:http';
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
+import type { VectorSearchStrategy } from '../../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
 import { HOOK_TIMEOUTS } from '../../../../src/shared/hook-constants.js';
@@ -232,17 +234,8 @@ describe('/api/context/semantic observation filters', () => {
         files_read: [], files_modified: [],
       }, index + 1, 0, now - index * 1000, undefined, { skipTitleDedup: true }).id);
     }
-    const chroma = {
-      async queryChroma(_query: string, limit: number) {
-        const ranked = ids.slice(0, limit);
-        return {
-          ids: ranked, distances: ranked.map(() => 0.1),
-          metadatas: ranked.map(id => ({ sqlite_id: id, doc_type: 'observation',
-            project: 'filter-project', created_at_epoch: now })),
-        };
-      },
-    };
-    manager = new SearchManager(new SessionSearch(store.db), store, chroma as any, {} as any, {} as any);
+    const vectors = fixedVectorSearch(rankedHits('observation', ids));
+    manager = new SearchManager(new SessionSearch(store.db), store, vectors, {} as any, {} as any);
   });
 
   afterEach(() => {
@@ -353,11 +346,12 @@ describe('/api/context/semantic observation filters', () => {
   });
 });
 
-describe('/api/context/semantic Chroma budget', () => {
+describe('/api/context/semantic search budget', () => {
   const query = 'deadlinefallbackfixture';
   let store: SessionStore;
   let handler: SemanticHandler;
-  let queryChroma: ReturnType<typeof mock>;
+  let vectors: VectorSearchStrategy;
+  let searchByMeaning: ReturnType<typeof spyOn<VectorSearchStrategy, 'searchByMeaning'>>;
 
   beforeEach(() => {
     store = new SessionStore(':memory:');
@@ -375,11 +369,12 @@ describe('/api/context/semantic Chroma budget', () => {
         narrative: `Fixture for ${query}`, facts: [], concepts: [], files_read: [], files_modified: [],
       }, 1, 0, Number(time), undefined, { skipTitleDedup: true });
     });
-    // Stalls before a transport read completes (e.g. starting the sidecar).
-    // Search must leave the connection alone and still deliver the SQLite row.
-    queryChroma = mock(async (..._args: unknown[]) => new Promise<never>(() => {}));
+    // The query embedding never arrives (e.g. the model is still downloading).
+    // Search must stop waiting in time to deliver the SQLite row.
+    vectors = sqliteVectorSearch(store.db, () => new Promise<never>(() => {}));
+    searchByMeaning = spyOn(vectors, 'searchByMeaning');
     const manager = new SearchManager(
-      new SessionSearch(store.db), store, { queryChroma } as any, {} as any, {} as any, 86_400_000,
+      new SessionSearch(store.db), store, vectors, {} as any, {} as any, 86_400_000,
     );
     handler = captureSemanticHandler(new SearchRoutes(manager));
   });
@@ -400,7 +395,7 @@ describe('/api/context/semantic Chroma budget', () => {
     });
   }
 
-  it('returns scoped FTS5 results before the caller gives up on a stalled sidecar', async () => {
+  it('returns scoped FTS5 results before the caller gives up on a stalled search model', async () => {
     const deadline = Date.now() + 1_000;
     const { status, body } = await send(1_000, 1_000);
     expect(status).toBe(200);
@@ -408,18 +403,18 @@ describe('/api/context/semantic Chroma budget', () => {
     expect(body.context).toContain('recent scoped keyword match');
     expect(body.context).not.toContain('old keyword match');
     expect(body.context).not.toContain('foreign');
-    expect(queryChroma).toHaveBeenCalledTimes(1);
-    expect(Number(queryChroma.mock.calls[0][5])).toBeLessThan(deadline);
+    expect(searchByMeaning).toHaveBeenCalledTimes(1);
+    expect(Number(searchByMeaning.mock.calls[0][3])).toBeLessThan(deadline);
   });
 
-  it('returns scoped fallback over HTTP with a stalled sidecar and a delayed SQLite read', async () => {
+  it('returns scoped fallback over HTTP with a stalled search model and a delayed SQLite read', async () => {
     const search = new SessionSearch(store.db);
     const searchObservations = mock(async (...args: Parameters<SessionSearch['searchObservations']>) => {
       await Bun.sleep(125);
       return search.searchObservations(...args);
     });
     const manager = new SearchManager(
-      search, store, { queryChroma } as any, {} as any, {} as any, 86_400_000,
+      search, store, vectors, {} as any, {} as any, 86_400_000,
       { searchObservations } as any,
     );
     const app = express();
@@ -448,7 +443,7 @@ describe('/api/context/semantic Chroma budget', () => {
       expect(body.context).toContain('recent scoped keyword match');
       expect(body.context).not.toContain('old keyword match');
       expect(body.context).not.toContain('foreign');
-      expect(queryChroma).toHaveBeenCalledTimes(1);
+      expect(searchByMeaning).toHaveBeenCalledTimes(1);
       expect(searchObservations).toHaveBeenCalledTimes(1);
     } finally {
       server.closeAllConnections();
@@ -456,35 +451,34 @@ describe('/api/context/semantic Chroma budget', () => {
     }
   });
 
-  it('does not contact Chroma when the fallback reserve exhausts the budget', async () => {
+  it('does not wait for the search model when the fallback reserve exhausts the budget', async () => {
     const { status, body } = await send(0, 500);
     expect(status).toBe(200);
     expect(body.count).toBe(1);
-    expect(queryChroma).not.toHaveBeenCalled();
   });
 
   it('applies the budget on the worker clock, keeping back the fallback reserve', async () => {
-    queryChroma.mockImplementationOnce(async () => ({ ids: [], distances: [], metadatas: [] }));
+    searchByMeaning.mockImplementationOnce(async () => []);
     const startedAt = Date.now();
     const { status } = await send(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX, 500);
     expect(status).toBe(200);
-    const chromaDeadline = Number(queryChroma.mock.calls[0][5]);
-    expect(chromaDeadline).toBeGreaterThanOrEqual(startedAt + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
-    expect(chromaDeadline).toBeLessThanOrEqual(Date.now() + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
+    const meaningDeadline = Number(searchByMeaning.mock.calls[0][3]);
+    expect(meaningDeadline).toBeGreaterThanOrEqual(startedAt + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
+    expect(meaningDeadline).toBeLessThanOrEqual(Date.now() + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
   });
 
   it('rejects a budget longer than the hook ever waits', async () => {
     const { status, body } = await send(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX + 1, 500);
     expect(status).toBe(400);
     expect(body.error).toBe('ValidationError');
-    expect(queryChroma).not.toHaveBeenCalled();
+    expect(searchByMeaning).not.toHaveBeenCalled();
   });
 
   it('rejects malformed budget values without running either search leg', async () => {
     const { status, body } = await send('1000', 500);
     expect(status).toBe(400);
     expect(body.error).toBe('ValidationError');
-    expect(queryChroma).not.toHaveBeenCalled();
+    expect(searchByMeaning).not.toHaveBeenCalled();
   });
 });
 
@@ -525,19 +519,10 @@ describe('/api/context/semantic keyword leg', () => {
       async searchSessions() { return []; },
       async searchUserPrompts() { return []; },
     };
-    const chroma = {
-      async queryChroma(_query: string, limit: number) {
-        return {
-          ids: [targetId],
-          distances: [0.1],
-          metadatas: [{ sqlite_id: targetId, doc_type: 'observation',
-            project: 'semantic-reader-project', created_at_epoch: now }],
-        };
-      },
-    };
+    const vectors = fixedVectorSearch(rankedHits('observation', [targetId]));
     const mainThreadRead = spyOn(search, 'searchObservations');
     try {
-      const manager = new SearchManager(search, store, chroma as any, {} as any, {} as any,
+      const manager = new SearchManager(search, store, vectors, {} as any, {} as any,
         undefined, reader as any);
       const handler = captureSemanticHandler(new SearchRoutes(manager));
       const response = makeResponse();
@@ -577,15 +562,8 @@ describe('/api/context/semantic legacy stored label echo', () => {
       subtitle: '**subtitle**: Legacy subtitle', narrative: 'Legacy narrative body',
       facts: [], concepts: [], files_read: [], files_modified: [],
     }, 1, 0, now, undefined, { skipTitleDedup: true }).id;
-    const chroma = {
-      async queryChroma(_query: string, _limit: number) {
-        return {
-          ids: [storedId], distances: [0.1],
-          metadatas: [{ sqlite_id: storedId, doc_type: 'observation', project: 'legacy-label-project', created_at_epoch: now }],
-        };
-      },
-    };
-    const manager = new SearchManager(new SessionSearch(store.db), store, chroma as any, {} as any, {} as any);
+    const vectors = fixedVectorSearch(rankedHits('observation', [storedId]));
+    const manager = new SearchManager(new SessionSearch(store.db), store, vectors, {} as any, {} as any);
     handler = captureSemanticHandler(new SearchRoutes(manager));
   });
 

@@ -16,7 +16,7 @@ const WORK_VIEW_MODEL_KEYS = [
 const legacyKeys = [
   ...WORK_VIEW_MODEL_KEYS,
   'CLAUDE_MEM_WORK_VIEW_AGENT', 'CLAUDE_MEM_CORPUS_AGENT',
-  'CLAUDE_MEM_PYTHON_VERSION', 'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
+  'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
   'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES', 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS', 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
 ] as const satisfies readonly (keyof SettingsDefaults)[];
@@ -38,11 +38,6 @@ function textLength(key: keyof SettingsDefaults, value: unknown, max: number): R
 function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): Rejection | undefined {
   if (WORK_VIEW_MODEL_KEYS.some(modelKey => key === modelKey)) return textLength(key, value, 200);
   switch (key) {
-    case 'CLAUDE_MEM_PYTHON_VERSION':
-      if (value && (typeof value !== 'string' || !/^3\.\d{1,2}$/.test(value))) {
-        return refuse(key, 'format', `${key} must be in format "3.X" or "3.XX" (e.g., "3.13")`);
-      }
-      break;
     case 'CLAUDE_MEM_CLAUDE_CONFIG_DIR':
     case 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR':
       if (value !== '' && (typeof value !== 'string' || !value.trim())) {

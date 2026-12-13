@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../memory-search-contract';
-import type { MeaningSearchState } from '../../meaning-search-state';
+import type { MeaningSearchCoverage } from '../../meaning-search-state';
 import { feedItemKey } from '../utils/feed-display';
 import { fetchMemorySearchPage, MEMORY_SEARCH_PAGE_SIZE, type MemorySearchRow } from '../utils/memory-search';
 
@@ -32,7 +32,7 @@ interface SearchPage {
   rows: MemorySearchRow[];
   nextOffset: number | null;
   phase: SearchPhase;
-  meaningSearch?: MeaningSearchState;
+  meaningSearch?: MeaningSearchCoverage;
   offsetCapReached?: boolean;
 }
 

@@ -152,6 +152,14 @@ describe('purpose-specific model responses', () => {
     expect(list).not.toHaveProperty('structuredContent');
     expect(formatMcpPayload('corpus-query', { answer: 'Selected answer', session_id: 'PRIVATE_SESSION' }).content[0].text).toBe('Corpus answer:\n\nSelected answer');
   });
+  it('tells the MCP caller when a corpus build used keyword matching', () => {
+    const corpus = { name: 'auth', stats: { observation_count: 3, token_estimate: 50 } };
+    const keyword = formatMcpPayload('corpus-build', { ...corpus, keywordFallback: true });
+    const semantic = formatMcpPayload('corpus-build', corpus);
+    expect(keyword.content[0].text).toContain('This search used keyword matching.');
+    expect(semantic.content[0].text).not.toContain('keyword matching');
+  });
+
   it('says when a corpus answer saw only part of the matching observations', () => {
     const partial = formatMcpPayload('corpus-query', { answer: 'A', session_id: 's', observations_sent: 7, observations_matching: 40 }).content[0].text;
     expect(partial).toBe('Corpus answer:\n\nPartial excerpt: the answer saw 7 of the 40 observations that match the question.\n\nA');

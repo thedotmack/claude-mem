@@ -1,5 +1,5 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
-import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, substringTerms, viewerRecordIdText } from './search-query.js';
+import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
 import {
   ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
   pageMemorySubstringMatches, type MemorySubstringMatch,
@@ -34,6 +34,50 @@ import { promptSearchProjectScopeSql, searchProjectScopeSql } from './search-pro
 import { pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
+import type { DocKind } from '../vector/doc-kind.js';
+import { eventLoopSlices } from '../vector/event-loop-slices.js';
+
+type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
+type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
+
+// Records one read of a search scope covers. It takes about 1 ms, so a scope over
+// 735,000 records (0.2 s, or 0.5 s from a cold disk) can give other requests a turn.
+const SCOPE_IDS_PER_READ = 4_096;
+
+/**
+ * Ascending row ids in one typed array: a scope can hold every row of a large store.
+ * `read` returns the ids above `from`, up to and including `to`.
+ */
+async function compactScopeIds(
+  maxId: number, read: (from: number, to: number) => Iterable<{ id: number }>,
+): Promise<{ has(id: number): boolean }> {
+  let ids = new Float64Array(256);
+  let count = 0;
+  const nextSlice = eventLoopSlices();
+  for (let from = 0; from < maxId; from += SCOPE_IDS_PER_READ) {
+    for (const { id } of read(from, from + SCOPE_IDS_PER_READ)) {
+      if (count === ids.length) {
+        const expanded = new Float64Array(count * 2);
+        expanded.set(ids);
+        ids = expanded;
+      }
+      ids[count++] = id;
+    }
+    await nextSlice();
+  }
+  return {
+    has(id) {
+      let first = 0;
+      let last = count;
+      while (first < last) {
+        const middle = Math.floor((first + last) / 2);
+        if (ids[middle] < id) first = middle + 1;
+        else last = middle;
+      }
+      return first < count && ids[first] === id;
+    },
+  };
+}
 
 /**
  * The sync triggers each external-content index depends on. SQLite drops a
@@ -198,7 +242,7 @@ export class SessionSearch {
     }
 
     if (!this.isFts5Available()) {
-      logger.warn('DB', 'FTS5 not available on this platform — skipping FTS table creation (search uses ChromaDB)');
+      logger.warn('DB', 'FTS5 not available on this platform — skipping FTS table creation (keyword search uses LIKE)');
       return;
     }
 
@@ -243,7 +287,7 @@ export class SessionSearch {
         throw error;
       }
       this._fts5Available = false;
-      logger.warn('DB', 'FTS5 table creation failed — search will use ChromaDB and LIKE queries', {}, error instanceof Error ? error : undefined);
+      logger.warn('DB', 'FTS5 table creation failed — keyword search will use LIKE queries', {}, error instanceof Error ? error : undefined);
     }
   }
 
@@ -348,7 +392,7 @@ export class SessionSearch {
   }
 
   private buildFilterClause(
-    filters: SearchFilters,
+    filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o',
     requireCriterion = false
@@ -756,6 +800,55 @@ export class SessionSearch {
     };
   }
 
+  /**
+   * The rows a search by meaning may rank, by the same row predicates keyword
+   * search applies. Undefined means every row of the kind.
+   */
+  async getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Promise<{ has(id: number): boolean } | undefined> {
+    const params: any[] = [];
+    const readScope = (table: string, id: string, from: string, where: string) => {
+      const statement = this.db.query(`SELECT ${id} FROM ${from} WHERE (${where}) AND ${id} > ? AND ${id} <= ? ORDER BY ${id}`);
+      const maxId = this.db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${table}`).get()?.id ?? 0;
+      return compactScopeIds(maxId, (above, upTo) => streamRows(statement, ...params, above, upTo) as Iterable<{ id: number }>);
+    };
+    if (kind === 'prompt') {
+      const conditions = this.promptFilterConditions(filters, params);
+      this.addPromptScope(filters, conditions, params);
+      if (filters.viewerSearch) conditions.push(VISIBLE_USER_PROMPT_SQL);
+      if (conditions.length === 0) return undefined;
+      return readScope('user_prompts', 'up.id', 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id', conditions.join(' AND '));
+    }
+
+    const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
+    const alias = kind === 'summary' ? 's' : 'o';
+    const where = this.buildFilterClause(scoped, params, alias);
+    if (!where) return undefined;
+    const table = kind === 'summary' ? 'session_summaries' : 'observations';
+    return readScope(table, `${alias}.id`, `${table} ${alias}`, where);
+  }
+
+  /**
+   * Relevance order for scripts FTS5 cannot segment: a match in a title counts
+   * for more than one in the body. The viewer keeps its date-ordered matches.
+   */
+  private substringRelevanceOrder(
+    query: string,
+    alias: 'o' | 's',
+    filters: VectorScopeFilters,
+    orderBy: SearchOptions['orderBy'],
+    weights: Record<string, number>,
+  ): { sql: string; params: string[] } | undefined {
+    if (filters.viewerSearch || orderBy !== 'relevance' || !SessionSearch.UNSEGMENTED_SCRIPT.test(query)) return undefined;
+    const terms = buildSubstringClause(query, [`${alias}.id`]).params;
+    const score = Object.entries(weights).map(([column, weight]) =>
+      `${weight} * COALESCE(${alias}.${column} LIKE term.value ESCAPE '\\', 0)`,
+    ).join(' + ');
+    return {
+      sql: `ORDER BY (SELECT SUM(${score}) FROM json_each(?) term) DESC, ${asMs(`${alias}.created_at_epoch`)} DESC, ${alias}.id DESC`,
+      params: [JSON.stringify(terms)],
+    };
+  }
+
   private searchObservationsBySubstring(
     query: string,
     filters: SearchFilters,
@@ -767,17 +860,18 @@ export class SessionSearch {
     const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, viewerSearch);
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
+    const relevance = this.substringRelevanceOrder(query, 'o', filters, orderBy, { title: 3, subtitle: 2, narrative: 1, facts: 1, text: 0.5 });
 
     const idsSql = `
       SELECT o.id
       FROM observations o
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
-      ${this.buildOrderClause(orderBy, false, undefined, viewerSearch ? asMs('o.created_at_epoch') : undefined)}
+      ${relevance?.sql ?? this.buildOrderClause(orderBy, false, undefined, viewerSearch ? asMs('o.created_at_epoch') : undefined)}
     `;
 
     return pageMemorySubstringMatches<ObservationSearchResult & { metadata?: unknown }>(this.db, {
-      idsSql, params: [...match.params, ...filterParams], source: 'observations o', alias: 'o', projection: 'o.*',
+      idsSql, params: [...match.params, ...filterParams, ...(relevance?.params ?? [])], source: 'observations o', alias: 'o', projection: 'o.*',
     }, match, limit, offset).rows.map(row => SessionSearch.projectObservationRow(row));
   }
 
@@ -798,17 +892,20 @@ export class SessionSearch {
     const orderClause = orderBy === 'date_asc'
       ? `ORDER BY ${epoch} ASC, s.id ASC`
       : `ORDER BY ${epoch} DESC, s.id DESC`;
+    const relevance = this.substringRelevanceOrder(query, 's', filters, orderBy, {
+      request: 3, learned: 2, completed: 2, investigated: 1, next_steps: 1, notes: 1,
+    });
 
     const idsSql = `
       SELECT s.id
       FROM session_summaries s
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
-      ${orderClause}
+      ${relevance?.sql ?? orderClause}
     `;
 
     return pageMemorySubstringMatches<SessionSummarySearchResult>(this.db, {
-      idsSql, params: [...match.params, ...filterParams], source: 'session_summaries s', alias: 's', projection: 's.*',
+      idsSql, params: [...match.params, ...filterParams, ...(relevance?.params ?? [])], source: 'session_summaries s', alias: 's', projection: 's.*',
     }, match, limit, offset).rows;
   }
 
@@ -1079,8 +1176,8 @@ export class SessionSearch {
       .map(row => SessionSearch.projectObservationRow(row, true));
   }
 
-  private hasDirectChildFile(obs: ObservationSearchResult, folderPath: string): boolean {
-    const checkFiles = (filesJson: string | null): boolean => {
+  private hasDirectChildFile(obs: ObservationFileEvidence, folderPath: string): boolean {
+    const checkFiles = (filesJson: string | null | undefined): boolean => {
       if (!filesJson) return false;
       try {
         const files = JSON.parse(filesJson);
@@ -1160,71 +1257,58 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  /** An ID filter either verifies ranked candidates or pages the unranked remainder without re-reading summaries. */
-  findByFile(
-    filePath: string,
-    options: SearchOptions = {},
-    idFilter?: { includeIds?: number[]; excludeIds?: number[] },
-  ): {
-    observations: ObservationSearchResult[];
-    sessions: SessionSummarySearchResult[];
-  } {
-    const includeIds = idFilter?.includeIds;
-    const verifyingIds = includeIds !== undefined;
-    if (verifyingIds && includeIds.length === 0) {
-      return { observations: [], sessions: [] };
-    }
-    const excludeIds = idFilter?.excludeIds;
-    const excludingIds = excludeIds !== undefined && excludeIds.length > 0;
-    const skipSessions = idFilter !== undefined;
-
+  private fileObservationQuery(filePath: string, options: SearchOptions, columns: string): { sql: string; params: any[] } {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, ...filters } = options;
+    const { orderBy = 'date_desc', isFolder = false, ...filters } = options;
     // filePath is the file filter; a caller's own `files` filter is not added on top.
     delete filters.files;
 
-    // Folder matching removes nested descendants, so a folder query pages the
-    // matching rows (pageMatchingRows), not a guessed multiple of the broader
-    // SQL candidates.
-    const paginationSql = isFolder || verifyingIds ? '' : 'LIMIT ? OFFSET ?';
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
-
     const filterClause = this.buildFilterClause(filters, params, 'o');
-    const idClauses: string[] = [];
-    if (verifyingIds) {
-      idClauses.push('o.id IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(includeIds));
-    }
-    if (excludingIds) {
-      idClauses.push('o.id NOT IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(excludeIds));
-    }
     params.push(...pathPatterns, ...pathPatterns);
     const whereClause = [
       filterClause,
-      ...idClauses,
       SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 
-    const observationsSql = `
-      SELECT o.*, o.discovery_tokens
+    const sql = `
+      SELECT ${columns}
       FROM observations o
       WHERE ${whereClause}
       ${orderClause}
-      ${paginationSql}
     `;
+    return { sql, params };
+  }
 
-    if (!isFolder && !verifyingIds) params.push(limit, offset);
-
-    const observationStatement = this.db.prepare(observationsSql);
-    if (verifyingIds) {
-      const observations = (observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
-        .filter(obs => !isFolder || this.hasDirectChildFile(obs, filePath))
-        .map(row => SessionSearch.projectObservationRow(row));
-      return { observations, sessions: [] };
+  /** Every matching observation id in date order, with exact folder matching, for ranking by meaning. */
+  findFileObservationIds(filePath: string, options: SearchOptions): Set<number> {
+    const { isFolder } = options;
+    const columns = isFolder ? 'o.id, o.files_read, o.files_modified' : 'o.id';
+    const { sql, params } = this.fileObservationQuery(filePath, options, columns);
+    const statement = this.db.prepare(sql);
+    try {
+      const ids = new Set<number>();
+      for (const row of streamRows(statement, ...params) as Iterable<ObservationFileEvidence>) {
+        if (!isFolder || this.hasDirectChildFile(row, filePath)) ids.add(row.id);
+      }
+      return ids;
+    } finally {
+      statement.finalize();
     }
+  }
 
+  findByFile(filePath: string, options: SearchOptions = {}): {
+    observations: ObservationSearchResult[];
+    sessions: SessionSummarySearchResult[];
+  } {
+    const { limit = 50, offset = 0, isFolder = false } = options;
+    const { sql, params } = this.fileObservationQuery(filePath, options, 'o.*, o.discovery_tokens');
+    // Folder matching removes nested descendants, so a folder query pages the
+    // matching rows (pageMatchingRows), not a guessed multiple of the broader
+    // SQL candidates.
+    const observationStatement = this.db.prepare(isFolder ? sql : `${sql} LIMIT ? OFFSET ?`);
+    if (!isFolder) params.push(limit, offset);
     const observations = (isFolder
       ? pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
           observationStatement,
@@ -1235,33 +1319,36 @@ export class SessionSearch {
       : observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>
     ).map(row => SessionSearch.projectObservationRow(row));
 
-    if (skipSessions) {
-      return { observations, sessions: [] };
-    }
+    return { observations, sessions: this.findFileSessions(filePath, options) };
+  }
 
+  /** Summaries carry no tool evidence, so a tool-error file search returns none. */
+  findFileSessions(filePath: string, options: SearchOptions): SessionSummarySearchResult[] {
+    if (options.hasToolError === true) return [];
+    const { limit = 50, offset = 0, orderBy, isFolder = false } = options;
+    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
+    const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
     const sessionParams: any[] = [];
-    const sessionFilters = { ...filters };
-    delete sessionFilters.type; 
 
     const baseConditions: string[] = [];
     // Gate P2-16 — summaries merged into the project (an adopted worktree's)
     // count, as they do for observations above and on every other read path.
-    const sessionProjects = scopedProjects(sessionFilters);
+    const sessionProjects = scopedProjects(options);
     if (sessionProjects.length > 0) {
       const scope = projectScopeSql('s', sessionProjects, { includeMerged: true });
       baseConditions.push(scope.sql);
       sessionParams.push(...scope.params);
     }
 
-    if (sessionFilters.platformSource) {
+    if (options.platformSource) {
       baseConditions.push(
         `COALESCE(NULLIF((SELECT s2.platform_source FROM sdk_sessions s2 WHERE s2.memory_session_id = s.memory_session_id), ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`
       );
-      sessionParams.push(normalizePlatformSource(sessionFilters.platformSource));
+      sessionParams.push(normalizePlatformSource(options.platformSource));
     }
 
-    if (sessionFilters.dateRange) {
-      const { start, end } = sessionFilters.dateRange;
+    if (options.dateRange) {
+      const { start, end } = options.dateRange;
       if (start != null && start !== '') {
         baseConditions.push(`${asMs('s.created_at_epoch')} >= ?`);
         sessionParams.push(resolveDateBound(start, 'start'));
@@ -1286,7 +1373,7 @@ export class SessionSearch {
     if (!isFolder) sessionParams.push(limit, offset);
 
     const sessionStatement = this.db.prepare(sessionsSql);
-    const sessions = isFolder
+    return isFolder
       ? pageMatchingRows<SessionSummarySearchResult>(
           sessionStatement,
           sessionParams,
@@ -1294,8 +1381,6 @@ export class SessionSearch {
           { limit, offset },
         )
       : sessionStatement.all(...sessionParams) as SessionSummarySearchResult[];
-
-    return { observations, sessions: filters.hasToolError === true ? [] : sessions };
   }
 
   findByType(
@@ -1323,44 +1408,54 @@ export class SessionSearch {
       .map(row => SessionSearch.projectObservationRow(row, true));
   }
 
-  searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {
-    const params: any[] = [];
-    const { limit = 20, offset = 0, orderBy = 'relevance', viewerSearch = false, ...filters } = options;
+  private promptFilterConditions(filters: VectorScopeFilters, params: any[]): string[] {
     const epoch = asMs('up.created_at_epoch');
-    const orderClause = orderBy === 'date_asc'
-      ? `ORDER BY ${epoch} ASC, up.id ASC`
-      : `ORDER BY ${epoch} DESC, up.id DESC`;
-
-    const baseConditions: string[] = [];
+    const conditions: string[] = [];
     if (filters.recordId !== undefined) {
-      baseConditions.push('up.id = ?');
+      conditions.push('up.id = ?');
       params.push(filters.recordId);
     }
     if (filters.platformSource) {
-      baseConditions.push(`COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`);
+      conditions.push(`COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`);
       params.push(normalizePlatformSource(filters.platformSource));
     }
 
     if (filters.dateRange) {
       const { start, end } = filters.dateRange;
       if (start != null && start !== '') {
-        baseConditions.push(`${epoch} >= ?`);
+        conditions.push(`${epoch} >= ?`);
         params.push(resolveDateBound(start, 'start'));
       }
       if (end != null && end !== '') {
-        baseConditions.push(`${epoch} <= ?`);
+        conditions.push(`${epoch} <= ?`);
         params.push(resolveDateBound(end, 'end'));
       }
     }
+    return conditions;
+  }
 
-    const scope = promptSearchProjectScopeSql(this.db, {
-      ...filters,
-      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0 || scopedProjects(filters).length > 0),
-    });
+  private addPromptScope(scopeFilters: VectorScopeFilters, conditions: string[], params: any[]): void {
+    const scope = promptSearchProjectScopeSql(this.db, scopeFilters);
     if (scope) {
-      baseConditions.push(scope.sql);
+      conditions.push(scope.sql);
       params.push(...scope.params);
     }
+  }
+
+  searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {
+    const params: any[] = [];
+    const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const { viewerSearch = false } = filters;
+    const epoch = asMs('up.created_at_epoch');
+    const orderClause = orderBy === 'date_asc'
+      ? `ORDER BY ${epoch} ASC, up.id ASC`
+      : `ORDER BY ${epoch} DESC, up.id DESC`;
+
+    const baseConditions = this.promptFilterConditions(filters, params);
+    this.addPromptScope({
+      ...filters,
+      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0 || scopedProjects(filters).length > 0),
+    }, baseConditions, params);
 
     const source = 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id';
     const projection = `up.*, s.project, s.memory_session_id,

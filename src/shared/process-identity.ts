@@ -222,7 +222,7 @@ function captureWindowsStartToken(pid: number, bypassCache = false): string | nu
 
   // A failed read of our own PID is not cached: one slow CIM query would
   // otherwise make every self-read in the next TTL return null — including the
-  // Chroma writer lock's, which then persists a token-less lock (#4239).
+  // process identity checks that depend on the start token.
   if (token !== null || pid !== process.pid) {
     windowsStartTokenCache.set(pid, { token, capturedAtMs: Date.now() });
   }

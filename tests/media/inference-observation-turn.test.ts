@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import type { DocKind } from '../../src/services/vector/doc-kind.js';
 import { MediaStore } from '../../src/services/media/store.js';
 import { ingestObservation, setIngestContext } from '../../src/services/worker/http/shared.js';
 import { OpenRouterProvider } from '../../src/services/worker/OpenRouterProvider.js';
@@ -62,6 +63,8 @@ let capabilityBody: Record<string, unknown>;
 let cloudNotifies: number;
 let confirmed: number;
 let confirmHook: () => void;
+let indexNotices: Array<{ kind: DocKind; id: number; inTransaction: boolean; links: number }>;
+let indexNotificationError: Error | undefined;
 
 beforeAll(async () => {
   const make = (color: typeof RED) => sharp({ create: { width: 320, height: 180, channels: 3, background: color } }).png().toBuffer();
@@ -74,7 +77,14 @@ beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(SCRATCH, 'media-inference-')));
   mkdirSync(join(dir, 'project'));
   db = new Database(':memory:');
-  sessions = new SessionStore(db);
+  indexNotices = [];
+  indexNotificationError = undefined;
+  sessions = new SessionStore(db, {
+    onSearchDocumentSaved: (kind, id) => {
+      if (indexNotificationError) throw indexNotificationError;
+      indexNotices.push({ kind, id, inTransaction: db.inTransaction, links: count('SELECT COUNT(*) n FROM observation_media_links') });
+    },
+  });
   media = new MediaStore(db, join(dir, 'data'));
   queued = [];
   cloudNotifies = 0;
@@ -181,7 +191,6 @@ function provider(claimed: () => PendingMessageWithId[]) {
   const dbManager = {
     getSessionStore: () => sessions,
     getMediaStore: () => media,
-    getChromaSync: () => null,
     getCloudSync: () => ({ notify: () => { cloudNotifies++; } }),
   };
   const sessionManager = {
@@ -409,6 +418,10 @@ describe('linkage and durable results', () => {
     expect(linksAtConfirm).toBe(3);
     const observations = rows('SELECT id, title FROM observations ORDER BY id');
     expect(observations).toHaveLength(2);
+    expect(indexNotices).toEqual([
+      { kind: 'observation', id: observations[0].id, inTransaction: false, links: 3 },
+      { kind: 'observation', id: observations[1].id, inTransaction: false, links: 3 },
+    ]);
     expect(manifestOf(observations[0].id)).toEqual({ version: 1, attachments: [{ id: first.id, label: 'event1_image1', inspection: 'inspected' }] });
     expect(manifestOf(observations[1].id)).toEqual({ version: 1, attachments: [
       { id: second.id, label: 'event1_image2', inspection: 'inspected' },
@@ -425,6 +438,29 @@ describe('linkage and durable results', () => {
     expect(rows('SELECT CAST(sync_rev AS TEXT) AS rev FROM observations').map(row => row.rev)).toEqual(['1', '1']);
     // The stored assistant turn has labels only.
     expect(rows('SELECT metadata FROM observations').every(row => !String(row.metadata).includes('base64'))).toBe(true);
+  });
+
+  it('confirms committed observations and media even if the search notification throws', async () => {
+    await ingest('index-notification-failure', redPng, bluePng);
+    indexNotificationError = new Error('fixture indexing notification failed');
+    chatReplies.push(reply(fixtureText('observation-with-refs.xml')));
+
+    await runTurn(pending(queued[0]), directConfig());
+
+    expect(chatBodies).toHaveLength(1);
+    expect(count('SELECT COUNT(*) n FROM observations')).toBe(2);
+    expect(count('SELECT COUNT(*) n FROM observation_media_links')).toBe(3);
+    expect(confirmed).toBe(1);
+  });
+
+  it('notifies the index after a summary from an image turn commits', async () => {
+    await ingest('toolu_image_summary', redPng);
+    chatReplies.push(reply('<summary><request>Inspect the viewport</request><completed>Read the screenshot</completed></summary>'));
+    await runTurn(pending(queued[0]), directConfig());
+
+    const [summary] = rows('SELECT id FROM session_summaries');
+    expect(summary).toBeDefined();
+    expect(indexNotices).toEqual([{ kind: 'summary', id: summary.id, inTransaction: false, links: 0 }]);
   });
 
   it('a single observation that omits labels links every supplied image', async () => {
@@ -616,7 +652,7 @@ describe('linkage and durable results', () => {
     // Mutating session state after the send cannot re-target labels.
     session.claimedMessageIds = [];
     await processAgentResponse(xml, session, {
-      getSessionStore: () => sessions, getMediaStore: () => media, getChromaSync: () => null, getCloudSync: () => ({ notify: () => {} }),
+      getSessionStore: () => sessions, getMediaStore: () => media, getCloudSync: () => ({ notify: () => {} }),
     } as any, {
       getClaimedMessages: () => [], confirmClaimedMessages: async () => 1, resetProcessingToPending: async () => 0,
     } as any, undefined, 0, Date.now(), 'OpenRouter', join(dir, 'project'), IMAGE_MODEL, context);
@@ -996,7 +1032,7 @@ describe('capture-only linkage', () => {
     const xml = '<observation><type>discovery</type><title>Before</title></observation>'
       + '<observation><type>change</type><title>After</title><attachments><attachment>event1_image1</attachment></attachments></observation>';
     await processAgentResponse(xml, session, {
-      getSessionStore: () => sessions, getMediaStore: () => media, getChromaSync: () => null, getCloudSync: () => ({ notify: () => {} }),
+      getSessionStore: () => sessions, getMediaStore: () => media, getCloudSync: () => ({ notify: () => {} }),
     } as any, {
       getClaimedMessages: () => messages, confirmClaimedMessages: async () => 2, resetProcessingToPending: async () => 0,
     } as any, undefined, 0, Date.now(), 'Claude', join(dir, 'project'), 'haiku', context);
@@ -1075,7 +1111,7 @@ describe('capture-only linkage, a turn that stored no observation', () => {
     const context = snapshotResponseContext(session);
     const worker = options.events ? { sseBroadcaster: { broadcast: (event: any) => options.events!.push(event) } } : undefined;
     await processAgentResponse(xml, session, {
-      getSessionStore: () => sessions, getMediaStore: () => media, getChromaSync: () => null,
+      getSessionStore: () => sessions, getMediaStore: () => media, 
       getCloudSync: () => ({ notify: () => { cloudNotifies++; } }),
     } as any, {
       getClaimedMessages: () => claimed, confirmClaimedMessages: async () => claimed.length, resetProcessingToPending: async () => 0,

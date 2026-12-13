@@ -271,7 +271,7 @@ describe('settings metadata and changes', () => {
   });
 
   it('compares the effective log level with the running level', async () => {
-    const boot = { ...SettingsDefaultsManager.getAllDefaults(), [logLevel]: 'INFO' };
+    const boot = { ...SettingsDefaultsManager.loadFromFile(settingsFile, true, { readOnly: true }), [logLevel]: 'INFO' };
     await request(boot)(async url => {
       for (const [value, pending] of [
         ['info', []], ['', []], ['unknown', []], ['warn', [logLevel]],

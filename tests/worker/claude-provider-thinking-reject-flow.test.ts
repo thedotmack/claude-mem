@@ -74,7 +74,6 @@ function createHarness(session: ActiveSession) {
       getSessionById: () => ({ memory_session_id: MEMORY_SESSION_ID }),
       storeObservations: () => ({ observationIds: [], summaryId: null, createdAtEpoch: 0 }),
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   return {

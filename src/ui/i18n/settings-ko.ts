@@ -1,4 +1,6 @@
-export const settingsKo: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   'never': '없음',
   'Loading backup status...': '백업 상태를 불러오는 중…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': '백업이 실행되고 있지 않습니다. 자동 스냅샷을 켜고 저장한 다음 워커를 재시작하세요.',
@@ -29,6 +31,15 @@ export const settingsKo: Record<string, string> = {
   'Status': '상태',
   'Restore from a snapshot:': '스냅샷에서 복원:',
   'Advanced': '고급',
+  'Search by meaning': '의미로 검색',
+  '{indexed} of {total} records indexed': '전체 {total}개 기록 중 {indexed}개 색인 완료',
+  'Search status could not be loaded': '검색 상태를 불러올 수 없습니다',
+  'Search by meaning is off': '의미 검색이 꺼져 있습니다',
+  [MEANING_SEARCH_STATE_WORDS.standby]: '의미 검색은 필요할 때 시작됩니다',
+  'Installing the search model runtime': '검색 모델 실행 환경을 설치하는 중입니다',
+  'Search by meaning is getting ready': '의미 검색을 준비하는 중입니다',
+  'Search by meaning is ready': '의미 검색을 사용할 수 있습니다',
+  'Search by meaning is unavailable': '의미 검색을 사용할 수 없습니다',
   'AI provider and model selection': 'AI 제공업체 및 모델 선택',
   'AI Provider': 'AI 제공업체',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': '관찰을 생성할 제공업체를 선택하세요: Claude (Agent SDK 사용), Gemini (REST API 사용), OpenRouter (claude-mem 옵저버에서도 사용), Codex (ChatGPT 구독 사용) 또는 모든 OpenAI 호환 엔드포인트',
@@ -269,7 +280,8 @@ export const settingsKo: Record<string, string> = {
   "Search recency in days": "검색 기간(일)",
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "의미 검색과 이를 보완하는 키워드 검색 결과의 기간을 일 단위로 제한합니다. 키워드 검색만 사용하는 대체 방식에는 기본 기간 제한이 없습니다. 비워 두면 기본 기간을 사용하고, 0을 입력하면 기간 제한을 해제합니다.",
   "Maximum search distance": "최대 검색 거리",
-  "Filter semantic matches by Chroma distance. Leave blank to disable the cutoff.": "Chroma 거리를 기준으로 의미 검색 결과를 거릅니다. 비워 두면 거리 제한을 적용하지 않습니다.",
+  "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "의미 일치 결과를 코사인 거리(0~2)로 거릅니다. 비워 두면 거리 제한을 적용하지 않습니다.",
+  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "단어뿐 아니라 의미로도 메모리를 찾습니다. 검색 모델은 이 컴퓨터에서 실행됩니다. 끄면 키워드로만 검색합니다.",
   "Redact sensitive text": "민감한 텍스트 가리기",
   "Redact secrets in new eligible content.": "조건에 맞는 새 콘텐츠에서 비밀 정보를 가립니다.",
   "Redact common secret patterns": "일반적인 비밀 패턴 가리기",
@@ -310,9 +322,6 @@ export const settingsKo: Record<string, string> = {
   "Enter a number from {min} to {max} for {field}.": "{field}에 {min}~{max} 사이의 숫자를 입력하세요.",
   "Check the format of {field}.": "{field}의 형식을 확인하세요.",
   "{field} is set by the worker environment. Discard this edit to continue.": "{field}은(는) 워커 환경 변수로 설정되어 있습니다. 계속하려면 이 변경을 취소하세요.",
-  "Chroma is reachable.": "Chroma에 연결할 수 있습니다.",
-  "Meaning search is disabled.": "의미 검색이 꺼져 있습니다.",
-  "Could not verify the Chroma connection.": "Chroma 연결을 확인하지 못했습니다.",
   "Enter a number of at least {min} for {field}.": "{field}에 {min} 이상의 숫자를 입력하세요.",
   "Enter a number within the stated range.": "표시된 범위의 숫자를 입력하세요.",
   "Custom model ID": "사용자 지정 모델 ID",

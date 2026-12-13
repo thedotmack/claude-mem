@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { validateWorkerPidFile, type ValidateWorkerPidStatus } from '../../src/supervisor/index.js';
+import { getSupervisor, validateWorkerPidFile, type ValidateWorkerPidStatus } from '../../src/supervisor/index.js';
+import * as orphanChromaSweep from '../../src/supervisor/orphan-chroma-sweep.js';
 import { captureProcessStartToken } from '../../src/supervisor/process-registry.js';
 
 function makeTempDir(): string {
@@ -92,6 +93,38 @@ describe('validateWorkerPidFile', () => {
 });
 
 describe('Supervisor assertCanSpawn behavior', () => {
+  it('sweeps chroma-mcp trees left by an earlier version once at start', async () => {
+    const supervisor = getSupervisor();
+    const sweep = spyOn(orphanChromaSweep, 'sweepOrphanedChromaTrees').mockRejectedValue(new Error('no process table'));
+    await supervisor.stop();
+    try {
+      await supervisor.start();
+      expect(sweep).toHaveBeenCalledTimes(1);
+      expect(sweep).toHaveBeenCalledWith({ registry: supervisor.getRegistry() });
+    } finally {
+      await supervisor.stop();
+      sweep.mockRestore();
+    }
+  });
+  it('starts the registry health check and prunes a dead child after one tick', async () => {
+    const supervisor = getSupervisor();
+    const registry = supervisor.getRegistry();
+    const intervals = spyOn(globalThis, 'setInterval');
+    const prune = spyOn(registry, 'pruneDeadEntries');
+    await supervisor.stop();
+    prune.mockClear();
+    try {
+      await supervisor.start();
+      const tick = intervals.mock.calls.find(([, delay]) => delay === 30_000)?.[0];
+      expect(tick).toBeFunction();
+      if (typeof tick === 'function') tick();
+      expect(prune).toHaveBeenCalledTimes(1);
+    } finally {
+      intervals.mockRestore();
+      prune.mockRestore();
+      await supervisor.stop();
+    }
+  });
   it('assertCanSpawn throws when stopPromise is active (shutdown in progress)', async () => {
     const { getSupervisor } = require('../../src/supervisor/index.js');
     const supervisor = getSupervisor();

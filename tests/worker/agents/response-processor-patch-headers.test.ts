@@ -81,7 +81,7 @@ describe('patch file headers versus document content', () => {
     const store = new SessionStore(':memory:');
     const dbManager = {
       getSessionById: (id: number) => store.getSessionById(id),
-      getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null,
+      getSessionStore: () => store, getCloudSync: () => null,
     } as unknown as DatabaseManager;
     const manager = new SessionManager(dbManager);
     const sid = store.createSDKSession('patch-header-content', 'patch-project', 'Update documentation');

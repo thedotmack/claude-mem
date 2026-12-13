@@ -7,7 +7,7 @@ import { fetchWithTimeout } from '../../../src/shared/worker-utils.js';
 
 const mode = process.argv[2];
 const dataDirectory = process.env.CLAUDE_MEM_DATA_DIR!;
-writeFileSync(join(dataDirectory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+writeFileSync(join(dataDirectory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
 const store = new SessionStore(join(dataDirectory, 'claude-mem.db'));
 const sessionId = store.createSDKSession('source-session', 'frontend', 'prompt');
 store.ensureMemorySessionIdRegistered(sessionId, 'source-memory');

@@ -25,13 +25,12 @@ function enableRedaction(enabled: boolean, options: { generic?: boolean } = {}):
   _resetRedactionConfigCache();
 }
 
-function fakeManager(chromaSync: unknown = null) {
+function fakeManager() {
   const store = new SessionStore(':memory:');
   const manager = {
     getConnection: () => store.db,
     getSessionStore: () => store,
     getCloudSync: () => null,
-    getChromaSync: () => chromaSync,
   };
   return { manager, store };
 }
@@ -53,15 +52,13 @@ afterEach(() => {
 });
 
 describe('saveMemory redaction', () => {
-  it('redacts storage and Chroma payload when enabled', () => {
-    const chromaCalls: any[] = [];
-    const { manager, store } = fakeManager({ syncObservation: async (...a: any[]) => { chromaCalls.push(a); } });
+  it('redacts the stored text when enabled', () => {
+    const { manager, store } = fakeManager();
     try {
       const result = saveMemory(manager as any, 'notes', { text: `token ${SECRET} done` });
       const row = store.db.query('SELECT title, narrative FROM observations WHERE id = ?').get(result.id);
       expect(row.narrative).not.toContain(SECRET);
       expect(row.title).not.toContain(SECRET);
-      expect(JSON.stringify(chromaCalls)).not.toContain(SECRET);
     } finally { store.close(); }
   });
 

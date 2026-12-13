@@ -79,6 +79,8 @@ import {
 } from '../sync/CanonicalContent.js';
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { asMs } from '../telemetry/common.js';
+import { createSearchVectorsSchema } from './search-vectors.js';
+import type { DocKind } from '../vector/doc-kind.js';
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
@@ -201,6 +203,7 @@ export interface SessionStoreOptions {
    * the flag.
    */
   syncOpsEnabled?: boolean;
+  onSearchDocumentSaved?: (kind: DocKind, id: number) => void;
 }
 
 interface SdkSessionDetailRow {
@@ -297,6 +300,7 @@ export function splitTurnDiscoveryTokens(turnTokens: number, rowCount: number): 
 export class SessionStore {
   public db: Database;
   private readonly syncOpsEnabled: boolean;
+  private readonly onSearchDocumentSaved?: SessionStoreOptions['onSearchDocumentSaved'];
   /** See cachedStatement. Keyed by SQL text; only fixed SQL ever goes in. */
   private readonly statementCache = new Map<string, Statement>();
   /** This device's sync id; native work-state rows fold as its writes (setLocalSyncDeviceId). */
@@ -304,6 +308,7 @@ export class SessionStore {
 
   constructor(dbPathOrDb: string | Database = DB_PATH, options: SessionStoreOptions = {}) {
     this.syncOpsEnabled = options.syncOpsEnabled ?? true;
+    this.onSearchDocumentSaved = options.onSearchDocumentSaved;
     if (dbPathOrDb instanceof Database) {
       this.db = dbPathOrDb;
     } else {
@@ -394,6 +399,19 @@ export class SessionStore {
     this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
+    this.ensureSearchVectors();
+  }
+
+  /** Additive per-document vector tables and triggers for local search by meaning.
+   *  Intentionally does not bump schema_versions so rolling back to an older
+   *  worker keeps opening the database without a downgrade refusal; older
+   *  workers ignore these tables while the triggers keep them invalidated. */
+  private ensureSearchVectors(): void {
+    this.db.transaction(() => {
+      createSearchVectorsSchema(this.db);
+      // It reads before it writes. Another process committing in between would fail a
+      // deferred transaction at once, without the busy wait.
+    }).immediate();
   }
 
   /**
@@ -456,7 +474,7 @@ export class SessionStore {
   /**
    * v77: the numbering anchor for a fully-private turn. A turn whose whole
    * prompt is private saves no `user_prompts` row — every reader of that
-   * table would see it (Cloud Sync's prompt drain, the Chroma backfill,
+   * table would see it (Cloud Sync's prompt drain, local search indexing,
    * /api/prompts, search, My Work) — so without an anchor a tool use during
    * the private turn resolves to the previous public prompt, whose text the
    * privacy validator then reads, and the private turn's tool output reaches
@@ -3395,7 +3413,7 @@ export class SessionStore {
   /**
    * Every stored key a read of `projects` has to match: their stored spellings
    * (#3531) and the projects merged into them, one hop (gate P2-4). Search
-   * hands these to Chroma, which compares metadata exactly, and to SQLite.
+   * uses these keys when filtering SQLite rows.
    */
   getProjectReadKeys(projects: string[]): string[] {
     return projectReadKeys(this.db, projects);
@@ -4393,8 +4411,9 @@ export class SessionStore {
   /** Notify only at an owned commit boundary. A caller already inside a
    * transaction must announce its whole committed operation after it returns;
    * publishing here could otherwise expose a prompt that later rolls back. */
-  private promptCommitted(reason: string, sessionDbId: number | null): void {
+  private promptCommitted(reason: string, sessionDbId: number | null, id: number): void {
     if (this.db.inTransaction) return;
+    this.notifySearchDocumentSaved('prompt', id);
     const session = sessionDbId === null ? null : this.db.prepare('SELECT project FROM sdk_sessions WHERE id = ?')
       .get(sessionDbId) as { project: string } | null;
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
@@ -4413,8 +4432,9 @@ export class SessionStore {
     `);
 
     const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null);
-    this.promptCommitted('saveUserPrompt', resolvedSessionDbId);
-    return result.lastInsertRowid as number;
+    const id = Number(result.lastInsertRowid);
+    this.promptCommitted('saveUserPrompt', resolvedSessionDbId, id);
+    return id;
   }
 
   /** The native key claims one prompt atomically, including across worker restarts.
@@ -4445,7 +4465,7 @@ export class SessionStore {
       const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch);
       return { id, promptNumber, duplicate: false };
     }).immediate();
-    if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId);
+    if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId, result.id);
     return result;
   }
 
@@ -4521,8 +4541,10 @@ export class SessionStore {
   /** An explicit workspace import authorizes exactly the validated native turn for the connected account. */
   importWorkspaceSyncPrompt(prompt: Parameters<SessionStore['importTranscriptUserPrompt']>[0], account: string): number | null {
     if (!account.trim()) throw new Error('A connected Cloud Sync account is required');
-    return this.db.transaction(() => {
+    let inserted = false;
+    const savedId = this.db.transaction(() => {
       const result = this.importTranscriptUserPrompt(prompt);
+      inserted = result.reason === 'new';
       const id = result.promptRowId ?? result.hookRowId;
       if (id === undefined) return null;
       const row = this.db.prepare(`SELECT workspace_sync_account, origin_device_id FROM user_prompts
@@ -4540,6 +4562,8 @@ export class SessionStore {
       this.db.prepare("DELETE FROM sync_launch_exclusions WHERE kind = 'prompt' AND origin_local_id = ?").run(String(id));
       return id;
     }).immediate();
+    if (inserted && savedId !== null) this.notifySearchDocumentSaved('prompt', savedId);
+    return savedId;
   }
 
   /** Only the normal validated push acknowledgment stamps an approved, previously queued native row. */
@@ -4796,10 +4820,12 @@ export class SessionStore {
       timestampIso,
       timestampEpoch
     );
+    const id = Number(result.lastInsertRowid);
+    this.notifySearchDocumentSaved('summary', id);
     emitContextInvalidation({ projects: [project] }, 'storeSummary');
 
     return {
-      id: Number(result.lastInsertRowid),
+      id,
       createdAtEpoch: timestampEpoch
     };
   }
@@ -5143,10 +5169,28 @@ export class SessionStore {
     // Identity reads and their writes share the writer lock, avoiding a stale
     // read snapshot if another connection commits before our first insert.
     const stored = storeTx.immediate();
+    this.notifySearchDocumentsSaved(stored.observationIds, stored.summaryId);
     // A later stop replaces the same prompt's summary, including clearing
     // completed next steps. Do not serve that previous text while rendering.
     emitContextInvalidation({ projects: [project] }, 'storeObservations', stored.summaryUpdated ? 'removal' : 'additive');
     return stored;
+  }
+
+  /** A caller wrapping the store in a transaction calls this after its outer commit. */
+  notifySearchDocumentsSaved(observationIds: readonly number[], summaryId: number | null = null): void {
+    for (const id of observationIds) this.notifySearchDocumentSaved('observation', id);
+    if (summaryId !== null) this.notifySearchDocumentSaved('summary', summaryId);
+  }
+
+  private notifySearchDocumentSaved(kind: DocKind, id: number): void {
+    if (this.db.inTransaction) return;
+    try {
+      this.onSearchDocumentSaved?.(kind, id);
+    } catch (error) {
+      // The row is already committed. Let the caller acknowledge the save.
+      logger.warn('SEARCH', 'Could not notify the search index of a committed document', { kind, id },
+        error instanceof Error ? error : undefined);
+    }
   }
 
   /**
@@ -5284,58 +5328,6 @@ export class SessionStore {
     const rowMap = new Map(rows.map(r => [r.id, r]));
     const ordered = ids.map(id => rowMap.get(id)).filter((r): r is UserPromptRecord => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
-  }
-
-  /**
-   * The ids of every row a semantic search with this scope can return, for
-   * ChromaSync's narrowed filtered fallback (#5091). Each category uses the
-   * joins, project scope and platform clause of its get*ByIds hydration, so no
-   * row the hydration would keep is missing. Chroma's `sqlite_id` repeats
-   * across doc types, so the categories share one list. Null when more than
-   * `maxIds` rows match.
-   */
-  getSearchScopeRowIds(
-    categories: { observations: boolean; sessions: boolean; prompts: boolean },
-    options: SearchProjectScope & { platformSource?: string },
-    maxIds: number
-  ): number[] | null {
-    const platformSource = options.platformSource ? normalizePlatformSource(options.platformSource) : undefined;
-    const sources = [
-      categories.observations && { alias: 'o', includeMerged: true,
-        from: 'SELECT o.id FROM observations o LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id' },
-      categories.sessions && { alias: 'ss', includeMerged: true,
-        from: `SELECT ss.id FROM ${summarySearchSource(options.viewerSearch)}` },
-      categories.prompts && { alias: 's', includeMerged: false,
-        from: 'SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id' },
-    ].filter((source): source is { alias: string; includeMerged: boolean; from: string } => !!source);
-
-    const ids = new Set<number>();
-    for (const source of sources) {
-      const conditions: string[] = [];
-      const params: Array<string | number> = [];
-      const scope = source.includeMerged
-        ? searchProjectScopeSql(source.alias, options, { includeMerged: true })
-        : promptSearchProjectScopeSql(this.db, options);
-      if (scope) {
-        conditions.push(scope.sql);
-        params.push(...scope.params);
-      }
-      if (platformSource) {
-        conditions.push(`COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`);
-        params.push(platformSource);
-      }
-      const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const statement = this.db.prepare(`${source.from} ${where} LIMIT ?`);
-      let rows: Array<{ id: number }>;
-      try {
-        rows = statement.all(...params, maxIds + 1) as Array<{ id: number }>;
-      } finally {
-        statement.finalize();
-      }
-      for (const row of rows) ids.add(row.id);
-      if (ids.size > maxIds) return null;
-    }
-    return [...ids];
   }
 
   getTimelineAroundTimestamp(
@@ -5803,9 +5795,11 @@ export class SessionStore {
       summary.created_at_epoch,
       typeof summary.merged_into_project === 'string' ? summary.merged_into_project : null
     );
+    const id = Number(result.lastInsertRowid);
+    this.notifySearchDocumentSaved('summary', id);
     emitContextInvalidation({ projects: importedRowProjects(summary) }, 'importSessionSummary');
 
-    return { imported: true, id: result.lastInsertRowid as number };
+    return { imported: true, id };
   }
 
   importObservation(obs: {
@@ -5937,6 +5931,7 @@ export class SessionStore {
       if (dedup.enabled) this.maintainDedupOnInsert(obs.project, id, saved.title, dedup);
       return id;
     })();
+    this.notifySearchDocumentSaved('observation', importedId);
     emitContextInvalidation({ projects: importedRowProjects(obs) }, 'importObservation');
 
     return { imported: true, id: importedId };
@@ -6037,7 +6032,8 @@ export class SessionStore {
       prompt.native_prompt_hash ?? null
     );
 
-    this.promptCommitted('importUserPrompt', sessionDbId);
-    return { imported: true, id: result.lastInsertRowid as number };
+    const id = Number(result.lastInsertRowid);
+    this.promptCommitted('importUserPrompt', sessionDbId, id);
+    return { imported: true, id };
   }
 }

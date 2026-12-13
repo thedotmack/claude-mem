@@ -51,7 +51,7 @@ for (const fixture of cases) {
     }));
     const store = new SessionStore(':memory:', { syncOpsEnabled: false });
     const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-      getCloudSync: () => undefined, getChromaSync: () => undefined };
+      getCloudSync: () => undefined };
     const manager = new SessionManager(db as any);
     const broadcaster = { broadcastNewPrompt() {}, broadcastSessionStarted() {}, broadcastObservationQueued() {} };
     let dispatches = 0;

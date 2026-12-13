@@ -71,7 +71,7 @@ jobs:
             plugin/.{claude,codex,devin,qoder}-plugin/plugin.json plugin/package.json plugin/bun.lock
             plugin/server-runtime/package.json
             plugin/scripts/{worker-service,worker-dependencies,hook-service,mcp-server,server-service,transcript-watcher}.cjs{,.map}
-            plugin/scripts/{claude-mem-launcher,ensure-launcher,context-generator,context-read-worker,work-view-read-worker}.cjs{,.map}
+            plugin/scripts/{claude-mem-launcher,ensure-launcher,context-generator,context-read-worker,work-view-read-worker,embedding-host}.cjs{,.map}
             plugin/scripts/codex-capture.cjs
             plugin/sqlite/{SessionStore,observations/files}.js{,.map} plugin/hooks/hooks-module.js
             plugin/ui/{viewer-bundle.js,viewer.html} 'plugin/ui/work-view/**' 'plugin/ui/assets/fonts/*' 'plugin/ui/icon-thick-*.svg'

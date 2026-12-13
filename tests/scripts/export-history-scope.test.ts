@@ -7,6 +7,7 @@ const fixture = String.raw`
   import express from 'express';
   import { readFileSync, writeFileSync } from 'node:fs';
   import { join } from 'node:path';
+  import { fixedVectorSearch, rankedHits } from './tests/helpers/vector-search.ts';
   import { SessionStore } from './src/services/sqlite/SessionStore.ts';
   import { SessionSearch } from './src/services/sqlite/SessionSearch.ts';
   import { SearchManager } from './src/services/worker/SearchManager.ts';
@@ -50,23 +51,15 @@ const fixture = String.raw`
       facts: [], concepts: [], files_read: [], files_modified: [],
     }, 1, 0, epoch).id);
   }
-  const rows = source.getObservationsByIds(ids, { orderBy: 'relevance' });
-  // Only the external semantic transport is faked. Its candidates still pass
-  // through production recency filtering, SQLite hydration and project scope.
-  const chroma = typeExport ? {
-    queryChroma: async () => ({ ids: [], distances: [], metadatas: [] }),
-  } : process.env.EXPORT_CASE === 'semantic' ? {
-    queryChroma: async () => ({
-      ids, distances: ids.map(() => 0.1),
-      metadatas: rows.map(row => ({ sqlite_id: row.id, doc_type: 'observation',
-        project: row.project, created_at_epoch: row.created_at_epoch })),
-    }),
-  } : null;
-  const manager = new SearchManager(new SessionSearch(source.db), source, chroma,
+  // Only the scores are faked. The candidates still pass through production
+  // recency filtering, SQLite hydration and project scope.
+  const vectors = typeExport ? fixedVectorSearch()
+    : process.env.EXPORT_CASE === 'semantic' ? fixedVectorSearch(rankedHits('observation', ids)) : null;
+  const manager = new SearchManager(new SessionSearch(source.db), source, vectors,
     new FormattingService(), new TimelineService());
   const app = express(); app.use(express.json());
   new SearchRoutes(manager).setupRoutes(app);
-  new DataRoutes({}, { getSessionStore: () => source, getChromaSync: () => null },
+  new DataRoutes({}, { getSessionStore: () => source },
     {}, {}, {}, Date.now()).setupRoutes(app);
   const listener = app.listen(0, '127.0.0.1');
   await new Promise(resolve => listener.once('listening', resolve));
@@ -103,7 +96,7 @@ const fixture = String.raw`
       const importer = express();
       importer.use(express.json());
       importer.get('/api/stats', (_req, res) => res.json({}));
-      new DataRoutes({}, { getSessionStore: () => destination, getChromaSync: () => null },
+      new DataRoutes({}, { getSessionStore: () => destination },
         {}, {}, {}, Date.now()).setupRoutes(importer);
       const receiver = importer.listen(0, '127.0.0.1');
       await new Promise(resolve => receiver.once('listening', resolve));

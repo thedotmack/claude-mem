@@ -39,11 +39,7 @@ export class SQLiteSearchStrategy {
     const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
     const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
-    let observations: ObservationSearchResult[] = [];
-    let sessions: SessionSummarySearchResult[] = [];
-    let prompts: UserPromptSearchResult[] = [];
-
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, ...(viewerSearch && { viewerSearch }) };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(viewerSearch && { viewerSearch }) };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,
@@ -53,7 +49,7 @@ export class SQLiteSearchStrategy {
     });
 
     const obsOptions = searchObservations ? {
-      ...baseOptions, type: obsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}),
+      ...baseOptions, type: obsType, concepts, ...(hasToolError === true ? { hasToolError: true } : {}),
     } : null;
 
     try {
@@ -76,9 +72,9 @@ export class SQLiteSearchStrategy {
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
 
-    // Fusion and empty-category supplementation run even when Chroma is
-    // healthy. Keep their potentially expensive keyword scans on the same
-    // reader used by SearchManager's no-Chroma fallback.
+    // Fusion and empty-category supplementation run beside a healthy search by
+    // meaning. Keep their potentially expensive keyword scans on the same
+    // reader used by SearchManager's keyword-only path.
     const reader = this.keywordReader;
     if (obsOptions) {
       observations = reader ? await reader.searchObservations(query, obsOptions)
@@ -95,7 +91,7 @@ export class SQLiteSearchStrategy {
 
     return {
       results: { observations, sessions, prompts },
-      usedChroma: false,
+      usedVector: false,
       strategy: 'sqlite'
     };
   }

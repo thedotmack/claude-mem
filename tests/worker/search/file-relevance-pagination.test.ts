@@ -1,20 +1,12 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 describe('file search paginates across semantic ranking before metadata fallback', () => {
   let store: SessionStore;
   afterEach(() => store?.close());
-
-  function stubChroma(
-    impl: (query: string, limit: number) => Promise<{ ids: number[]; distances: number[]; metadatas: Record<string, unknown>[] }>,
-  ): ChromaSync {
-    const chroma = new ChromaSync('project');
-    spyOn(chroma, 'queryChroma').mockImplementation((query, limit) => impl(query, limit));
-    return chroma;
-  }
 
   function seed(
     epoch: number,
@@ -96,15 +88,9 @@ describe('file search paginates across semantic ranking before metadata fallback
       seed(4000, { title: 'Update header comment' });
       const otherFile = seed(5000, { path: 'src/other.ts', title: 'Unrelated file' });
 
-      const chroma = stubChroma(async (_query, nResults) => {
-        const full = [otherFile.observation, 999999, oldestHit.observation, secondHit.observation];
-        return {
-          ids: full.slice(0, nResults),
-          distances: full.slice(0, nResults).map((_, idx) => 0.05 * (idx + 1)),
-          metadatas: [],
-        };
-      });
-      const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+      const vectors = fixedVectorSearch(rankedHits('observation',
+        [otherFile.observation, 999999, oldestHit.observation, secondHit.observation]));
+      const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
       const page1 = await orchestrator.findByFile('src/file.ts', {
         project: 'project',
@@ -112,7 +98,7 @@ describe('file search paginates across semantic ranking before metadata fallback
         orderBy,
       });
 
-      expect(page1.usedChroma).toBe(true);
+      expect(page1.usedVector).toBe(true);
       expect(page1.observations.map(row => ({ id: row.id, title: row.title }))).toEqual([
         { id: oldestHit.observation, title: 'Fix auth race' },
         { id: secondHit.observation, title: 'Validate token audience' },
@@ -143,12 +129,8 @@ describe('file search paginates across semantic ranking before metadata fallback
       r1.summary,
     ];
 
-    const chroma = stubChroma(async () => ({
-      ids: [r2.observation, r1.observation, r3.observation],
-      distances: [0.1, 0.2, 0.3],
-      metadatas: [],
-    }));
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+    const vectors = fixedVectorSearch(rankedHits('observation', [r2.observation, r1.observation, r3.observation]));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
     const p1 = await orchestrator.findByFile('src/file.ts', { project: 'project', limit: 2, offset: 0 });
     const p2 = await orchestrator.findByFile('src/file.ts', { project: 'project', limit: '2', offset: '2' });
@@ -166,19 +148,15 @@ describe('file search paginates across semantic ranking before metadata fallback
     expect(p4.sessions).toEqual([]);
   });
 
-  it('admits older direct-child folder matches from Chroma while excluding nested descendants', async () => {
+  it('admits older direct-child folder matches by meaning while excluding nested descendants', async () => {
     store = new SessionStore(':memory:');
     const olderDirect = seed(1000, { path: 'src/older.ts', title: 'Older direct child' });
     const nestedDescendant = seed(1500, { path: 'src/nested/deep.ts', title: 'Nested descendant' });
     const newerDirectA = seed(3000, { path: 'src/a.ts', title: 'Newer direct A' });
     const newerDirectB = seed(4000, { path: 'src/b.ts', title: 'Newer direct B' });
 
-    const chroma = stubChroma(async () => ({
-      ids: [nestedDescendant.observation, olderDirect.observation],
-      distances: [0.05, 0.1],
-      metadatas: [],
-    }));
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+    const vectors = fixedVectorSearch(rankedHits('observation', [nestedDescendant.observation, olderDirect.observation]));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
     const page1 = await orchestrator.findByFile('src', {
       project: 'project',
@@ -193,12 +171,12 @@ describe('file search paginates across semantic ranking before metadata fallback
       offset: 2,
     });
 
-    expect(page1.usedChroma).toBe(true);
+    expect(page1.usedVector).toBe(true);
     expect(page1.observations.map(o => o.id)).toEqual([olderDirect.observation, newerDirectB.observation]);
     expect(page2.observations.map(o => o.id)).toEqual([newerDirectA.observation]);
   });
 
-  it('applies dateRange and hasToolError filters when verifying older Chroma-ranked file candidates', async () => {
+  it('applies dateRange and hasToolError filters when verifying older semantically ranked file candidates', async () => {
     store = new SessionStore(':memory:');
     const outOfWindowRanked = seed(1000, { title: 'Too old', withToolError: true });
     const noErrorRanked = seed(1500, { title: 'In window but no tool error', withToolError: false });
@@ -206,12 +184,8 @@ describe('file search paginates across semantic ranking before metadata fallback
     seed(3000, { title: 'Newer unranked A', withToolError: true });
     const newerUnrankedB = seed(4000, { title: 'Newer unranked B', withToolError: true });
 
-    const chroma = stubChroma(async () => ({
-      ids: [outOfWindowRanked.observation, noErrorRanked.observation, validOlderRanked.observation],
-      distances: [0.05, 0.08, 0.1],
-      metadatas: [],
-    }));
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+    const vectors = fixedVectorSearch(rankedHits('observation', [outOfWindowRanked.observation, noErrorRanked.observation, validOlderRanked.observation]));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
     const page1 = await orchestrator.findByFile('src/file.ts', {
       project: 'project',
@@ -222,25 +196,22 @@ describe('file search paginates across semantic ranking before metadata fallback
       offset: 0,
     });
 
-    expect(page1.usedChroma).toBe(true);
+    expect(page1.usedVector).toBe(true);
     expect(page1.observations.map(o => ({ id: o.id, title: o.title }))).toEqual([
       { id: validOlderRanked.observation, title: 'In window with tool error' },
       { id: newerUnrankedB.observation, title: 'Newer unranked B' },
     ]);
   });
 
-  it('serves summary-only trailing pages without consulting Chroma when observation offset is exhausted', async () => {
+  it('serves summary-only trailing pages without searching by meaning when observation offset is exhausted', async () => {
     store = new SessionStore(':memory:');
     seed(1000, { title: 'Only observation' });
     const olderSummary = seedSummaryOnly(1000);
     seedSummaryOnly(2000);
 
-    let chromaCalls = 0;
-    const chroma = stubChroma(async () => {
-      chromaCalls++;
-      throw new Error('Chroma unavailable');
-    });
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+    const vectors = fixedVectorSearch();
+    const searchByMeaning = spyOn(vectors, 'searchByMeaning');
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
     const trailingPage = await orchestrator.findByFile('src/file.ts', {
       project: 'project',
@@ -248,8 +219,8 @@ describe('file search paginates across semantic ranking before metadata fallback
       offset: 1,
     });
 
-    expect(chromaCalls).toBe(0);
-    expect(trailingPage.usedChroma).toBe(false);
+    expect(searchByMeaning).not.toHaveBeenCalled();
+    expect(trailingPage.usedVector).toBe(false);
     expect(trailingPage.observations).toEqual([]);
     expect(trailingPage.sessions.map(s => s.id)).toEqual([olderSummary]);
   });
@@ -260,12 +231,8 @@ describe('file search paginates across semantic ranking before metadata fallback
     for (let i = 1; i <= 40; i++) {
       rows.push(seedWithSummary(i * 1000, `obs-${i}`));
     }
-    const chroma = stubChroma(async () => ({
-      ids: [rows[0].observation, rows[1].observation],
-      distances: [0.05, 0.1],
-      metadatas: [],
-    }));
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+    const vectors = fixedVectorSearch(rankedHits('observation', [rows[0].observation, rows[1].observation]));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
     let materializedRows = 0;
     const originalPrepare = store.db.prepare.bind(store.db);
@@ -291,7 +258,7 @@ describe('file search paginates across semantic ranking before metadata fallback
 
       // Full sequence: [rows[0], rows[1], rows[39], rows[38], ..., rows[2]]
       // At offset 30, unranked index is 28 => rows[39 - 28] = rows[11] and rows[10].
-      expect(deepPage.usedChroma).toBe(true);
+      expect(deepPage.usedVector).toBe(true);
       expect(deepPage.observations.map(o => o.id)).toEqual([rows[11].observation, rows[10].observation]);
       expect(deepPage.sessions.map(s => s.id)).toEqual([rows[9].summary, rows[8].summary]);
       expect(materializedRows).toBeLessThanOrEqual(12);
@@ -303,8 +270,8 @@ describe('file search paginates across semantic ranking before metadata fallback
   it('delegates blank string limits to SQLite rather than coercing them to zero', async () => {
     store = new SessionStore(':memory:');
     seed(1000, { title: 'obs-1000' });
-    const chroma = stubChroma(async () => ({ ids: [], distances: [], metadatas: [] }));
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+    const vectors = fixedVectorSearch();
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, vectors);
 
     await expect(
       orchestrator.findByFile('src/file.ts', { project: 'project', limit: '' as unknown as number }),

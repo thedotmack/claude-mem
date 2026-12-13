@@ -3,7 +3,8 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
-import type { SearchCategory, SearchResults } from '../../../src/services/worker/search/types.js';
+import { SEARCH_CATEGORY_KIND, type SearchCategory, type SearchResults } from '../../../src/services/worker/search/types.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 const QUERY = 'needleword';
 const PROJECT = 'relevance-pages';
@@ -41,24 +42,17 @@ function fixture(category: SearchCategory, count = 200) {
       : sqlite.searchUserPrompts(QUERY, keywordOptions);
   const keywordIds = keyword.map(row => row.id);
   const semanticIds = [...keywordIds].reverse();
-  const docType = category === 'observations' ? 'observation' : category === 'sessions' ? 'session_summary' : 'user_prompt';
   // Only the vector ranking is controlled. SQLite performs the keyword ranking,
   // scope filtering, hydration and final page selection against unchanged rows.
-  const chroma = {
-    async queryChroma(_query: string, limit: number) {
-      const ids = semanticIds.slice(0, limit);
-      return { ids, distances: ids.map(() => 0.2), metadatas: ids.map(id => ({
-        sqlite_id: id, doc_type: docType, project: PROJECT, platform_source: 'claude',
-      })) };
-    },
-  };
-  const manager = new SearchManager(sqlite, store, chroma as any, {} as any, {} as any);
-  const orchestrator = new SearchOrchestrator(sqlite, store, chroma as any);
+  const vectors = fixedVectorSearch();
+  vectors.searchByMeaning = (...args) => fixedVectorSearch(rankedHits(SEARCH_CATEGORY_KIND[category], semanticIds)).searchByMeaning(...args);
+  const manager = new SearchManager(sqlite, store, vectors, {} as any, {} as any);
+  const orchestrator = new SearchOrchestrator(sqlite, store, vectors);
   const args = { query: QUERY, type: category, project: PROJECT, format: 'json', orderBy: 'relevance' };
   return {
     ids: keywordIds,
     semanticIds,
-    chroma,
+    vectors,
     manager: (page: Record<string, unknown>) => manager.search({ ...args, ...page }) as Promise<SearchResults>,
     orchestrator: async (page: Record<string, unknown>) => (await orchestrator.search({ ...args, ...page })).results,
   };
@@ -83,14 +77,12 @@ describe('relevance pagination across candidate-window boundaries', () => {
     }
 
     it(`${entryPoint} reads only the 100-rank voting prefix for a small first page`, async () => {
-      // A 1,600-candidate first read pushes project-filtered searches off
-      // ChromaSync's over-fetch fast path into Chroma's slow filtered query.
       const source = fixture('observations');
       const windows: number[] = [];
-      const query = source.chroma.queryChroma;
-      source.chroma.queryChroma = async (text: string, limit: number) => {
-        windows.push(limit);
-        return query(text, limit);
+      const search = source.vectors.searchByMeaning;
+      source.vectors.searchByMeaning = async (query, scope, k) => {
+        windows.push(k);
+        return search(query, scope, k);
       };
       const result = await source[entryPoint]({ limit: 8 });
       expect(result.observations).toHaveLength(8);
@@ -184,21 +176,13 @@ describe('relevance pagination across candidate-window boundaries', () => {
       }, 1, 0, epoch).id;
       expect(observationId).toBe(1);
       expect(summaryId).toBe(1);
-      const docs = source.semanticIds.map(id => ({ id, docType: 'user_prompt' }));
-      docs.splice(1600, 0, { id: observationId, docType: 'observation' }, { id: summaryId, docType: 'session_summary' });
-      const windows: number[] = [];
-      source.chroma.queryChroma = async (_query: string, limit: number) => {
-        windows.push(limit);
-        const hits = docs.slice(0, limit);
-        return { ids: hits.map(row => row.id), distances: hits.map(() => 0.2), metadatas: hits.map(row => ({
-          sqlite_id: row.id, doc_type: row.docType, project: PROJECT, platform_source: 'claude',
-        })) };
-      };
+      source.vectors.searchByMeaning = fixedVectorSearch([
+        ...rankedHits('prompt', source.semanticIds), ...rankedHits('observation', [observationId]), ...rankedHits('summary', [summaryId]),
+      ]).searchByMeaning;
       const result = await source[entryPoint]({ query: 'semanticparaphrase', type: 'all', limit: 1802 });
       expect(result.observations.map(row => row.id)).toEqual([observationId]);
       expect(result.sessions.map(row => row.id)).toEqual([summaryId]);
       expect(result.prompts.map(row => row.id)).toEqual(source.semanticIds);
-      expect(windows).toEqual([1802]);
     });
   }
 

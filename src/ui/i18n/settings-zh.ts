@@ -1,4 +1,6 @@
-export const settingsZh: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   'never': '从未',
   'Loading backup status...': '正在加载备份状态…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': '备份尚未运行。请开启自动快照、保存设置，然后重启后台服务。',
@@ -29,6 +31,15 @@ export const settingsZh: Record<string, string> = {
   'Status': '状态',
   'Restore from a snapshot:': '从快照恢复：',
   'Advanced': '高级',
+  'Search by meaning': '按含义搜索',
+  '{indexed} of {total} records indexed': '已为 {total} 条记录中的 {indexed} 条建立索引',
+  'Search status could not be loaded': '无法加载搜索状态',
+  'Search by meaning is off': '按含义搜索已关闭',
+  [MEANING_SEARCH_STATE_WORDS.standby]: '按含义搜索将在需要时启动',
+  'Installing the search model runtime': '正在安装搜索模型的运行环境',
+  'Search by meaning is getting ready': '按含义搜索正在准备中',
+  'Search by meaning is ready': '按含义搜索已就绪',
+  'Search by meaning is unavailable': '按含义搜索不可用',
   'AI provider and model selection': 'AI 服务商与模型选择',
   'AI Provider': 'AI 服务商',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': '选择生成观察记录的服务商：Claude（通过 Agent SDK）、Gemini（通过 REST API）、OpenRouter（claude-mem 观察器也使用此选项）、Codex（使用你的 ChatGPT 订阅），或任意兼容 OpenAI 的端点',
@@ -269,7 +280,8 @@ export const settingsZh: Record<string, string> = {
   "Search recency in days": "搜索时限（天）",
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "按天限制语义搜索及其补充的关键词搜索结果的时间范围。回退到仅关键词搜索时，默认没有时间限制。留空使用默认天数，输入 0 则取消时间限制。",
   "Maximum search distance": "最大搜索距离",
-  "Filter semantic matches by Chroma distance. Leave blank to disable the cutoff.": "按 Chroma 距离筛选语义匹配项。留空可关闭此筛选。",
+  "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "按余弦距离（0 到 2）筛选含义匹配项。留空可关闭此筛选。",
+  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "除字词外，还可按含义查找记忆。搜索模型在本机运行。关闭后仅按关键词搜索。",
   "Redact sensitive text": "遮盖敏感文本",
   "Redact secrets in new eligible content.": "遮盖新内容中符合条件的密钥等机密信息。",
   "Redact common secret patterns": "遮盖常见密钥格式",
@@ -310,9 +322,6 @@ export const settingsZh: Record<string, string> = {
   "Enter a number from {min} to {max} for {field}.": "请为 {field} 输入 {min} 到 {max} 之间的数字。",
   "Check the format of {field}.": "请检查 {field} 的格式。",
   "{field} is set by the worker environment. Discard this edit to continue.": "{field} 由工作进程的环境变量设置。请放弃此编辑后继续。",
-  "Chroma is reachable.": "可以连接到 Chroma。",
-  "Meaning search is disabled.": "语义搜索已关闭。",
-  "Could not verify the Chroma connection.": "无法验证 Chroma 连接。",
   "Enter a number of at least {min} for {field}.": "请为 {field} 输入不小于 {min} 的数字。",
   "Enter a number within the stated range.": "请输入指定范围内的数字。",
   "Custom model ID": "自定义模型 ID",

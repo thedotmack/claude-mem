@@ -6,6 +6,7 @@ import {
   FIXTURE_PAGE_HTML, chromeExecutablePath, compileBrowserFixture, htmlResponse, launchChrome, scriptResponse, withTimeout,
   type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { LOG_COMPONENT_KEYS } from '../../../src/ui/viewer/utils/logs-display.js';
 
 (chromeExecutablePath ? it : it.skip)('shows producer logs without a choice of their own under Other, through narrower filters', async () => {
   const owned = mkdtempSync(join(tmpdir(), 'claude-mem-log-filter-'));
@@ -91,7 +92,8 @@ import {
       initial: all, none: [], worker: ['OWNED_WORKER', 'OWNED_ALIGNMENT'],
       // Components without a choice of their own sit under Other, and stay visible while another component is off.
       other: ['OWNED_SEARCH', 'OWNED_QUEUE', 'OWNED_INGEST'],
-      componentsPartial: { active: 9, action: 'Select all' }, componentsAll: { active: 10, action: 'Select none' },
+      componentsPartial: { active: LOG_COMPONENT_KEYS.length - 1, action: 'Select all' },
+      componentsAll: { active: LOG_COMPONENT_KEYS.length, action: 'Select none' },
       errorsPressed: ['false', 'false', 'true'], allPressed: ['true', 'false', 'false'],
       all, withoutHook: all, error: ['OWNED_INGEST'], alignment: ['OWNED_ALIGNMENT'],
     });

@@ -1,4 +1,6 @@
-export const settingsPtBr: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = {
   'never': 'nunca',
   'Loading backup status...': 'Carregando o status do backup...',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Os backups estão desativados. Ative as cópias automáticas, salve e reinicie o worker.',
@@ -29,6 +31,15 @@ export const settingsPtBr: Record<string, string> = {
   'Status': 'Status',
   'Restore from a snapshot:': 'Restaurar a partir de uma cópia:',
   'Advanced': 'Avançado',
+  'Search by meaning': 'Busca por significado',
+  '{indexed} of {total} records indexed': '{indexed} de {total} registros indexados',
+  'Search status could not be loaded': 'Não foi possível carregar o status da busca',
+  'Search by meaning is off': 'A busca por significado está desativada',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'A busca por significado inicia sob demanda',
+  'Installing the search model runtime': 'Instalando o ambiente de execução do modelo de busca',
+  'Search by meaning is getting ready': 'Preparando a busca por significado',
+  'Search by meaning is ready': 'A busca por significado está pronta',
+  'Search by meaning is unavailable': 'A busca por significado está indisponível',
   'AI provider and model selection': 'Seleção do provedor de IA e do modelo',
   'AI Provider': 'Provedor de IA',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': 'Escolha o provedor que gera as observações: Claude (via Agent SDK), Gemini (via API REST), OpenRouter (também usado pelo observador do claude-mem), Codex (com sua assinatura do ChatGPT) ou qualquer endpoint compatível com OpenAI',
@@ -267,7 +278,8 @@ export const settingsPtBr: Record<string, string> = {
   "Search recency in days": "Período de busca em dias",
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "Limite de idade em dias para a busca semântica e os resultados por palavras-chave que a complementam. A busca alternativa só por palavras-chave não tem limite de idade por padrão. Deixe em branco para usar o período padrão ou informe 0 para remover o limite.",
   "Maximum search distance": "Distância máxima de busca",
-  "Filter semantic matches by Chroma distance. Leave blank to disable the cutoff.": "Filtra correspondências semânticas pela distância do Chroma. Deixe em branco para desativar o filtro.",
+  "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "Filtra correspondências por significado pela distância de cosseno, de 0 a 2. Deixe em branco para desativar o filtro.",
+  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "Encontra memórias pelo significado, além das palavras. O modelo de busca roda neste computador. Desative para buscar apenas por palavras-chave.",
   "Redact sensitive text": "Ocultar texto confidencial",
   "Redact secrets in new eligible content.": "Oculta segredos em novos conteúdos elegíveis.",
   "Redact common secret patterns": "Ocultar padrões comuns de credenciais",
@@ -308,9 +320,6 @@ export const settingsPtBr: Record<string, string> = {
   "Enter a number from {min} to {max} for {field}.": "Digite um número de {min} a {max} para {field}.",
   "Check the format of {field}.": "Confira o formato de {field}.",
   "{field} is set by the worker environment. Discard this edit to continue.": "O ambiente do processo define {field}. Descarte esta alteração para continuar.",
-  "Chroma is reachable.": "O Chroma está acessível.",
-  "Meaning search is disabled.": "A busca semântica está desativada.",
-  "Could not verify the Chroma connection.": "Não foi possível verificar a conexão com o Chroma.",
   "Enter a number of at least {min} for {field}.": "Digite um número de pelo menos {min} para {field}.",
   "Enter a number within the stated range.": "Digite um número dentro do intervalo indicado.",
   "Custom model ID": "ID de modelo personalizado",

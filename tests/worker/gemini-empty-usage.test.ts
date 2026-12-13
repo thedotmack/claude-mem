@@ -10,7 +10,7 @@ import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManage
 it.each(['safety', 'limit', 'thought-only', 'text-with-thoughts', 'limit-with-thoughts', 'init'])('accounts for Gemini usage when %s has no answer', async scenario => {
   resetKeyPoolStateForTesting();
   const store = new SessionStore(':memory:');
-  const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getChromaSync: () => null, getCloudSync: () => null } as any;
+  const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getCloudSync: () => null } as any;
   const manager = new SessionManager(db);
   const sessionId = store.createSDKSession('owned-gemini-session', 'owned-project', 'Inspect the owned file', undefined, 'claude');
   const session = manager.initializeSession(sessionId);

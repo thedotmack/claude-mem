@@ -241,7 +241,7 @@ describe('the compaction note in the context block', () => {
   it('records which thread sent a prompt when the session-init route stores it', async () => {
     const routes = new SessionRoutes(
       { getSession: () => undefined } as never,
-      { getSessionStore: () => store, getCloudSync: () => undefined, getChromaSync: () => undefined } as never,
+      { getSessionStore: () => store, getCloudSync: () => undefined } as never,
       ...([{}, {}, {}, {}, {}, {}] as never as [never, never, never, never, never, never]),
     );
     const submit = (prompt: string, agentId?: string) => new Promise(resolve => {

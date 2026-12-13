@@ -9,6 +9,7 @@
 
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
+import { SEARCH_FALLBACK_REASONS } from '../../services/worker/search/types.js';
 import {
   explainTelemetryConsent,
   loadTelemetryConfig,
@@ -45,7 +46,7 @@ const COLLECTED_FIELDS = [
   'provider_source  how the installer chose the provider (flag / default / persisted / prompt / browser)',
   'phase            installer OAuth pairing phase (login / enrollment)',
   'install_method   npm / bun / pnpm / yarn (launcher of the CLI)',
-  'bun_version / uv_version / claude_code_version',
+  'bun_version / claude_code_version',
   '                 toolchain versions detected during install',
   'mode             active claude-mem mode id',
   'model            model id used for compression',
@@ -65,8 +66,8 @@ const COLLECTED_FIELDS = [
   'install_age_days / days_since_last_obs / obs_count_7d / obs_count_30d',
   '                 install age and recent activity, in days/counts',
   'result_count     how many results a search returned (never the query)',
-  'chroma_available whether vector search was reachable for a search',
-  'fallback_reason  none / chroma_connection / chroma_error / chroma_not_initialized / chroma_zero_results',
+  'vector_available whether the vector leg answered the search',
+  `fallback_reason  ${SEARCH_FALLBACK_REASONS.join(' / ')}`,
   'invalid_output_class   xml / idle / prose (never the output)',
   'consecutive_invalid_outputs   legacy unusable-output counter',
   'respawn_triggered      legacy recovery flag for old invalid-output restarts',

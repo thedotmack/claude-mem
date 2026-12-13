@@ -1,4 +1,15 @@
-export const settingsJa: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
+  'Search by meaning': '意味で探す',
+  '{indexed} of {total} records indexed': '{total} 件中 {indexed} 件を索引に登録済み',
+  'Search status could not be loaded': '検索の状態を読み込めませんでした',
+  [MEANING_SEARCH_STATE_WORDS.off]: '「意味で探す」はオフになっています',
+  [MEANING_SEARCH_STATE_WORDS.standby]: '「意味で探す」は必要なときに起動します',
+  [MEANING_SEARCH_STATE_WORDS.installing]: '検索モデルの実行環境をインストールしています',
+  [MEANING_SEARCH_STATE_WORDS.loading]: '「意味で探す」を準備しています',
+  [MEANING_SEARCH_STATE_WORDS.ready]: '「意味で探す」を利用できます',
+  [MEANING_SEARCH_STATE_WORDS.unavailable]: '「意味で探す」を利用できません',
   'never': 'まだありません',
   'Loading backup status...': 'バックアップの状態を読み込み中…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'バックアップが動作していません。自動スナップショットを有効にして保存し、ワーカーを再起動してください。',
@@ -267,7 +278,8 @@ export const settingsJa: Record<string, string> = {
   "Search recency in days": "検索対象の期間（日）",
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "意味検索と、それを補うキーワード検索結果を何日分まで含めるかを指定します。フォールバックでキーワード検索だけを行う場合、既定の日数制限はありません。空欄は既定の日数、0 は日数制限なしです。",
   "Maximum search distance": "検索距離の上限",
-  "Filter semantic matches by Chroma distance. Leave blank to disable the cutoff.": "Chroma の距離に基づいて意味検索の候補を絞ります。空欄にすると距離で絞り込みません。",
+  "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "意味で一致した結果をコサイン距離（0～2）で絞り込みます。空欄にすると距離で絞り込みません。",
+  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "言葉だけでなく意味でも記憶を探します。検索モデルはこのコンピューターで動作します。オフにするとキーワードだけで検索します。",
   "Redact sensitive text": "機密情報を伏せる",
   "Redact secrets in new eligible content.": "新しく取り込む対象の内容から、認証情報などの機密情報を伏せます。",
   "Redact common secret patterns": "一般的な認証情報の形式も伏せる",
@@ -308,9 +320,6 @@ export const settingsJa: Record<string, string> = {
   "Enter a number from {min} to {max} for {field}.": "「{field}」は {min} から {max} の範囲で入力してください。",
   "Check the format of {field}.": "「{field}」の形式を確認してください。",
   "{field} is set by the worker environment. Discard this edit to continue.": "「{field}」はワーカーの環境変数で設定されています。続けるにはこの変更を破棄してください。",
-  "Chroma is reachable.": "Chroma に接続できました。",
-  "Meaning search is disabled.": "意味で探す機能はオフになっています。",
-  "Could not verify the Chroma connection.": "Chroma への接続を確認できませんでした。",
   "Enter a number of at least {min} for {field}.": "「{field}」は {min} 以上の数を入力してください。",
   "Enter a number within the stated range.": "指定された範囲で入力してください。",
   "Custom model ID": "カスタムモデル ID",

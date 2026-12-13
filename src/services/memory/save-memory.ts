@@ -1,6 +1,5 @@
 import type { DatabaseManager } from '../worker/DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
-import { logChromaWriteFailure } from '../worker/search/errors.js';
 import { notifyGrokBotIndex } from '../integrations/GrokBotIndexWriter.js';
 import { notifyNotion } from '../integrations/NotionExporter.js';
 import { notifyHindsight } from '../integrations/HindsightExporter.js';
@@ -28,7 +27,7 @@ const REDACTION_IDENTITY_METADATA_KEYS = new Set(['sourceFingerprint', 'platform
 export function saveMemory(dbManager: DatabaseManager, defaultProject: string, input: SaveMemoryInput) {
   // Redaction runs here, before the transaction and before storage, so every
   // channel that consumes the stored row or the in-memory observation (cloud
-  // sync, GrokBot index, Chroma, Notion) only ever sees the cleaned copy.
+  // sync, GrokBot index, search index, Notion) only ever sees the cleaned copy.
   // Disabled (the default) is the identity: redactSensitive/redactJsonStrings
   // return their input untouched.
   const config = getRedactionConfig();
@@ -60,9 +59,10 @@ export function saveMemory(dbManager: DatabaseManager, defaultProject: string, i
   const cleaned: SaveMemoryInput = { ...input, text: text.redacted, title: cleanTitle, metadata: cleanMetadata };
   const persist = () => persistMemory(dbManager, defaultProject, cleaned, refuseOversize);
   // Take the write lock BEFORE the replay lookup, including across processes.
-  return typeof cleaned.metadata?.sourceFingerprint === 'string'
-    ? dbManager.getConnection().transaction(persist).immediate()
-    : persist();
+  if (typeof cleaned.metadata?.sourceFingerprint !== 'string') return persist();
+  const result = dbManager.getConnection().transaction(persist).immediate();
+  if (!result.duplicate) dbManager.getSessionStore().notifySearchDocumentsSaved([result.id]);
+  return result;
 }
 
 function persistMemory(dbManager: DatabaseManager, defaultProject: string, input: SaveMemoryInput, refuseOversize = false) {
@@ -111,11 +111,6 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   logger.info('HTTP', 'Manual observation saved', { id: result.id, project, title: observation.title });
   dbManager.getCloudSync()?.notify();
   notifyGrokBotIndex();
-  // A merged row keeps its original text and vector; never index the proposed
-  // replacement content under the existing id.
-  if (!result.mergedIntoExisting) dbManager.getChromaSync()?.syncObservation(result.id, sessionId, project, observation, 0, result.createdAtEpoch, platformSource).catch(error => {
-      logChromaWriteFailure('CHROMA', 'Manual memory sync failed', { id: result.id }, error);
-    });
   if (!result.mergedIntoExisting) notifyNotion({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   if (!result.mergedIntoExisting) notifyHindsight({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   return { success: true, id: result.id, title: observation.title, project,

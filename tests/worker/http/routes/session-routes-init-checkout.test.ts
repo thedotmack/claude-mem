@@ -93,7 +93,7 @@ beforeEach(async () => {
   };
   const routes = new SessionRoutes(
     sessionManager as any,
-    { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+    { getSessionStore: () => store, getCloudSync: () => null } as any,
     {} as any,
     {} as any,
     {} as any,

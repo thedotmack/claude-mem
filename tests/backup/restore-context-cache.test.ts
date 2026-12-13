@@ -7,7 +7,6 @@ import { join } from 'path';
 import { applyPendingRestore } from '../../src/services/backup/restore-swap.js';
 import { stagePendingRestore } from '../../src/services/backup/snapshot-files.js';
 import { ContextCacheService } from '../../src/services/worker/ContextCacheService.js';
-import { ChromaSyncState } from '../../src/services/sync/ChromaSyncState.js';
 import { contextCacheDir, contextCacheFilePath, contextCacheKeys, readContextCache } from '../../src/shared/context-cache.js';
 import { paths } from '../../src/shared/paths.js';
 import { RESTORE_FIXTURE_SCHEMA } from './fixtures/restore-schema.js';
@@ -39,7 +38,6 @@ async function fixture() {
   process.env.CLAUDE_MEM_DATA_DIR = dir;
   const pendingSpy = spyOn(paths, 'pendingRestore').mockReturnValue(join(dir, 'restore-pending.json'));
   const resultSpy = spyOn(paths, 'lastRestore').mockReturnValue(join(dir, 'last-restore.json'));
-  const rebuildSpy = spyOn(ChromaSyncState, 'markAllForRebuild').mockImplementation(() => {});
   const backupsDir = join(dir, 'backups');
   mkdirSync(backupsDir);
   const dbPath = join(dir, 'live.db');
@@ -67,7 +65,6 @@ async function fixture() {
     dbPath, backupsDir, snapshotName, keys, newService, indexPath, indexBefore,
     cleanup() {
       for (const service of services) service.stop();
-      rebuildSpy.mockRestore(); resultSpy.mockRestore(); pendingSpy.mockRestore();
       if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
       else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
       rmSync(dir, { recursive: true, force: true });

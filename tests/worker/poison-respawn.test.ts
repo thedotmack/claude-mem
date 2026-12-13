@@ -22,7 +22,6 @@ function makeDbManager(storeObservations = mock(() => ({ observationIds: [], sum
       ensureMemorySessionIdRegistered: () => {},
       storeObservations,
     }),
-    getChromaSync: () => undefined,
   } as unknown as DatabaseManager;
 }
 

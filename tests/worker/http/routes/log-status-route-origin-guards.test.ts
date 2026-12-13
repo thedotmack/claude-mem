@@ -2,48 +2,25 @@
 //
 //   GET /api/logs            — returns up to 10k log lines plus the absolute
 //                              log-file path.
-//   GET /api/chroma/status   — Chroma connectivity/paths; `?deep=1` also runs
-//                              an upstream semantic-search probe.
+//   GET /api/search/status   — the search model's state, and the reason text
+//                              of a failure, which can name local paths.
 //
 // Both have a write sibling that already applies a foreign-page guard
 // (POST /api/logs/clear uses isForeignLoopbackBrowserWrite), and other reads in
 // the same worker already apply isForeignBrowserRead. These two were left open,
-// so any http://localhost:* page CORS admits can read them; the Chroma deep
-// probe is also an amplification vector. Hooks, the CLI and the MCP server send
+// so any http://localhost:* page CORS admits can read them. POST
+// /api/search/backfill can start a model download, so it has the write guard. Hooks, the CLI and the MCP server send
 // no browser headers and keep working. (/api/observer/usage is left alone here:
 // its existing route test deliberately blesses an allowlisted cross-origin read.)
-import { afterAll, describe, expect, it, mock } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import type { Application, Request, Response } from 'express';
 
-// The route handlers read a live Chroma sidecar. The guard is decided before it
-// is touched, so the allowed cases only need the handler to answer without
-// reaching a real dependency. Spread the real module first: other code in the
-// graph imports its sibling exports, so a wholesale replacement would break it.
-const realChromaMcp = await import('../../../../src/services/sync/ChromaMcpManager.js');
-// mock.module is process-wide and the namespace is a live binding, so snapshot
-// the real exports before mocking and restore them after this file; otherwise
-// the stub leaks into later suites (the Chroma semantic-search tests).
-const realChromaMcpSnapshot = { ...realChromaMcp };
-afterAll(() => {
-  mock.module('../../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpSnapshot);
-});
-
-mock.module('../../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ...realChromaMcpSnapshot,
-  ChromaMcpManager: {
-    getInstance: () => ({
-      isHealthy: async () => true,
-      probeSemanticSearch: async () => ({ ok: true, stage: 'search' }),
-    }),
-  },
-}));
-
-const { ChromaRoutes } = await import('../../../../src/services/worker/http/routes/ChromaRoutes.js');
-const { LogsRoutes } = await import('../../../../src/services/worker/http/routes/LogsRoutes.js');
+import { LogsRoutes } from '../../../../src/services/worker/http/routes/LogsRoutes.js';
+import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 
 const WORKER_HOST = '127.0.0.1:37777';
 
-/** Browser requests that must not reach the logs, observer-usage or Chroma read. */
+/** Browser requests that must not reach the logs, observer-usage or search status read. */
 const FOREIGN_BROWSER_HEADERS: Array<[string, Record<string, string>]> = [
   ['another localhost Origin', { origin: 'http://localhost:3000', host: WORKER_HOST }],
   ['a same-site fetch with no Origin (no-cors from another localhost port)', { 'sec-fetch-site': 'same-site', host: WORKER_HOST }],
@@ -125,27 +102,36 @@ describe('GET /api/logs origin guard', () => {
   }
 });
 
-describe('GET /api/chroma/status origin guard', () => {
-  for (const [label, headers] of FOREIGN_BROWSER_HEADERS) {
-    it(`answers 403 to ${label}`, async () => {
-      const handler = captureGetHandler(new ChromaRoutes(), '/api/chroma/status');
+const searchRoutes = () => new SearchRoutes({
+  getMeaningSearchStatus: async () => ({ state: 'off', model: null, indexed: 0, total: 0 }),
+} as any);
+
+describe('GET /api/search/status origin guard', () => {
+  for (const [label, headers, status] of [
+    ...FOREIGN_BROWSER_HEADERS.map(([label, headers]) => [label, headers, 403] as const),
+    ...ALLOWED_HEADERS.map(([label, headers]) => [label, headers, 200] as const),
+  ]) {
+    it(`answers ${status} to ${label}`, async () => {
       const captured = captureResponse();
-
-      handler(request({}, headers), captured.res);
+      captureGetHandler(searchRoutes(), '/api/search/status')(request({}, headers), captured.res);
       await captured.done;
-
-      expect(captured.statusCode()).toBe(403);
+      expect(captured.statusCode()).toBe(status);
     });
   }
-  for (const [label, headers] of ALLOWED_HEADERS) {
-    it(`serves the status for ${label}`, async () => {
-      const handler = captureGetHandler(new ChromaRoutes(), '/api/chroma/status');
-      const captured = captureResponse();
+});
 
-      handler(request({}, headers), captured.res);
-      await captured.done;
-
-      expect(captured.statusCode()).toBe(200);
-    });
+it('refuses an index build started from another localhost page', async () => {
+  const startMeaningSearchBackfill = mock(async () => ({ state: 'off', model: null, indexed: 0, total: 0 }));
+  let handler: ((req: Request, res: Response) => void) | undefined;
+  new SearchRoutes({ startMeaningSearchBackfill } as any).setupRoutes({
+    use: () => {}, get: () => {}, delete: () => {},
+    post: (path: string, routeHandler: typeof handler) => { if (path === '/api/search/backfill') handler = routeHandler; },
+  } as unknown as Application);
+  for (const [headers, status] of [[{ origin: 'http://localhost:3000', host: WORKER_HOST }, 403], [{}, 200]] as const) {
+    const captured = captureResponse();
+    handler!(request({}, headers), captured.res);
+    await captured.done;
+    expect(captured.statusCode()).toBe(status);
   }
+  expect(startMeaningSearchBackfill).toHaveBeenCalledTimes(1);
 });

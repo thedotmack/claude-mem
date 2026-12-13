@@ -25,7 +25,7 @@ function syncBound(note: ReturnType<typeof noteFor>) {
 }
 function saveAndBuild(note: ReturnType<typeof noteFor>): string {
   const store = new SessionStore(':memory:');
-  const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+  const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
   try {
     const saved = saveMemory(manager as any, 'default-project', note);
     return getNativeContentOperation(store.db, 'observation', String(saved.id), LONGEST_DEVICE_ID)!.operation.body;

@@ -63,7 +63,6 @@ function createHarness(backlog: number) {
       linkToolUsesToObservation: () => 0,
       markCommittedToolUses: () => {},
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   const sessionManager = new SessionManager(dbManager as never);
@@ -603,7 +602,6 @@ describe('work preservation — ordering and durable state', () => {
       const dbManager = {
         getSessionById: () => store.getSessionById(sessionDbId),
         getSessionStore: () => store,
-        getChromaSync: () => null,
         getCloudSync: () => null,
       };
       const sessionManager = new SessionManager(dbManager as never);
@@ -697,7 +695,6 @@ describe('work preservation — a generator that throws, seen from the runner', 
         linkToolUsesToObservation: () => 0,
         markCommittedToolUses: () => {},
       }),
-      getChromaSync: () => null,
       getCloudSync: () => null,
     };
     const sessionManager = new SessionManager(dbManager as never);

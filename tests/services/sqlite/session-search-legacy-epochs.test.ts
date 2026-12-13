@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
+import { fixedVectorSearch } from '../../helpers/vector-search.js';
 
 const PROJECT = 'legacy-search-dates';
 const OLD = Date.UTC(2023, 0, 1);
@@ -81,11 +82,10 @@ describe('keyword recall across historical timestamp units', () => {
 
   it('keeps normalized ordering when semantic file search has no ranked candidates', async () => {
     const search = fixture();
-    const chroma = { queryChroma: async () => ({ ids: [], distances: [], metadatas: [] }) };
-    const orchestrator = new SearchOrchestrator(search, store, chroma as any);
+    const orchestrator = new SearchOrchestrator(search, store, fixedVectorSearch());
     const result = await orchestrator.findByFile('src/cache.ts', { project: PROJECT, limit: 3 });
     expect(ids(result.observations)).toEqual([2, 3, 1]);
-    expect(result.usedChroma).toBe(false);
+    expect(result.usedVector).toBe(false);
     expect(result.observations.map(row => row.created_at_epoch)).toEqual([NEW / 1000, MIDDLE, OLD]);
   });
 });

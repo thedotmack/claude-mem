@@ -38,7 +38,7 @@ export function foldSqliteProjectKey(key: string): string {
 /**
  * Every stored key a read of `projects` has to match: each project and every
  * other spelling of it stored here (SQLite compares project keys
- * case-insensitively, Chroma's metadata filters exactly; #3531), plus the
+ * case-insensitively), plus the
  * projects merged wholesale into one of them. Only a whole merge promotes its
  * source to a read key: every row stored under the source (observations and
  * session_summaries alike) carries `merged_into_project` = one of the
@@ -59,7 +59,7 @@ export function projectReadKeys(
   if (requested.length === 0) return [];
   return db.transaction(() => {
     const keys = new Set(requested);
-    // SQLite NOCASE folds ASCII only. Keep every literal spelling for Chroma,
+    // SQLite NOCASE folds ASCII only. Keep every stored spelling,
     // but another spelling of an already queried key needs no extra pass.
     const queried = new Set(requested.map(foldSqliteProjectKey));
     for (;;) {

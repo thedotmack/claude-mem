@@ -98,7 +98,6 @@ describe('Claude observer summary request is anchored in the system prompt (#704
         getSessionById: mock(() => ({ memory_session_id: 'memory-7041' })),
       }),
       getSessionById: mock(() => ({ memory_session_id: 'memory-7041' })),
-      getChromaSync: () => null,
       getCloudSync: () => null,
     } as unknown as DatabaseManager;
   });

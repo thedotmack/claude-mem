@@ -26,7 +26,7 @@ env = {'HOME': str(root / 'home'), 'PATH': os.path.dirname(bun) + ':' + os.envir
        'DO_NOT_TRACK': '1', 'CLINE_TELEMETRY_DISABLED': '1', 'CLAUDE_MEM_DATA_DIR': str(root / 'worker'),
        'CLAUDE_MEM_WORKER_PORT': str(port), 'CLINE_MCP_SETTINGS_PATH': str(settings)}
 (root / 'worker/settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT': str(port),
-    'CLAUDE_MEM_OBSERVER_ENABLED': 'false', 'CLAUDE_MEM_CHROMA_ENABLED': 'false',
+    'CLAUDE_MEM_OBSERVER_ENABLED': 'false', 'CLAUDE_MEM_SEARCH_BY_MEANING': 'false',
     'CLAUDE_MEM_AUTO_UPDATE': 'false', 'CLAUDE_MEM_WORK_VIEW_AGENT': 'off'}))
 base = [cline, '--data-dir', str(root / 'data'), '--config', str(root / 'config'), '--cwd', str(root / 'project')]
 actions, received = [], []

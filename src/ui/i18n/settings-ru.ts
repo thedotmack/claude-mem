@@ -1,4 +1,6 @@
-export const settingsRu: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
   'never': 'никогда',
   'Loading backup status...': 'Загрузка статуса резервной копии…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Резервное копирование не запущено. Включите автоматические снапшоты, сохраните и перезапустите воркер.',
@@ -29,6 +31,15 @@ export const settingsRu: Record<string, string> = {
   'Status': 'Статус',
   'Restore from a snapshot:': 'Восстановить из снапшота:',
   'Advanced': 'Дополнительно',
+  'Search by meaning': 'Поиск по смыслу',
+  '{indexed} of {total} records indexed': 'Проиндексировано записей: {indexed} из {total}',
+  'Search status could not be loaded': 'Не удалось загрузить состояние поиска',
+  'Search by meaning is off': 'Поиск по смыслу выключен',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'Поиск по смыслу запускается по запросу',
+  'Installing the search model runtime': 'Устанавливается среда выполнения модели поиска',
+  'Search by meaning is getting ready': 'Поиск по смыслу готовится к работе',
+  'Search by meaning is ready': 'Поиск по смыслу готов к работе',
+  'Search by meaning is unavailable': 'Поиск по смыслу недоступен',
   'AI provider and model selection': 'Выбор AI-провайдера и модели',
   'AI Provider': 'AI-провайдер',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': 'Выберите провайдера, который генерирует наблюдения: Claude (через Agent SDK), Gemini (через REST API), OpenRouter (его же использует наблюдатель claude-mem), Codex (ваша подписка ChatGPT) или любой OpenAI-совместимый эндпоинт',
@@ -269,7 +280,8 @@ export const settingsRu: Record<string, string> = {
   "Search recency in days": "Период поиска в днях",
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "Ограничение по давности в днях для поиска по смыслу и дополняющих его результатов поиска по ключевым словам. При переходе на поиск только по ключевым словам ограничение по давности по умолчанию не применяется. Оставьте поле пустым для стандартного периода или введите 0, чтобы снять ограничение.",
   "Maximum search distance": "Максимальная дистанция поиска",
-  "Filter semantic matches by Chroma distance. Leave blank to disable the cutoff.": "Фильтрует семантические совпадения по расстоянию Chroma. Оставьте поле пустым, чтобы отключить этот фильтр.",
+  "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "Фильтрует совпадения по смыслу по косинусному расстоянию от 0 до 2. Оставьте поле пустым, чтобы отключить этот фильтр.",
+  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "Находит воспоминания не только по словам, но и по смыслу. Модель поиска работает на этом компьютере. Выключите, чтобы искать только по ключевым словам.",
   "Redact sensitive text": "Скрывать конфиденциальный текст",
   "Redact secrets in new eligible content.": "Скрывает секреты в новом содержимом, к которому применяется настройка.",
   "Redact common secret patterns": "Скрывать типичные форматы секретов",
@@ -310,9 +322,6 @@ export const settingsRu: Record<string, string> = {
   "Enter a number from {min} to {max} for {field}.": "Введите число от {min} до {max} для «{field}».",
   "Check the format of {field}.": "Проверьте формат параметра «{field}».",
   "{field} is set by the worker environment. Discard this edit to continue.": "Параметр «{field}» задан окружением службы. Отмените это изменение, чтобы продолжить.",
-  "Chroma is reachable.": "Chroma доступна.",
-  "Meaning search is disabled.": "Поиск по смыслу отключён.",
-  "Could not verify the Chroma connection.": "Не удалось проверить подключение к Chroma.",
   "Enter a number of at least {min} for {field}.": "Введите число не меньше {min} для «{field}».",
   "Enter a number within the stated range.": "Введите число в указанном диапазоне.",
   "Custom model ID": "ID пользовательской модели",

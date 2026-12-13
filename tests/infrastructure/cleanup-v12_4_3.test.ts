@@ -98,7 +98,7 @@ describe('runOneTimeV12_4_3Cleanup', () => {
     expect(payload.counts).toEqual({ observerSessions: 0, observerCascadeRows: 0, stuckPendingMessages: 0 });
   });
 
-  it('purges observer-sessions and stuck pending_messages, writes marker, wipes chroma', () => {
+  it('purges observer-sessions and stuck pending_messages, writes marker and preserves the old search index', () => {
     const dbPath = path.join(tmpDataDir, 'claude-mem.db');
     seedDatabase(dbPath, { observerSessions: 3, stuckCount: 12 });
 
@@ -115,14 +115,14 @@ describe('runOneTimeV12_4_3Cleanup', () => {
     expect(payload.counts.observerSessions).toBe(3);
     expect(payload.counts.observerCascadeRows).toBe(6); 
     expect(payload.counts.stuckPendingMessages).toBe(12);
-    expect(payload.chromaWiped).toBe(true);
+    expect(payload).not.toHaveProperty('chromaWiped');
     expect(payload.chromaWipeError).toBeUndefined();
     expect(payload.backupPath).toBeTruthy();
 
     expect(existsSync(payload.backupPath)).toBe(true);
 
-    expect(existsSync(path.join(tmpDataDir, 'chroma'))).toBe(false);
-    expect(existsSync(path.join(tmpDataDir, 'chroma-sync-state.json'))).toBe(false);
+    expect(existsSync(path.join(tmpDataDir, 'chroma'))).toBe(true);
+    expect(existsSync(path.join(tmpDataDir, 'chroma-sync-state.json'))).toBe(true);
 
     const verify = new Database(dbPath, { readonly: true });
     const observerCount = (verify.prepare('SELECT COUNT(*) AS n FROM sdk_sessions WHERE project = ?').get(OBSERVER_SESSIONS_PROJECT) as { n: number }).n;

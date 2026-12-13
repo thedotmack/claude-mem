@@ -27,7 +27,7 @@ Markdown headings. A file containing only frontmatter is skipped as empty.
 Auto-memory is **already distilled** — each topic file is the same *kind* of
 artifact the observation generator produces. So memory-ingest does **not** run
 the Haiku generation pipeline. It stores each file's prose directly through
-claude-mem's existing observation seam (content-hash dedup + Chroma sync).
+claude-mem's existing observation seam (content-hash dedup and local indexing).
 Re-running generation on already-distilled prose would be lossy and pay for
 negative value.
 

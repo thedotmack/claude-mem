@@ -59,10 +59,9 @@ class Supervisor {
 
     this.started = true;
 
-    // Reap chroma-mcp trees that no worker owns (#3905). Detached and best-effort: the sweep reads
-    // the process table, so it must never gate boot, and a failure leaves the pre-sweep state.
-    // It runs here, after initialize() and before anything of ours is spawned, so every signature
-    // tree in the table with a dead or PID-1 parent is by construction someone else's leftover.
+    // Reap chroma-mcp trees a crashed worker of an earlier version left behind (#3905). Detached and
+    // best-effort: the sweep reads the process table, so it must never gate boot. Nothing here starts
+    // Chroma any more; remove the sweep once upgrades from a Chroma version are no longer supported.
     void sweepOrphanedChromaTrees({ registry: this.registry }).catch((error: unknown) => {
       logger.warn('PROCESS', 'Orphaned chroma-mcp sweep failed', {
         error: error instanceof Error ? error.message : String(error),

@@ -81,7 +81,7 @@ if (process.argv[2] === 'emit') {
   ]);
   const store = new SessionStore(':memory:');
   const unrelated = store.createSDKSession(sessionID, 'other-platform', 'Unrelated Claude session', undefined, 'claude');
-  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getChromaSync: () => null, getCloudSync: () => null };
+  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getCloudSync: () => null };
   const manager = new SessionManager(db);
   const events: any = { broadcastNewPrompt() {}, broadcastSessionStarted() {}, broadcastObservationQueued() {} };
   const routes = new SessionRoutes(manager, db, {} as any, {} as any, {} as any, events, {} as any, {} as any);

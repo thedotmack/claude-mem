@@ -29,7 +29,6 @@ describe('summary checkout reaches the queued message (#6506)', () => {
     manager = new SessionManager({
       getSessionStore: () => store,
       getSessionById: (id: number) => store.getSessionById(id),
-      getChromaSync: () => null,
       getCloudSync: () => null,
     } as unknown as DatabaseManager);
     setIngestContext({

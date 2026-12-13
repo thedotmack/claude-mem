@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ClaudeMemPlugin from "../../src/integrations/opencode-plugin/index";
 import { parseSearchResponse } from "../../src/integrations/opencode-plugin/contract";
-import { CHROMA_SEARCH_BUDGET_MS } from "../../src/ui/memory-search-contract";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../src/ui/memory-search-contract";
 import { normalizePlatformSource } from "../../src/shared/platform-source";
 import { isConnectionRefusedError } from "../../src/shared/connection-errors";
 import { ingestObservation, setIngestContext } from "../../src/services/worker/http/shared";
@@ -458,7 +458,7 @@ describe("OpenCode plugin event contract", () => {
       const plugin = await ClaudeMemPlugin.server(pluginCtx);
       timeout.mockClear();
       const result = await plugin.tool.claude_mem_search.execute({ query: "auth" });
-      expect(timeout).toHaveBeenCalledWith(CHROMA_SEARCH_BUDGET_MS + 10_000);
+      expect(timeout).toHaveBeenCalledWith(MEMORY_SEARCH_CALLER_TIMEOUT_MS);
       expect(result).toContain("Memory search did not complete");
       expect(result).not.toContain("worker is not running");
     } finally {

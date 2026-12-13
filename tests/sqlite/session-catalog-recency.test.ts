@@ -21,7 +21,7 @@ function seed(store: SessionStore): void {
 describe('project session catalog recency', () => {
   it('lists sessions from whole project merges in the destination viewer filter', async () => {
     const dataDirectory = mkdtempSync(join(tmpdir(), 'catalog-merge-'));
-    writeFileSync(join(dataDirectory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+    writeFileSync(join(dataDirectory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
     const store = new SessionStore(join(dataDirectory, 'claude-mem.db'));
     try {
       const search = new SessionSearch(store.db);

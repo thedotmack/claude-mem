@@ -9,6 +9,7 @@ import { boundMemoryQuery, memorySearchLookup, memorySearchQuery } from '../../s
 import { saveMemory } from '../../src/services/memory/save-memory.js';
 import type { SaveMemoryInput } from '../../src/services/memory/save-memory.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { readSearchDocument, writeDocumentVectors } from '../../src/services/sqlite/search-vectors.js';
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -99,7 +100,7 @@ describe('memory folder watcher', () => {
     const previousDedup = process.env.CLAUDE_MEM_DEDUP_ENABLED;
     process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
     const store = new SessionStore(':memory:');
-    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
     const create = () => new MemoryFileWatcher([{ path: root, project: 'snapshot-project' }], note => saveMemory(manager as any, 'fallback', note), 10);
     try {
       const watcher = create();
@@ -205,7 +206,7 @@ describe('memory folder watcher', () => {
         const result = db.query('INSERT INTO observations (title, project, metadata) VALUES (?, ?, ?)').run(observation.title, project, observation.metadata);
         return { id: Number(result.lastInsertRowid), createdAtEpoch: 0 };
       } }),
-      getCloudSync: () => null, getChromaSync: () => null,
+      getCloudSync: () => null, 
     };
     const run = (project: string) => {
       const watcher = new MemoryFileWatcher([{ path: root, project }], note => saveMemory(manager as any, 'fallback', note), 10);
@@ -216,16 +217,27 @@ describe('memory folder watcher', () => {
     db.close();
   });
 
-  it('keeps an existing deduplicated observation vector unchanged while nudging cloud sync', () => {
-    let indexed = 0, nudged = 0;
+  it('keeps an existing observation vector unchanged on an exact repeat while nudging cloud sync', () => {
+    const store = new SessionStore(':memory:');
+    let nudged = 0;
     const manager = {
-      getSessionStore: () => ({ getOrCreateManualSession: () => 'manual', storeObservation: () => ({id: 7, createdAtEpoch: 0, mergedIntoExisting: true}) }),
-      getCloudSync: () => ({notify: () => { nudged++; }}),
-      getChromaSync: () => ({ syncObservation: () => { indexed++; return Promise.resolve(); } }),
+      getSessionStore: () => store,
+      getCloudSync: () => ({ notify: () => { nudged++; } }),
     };
-    expect(saveMemory(manager as any, 'p', { text: 'proposed duplicate' }).message).toContain('matches existing');
-    expect(indexed).toBe(0);
-    expect(nudged).toBe(1);
+    try {
+      const input = { text: 'Use a 15 second timeout.' };
+      const saved = saveMemory(manager as any, 'p', input);
+      const document = readSearchDocument(store.db, 'observation', saved.id)!;
+      writeDocumentVectors(store.db, 'observation', saved.id, 'test-model', document.textHash, [Float32Array.of(1, 0)]);
+      const readVectors = () => store.db.query('SELECT * FROM search_vectors').all();
+      const before = readVectors();
+      expect(before).toHaveLength(1);
+      expect(saveMemory(manager as any, 'p', input).id).toBe(saved.id);
+      expect(readVectors()).toEqual(before);
+      expect(nudged).toBe(2);
+    } finally {
+      store.close();
+    }
   });
 
   it('waits for an uncommitted file fingerprint before deduplicating across processes', async () => {
@@ -247,7 +259,7 @@ const manager = {getConnection:()=>({
     return deferred;
   },
   query:sql=>({get:(...args)=>{const row=db.query(sql).get(...args);console.log('ready');return row;}}),
-}),getSessionStore:()=>({getOrCreateManualSession:()=> 'manual',storeObservation:(_s,p,o)=>{const r=db.query('INSERT INTO observations (title, project, metadata) VALUES (?,?,?)').run(o.title,p,o.metadata);return {id:Number(r.lastInsertRowid),createdAtEpoch:0};}}),getCloudSync:()=>null,getChromaSync:()=>null};
+}),getSessionStore:()=>({getOrCreateManualSession:()=> 'manual',storeObservation:(_s,p,o)=>{const r=db.query('INSERT INTO observations (title, project, metadata) VALUES (?,?,?)').run(o.title,p,o.metadata);return {id:Number(r.lastInsertRowid),createdAtEpoch:0};}}),getCloudSync:()=>null};
 const result=saveMemory(manager,'p',{text:'note',metadata:{sourceFingerprint:'shared-race-fingerprint'}}); console.log(JSON.stringify(result)); db.close();`);
     db.exec('BEGIN IMMEDIATE');
     const existing = db.query('INSERT INTO observations (title, project, metadata) VALUES (?, ?, ?)')

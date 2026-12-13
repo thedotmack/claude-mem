@@ -74,7 +74,7 @@ for (const orderBy of ['date_asc', 'date_desc'] as const) {
   it(`returns the requested ${orderBy} memory through the real HTTP batch endpoint`, async () => {
     const app = express();
     app.use(express.json());
-    new DataRoutes({} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
+    new DataRoutes({} as any, { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
     const server = await new Promise<Server>(resolve => {
       const listener = app.listen(0, '127.0.0.1', () => resolve(listener));

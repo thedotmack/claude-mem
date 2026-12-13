@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
-import { ChromaSearchStrategy } from '../../../src/services/worker/search/strategies/ChromaSearchStrategy.js';
+import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 const PROJECT = 'semantic-legacy-dates';
 const OLD = Date.UTC(2023, 0, 1);
@@ -35,27 +35,22 @@ function fixture(epochs = [OLD, NEW / 1000, MIDDLE], semanticIds = [1, 2, 3]) {
       VALUES (?, ?, ?, ?, ?, ?)`).run(sid, 'content', index + 1,
         `tokenrefresh ${index + 1}`, new Date(epoch < 1e12 ? epoch * 1000 : epoch).toISOString(), epoch);
   }
-  const chroma = Object.create(ChromaSync.prototype) as ChromaSync;
-  chroma.queryChroma = async () => {
-    const docs = semanticIds.flatMap(id => ['observation', 'session_summary', 'user_prompt'].map(doc_type => ({
-      id, metadata: { sqlite_id: id, doc_type, project: PROJECT, created_at_epoch: epochs[id - 1] },
-    })));
-    return { ids: docs.map(row => row.id), distances: docs.map(() => 0.1), metadatas: docs.map(row => row.metadata) };
-  };
+  const vectors = fixedVectorSearch((['observation', 'summary', 'prompt'] as const)
+    .flatMap(kind => rankedHits(kind, semanticIds, () => 0.1)));
   const search = new SessionSearch(store.db);
-  const manager = new SearchManager(search, store, chroma, new FormattingService(), new TimelineService());
-  return { chroma, search, manager };
+  const manager = new SearchManager(search, store, vectors, new FormattingService(), new TimelineService());
+  return { vectors, search, manager };
 }
 
 describe('semantic recall across historical timestamp units', () => {
-  for (const pipeline of ['strategy', 'orchestrator', 'manager'] as const) {
+  for (const pipeline of ['vector', 'orchestrator', 'manager'] as const) {
     it(`filters and pages semantic-only matches by their actual dates through ${pipeline}`, async () => {
-      const { chroma, manager } = fixture();
+      const { manager } = fixture();
       const search = async (options: Record<string, unknown>) => {
         const args = { query: 'semantic-only-needle', project: PROJECT, ...options };
         return pipeline === 'manager' ? manager.search({ ...args, format: 'json' })
           : pipeline === 'orchestrator' ? (await manager.getOrchestrator().search(args)).results
-            : (await new ChromaSearchStrategy(chroma, store).search(args)).results;
+            : (await manager.getOrchestrator().searchVector(args)).results;
       };
       const newest = await search({ dateRange: {}, orderBy: 'date_desc', limit: 1 });
       const second = await search({ dateRange: {}, orderBy: 'date_desc', limit: 1, offset: 1 });
@@ -70,8 +65,8 @@ describe('semantic recall across historical timestamp units', () => {
 
   it('keeps recent seconds rows in the implicit semantic window', async () => {
     const now = Math.floor(Date.now() / 1000) * 1000;
-    const { chroma } = fixture([now - 120 * 86_400_000, now / 1000, now - 60_000]);
-    const result = await new ChromaSearchStrategy(chroma, store).search({
+    const { search, vectors } = fixture([now - 120 * 86_400_000, now / 1000, now - 60_000]);
+    const result = await new SearchOrchestrator(search, store, vectors).searchVector({
       query: 'semantic-only-needle', project: PROJECT, orderBy: 'date_desc', limit: 1,
     });
     for (const category of CATEGORIES) expect(result.results[category].map(row => row.id)).toEqual([2]);
@@ -85,7 +80,7 @@ describe('semantic recall across historical timestamp units', () => {
     for (const category of CATEGORIES) expect(result[category].map((row: { id: number }) => row.id)).toEqual([2]);
   });
 
-  it('orders keyword supplementation at the semantic work cap by actual date', async () => {
+  it('orders keyword rows that fill a page while the index is being built by actual date', async () => {
     const { search, manager } = fixture();
     const options = { project: PROJECT, dateRange: {}, orderBy: 'date_desc' as const, limit: 2 };
     const oldest = { limit: 1, orderBy: 'date_asc' as const, project: PROJECT };
@@ -95,9 +90,17 @@ describe('semantic recall across historical timestamp units', () => {
         sessions: search.searchSessions(undefined, oldest),
         prompts: search.searchUserPrompts(undefined, oldest),
       },
-      usedChroma: true, strategy: 'chroma', semanticBudgetReached: true,
+      usedVector: true, strategy: 'vector', semanticIncomplete: true,
     });
     for (const category of CATEGORIES) expect(result.results[category].map(row => row.id)).toEqual([2, 3]);
+  });
+
+  it('breaks equal relevance of unsegmented scripts by actual date', () => {
+    const { search } = fixture();
+    store.db.exec("UPDATE observations SET title = '缓存'; UPDATE session_summaries SET request = '缓存'");
+    const options = { project: PROJECT, orderBy: 'relevance' as const };
+    expect(search.searchObservations('缓存', options).map(row => row.id)).toEqual([2, 3, 1]);
+    expect(search.searchSessions('缓存', options).map(row => row.id)).toEqual([2, 3, 1]);
   });
 
   for (const interactive of [false, true]) {

@@ -10,7 +10,6 @@ import { paths } from '../../../../src/shared/paths.js';
 
 // The GET mask allowlist at b27640dc2, before it was partly derived from the schema.
 const LEGACY_MASKED_KEYS = [
-  'CLAUDE_MEM_CHROMA_API_KEY',
   'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
   'CLAUDE_MEM_DREX_API_KEY',
   'CLAUDE_MEM_GEMINI_API_KEY',
@@ -92,6 +91,7 @@ describe('GET /api/settings masks every secret shape', () => {
     const candidates = [...new Set([...LEGACY_MASKED_KEYS, ...SETTING_KEYS, ...tokenAndKeyNames])];
     const priorEnv = candidates.map(key => [key, process.env[key]] as const);
     const fixtures = Object.fromEntries(candidates.map((key, index) => [key, `fixture-credential-${index}-tail`]));
+    fixtures.CLAUDE_MEM_CHROMA_API_KEY = 'fixture-credential-chroma-tail';
     Object.assign(fixtures, Object.fromEntries(displayPrefs.map(key => [key, 'true'])));
     try {
       for (const key of candidates) delete process.env[key];
@@ -100,6 +100,8 @@ describe('GET /api/settings masks every secret shape', () => {
       const masked = candidates.filter(key => typeof shown[key] === 'string' && /^\*+tail$/.test(shown[key])).sort();
       expect(masked).toEqual([...LEGACY_MASKED_KEYS]);
       for (const key of tokenAndKeyNames) expect(masked).toContain(key);
+      // A key left behind by the retired remote Chroma setup is never sent at all.
+      expect(shown).not.toHaveProperty('CLAUDE_MEM_CHROMA_API_KEY');
       for (const key of displayPrefs) expect(shown[key]).toBe('true');
       for (const key of LEGACY_MASKED_KEYS) expect(shown[key]).toBe(`${'*'.repeat(fixtures[key].length - 4)}tail`);
       for (const key of SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret)) expect(masked).toContain(key);

@@ -42,7 +42,7 @@ describe('memory import under a rejected parent session', () => {
     app.use(express.json());
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getChromaSync: () => null } as any,
+      { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now(),
     );
     routes.setupRoutes(app);

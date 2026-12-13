@@ -14,7 +14,7 @@ it('ships the settings metadata endpoint and preset UI in the installed bundles'
   expect(viewer.includes('Preview preset'), 'Preview preset').toBe(true);
   expect(viewer.includes('次のセッションに引き継ぐ内容'), '次のセッションに引き継ぐ内容').toBe(true);
   expect(viewer.includes('CLAUDE_MEM_SEARCH_RECENCY_DAYS'), 'CLAUDE_MEM_SEARCH_RECENCY_DAYS').toBe(true);
-  expect(viewer.includes('Chroma is reachable.'), 'Chroma is reachable.').toBe(true);
+  expect(viewer.includes('Search by meaning is ready'), 'Search by meaning is ready').toBe(true);
   expect(shell.includes('.settings-presets'), '.settings-presets').toBe(true);
 });
 

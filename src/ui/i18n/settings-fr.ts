@@ -1,4 +1,6 @@
-export const settingsFr: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   'never': 'Jamais',
   'Loading backup status...': 'Chargement de l’état des sauvegardes…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Les sauvegardes ne sont pas actives. Activez les instantanés automatiques, enregistrez les paramètres, puis redémarrez le processus en arrière-plan.',
@@ -29,6 +31,15 @@ export const settingsFr: Record<string, string> = {
   'Status': 'État',
   'Restore from a snapshot:': 'Restaurer depuis un instantané :',
   'Advanced': 'Avancé',
+  'Search by meaning': 'Recherche par le sens',
+  '{indexed} of {total} records indexed': '{indexed} entrées indexées sur {total}',
+  'Search status could not be loaded': 'Impossible de charger l’état de la recherche',
+  'Search by meaning is off': 'La recherche par le sens est désactivée',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'La recherche par le sens démarre à la demande',
+  'Installing the search model runtime': 'Installation de l’environnement d’exécution du modèle de recherche',
+  'Search by meaning is getting ready': 'Préparation de la recherche par le sens',
+  'Search by meaning is ready': 'La recherche par le sens est prête',
+  'Search by meaning is unavailable': 'La recherche par le sens est indisponible',
   'AI provider and model selection': 'Choix du fournisseur d’IA et du modèle',
   'AI Provider': 'Fournisseur d’IA',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': 'Choisissez le fournisseur qui génère les observations : Claude (via Agent SDK), Gemini (via l’API REST), OpenRouter (également utilisé par l’observateur claude-mem), Codex (avec votre abonnement ChatGPT) ou tout point de terminaison compatible avec OpenAI',
@@ -269,7 +280,8 @@ export const settingsFr: Record<string, string> = {
   "Search recency in days": "Période de recherche en jours",
   "Age limit in days for search by meaning and the keyword results that supplement it. Keyword-only fallback has no default age limit. Leave blank for the default window or enter 0 to remove the age limit.": "Limite d’ancienneté en jours pour la recherche sémantique et les résultats par mots-clés qui la complètent. La recherche de secours par mots-clés seuls n’a pas de limite d’ancienneté par défaut. Laissez le champ vide pour utiliser la période par défaut ou saisissez 0 pour lever la limite.",
   "Maximum search distance": "Distance de recherche maximale",
-  "Filter semantic matches by Chroma distance. Leave blank to disable the cutoff.": "Filtre les résultats sémantiques selon leur distance Chroma. Laissez vide pour désactiver ce filtre.",
+  "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.": "Filtre les correspondances par le sens selon leur distance cosinus, de 0 à 2. Laissez vide pour désactiver ce filtre.",
+  "Find memories by what they mean as well as by their words. The search model runs on this computer. Turn this off to search by keyword only.": "Retrouve les souvenirs par leur sens en plus de leurs mots. Le modèle de recherche fonctionne sur cet ordinateur. Désactivez cette option pour ne rechercher que par mots-clés.",
   "Redact sensitive text": "Masquer le texte sensible",
   "Redact secrets in new eligible content.": "Masque les secrets dans les nouveaux contenus concernés.",
   "Redact common secret patterns": "Masquer les formats de secrets courants",
@@ -310,9 +322,6 @@ export const settingsFr: Record<string, string> = {
   "Enter a number from {min} to {max} for {field}.": "Saisissez un nombre entre {min} et {max} pour « {field} ».",
   "Check the format of {field}.": "Vérifiez le format de « {field} ».",
   "{field} is set by the worker environment. Discard this edit to continue.": "L’environnement du service fixe « {field} ». Annulez cette modification pour continuer.",
-  "Chroma is reachable.": "Chroma est joignable.",
-  "Meaning search is disabled.": "La recherche sémantique est désactivée.",
-  "Could not verify the Chroma connection.": "La connexion à Chroma n’a pas pu être vérifiée.",
   "Enter a number of at least {min} for {field}.": "Saisissez un nombre supérieur ou égal à {min} pour « {field} ».",
   "Enter a number within the stated range.": "Saisissez un nombre dans la plage indiquée.",
   "Custom model ID": "Identifiant du modèle personnalisé",

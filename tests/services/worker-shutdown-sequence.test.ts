@@ -11,6 +11,16 @@ import { runShutdownSequence, type ShutdownSequenceOptions, type WorkerShutdownR
 const PORT = 45678;
 const SCRIPT = '/marketplace/plugin/scripts/worker-service.cjs';
 
+it('stops meaning search through database close inside the graceful shutdown deadline', async () => {
+  const worker = await Bun.file(new URL('../../src/services/worker-service.ts', import.meta.url)).text();
+  const manager = await Bun.file(new URL('../../src/services/worker/DatabaseManager.ts', import.meta.url)).text();
+  const beforeDrain = worker.slice(worker.indexOf('beforeGracefulShutdown:'),
+    worker.indexOf('performGracefulShutdown:'));
+  expect(beforeDrain.length).toBeGreaterThan(0);
+  expect(beforeDrain).not.toContain('stopMeaningSearch');
+  expect(manager).toMatch(/async close\(\).*\{\s*await this\.stopMeaningSearch\(\)/);
+});
+
 interface Harness {
   options: ShutdownSequenceOptions;
   guard: { shuttingDown: boolean };

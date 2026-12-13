@@ -55,10 +55,10 @@ export class CorpusBuilder {
     if (filter.date_start) searchArgs.dateStart = filter.date_start;
     if (filter.date_end) searchArgs.dateEnd = filter.date_end;
     // The stored filter is the whole definition of a corpus; the 90-day window interactive
-    // search applies to date-less Chroma queries would shrink it on every rebuild.
+    // search applies to date-less semantic queries would shrink it on every rebuild.
     searchArgs.ignoreDefaultRecencyWindow = true;
 
-    const searchResult = await this.searchOrchestrator.search(searchArgs);
+    const searchResult = await this.searchOrchestrator.search(searchArgs, { unpaged: true });
 
     const observationIds = (searchResult.results.observations || []).map(
       (obs: { id: number }) => obs.id
@@ -93,6 +93,7 @@ export class CorpusBuilder {
       updated_at: now,
       filter,
       stats,
+      ...(searchResult.keywordFallback && { keywordFallback: true }),
       system_prompt: '',
       session_id: null,
       observations,

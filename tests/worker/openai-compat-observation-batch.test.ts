@@ -42,7 +42,7 @@ function harness(count: unknown = '4', contextWindowTokens?: number) {
     cumulativeInputTokens: 0, cumulativeOutputTokens: 0, observerContextWindowTokens: contextWindowTokens };
   (manager as any).sessions.set(sessionDbId, session);
   const buffer = manager.getMessageBuffer();
-  const db = { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null };
+  const db = { getSessionStore: () => store, getCloudSync: () => null };
   const provider: any = new OpenAICompatProvider(db as any, manager);
   provider.conversationMaxChars = () => 1_000_000;
   const enqueue = (overrides: Partial<PendingMessage> = {}, timestamp = 1_700_000_000_000) => buffer.enqueue(sessionDbId, {
@@ -232,7 +232,7 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
   it('does not keep a claimed OpenRouter batch whose response arrives after cancellation', async () => {
     const h = harness(); h.settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE = '2';
     h.enqueue(); h.enqueue();
-    const provider: any = new OpenRouterProvider({ getSessionStore: () => h.store, getChromaSync: () => null, getCloudSync: () => null } as any, h.manager);
+    const provider: any = new OpenRouterProvider({ getSessionStore: () => h.store, getCloudSync: () => null } as any, h.manager);
     provider.conversationMaxChars = () => 1_000_000;
     provider.query = async () => {
       h.session.abortController.abort();
