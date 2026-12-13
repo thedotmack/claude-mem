@@ -49,6 +49,8 @@ async function wakeLocalWorker() {
     await fetch(base + '/api/work-view/shared-ledger/wake', withHarnessAuth({
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ committed, rulesChanged }),
+      // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
+      // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
       signal: AbortSignal.timeout(1_000), redirect: 'error',
     }, auth));
   } catch { /* The save is durable; worker startup/compatibility catch-up still sees it. */ }
