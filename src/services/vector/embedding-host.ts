@@ -2,8 +2,8 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { LocalEmbedder } from './LocalEmbedder.js';
-import { configureEmbeddingModelCache } from './embedding-model-cache.js';
-import { EMBEDDING_MODELS, WORKER_MODEL_FORMAT, WORKER_MODEL_WEIGHTS, type EmbeddingModelName } from './models.js';
+import { prepareEmbeddingModel } from './embedding-model-cache.js';
+import { EMBEDDING_MODELS, WORKER_MODEL_DTYPE, WORKER_MODEL_FILES, type EmbeddingModelName } from './models.js';
 
 export type EmbeddingHostInput =
   | { type: 'embedQuery'; text: string }
@@ -38,17 +38,15 @@ const parsedThreads = threadsArg !== undefined && /^\d+$/.test(threadsArg) ? Num
 process.on('disconnect', () => { process.kill(process.pid, 'SIGTERM'); });
 
 const definition = EMBEDDING_MODELS[model];
-const { revision, sha256 } = WORKER_MODEL_WEIGHTS[model];
+const { revision, files } = WORKER_MODEL_FILES[model];
 
-const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_FORMAT.dtype }, parsedThreads, {
+const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_DTYPE }, parsedThreads, {
   revision,
   loadTransformers: async () => {
     const requireFromRuntime = createRequire(join(runtimeDir, 'package.json'));
     const entry = requireFromRuntime.resolve('@huggingface/transformers');
     const transformers: typeof import('@huggingface/transformers') = await import(pathToFileURL(entry).href);
-    await configureEmbeddingModelCache(transformers.env, modelsDir, {
-      repo: definition.repo, revision, sha256, weights: WORKER_MODEL_FORMAT.weights,
-    }, () => {
+    await prepareEmbeddingModel(transformers.env, modelsDir, { repo: definition.repo, revision, files }, () => {
       if (process.connected) send({ type: 'downloading' });
     });
     return transformers;
