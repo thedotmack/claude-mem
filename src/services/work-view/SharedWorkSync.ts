@@ -15,6 +15,8 @@ type SharedOptions = { databasePath: string; directory: string; deviceId: string
 // Coalesce a burst of committed writes; never delay a scheduled wake for a
 // subsequent write. This is not a recurring check.
 const COMMIT_WAKE_MS = 250;
+const RETRY_MIN_MS = 250;
+const RETRY_MAX_MS = 5_000;
 const WORK_INPUT_KINDS = new Set(['observation', 'summary', 'prompt', 'work_state', 'mutation']);
 const LEGACY_COMMIT_REASONS = new Set(['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary']);
 
@@ -71,6 +73,8 @@ export class SharedWorkSync {
   private stopWriter: (() => void) | null = null;
   private stopCommitListener: (() => void) | null = null;
   private commitWake: ReturnType<typeof setTimeout> | null = null;
+  private retryWake: ReturnType<typeof setTimeout> | null = null;
+  private retryDelay = RETRY_MIN_MS;
   private closed = false;
   private diagnostic: unknown = null;
   private readonly passTimeoutMs: number;
@@ -105,9 +109,7 @@ export class SharedWorkSync {
     // process-local commit event and for pending-file recovery. The live path
     // above does not depend on it. Remove only once those producers and
     // failure recovery have durable event delivery.
-    // A background pass that hits the deadline has already recorded its timeout
-    // in status(); the next tick opens a replacement. Interactive callers get
-    // the rejection (prepareOwnerAction awaits the same pass).
+    // Worker failures have their own one-shot retry, independent of this sweep.
     this.timer = setInterval(() => { this.reconcile().catch(() => {}); }, interval);
     this.timer.unref?.();
     this.reconcile().catch(() => {});
@@ -120,6 +122,21 @@ export class SharedWorkSync {
       void this.reconcile().catch(() => {});
     }, COMMIT_WAKE_MS);
     unrefTimer(this.commitWake);
+  }
+
+  private scheduleRetry(): void {
+    if (this.closed || !this.stopWriter || this.retryWake) return;
+    this.retryWake = setTimeout(() => {
+      this.retryWake = null;
+      void this.reconcile().catch(() => {});
+    }, this.retryDelay);
+    unrefTimer(this.retryWake);
+    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
+  }
+
+  private cancelRetry(): void {
+    if (this.retryWake) clearTimeout(this.retryWake);
+    this.retryWake = null;
   }
 
   saveFile(name: string, value: unknown): void {
@@ -210,7 +227,9 @@ export class SharedWorkSync {
       });
       return this.nextPass;
     }
-    this.pending = new Promise((resolve, reject) => { this.finish = resolve; this.abort = reject; });
+    this.cancelRetry();
+    const pass = new Promise<void>((resolve, reject) => { this.finish = resolve; this.abort = reject; });
+    this.pending = pass;
     try {
       const worker = this.worker ?? this.openWorker();
       if (!this.worker) {
@@ -220,18 +239,34 @@ export class SharedWorkSync {
           this.diagnostic = reply.diagnostic ?? null;
           if (reply.changed) this.changed(reply.rulesChanged);
           worker.unref();
-          this.settle();
+          if (reply.diagnostic && typeof reply.diagnostic === 'object' && 'error' in reply.diagnostic) {
+            this.rejectPass(new Error('Shared work could not be refreshed; retrying.'));
+          } else {
+            // A partial pass may have preserved a durable write or lost a
+            // projection race. The adapter explicitly identifies recoverable
+            // work; keep owner-action diagnostics intact and retry without
+            // waiting for the compatibility sweep.
+            const retryNeeded = reply.diagnostic && typeof reply.diagnostic === 'object'
+              && 'retryNeeded' in reply.diagnostic && reply.diagnostic.retryNeeded === true;
+            if (!retryNeeded) this.retryDelay = RETRY_MIN_MS;
+            this.settle();
+            if (retryNeeded) this.scheduleRetry();
+          }
         });
-        worker.on('error', () => this.failed(worker));
-        worker.on('exit', () => this.failed(worker));
+        worker.on('error', () => this.retireWorker(worker, new Error('Shared work sync worker failed; reopening the worker.')));
+        worker.on('exit', () => this.retireWorker(worker, new Error('Shared work sync worker exited; reopening the worker.')));
       }
       worker.ref();
       // Arm before posting: a reply delivered during postMessage settles the
       // pass and must find the deadline already there to cancel it.
       this.armPassTimer(worker);
       worker.postMessage('reconcile');
-    } catch { this.settle(); }
-    return this.pending ?? Promise.resolve();
+    } catch {
+      const error = new Error('Shared work sync could not start; retrying.');
+      if (this.worker) this.retireWorker(this.worker, error);
+      else this.rejectPass(error);
+    }
+    return pass;
   }
 
   close(): void {
@@ -239,6 +274,7 @@ export class SharedWorkSync {
     if (this.timer) clearInterval(this.timer);
     if (this.commitWake) clearTimeout(this.commitWake);
     this.commitWake = null;
+    this.cancelRetry();
     this.stopCommitListener?.();
     this.stopCommitListener = null;
     this.stopWriter?.();
@@ -259,24 +295,13 @@ export class SharedWorkSync {
     const finish = this.finish;
     this.finish = null; this.pending = null; this.abort = null;
     finish?.();
-    // The periodic check handles external/Python writers and avoids a capture
-    // feedback loop from its own SQLite commits. One in-flight pass at a time.
-  }
-
-  private failed(worker: SharedWorkSyncWorkerHandle): void {
-    if (this.worker !== worker) return;
-    this.worker = null;
-    this.disarmPassTimer();
-    this.diagnostic = { error: 'Shared work could not be refreshed; retrying.' };
-    this.settle();
-    void this.boundedTerminate(worker);
   }
 
   /**
    * The pass deadline (#5374): a thread alive but silent inside native SQLite
    * never settles the pass by itself. Firing retires the worker and rejects the
    * pass, so owner actions awaited through prepareOwnerAction() fail instead of
-   * hanging; the next interval tick opens a replacement worker.
+   * hanging; a failure-triggered retry opens a replacement worker.
    */
   private armPassTimer(worker: SharedWorkSyncWorkerHandle): void {
     this.disarmPassTimer();
@@ -297,16 +322,21 @@ export class SharedWorkSync {
   private retireWorker(worker: SharedWorkSyncWorkerHandle, error: Error): void {
     if (this.worker !== worker) return;
     this.worker = null;
+    this.rejectPass(error);
+    worker.unref();
+    void this.boundedTerminate(worker);
+  }
+
+  private rejectPass(error: Error): void {
     this.disarmPassTimer();
     this.diagnostic = { error: 'Shared work could not be refreshed; retrying.' };
-    // A hung pass cannot be coalesced onto: callers queued behind it via
-    // nextPass must learn of the failure, and the chain must restart fresh.
+    // Callers queued behind a failed pass must learn of the failure, and the
+    // chain must restart fresh.
     this.nextPass = null;
     const abort = this.abort;
     this.finish = null; this.pending = null; this.abort = null;
     abort?.(error);
-    worker.unref();
-    void this.boundedTerminate(worker);
+    this.scheduleRetry();
   }
 
   /** Mirrors the context reader: a thread stuck in native SQLite may never settle terminate(). */

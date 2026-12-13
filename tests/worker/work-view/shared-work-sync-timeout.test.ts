@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join } from 'node:path';
@@ -18,16 +18,20 @@ class ScriptedWorker {
   readonly requests: string[] = [];
   terminateCalls = 0;
   private readonly messageListeners: Array<(reply: { changed?: boolean; rulesChanged?: boolean; diagnostic?: unknown }) => void> = [];
+  private readonly failureListeners: Array<() => void> = [];
+  private readonly exitListeners: Array<() => void> = [];
+  fail(): void { for (const listener of this.failureListeners) listener(); }
+  exit(): void { for (const listener of this.exitListeners) listener(); }
 
   constructor(
-    private readonly behavior: 'silent' | 'reply' | 'reply-sync',
+    private readonly behavior: 'silent' | 'reply' | 'reply-sync' | 'diagnostic-error' | 'partial-retry',
     private readonly terminateSettles: boolean,
   ) {}
 
   postMessage(message: string): void {
     this.requests.push(message);
     if (this.behavior === 'silent') return;
-    const answer = () => { for (const listener of this.messageListeners) listener({ changed: false, rulesChanged: false, diagnostic: null }); };
+    const answer = () => { for (const listener of this.messageListeners) listener({ changed: false, rulesChanged: false, diagnostic: this.behavior === 'diagnostic-error' && this.requests.length === 1 ? { error: 'failed' } : this.behavior === 'partial-retry' && this.requests.length <= 2 ? { retryNeeded: true, files: [{ file: 'activity', message: 'database is locked' }] } : null }); };
     if (this.behavior === 'reply-sync') answer();
     else queueMicrotask(answer);
   }
@@ -37,6 +41,8 @@ class ScriptedWorker {
   on(event: 'exit', listener: (code: number) => void): void;
   on(event: 'message' | 'error' | 'exit', listener: (...args: unknown[]) => void): void {
     if (event === 'message') this.messageListeners.push(listener as (reply: { changed?: boolean }) => void);
+    else if (event === 'error') this.failureListeners.push(() => listener(new Error('worker failure')));
+    else if (event === 'exit') this.exitListeners.push(() => listener(1));
   }
 
   ref(): void {}
@@ -184,4 +190,134 @@ describe('shared work sync pass deadline', () => {
     expect(workers[0].terminateCalls).toBe(1);
     await expect(pass).resolves.toBeUndefined();
   }, 15_000);
+});
+
+describe('shared work sync failure-triggered wake', () => {
+  for (const failure of ['timeout', 'error', 'exit', 'startup', 'diagnostic-error'] as const) {
+    test(`automatically recovers from ${failure} without a commit or compatibility sweep`, async () => {
+      const f = fixture();
+      const workers: ScriptedWorker[] = [];
+      let attempts = 0;
+      const sync = new SharedWorkSync(f.store.db, f.options, {
+        passTimeoutMs: 100,
+        createWorker: () => {
+          attempts++;
+          if (attempts === 1 && failure === 'startup') throw new Error('startup failed');
+          const worker = new ScriptedWorker(attempts === 1 && failure !== 'startup'
+            ? failure === 'diagnostic-error' ? 'diagnostic-error' : 'silent'
+            : 'reply-sync', true);
+          workers.push(worker);
+          return worker;
+        },
+      });
+      jest.useFakeTimers();
+      try {
+        sync.start();
+        if (failure === 'error') workers[0].fail();
+        if (failure === 'exit') workers[0].exit();
+        if (failure === 'timeout') jest.advanceTimersByTime(100);
+        // Deliver the scripted diagnostic reply before advancing its retry.
+        await Promise.resolve();
+        expect(sync.status().error).toBeDefined();
+        jest.advanceTimersByTime(249);
+        expect(attempts).toBe(1);
+        if (failure === 'diagnostic-error') expect(workers[0].requests).toEqual(['reconcile']);
+        jest.advanceTimersByTime(1);
+        await Promise.resolve();
+        expect(sync.status().error).toBeUndefined();
+        expect(attempts).toBe(failure === 'diagnostic-error' ? 1 : 2);
+        const recovered = workers.at(-1)!;
+        const expected = failure === 'diagnostic-error' ? ['reconcile', 'reconcile'] : ['reconcile'];
+        expect(recovered.requests).toEqual(expected);
+        jest.advanceTimersByTime(350);
+        expect(recovered.requests).toEqual(expected);
+      } finally {
+        sync.close();
+        jest.useRealTimers();
+      }
+    });
+  }
+
+  test('repeated failures back off to five seconds, then a healthy pass resets the delay', () => {
+    const f = fixture();
+    const workers: ScriptedWorker[] = [];
+    let attempts = 0;
+    const sync = new SharedWorkSync(f.store.db, f.options, {
+      createWorker: () => {
+        attempts++;
+        if (attempts <= 7) throw new Error('startup failed');
+        const worker = new ScriptedWorker('reply-sync', true);
+        workers.push(worker);
+        return worker;
+      },
+    });
+    jest.useFakeTimers();
+    try {
+      sync.start();
+      expect(attempts).toBe(1);
+      for (const delay of [250, 500, 1000, 2000, 4000, 5000, 5000]) {
+        const before = attempts;
+        jest.advanceTimersByTime(delay - 1);
+        expect(attempts).toBe(before);
+        jest.advanceTimersByTime(1);
+        expect(attempts).toBe(before + 1);
+      }
+      expect(attempts).toBe(8);
+      expect(sync.status().error).toBeUndefined();
+      jest.advanceTimersByTime(5000);
+      expect(attempts).toBe(8);
+      workers[0].exit();
+      jest.advanceTimersByTime(249);
+      expect(attempts).toBe(8);
+      jest.advanceTimersByTime(1);
+      expect(attempts).toBe(9);
+      expect(sync.status().error).toBeUndefined();
+      expect(workers[1].requests).toEqual(['reconcile']);
+    } finally {
+      sync.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('recoverable partial passes settle callers and retry with backoff without a sweep', async () => {
+    const f = fixture();
+    const worker = new ScriptedWorker('partial-retry', true);
+    const sync = new SharedWorkSync(f.store.db, f.options, { createWorker: () => worker });
+    jest.useFakeTimers();
+    try {
+      sync.start();
+      await Promise.resolve();
+      expect(sync.status()).toMatchObject({ retryNeeded: true, files: [{ file: 'activity' }] });
+      jest.advanceTimersByTime(249);
+      expect(worker.requests).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      await Promise.resolve();
+      expect(worker.requests).toHaveLength(2);
+      jest.advanceTimersByTime(499);
+      expect(worker.requests).toHaveLength(2);
+      jest.advanceTimersByTime(1);
+      await Promise.resolve();
+      expect(worker.requests).toHaveLength(3);
+      expect(sync.status().retryNeeded).toBeUndefined();
+      jest.advanceTimersByTime(5_000);
+      expect(worker.requests).toHaveLength(3);
+      expect(worker.terminateCalls).toBe(0);
+    } finally {
+      sync.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('close cancels a queued retry after a synchronous worker startup failure', async () => {
+    const f = fixture();
+    let attempts = 0;
+    const sync = new SharedWorkSync(f.store.db, f.options, {
+      createWorker: () => { attempts++; throw new Error('startup failed'); },
+    });
+    disposals.push(() => sync.close());
+    sync.start();
+    sync.close();
+    await Bun.sleep(350);
+    expect(attempts).toBe(1);
+  });
 });

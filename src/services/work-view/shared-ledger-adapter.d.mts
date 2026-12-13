@@ -23,5 +23,5 @@ export class SharedLedgerAdapter {
   publish(updates: Array<{ kind: string; key: string; value?: unknown; deleted?: boolean }>): number;
   /** Whether this database holds a row the activity capture could publish for (a local tool call, deliverable, observation or prompt). */
   ownsActivity(): boolean;
-  reconcile(options?: { captureActivity?: boolean }): { pending: number; invalid: number; unsupported: number; conflicts: unknown[]; files: Array<{ file: string; message: string }> };
+  reconcile(options?: { captureActivity?: boolean }): { pending: number; invalid: number; unsupported: number; conflicts: unknown[]; retryNeeded?: true; files: Array<{ file: string; message: string }> };
 }

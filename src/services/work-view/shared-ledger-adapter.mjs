@@ -13,6 +13,20 @@ import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
 
 const digest = value => createHash('sha256').update(canonicalJson(value ?? null)).digest('hex');
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+// Resource exhaustion and interrupted/busy filesystem operations can clear
+// without changing the ledger signature. Conflicts, invalid JSON and permanent
+// path/permission errors generally remain diagnostics rather than continuous retries.
+const transientFileCodes = new Set(['ENOSPC', 'EDQUOT', 'EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE']);
+function isTransientFileFailure(error) {
+  if (transientFileCodes.has(error?.code)) return true;
+  // Windows sharing violations can surface as access/permission errors on
+  // rename or unlink. The same codes for other operations or on POSIX do not
+  // establish a transient lock. Reuse the existing backoff for ambiguous locks.
+  return process.platform === 'win32'
+    && (error?.code === 'EPERM' || error?.code === 'EACCES')
+    && (error?.syscall === 'rename' || error?.syscall === 'unlink');
+}
+
 const fixedFiles = ['request-groups.json', 'story.json', 'refresh.json', 'agent-written-prompts.json'];
 const fileKinds = name => name === 'request-groups.json' ? ['group', 'ignored']
   : name === 'story.json' ? ['story'] : name === 'refresh.json' ? ['refresh']
@@ -507,6 +521,7 @@ export class SharedLedgerAdapter {
     this.errors = [];
     // A finish left pending (finishWrite) changes nothing this pass's signature sees once the busy writer rolls back.
     let finishPending = false;
+    let transientFileFailure = false;
     const names = [...new Set([...fixedFiles, ...this.db.prepare('SELECT name FROM my_work_file_state').all().map(row => row.name)])];
     try { names.push(...readdirSync(join(this.directory, 'progress')).filter(name => /^g_[a-f0-9]{12}\.json$/.test(name)).map(name => `progress/${name}`)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -523,7 +538,10 @@ export class SharedLedgerAdapter {
             this.errors.push({ file: name, message: `Saved; recording the local file is pending: ${finished.reason}` });
           }
         }
-      } catch (error) { this.errors.push({ file: name, message: String(error.message) }); }
+      } catch (error) {
+        transientFileFailure ||= isTransientSqliteBusy(error) || isTransientFileFailure(error);
+        this.errors.push({ file: name, message: String(error.message) });
+      }
     }
     const shared = this.shared();
     let projectionSuperseded = false;
@@ -546,8 +564,7 @@ export class SharedLedgerAdapter {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (this.stageProjection(name, value, updates, shared)) this.completePending(name, value, updates, shared);
-      else projectionSuperseded = true;
+      if (!this.stageProjection(name, value, updates, shared) || !this.completePending(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record of shared.records.values()) {
       if (!record.deleted) continue;
@@ -558,8 +575,7 @@ export class SharedLedgerAdapter {
         if (this.state(name).bases[sharedRecordKey(record.kind, record.key)] !== record.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (this.stageProjection(name, null, [], shared, true)) this.completePending(name, null, [], shared);
-      else projectionSuperseded = true;
+      if (!this.stageProjection(name, null, [], shared, true) || !this.completePending(name, null, [], shared)) projectionSuperseded = true;
     }
     // Never materialize a remote refresh's PID/ownership into refresh.json.
     const activity = captureActivity ? activitySignature(this.db) : null;
@@ -611,9 +627,10 @@ export class SharedLedgerAdapter {
     // Keep the database version from before capture. A concurrent connection
     // may have committed after our snapshot and still needs the next pass.
     // A skipped projection also has newer records left to materialize, and a pending finish a receipt to finish.
-    this.lastSignature = projectionSuperseded || activityPublishFailed || finishPending ? null : this.signature(captureActivity, dataVersion);
+    const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
+    this.lastSignature = retryNeeded ? null : this.signature(captureActivity, dataVersion);
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
-    this.lastDiagnostic = { ...diagnostics, files: this.errors };
+    this.lastDiagnostic = { ...diagnostics, files: this.errors, ...(retryNeeded ? { retryNeeded: true } : {}) };
     return this.lastDiagnostic;
   }
 }

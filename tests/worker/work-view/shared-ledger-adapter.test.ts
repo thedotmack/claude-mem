@@ -83,6 +83,83 @@ test('pending JSON recovers a crash between canonical commit and file rename wit
   expect((f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name='request-groups.json'").get() as any).pending_json).toBeNull();
 });
 
+test.each(['ENOSPC', 'EDQUOT', 'EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE'])('pending file recovery retries %s without a new write or reauthoring', code => {
+  const f = fixture();
+  const path = join(f.directory, 'request-groups.json');
+  f.adapter.beforeWrite('request-groups.json', groups('a'));
+  const before = count(f);
+  const finish = f.adapter.finishPendingFile.bind(f.adapter);
+  let attempts = 0;
+  f.adapter.finishPendingFile = name => {
+    if (++attempts === 1) throw Object.assign(new Error('Temporary file failure'), { code });
+    return finish(name);
+  };
+  expect(f.adapter.reconcile({ captureActivity: false })).toMatchObject({
+    retryNeeded: true, files: [expect.objectContaining({ file: 'request-groups.json' })],
+  });
+  expect(f.adapter.pendingMaterialization()).toBe(1);
+  expect(existsSync(path)).toBe(false);
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBeUndefined();
+  expect(f.adapter.pendingMaterialization()).toBe(0);
+  expect(readLedger(f.directory).groups.groups[groupIdFor(key('a'))].title).toBe('Request a');
+  expect(count(f)).toBe(before);
+  expect(attempts).toBe(2);
+});
+
+test.each([
+  ['win32', 'EPERM', 'rename', true],
+  ['win32', 'EACCES', 'rename', true],
+  ['win32', 'EPERM', 'unlink', true],
+  ['win32', 'EACCES', 'unlink', true],
+  ['linux', 'EPERM', 'rename', false],
+  ['linux', 'EACCES', 'unlink', false],
+  ['win32', 'EACCES', 'open', false],
+] as const)('pending file permission error on %s: %s %s', (platform, code, syscall, retry) => {
+  const f = fixture();
+  f.adapter.beforeWrite('request-groups.json', groups('a'));
+  const before = count(f);
+  const finish = f.adapter.finishPendingFile.bind(f.adapter);
+  let attempts = 0;
+  f.adapter.finishPendingFile = name => {
+    if (++attempts === 1) throw Object.assign(new Error('File access denied'), { code, syscall });
+    return finish(name);
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+    const first = f.adapter.reconcile({ captureActivity: false });
+    expect(first.retryNeeded).toBe(retry ? true : undefined);
+    expect(f.adapter.pendingMaterialization()).toBe(1);
+    expect(first.files).toContainEqual(expect.objectContaining({ file: 'request-groups.json' }));
+    expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBeUndefined();
+    expect(f.adapter.pendingMaterialization()).toBe(retry ? 0 : 1);
+    expect(attempts).toBe(retry ? 2 : 1);
+    expect(count(f)).toBe(before);
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor);
+  }
+});
+
+test.each(['conflict', 'invalid JSON'])('pending file recovery does not keep retrying %s', kind => {
+  const f = fixture();
+  f.adapter.beforeWrite('request-groups.json', groups('a'));
+  const path = join(f.directory, 'request-groups.json');
+  const local = kind === 'conflict' ? JSON.stringify(groups('b')) : '{broken';
+  writeFileSync(path, local);
+  const before = count(f);
+  const finish = f.adapter.finishPendingFile.bind(f.adapter);
+  let attempts = 0;
+  f.adapter.finishPendingFile = name => { attempts++; return finish(name); };
+  const first = f.adapter.reconcile({ captureActivity: false });
+  expect(first.retryNeeded).toBeUndefined();
+  expect(first.files).toContainEqual(expect.objectContaining({ file: 'request-groups.json' }));
+  expect(f.adapter.reconcile({ captureActivity: false })).toEqual(first);
+  expect(attempts).toBe(1);
+  expect(f.adapter.pendingMaterialization()).toBe(1);
+  expect(readFileSync(path, 'utf8')).toBe(local);
+  expect(count(f)).toBe(before);
+});
+
 test('unchanged reconciliation creates no canonical rows or metadata writes', () => {
   const f = fixture(); f.adapter.saveFile('request-groups.json', groups('a'));
   f.adapter.reconcile({ captureActivity: false });
@@ -165,7 +242,7 @@ test('a failed activity publication is retried after an unchanged SQLite writer 
   const version = f.store.db.query('PRAGMA data_version').get();
   lock.exec('BEGIN IMMEDIATE');
   try {
-    expect(f.adapter.reconcile().files).toEqual([expect.objectContaining({ file: 'activity' })]);
+    expect(f.adapter.reconcile()).toMatchObject({ retryNeeded: true, files: [expect.objectContaining({ file: 'activity' })] });
     expect([...state(f).records.values()].filter(record => record.kind === 'provenance')).toHaveLength(0);
   } finally {
     // A writer can roll back without changing data_version. No new source
@@ -201,9 +278,10 @@ test.each(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_RECOVERY'])('an a
   const provenance = () => [...state(f).records.values()].filter(record => record.kind === 'provenance');
   const diagnostic = f.adapter.reconcile();
   expect(diagnostic.files).toEqual([{ file: 'activity', message: 'database is locked' }]);
+  expect(diagnostic.retryNeeded).toBe(true);
   expect(provenance()).toHaveLength(0);
   // Nothing changed in the database since the failed pass; the retry must still happen.
-  f.adapter.reconcile();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
   expect(provenance()).toHaveLength(1);
   expect(provenance()[0].value).toMatchObject({ session: { content_session_id: 'owned', project: 'repo' } });
 });
@@ -215,9 +293,9 @@ test('an activity publish that fails for a lasting reason is not rebuilt on ever
   f.store.saveUserPrompt('owned', 1, 'Work this device did', owned);
   let attempts = 0;
   f.adapter.publish = () => { attempts++; throw new Error('Shared My Work has a conflicting decision; retained the previous complete state'); };
-  f.adapter.reconcile();
-  f.adapter.reconcile();
-  f.adapter.reconcile();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
+  expect(f.adapter.reconcile().retryNeeded).toBeUndefined();
   expect(attempts).toBe(1);
 });
 
@@ -402,10 +480,10 @@ test('a projection read before a newer record is not written over it; the next r
     }
     return updatesForFile(name, value);
   };
-  f.adapter.reconcile({ captureActivity: false });
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBe(true);
   expect(raced).toBe(true);
   expect(readLedger(f.directory).groups.groups[id].title).toBe('Request a');
-  f.adapter.reconcile({ captureActivity: false });
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBeUndefined();
   expect(readLedger(f.directory).groups.groups[id].title).toBe('Newer record');
   expect(f.adapter.pendingMaterialization()).toBe(0);
 });
