@@ -125,6 +125,14 @@ export class SharedWorkSync {
     this.reconcile().catch(() => {});
   }
 
+  /** A separate local SQLite writer has committed or left a durable pending file.
+   * Its adapter cannot call our process-local cloud/context listeners. */
+  wakeExternalWriter(committed: boolean, rulesChanged: boolean): void {
+    if (!this.adapter || !this.stopWriter || this.closed) return;
+    this.scheduleCommitWake();
+    if (committed) this.changed(rulesChanged);
+  }
+
   private scheduleCommitWake(): void {
     if (this.closed || this.commitWake) return;
     this.commitWake = setTimeout(() => {

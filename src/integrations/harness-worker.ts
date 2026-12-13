@@ -51,7 +51,7 @@ export function readHarnessBooleanSetting(key: string, fallback = false): boolea
 }
 
 /** This machine's worker by CLAUDE_MEM_WORKER_HOST and _PORT, as the worker binds it. */
-function resolveHarnessHostPortOrigin(): string {
+export function resolveHarnessHostPortOrigin(): string {
   const dataDir = dataDirectory();
   const setting = harnessSetting(dataDir);
   const configuredHost = setting('CLAUDE_MEM_WORKER_HOST', '127.0.0.1');
