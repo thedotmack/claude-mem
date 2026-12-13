@@ -1,6 +1,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs';
 import { logger } from '../utils/logger.js';
-import { stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 /**
  * First backward chunk. The last 64 KB of a 2 GB Claude Code transcript already
@@ -416,9 +416,13 @@ function synthesizeAntigravityToolDescription(toolCalls: unknown): string {
       const args = (t.args && typeof t.args === 'object' && !Array.isArray(t.args))
         ? t.args as Record<string, unknown>
         : {};
-      const filePath = unwrapAntigravityArg(args.file_path ?? args.Path ?? args.path);
+      const rawFilePath = unwrapAntigravityArg(args.file_path ?? args.Path ?? args.path);
+      const filePath = rawFilePath ? stripMemoryTags(rawFilePath) : '';
       if (filePath) return `${name}(${filePath})`;
-      const command = unwrapAntigravityArg(args.command ?? args.CommandLine);
+      const rawCommand = unwrapAntigravityArg(args.command ?? args.CommandLine);
+      // Strip private/memory tags before truncating to 60 chars so a closing
+      // `</private>` tag past the cutoff cannot be sliced off and leak private text.
+      const command = rawCommand ? stripMemoryTags(rawCommand) : '';
       if (command) return `${name}(${command.slice(0, 60)})`;
       return name;
     });

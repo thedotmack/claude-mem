@@ -432,6 +432,44 @@ describe('transcript-parser - Antigravity PLANNER_RESPONSE / USER_INPUT nodes', 
     ]);
     expect(extractLastMessage(withEarlierText, 'assistant')).toBe('Summary before final tool.');
   });
+
+  it('strips <private> blocks from Antigravity tool-only commands and paths before 60-char truncation', () => {
+    const privatePastCutoff = writeTranscript([
+      { type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'run secret command' },
+      {
+        type: 'PLANNER_RESPONSE',
+        source: 'MODEL',
+        model: 'gemini-4-neon-high',
+        tool_calls: [
+          {
+            name: 'run_command',
+            args: {
+              CommandLine: JSON.stringify(
+                'echo prefix <private>SENSITIVE_TOKEN_EXTENDING_PAST_SIXTY_CHARACTER_BOUNDARY_1234567890</private> suffix',
+              ),
+            },
+          },
+          {
+            name: 'run_command',
+            args: { CommandLine: JSON.stringify('<private>ONLY_PRIVATE_SECRET_COMMAND</private>') },
+          },
+          {
+            name: 'read_file',
+            args: { Path: JSON.stringify('/tmp/<private>secret-dir</private>/notes.md') },
+          },
+        ],
+      },
+    ]);
+    const extracted = extractLastAssistantTurn(privatePastCutoff, true);
+    expect(extracted.model).toBe('gemini-4-neon-high');
+    expect(extracted.text).not.toContain('<private>');
+    expect(extracted.text).not.toContain('SENSITIVE_TOKEN');
+    expect(extracted.text).not.toContain('ONLY_PRIVATE_SECRET');
+    expect(extracted.text).not.toContain('secret-dir');
+    expect(extracted.text).toBe(
+      '[Session ended mid-task. Last tools used: run_command(echo prefix  suffix), run_command, read_file(/tmp//notes.md)]',
+    );
+  });
 });
 
 // agy splits hook commands on spaces, so the installer writes the 8.3 short
