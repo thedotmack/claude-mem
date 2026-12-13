@@ -103,7 +103,7 @@ describe('GET /api/logs origin guard', () => {
 });
 
 const searchRoutes = () => new SearchRoutes({
-  getMeaningSearchStatus: () => ({ state: 'off', model: null, indexed: 0, total: 0 }),
+  warmMeaningSearchStatus: async () => {}, getMeaningSearchStatus: () => ({ state: 'off', model: null, indexed: 0, total: 0 }),
 } as any);
 
 describe('GET /api/search/status origin guard', () => {
@@ -123,7 +123,7 @@ describe('GET /api/search/status origin guard', () => {
 it('refuses an index build started from another localhost page', async () => {
   const startMeaningSearchBackfill = mock(() => ({ state: 'off', model: null, indexed: 0, total: 0 }));
   let handler: ((req: Request, res: Response) => void) | undefined;
-  new SearchRoutes({ startMeaningSearchBackfill } as any).setupRoutes({
+  new SearchRoutes({ warmMeaningSearchStatus: async () => {}, startMeaningSearchBackfill } as any).setupRoutes({
     use: () => {}, get: () => {}, delete: () => {},
     post: (path: string, routeHandler: typeof handler) => { if (path === '/api/search/backfill') handler = routeHandler; },
   } as unknown as Application);

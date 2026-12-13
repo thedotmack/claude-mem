@@ -7,6 +7,9 @@ it('ships no Chroma sidecar code in src', () => {
     .filter(file => ![
       'src/shared/SettingsDefaultsManager.ts',
       'src/npx-cli/commands/chroma-cleanup.ts',
+      // Ends processes an older version left behind; it starts none.
+      'src/supervisor/index.ts',
+      'src/supervisor/orphan-chroma-sweep.ts',
     ].includes(file))
     .filter(file => /chroma-mcp|ChromaSync|ChromaMcpManager/i.test(readFileSync(file, 'utf8')))
     .sort();
