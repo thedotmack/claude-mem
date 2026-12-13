@@ -142,10 +142,6 @@ describe('a bare user prompt does not cost an observer call', () => {
         getSessionById: mock(() => ({ memory_session_id: 'mem-session-1' })),
       }),
       getSessionById: mock(() => ({ memory_session_id: 'mem-session-1' })),
-      getChromaSync: () => ({
-        syncObservation: mock(() => Promise.resolve()),
-        syncSummary: mock(() => Promise.resolve()),
-      }),
       getCloudSync: () => null,
     } as unknown as DatabaseManager;
   });

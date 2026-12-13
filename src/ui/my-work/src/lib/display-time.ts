@@ -20,6 +20,7 @@ const DAY_WORDS: Partial<Record<Locale, Record<'Today' | 'Yesterday', string>>> 
   fr: { Today: 'Aujourd’hui', Yesterday: 'Hier' },
   'pt-BR': { Today: 'Hoje', Yesterday: 'Ontem' },
   ru: { Today: 'Сегодня', Yesterday: 'Вчера' },
+  ja: { Today: '今日', Yesterday: '昨日' },
 }
 
 /** A day as the reader writes it short: "Nov 14", with the year when it is not this year's (`withYear`). */
@@ -27,9 +28,9 @@ function dayWords(date: Date, locale: Locale, withYear = false): string {
   return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', ...(withYear ? { year: 'numeric' } : {}) }).format(date)
 }
 
-/** French, Brazilian Portuguese and Russian use a 24-hour clock. English writes am/pm in lower case. */
+/** French, Brazilian Portuguese, Russian and Japanese use a 24-hour clock. English writes am/pm in lower case. */
 function clockWords(date: Date, locale: Locale): string {
-  const use24HourClock = locale === 'fr' || locale === 'pt-BR' || locale === 'ru'
+  const use24HourClock = locale === 'fr' || locale === 'pt-BR' || locale === 'ru' || locale === 'ja'
   const clock = new Intl.DateTimeFormat(locale, { hour: use24HourClock ? '2-digit' : 'numeric', minute: '2-digit', hour12: !use24HourClock }).format(date)
   return locale === 'en' ? clock.replace(/\s?(AM|PM)$/, (_, half: string) => ` ${half.toLowerCase()}`) : clock
 }
@@ -37,7 +38,11 @@ function clockWords(date: Date, locale: Locale): string {
 /** A day and a time together, joined in the reader's language: "Nov 14, 3:10 pm"; Korean "11월 14일 오후 3:10". */
 const dayAndTime = (day: string, time: string) => interpolate(t('{date}, {time}'), { date: day, time })
 
-const fullStamp = (date: Date, locale: Locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'full', timeStyle: 'long' }).format(date)
+const fullStamp = (date: Date, locale: Locale) => new Intl.DateTimeFormat(locale, {
+  dateStyle: 'full',
+  timeStyle: 'long',
+  ...(locale === 'ja' ? { hour12: false } : {}),
+}).format(date)
 
 /**
  * A recorded instant (an ISO time) in the reader's own clock: "6:09 pm" today, or "Nov 15, 6:09 pm" on another day
@@ -95,7 +100,9 @@ export function clockDay(iso: string, now: number = Date.now()): { short: string
  */
 export function todayWords(now: number = Date.now()): { short: string; iso: string } {
   const date = new Date(now)
-  const short = new Intl.DateTimeFormat(getLocale(), { weekday: 'short', month: 'short', day: 'numeric' }).format(date)
+  const locale = getLocale()
+  const day = new Intl.DateTimeFormat(locale, { weekday: 'short', month: 'short', day: 'numeric' }).format(date)
+  const short = locale === 'ja' ? day.replace('(', '（').replace(')', '）') : day
   const iso = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-')
   return { short, iso }
 }

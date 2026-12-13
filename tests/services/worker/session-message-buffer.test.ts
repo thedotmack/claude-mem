@@ -378,4 +378,76 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
       expect(buffer.getExpiredInputCount()).toBe(0);
     });
   });
+
+  test('counts a full-buffer skip separately from a duplicate', () => {
+    const buffer = new SessionMessageBuffer();
+    for (let i = 0; i < LIVE_OBSERVER_MAX_SESSION_MESSAGES; i++) {
+      expect(buffer.enqueue(1, obs('Read', `full-${i}`))).toBeGreaterThan(0);
+    }
+
+    expect(buffer.enqueue(1, obs('Read', 'full-0'))).toBe(0);
+    expect(buffer.getSkippedFullBufferInputCount()).toBe(0);
+
+    expect(buffer.enqueue(1, obs('Read', 'over-cap'))).toBe(0);
+    expect(buffer.getSkippedFullBufferInputCount()).toBe(1);
+    expect(buffer.getInputLossSnapshot().last).toEqual({ kind: 'full_buffer', at: expect.any(Number) });
+  });
+
+  test('counts explicit discards and disposes as live losses', () => {
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(1, obs('Read', 'a'));
+    buffer.enqueue(1, obs('Write', 'b'));
+
+    expect(buffer.discardKeepingDedup(1)).toBe(2);
+    expect(buffer.getDiscardedInputCount()).toBe(2);
+    expect(buffer.getInputLossSnapshot().last?.kind).toBe('discarded');
+  });
+
+  test('counts a dispose after pending work as a discard', () => {
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(2, obs('Read', 'a'));
+    buffer.dispose(2);
+
+    expect(buffer.getDiscardedInputCount()).toBe(1);
+  });
+
+  test('counts clear and clearUnclaimed as discards', () => {
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(1, obs('Read', 'a'));
+    buffer.enqueue(1, obs('Write', 'b'));
+    expect(buffer.claimNextMatching(1, () => true)).toBeTruthy();
+
+    expect(buffer.clearUnclaimed(1)).toBe(1);
+    expect(buffer.getDiscardedInputCount()).toBe(1);
+
+    expect(buffer.clear(1)).toBe(1);
+    expect(buffer.getDiscardedInputCount()).toBe(2);
+  });
+
+  test('discards only unclaimed live work and leaves claimed and parked', () => {
+    const buffer = new SessionMessageBuffer();
+    const claimed = buffer.enqueue(1, obs('Read', 'claimed'));
+    const parked = buffer.enqueue(1, obs('Write', 'parked'));
+    buffer.enqueue(1, obs('Edit', 'unclaimed'));
+    expect(buffer.claimNextMatching(1, message => message.toolUseId === 'claimed')).toBeTruthy();
+    expect(buffer.park(1, [parked], 'spent-budget')).toHaveLength(1);
+
+    expect(buffer.discardUnclaimedLiveKeepingDedup(1)).toBe(1);
+    expect(buffer.getDiscardedInputCount()).toBe(1);
+    expect(buffer.getPendingCount(1)).toBe(1);
+    expect(buffer.getParkedMessages(1)).toHaveLength(1);
+    expect(buffer.confirm(claimed)).toBe(1);
+  });
+
+  test('keeps the last loss kind and timestamp at the loss point', () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    const buffer = new SessionMessageBuffer();
+    buffer.enqueue(1, obs('Read', 'a'));
+
+    now.mockReturnValue(1_700_000_005_000);
+    buffer.discardKeepingDedup(1);
+
+    expect(buffer.getLastInputLoss()).toEqual({ kind: 'discarded', at: 1_700_000_005_000 });
+    now.mockRestore();
+  });
 });

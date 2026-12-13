@@ -28,6 +28,22 @@ export interface MeaningSearchStatus extends MeaningSearchProgress {
   reason?: string;
 }
 
+/**
+ * How much of one viewer text search the index answered, reported by SearchManager.
+ * Attempt → complete (no notice) | limited (index still being built) | unavailable (keywords only).
+ */
+export const MEANING_SEARCH_COVERAGES = ['unavailable', 'limited'] as const;
+export type MeaningSearchCoverage = typeof MEANING_SEARCH_COVERAGES[number];
+
+export function isMeaningSearchCoverage(value: unknown): value is MeaningSearchCoverage {
+  return MEANING_SEARCH_COVERAGES.some(coverage => coverage === value);
+}
+
+export const MEANING_SEARCH_COVERAGE_WORDS = {
+  unavailable: 'Search by meaning is unavailable',
+  limited: 'Some matches by meaning may be missing',
+} as const satisfies Record<MeaningSearchCoverage, string>;
+
 export const MEANING_SEARCH_STATE_WORDS = {
   off: 'Search by meaning is off',
   standby: 'Search by meaning starts on demand',

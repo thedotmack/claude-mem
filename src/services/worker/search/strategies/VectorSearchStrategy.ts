@@ -7,14 +7,13 @@ import { scoreQuantized } from '../../../vector/quantize.js';
 import { logger } from '../../../../utils/logger.js';
 import { MeaningSearchUnavailableError } from '../errors.js';
 
-const CHROMA_OVERFETCH_FACTOR = 20;
-const CHROMA_OVERFETCH_CAP = 2000;
-export const DEFAULT_SEMANTIC_PAGE_END = 100;
-
-/** Keep the Chroma over-fetch budget, including requests larger than the cap. */
-export function semanticPageCandidateCount(pageEnd: number): number {
-  return Math.max(pageEnd, Math.min(pageEnd * CHROMA_OVERFETCH_FACTOR, CHROMA_OVERFETCH_CAP));
-}
+/**
+ * Longest one query waits for its embedding before keywords answer alone. A
+ * warm model embeds a query in well under this; a cold one takes longer to
+ * load, and it keeps loading in the background for the next query. Callers
+ * give a search 30 s, so this leaves nearly all of it for the keyword answer.
+ */
+export const QUERY_EMBEDDING_WAIT_MS = 2_500;
 
 export interface VectorSearchScope {
   kinds: readonly DocKind[];
@@ -29,8 +28,8 @@ export interface VectorSearchHit {
 }
 
 export interface VectorSearchSource {
-  /** Return up to k ranked hits for each requested kind. */
-  searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]>;
+  /** Return up to k ranked hits for each requested kind. `deadlineMs` (epoch) can only shorten the wait for the model. */
+  searchByMeaning(query: string, scope: VectorSearchScope, k: number, deadlineMs?: number): Promise<VectorSearchHit[]>;
   status(): MeaningSearchStatus;
   startBackfill?(): void;
 }
@@ -70,7 +69,7 @@ export class VectorSearchStrategy implements VectorSearchSource {
     return { state, indexed, total, model, ...(reason && { reason }) };
   }
 
-  private async embedWithinBudget(query: string): Promise<Float32Array> {
+  private async embedWithinBudget(query: string, deadlineMs: number): Promise<Float32Array> {
     const { embeddings } = this.options;
     const state = embeddings.state();
     if (state === 'unavailable') {
@@ -93,19 +92,19 @@ export class VectorSearchStrategy implements VectorSearchSource {
     try {
       return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new MeaningSearchUnavailableError('Search model exceeded the query deadline', true)),
-          this.options.timeoutMs ?? 2_500);
+          Math.max(0, Math.min(this.options.timeoutMs ?? QUERY_EMBEDDING_WAIT_MS, deadlineMs - Date.now())));
       })]);
     } finally {
       clearTimeout(timer);
     }
   }
 
-  async searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]> {
+  async searchByMeaning(query: string, scope: VectorSearchScope, k: number, deadlineMs = Infinity): Promise<VectorSearchHit[]> {
     const limit = Math.trunc(k);
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
     this.readIndex(() => this.options.indexer.observeChanges());
     this.assertIndexAvailable();
-    const vector = await this.embedWithinBudget(query);
+    const vector = await this.embedWithinBudget(query, deadlineMs);
     this.assertIndexAvailable();
     const matrices = this.readIndex(() => this.options.cache.snapshot());
 

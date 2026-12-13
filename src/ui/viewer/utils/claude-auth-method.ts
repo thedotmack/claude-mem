@@ -1,15 +1,14 @@
-/**
- * The Claude auth methods the worker's settings validator accepts
- * (`SettingsRoutes.ts`): which credential the Claude provider authenticates
- * the Agent SDK with. `CLAUDE_MEM_CLAUDE_AUTH_METHOD` backs this, defaulting
- * to 'subscription' (SettingsDefaultsManager.ts).
- */
-export const CLAUDE_AUTH_METHODS = ['subscription', 'api-key', 'gateway', 'cli'] as const;
-
-export type ClaudeAuthMethod = (typeof CLAUDE_AUTH_METHODS)[number];
+import type { ClaudeAuthMethod } from '../../provider-options';
 
 /** The stored default; every provider dropdown treats it (and any unknown value) as this. */
 export const DEFAULT_CLAUDE_AUTH_METHOD: ClaudeAuthMethod = 'subscription';
+
+const PROVIDER_WORDS: Record<ClaudeAuthMethod, string> = {
+  subscription: 'Claude (uses your Claude account)',
+  'api-key': 'Claude (uses an API key)',
+  gateway: 'Claude (via a gateway)',
+  cli: 'Claude (via Claude Code CLI)',
+};
 
 /**
  * The Claude option label for the AI Provider / Quota Fallback dropdowns.
@@ -20,15 +19,7 @@ export const DEFAULT_CLAUDE_AUTH_METHOD: ClaudeAuthMethod = 'subscription';
  * values fall back to the subscription label, the historical default.
  */
 export function claudeProviderOptionLabel(authMethod: string | undefined): string {
-  switch (authMethod) {
-    case 'api-key':
-      return 'Claude (uses an API key)';
-    case 'gateway':
-      return 'Claude (via a gateway)';
-    case 'cli':
-      return 'Claude (via Claude Code CLI)';
-    case 'subscription':
-    default:
-      return 'Claude (uses your Claude account)';
-  }
+  return authMethod && Object.hasOwn(PROVIDER_WORDS, authMethod)
+    ? PROVIDER_WORDS[authMethod as ClaudeAuthMethod]
+    : PROVIDER_WORDS[DEFAULT_CLAUDE_AUTH_METHOD];
 }

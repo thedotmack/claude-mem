@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import vm from 'node:vm';
 import { isDeepStrictEqual } from 'node:util';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { allowScriptsMap } from './postinstall-allowlist.js';
 import { refusedEventsHooked } from './code-mode-refused-events.js';
@@ -45,6 +46,25 @@ const POSTHOG_OPTIONAL_IMPORTS = ['@opentelemetry/api'];
 // bundle. Bun and Node symbolicate stack traces against the adjacent .map, so a
 // worker crash names the real symbol instead of a two-letter minified id.
 const SOURCEMAP_OPTS = { sourcemap: true, sourcesContent: false };
+
+// Bundles that inline Zod must keep its MIT copyright and permission notice
+// with the distributed copy (#7133). The notice is read from the resolved
+// zod package so the version and text stay in sync; a missing LICENSE fails
+// the build instead of shipping without it.
+function buildZodLicenseBanner() {
+  const require = createRequire(import.meta.url);
+  const zodPkgPath = require.resolve('zod/package.json');
+  const zodManifest = JSON.parse(fs.readFileSync(zodPkgPath, 'utf-8'));
+  const zodLicense = fs.readFileSync(path.join(path.dirname(zodPkgPath), 'LICENSE'), 'utf-8').trim();
+  return [
+    '/*!',
+    ` * This file bundles code from Zod v${zodManifest.version} (https://zod.dev),`,
+    ' * distributed under the MIT License below:',
+    ' *',
+    ...zodLicense.split('\n').map((line) => (line.length > 0 ? ` * ${line}` : ' *')),
+    ' */',
+  ].join('\n');
+}
 
 // A bundle must parse and must not carry an absolute build path. esbuild emits a
 // closed, self-consistent module graph and we now ship it verbatim, so either
@@ -191,11 +211,13 @@ const SESSION_INIT_HOOK_TIMEOUT_SECONDS = 15;
 // failure systemMessage reaches the user, so this bounds session start in the
 // worst case: the installed launcher's --version probe (10 s), the Bun lookup
 // (`bun --version`, normally well under 1 s), `bun build --compile` (120 s),
-// the compiled launcher's --version probe (10 s) and the Windows PowerShell
-// user-PATH write (30 s) back to back = 170 s plus node startup
-// (src/launcher/install-launcher.ts). When the launcher is current it is one
-// --version spawn and returns in milliseconds.
-const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 180;
+// the compiled launcher's --version probe (10 s), the Windows PowerShell
+// user-PATH write (30 s) and the Setup dependency installer's 120 s
+// `bun install` when an update left the version folder without node_modules
+// (src/launcher/ensure-launcher.ts selfHealPluginDependencies) back to back =
+// 290 s plus node startup. When the launcher is current and the dependencies
+// are present it is one --version spawn and returns in milliseconds.
+const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 300;
 
 // The only shell-form entry allowed in plugin/hooks/hooks.json. Setup fires
 // only on `claude --init` / `--maintenance` (SPIKE item 8), never at runtime.
@@ -312,7 +334,6 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         // no trailingCommand is needed (it is ignored for this host).
         host: 'mcp', requireFile: 'mcp-server.cjs',
         notFoundMessage: 'claude-mem: mcp server not found',
-        mcpExtraCandidates: ['$PWD/plugin', '$PWD'],
         mcpExtraCacheRoots: [
           '$HOME/.codex/plugins/cache/claude-mem-local/claude-mem',
           '$HOME/.codex/plugins/cache/thedotmack/claude-mem',
@@ -809,7 +830,9 @@ async function buildHooks() {
       external: ['bun:sqlite'],
       define: {
         ...DIRNAME_DEFINE,
-        'import.meta.url': '__IMPORT_META_URL__'
+        'import.meta.url': '__IMPORT_META_URL__',
+        // request-judge.mjs names this version on every Drex call.
+        '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version)
       },
       banner: {
         js: [
@@ -903,6 +926,10 @@ async function buildHooks() {
       outfile: REQUEST_GROUPS_CLI,
       logLevel: 'error',
       external: ['bun:sqlite'],
+      // The bundle inlines Zod; MIT requires its notice with the shipped code (#7133).
+      banner: { js: buildZodLicenseBanner() },
+      // The `judge` command can call Drex, which names this version on every call.
+      define: { '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
     });
     console.log(`✓ ${REQUEST_GROUPS_CLI} built (${(fs.statSync(REQUEST_GROUPS_CLI).size / 1024).toFixed(2)} KB)`);
 
@@ -1188,7 +1215,9 @@ async function buildHooks() {
       target: 'node18',
       format: 'esm',
       outfile: `${npxCliOutDir}/index.js`,
-      banner: { js: '#!/usr/bin/env node' },
+      // Bundled CommonJS dependencies (such as YAML) still load Node built-ins.
+      // Keep them bundled so the npm package needs no extra runtime install.
+      banner: { js: '#!/usr/bin/env node\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
       minify: true,
       logLevel: 'error',
       external: [
@@ -1205,6 +1234,18 @@ async function buildHooks() {
     fs.chmodSync(`${npxCliOutDir}/index.js`, 0o755);
     const npxCliStats = fs.statSync(`${npxCliOutDir}/index.js`);
     console.log(`✓ npx-cli built (${(npxCliStats.size / 1024).toFixed(2)} KB)`);
+
+    await build({
+      entryPoints: ['src/npx-cli/codex-capture.ts'],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: 'plugin/scripts/codex-capture.cjs',
+      minify: true,
+      logLevel: 'error',
+      external: ['bun:sqlite'],
+    });
 
     console.log(`\n🔧 Building bug-report CLI...`);
     const bugReportOutDir = 'dist/bug-report';
@@ -1324,6 +1365,8 @@ async function buildHooks() {
     ]);
     const requiredDistributionFiles = [
       'plugin/skills/mem-search/SKILL.md',
+      'plugin/skills/codex-setup/SKILL.md',
+      'plugin/ui/claude-mem-logo-stylized.png',
       'plugin/skills/mode-creator/SKILL.md',
       'plugin/skills/mode-creator/scripts/install-mode.mjs',
       'plugin/skills/mode-creator/scripts/configure-telegram.mjs',

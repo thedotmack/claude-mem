@@ -9,6 +9,49 @@ description: "Environment variables and settings for Claude-Mem"
 
 Settings are managed in `~/.claude-mem/settings.json`. The file is auto-created with defaults on first run. When `CLAUDE_MEM_DATA_DIR` is set, the file is `$CLAUDE_MEM_DATA_DIR/settings.json` instead, and `~/.claude-mem/settings.json` is not read.
 
+### Edit settings in the viewer
+
+Open **Settings** from the Memory viewer’s header menu. **Start** shows the saved
+provider, model and context limits. Use **Find a setting** to search by name,
+description or setting key in English or your display language. A result opens
+the matching category and focuses the field. If the field needs a different AI
+provider, the result shows the condition without switching providers.
+
+On **Start**, choose **Preview preset** to see which values Standard, Lower cost
+or Thorough would change. **Apply to draft** updates only the fields shown in
+the preview. Review the draft, then click **Save settings** to write the changes.
+The preset adjusts context counts and, for applicable HTTP providers, the reply
+token cap. An environment variable can lock a setting even when its value is
+empty. To change a locked value, update the worker environment. Fields marked
+**File only**, including worker paths and provider destinations, are configured
+outside the viewer.
+
+For search limits, backup settings and the log level, a saved change can
+require a restart. In the local viewer, select **Restart worker** after saving,
+then confirm on the restart page (`GET /restart`). Its button sends a
+same-origin `POST /api/admin/restart`, which requires a loopback connection.
+If local API token mode is on, the page uses the token already held by the tab
+or the one supplied as `/restart?token=<token>`.
+The settings page is read-only at a non-loopback address.
+
+### Settings API
+
+| Request | Response |
+|---------|----------|
+| `GET /api/settings` | Flat map of effective settings with credentials masked. |
+| `GET /api/settings/metadata` | `SettingsMetadata` for the editable settings. The response uses `Cache-Control: no-store` and is restricted to the worker's own browser page and direct clients. |
+| `POST /api/settings` | Submit changed fields. Success returns `success: true` and a message. A validation or environment-override refusal returns HTTP 400 with `success: false`, `error` and an optional `issues: SettingIssue[]` for clients that understand structured errors. |
+
+`SettingsMetadata` contains `defaults` for visible fields with credential defaults
+omitted, plus the key lists `envOverriddenKeys`, `fileOnlyKeys`,
+`restartRequiredKeys`, `configuredSecretKeys` and `restartPendingKeys`.
+The last list compares saved effective values to the running worker's startup
+values for settings you can edit here. `SettingIssue` contains a field `key`, an
+issue `code` and display `params` such as numeric bounds. If an edit conflicts
+with an environment override or fails validation, the worker leaves the whole
+file unchanged. Legacy clients may echo the effective environment values in a
+full-body save.
+
 ### Choose bundled skills
 
 All bundled skills are enabled by default. To hide unwanted skills from Claude
@@ -64,6 +107,62 @@ folders are refused. Concurrent sessions serialize changes with the empty
 change, close the other sessions, inspect the installed tree, remove that empty
 lock directory, and restart to finish applying the saved selection.
 
+### Turn off the Claude Code hooks module
+
+claude-mem's Claude Code plugin loads a hooks module (`hooks/hooks-module.js`)
+that draws the session-start card and runs auto-clear. On Team and Enterprise
+accounts, Claude Code's security default passes two of the module's handlers by and prints
+`its classic.SessionStart hook was skipped` and the same line for `session.append`
+at every session start (see [Hook architecture](/hooks-architecture)). To stop
+loading the module, and with it those two lines, set:
+
+```json
+{
+  "CLAUDE_MEM_HOOKS_MODULE_DISABLED": "true"
+}
+```
+
+`true` and `false` are accepted, as strings (case and surrounding spaces are
+ignored) or JSON booleans; the default is `false`. The environment variable of the same name overrides the file, and an empty
+value counts as `false`. The SessionStart hook applies the setting at each session
+start, including the first one after an install, update or repair: it drops
+`./hooks-module.js` from the `modules` list of the installed `hooks/hooks.json`, and
+puts it back as the first entry when you set it to `false`, so it replaces editing the installed
+`hooks.json` by hand: an entry removed that way comes back while the setting is
+`false`. The published package and the source
+checkout keep the module. When the hook reports that the selection changed, restart
+Claude Code, because it reads `hooks.json` when it starts. After an install or
+update, that first session can still show the two lines once, together with the
+restart notice.
+
+With the module off you lose the session-start card and auto-clear. Capture,
+search, the command hooks and the plain-text context at session start work as
+before. An invalid value leaves `hooks.json` unchanged and is reported; the session
+starts as usual.
+
+### Choose how the hooks run the launcher
+
+Claude Code's hooks run claude-mem's compiled launcher (`claude-mem hook …`). On
+Windows that launcher is compiled on your machine and is not signed, so Smart App
+Control or a WDAC policy can refuse to start it. When the session-start check sees
+that refusal, it records it in `~/.claude-mem/launcher-node-fallback.json` and
+rewrites the installed `hooks/hooks.json` to run the same launcher through Node
+(`node ${CLAUDE_PLUGIN_ROOT}/scripts/claude-mem-launcher.cjs hook …`). Restart
+Claude Code once when it asks. To choose yourself, set:
+
+```json
+{
+  "CLAUDE_MEM_LAUNCHER": "node"
+}
+```
+
+`auto` (the default) uses the compiled launcher unless that refusal was recorded;
+`node` always uses Node; `compiled` always uses the compiled launcher and clears a
+recorded refusal. The environment variable of the same name overrides the file. It is
+read from the file or the environment only; the settings API and viewer cannot change it.
+The setting is applied at every session start, so it survives updates. Only the installed
+plugin copy is rewritten. See [Windows Smart App Control](/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+
 ### Core Settings
 
 | Setting                       | Default                         | Description                           |
@@ -88,6 +187,7 @@ lock directory, and restart to finish applying the saved selection.
 | `CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY` | `true`                   | Leave subagent observations out of SessionStart context so their step-logs don't crowd durable main-session memory out of the window. A subagent row carries both an agent id and an agent type; transcript-watch rows (e.g. Grok Bot seats) stay in. Applies in the server runtime too, where a row counts as a subagent row when the hook event it was generated from carried both. Search and the viewer still show everything. |
 | `CLAUDE_MEM_REINFORCE_ALPHA` | `0`                              | Opt-in ACT-R ranking for SessionStart context. `0` (default) keeps the N most recent observations, unchanged. Above `0` (try `0.5`), observations the write path saw re-confirmed on later days can climb into the window: each observation's creation and re-confirmation days are scored with power-law decay, `ln(1 + age^-0.5 + ALPHA · Σ age_k^-0.5)`. The newest quarter of the window is always kept by recency. Without `CLAUDE_MEM_DEDUP_ENABLED=true`, only exact `content_hash` collisions within the same memory session trigger re-confirmation; enable `CLAUDE_MEM_DEDUP_ENABLED` to reinforce observations merged across days via normalized title matching. |
 | `CLAUDE_MEM_WORK_STATE_ENABLED` | `true`                        | `false` turns work state off for hosts that track work their own way: SessionStart context leaves out the open lists, and the MCP server leaves the work-state rule (that `work_state_write` is your canonical to-do list) out of its instructions and neither lists nor runs `work_state_write` and `work_state_read`. Lists already written stay in the database and come back when it is turned on again. An environment variable of the same name overrides `settings.json`. Restart the worker after changing it, and start a new session so the MCP server reads it. |
+| `CLAUDE_MEM_COMPACTION_NOTE_ENABLED` | `false` | `true` opens the context block after a compaction with a record of what this thread was asked: its own stored prompts, quoted word for word with the newest last, and the project's work state as last recorded. It applies to Claude Code, Codex and Devin. The note replaces the open work-state lists and takes any further room from the timeline, so the block never gets longer, and it says how much it left out. A subagent thread gets the ordinary block. So does a session with no prompts stored since you updated to a version with this setting, because older rows do not say which thread sent them. Worker runtime only: the server runtime ignores it. If the worker cannot answer, the cached block is used, without the note. An environment variable of the same name overrides `settings.json`. |
 | `CLAUDE_MEM_AUTO_CLEAR_ENABLED` | `false`                       | `true` turns it on. Claude Code only (version 2.1.287 or later, which runs plugin mods). When the conversation reaches `CLAUDE_MEM_AUTO_CLEAR_PERCENT` of the context window, Claude is asked to save where things stand with `work_state_write` and end its turn; then `/clear` runs and a continuation prompt is sent as your message, its blanks filled from Claude's last save: `You are working on "<list>" and recently completed "<task>". Pick back up on our overarching goal "<goal>" from where you left off.` (`continue` when that save left the blanks out). The work carries on in a fresh conversation that starts with the open work state. The conversation is cleared only after a successful save that nothing else followed: if Claude saves nothing, or you stop the turn, nothing is cleared and auto-clear waits for your next `/clear`. Subagents, `-p` runs and SDK sessions are never cleared, and a turn you stop never starts it. Your own `/clear` or `/resume` cancels a clear that is still to come, and a message you send before it runs holds it back until Claude saves again. Off when work state is off, and while `settings.json` exists but cannot be read (the last settings read stay in force). An environment variable of the same name overrides `settings.json`. |
 | `CLAUDE_MEM_AUTO_CLEAR_PERCENT` | `40`                          | Share of the context window, from `1` to `95`, at which auto-clear starts. Read again within 30 seconds of a change, with no restart. If a fresh conversation already starts at or past it (a large system prompt against a small window), auto-clear turns itself off until Claude Code restarts instead of clearing in a loop. |
 | `CLAUDE_MEM_SEMANTIC_INJECT` | `false`                         | Add the observations that best match each prompt to that prompt's context (`UserPromptSubmit`, and per-prompt system context under OpenCode), on top of SessionStart context. |
@@ -96,11 +196,15 @@ lock directory, and restart to finish applying the saved selection.
 | `CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES` | _(empty)_ | Comma-separated active-mode observation type IDs to include in per-prompt semantic context. Empty keeps the current unfiltered selection. Filtering happens before the result limit, for both `index` and `narrative` output. |
 | `CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS` | _(empty)_ | Comma-separated active-mode concept IDs to include in per-prompt semantic context. Empty keeps the current unfiltered selection. Unknown type/concept IDs are ignored; if a configured list contains no valid IDs, it falls back to the active mode's complete list. |
 | `CLAUDE_MEM_SEMANTIC_INJECT_FORMAT` | `narrative`              | `narrative` adds each match's title and full narrative. `index` adds one line per match with its id, title and subtitle and points Claude to `get_observations` for the details. `narrative` is the default because it works without Claude making a tool call: in `index` mode a match it does not expand only contributes its title and subtitle. An `index` line costs a fraction of a narrative, so `index` can carry more matches for the same tokens; pair it with a higher limit. |
-| `CLAUDE_MEM_SEARCH_BY_MEANING` | `true` | Search stored memory by meaning using a local model. Set to `false` for keyword search without downloading a model or maintaining a vector index. You can change this in **Settings → Advanced → Search by meaning**. Restart the worker after saving. |
+| `CLAUDE_MEM_ENRICH_ALL_TOOLS` | `false` | `true` extends the same-turn validation-error guidance of the OpenCode plugin to third-party tools, both called directly and through Code Mode (e.g. a `cmd` argument answered with the `command` key the schema expects). OpenCode V2 only; off keeps the claude-mem-only scope. No argument value is added to the message. An environment variable of the same name overrides `settings.json`. |
+| `CLAUDE_MEM_RULES_INJECT_MODE` | `file` | How your saved My Rules reach an agent. `file` only writes them to `MY-RULES.md` and adds nothing to any agent's context. `smart` also has the local worker give agents the rules themselves: the rules that always apply at session start, and a rule with a "when" or a `files:` condition with the first prompt it matches. A rule matches when the prompt shares at least two of its subject words with the condition, or names a matching file. A session gets each rule once, and again after a compaction or a clear. Rules come with prompts in the hosts whose prompt hook can add context, with tool results in Antigravity, and with each model call in Pi and OMP, where a changed file brings its own rules; other hosts only get the session-start rules. Claude Code that already imports `MY-RULES.md` gets nothing twice. When rules do not fit the 10,000-character context limit, the block says how many were left out and where to read them. Not used by the server runtime. |
+| `CLAUDE_MEM_RULES_STATIC_MAX_CHARS` | _(empty)_ | With `smart`, the most characters of saved rules added at session start, if you want to spend less than the context limit allows. Rules left out are counted in the block. Empty means no extra limit. |
+| `CLAUDE_MEM_SEARCH_BY_MEANING` | `true` | Search stored memory by meaning using a local model. Set to `false` for keyword search without downloading a model or maintaining a vector index. You can change this in **Settings → Search → Search by meaning**. Restart the worker after saving. |
 | `CLAUDE_MEM_SEARCH_RECENCY_DAYS` | `90`                      | Per-prompt injection (`CLAUDE_MEM_SEMANTIC_INJECT`) only ranks semantic and keyword (FTS5) matches created in the last N days; older matches stay out of the prompt. Date-ordered `search` and `search_observations`, and the timeline, apply the window to semantic matches. In relevance order, the default, `search` and `search_observations` rank semantic and keyword matches of any age, as the server's hybrid search does. `0` turns the window off so every indexed match stays eligible; a larger N widens it. A request that passes `dateStart`/`dateEnd` always uses that range instead of the window. Restart the worker after changing it. |
 | `CLAUDE_MEM_SEARCH_MAX_DISTANCE` | _(empty)_ | Maximum cosine distance (1 minus similarity) for search by meaning. The worker drops vector matches above this value before combining results with keyword matches. Keyword matches remain eligible. An empty value disables the cutoff. Zero is valid. The first run after upgrading resets a saved Chroma cutoff and prints a warning. Set a new cutoff for cosine distance, including in any environment override. Applies to worker search, `search_observations`, query-based timeline anchors, and per-prompt context. Restart the worker after changing it. |
 | `CLAUDE_MEM_FILE_READ_GATE_ENABLED` | `true`                    | Block whole-file Reads of code files of 32 KB and up that have observation history and send Claude to `smart_outline` / `smart_unfold` / `get_observations` instead (Claude Code only). Targeted Reads with `offset`/`limit` still work. `false` lets every Read through and still adds the file's timeline as context. See [File Read Gate](/file-read-gate). |
 | `CLAUDE_MEM_LINE_ANCHORS_ENABLED` | `false`                     | Opt-in; only `true` turns it on. When the worker stores an observation, it then records in the observation's metadata the path, line number and exact text of up to 3 distinctive lines in the files that observation names, taken from the batch's Claude Code tool calls and never from model output: a line inside the text an `Edit` or `MultiEdit` edit wrote, or a line of a `Read` with an `offset` above 1 that its stored tool response holds. A file's timeline before a Read then ends each such row with where that code is now (`@L212`), found again by its text (exact, then ignoring whitespace), or `(code changed since)` when it is gone or now in more than one place: a line number is never guessed. Off, nothing is recorded or read and the timeline is unchanged. The recorded lines are source text and go wherever the observation goes, Cloud Sync included; secrets in them are left out only when [auto-redaction](/usage/auto-redaction) (`CLAUDE_MEM_REDACT_ENABLED`) is on. Set in `settings.json`, it applies from the next Read and the next stored observation; an environment variable of the same name overrides `settings.json`, and the worker reads its environment only when it starts. See [Line Anchors](/file-read-gate#line-anchors). |
+| `CLAUDE_MEM_PI_TOOL_HINT_ENABLED` | `false`                     | Opt-in; only `true` turns it on. When enabled in `settings.json` or as an environment variable (env overrides `settings.json`), the Pi extension injects a one-shot, bounded (`<= 400` chars) `<claude-mem-tool-hint>` block using allowlisted labels only into the next turn after a rejected tool validation error. Raw host error messages and argument values are never injected. Off by default; file and environment configuration only. |
 | `CLAUDE_MEM_WORKER_PORT`      | `37700 + (uid % 100)`           | Worker service port (per-user default; override for fixed port) |
 | `CLAUDE_MEM_WORKER_HOST`      | `127.0.0.1`                     | Worker service host address           |
 | `CLAUDE_MEM_WORKER_URL`       | _(empty)_                       | Explicit client base URL for the worker API; overrides host and port. Use HTTPS for remote workers. Plain HTTP is accepted only on loopback (including a local port forward). A non-empty URL selects HTTP hook-spool delivery in `auto`; invalid URLs fail instead of falling back to host and port. A non-empty URL also turns autostart off on that client, so `CLAUDE_MEM_WORKER_AUTOSTART` does not need setting, and `restart` refuses to run. |
@@ -120,7 +224,7 @@ lock directory, and restart to finish applying the saved selection.
 | `CLAUDE_MEM_CODEX_SUBAGENT_INGESTION` | `false`                 | When `true`, capture the subagent threads Codex CLI spawns, which its native hooks never report, from their rollout files under `~/.codex/sessions`. Off by default: a busy Codex session spawns dozens of subagents a day, and every tool call they make is one more request to your observer provider. `CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS=true` keeps it off. Restart the worker after changing it. |
 | `CLAUDE_MEM_SKIP_AGENT_TYPES` | _(empty)_                       | Comma-separated subagent `agent_type` values to skip, e.g. `workflow-subagent,Explore,Plan`. Main-session observations are unaffected. |
 | `CLAUDE_MEM_CAPTURE_ADVISOR_CALLS` | `false`                    | When `true`, the Stop hook records each Claude Code `advisor` tool call (the advice text, the advisor model, and the turn's prompt) in the local database, readable at `GET /api/advisor-calls`. The advisor never fires PostToolUse, so the hook reads the end of the transcript for it. `<private>` content is removed before storage. Worker runtime only; nothing is generated, so it costs no tokens. |
-| `CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS` | `false` | **Settings → Images → Share file previews in Review Stack** adds small thumbnails to captured PNG, JPEG and WebP deliverables, including files saved before the setting was enabled. Shared My Work syncs the preview privately. Originals stay on the computer that produced them. Turning the setting off stops new conversions. |
+| `CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS` | `false` | **Settings → Privacy → Share file previews in Review Stack** adds small thumbnails to captured PNG, JPEG and WebP deliverables, including files saved before the setting was enabled. Shared My Work syncs the preview privately. Originals stay on the computer that produced them. Turning the setting off stops new conversions. |
 | `CLAUDE_MEM_DELIVERABLES_ENABLED` | `true`                       | When `true`, the Stop hook copies the turn's deliverables (files a `work_state_write` attached as `work_product`, and decks, documents, pages, images, video or spreadsheets written outside the source tree) into `~/.claude-mem/deliverables/<project>/`, records them, and My Work links them on the request's card. `false` turns the copy off; files already in the bucket stay. Worker runtime only, with the worker on this computer; a turn whose prompt is entirely `<private>` is never copied. |
 | `CLAUDE_MEM_REDACT_ENABLED`   | `false`                         | Opt-in auto-redaction: recognized secret patterns are replaced with `<redacted type='…'/>` markers before storage in tool input and output, prompts, summaries and server-runtime event bodies (not in server-runtime session metadata). See [Auto-Redaction](/usage/auto-redaction) for the built-in pattern list |
 | `CLAUDE_MEM_REDACT_GENERIC_ENABLED` | `false`                   | With redaction on, also redact credentials that have no vendor prefix: `password=`, `*_PWD=`, `*_TOKEN=`, `*_SECRET=`, `*_API_KEY=` values, bare `token=` / `secret=` / `api_key=` values in config-style positions (JSON keys, env assignments, CLI flags, yaml lines), and `Authorization: Bearer …`. Lower confidence than the 11 vendor patterns, so it is a separate opt-in |
@@ -197,16 +301,17 @@ The worker uses an isolated `codex app-server` session for observations and summ
 
 ### OpenRouter Provider Settings
 
-| Setting                                      | Default                     | Description                           |
-|----------------------------------------------|-----------------------------|---------------------------------------|
-| `CLAUDE_MEM_OPENROUTER_API_KEY`              | —                           | OpenRouter API key ([get key](https://openrouter.ai/keys)) |
-| `CLAUDE_MEM_OPENROUTER_API_KEYS`             | —                           | Optional: more keys to rotate through when one is rate-limited, spent or refused ([Multi-Key Rotation](usage/multi-key-rotation)). Never used on the cmem.ai gateway |
-| `CLAUDE_MEM_OPENROUTER_MODEL`                | `cohere/north-mini-code:free` | Model identifier (supports 100+ models) |
-| `CLAUDE_MEM_OPENROUTER_BASE_URL`             | —                           | Optional: custom OpenAI-compatible base URL (DeepSeek, LM Studio, [IO Intelligence](https://io.net)). Settings file or environment only; the viewer displays it read-only |
-| `CLAUDE_MEM_OPENROUTER_SITE_URL`             | —                           | Optional: URL for analytics           |
-| `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT`     | —                           | Optional: `none`, `minimal`, `low`, `medium` or `high`, openrouter.ai only ([details](usage/openrouter-provider#settings)) |
-| `CLAUDE_MEM_OPENROUTER_APP_NAME`             | `claude-mem`                | Optional: App name for analytics      |
-| `CLAUDE_MEM_OPENROUTER_EXTRA_BODY`           | —                           | Optional: JSON object of extra request fields, e.g. `{"reasoning":{"enabled":false}}` ([details](usage/openrouter-provider#extra-request-fields)) |
+| Setting                                        | Default                       | Description |
+|------------------------------------------------|-------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `CLAUDE_MEM_OPENROUTER_API_KEY`                | —                             | OpenRouter API key ([get key](https://openrouter.ai/keys)) |
+| `CLAUDE_MEM_OPENROUTER_API_KEYS`               | —                             | Optional: more keys to rotate through when one is rate-limited, spent or refused ([Multi-Key Rotation](usage/multi-key-rotation)). Never used on the cmem.ai gateway |
+| `CLAUDE_MEM_OPENROUTER_MODEL`                  | `cohere/north-mini-code:free` | Model identifier (supports 100+ models) |
+| `CLAUDE_MEM_OPENROUTER_BASE_URL`               | —                             | Optional: custom OpenAI-compatible base URL (DeepSeek, LM Studio, [IO Intelligence](https://io.net)). Settings file or environment only; the viewer displays it read-only |
+| `CLAUDE_MEM_OPENROUTER_SITE_URL`               | —                             | Optional: URL for analytics |
+| `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT`       | —                             | Optional: `none`, `minimal`, `low`, `medium` or `high`, openrouter.ai only ([details](usage/openrouter-provider#settings)) |
+| `CLAUDE_MEM_OPENROUTER_APP_NAME`               | `claude-mem`                  | Optional: App name for analytics |
+| `CLAUDE_MEM_OPENROUTER_EXTRA_BODY`             | —                             | Optional: JSON object of extra request fields, e.g. `{"reasoning":{"enabled":false}}` ([details](usage/openrouter-provider#extra-request-fields)) |
+| `CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE` | `1`                           | Queued observations to combine per request (1–32); see [Observation batching](usage/openrouter-provider#observation-batching). Settings file or environment only |
 
 See [OpenRouter Provider](usage/openrouter-provider) for detailed configuration, free model list, and usage guide.
 
@@ -223,11 +328,18 @@ For `CLAUDE_MEM_PROVIDER=openai-compatible`: any endpoint that speaks `/chat/com
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: use the model selected in the host session. Only when set to `'true'` does the session model take precedence; otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, exactly as before. The gate is worker-side and does not change whether the plugin transports the session's model id. The id is sent as-is, without the host's provider, to the configured endpoint — or, when the session's provider has an entry in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, to that entry's endpoint, translated through its `modelMap`; the endpoint must serve the model the host session uses. When the endpoint answers a 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), the observer logs one warning, stops using that id and goes back to the configured model. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. Restart the worker once the endpoint serves the id again. |
 | `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` | empty | JSON string containing a provider→endpoint map, keyed by host provider id, that names the endpoint serving that provider's sessions: `{"<providerID>":{"baseUrl":"https://…/v1","modelMap":{"<host-id>":"<endpoint-id>"},"keyIndexes":[1]}}`. An object written directly in `settings.json` is ignored with a warning; the value must be this JSON text. Read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION='true'` and the prompt carries both a model and a provider; an absent provider keeps the configured endpoint and sends the id as-is. `keyIndexes` lists the 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` first, then `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`) that the mapped endpoint may receive; no other key is sent there. An entry without `keyIndexes` is used only while the pool holds at most one key, and a malformed list ignores the entry. A mapped cmem gateway takes only one `cm_pro_` key (or none), and a `cm_pro_` key never goes to any other host. A credential, quota or rate-limit refusal from a mapped endpoint that rotating through its listed keys does not clear discards that batch without cooling the key or pausing sessions on the configured endpoint, and that provider's sessions use the configured endpoint until the worker restarts. `requiresApiKey` is re-evaluated from the mapped URL. Capped at 32 providers and 64 `modelMap` entries per provider; excess is ignored with one warning. A model refusal on the mapped endpoint (a 404 with or without a model marker, or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint; a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served) sets that id aside and falls back to the configured model on the same endpoint, translated through the same `modelMap` when the map names that fallback id; an id the map does not name is sent verbatim and must be served there. The configured default endpoint must remain configured and usable; the map is an endpoint override, not a provider availability source. Settings file or environment only. |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` opts in to the model configured in the host OpenCode. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` and `CLAUDE_MEM_TIER_SUMMARY_MODEL` keep precedence. Host ids are translated before the request: a model declared under `provider.<id>.models` in `opencode.json(c)` sends its endpoint id, while an undeclared built-in model key is sent as-is only when that host provider's base URL points at this observer endpoint; otherwise the id is left out with one warning. The effective model is the explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL`, then the translated host id, then the last id this endpoint answered while a host-model opt-in is active, then the preset default. Refused ids are skipped at every step; if no model is left, no request is sent. With tier routing on, the summary tier uses the host's title/small model unless `CLAUDE_MEM_TIER_SUMMARY_MODEL` is set or the endpoint refused that id. The translated id is the host provider's, so that provider must be the same service as the observer endpoint: when the session opt-in is on, the session carries a model, and its provider is mapped in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, that mapped endpoint is the one that must serve it, and a refusal's action names the map entry. On such a mapped endpoint, the host's title/small id and an explicit `CLAUDE_MEM_TIER_SUMMARY_MODEL` are translated through the entry's `modelMap` when the map names them. A 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), on an id the host chose, means `host_model_not_served`, not a bad credential; a credential complaint at an authentication status still rotates the key. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. The observer logs one warning, discards pending inference inputs without arming a long credential cooldown, sets aside only that id, and goes back to the configured model; the main and summary ids are independent, so refusing one never removes the other. Restart the worker once the endpoint serves the id again. Settings file or environment only |
-| `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued observations to combine per request (1–32). Default 1 keeps one event per request. Only consecutive events with the same prompt number, agent and working directory are combined, within the model-window character budget. Set in `settings.json` or an environment variable. See [batching trade-offs](usage/openai-compatible-provider#observation-batching). |
+| `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued observations to combine per request (1–32). Default 1 keeps one event per request. Only consecutive events with the same prompt number, agent and working directory are combined, within the model-window character budget. Raising this value reduces request-rate lag on high-throughput sessions (without extending the 5-minute RAM buffer TTL). Set in `settings.json` or an environment variable. See [batching trade-offs](usage/openai-compatible-provider#observation-batching). |
+| `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional: JSON object merged into every `/chat/completions` request of the `openai-compatible` provider, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for a Qwen model on vLLM. Anything other than a JSON object is ignored with a one-time warning. Cannot set `model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, or `max_completion_tokens`, is stripped of `reasoning`/`reasoning_effort` when `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` is set or during plain-text/compatibility retries, and is never sent to `cmem.ai`. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS` | empty | Opt-in ordered list (comma or newline separated, up to 8) of same-endpoint fallback model ids tried synchronously on unpaid pre-work refusals (`429`, `404` model-not-served) before failing the turn. Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET` | empty | Opt-in secondary `openai-compatible` preset used when same-endpoint targets cannot accept work (`429`, `401`, quota, `ECONNREFUSED`, model-not-served). Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL` | empty | Opt-in secondary `openai-compatible` base URL overriding `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET`. Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL` | empty | Opt-in model id for the secondary `openai-compatible` endpoint. Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY` | empty | Secondary endpoint API key; never inherits `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` or `OPENAI_COMPAT_API_KEY`, and `cm_pro_` keys are withheld on non-gateway hosts. Masked on `GET /api/settings`; settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS` | empty | Optional secondary endpoint key pool (comma or newline separated). Masked on `GET /api/settings`; settings file or environment only. |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | — | The key this endpoint issued. Settings file or environment, or `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env`; the viewer cannot set it. A local server needs none |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | — | Optional: more keys to rotate through ([Multi-Key Rotation](usage/multi-key-rotation)). Settings file or environment, or `OPENAI_COMPAT_API_KEYS` in `~/.claude-mem/.env` |
 
-See [OpenAI-Compatible Provider](usage/openai-compatible-provider) for presets and setup.
+See [OpenAI-Compatible Provider](usage/openai-compatible-provider) for presets, failover, gap diagnostics (`observer gaps`), and explicit budget-bounded recovery (`observer recover`).
 
 #### Troubleshooting — host model sources
 
@@ -245,6 +357,21 @@ My Work can generate readable card wording using the configured OpenRouter or Op
 |---------|---------|-------------|
 | `CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER` | empty | Empty uses OpenRouter when `CLAUDE_MEM_PROVIDER` is `openrouter`; otherwise generated wording is off. For `openai-compatible`, the request follows `CLAUDE_MEM_OPENAI_COMPAT_REASONING`. Set `openrouter` or `openai-compatible` to select that endpoint explicitly, or `off` to disable it. |
 | `CLAUDE_MEM_WORK_VIEW_COPY_MODEL` | empty | Optional model id used only for My Work wording. Empty uses the selected endpoint's configured model. |
+
+### My Work Decision Model
+
+Three My Work steps ask a decision model, which returns calibrated probabilities rather than text: the request judge files a new conversation under the open request it continues, the focus judge suggests a focus area for a request, and the work-state labeller labels open work items. By default this is Jev (TypeSafe), reached through the CMEM Pro gateway or, with your own key, OpenRouter's Decisions API; it runs only when `CLAUDE_MEM_PROVIDER` is `openrouter`. Drex (Nace) takes the same questions and works with any observer provider. A failed or refused call is never retried: the conversation goes to the grouping agent instead, as it does with no decision model.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER` | empty | Empty uses Jev as described above. `drex` uses Drex with `CLAUDE_MEM_DREX_API_KEY`; with no key there is no decision model, and Jev is not used in its place. |
+| `CLAUDE_MEM_DREX_API_KEY` | empty | Drex API key from [console.nace.ai](https://console.nace.ai). Calls are billed by Nace per input token. Masked in the settings API like every other key. |
+| `CLAUDE_MEM_DREX_MODEL` | `drex-latest` | Drex model id. `drex-latest` follows Nace's current release; a pinned id such as `drex-max-v1.2` holds one. |
+| `CLAUDE_MEM_DREX_BASE_URL` | empty | Set in `settings.json` or the worker environment. Empty uses `https://console.nace.ai/v1`; calls go to `<base>/systemone`. |
+
+Every Drex call sends `X-Nace-Client` and `User-Agent` headers of `claude-mem/<version>`, so Nace can tell claude-mem's traffic apart. The request body is the same one Jev receives (`model`, `state`, `questions`). Its state includes the first prompts and recorded titles of the conversations and requests being compared, and the notes of the work item being labelled.
+
+Each model bands the request judge's check score on its own lines, set in `request-judge.mjs`. A conversation joins the picked request at Jev 0.8 (`JOIN_THRESHOLD`) or Drex 0.93 (`DREX_JOIN_THRESHOLD`). Between that line and 0.5 (`SUGGEST_THRESHOLD` and `DREX_SUGGEST_THRESHOLD`) the pick is shown to you as a suggestion; below 0.5 the conversation starts a request of its own. Drex's check scores run higher than Jev's, so its join line is higher. The work-state label line (`LABEL_THRESHOLD`, 0.8) was measured with Jev only and is shared. `scripts/calibrate-focus-routing.mjs` uses the selected decision model, so the focus cutoff can be measured for Drex on your own data.
 
 ### My Work Refresh Models
 
@@ -287,17 +414,32 @@ See [Quota Fallback](usage/quota-fallback) for how the fallback starts and ends.
 
 ### Quota Guard Settings
 
-With subscription auth, the observer stops once a usage window reaches its threshold. A window the provider has already rejected always stops it, whatever the threshold. The five-hour window also stops it at 85% or more within 15 minutes of its reset, even below its threshold. API-key auth never stops.
+By default, the subscription observer pauses when Claude reports an exhausted allowance or a usage window reaches its threshold. The five-hour window also pauses capture at 85% or more within 15 minutes of reset. These subscription guards do not apply to API-key auth.
+
+To keep capturing on the same Claude subscription after its included allowance runs out, set `CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE=true` in the worker environment or set `"CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE": true` in `settings.json`. While Claude reports that extra usage is allowed or in use, the observer skips the included-window thresholds and reset buffer. Background capture can then spend paid usage credits. The extra-usage threshold and provider billing limits still apply.
 
 Thresholds are fractions from 0 to 1 (`0.93` = 93%). A value outside that range, such as `93`, falls back to the default, with a warning in the worker log. A blank value uses the default.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
+| `CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE` | `false` | Allow the subscription observer to spend extra usage when Claude confirms availability |
 | `CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR` | `0.95` | Five-hour window |
 | `CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY` | `0.93` | Weekly window |
 | `CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS` | `0.93` | Weekly Opus window |
 | `CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET` | `0.92` | Weekly Sonnet window |
 | `CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE` | `0.95` | Overage, while it is in use |
+
+### Observer usage and estimated cost
+
+Open **Memory settings** to see usage on **Start**. **Record and summarize** also shows the split between fresh input, cache creation, cache reads, and output. The 7-day and 30-day windows cover today and the preceding 6 or 29 calendar days in UTC, through the time the panel loads.
+
+The local worker records token counts for observation, session summary, and field compression calls. Telegram session wrap-ups are excluded. One reply can save both a record and a summary, and it counts once. A reply can also use tokens without saving anything. Missing or incomplete reports and calls without an estimate are identified separately. The panel shows an unknown amount when it cannot price any of the recorded calls. A partial estimate covers the calls it can price.
+
+Estimated amounts use standard API list rates for known model IDs and token categories. A call with Claude cache writes is counted without an estimate when their duration is unknown. The provider determines what you actually pay, including discounts, free tiers and gateway rates. Calls authenticated with a subscription use that plan’s allowance and remain subject to its limits. Any estimated dollar amount shown for those calls is the API list-price equivalent.
+
+Usage before the upgrade is shown separately as an approximation. The worker takes a one-time snapshot of recent `discovery_tokens` when it upgrades the database. Older totals can omit cache reads and collapse distinct turns, and summaries can repeat the totals recorded on their observations. Where a model can be identified and priced, the approximation uses a 70% input and 30% output split.
+
+The usage data stays in local SQLite as counts, timestamps and identifiers. The worker prunes call records outside the 30-day UTC window in its daily maintenance sweep. The Settings endpoint returns aggregates. The usage ledger contains no prompts or replies, is excluded from sync and telemetry, and cannot cause a model call.
 
 ### Observer Budget Settings
 
@@ -357,7 +499,7 @@ If an Anthropic-compatible gateway rejects the `thinking` parameter with a 400, 
 
 ### Search by meaning
 
-**Settings → Advanced → Search by meaning** controls the local multilingual index. The worker installs the runtime and downloads the pinned model on first use, then indexes saved observations, session summaries, and prompts. The runtime and model files live under the worker data directory.
+**Settings → Search → Search by meaning** controls the local multilingual index. The worker installs the runtime and downloads the pinned model on first use, then indexes saved observations, session summaries, and prompts. The runtime and model files live under the worker data directory.
 
 The model runs in a child process that exits after five minutes without embedding calls. A query or indexing job starts it again as needed. Search waits up to 2.5 seconds for a query embedding. If the model is still loading at the deadline, the response contains keyword results and the current search state. Use `GET /api/search/status` to check the state and index progress.
 
@@ -376,15 +518,17 @@ A saved `CLAUDE_MEM_CHROMA_ENABLED=false` migrates once to `CLAUDE_MEM_SEARCH_BY
 | `CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS` | `250`                           | Per-event timeout (ms) for live hook observation, file-edit, and summary delivery to the worker. The hook waits up to this long before it exits, so a larger value adds that much to the hook's time on a slow worker. When the deadline expires, the hook skips the event and logs it at `WARN`; nothing is retried or written to a replay spool. Accepts 1–14000 (larger values are cut to 14000, which keeps the hook under Claude Code's 15 s hook timeout). Also read from the environment. |
 | `CLAUDE_MEM_IDLE_EXIT_SEC`    | `0` (off)                       | Opt-in worker idle exit, in seconds. `0` (the default) never exits, and values from 1 to 59 are raised to 60. Once this long passes with no session activity or running observer, no queued work, no open or recent request (a viewer tab, a memory search, a corpus build) and no AI interaction, the worker stops through the same graceful shutdown as `claude-mem stop` (telemetry `shutdown_reason: idle`). The next hook that reads memory, such as session start or your next prompt, starts it again. That first prompt pays a cold start and goes without memory if the boot outlasts the hook's time budget, and observations captured in between wait in the hook spool until the worker is back. Turn it on only where claude-mem's hooks run, such as Claude Code and Codex. Leave it off for OpenCode plugin capture and OpenClaw, which never start the worker, and for MCP-only hosts, where the first memory call after each idle exit waits for a worker boot. It stays off with `CLAUDE_MEM_WORKER_AUTOSTART=false` or while transcript watches are active, since nothing would start the worker again. Cloud sync and transcript capture run only while the worker is up. Also read from the environment. |
 | `CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED` | `false` | Local-only, optional FTS5 index of stored raw tool inputs/responses. Restart the worker after changing this setting. Once built, `search` with `deep:true` can find raw evidence when observation search succeeds with no matches on its first page. Indexing runs in committed batches after core search is ready. Disabling drops only the derived index and its triggers; raw rows remain. See [raw evidence search](/progressive-disclosure#optional-raw-tool-evidence-search) for scope, costs, and failure semantics. |
+| `CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED` | `false` | Opt-in experiment, Claude Code and `Bash` only. Claude Code saves a Bash result over 30,000 characters (its default) to a file and shows the agent the path and the first 2,000 characters. With `true`, the agent sees a preview of the same size instead: failures and non-zero exit codes, check results and warnings by rule, then the lines worded least like the rest. It names the saved file, marks every gap with its line numbers, and says how many lines, failures and warnings are not shown. A problem the rules do not know can still be among the lines left out. No model is called and nothing extra is stored. The result stays as Claude Code shows it when it was not saved to a file, when the file is not whole (Claude Code stops at 64 MB), when it holds `<private>` or redacted text, and for excluded projects, skipped tools and skipped commands. A command that exits non-zero is not covered, because Claude Code sends those to a hook that cannot change the result. Set it in `settings.json`, start Claude Code once so claude-mem adds the hook to the installed plugin, then restart it. Turning it off takes the hook out the same way. While on, it adds one short process to every Bash call. File/env only. |
 | `CLAUDE_MEM_TOOL_USES_RETENTION_DAYS` | `0` (keep forever) | Opt-in retention for the raw tool input/response index behind `get_tool_uses`. With a positive number of days, the worker deletes `tool_uses` rows older than that **and** linked to an observation that still exists, once at start. Rows with no observation, or whose observation was deleted, are the only copy of that tool I/O and are never deleted. A purged id returns the usual not-found result from `get_tool_uses`. Freed pages are reused by SQLite; shrinking the file on disk needs a `VACUUM`. `30` and `"30"` both work. Anything that is not a whole number of days (empty, negative, `abc`) keeps everything. |
 | `CLAUDE_MEM_LOG_RETENTION_DAYS` | `30` | How many days of daily worker logs (`~/.claude-mem/logs/claude-mem-YYYY-MM-DD.log`, named by UTC date) to keep. The worker deletes older ones 5 minutes after it starts and then once a day; hooks and the MCP server never do. Today's and yesterday's files are always kept, and so is any file written to within the window. Other files in the folder, such as `runner-errors.log`, are never touched. `0` keeps every log forever, as before. `30` and `"30"` both work. Anything that is not a whole number of days (empty, negative, `abc`) also keeps everything. |
 | `CLAUDE_MEM_AUTO_UPDATE`      | `true`                          | Whether claude-mem updates itself to the release its owner promotes: one check a day, installed while you are away. `false` turns it off; only `true` turns it on (in any case), so any other value leaves it off. This is the reliable off switch, including on managed machines. Read again every hour, so no restart is needed. Off in `settings.json` or in an environment variable of the same name turns it off; the environment cannot turn it on over a saved `false`. File/env only — not writable via the viewer HTTP API. See [Auto-update](/auto-update). |
 | `CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL` | _(empty — the built-in release file)_ | Where the daily check reads the promoted version. Empty means `https://raw.githubusercontent.com/thedotmack/claude-mem/main/releases/promoted-release.json`, the owner's release switch. Set it only to test against your own file (for example a local server or a `file://` URL). Read from `settings.json` only: an environment variable of the same name is ignored, so whatever starts the worker cannot point it at another file. Not writable via the viewer HTTP API. |
-| `CLAUDE_MEM_WELCOME_HINT_ENABLED` | `true` | `false` turns off the "Messages from Claude-Mem" note that a fresh interactive session start can add to its context, including messages published later, and the first-run welcome hint shown in a project with no memory yet. Each message is shown once per installation either way. Set it in the settings file your install reads (see [Settings File](#settings-file)). |
+| `CLAUDE_MEM_WELCOME_HINT_ENABLED` | `true` | `false` turns off the "Messages from Claude-Mem" note that a fresh interactive session start can add to its context, including messages published later, and the first-run welcome hint shown when a project has neither saved observations nor session summaries. Each message is shown once per installation either way. Set it in the settings file your install reads (see [Settings File](#settings-file)). `claude-mem messages disable` and `claude-mem messages enable` write it for you, and `claude-mem messages status` shows the effective value and the messages already shown or acknowledged on this installation. |
 | `CLAUDE_MEM_ONLINE_OPTIN`     | _(unset — ask)_                 | Environment variable only. `false` skips the installer's optional email question. It is also skipped without a terminal (agent-run installs), when `CI` is set, and once an email is saved (`CLAUDE_MEM_ONLINE_SIGNUP_EMAIL` in `settings.json`). |
 | `CLAUDE_CODE_PATH`            | _(auto-detect)_                 | Path to Claude Code CLI (for Windows). File/env only — not writable via the viewer HTTP API. |
 | `CLAUDE_MEM_PROJECT_NAME_SOURCE` | `path`                       | How a git repository's project name is derived: `path` (the repository folder's name) or `git-remote` (a stable `org/repo` slug from the `origin` remote, which survives renaming the folder and tells same-named repositories apart; every worktree of the repository shares it). Opt-in. Memory stored under the folder name before you switch stays readable. See [Project Names](#project-names). |
 | `CLAUDE_MEM_PROJECT_ENVIRONMENTS` | `[]`                       | Named environments: a JSON array of `{"name", "patterns", "inherit?"}`. Optional `inherit` selects which additional project keys remain readable; `[]` isolates the environment from derived keys. Folders matching an environment's glob patterns (the same rules as `CLAUDE_MEM_EXCLUDED_PROJECTS`) share one project named after it. See [Project Names](#project-names). |
+| `CLAUDE_MEM_OBSERVER_ACCOUNT` | _(empty — one worker-wide account)_ | `session` makes each observation bill the Claude account of the session that produced it: the hook sends that session's own `CLAUDE_CONFIG_DIR` (or the default login), and the worker spawns the observer under it. Quota pauses stay per account, so one seat reaching its limit no longer stops capture for sessions on another. Empty keeps the previous behaviour and uses `CLAUDE_MEM_CLAUDE_CONFIG_DIR` / `CLAUDE_CONFIG_DIR` for every session. Sessions from an older hook that sends no account marker, and an explicit `claude-mem` recovery run, use the worker-wide account. A per-session pause also shows in the session-start notice of sessions on other accounts, since that notice cannot tell which account a new session will use. |
 | `CLAUDE_MEM_CLAUDE_CONFIG_DIR`| _(unset — falls through to `CLAUDE_CONFIG_DIR`/`~/.claude`)_ | Override which `CLAUDE_CONFIG_DIR` profile's OAuth keychain entry to read, and which `CLAUDE_CONFIG_DIR` the spawned SDK subprocess sees. For running multiple named Claude Code profiles (e.g. `~/.claude-profiles/<name>`, each logged in separately) side by side on one machine. macOS only for the keychain lookup; Windows/Linux credential stores are not profile-aware yet. |
 | `CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR` | _(unset — transcripts follow the credential profile dir)_ | Transcript-only `CLAUDE_CONFIG_DIR` for claude-mem's internal SDK sessions (observer, knowledge corpus). By default they persist under `~/.claude/projects/`, where importers like Codex pick them up as user chats; set this to a dedicated directory (e.g. `~/.claude-mem/observer-claude`) to keep them out. Credentials are unaffected — the worker keeps reading your default login and injects a fresh OAuth token at each spawn, so the directory itself never needs to be logged in. Only honored while `CLAUDE_MEM_CLAUDE_CONFIG_DIR` is unset (an explicit profile keeps its transcripts beside its credentials by design). Two things to know: a token-injected subprocess cannot refresh the token itself — capture pauses with the usual re-login notice if your Claude Code login expires — and sessions recorded before you set this cannot be resumed — a corpus primed before enabling this misses its resume once, and its next query recovers automatically through the existing reprime path into a fresh session here. To carry the old session over instead of starting fresh, move the store first: `mkdir -p <dir>/projects && mv ~/.claude/projects/-<munged-home>-claude-mem-observer-sessions <dir>/projects/`. |
 
@@ -592,12 +736,15 @@ Configure the active workflow mode and language.
 
 ## Project Names
 
-claude-mem files every observation under a project name, and SessionStart injects the memory stored for the current project.
+claude-mem files every observation under a project name, and SessionStart injects the memory stored for the current project. When setup imports a new session from transcript history and the checkout still exists, it uses the same project naming rules as live capture.
 
 - **Inside a git repository** the name is the repository root's folder name, so every subfolder shares it. A git worktree is stored as `<repo>/<worktree>` (a worktree whose folder has the repository's own name, like Codex's `~/.codex/worktrees/<id>/<repo>`, is stored as `<repo>`) and a git submodule as `<superproject>/<path>`; both also read their parent repository's memory. Memory a submodule stored under its own folder name before it was grouped this way stays readable from it. When a worktree or submodule checkout is deleted, the worker folds its memory into the parent repository at its next start (merged or not), so nothing is stranded.
 - **With `CLAUDE_MEM_PROJECT_NAME_SOURCE=git-remote`** a repository that has an `origin` remote is named by its `org/repo` slug instead (e.g. `thedotmack/claude-mem`), so renaming or re-cloning the folder keeps its memory, two repositories with the same folder name stay apart, and every worktree of the repository shares the slug (a submodule, being a repository of its own, is named by its own `origin`). Memory stored under the folder-based names stays readable, and a deleted worktree's memory from before the switch is still folded into the repository. Repositories without a usable `origin` (or with a local one) keep the folder-based name.
 - **Outside git** the name is the current folder's name. To give a non-git project one name across all of its subfolders, put an empty `.claude-mem-project` file (or a `.claude-mem.json`) in its root folder: every folder below it then uses the root folder's name. Memory stored under a subfolder's own name before you added the file stays readable from that subfolder. Marker files in your home directory, the system temp directory or Claude's config directory are ignored, so they can never fold unrelated folders together.
 - **Named environments** (`CLAUDE_MEM_PROJECT_ENVIRONMENTS`) group several folders, git or not, into one project and win over every rule above. For example, `[{"name": "acme", "patterns": ["~/work/acme/**"]}]` files everything under `~/work/acme` as `acme`, and SessionStart labels it as an environment. Memory those folders stored under their own names stays readable from them; to fold it into the environment for good, run `npx claude-mem project merge <old-name> acme` (it runs inside claude-mem's worker whenever the worker is running). The merge rewrites nothing (rows are marked as merged, the way a worktree folds into its repository) and brings along memory already folded into the old name, such as a merged worktree's. This follows the complete chain of whole-project merges, including after an environment is merged again; partially adopted projects contribute only their adopted rows. It reaches your other devices through cloud sync and updates semantic search; if that last step fails, the command says so, and running it again retries it.
+
+The local viewer's Sessions filter includes sessions from whole-project merges
+and keeps their original project names on the session records.
 
 ### Choosing an environment's memory scope
 
@@ -650,6 +797,7 @@ The data directory location depends on the environment:
 ├── claude-mem.db           # SQLite database
 ├── .install-version        # Version marker written by `npx claude-mem install`/`repair`
 ├── settings.json           # Worker port + provider/model settings
+├── observer-loss.json      # Cumulative live-input loss totals, reporting only
 ├── media-v1/               # Converted screenshots/images (only when media capture is on)
 └── logs/
     ├── worker-out.log      # Worker stdout logs
@@ -697,8 +845,8 @@ These switches are read from the hook's environment only, not from `~/.claude-me
 
 | Variable | Effect when set to `1` |
 |----------|------------------------|
-| `CLAUDE_MEM_DISABLE_TOOL_HOOKS` | PreToolUse (`file-context`) and PostToolUse (`observation`) return a no-op right away. SessionStart, UserPromptSubmit and Stop keep working. |
-| `CLAUDE_MEM_DISABLE_OBSERVATION` | Only PostToolUse `observation` returns a no-op (tool calls are no longer captured). |
+| `CLAUDE_MEM_DISABLE_TOOL_HOOKS` | PreToolUse (`file-context`), PostToolUse (`observation`) and the opt-in Bash result preview return a no-op right away. SessionStart, UserPromptSubmit and Stop keep working. |
+| `CLAUDE_MEM_DISABLE_OBSERVATION` | Only PostToolUse `observation` returns a no-op (tool calls are no longer captured). The opt-in Bash result preview records nothing and keeps working. |
 | `CLAUDE_MEM_DISABLE_FILE_CONTEXT` | Only PreToolUse `file-context` returns a no-op: no file history is injected before `Read`, and the [File Read Gate](/file-read-gate) never blocks a Read. |
 
 Claude Code still launches each hook. The `claude-mem` hook launcher checks these switches before resolving the plugin or starting Bun, so a disabled tool hook does not load the worker bundle. The Codex shell hooks check them before starting Node; the Codex Windows launcher still starts Node, then checks the switch before resolving scripts or starting Bun. These switches do not change the feature settings in `settings.json`.
@@ -851,37 +999,29 @@ See [Folder Context Files](usage/folder-context) for full documentation on how t
 
 ## Context Injection Configuration
 
-Claude-Mem injects past observations into each new session, giving Claude awareness of recent work. You can configure exactly what gets injected using the **Context Settings Modal**.
+Claude-Mem can pass past observations to a new session. Open **Settings → What the next session receives**
+to choose the context limits and display options. **Saved context preview**
+shows the saved configuration for a selected source and project. Choose **All
+sources** for the combined context. Save an edit before checking its effect in
+the preview.
 
-### Context Settings Modal
-
-Access the settings modal from the web viewer. The worker prints its URL on startup; the port comes from `CLAUDE_MEM_WORKER_PORT`.
-
-1. Click the **gear icon** in the header
-2. Adjust settings in the right panel
-3. See changes reflected live in the **Terminal Preview** on the left
-4. Click **Save** to keep your changes
-
-The Terminal Preview shows the selected project and source. Select **All sources** to preview a combined SessionStart context.
-
-### Loading Settings
-
-Control how many observations are injected:
+### Context limits
 
 | Setting | Default | Range | Description |
 |---------|---------|-------|-------------|
-| **Observations** | 50 | 1-200 | Total number of recent observations to include |
+| **Observations** | 50 | 0-200 | Total number of recent observations to include |
 | **Include all sources at session start** | Off | On/Off | Include observations from Claude, Codex, and other harnesses in startup context |
-| **Sessions** | 10 | 1-50 | Number of recent sessions to pull observations from |
+| **Sessions** | 10 | 0-50 | Number of recent sessions to pull observations from |
 
 **Considerations**:
 - **Higher values** = More context but slower SessionStart and more tokens used
 - **Lower values** = Faster SessionStart but less historical awareness
 - Default of 50 observations from 10 sessions balances context richness with performance
 
-### Filter Settings
+### Context filters
 
-Control which observation types and concepts are included:
+Set `CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES` and `CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS`
+in the settings file to choose the observation types and concepts.
 
 **Types** (select any combination):
 - `bugfix` - Bug fixes and error resolutions
@@ -900,8 +1040,6 @@ Control which observation types and concepts are included:
 - `pattern` - Recurring patterns
 - `trade-off` - Design trade-offs
 
-Use "All" or "None" buttons to quickly select/deselect all options.
-
 ### Display Settings
 
 Control how observations appear in the context:
@@ -909,10 +1047,10 @@ Control how observations appear in the context:
 **Full Observations**:
 | Setting | Default | Options | Description |
 |---------|---------|---------|-------------|
-| **Count** | 0 | 0-20 | How many observations show expanded details |
+| **Full observations count** | 0 | 0-20 | How many observations show expanded details |
 | **Field** | narrative | narrative, facts | Which field to expand |
 
-The most recent N observations (set by Count) show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format.
+The most recent observations selected by **Full observations count** show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format.
 
 **Token Economics** (toggles):
 | Setting | Default | Description |
@@ -934,16 +1072,13 @@ Read cost is an estimate at four characters per token, rounded up for each
 observation. It counts the stored title, subtitle, narrative and facts JSON once;
 missing fields add no content. The setup Token Savings page uses the same estimate.
 
-### Advanced Settings
+### Additional context options
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Model** | haiku | AI model for generating observations |
-| **Worker Port** | `37700 + (uid % 100)` | Port for background worker service (override with `CLAUDE_MEM_WORKER_PORT`) |
-| **MCP search server** | true | Enable Model Context Protocol search tools |
-| **Include last summary** | true | Add previous session's summary to context |
-| **Include last message** | false | Add previous session's final message |
-| **Block full-file reads** | true | Block whole-file Reads of code files of 32 KB and up that have observation history ([File Read Gate](/file-read-gate)) |
+| **Include last summary** | true | Add the previous session's summary to context |
+| **Include last message** | false | Add the previous session's final message |
+| **Block full-file reads** | true | Block whole-file reads of code files of 32 KB and up that have observation history ([File Read Gate](/file-read-gate)) |
 
 ### Manual Configuration
 
@@ -964,8 +1099,6 @@ Settings are stored in `~/.claude-mem/settings.json`:
   "CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE": "false"
 }
 ```
-
-**Note**: The Context Settings Modal (in the web viewer) is the recommended way to configure these settings, as it provides live preview of changes.
 
 ## Customization
 

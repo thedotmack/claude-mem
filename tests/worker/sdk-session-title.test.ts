@@ -35,7 +35,6 @@ function makeProvider() {
       getSessionById: () => ({ memory_session_id: null }),
       storeObservations: () => ({ observationIds: [], summaryId: null, createdAtEpoch: 0 }),
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   return new ClaudeProvider(dbManager as never, sessionManager as never);

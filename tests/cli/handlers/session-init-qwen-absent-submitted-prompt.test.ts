@@ -4,9 +4,8 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
+import { isQwenCodeHookEvent, isQwenTranscriptPath } from '../../../src/cli/claude-code-host.js';
 import {
-  isQwenCodeHookEvent,
-  isQwenTranscriptPath,
   sessionInitHandler,
   setSessionInitDependenciesForTesting,
 } from '../../../src/cli/handlers/session-init.js';
@@ -136,7 +135,6 @@ describe('Qwen session prompts through the real session routes', () => {
       const dbManager = {
         getSessionStore: () => store,
         getSessionById: (id: number) => store.getSessionById(id),
-        getChromaSync: () => null,
         getCloudSync: () => null,
       } as unknown as DatabaseManager;
       const sessionManager = new SessionManager(dbManager);

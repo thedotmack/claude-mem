@@ -239,6 +239,10 @@ npx tsx scripts/export-memories.ts "" all-project.json --project=my-app
 
 ### Export by Type
 
+A standalone `type:<id>` query selects observations by their saved type ID
+and includes their owning sessions. Use `--project=name` to restrict the
+export to a project.
+
 ```bash
 # Export only discoveries
 npx tsx scripts/export-memories.ts "type:discovery" discoveries.json

@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { CodexProvider, classifyCodexError, CODEX_EXIT_REPORT_LINES } from '../../src/services/worker/CodexProvider.js';
 import { logger } from '../../src/utils/logger.js';
-import { CODEX_SETUP_REQUIRED_CODE } from '../../src/services/worker/CodexAppServerClient.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SessionManager } from '../../src/services/worker/SessionManager.js';
+import { CodexAppServerClient, CODEX_SETUP_REQUIRED_CODE } from '../../src/services/worker/CodexAppServerClient.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
-import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
+import { ClassifiedProviderError, CODEX_LOGIN_REQUIRED_CODE } from '../../src/services/worker/provider-errors.js';
 import { getSelectedProvider, selectProviderForGenerator } from '../../src/services/worker/provider-dispatch.js';
 import {
   getQuotaCooldown,
@@ -126,7 +130,7 @@ describe('Codex provider integration', () => {
     const confirm = mock(async () => 1);
     const db = { getSessionStore: () => ({ storeObservations: store,
       db: sessionDbWithoutMedia(), ensureMemorySessionIdRegistered: () => 'codex-test' }),
-      getChromaSync: () => null, getCloudSync: () => null };
+      getCloudSync: () => null };
     const manager = { getClaimedMessages: () => [], confirmClaimedMessages: confirm };
     const process = (text: string, s = session()) =>
       processAgentResponse(text, s, db as any, manager as any, undefined, 0, 1, 'Codex');
@@ -345,8 +349,7 @@ describe('Codex provider integration', () => {
     expect(defaults.CLAUDE_MEM_PROVIDER).toBe('claude');
     expect(defaults.CLAUDE_MEM_CODEX_MODEL).toBe('');
     expect(defaults.CLAUDE_MEM_CODEX_REASONING_EFFORT).toBe('low');
-    const routes = Object.create(SettingsRoutes.prototype) as any;
-    expect(routes.validateSettings({ CLAUDE_MEM_PROVIDER: 'codex' }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_PROVIDER: 'codex' }).valid).toBe(true);
   });
 
   for (const [kind, pause] of [
@@ -396,14 +399,69 @@ describe('Codex provider integration', () => {
     expect(tryAdmitQuotaProbe('codex').admitted).toBe(false);
   });
 
+  it('discards inputs across sessions during a missing login, even after the setup gate reopens', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'codex-no-login-'));
+    const client = new CodexAppServerClient({ nativeCodexHome: home });
+    // No auth.json. Startup must fail before a child can run.
+    let error: unknown;
+    try {
+      await client.runTurn({ codexPath: 'missing-codex-fixture', model: '', reasoningEffort: null,
+        prompt: 'Summarize.', timeoutMs: 5000 });
+    } catch (cause) {
+      error = cause;
+    } finally {
+      await client.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+    expect(String(error)).toContain('No Codex ChatGPT login');
+    const manager = new SessionManager({} as any);
+    const buffer = manager.getMessageBuffer();
+    const a = session();
+    const b = session();
+    for (const s of [a, b]) {
+      s.claimedMessageIds = [];
+      (manager as any).sessions.set(s.sessionDbId, s);
+    }
+    const enqueue = (s: ActiveSession, id: string) => buffer.enqueue(s.sessionDbId, {
+      type: 'observation', tool_name: 'Bash', tool_input: { command: id }, tool_response: 'done', toolUseId: id,
+    });
+    const start = mock(failingLikeCodex(classifyCodexError(error)));
+    const unused = { startSession: mock(async () => {}) } as any;
+    const routes = new SessionRoutes(manager, {} as any, unused, unused, unused, {} as any, {} as any,
+      { finalizeSession: mock(async () => {}) } as any, { startSession: start } as any);
+
+    enqueue(a, 'before');
+    await routes.ensureGeneratorRunning(a.sessionDbId, 'first');
+    await a.generatorPromise;
+    expect(getDependencyStatus('codex_cli')).not.toBeNull();
+    enqueue(b, 'during');
+    await routes.ensureGeneratorRunning(b.sessionDbId, 'second');
+    expect(start).toHaveBeenCalledTimes(1);
+    ageCodexSetupStatus();
+    expect(manager.getResumableSessionIds()).toEqual([]);
+    expect(manager.getResumableSessionIds(true)).toEqual([]);
+    expect(manager.getDiscardedObserverInputCount()).toBe(2);
+    expect(getQuotaCooldown('codex')).toBeNull();
+
+    // A duplicate delivery after login stays suppressed. Only fresh work can start.
+    enqueue(b, 'during');
+    expect(buffer.getPendingCount(b.sessionDbId)).toBe(0);
+    enqueue(b, 'fresh');
+    expect(buffer.getPendingCount(b.sessionDbId)).toBe(1);
+    start.mockImplementation(async () => {});
+    await routes.ensureGeneratorRunning(b.sessionDbId, 'fresh');
+    await b.generatorPromise;
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it('pauses Codex starts after a setup failure and lets one recovery probe through after the window', async () => {
-    const setup = new ClassifiedProviderError('Codex: no ChatGPT login', { kind: 'setup_required', cause: null });
+    const setup = new ClassifiedProviderError('Codex executable not found', { kind: 'setup_required', cause: null });
     const h = harness(failingLikeCodex(setup));
     await h.routes.ensureGeneratorRunning(h.s.sessionDbId, 'first');
     await h.s.generatorPromise;
     expect(h.finalize).not.toHaveBeenCalled();
     expect(h.s.pausedReason).toBe('setup_required');
-    expect(getDependencyStatus('codex_cli')?.message).toBe('Codex: no ChatGPT login');
+    expect(getDependencyStatus('codex_cli')?.message).toBe('Codex executable not found');
     expect(getQuotaCooldown('codex')).toBeNull();
 
     await h.routes.ensureGeneratorRunning(h.s.sessionDbId, 'second');
@@ -420,11 +478,14 @@ describe('Codex provider integration', () => {
     expect(h.other).not.toHaveBeenCalled();
   });
 
-  it('withholds requests queued behind a failed setup probe and starts the app-server once', async () => {
+  it.each([
+    ['missing CLI', 'ENOENT', 'setup_required'],
+    ['missing login', CODEX_LOGIN_REQUIRED_CODE, 'auth'],
+  ] as const)('withholds requests queued behind a failed setup probe (%s)', async (message, code, pause) => {
     const provider = new CodexProvider(null as any, null as any) as any;
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
-    const starts = mock(async () => { await blocked; throw Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }); });
+    const starts = mock(async () => { await blocked; throw Object.assign(new Error(message), { code }); });
     // Keep the real pool, client queues and failure callback; only replace process startup.
     for (const client of provider.appServer.clients) client.ensureStarted = starts;
     const runs = Array.from({ length: 3 }, () => harness(async s => {
@@ -445,7 +506,8 @@ describe('Codex provider integration', () => {
       expect(getDependencyStatus('codex_cli')).not.toBeNull();
       expect(getQuotaCooldown('codex')).toBeNull();
       for (const h of runs) {
-        expect(h.s.pausedReason).toBe('setup_required');
+        expect(h.s.pausedReason).toBe(pause);
+        expect(h.discard).toHaveBeenCalledTimes(pause === 'auth' ? 1 : 0);
         expect(h.finalize).not.toHaveBeenCalled();
         expect(h.other).not.toHaveBeenCalled();
       }

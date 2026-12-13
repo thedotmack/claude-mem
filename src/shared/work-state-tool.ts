@@ -9,6 +9,9 @@
 /** claude-mem's work-state write tool, however the host namespaces it. */
 export const WORK_STATE_WRITE_TOOL = /(?:^|[_.-])work_state_write$/;
 
+/** claude-mem's work-state read tool, however the host namespaces it. */
+export const WORK_STATE_READ_TOOL = /(?:^|[_.-])work_state_read$/;
+
 /** Any claude-mem tool that carries a namespace or a `claude_mem_*` prefix. */
 export const CLAUDE_MEM_TOOL = /(?:^|[_.-])claude[-_]mem(?:[_.-]|$)/i;
 

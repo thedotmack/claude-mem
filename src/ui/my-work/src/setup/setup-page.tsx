@@ -20,7 +20,7 @@ import { SetupStepBar } from './screens/step-bar'
 import { prefersReducedMotion } from './format'
 import { WorkspaceScreen } from './screens/workspace-screen'
 import { connectSetupTelemetry, createSetupTracker, sendSetupEvent } from './setup-telemetry'
-import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
+import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, independentCloudSyncTrialUrl, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
 import './setup.css'
 
 const PARAMS = new URLSearchParams(window.location.search)
@@ -55,9 +55,10 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const source = useSetupSource()
   const telemetry = useMemo(() => createSetupTracker(sendSetupEvent), [])
   const [branchConfirmed, setBranchConfirmed] = useState(false)
+  const [setupFlowId, setSetupFlowId] = useState<string | null>(null)
   useEffect(() => {
     if (source?.kind !== 'local') return
-    const disconnect = connectSetupTelemetry(context => telemetry.start(context))
+    const disconnect = connectSetupTelemetry(context => { telemetry.start(context); setSetupFlowId(context?.setup_flow_id ?? null) })
     const visibility = () => telemetry.visibility(document.visibilityState !== 'hidden')
     const leaving = () => telemetry.visibility(false)
     document.addEventListener('visibilitychange', visibility)
@@ -266,10 +267,19 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const selected = { ...flow, branch, cloudSyncOffer, memoryBilling: 'existing' as const, choiceContinued: true, checkoutReviewed: false }
     const offer = setupCloudSyncOffer(selected)
     const next = nextAfterChoice(selected)
-    const open = next === 'checkout'
+    // Open the account-level trial from the user's click, before any local
+    // handoff or device request. The checkout screen always has a real link
+    // if a browser blocks this tab. Never launch a live URL in sample mode.
+    const accountFirst = source.kind === 'local' && next === 'checkout' && offer === 'cloud_sync_monthly' && !flow.alreadyPro
+    const open = next === 'checkout' && !accountFirst
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
+      if (accountFirst) {
+        // Some embedded browsers throw instead of returning null. In either
+        // case, the local choice still succeeds and shows the direct link.
+        try { window.open(independentCloudSyncTrialUrl(setupFlowId), '_blank', 'noopener,noreferrer') } catch { /* use the link on checkout */ }
+      }
+      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -327,7 +337,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     await handOff(async () => {
       await source.resume()
       const offer = setupCloudSyncOffer(flow)
-      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}) }, !!offer && !flow.alreadyPro)
+      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}) }, !!offer && !flow.alreadyPro && (offer !== 'cloud_sync_monthly' || source.kind !== 'local'))
     }, 'choice_failed', 'Couldn’t restart setup.')
     setRetryingSetup(false)
   }
@@ -361,7 +371,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       onContinue={() => update({ revealContinued: true }, 'choice')} />,
     choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
     // A paid checkout reached by Back goes on to Finish Setup without asking for checkout again.
-    checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} asked={checkoutAsked} installerStopped={installerFailed} back={back}
+    checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,
     'finish-setup': () => (
       <FinishSetupScreen branch={flow.branch} tools={tools} selected={flow.finishTools} onSelect={(finishTools) => update({ finishTools })}

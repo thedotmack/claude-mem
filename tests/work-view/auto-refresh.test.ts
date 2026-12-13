@@ -39,6 +39,13 @@ function fixtureDatabase() {
   return db;
 }
 
+// Give the story writer a dated, verifiable human prompt in the reviewed conversation.
+function storyQuote(database: Database, quote: string) {
+  const epoch = NOW - 2 * DAY;
+  database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (1, 2, ?, ?)').run(quote, epoch);
+  return { quote, at: new Date(epoch).toISOString() };
+}
+
 function saveGoals(database: Database, generatedAt: string) {
   const write = database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)');
   write.run('owner', 'owner-goals', JSON.stringify({ human_summary: 'Ship the cards.', generated_at: generatedAt }), 1);
@@ -345,9 +352,10 @@ describe('automatic refresh scheduler', () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-'));
     try {
       const MINUTE = 60000;
-      let now = NOW, works = false, runs = 0;
+      let now = NOW, works = false, leftReviews = false, runs = 0;
       const worker = new AutoRefreshWorker({ localDeviceId: () => '', dir, openDatabase: handle(fixtureDatabase()), now: () => now, runJob: async () => {
         runs++;
+        if (leftReviews) return { state: 'ok', agent: 'claude-code', result: 'done', error: null, groupsLeftWithoutReview: 1 };
         return works ? { state: 'ok', agent: 'claude-code', result: 'done', error: null } : { state: 'failed', agent: 'claude-code', result: null, error: 'reviews: g_1: no review was given.' };
       } });
       expect(await worker.check()).toBe('failed');
@@ -360,17 +368,138 @@ describe('automatic refresh scheduler', () => {
       expect(runs).toBe(2);
       now += 10 * MINUTE;
       expect(await worker.check()).toBe('failed');
-      expect(worker.status()).toMatchObject({ failures: 3, nextAt: new Date(now + 40 * MINUTE).toISOString() });
-      // The wait stops growing at four hours.
-      writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ ...worker.status(), failures: 20, nextAt: new Date(now).toISOString() }));
-      expect(await worker.check()).toBe('failed');
-      expect(worker.status()).toMatchObject({ failures: 21, nextAt: new Date(now + 240 * MINUTE).toISOString() });
+      expect(worker.status()).toMatchObject({ failures: 3, paused: true });
+      // Clear the circuit the third failure opened, and use an ok run that leaves groups due to reach the cap:
+      // only failed runs open the circuit, so this still measures the four-hour wait.
+      writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ ...worker.status(), failures: 20, paused: false, nextAt: new Date(now).toISOString() }));
+      leftReviews = true;
+      expect(await worker.check()).toBe('ok');
+      expect(worker.status()).toMatchObject({ state: 'ok', failures: 21, nextAt: new Date(now + 240 * MINUTE).toISOString() });
+      expect(worker.status().paused).toBeUndefined();
       // An explicit run is not held back, and one that works goes back to the ten-minute check.
+      leftReviews = false;
       works = true;
       expect(await worker.runNow({ reason: 'manual' })).toBe('ok');
       expect(worker.status().failures).toBeUndefined();
       expect(worker.status().nextAt).toBe(new Date(now + 10 * MINUTE).toISOString());
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('stops scheduled runs after three failures in a row and waits for the owner\'s Refresh instead of asking the agent again', async () => {
+    const dir = scratchDir('auto-refresh-circuit-breaker');
+    try {
+      const MINUTE = 60000, HOUR = 60 * MINUTE;
+      let now = NOW, works = false, runs = 0;
+      const worker = new AutoRefreshWorker({ localDeviceId: () => '', dir, openDatabase: handle(fixtureDatabase()), now: () => now, runJob: async () => {
+        runs++;
+        return works
+          ? { state: 'ok', agent: 'claude-code', result: 'done', error: null }
+          : { state: 'failed', agent: 'claude-code', result: null, error: 'reviews: g_1: no review was given.' };
+      } });
+      expect(await worker.check()).toBe('failed');
+      now += 10 * MINUTE;
+      expect(await worker.check()).toBe('failed');
+      now += 20 * MINUTE;
+      expect(await worker.check()).toBe('failed');
+      expect(runs).toBe(3);
+      // The third failed run opens the circuit: no scheduled check asks the agent again, however much time passes.
+      expect(worker.status()).toMatchObject({ state: 'failed', failures: 3, paused: true, nextAt: null,
+        error: expect.stringContaining('Scheduled refresh is paused after 3 failed runs') });
+      for (let check = 0; check < 24; check++) { now += HOUR; expect(await worker.check()).toBe('paused'); }
+      expect(runs).toBe(3);
+      // The owner's explicit Refresh is the review: it tries once more and a failure re-opens the circuit.
+      expect(await worker.runNow({ reason: 'manual' })).toBe('failed');
+      expect(worker.status()).toMatchObject({ failures: 4, paused: true });
+      expect(await worker.check()).toBe('paused');
+      // A manual run that works clears the pause and returns to the ten-minute check.
+      works = true;
+      expect(await worker.runNow({ reason: 'manual' })).toBe('ok');
+      expect(worker.status().failures).toBeUndefined();
+      expect(worker.status().paused).toBeUndefined();
+      expect(worker.status().nextAt).toBe(new Date(now + 10 * MINUTE).toISOString());
+      now += 10 * MINUTE;
+      expect(await worker.check()).toBe('ok');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a paused scheduled refresh paused when an owner retry is interrupted by a restart', async () => {
+    const dir = scratchDir('auto-refresh-interrupted-retry');
+    const database = fixtureDatabase();
+    try {
+      const path = join(dir, 'refresh.json');
+      writeFileSync(path, JSON.stringify({ state: 'failed', failures: 3, paused: true, nextAt: null }));
+      let now = NOW;
+      const options = { localDeviceId: () => '', dir, openDatabase: handle(database), now: () => now };
+      const completed = { state: 'ok' as const, agent: 'claude-code', result: 'done', error: null };
+      const inFlight = deferred<typeof completed>();
+      const worker = new AutoRefreshWorker({ ...options, runJob: () => inFlight.promise });
+      const manual = worker.runNow({ reason: OWNER_REFRESH_REASON });
+      // readNeeds is async since #7012, so let runNow reach run() and write 'running' before reading the status.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const interrupted = worker.status();
+      inFlight.resolve(completed);
+      await manual;
+      expect(interrupted?.state).toBe('running');
+      // Restore the status a replacement process actually sees if the owner retry dies mid-run.
+      writeFileSync(path, JSON.stringify({ ...interrupted, pid: 2 ** 22 + 12345 }));
+
+      let runs = 0;
+      const restarted = new AutoRefreshWorker({ ...options, runJob: async () => { runs++; return completed; } });
+      restarted.repairInterrupted();
+      now += DAY;
+      expect(await restarted.check()).toBe('paused');
+      expect(restarted.status()).toMatchObject({
+        state: 'failed', failures: 3, paused: true, nextAt: null,
+        error: expect.stringContaining('Press Refresh to try again.'),
+      });
+      expect(runs).toBe(0);
+
+      expect(await restarted.runNow({ reason: OWNER_REFRESH_REASON })).toBe('ok');
+      expect(restarted.status()?.paused).toBeUndefined();
+      now += DAY;
+      expect(await restarted.check()).toBe('ok');
+      expect(runs).toBe(2);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps scheduled refresh paused when an owner retry cannot find an agent', async () => {
+    const dir = scratchDir('auto-refresh-waiting-retry');
+    const database = fixtureDatabase();
+    try {
+      writeFileSync(join(dir, 'refresh.json'), JSON.stringify({ state: 'failed', failures: 3, paused: true, nextAt: null }));
+      let now = NOW, agentReady = false, runs = 0;
+      const worker = new AutoRefreshWorker({
+        localDeviceId: () => '', dir, openDatabase: handle(database), now: () => now,
+        runJob: async () => {
+          runs++;
+          return agentReady
+            ? { state: 'ok', agent: 'claude-code', result: 'done', error: null }
+            : { state: 'waiting-for-agent', agent: null, result: null, error: 'No logged-in agent.' };
+        },
+      });
+
+      expect(await worker.runNow({ reason: OWNER_REFRESH_REASON })).toBe('waiting-for-agent');
+      agentReady = true;
+      now += DAY;
+      expect(await worker.check()).toBe('paused');
+      expect(worker.status()).toMatchObject({
+        state: 'waiting-for-agent', failures: 3, paused: true, nextAt: null,
+        error: expect.stringContaining('Press Refresh to try again.'),
+      });
+      expect(runs).toBe(1);
+
+      expect(await worker.runNow({ reason: OWNER_REFRESH_REASON })).toBe('ok');
+      expect(worker.status()?.paused).toBeUndefined();
+      now += DAY;
+      expect(await worker.check()).toBe('ok');
+      expect(runs).toBe(3);
+    } finally {
+      database.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a run that left groups without a review waits like a failed one, so the same groups are not asked for again every ten minutes (#6432)', async () => {
@@ -549,8 +678,8 @@ describe('refresh task', () => {
     try {
       const long = 'Show honest empty states and never fabricate fallback data. '.repeat(4).slice(0, 201);
       const story = JSON.stringify({ narrative: 'One request is under way.', preferences: [
-        { preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [] },
-        { preference: long, kind: 'directive', supportCount: 1, quotes: [] },
+        { preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [storyQuote(database, 'Keep me.')] },
+        { preference: long, kind: 'directive', supportCount: 1, quotes: [storyQuote(database, 'Never fabricate.')] },
       ] });
       const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 0, ungrouped: 1, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
       const storyPrompts: string[] = [];
@@ -576,7 +705,7 @@ describe('refresh task', () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-story-count-'));
     const database = fixtureDatabase();
     try {
-      const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index === 3 || index === 7 ? 1 : 2, quotes: [] }));
+      const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index === 3 || index === 7 ? 1 : 2, quotes: [storyQuote(database, `Always do ${index}.`)] }));
       const story = JSON.stringify({ narrative: 'One request is under way.', preferences });
       const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 0, ungrouped: 1, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
       const storyPrompts: string[] = [];
@@ -1270,7 +1399,7 @@ describe('story repair', () => {
       writeFileSync(decisions, JSON.stringify({ groups: [{ title: 'Release cards', conversations: [key('a')] }] }));
       runCli(['apply', decisions], { dir, database, now: NOW, print: () => {} });
       const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 1, ungrouped: 0, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
-      const preferences = [{ preference: 'Show verified results.', kind: 'directive', supportCount: 2, quotes: [] }];
+      const preferences = [{ preference: 'Show verified results.', kind: 'directive', scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1, quotes: [storyQuote(database, 'Always verify.')] }];
       const rejected = JSON.stringify({ narrative: 'Keep the verified release evidence. ' + 'x'.repeat(12000), preferences });
       let storyAttempts = 0;
       const ask = async (prompt: string) => {
@@ -1351,7 +1480,7 @@ describe('story in parts (#6226)', () => {
         const input = JSON.parse(prompt.split(`--- ${file} ---\n`)[1]);
         asks.push({ bytes: Buffer.byteLength(prompt, 'utf8'), input });
         const carried = (input.previousStory?.preferences ?? []).map((preference: any) => ({ preference: preference.preference, kind: preference.kind, supportCount: preference.supportCount, quotes: preference.quotes ?? [] }));
-        if (!carried.length) carried.push({ preference: 'Keep parts small.', kind: 'directive', supportCount: 1, quotes: [] });
+        if (!carried.length) carried.push({ preference: 'Keep parts small.', scopeTier: 'project', scopeName: 'repo/tree', when: 'files: src/foo/**, tests/*.ts', kind: 'directive', supportCount: 1, quotes: [{ quote: 'Always keep parts small.', at: new Date(NOW - 2 * DAY).toISOString() }] });
         return JSON.stringify({ narrative: `Narrative from part ${asks.length}.`, preferences: carried });
       }
       throw new Error(`Unexpected prompt: ${prompt.slice(-200)}`);
@@ -1365,6 +1494,7 @@ describe('story in parts (#6226)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-story-parts-'));
     const database = storyDatabase(60);
     try {
+      storyQuote(database, 'Always keep parts small.');
       const groupIds = seedMovedReviews(database, dir, 60);
       // A rule the owner rejected in My Rules: every part is told it, the later parts' rebuilt inputs too.
       const rejected = 'Explain every finding as a slide deck.';
@@ -1372,9 +1502,12 @@ describe('story in parts (#6226)', () => {
         ruleId: 'pref_000000000001', scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: rejected, setBy: 'learned', status: 'dismissed',
         source: 'request-progress', replacedBy: null, replacedAt: null, quotes: [], timesSeen: 2, latestAt: null, kind: 'directive',
       })), NOW - DAY);
+      const ownerRule = { scopeTier: 'situation', scopeName: 'Release', when: 'Before publishing' };
+      writeFileSync(join(dir, 'story.json'), JSON.stringify({ preferences: [{ ...ownerRule, source: 'owner-goals', preference: 'Read the notes.' }] }));
       const { asks, ask } = storyAskRecorder();
       const task = storyTask(database, dir, 60);
       expect(await task.run(ask, 'api')).toBe('60 requests placed, story written in 3 parts.');
+      for (const { input } of asks) expect(input.ownerGoalsRules).toEqual([{ ...ownerRule, then: 'Read the notes.' }]);
       expect(asks.map(entry => entry.input.dismissedRules)).toEqual([[rejected], [rejected], [rejected]]);
       // Every question, as the api agent receives it with the input inlined, fits the budget.
       expect(asks).toHaveLength(3);
@@ -1392,7 +1525,10 @@ describe('story in parts (#6226)', () => {
       // Only the last part is recorded, with the preferences the first part returned still in it.
       const story = readLedger(dir).story;
       expect(story.narrative).toBe('Narrative from part 3.');
-      expect(story.preferences.map((preference: any) => preference.preference)).toEqual(['Keep parts small.']);
+      expect(story.preferences).toMatchObject([
+        { preference: 'Keep parts small.', scopeTier: 'project', scopeName: 'repo/tree', when: 'files: src/foo/**, tests/*.ts' },
+        { ...ownerRule, source: 'owner-goals' },
+      ]);
     } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -1401,7 +1537,7 @@ describe('story in parts (#6226)', () => {
     const database = storyDatabase(50);
     try {
       const groupIds = seedMovedReviews(database, dir, 50);
-      writeFileSync(join(dir, 'story.json'), JSON.stringify({ narrative: 'The story so far.', preferences: [{ preference: 'Stored preference.', kind: 'directive', supportCount: 1, quotes: [] }], writtenAt: new Date(NOW - DAY).toISOString() }));
+      writeFileSync(join(dir, 'story.json'), JSON.stringify({ narrative: 'The story so far.', preferences: [{ preference: 'Stored preference.', kind: 'directive', supportCount: 1, quotes: [{ quote: 'Keep it.', at: null }] }], writtenAt: new Date(NOW - DAY).toISOString() }));
       const { asks, ask } = storyAskRecorder();
       const task = storyTask(database, dir, 50);
       expect(await task.run(ask, 'api')).toBe('50 requests placed, story updated in 2 parts.');
@@ -1424,6 +1560,7 @@ describe('story in parts (#6226)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-story-parts-moved-'));
     const database = storyDatabase(50);
     try {
+      storyQuote(database, 'Always keep parts small.');
       const groupIds = seedMovedReviews(database, dir, 50);
       const LATER = NOW + 60_000;
       let clock = NOW;
@@ -1455,7 +1592,7 @@ describe('story in parts (#6226)', () => {
     const database = storyDatabase(50);
     try {
       const groupIds = seedMovedReviews(database, dir, 50);
-      writeFileSync(join(dir, 'story.json'), JSON.stringify({ narrative: 'The story so far.', preferences: [{ preference: 'Stored preference.', kind: 'directive', supportCount: 1, quotes: [] }], writtenAt: new Date(NOW - DAY).toISOString() }));
+      writeFileSync(join(dir, 'story.json'), JSON.stringify({ narrative: 'The story so far.', preferences: [{ preference: 'Stored preference.', kind: 'directive', supportCount: 1, quotes: [{ quote: 'Keep it.', at: null }] }], writtenAt: new Date(NOW - DAY).toISOString() }));
       const before = readFileSync(join(dir, 'story.json'), 'utf8');
       let storyAsks = 0;
       const error = await storyTask(database, dir, 50).run(async prompt => {
@@ -1487,7 +1624,9 @@ describe('story in parts (#6226)', () => {
       seedMovedReviews(database, dir, 4);
       const { asks, ask } = storyAskRecorder();
       const task = storyTask(database, dir, 4);
-      expect(await task.run(ask, 'api')).toBe('4 requests placed, story written.');
+      // The answer's one new suggestion quotes words nobody typed: it is left out, and the run says so.
+      expect(await task.run(ask, 'api')).toBe("4 requests placed, story written (1 new rule suggestions left out: its quote is not in the owner's prompts (1)).");
+      expect(readLedger(dir).story.preferences).toEqual([]);
       expect(asks).toHaveLength(1);
       expect(asks[0].input.reviews).toHaveLength(4);
       expect(task.steps.filter(timing => timing.step === 'story')).toHaveLength(1);
@@ -2412,8 +2551,8 @@ describe('incremental owner goals', () => {
       saveGoals(database, new Date(NOW - 2 * DAY).toISOString());
       saveFocusArea(database);
       // A rule the last save put in the story comes back to the model with the saved goals.
-      writeFileSync(join(dir, 'story.json'), JSON.stringify({ preferences: [{ preference: 'Ship daily.', when: '', kind: 'directive', supportCount: 2, source: 'owner-goals',
-        quotes: [{ quote: 'ship it daily', at: new Date(NOW - 3 * DAY).toISOString() }] }, { preference: 'The story\'s own.', quotes: [] }] }));
+      writeFileSync(join(dir, 'story.json'), JSON.stringify({ preferences: [{ preference: 'Ship daily.', scopeTier: 'project', scopeName: 'repo/tree', when: 'files: src/**', kind: 'directive', supportCount: 2, source: 'owner-goals',
+        quotes: [{ quote: 'ship it daily', at: new Date(NOW - 3 * DAY).toISOString() }] }, { preference: 'The story\'s own.', scopeTier: 'situation', scopeName: 'Review', when: 'After testing', quotes: [] }] }));
       writeFileSync(join(dir, 'request-groups.json'), JSON.stringify({ version: 1, conversations: {}, groups: {}, ignored: { [key('a')]: 'not a goal' } }));
       let clock = NOW;
       const calls: Array<{ args: string[]; goals?: any }> = [], sinceMinutes: Array<string | null> = [];
@@ -2425,9 +2564,11 @@ describe('incremental owner goals', () => {
         // The agent takes five minutes; a prompt typed meanwhile is not in this export.
         clock += 5 * 60000;
         const previous = JSON.parse(readFileSync(/saved goals are in (.+?\.json)/.exec(prompt)![1], 'utf8'));
+        const context = JSON.parse(readFileSync(/My Rules context is in (.+?\.json)/.exec(prompt)![1], 'utf8'));
+        expect(context.otherSourceRules).toEqual([{ then: "The story's own.", scopeTier: 'situation', scopeName: 'Review', when: 'After testing' }]);
         expect(previous.focus_areas).toMatchObject([{ title: 'Cards', goal: 'Release cards people can read.', matches: 'fa_cards0000001' }]);
         expect(previous.asks).toMatchObject([{ title: 'Ship cards', focus_area: 'Cards' }]);
-        expect(previous.rules).toEqual([{ when: '', then: 'Ship daily.', times_asked: 2, latest_at: new Date(NOW - 3 * DAY).toLocaleString('sv').slice(0, 16),
+        expect(previous.rules).toEqual([{ scopeTier: 'project', scopeName: 'repo/tree', when: 'files: src/**', then: 'Ship daily.', times_asked: 2, latest_at: new Date(NOW - 3 * DAY).toLocaleString('sv').slice(0, 16),
           evidence: [{ at: new Date(NOW - 3 * DAY).toLocaleString('sv').slice(0, 16), quote: 'ship it daily' }] }]);
         // The saved My Focus areas are supplied for the model's match judgment.
         const areas = JSON.parse(readFileSync(/saved in My Focus are in (.+?\.json)/.exec(prompt)![1], 'utf8'));

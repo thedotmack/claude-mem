@@ -72,7 +72,7 @@ beforeAll(async () => {
     CLAUDE_MEM_WORKER_PORT: String(port),
     // A worker run by hand: hooks must use it and never start another.
     CLAUDE_MEM_WORKER_AUTOSTART: 'false',
-    CLAUDE_MEM_CHROMA_ENABLED: 'false',
+    CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     CLAUDE_MEM_OBSERVER_ENABLED: 'false',
     CLAUDE_MEM_AUTO_UPDATE: 'false',
     CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN,

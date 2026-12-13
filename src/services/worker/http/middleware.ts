@@ -19,7 +19,7 @@ import {
   isSameHostOrigin,
   type WorkerOriginPolicy,
 } from './origin-policy.js';
-import { redactForLog } from '../../../utils/redaction.js';
+import { logSafeToolSummary } from '../../../utils/tag-stripping.js';
 import { scanMediaFields } from '../../../shared/media-ingress.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../../../shared/worker-http-limits.js';
 
@@ -338,7 +338,7 @@ export function summarizeRequestBody(method: string, path: string, body: any): s
   if (path.includes('/observations')) {
     const toolName = body.tool_name || '?';
     const toolInput = scanMediaFields(body.tool_input, undefined, 'disabled').toolInput;
-    const toolSummary = redactForLog(logger.formatTool(toolName, toolInput));
+    const toolSummary = logSafeToolSummary(toolName, toolInput);
     return `tool=${toolSummary}`;
   }
 

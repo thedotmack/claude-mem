@@ -7,7 +7,8 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { countQuarantinedDocuments, loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
-import { EmbeddingHostError } from '../../../src/services/vector/EmbeddingService.js';
+import { EmbeddingHostError, EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
+import { LOAD_RETRY_MS } from '../../../src/services/vector/models.js';
 
 const model = 'multilingual-e5-small';
 const nextModel = 'granite-embedding-97m-multilingual-r2';
@@ -42,8 +43,8 @@ function fakeEmbeddings() {
   };
 }
 
-async function waitFor(condition: () => boolean): Promise<void> {
-  const deadline = performance.now() + 1_000;
+async function waitFor(condition: () => boolean, timeoutMs = 1_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
   while (!condition()) {
     if (performance.now() >= deadline) throw new Error('Vector index did not reach the expected state');
     await Bun.sleep(2);
@@ -106,6 +107,80 @@ it('resumes indexing on demand when the embedding host failure expires', async (
   unavailable = false;
   await waitFor(() => indexer!.progress().indexed === 1);
   expect(attempts).toBe(2);
+});
+
+/** A real child process that stops on any text matching `fatal`, as a native crash does. */
+function crashingHost(fatal: string): { embeddings: EmbeddingService; starts: () => number } {
+  let starts = 0;
+  const embeddings = new EmbeddingService({
+    model,
+    spawnHost: ipc => {
+      starts++;
+      return Bun.spawn([process.execPath, '-e', `
+        process.on('message', ({ id, texts }) => {
+          process.send({ type: 'processing', id });
+          if (texts.some(text => /${fatal}/.test(text))) process.exit(139);
+          process.send({ type: 'result', id, outcomes: texts.map(() => ({ vectors: [Float32Array.of(1, 0)] })) });
+        });
+      `], { ipc, stdio: ['ignore', 'ignore', 'inherit'] });
+    },
+  });
+  return { embeddings, starts: () => starts };
+}
+
+it('quarantines only the document that stops the host, and reports the index complete', async () => {
+  for (const title of ['First', 'Poison', 'Last']) seedObservation(title, 'Body');
+  const { embeddings } = crashingHost('Poison');
+  try {
+    indexer = new VectorIndexer(store.db, embeddings, model, { pauseRatio: 0 });
+    indexer.start();
+    await waitFor(() => countQuarantinedDocuments(store.db, model) === 1 && !indexer!.progress().running, 10_000);
+    expect(store.db.query('SELECT o.title, f.error FROM search_vector_failures f JOIN observations o ON o.id = f.doc_id').all())
+      .toEqual([{ title: 'Poison', error: 'The search model host stopped on this document: Embedding host exited with code 139' }]);
+    const { indexed, total } = indexer.progress();
+    expect(indexed).toBe(total);
+    expect(embeddings.state()).toBe('ready');
+  } finally {
+    await indexer?.stop();
+    await embeddings.dispose();
+  }
+}, 15_000);
+
+it('quarantines nothing when the host stops on every text', async () => {
+  for (const title of ['First', 'Last']) seedObservation(title, 'Body');
+  const { embeddings, starts } = crashingHost('.');
+  try {
+    indexer = new VectorIndexer(store.db, embeddings, model, { pauseRatio: 0 });
+    indexer.start();
+    await waitFor(() => embeddings.state() === 'unavailable' && starts() === 3 && !indexer!.progress().running, 10_000);
+    expect(countQuarantinedDocuments(store.db, model)).toBe(0);
+    expect(indexer.progress().indexed).toBe(0);
+    // The batch, its first document alone, and the plain word. Then it waits.
+    await Bun.sleep(50);
+    expect(starts()).toBe(3);
+  } finally {
+    await indexer?.stop();
+    await embeddings.dispose();
+  }
+}, 15_000);
+
+it('tries again on demand after an indexing error has had LOAD_RETRY_MS to clear', async () => {
+  seedObservation('Title', 'Body');
+  indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1 });
+  store.db.run("CREATE TRIGGER disk_full BEFORE INSERT ON search_vectors BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+  indexer.start();
+  await waitFor(() => Boolean(indexer!.unavailableReason()));
+  store.db.run('DROP TRIGGER disk_full');
+  await Bun.sleep(20);
+  expect(indexer.progress().indexed).toBe(0);
+  const now = Date.now();
+  const clock = spyOn(Date, 'now').mockImplementation(() => now + LOAD_RETRY_MS);
+  try {
+    expect(indexer.unavailableReason()).toBeUndefined();
+    await waitFor(() => indexer!.progress().indexed === 1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it('resumes on the next demand after a competing SQLite writer releases its lock', async () => {

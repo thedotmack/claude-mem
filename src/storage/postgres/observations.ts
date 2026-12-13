@@ -477,24 +477,27 @@ export class PostgresObservationRepository {
         input.observationConcepts ?? null,
       ]);
     }
+    // A plain query with a term in a script to_tsvector('english') keeps as one
+    // lexeme takes the substring predicate below. That includes the bm25
+    // backend: the parser keeps a whole CJK run as one lexeme, so 東京 would
+    // never match 新東京駅開業 through tsquery. Compute the terms first and
+    // fall back to the substring predicate instead of choosing bm25 for those queries.
+    const scriptTerms = query !== null && !usesWebsearchSyntax(query)
+      ? searchQueryTerms(query)
+      : [];
+    const hasSubstringTerm = scriptTerms.some(term => term.substring);
     // On postgres-pgvector-textsearch, a query matches any of its terms,
     // ranked by bm25 through the pg_textsearch index's scan, which scores rows
     // as it yields them; naming the score anywhere else would score each row
     // again outside the index, at milliseconds a row. The scan yields rows with
     // no query term last, scored 0, once the matches run out; matches_query
     // marks those to drop. Elsewhere the query is unchanged.
-    const bm25 = query !== null && usesBm25Index(this.client);
+    const bm25 = query !== null && !hasSubstringTerm && usesBm25Index(this.client);
     // A query written with web-search syntax (a quoted phrase, -term, or) keeps
     // the websearch_to_tsquery match it always had, so phrases, exclusions and
     // alternatives still mean what they say; bm25 only ranks those matches.
     // Plain words match any term on the bm25 path.
     const bm25MatchesAnyTerm = bm25 && !usesWebsearchSyntax(query);
-    // A plain query with a term in a script to_tsvector('english') keeps as one
-    // lexeme takes the substring predicate below; every other query keeps the
-    // websearch_to_tsquery predicate and ts_rank ordering it always had.
-    const scriptTerms = query !== null && !bm25 && !usesWebsearchSyntax(query)
-      ? searchQueryTerms(query)
-      : [];
     const built = scriptTerms.some(term => term.substring)
       ? buildSubstringSearchSql(scriptTerms, 11)
       : null;

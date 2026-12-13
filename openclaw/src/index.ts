@@ -474,16 +474,37 @@ async function workerGetJson(
   }
 }
 
-function formatObservationMessage(
+/**
+ * How captured observation text is escaped for one channel's Markdown. Only the
+ * channels whose renderer honours a backslash escape get one: Telegram's legacy
+ * `Markdown` parse mode escapes exactly _, *, backtick and [ (Bot API docs), and Discord
+ * escapes its own markdown set. Every other channel renders backslashes as text,
+ * so its message is left unchanged.
+ */
+type EscapeDynamicText = (value: string) => string;
+
+const leaveTextUnchanged: EscapeDynamicText = (value) => value;
+
+const ESCAPE_DYNAMIC_TEXT_BY_CHANNEL: Record<string, EscapeDynamicText> = {
+  telegram: (value) => value.replace(/([_*`\[])/g, "\\$1"),
+  discord: (value) => value.replace(/([\\_*`~|>\[\]])/g, "\\$1"),
+};
+
+export function escapeDynamicTextForChannel(channel: string): EscapeDynamicText {
+  return ESCAPE_DYNAMIC_TEXT_BY_CHANNEL[channel] ?? leaveTextUnchanged;
+}
+
+export function formatObservationMessage(
   observation: ObservationSSEPayload,
   getSourceLabel: (project: string | null | undefined) => string,
+  escapeDynamicText: EscapeDynamicText = leaveTextUnchanged,
 ): string {
-  const title = observation.title || "Untitled";
-  const source = getSourceLabel(observation.project);
+  const title = escapeDynamicText(observation.title || "Untitled");
+  const source = escapeDynamicText(getSourceLabel(observation.project));
   const isDetailed = DETAILED_FEED_TYPES.has(observation.type);
   const parts = [`${source}\n**${title}**`];
   if (observation.subtitle) {
-    parts.push(truncateText(observation.subtitle, isDetailed ? 500 : 260));
+    parts.push(escapeDynamicText(truncateText(observation.subtitle, isDetailed ? 500 : 260)));
   }
 
   if (!isDetailed) {
@@ -491,17 +512,17 @@ function formatObservationMessage(
   }
 
   if (observation.narrative) {
-    parts.push(`Narrative\n${truncateText(observation.narrative, 900)}`);
+    parts.push(`Narrative\n${escapeDynamicText(truncateText(observation.narrative, 900))}`);
   }
 
   const facts = parseStringArray(observation.facts).slice(0, DETAILED_FACT_LIMIT);
   if (facts.length > 0) {
-    parts.push(`Facts\n${facts.map((fact) => `- ${truncateText(fact, 320)}`).join("\n")}`);
+    parts.push(`Facts\n${facts.map((fact) => `- ${escapeDynamicText(truncateText(fact, 320))}`).join("\n")}`);
   }
 
   const concepts = parseStringArray(observation.concepts).slice(0, 8);
   if (concepts.length > 0) {
-    parts.push(`Concepts: ${concepts.join(", ")}`);
+    parts.push(`Concepts: ${concepts.map(escapeDynamicText).join(", ")}`);
   }
 
   return truncateText(parts.join("\n\n"), DETAILED_FEED_MAX_CHARS);
@@ -613,6 +634,7 @@ async function connectToSSEStream(
 ): Promise<void> {
   let backoffMs = 1000;
   const maxBackoffMs = 30000;
+  const escapeDynamicText = escapeDynamicTextForChannel(channel);
 
   while (!abortController.signal.aborted) {
     try {
@@ -668,7 +690,7 @@ async function connectToSSEStream(
             const parsed = JSON.parse(jsonStr);
             if (parsed.type === "new_observation" && parsed.observation) {
               const event = parsed as SSENewObservationEvent;
-              const message = formatObservationMessage(event.observation, getSourceLabel);
+              const message = formatObservationMessage(event.observation, getSourceLabel, escapeDynamicText);
               await sendToChannel(api, channel, to, message, botToken);
             }
           } catch (parseError: unknown) {

@@ -22,40 +22,56 @@ Use when users ask for:
 
 The claude-mem worker must be running. The project must have claude-mem observations recorded.
 
-**Resolve the worker port** (do this once at the start and reuse `$WORKER_PORT` in every curl call below):
+**Resolve the worker port and database path** once at the start. Reuse `$WORKER_PORT` for requests and `$TIMELINE_DB_PATH` for the Token Economics queries.
 
 ```bash
-WORKER_PORT="${CLAUDE_MEM_WORKER_PORT:-$(node -e '
+TIMELINE_INSTALL="$(node -e '
   const fs = require("node:fs"), path = require("node:path");
   const home = require("node:os").homedir();
   const windows = process.platform === "win32";
-  let dir = process.env.CLAUDE_MEM_DATA_DIR || path.join(home, ".claude-mem");
-  if (dir === "~") dir = home;
-  else if (dir.startsWith("~/") || (windows && dir.startsWith("~\\"))) {
-    dir = path.join(home, dir.slice(2));
+  function readSettings(dir) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+      const env = doc?.env;
+      return env && typeof env === "object" && !Array.isArray(env)
+        && Object.keys(env).some(key => key.startsWith("CLAUDE_MEM_")) ? env : doc;
+    } catch { return undefined; }
   }
-  let port;
-  try {
-    const doc = JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
-    const env = doc?.env;
-    const settings = env && typeof env === "object" && !Array.isArray(env)
-      && Object.keys(env).some(key => key.startsWith("CLAUDE_MEM_")) ? env : doc;
-    port = settings?.CLAUDE_MEM_WORKER_PORT;
-  } catch {}
-  // Keep the default in step with src/shared/install-port.ts.
-  if (!port) {
-    const uid = process.getuid?.();
-    const folder = windows ? path.win32.resolve(dir).toLowerCase() : path.resolve(dir);
-    const offset = uid === undefined
-      ? require("node:crypto").createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100
-      : ((uid % 100) + 100) % 100;
-    port = 37700 + offset;
+  function expandHome(dir) {
+    if (dir === "~") return home;
+    if (dir.startsWith("~/") || (windows && dir.startsWith("~\\"))) return path.join(home, dir.slice(2));
+    return dir;
   }
-  process.stdout.write(String(port));
-' 2>/dev/null)}"
+  // A relative setting depends on the worker cwd, not the report cwd.
+  const isAbsolute = dir => path.isAbsolute(dir) && (path.sep === "/" || path.parse(dir).root.length > 1);
+  const defaultDir = path.join(home, ".claude-mem");
+  // The port comes from where the worker reads it: getWorkerSettingsPath() in
+  // src/shared/worker-utils.ts uses CLAUDE_MEM_DATA_DIR or ~/.claude-mem, never the redirect.
+  const portDir = expandHome(process.env.CLAUDE_MEM_DATA_DIR || defaultDir);
+  let port = process.env.CLAUDE_MEM_WORKER_PORT || "";
+  if (!port && isAbsolute(portDir)) {
+    port = readSettings(portDir)?.CLAUDE_MEM_WORKER_PORT;
+    // Keep the default in step with src/shared/install-port.ts.
+    if (!port) {
+      const uid = process.getuid?.();
+      const folder = windows ? path.win32.resolve(portDir).toLowerCase() : path.resolve(portDir);
+      const offset = uid === undefined
+        ? require("node:crypto").createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100
+        : ((uid % 100) + 100) % 100;
+      port = 37700 + offset;
+    }
+  }
+  // The database follows the data directory: keep in step with src/shared/data-dir.ts.
+  const configured = readSettings(defaultDir)?.CLAUDE_MEM_DATA_DIR;
+  const dataDir = expandHome(process.env.CLAUDE_MEM_DATA_DIR || (typeof configured === "string" && configured) || defaultDir);
+  const database = isAbsolute(dataDir) ? path.resolve(dataDir, "claude-mem.db") : "-";
+  process.stdout.write(String(port) + "\n" + database);
+')"
+WORKER_PORT="${TIMELINE_INSTALL%%$'\n'*}"
+TIMELINE_DB_PATH="${TIMELINE_INSTALL#*$'\n'}"
 ```
 
-This checks `CLAUDE_MEM_WORKER_PORT` in the environment, then `settings.json` in the data directory. The default matches the worker: a port based on the user ID where available, or on the data directory on Windows. Required for multi-account setups (#2101) and any user who has overridden the default port (#2103).
+The worker port comes from `CLAUDE_MEM_WORKER_PORT`, then `settings.json` in `CLAUDE_MEM_DATA_DIR` or `~/.claude-mem` (where the worker reads it), then the default worker-port calculation. The database comes from the data directory: `CLAUDE_MEM_DATA_DIR`, then the redirect in `~/.claude-mem/settings.json`, then `~/.claude-mem`. The database path is absolute so the report agent does not have to resolve it again in another working directory. If the data directory is relative, `TIMELINE_DB_PATH` is `-`: skip Token Economics. If `WORKER_PORT` is empty (a relative `CLAUDE_MEM_DATA_DIR` and no `CLAUDE_MEM_WORKER_PORT`), ask for the active worker port before fetching the timeline; do not guess another installation.
 
 ## Workflow
 
@@ -111,14 +127,14 @@ Wait for user confirmation before continuing if the timeline exceeds 100K tokens
 
 ### Step 4: Analyze with a Subagent
 
-Deploy an Agent (using the Task tool) with the full timeline and the following analysis prompt. Pass the ENTIRE timeline as context to the agent. The agent should also be instructed to query the SQLite database at `~/.claude-mem/claude-mem.db` for the Token Economics section.
+Deploy an Agent (using the Task tool) with the full timeline and the following analysis prompt. Pass the ENTIRE timeline as context to the agent. For Token Economics, replace `[TIMELINE_DB_PATH]` in the prompt with the exact absolute path resolved above. If that path is `-` or that database is missing or unreadable, mark those metrics unavailable; do not fall back to another database.
 
 **Agent prompt:**
 
 ```
 You are a technical historian analyzing a software project's complete development timeline from claude-mem's persistent memory system. The timeline below contains every observation, session boundary, and summary recorded across the project's entire history.
 
-You also have access to the claude-mem SQLite database at ~/.claude-mem/claude-mem.db. Use it to run queries for the Token Economics & Memory ROI section. The database has an "observations" table with columns: id, memory_session_id, project, text, type, title, subtitle, facts, narrative, concepts, files_read, files_modified, prompt_number, discovery_tokens, created_at, created_at_epoch, content_hash, generated_by_model, relevance_count, merged_into_project, agent_type, agent_id, metadata.
+The SQLite database for this report is [TIMELINE_DB_PATH]. Use it to run queries for the Token Economics & Memory ROI section. The database has an "observations" table with columns: id, memory_session_id, project, text, type, title, subtitle, facts, narrative, concepts, files_read, files_modified, prompt_number, discovery_tokens, created_at, created_at_epoch, content_hash, generated_by_model, relevance_count, merged_into_project, agent_type, agent_id, metadata.
 
 Write a comprehensive narrative report titled "Journey Into [PROJECT_NAME]" that covers:
 
@@ -139,7 +155,7 @@ Write a comprehensive narrative report titled "Journey Into [PROJECT_NAME]" that
 7. **Memory and Continuity** -- How did persistent memory (claude-mem itself, if applicable) affect the development process? Were there moments where recalled context from prior sessions saved significant time or prevented repeated mistakes?
 
 8. **Token Economics & Memory ROI** -- Quantitative analysis of how memory recall saved work:
-   - Query the database directly for these metrics using `sqlite3 ~/.claude-mem/claude-mem.db`
+   - Query the database directly for these metrics using `sqlite3 -readonly "$TIMELINE_DB_PATH"`; set `TIMELINE_DB_PATH` to the supplied absolute path using shell-safe quoting before running the command
    - Count total discovery_tokens across all observations (the original cost of all work)
    - Count sessions that had context injection available (sessions after the first)
    - Calculate the compression ratio: average discovery_tokens vs average read_tokens per observation
@@ -223,7 +239,7 @@ Tell the user:
 ## Error Handling
 
 - **Empty timeline:** "No observations found for project 'X'. Check the project name with: `curl -s \"http://localhost:${WORKER_PORT}/api/search?query=*&limit=1\"`"
-- **Worker not running:** "The claude-mem worker is not responding on port ${WORKER_PORT}. Start it with your usual method or check `ps aux | grep worker-service`."
+- **Worker not running:** "The claude-mem worker is not responding on port ${WORKER_PORT}. Run `npx claude-mem doctor` in the same environment to check the worker, then start it via your usual method if it is stopped."
 - **Timeline too large:** For projects with 50,000+ observations, the timeline may exceed context limits. Suggest using date range filtering: `curl -s "http://localhost:${WORKER_PORT}/api/context/inject?project=X&full=true"` -- the current endpoint returns all observations; for extremely large projects, the user may want to analyze in time-windowed segments.
 
 ## Example

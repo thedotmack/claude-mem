@@ -242,10 +242,7 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
     )
   }
   const agentNames = withPrompts.map((agent) => agent.label)
-  const agentsJoined = locale === 'zh-CN'
-    ? (agentNames.length < 2 ? agentNames.join('') : `${agentNames.slice(0, -1).join('、')} 和 ${agentNames[agentNames.length - 1]}`)
-    : locale === 'ko' || locale === 'fr' ? new Intl.ListFormat(locale, { type: 'conjunction' }).format(agentNames)
-    : joinNames(agentNames)
+  const agentsJoined = joinNames(agentNames, locale)
 
   const leadText = promptCount > 0
     ? interpolate(t('{count} messages from {agents}'), {

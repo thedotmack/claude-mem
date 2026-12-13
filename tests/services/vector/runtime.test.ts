@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ensureVectorRuntime, vectorRuntimeDir } from '../../../src/services/vector/runtime.js';
 import { VECTOR_RUNTIME_LOCKFILE } from '../../../src/services/vector/runtime-lockfile.js';
-import lock from '../../../package-lock.json';
+
+const TRANSFORMERS_VERSION = VECTOR_RUNTIME_LOCKFILE.match(/"@huggingface\/transformers@([^"]+)"/)![1];
 
 let dir: string;
 let root: string;
@@ -18,7 +19,7 @@ it('places the runtime under the worker data directory', () => {
 function installTopLevelPackages(target: string) {
   const manifest = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
   expect(manifest.dependencies['@huggingface/transformers'])
-    .toBe(lock.packages['node_modules/@huggingface/transformers'].version);
+    .toBe(TRANSFORMERS_VERSION);
   expect(manifest.dependencies['onnxruntime-node']).toBe('1.23.2');
   for (const [name, version] of Object.entries(manifest.dependencies)) {
     const pkg = join(target, 'node_modules', name);
@@ -86,7 +87,7 @@ it('keeps the runtime from the process that already holds the publication lock',
   const winner = join(root, 'winner');
   mkdirSync(winner);
   writeFileSync(join(winner, 'package.json'), JSON.stringify({
-    dependencies: { '@huggingface/transformers': lock.packages['node_modules/@huggingface/transformers'].version, 'onnxruntime-node': '1.23.2' },
+    dependencies: { '@huggingface/transformers': TRANSFORMERS_VERSION, 'onnxruntime-node': '1.23.2' },
   }));
   installTopLevelPackages(winner);
   writeFileSync(join(winner, 'other-installer'), '');

@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { installScriptedClaudeSdk, createScriptedSession, settle, withTimeout } from '../fixtures/worker/scripted-claude-sdk.js';
+import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
+import { paidSendBudgetForClaimedBatch } from '../../src/services/worker/paid-send-budget.js';
 import * as observerHealth from '../../src/shared/observer-health.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -50,16 +52,17 @@ function createSession(sessionDbId = SESSION_ID): ActiveSession {
 }
 
 function createHarness(backlog: number) {
+  const storeObservations = mock(() => ({ observationIds: [1], summaryId: null, createdAtEpoch: Date.now() }));
   const dbManager = {
     getSessionById: () => ({ project: 'observer-project', memory_session_id: null }),
     getSessionStore: () => ({
+      db: sessionDbWithoutMedia(),
       ensureMemorySessionIdRegistered: (_id: number, memoryId: string) => memoryId,
       updateMemorySessionId: () => {},
-      storeObservations: () => ({ observationIds: [1], summaryId: null, createdAtEpoch: Date.now() }),
+      storeObservations,
       linkToolUsesToObservation: () => 0,
       markCommittedToolUses: () => {},
     }),
-    getChromaSync: () => null,
     getCloudSync: () => null,
   };
   const sessionManager = new SessionManager(dbManager as never);
@@ -84,6 +87,7 @@ function createHarness(backlog: number) {
     session,
     sessionManager,
     provider,
+    storeObservations,
     pending: () => buffer.getPendingCount(SESSION_ID),
     /** The real post-exit decision on the reason the run left behind. */
     exit: async () => {
@@ -147,23 +151,27 @@ describe('work preservation — a failed result frame', () => {
     await withTimeout(run, 'startSession after abort');
   });
 
-  it('a second failure for the same batch ends the generation on a reason that preserves it', async () => {
+  it('a second failure for the same batch is reported, not sent a third time, and the next one goes out', async () => {
     const h = createHarness(2);
     liveSessions.push(h.session);
+    const recordFailure = spyOn(observerHealth, 'recordObserverFailure').mockImplementation(() => {});
     const { run } = await claimFirstObservation(h);
 
     sdk().failTurn();
     await sdk().until(() => sdk().prompts.length >= 3, 're-sent observation');
-    sdk().failTurn();
-    await withTimeout(run, 'startSession after second failure');
+    try {
+      sdk().failTurn();
+      await sdk().until(() => sdk().prompts.length >= 4, 'next observation');
+      expect(sdk().prompts[3]).toContain('step 1');
+      expect(sdk().prompts[3]).not.toContain('step 0');
+      expect(recordFailure).toHaveBeenCalledTimes(1);
+      expect(h.pending()).toBe(1);
+    } finally {
+      recordFailure.mockRestore();
+    }
 
-    expect(h.session.abortController.signal.aborted).toBe(true);
-    expect(PRESERVED_ABORT_CATEGORIES.has(abortCategoryOf(h.session.abortReason))).toBe(true);
-    expect(h.session.claimedMessageIds).toEqual([]);
-    expect(h.pending()).toBe(2);
-
-    const outcome = await h.exit();
-    expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 2 });
+    h.session.abortController.abort();
+    await withTimeout(run, 'startSession after abort');
   });
 
   it('on the init turn leaves the unclaimed backlog intact and still sends it', async () => {
@@ -186,6 +194,96 @@ describe('work preservation — a failed result frame', () => {
 });
 
 describe('work preservation — the SDK stream ends or breaks', () => {
+  it('parks the batch after two ambiguous SDK exits and leaves fresh work sendable', async () => {
+    const h = createHarness(2);
+    liveSessions.push(h.session);
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const previous = sdkFixture.currentSdk;
+      const run = h.provider.startSession(h.session);
+      const stream = await sdkStarted(previous);
+      await stream.until(() => stream.prompts.length === 1, 'combined observation');
+      expect(stream.prompts[0]).toContain('step 0');
+      if (attempt === 0) {
+        stream.end();
+        await withTimeout(run, 'EOF');
+      } else {
+        stream.fail(new Error('socket exploded'));
+        await expect(withTimeout(run, 'broken stream')).rejects.toThrow('socket exploded');
+      }
+      await h.exit();
+    }
+    expect(h.pending()).toBe(1);
+    expect(h.sessionManager.getMessageBuffer().getParkedMessages(SESSION_ID)).toHaveLength(1);
+    const next = h.sessionManager.getMessageBuffer().claimNextMatching(SESSION_ID, () => true);
+    expect(next?.tool_input).toEqual({ command: 'step 1' });
+  });
+
+  it.each(['assistant text', 'error result'])('keeps the last paid send after a 429 in %s', async (frame) => {
+    const h = createHarness(1);
+    liveSessions.push(h.session);
+    process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+    const start = async () => {
+      h.session.abortController = new AbortController();
+      h.session.abortReason = null;
+      const previous = sdkFixture.currentSdk;
+      const run = h.provider.startSession(h.session);
+      const stream = await sdkStarted(previous);
+      await stream.until(() => stream.prompts.length === 1, 'queued observation');
+      expect(stream.prompts[0]).toContain('step 0');
+      return { run, stream };
+    };
+
+    const first = await start();
+    first.stream.end();
+    await withTimeout(first.run, 'ambiguous EOF');
+    await h.exit();
+    const budget = h.session.paidSendBudget!;
+    expect(budget.spentPaidSends).toBe(1);
+
+    const retry = await start();
+    const refusal = 'API Error: 429 Too Many Requests';
+    if (frame === 'assistant text') retry.stream.answer(refusal);
+    else retry.stream.result({ subtype: 'error_during_execution', is_error: true, errors: [refusal] });
+    await withTimeout(retry.run, 'throttle');
+    await h.exit();
+    expect(h.session.pausedReason).toBe('rate_limit');
+    expect(h.session.paidSendBudget).toBe(budget);
+    expect(budget.spentPaidSends).toBe(1);
+
+    // The next admitted generation can still send the same batch. A real
+    // answer quoting the error spends the last send exactly once.
+    const admitted = await start();
+    admitted.stream.answer(`<skip_summary reason="${refusal}" />`);
+    await admitted.stream.until(() => h.pending() === 0, 'confirmed observation');
+    h.session.abortController.abort();
+    await withTimeout(admitted.run, 'abort after confirmation');
+    expect(budget.spentPaidSends).toBe(2);
+  });
+
+  it('skips an exhausted provider batch before Claude can send it on fallback', async () => {
+    const h = createHarness(2);
+    liveSessions.push(h.session);
+    const first = h.sessionManager.getMessageBuffer().claimNextMatching(SESSION_ID, () => true)!;
+    h.session.claimedMessageIds.push(first._persistentId);
+    const budget = paidSendBudgetForClaimedBatch(h.session)!;
+    budget.recordPaidSend();
+    budget.recordPaidSend();
+    await h.sessionManager.resetProcessingToPending(SESSION_ID);
+
+    const run = h.provider.startSession(h.session);
+    await sdkStarted();
+    await sdk().until(() => sdk().prompts.length === 1, 'init');
+    sdk().answer(SKIP_REPLY);
+    await sdk().until(() => sdk().prompts.length === 2, 'fresh observation');
+    expect(sdk().prompts[1]).toContain('step 1');
+    expect(sdk().prompts[1]).not.toContain('step 0');
+    h.session.abortController.abort();
+    await withTimeout(run, 'abort after fallback');
+  });
+
   it('clean EOF mid-batch releases the claim and leaves the session for the next generation', async () => {
     const h = createHarness(1);
     liveSessions.push(h.session);
@@ -304,6 +402,7 @@ describe('work preservation — the SDK stream ends or breaks', () => {
     await sdk().until(() => sdk().inputFinished, 'generator released after init EOF');
 
     expect(sdk().prompts.length).toBe(1);
+    expect(h.session.paidSendBudget).toBeUndefined();
     expect(h.pending()).toBe(1);
     const outcome = await h.exit();
     expect(outcome).toEqual({ finalized: 0, sessionKept: true, pending: 1 });
@@ -389,6 +488,38 @@ describe('work preservation — ordering and durable state', () => {
     }
   });
 
+  it('continues the live turn on allowed extra usage and stops when Claude withdraws it', async () => {
+    const previousSetting = process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE;
+    const previousWindow = globalRateLimitStore.get('five_hour');
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    try {
+      const h = createHarness(2);
+      liveSessions.push(h.session);
+      const { run } = await claimFirstObservation(h);
+      h.session.memorySessionId = 'extra-usage-session';
+      sdk().frame({
+        type: 'rate_limit_event',
+        rate_limit_info: { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' },
+      });
+      sdk().answer('<observation><type>discovery</type><title>Stored on extra usage</title><narrative>The check passed.</narrative></observation>');
+      await sdk().until(() => sdk().prompts.length === 3, 'next observation on extra usage');
+      expect(h.storeObservations).toHaveBeenCalledTimes(1);
+      expect(sdk().prompts[2]).toContain('step 1');
+      sdk().frame({
+        type: 'rate_limit_event',
+        rate_limit_info: { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'rejected' },
+      });
+      await withTimeout(run, 'stop after extra usage refusal');
+      expect(h.session.abortReason).toBe('quota:five_hour:quota_exhausted');
+      expect((await h.exit()).pending).toBe(0);
+      expect(h.storeObservations).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousSetting === undefined) delete process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE;
+      else process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = previousSetting;
+      globalRateLimitStore.restoreForTesting('five_hour', previousWindow);
+    }
+  });
+
   // #5182: an account without extra usage (or with the overage-included bucket
   // spent) gets a rejected overage bucket on responses the provider serves. The
   // CLI emits that rate_limit_event after the turn's text frame.
@@ -471,7 +602,6 @@ describe('work preservation — ordering and durable state', () => {
       const dbManager = {
         getSessionById: () => store.getSessionById(sessionDbId),
         getSessionStore: () => store,
-        getChromaSync: () => null,
         getCloudSync: () => null,
       };
       const sessionManager = new SessionManager(dbManager as never);
@@ -565,7 +695,6 @@ describe('work preservation — a generator that throws, seen from the runner', 
         linkToolUsesToObservation: () => 0,
         markCommittedToolUses: () => {},
       }),
-      getChromaSync: () => null,
       getCloudSync: () => null,
     };
     const sessionManager = new SessionManager(dbManager as never);

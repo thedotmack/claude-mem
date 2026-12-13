@@ -9,7 +9,7 @@ import { parseJsonWithBom, stripUtf8Bom, writeJsonFileAtomic } from './atomic-js
 import { isOpenRouterApiUrl } from './openrouter-base-url.js';
 import { settingsTarget, withoutStaleRootCopies } from './settings-document.js';
 import { expandHome } from './expand-home.js';
-import { getDefaultServerPort, getDefaultWorkerPort } from './install-port.js';
+import { getDefaultServerPort, getDefaultWorkerPort, parseWorkerPortValue } from './install-port.js';
 
 // A fresh settings.json seeds the Telegram default (see loadFromFile), and
 // persisted values then win over DEFAULTS. So any install created after the
@@ -73,13 +73,21 @@ export function coercePersistedSettingValue(value: unknown): unknown {
 // newest model of that tier, because each new Anthropic release is cheaper or
 // better at the same price. Older installs had `claude-haiku-4-5-20251001`
 // written into settings.json by the default or the installer; rewrite exactly
-// those shipped ids to the alias. A gateway install is left alone, since a custom
+// those shipped ids to the alias. Before Haiku, the shipped default was
+// `claude-sonnet-4-5` (until b81281fd6) and then `claude-sonnet-4-6` (until
+// 9e2973059); the API now rejects both, so every observer call failed with
+// model_unavailable (#6927). Those move to the Sonnet alias, keeping the tier
+// the install had. A gateway install is left alone, since a custom
 // endpoint serves its own model names: either the saved auth method says gateway,
 // or the claude-mem .env next to settings.json sets ANTHROPIC_BASE_URL (how the
 // installer detects one; such installs often never save the auth method).
 const PINNED_SHIPPED_HAIKU_MODELS: ReadonlySet<string> = new Set([
   'claude-haiku-4-5-20251001',
   'claude-haiku-4-5',
+]);
+const PINNED_SHIPPED_SONNET_MODELS: ReadonlySet<string> = new Set([
+  'claude-sonnet-4-5',
+  'claude-sonnet-4-6',
 ]);
 
 function envFileSetsAnthropicBaseUrl(settingsPath: string): boolean {
@@ -95,15 +103,19 @@ function envFileSetsAnthropicBaseUrl(settingsPath: string): boolean {
   }
 }
 
-function hasPinnedShippedHaiku(flatSettings: Record<string, any>, settingsPath: string): boolean {
+/** The alias a shipped pinned Claude model moves to, or null to leave the model alone. */
+function aliasForPinnedShippedModel(flatSettings: Record<string, any>, settingsPath: string): 'haiku' | 'sonnet' | null {
   const model = flatSettings.CLAUDE_MEM_MODEL;
-  if (typeof model !== 'string' || !PINNED_SHIPPED_HAIKU_MODELS.has(model.trim())) {
-    return false;
-  }
+  if (typeof model !== 'string') return null;
+  const trimmed = model.trim();
+  const alias = PINNED_SHIPPED_HAIKU_MODELS.has(trimmed) ? 'haiku'
+    : PINNED_SHIPPED_SONNET_MODELS.has(trimmed) ? 'sonnet'
+    : null;
+  if (alias === null) return null;
   const authMethod = typeof flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD === 'string'
     ? flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD.trim()
     : '';
-  return authMethod !== 'gateway' && !envFileSetsAnthropicBaseUrl(settingsPath);
+  return authMethod !== 'gateway' && !envFileSetsAnthropicBaseUrl(settingsPath) ? alias : null;
 }
 
 function hasRetiredOpenRouterDefault(flatSettings: Record<string, any>): boolean {
@@ -249,6 +261,8 @@ function migratedCloudSyncHubUrl(raw: unknown): string | null {
 
 export interface SettingsDefaults {
   CLAUDE_MEM_SKILLS_DISABLED: string;
+  CLAUDE_MEM_HOOKS_MODULE_DISABLED: string;
+  CLAUDE_MEM_LAUNCHER: string;
   CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: string;
   CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: string;
   CLAUDE_MEM_MEMORY_WATCH_ROOTS: string;
@@ -278,6 +292,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_PROVIDER: string;
   CLAUDE_MEM_PROVIDER_BY_SOURCE: string;          // JSON object mapping a platform source to a provider, e.g. {"codex":"codex"}; empty = off, global provider for every source
   CLAUDE_MEM_OBSERVER_ENABLED: string;
+  /** 'session' bills each observed session to its own CLAUDE_CONFIG_DIR account; '' keeps one worker-wide account. */
+  CLAUDE_MEM_OBSERVER_ACCOUNT: string;
   CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: string;
   CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: string;
   CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: string;
@@ -302,6 +318,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENROUTER_APP_NAME: string;
   CLAUDE_MEM_OPENROUTER_EXTRA_BODY: string;
   CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: string;
+  CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_OPENAI_COMPAT_PRESET: string;
   CLAUDE_MEM_OPENAI_COMPAT_API_KEY: string;
   CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: string;
@@ -314,11 +331,24 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: string;
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: string;
   CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: string;
+  CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: string;
   CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: string;
+  // Opt-in pre-work failover for openai-compatible (file/env only; '' = off).
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: string;
+  // Declarative named profiles registry and role selectors (file/env only; '' = off).
+  CLAUDE_MEM_OPENAI_COMPAT_PROFILES: string;
+  CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: string;
   // Quota fallback. Both empty (the default) = off: dispatch is unchanged.
   CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: string;
   CLAUDE_MEM_QUOTA_FALLBACK_MODEL: string;
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: string;
+  CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: string;
   // Quota guard: per-window utilization (0–1) at which a subscription observer stops (#4230).
   CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: string;
   CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: string;
@@ -348,10 +378,13 @@ export interface SettingsDefaults {
   CLAUDE_MEM_WELCOME_HINT_ENABLED: string;
   CLAUDE_MEM_WORK_STATE_ENABLED: string;
   CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: string;  // 'true' = advertise the grouped `items` form of work_state_write
+  CLAUDE_MEM_COMPACTION_NOTE_ENABLED: string;  // opt-in: quote this thread's prompts above the timeline after a compaction
+  CLAUDE_MEM_ENRICH_ALL_TOOLS: string;  // 'true' = extend error enrichment to third-party OpenCode tools
   CLAUDE_MEM_AUTO_CLEAR_ENABLED: string;
   CLAUDE_MEM_AUTO_CLEAR_PERCENT: string;
   CLAUDE_MEM_FILE_READ_GATE_ENABLED: string;
   CLAUDE_MEM_LINE_ANCHORS_ENABLED: string;
+  CLAUDE_MEM_PI_TOOL_HINT_ENABLED: string;
   CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: string;
   CLAUDE_MEM_FOLDER_USE_LOCAL_MD: string;  
   CLAUDE_MEM_TRANSCRIPTS_ENABLED: string;  
@@ -380,6 +413,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: string;
+  CLAUDE_MEM_RULES_INJECT_MODE: string;
+  CLAUDE_MEM_RULES_STATIC_MAX_CHARS: string;
   CLAUDE_MEM_TIER_ROUTING_ENABLED: string;
   CLAUDE_MEM_TIER_SIMPLE_MODEL: string;
   CLAUDE_MEM_TIER_SUMMARY_MODEL: string;
@@ -469,6 +504,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_WORK_VIEW_SHARED_STATE: string;
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: string;
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: string;
+  CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: string;
+  CLAUDE_MEM_DREX_API_KEY: string;
+  CLAUDE_MEM_DREX_MODEL: string;
+  CLAUDE_MEM_DREX_BASE_URL: string;
   CLAUDE_MEM_WORK_VIEW_AGENT: string;
   CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: string;
   CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: string;
@@ -503,6 +542,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_NOTION_TOKEN: string;
   CLAUDE_MEM_NOTION_DATABASE_ID: string;
   CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: string;
+  CLAUDE_MEM_HINDSIGHT_ENABLED: string;
+  CLAUDE_MEM_HINDSIGHT_URL: string;
+  CLAUDE_MEM_HINDSIGHT_API_KEY: string;
+  CLAUDE_MEM_HINDSIGHT_BANK_ID: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -545,6 +588,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_DEDUP_MAX_SCAN: string;               // cap Tier-1 candidate scan per insert (logged when hit)
   CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: string;      // dedup-scan safety valve: skip a project larger than this (avoids OOM)
   CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: string; // opt-in raw-tool full-text index; applied on worker restart
+  CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: string; // opt-in preview of Bash results Claude Code saved to a file; adds its hook to the installed hooks.json only while 'true'
   CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: string;     // 0 = keep tool_uses forever; N = at worker start, drop rows older than N days that are linked to an observation
   CLAUDE_MEM_LOG_RETENTION_DAYS: string;           // 0 = keep daily logs forever; N = the worker deletes claude-mem-YYYY-MM-DD.log files older than N days, 5 min after start and daily
   CLAUDE_MEM_WORKER_AUTOSTART: string;
@@ -560,6 +604,11 @@ export interface SettingsDefaults {
 export class SettingsDefaultsManager {
   private static readonly DEFAULTS: SettingsDefaults = {
     CLAUDE_MEM_SKILLS_DISABLED: '',
+    // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
+    CLAUDE_MEM_HOOKS_MODULE_DISABLED: 'false',
+    // auto | compiled | node: what the installed hooks.json runs (hooks-launcher-selection.ts).
+    // File/env only, never settings-schema.ts: it decides what Claude Code executes.
+    CLAUDE_MEM_LAUNCHER: 'auto',
     CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: 'true',
     CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'true',
     // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -606,6 +655,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PROVIDER: 'claude',
     CLAUDE_MEM_PROVIDER_BY_SOURCE: '',
     CLAUDE_MEM_OBSERVER_ENABLED: 'true',  // 'false' disables new observation and session-summary capture calls
+    CLAUDE_MEM_OBSERVER_ACCOUNT: '', // '' = one worker-wide Claude account; 'session' = each session's own CLAUDE_CONFIG_DIR account
     // Image capture is on: the viewer's "Keep images" switch turns it off.
     // No total local cap, by the owner's call (2026-11-05): each image is
     // bounded (MEDIA_LIMITS in media-contract.ts: 3 MiB canonical, 256 KiB
@@ -645,6 +695,7 @@ export class SettingsDefaultsManager {
     // Settings file or env only (never the HTTP settings API); never sent to the cmem gateway.
     CLAUDE_MEM_OPENROUTER_EXTRA_BODY: '',
     CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: '',  // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+    CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
     CLAUDE_MEM_OPENAI_COMPAT_PRESET: '',  // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEY: '',  // Key for the openai-compatible provider. Never shares the OpenRouter key or its attribution headers.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: '',  // Optional extra keys (newline/comma separated) for the openai-compatible provider.
@@ -657,11 +708,22 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: '',
     CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: '',
     CLAUDE_MEM_OPENAI_COMPAT_REASONING: '',  // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
+    CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: '',
     CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per observer prompt (1-32); opt-in.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: '', // Opt-in ordered same-endpoint fallback models (comma/newline separated); file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: '', // Opt-in secondary openai-compatible preset; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: '', // Opt-in secondary openai-compatible base URL; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: '', // Opt-in secondary openai-compatible model id; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: '', // Opt-in secondary openai-compatible API key; never inherits primary key; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: '', // Opt-in secondary openai-compatible API key pool; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_PROFILES: '', // JSON map of named openai-compatible profiles (no raw credentials); file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: '', // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for primary endpoint; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: '', // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for secondary failover; file/env only.
     CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'claude',  // 'claude' (the Anthropic plan; '' means this too) | 'codex' (the local Codex CLI's ChatGPT login) | 'gemini' | 'openrouter' | 'openai-compatible' | 'off': where observer work goes while the selected provider cannot serve (spent allowance, rate limit or over capacity past its retries, outage, repeated unusable replies). Claude is used only when a Claude login or key exists; Codex only when a ChatGPT login exists. Values: QUOTA_FALLBACK_OPTIONS in src/ui/provider-options.ts
     CLAUDE_MEM_QUOTA_FALLBACK_MODEL: '',     // Claude model for a Claude fallback run; '' = CLAUDE_MEM_MODEL and tier routing. Ignored for other fallbacks (only ClaudeProvider reads modelOverride)
     CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: '', // '' (off) | 'subscription' | 'api-key': the Claude credential to run on while the primary one is held for quota. 'subscription': the Claude Code login, for a spent ANTHROPIC_API_KEY. 'api-key': ANTHROPIC_FALLBACK_API_KEY from .env, for a login that is spent or paused by the quota guard. Tried before CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER
-    CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: '0.95',          // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it
+    CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: 'false', // Opt-in: when Claude's current rate-limit event confirms extra usage, the subscription observer skips the included windows (five-hour, weekly); the overage window's threshold and refusal still apply
+    CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: '0.95',          // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it, unless CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE is on and Claude confirms extra usage
     CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: '0.93',
     CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: '0.93',
     CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: '0.92',
@@ -687,10 +749,13 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WELCOME_HINT_ENABLED: 'true',
     CLAUDE_MEM_WORK_STATE_ENABLED: 'true',  // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
     CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: 'false',  // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+    CLAUDE_MEM_COMPACTION_NOTE_ENABLED: 'false',  // opt-in: after a compaction, open the block with this thread's own prompts and the project's last recorded work state
+    CLAUDE_MEM_ENRICH_ALL_TOOLS: 'false',  // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
     CLAUDE_MEM_AUTO_CLEAR_ENABLED: 'false', // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
     CLAUDE_MEM_AUTO_CLEAR_PERCENT: '40',    // Context window use (1-95) that starts the auto-clear. 40: the maintainer's choice (raised from 33 on 2026-11-17); src/mods/auto-clear/settings.ts keeps the same value
     CLAUDE_MEM_FILE_READ_GATE_ENABLED: 'true',  // 'false' = never block a full-file Read; the file's observation timeline is still added as context
     CLAUDE_MEM_LINE_ANCHORS_ENABLED: 'false',  // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
+    CLAUDE_MEM_PI_TOOL_HINT_ENABLED: 'false',  // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
     CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: 'false',
     CLAUDE_MEM_FOLDER_USE_LOCAL_MD: 'false',  // When true, writes to CLAUDE.local.md instead of CLAUDE.md
     CLAUDE_MEM_TRANSCRIPTS_ENABLED: 'true',
@@ -726,6 +791,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
+    CLAUDE_MEM_RULES_INJECT_MODE: 'file',            // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
+    CLAUDE_MEM_RULES_STATIC_MAX_CHARS: '',           // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
     CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',         // Route observations to models by complexity
     CLAUDE_MEM_TIER_SIMPLE_MODEL: 'haiku', // Portable tier alias — works across Direct API, Bedrock, Vertex, Azure (see #1463)
     CLAUDE_MEM_TIER_SUMMARY_MODEL: '',                // Empty = use default model for summaries
@@ -802,6 +869,10 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_WORK_VIEW_SHARED_STATE: '', // Off until explicitly configured. A pinned 'false' remains an opt-out.
     CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: '', // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
     CLAUDE_MEM_WORK_VIEW_COPY_MODEL: '', // Optional model override for generated My Work copy; empty uses the selected provider's configured model
+    CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: '', // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
+    CLAUDE_MEM_DREX_API_KEY: '', // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+    CLAUDE_MEM_DREX_MODEL: 'drex-latest', // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
+    CLAUDE_MEM_DREX_BASE_URL: '', // Empty = https://console.nace.ai/v1
     CLAUDE_MEM_WORK_VIEW_AGENT: '', // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
     CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: '', // #5164 — model for every My Work refresh step on Claude Code (an alias like 'haiku'); empty keeps haiku/sonnet per step
     CLAUDE_MEM_WORK_VIEW_CODEX_MODEL: '',  // #5164 — same for Codex; empty keeps the per-step table
@@ -842,6 +913,15 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_NOTION_TOKEN: '',
     CLAUDE_MEM_NOTION_DATABASE_ID: '',
     CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: 'true',
+    // Optional Hindsight export: each new observation is retained into a
+    // Hindsight memory bank, where Epimetheus (the pi coding agent's memory
+    // extension) can recall it. Off by default; a no-op until the server URL
+    // and bank id are set. The API key is file/env only and masked on
+    // GET /api/settings.
+    CLAUDE_MEM_HINDSIGHT_ENABLED: 'false',
+    CLAUDE_MEM_HINDSIGHT_URL: 'http://localhost:8888',
+    CLAUDE_MEM_HINDSIGHT_API_KEY: '',
+    CLAUDE_MEM_HINDSIGHT_BANK_ID: 'claude-mem',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',
@@ -885,6 +965,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_DEDUP_MAX_SCAN: '2000',                  // per-insert candidate-scan cap (logged when exceeded)
     CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: '50000',        // dedup-scan skips a project with more rows than this (memory safety)
     CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: 'false',
+    CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: 'false',
     CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: '0',           // 0 = keep forever (default); N = purge linked tool_uses older than N days at worker start
     CLAUDE_MEM_LOG_RETENTION_DAYS: '30',                // 30 days of daily logs; 0 = keep forever. Today's and yesterday's files are always kept
     CLAUDE_MEM_WORKER_AUTOSTART: 'true',                    // 'false' = the worker is managed externally: hooks, the MCP server and `start` use a running worker but never launch, kill or recycle one.
@@ -902,13 +983,13 @@ export class SettingsDefaultsManager {
     return { ...this.DEFAULTS };
   }
 
-  private static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
+  static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
     const defaults = { ...this.DEFAULTS };
     const dataDir = dirname(settingsPath);
-    const workerPort = String(getDefaultWorkerPort(dataDir));
+    const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
     const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
     defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
     defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
     defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
     return defaults;
@@ -1076,11 +1157,12 @@ export class SettingsDefaultsManager {
         }
       }
 
-      if (hasPinnedShippedHaiku(flatSettings, settingsPath)) {
+      const pinnedModelAlias = aliasForPinnedShippedModel(flatSettings, settingsPath);
+      if (pinnedModelAlias !== null) {
         const pinnedModel = String(flatSettings.CLAUDE_MEM_MODEL).trim();
         flatSettings = {
           ...flatSettings,
-          CLAUDE_MEM_MODEL: this.DEFAULTS.CLAUDE_MEM_MODEL,
+          CLAUDE_MEM_MODEL: pinnedModelAlias,
         };
 
         if (!options.readOnly) {
@@ -1092,7 +1174,7 @@ export class SettingsDefaultsManager {
             );
             // stderr, never stdout — same JSON-on-stdout contract as above.
             warn(
-              `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${this.DEFAULTS.CLAUDE_MEM_MODEL}:`,
+              `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${pinnedModelAlias}:`,
               settingsPath,
             );
           } catch (error: unknown) {
@@ -1223,7 +1305,7 @@ export class SettingsDefaultsManager {
 
       if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
         flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' };
-        if (legacyDisabledVector && !options.readOnly && !existsSync(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+        if (!options.readOnly && !existsSync(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
           try {
             writeJsonFileAtomic(
               settingsPath,

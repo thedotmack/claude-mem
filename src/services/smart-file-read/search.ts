@@ -150,6 +150,11 @@ export async function searchCodebase(
   const queryLower = query.toLowerCase();
   const queryParts = queryLower.split(/[\s_\-./]+/).filter(p => p.length > 0);
 
+  // C++ scope resolution names the same owners that native inline declarations
+  // expose with dots. Tokenize it for symbol scoring, leaving literal path and
+  // signature searches unchanged.
+  const cppQueryParts = queryParts.flatMap(part => part.split("::")).filter(Boolean);
+
   // Retain paths for the whole walk, but keep only one bounded batch of source
   // text. Language groups preserve the native parser's existing tie order.
   const pathsByLanguage = new Map<string, string[]>();
@@ -211,6 +216,7 @@ export async function searchCodebase(
     const pathMatch = matchScore(relPath.toLowerCase(), queryParts);
     let fileHasMatch = pathMatch > 0;
     const fileSymbolMatches: SymbolMatch[] = [];
+    const symbolQueryParts = parsed.language === "cpp" ? cppQueryParts : queryParts;
 
     const checkSymbols = (symbols: typeof parsed.symbols, parent?: string) => {
       for (const sym of symbols) {
@@ -241,7 +247,7 @@ export async function searchCodebase(
         const ownNameScore = rubyQualifiedQuery
           ? (sym.kind === 'method' ? qualifiedRubyScore
             : matchScore(qualifiedName.toLowerCase(), [queryLower]))
-          : matchScore(sym.name.toLowerCase(), queryParts);
+          : matchScore(sym.name.toLowerCase(), symbolQueryParts);
         const nameScore = parsed.language === "go" && sym.kind === "method"
           ? scoreGoMethodName(qualifiedName.toLowerCase(), queryLower, queryParts)
           : ownNameScore || (qualifiedName.toLowerCase() === queryLower ? 10 : 0);
@@ -296,7 +302,8 @@ export async function searchCodebase(
 
   // Computed relevance first. Equal relevance falls back to the qualified
   // identity, so `Beta.run` keeps Beta's method ahead of `Alpha.run`.
-  const qualifiedRank = (symbol: SymbolMatch): number => matchScore(symbol.symbolName.toLowerCase(), queryParts);
+  const qualifiedRank = (symbol: SymbolMatch): number => matchScore(symbol.symbolName.toLowerCase(),
+    parsedFiles.get(symbol.filePath)?.language === "cpp" ? cppQueryParts : queryParts);
   matchingSymbols.sort((a, b) => (symbolScores.get(b)! - symbolScores.get(a)!) || (qualifiedRank(b) - qualifiedRank(a)));
 
   const trimmedSymbols = matchingSymbols.slice(0, maxResults);

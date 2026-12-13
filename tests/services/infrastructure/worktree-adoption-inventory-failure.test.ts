@@ -146,7 +146,7 @@ function buildFixture(): Fixture {
   const { root, worktree, submodule, nestedSubmodule } = repositories;
   const dataDirectory = mkdtempSync(path.join(root, 'data-'));
   tempRoot = dataDirectory;
-  writeFileSync(path.join(dataDirectory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+  writeFileSync(path.join(dataDirectory, 'settings.json'), JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
   const dbPath = path.join(dataDirectory, 'claude-mem.db');
   const store = new SessionStore(dbPath);
   const observations = {

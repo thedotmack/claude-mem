@@ -5,11 +5,12 @@
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
-import { redactForLog } from '../../utils/redaction.js';
+import { logSafeToolSummary } from '../../utils/tag-stripping.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -32,6 +33,8 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
   // Same pre-dispatch bound as the server path: image bodies survive for
   // worker-side capture unless they would push the event past the JSON cap.
   const bounded = boundObservationDispatch({ tool_input: input.toolInput, tool_response: input.toolResponse });
+  // #6996: only the opt-in changes the shape; undefined keeps the old payload.
+  const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
   spoolHookEvent('observation', {
     contentSessionId: input.sessionId,
     platformSource,
@@ -44,6 +47,7 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     agentId: input.agentId,
     agentType: input.agentType,
     toolUseId: input.toolUseId,
+    ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
     // The hook's own clock: this tool use is happening now.
     eventOccurredAtEpochMs: Date.now(),
   });
@@ -63,8 +67,9 @@ export const observationHandler: EventHandler = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
-    // A Bash command line or URL can carry a secret; logs get the redacted form.
-    const toolStr = redactForLog(logger.formatTool(toolName, scanMediaFields(toolInput, undefined, 'disabled').toolInput));
+    // A Bash command line or URL can carry a secret; logs get the log-safe
+    // form: redacted, then stripped of memory tags.
+    const toolStr = logSafeToolSummary(toolName, scanMediaFields(toolInput, undefined, 'disabled').toolInput);
 
     logger.dataIn('HOOK', `PostToolUse: ${toolStr}`, {});
 

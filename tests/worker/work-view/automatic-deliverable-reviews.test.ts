@@ -189,3 +189,28 @@ test('historical turn privacy applies when migrating an already recorded row', (
   expect(backfillDeliverableReviews(store, settings).changed).toBe(0);
   expect(snapshot().cards).toEqual([]);
 });
+
+test('a captured file rounds into the next unit instead of reading as 1024 KiB', () => {
+  const mib = 1024 * 1024;
+  // Rounding 1048575 bytes to whole KiB would print "1024 KiB", a name no unit ladder should reach
+  // while the very next byte prints "1.0 MiB". Each card is found by the file it names, so one
+  // card's size can never stand in for another's.
+  const sizes = new Map<string, number>();
+  for (const [name, bytes] of [
+    ['almost-a-mib.md', mib - 1],
+    ['exactly-a-mib.md', mib],
+    ['half-a-kib.md', 1536],
+    ['one-byte.md', 1],
+  ] as const) {
+    sizes.set(name, bytes);
+    admit([save(name, Buffer.alloc(bytes, 'a')).id]);
+  }
+  const cards = snapshot().cards;
+  const what = (name: string) => cards.find((card) => card.excerpt === name)?.what ?? '';
+  expect(what('almost-a-mib.md')).toContain('is 1.0 MiB and');
+  expect(what('exactly-a-mib.md')).toContain('is 1.0 MiB and');
+  expect(what('half-a-kib.md')).toContain('is 2 KiB and');
+  expect(what('one-byte.md')).toContain('is 1 byte and');
+  expect(cards.map((card) => card.what).filter((text) => text.includes('1024 KiB'))).toEqual([]);
+  expect(cards).toHaveLength(sizes.size);
+});

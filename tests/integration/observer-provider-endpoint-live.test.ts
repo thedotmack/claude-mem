@@ -238,7 +238,6 @@ function harness(opts: HarnessOptions = {}) {
   const db = {
     getSessionById: (sessionDbId: number) => store.getSessionById(sessionDbId),
     getSessionStore: () => store,
-    getChromaSync: () => null,
     getCloudSync: () => null,
   } as never;
   const iterators = new Map<number, () => AsyncGenerator<PendingMessageWithId>>();

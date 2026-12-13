@@ -23,7 +23,12 @@ it.each(['first', 'terminal'])('a rejected %s read counts the real outage before
     expect(steps[1].state.thresholdTripped).toBe(true);
     expect(steps[1].state.notifiedSessionIds).toEqual(['outage-1']);
     expect(steps[1].result.systemMessage).toContain('worker unreachable for 2 consecutive hooks');
-    expect(steps[1].result.hookSpecificOutput.additionalContext).toBe(mode === 'terminal' ? 'context from worker' : '');
+    // The agent gets the warning too, so it can carry out the restart the warning asks for.
+    const agentContext: string = steps[1].result.hookSpecificOutput.additionalContext;
+    expect(agentContext.startsWith(steps[1].result.systemMessage.split('\n')[0])).toBe(true);
+    expect(agentContext).toContain('(Assistant: restart the worker yourself right now');
+    if (mode === 'terminal') expect(agentContext.endsWith('\n\ncontext from worker')).toBe(true);
+    else expect(agentContext).not.toContain('context from worker');
   } finally {
     if (child.exitCode === null) child.kill();
     await child.exited;

@@ -6,31 +6,26 @@ import {
   isCategoryRequested,
   ObservationSearchResult,
   SessionSummarySearchResult,
-  RankedSearchResults
+  UserPromptSearchResult
 } from '../types.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
+import type { ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import { logger } from '../../../../utils/logger.js';
 
+export type KeywordSearchReader = Pick<ContextReadWorkerClient, 'searchObservations' | 'searchSessions' | 'searchUserPrompts'>;
+
 export class SQLiteSearchStrategy {
-  constructor(private sessionSearch: SessionSearch) {}
+  constructor(private sessionSearch: SessionSearch, private keywordReader: KeywordSearchReader | null = null) {}
 
   async search(options: StrategySearchOptions): Promise<StrategySearchResult> {
-    return this.read(options);
-  }
-
-  searchRanks(options: StrategySearchOptions): RankedSearchResults {
-    return this.read(options, 'rank').results;
-  }
-
-  private read(options: StrategySearchOptions): StrategySearchResult;
-  private read(options: StrategySearchOptions, projection: 'rank'): StrategySearchResult<RankedSearchResults>;
-  private read(options: StrategySearchOptions, projection?: 'rank'): StrategySearchResult<RankedSearchResults> {
     const {
       query,
       searchType = 'all',
       obsType,
       concepts,
       files,
+      hasToolError,
+      viewerSearch,
       limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
       offset = 0,
       project,
@@ -41,10 +36,10 @@ export class SQLiteSearchStrategy {
     } = options;
 
     const searchObservations = isCategoryRequested(searchType, 'observations');
-    const searchSessions = isCategoryRequested(searchType, 'sessions');
-    const searchPrompts = isCategoryRequested(searchType, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(projection && { projection }) };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(viewerSearch && { viewerSearch }) };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,
@@ -53,18 +48,12 @@ export class SQLiteSearchStrategy {
       hasProject: !!project
     });
 
+    const obsOptions = searchObservations ? {
+      ...baseOptions, type: obsType, concepts, ...(hasToolError === true ? { hasToolError: true } : {}),
+    } : null;
+
     try {
-      return {
-        results: {
-          observations: searchObservations ? this.sessionSearch.searchObservations(
-            query, { ...baseOptions, type: obsType, concepts },
-          ) : [],
-          sessions: searchSessions ? this.sessionSearch.searchSessions(query, baseOptions) : [],
-          prompts: searchPrompts ? this.sessionSearch.searchUserPrompts(query, baseOptions) : [],
-        },
-        usedVector: false,
-        strategy: 'sqlite',
-      };
+      return await this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
     } catch (error) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
       logger.error('WORKER', 'SQLiteSearchStrategy: Search failed', {}, errorObj);
@@ -72,11 +61,49 @@ export class SQLiteSearchStrategy {
     }
   }
 
+  private async executeSqliteSearch(
+    query: string | undefined,
+    obsOptions: Record<string, any> | null,
+    searchSessions: boolean,
+    searchPrompts: boolean,
+    baseOptions: Record<string, any>
+  ): Promise<StrategySearchResult> {
+    let observations: ObservationSearchResult[] = [];
+    let sessions: SessionSummarySearchResult[] = [];
+    let prompts: UserPromptSearchResult[] = [];
+
+    // Fusion and empty-category supplementation run beside a healthy search by
+    // meaning. Keep their potentially expensive keyword scans on the same
+    // reader used by SearchManager's keyword-only path.
+    const reader = this.keywordReader;
+    if (obsOptions) {
+      observations = reader ? await reader.searchObservations(query, obsOptions)
+        : this.sessionSearch.searchObservations(query, obsOptions);
+    }
+    if (searchSessions) {
+      sessions = reader ? await reader.searchSessions(query, baseOptions)
+        : this.sessionSearch.searchSessions(query, baseOptions);
+    }
+    if (searchPrompts) {
+      prompts = reader ? await reader.searchUserPrompts(query, baseOptions)
+        : this.sessionSearch.searchUserPrompts(query, baseOptions);
+    }
+
+    return {
+      results: { observations, sessions, prompts },
+      usedVector: false,
+      strategy: 'sqlite'
+    };
+  }
+
   findByFile(filePath: string, options: StrategySearchOptions): {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
-    const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy = 'date_desc', isFolder } = options;
-    return this.sessionSearch.findByFile(filePath, { limit, offset, project, projects, platformSource, dateRange, orderBy, isFolder });
+    const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy = 'date_desc', isFolder, hasToolError } = options;
+    return this.sessionSearch.findByFile(filePath, {
+      limit, offset, project, projects, platformSource, dateRange, orderBy, isFolder,
+      ...(hasToolError === true ? { hasToolError: true } : {}),
+    });
   }
 }

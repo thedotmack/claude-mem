@@ -44,6 +44,8 @@ export function applyDecisions(stored: Record<string, any> | null, decisions: un
 export interface RequestSuggestion { conversationKey: string; requestId: string; requestTitle: string; confidence: number; evidence: string; judge: string; at: string | null }
 export function openSuggestions(ledger: Record<string, any> | null | undefined): RequestSuggestion[];
 export function groupingInput(ledger: Record<string, any>, database: LedgerDatabase, options: { sinceEpoch: number; limit?: number; skip?: Set<string> | null }): GroupingInput;
+/** The read-only commands the My Work refresh job runs in its reader thread (#7003); every other command stays on the worker. */
+export const REFRESH_CLI_READ_COMMANDS: readonly string[];
 export function runCli(argv: string[], options?: {
   dir?: string; database?: LedgerDatabase | null; now?: number; print?: (value: any) => void;
   /** The worker's sync device id ('' when cloud sync never started); required by focus-input, record-focus, sub-focus-input, record-sub-focus and refresh-needs. */
@@ -119,9 +121,31 @@ export interface GroupingInput {
 }
 /** coerce: the refresh's one retry cuts what would be refused, naming each changed group or ignore entry in coercedFields. */
 export function validateGroupingAnswer<T>(answer: T, input: GroupingInput, options?: { coerce?: boolean; coercedFields?: Set<string> }): T;
-export interface StoryPreference { preference: string; kind: string; supportCount: number; quotes: Array<{ quote: string; at: string | null }> }
-export interface ValidatedStory { narrative: string; preferences: StoryPreference[] }
-export function validateStory(story: any): ValidatedStory;
+export interface StoryPreference {
+  preference: string;
+  when?: string;
+  scopeTier?: 'everywhere' | 'project' | 'situation';
+  scopeName?: string;
+  kind: string;
+  supportCount: number;
+  quotes: Array<{ quote: string; at: string | null }>;
+}
+export type PreferenceRule = Pick<StoryPreference, 'scopeTier' | 'scopeName'> & { when: string; then: string };
+export function preferenceRule(preference: Pick<StoryPreference, 'preference' | 'when' | 'scopeTier' | 'scopeName'>): PreferenceRule;
+/** A plain string denotes an unconditional everywhere dismissal. */
+export type DismissedRule = string | PreferenceRule;
+export interface ActiveRuleSummary {
+  ruleId: string;
+  scopeTier: 'everywhere' | 'project' | 'situation';
+  scopeName: string;
+  when: string;
+  then: string;
+  status: 'on' | 'off';
+}
+export interface ValidatedStory { mergeSuggestions?: Array<Omit<PreferenceRule, 'then'> & { left: string; right: string }>; narrative: string; preferences: StoryPreference[] }
+/** A story preference left out, with why. keptSaved: the suggestion already saved under these words stays. */
+export interface RefusedStoryPreference { preference: string; reason: string; keptSaved: boolean }
+export function validateStory(story: any, previousPreferences?: StoryPreference[], refused?: RefusedStoryPreference[]): ValidatedStory;
 export function trimStoryPreferences(story: any, coercedFields?: Set<string>, droppedPreferences?: Set<string>): any;
 export interface StoryPart { part: string; chars: number; words: number; budgetChars: number; budgetWords: number; overBudgetChars: number }
 export interface StoryInput {
@@ -129,13 +153,25 @@ export interface StoryInput {
   previousNarrativeChars: number; roomChars: number; condenseChars: number;
   previousParts: StoryPart[]; mergeOldestChapters: number;
   reviews: any[];
-  /** The words of each rule the owner rejected in My Rules: never proposed again, in any wording. */
-  dismissedRules: string[];
+  /** Rejections apply only within their saved scope and condition. */
+  dismissedRules: DismissedRule[];
+  /** Rules already active (on/off) in My Rules: do not paraphrase them into duplicate suggestions. */
+  activeRules: ActiveRuleSummary[];
+  /** Read-only summary of rules owner-goals already placed in story.json so request-progress avoids duplicating them. */
+  ownerGoalsRules: PreferenceRule[];
   previousStory: (Record<string, any> & { narrative: string; preferences: any[] }) | null;
 }
-export function storyInput(groups: number, reviews: any[], story: (Record<string, any> & { narrative: string; preferences?: any[]; writtenAt?: string }) | null, dismissedRules: string[]): StoryInput;
+export function storyInput(
+  groups: number,
+  reviews: any[],
+  story: (Record<string, any> & { narrative: string; preferences?: any[]; writtenAt?: string }) | null,
+  dismissedRules: DismissedRule[],
+  activeRules?: ActiveRuleSummary[],
+): StoryInput;
 /** The words of each rule the owner rejected in My Rules (a dismissed learned rule), as its saved row keeps them. */
-export function dismissedRuleStatements(database: LedgerDatabase, options?: { localDeviceId?: string }): string[];
+export function dismissedRuleStatements(database: LedgerDatabase, options?: { localDeviceId?: string }): DismissedRule[];
+/** Rules already active (on/off) in My Rules, so story and owner-goals avoid proposing near-duplicates. */
+export function activeRuleStatements(database: LedgerDatabase, options?: { localDeviceId?: string }): ActiveRuleSummary[];
 export function applyGroupDecisions(
   stored: Record<string, unknown>, decisions: { groups: Array<Record<string, unknown>>; ignored?: string[] },
   now?: number, options?: { projectOf?: Map<string, string>; getProjectRoot?: (project: unknown) => string | null },

@@ -39,7 +39,6 @@ describe('explicit memory note revisions', () => {
       getConnection: () => store.db,
       getSessionStore: () => store,
       getCloudSync: () => null,
-      getChromaSync: () => null,
     };
     try {
       const search = new SessionSearch(store.db);
@@ -62,7 +61,7 @@ describe('explicit memory note revisions', () => {
   it('keeps separate untitled notes whose first sixty characters coincide', () => {
     process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
     const store = new SessionStore(':memory:');
-    const manager = { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getSessionStore: () => store, getCloudSync: () => null };
     try {
       const prefix = 'This deployment has a deliberately shared introduction. '.padEnd(65, 'x');
       const first = saveMemory(manager as any, 'notes', { text: `${prefix} staging` });

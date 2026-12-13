@@ -86,9 +86,19 @@ const REQUEST_LIMITS = { embedQuery: 8, embedDocuments: 1 } satisfies Record<Emb
 
 export class EmbeddingHostError extends Error {
   override name = 'EmbeddingHostError';
+
+  /** `duringInference`: the model had loaded, so the text it was given may be what stopped the host. */
+  constructor(message: string, options: ErrorOptions & { duringInference?: boolean } = {}) {
+    super(message, options);
+    this.duringInference = options.duringInference === true;
+  }
+
+  readonly duringInference: boolean;
 }
 
 interface PendingEmbedding {
+  /** The host has loaded the model and begun this request. */
+  inferring?: boolean;
   timer?: ReturnType<typeof setTimeout>;
   resolve(result: HostResult): void;
   reject(error: Error): void;
@@ -128,6 +138,18 @@ export class EmbeddingService {
   unavailableReason(): string | undefined {
     this.expireFailure();
     return this.failure?.error.message;
+  }
+
+  /**
+   * Start a new host at once after one stopped during inference, so the indexer
+   * can find the document that stopped it. A failed install or model load keeps
+   * its LOAD_RETRY_MS wait: trying again at once would fail the same way.
+   */
+  retryAfterInferenceFailure(): boolean {
+    if (this.disposed || !this.failure?.error.duringInference) return false;
+    this.failure = undefined;
+    this.setState('standby');
+    return true;
   }
 
   private expireFailure(): EmbeddingHostError | undefined {
@@ -192,7 +214,7 @@ export class EmbeddingService {
       if (this.host !== host) throw this.failure?.error ?? new Error('Embedding service was disposed');
       const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
       return await new Promise((resolve, reject) => {
-        const pending = { resolve, reject };
+        const pending: PendingEmbedding = { resolve, reject };
         this.pending.set(request.id, pending);
         this.armProcessingDeadline(pending);
         try {
@@ -285,6 +307,7 @@ export class EmbeddingService {
     const pending = this.pending.get(reply.id);
     if (!pending) return;
     if (reply.type === 'processing') {
+      pending.inferring = true;
       this.armProcessingDeadline(pending);
       return;
     }
@@ -363,7 +386,9 @@ export class EmbeddingService {
   }
 
   private fail(cause: unknown): EmbeddingHostError {
-    const error = new EmbeddingHostError(cause instanceof Error ? cause.message : String(cause), { cause });
+    const error = new EmbeddingHostError(cause instanceof Error ? cause.message : String(cause), {
+      cause, duringInference: [...this.pending.values()].some(pending => pending.inferring),
+    });
     if (this.failure || this.disposed) return this.failure?.error ?? error;
     this.failure = { error, at: Date.now() };
     this.rejectPending(error);

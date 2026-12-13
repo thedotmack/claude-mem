@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { join, parse, resolve, sep } from 'node:path';
 
 function expandLeadingTilde(filePath: string): string {
   if (filePath === '~') return homedir();
@@ -31,6 +31,15 @@ export async function resolveWithinWorkspace(
   }
 
   const root = await realpath(resolve(workspaceCwd));
+  // A workspace at the filesystem root (/ or C:\) is no project: a stdio MCP
+  // server whose client launched it from / and sent no roots ends up here.
+  // Accepting it would let these tools read every file on the disk (#3861).
+  if (root === parse(root).root) {
+    throw new Error(
+      `MCP file tools are off because this MCP server's workspace is the filesystem root (${root}). ` +
+      'Start the MCP client from a project directory, or have it send MCP roots (or the X-Claude-Mem-Cwd header over HTTP).',
+    );
+  }
   const lexicallyResolved = resolve(root, expandLeadingTilde(filePath));
   let resolved: string;
   try {

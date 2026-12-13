@@ -2,7 +2,7 @@
 import { type Stats, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { parseJsonWithBom } from './atomic-json.js';
+import { parseJsonWithBom, writeTextFileAtomic } from './atomic-json.js';
 import { settingsTarget } from './settings-document-shape.js';
 import { resolveDataDir } from './data-dir.js';
 import { marketplaceDirectory, pluginsDirectory } from './claude-code-plugin-paths.js';
@@ -70,8 +70,11 @@ function regularFile(path: string): boolean {
   return true;
 }
 
-/** Only our installed cache versions and marketplace plugin are writable. */
-function checkInstalledRoot(pluginRoot: string): void {
+/**
+ * Only our installed cache versions and marketplace plugin are writable.
+ * `purpose` names the caller in the refusal (skill selection, hooks module selection).
+ */
+export function checkInstalledRoot(pluginRoot: string, purpose = 'Skill selection'): void {
   const root = resolve(pluginRoot);
   const cache = join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
   const marketplace = join(marketplaceDirectory(), 'plugin');
@@ -79,7 +82,7 @@ function checkInstalledRoot(pluginRoot: string): void {
   const inCache = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cacheVersion);
   const inMarketplace = relative(resolve(marketplace), root) === '';
   if (!inCache && !inMarketplace) {
-    throw new Error('Skill selection only modifies an installed claude-mem cache or marketplace plugin');
+    throw new Error(`${purpose} only modifies an installed claude-mem cache or marketplace plugin`);
   }
   if (!directory(root)) throw new Error('Installed plugin directory is missing');
   // Check every component below the config directory, not just the leaf. A
@@ -93,19 +96,38 @@ function checkInstalledRoot(pluginRoot: string): void {
     path = join(path, component);
     directory(path);
   }
-  if (realpathSync(root) !== realpathSync(join(realpathSync(config), inside))) {
+  if (realpathSync.native(root) !== realpathSync.native(join(realpathSync.native(config), inside))) {
     throw new Error('Installed plugin directory resolves outside its configured location');
   }
   directory(join(root, '.claude-plugin'));
   const manifestPath = join(root, '.claude-plugin', 'plugin.json');
   if (!regularFile(manifestPath) || parseJsonWithBom<{ name?: unknown }>(readFileSync(manifestPath, 'utf-8')).name !== 'claude-mem') {
-    throw new Error('Skill selection requires the claude-mem plugin manifest');
+    throw new Error(`${purpose} requires the claude-mem plugin manifest`);
   }
 }
 
 function skillExists(parent: string, name: string): boolean {
   const skill = join(parent, name);
   return directory(skill) && regularFile(join(skill, 'SKILL.md'));
+}
+
+const CODEX_ONBOARDING_SKILL = 'codex-setup';
+const CODEX_ONBOARDING_PATH = './skills/codex-setup/SKILL.md';
+
+function reconcileCodexOnboarding(pluginRoot: string, enabled: boolean): void {
+  const manifestDir = join(pluginRoot, '.codex-plugin');
+  if (!directory(manifestDir)) return;
+  const path = join(manifestDir, 'plugin.json');
+  if (!regularFile(path)) return;
+  const manifest = parseJsonWithBom<{ name?: unknown; extensions?: { 'com.openai'?: { onboardingSkill?: string } } }>(
+    readFileSync(path, 'utf8'),
+  );
+  const settings = manifest.name === 'claude-mem' ? manifest.extensions?.['com.openai'] : undefined;
+  if (!settings || (settings.onboardingSkill && settings.onboardingSkill !== CODEX_ONBOARDING_PATH)) return;
+  if (enabled === (settings.onboardingSkill === CODEX_ONBOARDING_PATH)) return;
+  if (enabled) settings.onboardingSkill = CODEX_ONBOARDING_PATH;
+  else delete settings.onboardingSkill;
+  writeTextFileAtomic(path, JSON.stringify(manifest, null, 2) + '\n');
 }
 
 /**
@@ -183,6 +205,10 @@ export function applyDisabledSkills(pluginRoot: string, disabled: ReadonlySet<st
         renameSync(savedPath, activePath);
         result.enabled.push(name);
       }
+    }
+    const onboardingActive = skillExists(skills, CODEX_ONBOARDING_SKILL);
+    if (names.has(CODEX_ONBOARDING_SKILL) || onboardingActive) {
+      reconcileCodexOnboarding(pluginRoot, onboardingActive);
     }
   } finally {
     rmdirSync(lock);

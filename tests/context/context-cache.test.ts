@@ -306,7 +306,7 @@ describe('ContextCacheService invalidation', () => {
     let deleteHandler: ((req: any, res: any) => void) | undefined;
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any,
       { broadcast: () => {} } as any,
       {} as any,
@@ -334,7 +334,7 @@ describe('ContextCacheService invalidation', () => {
     let deleteHandler: ((req: any, res: any) => void) | undefined;
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
       {} as any,
       { broadcast: () => {} } as any,
       {} as any,
@@ -897,7 +897,7 @@ describe('precomputed context end to end', () => {
         CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
         CLAUDE_MEM_WORKER_PORT: '1',
         CLAUDE_MEM_PROVIDER: 'codex',
-        CLAUDE_MEM_CHROMA_ENABLED: 'false',
+        CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'true',
         CLAUDE_MEM_CONTEXT_OBSERVATIONS: '80',
       }));

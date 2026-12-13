@@ -1,26 +1,26 @@
 import { SessionSearch } from '../../sqlite/SessionSearch.js';
 import { SessionStore } from '../../sqlite/SessionStore.js';
 import type { DocKind } from '../../vector/doc-kind.js';
-import { DEFAULT_SEMANTIC_PAGE_END, semanticPageCandidateCount, type VectorSearchHit, type VectorSearchSource } from './strategies/VectorSearchStrategy.js';
-import { SQLiteSearchStrategy } from './strategies/SQLiteSearchStrategy.js';
+import type { VectorSearchHit, VectorSearchSource } from './strategies/VectorSearchStrategy.js';
+import { SQLiteSearchStrategy, type KeywordSearchReader } from './strategies/SQLiteSearchStrategy.js';
 import { HybridSearchStrategy } from './strategies/HybridSearchStrategy.js';
 
 import type {
   StrategySearchOptions,
   StrategySearchResult,
   ObservationSearchResult,
-  RankedSearchResults,
   SearchResults,
   SearchCategory
 } from './types.js';
-import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested, vectorCandidateCount } from './types.js';
+import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested } from './types.js';
 import { MeaningSearchUnavailableError } from './errors.js';
-import { projectReadKeysFor } from './project-where-filter.js';
+import { projectReadKeysFor, requestedSearchProjects } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
-import { resolveDateBound } from '../../../shared/date-bounds.js';
 import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
+import { resolveDateBound } from '../../../shared/date-bounds.js';
 
 interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
@@ -28,37 +28,15 @@ interface NormalizedParams extends StrategySearchOptions {
   obsType?: string[];
 }
 
-type RankedVectorResult = StrategySearchResult<RankedSearchResults> & {
-  omittedLimitCounts?: Record<DocKind, number>;
-};
+// One SQL statement binds one parameter per id, and SQLite caps those.
+const HYDRATION_BATCH_SIZE = 500;
 
-const OMITTED_LIMIT_MAX_CANDIDATES = 1600;
-
-/** Apply Chroma's shared 100..1600 window to the local ranked documents. */
-function omittedLimitCounts(hits: VectorSearchHit[], results: RankedSearchResults, kinds: DocKind[]): Record<DocKind, number> {
-  const counts = { observation: 0, summary: 0, prompt: 0 };
-  const seen = { ...counts };
-  const prefix: VectorSearchHit[] = [];
-  for (const hit of hits) {
-    seen[hit.kind]++;
-    if (seen[hit.kind] <= OMITTED_LIMIT_MAX_CANDIDATES) prefix.push(hit);
+function hydrateInBatches<T>(ids: number[], read: (batch: number[]) => T[]): T[] {
+  const rows: T[] = [];
+  for (let start = 0; start < ids.length; start += HYDRATION_BATCH_SIZE) {
+    for (const row of read(ids.slice(start, start + HYDRATION_BATCH_SIZE))) rows.push(row);
   }
-  prefix.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
-  // Results keep hit order, so every id in prefix is within each list's first 1600 rows.
-  const accepted = {
-    observation: new Set(results.observations.map(row => row.id)),
-    summary: new Set(results.sessions.map(row => row.id)),
-    prompt: new Set(results.prompts.map(row => row.id)),
-  };
-  let start = 0;
-  for (let window = DEFAULT_SEMANTIC_PAGE_END; window <= OMITTED_LIMIT_MAX_CANDIDATES; window *= 2) {
-    for (; start < Math.min(window, prefix.length); start++) {
-      const { kind, id } = prefix[start];
-      if (accepted[kind].has(id)) counts[kind]++;
-    }
-    if (start === prefix.length || kinds.every(kind => counts[kind] >= DEFAULT_SEMANTIC_PAGE_END)) break;
-  }
-  return counts;
+  return rows;
 }
 
 function copyCategory<K extends SearchCategory>(
@@ -77,6 +55,7 @@ interface SearchRequestInput {
   obsType?: unknown;
   concepts?: unknown;
   files?: unknown;
+  hasToolError?: unknown;
 }
 
 function isPresent(value: unknown): boolean {
@@ -95,6 +74,7 @@ function isPresent(value: unknown): boolean {
 export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
   const hasDateRange = !!input.dateRange && (isPresent(input.dateRange.start) || isPresent(input.dateRange.end));
   const hasFilter = hasDateRange
+    || input.hasToolError === true
     || [input.project, input.platformSource, input.obsType, input.concepts, input.files].some(isPresent);
   if (!isPresent(input.query) && !hasFilter) {
     throw new AppError('Either query or filters required for search', 400, 'INVALID_SEARCH_REQUEST');
@@ -111,18 +91,21 @@ export class SearchOrchestrator {
     private vectorSearch: VectorSearchSource | null,
     /**
      * Implicit window, in milliseconds, that date-less semantic searches
-     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS). Corpus builds bypass it per request.
+     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS); 0 disables it. Corpus builds
+     * bypass it per request via `ignoreDefaultRecencyWindow`.
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
-    private maxDistance: number = Infinity
+    private maxDistance: number = Infinity,
+    keywordReader: KeywordSearchReader | null = null
   ) {
-    this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch);
+    this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch, keywordReader);
 
     if (vectorSearch) {
       this.hybridStrategy = new HybridSearchStrategy(vectorSearch, sessionStore, sessionSearch, maxDistance);
     }
   }
 
+  /** `unpaged` is for corpus builds: they need search by meaning, and fail rather than store keyword matches. */
   async search(args: any, { unpaged = false } = {}): Promise<StrategySearchResult> {
     const options = this.normalizeParams(args);
     assertSearchHasQueryOrFilter(options);
@@ -130,78 +113,106 @@ export class SearchOrchestrator {
     return await this.executeWithFallback(options, unpaged);
   }
 
-  /** Shared semantic candidate selection; callers retain their own fallback/formatting. */
-  async searchVector(options: StrategySearchOptions, settings?: { unpaged?: boolean }): Promise<StrategySearchResult>;
-  async searchVector(options: StrategySearchOptions, settings: { projection: 'rank'; unpaged?: boolean; keepSemanticWindow?: boolean }): Promise<RankedVectorResult>;
-  async searchVector(
-    options: StrategySearchOptions,
-    { unpaged = false, projection, keepSemanticWindow = false }: { unpaged?: boolean; projection?: 'rank'; keepSemanticWindow?: boolean } = {},
-  ): Promise<RankedVectorResult> {
+  /**
+   * Shared semantic candidate selection; callers retain their own fallback and formatting.
+   *
+   * The index ranks every row the request's filters admit, so the requested
+   * rows are exact and need no widening. In relevance order the first
+   * SEMANTIC_LEG_CANDIDATES rows of each kind are `results`, the fixed set that
+   * votes in the fusion, and the rows after them up to the page end are
+   * `semanticContinuation`, so a deeper page never reorders an earlier one. In
+   * date order the pool is sorted by date and paged; it doubles, as the Chroma
+   * search's did, so pages that share a pool never repeat or skip a row.
+   *
+   * Throws MeaningSearchUnavailableError when the index or the model cannot
+   * answer, or cannot answer before `deadlineMs`.
+   */
+  async searchVector(options: StrategySearchOptions, { deadlineMs }: { deadlineMs?: number } = {}): Promise<StrategySearchResult> {
     if (!this.vectorSearch) throw new MeaningSearchUnavailableError('Search by meaning is off');
     const {
-      query, searchType, obsType, concepts, files, project, projects, platformSource,
-      orderBy = 'date_desc', ignoreDefaultRecencyWindow,
+      query, searchType, obsType, concepts, files, hasToolError, viewerSearch = false,
+      project, projects, platformSource, orderBy = 'date_desc', ignoreDefaultRecencyWindow,
     } = options;
     const offset = Number(options.offset ?? 0);
-    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
+    const pageEnd = offset + Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    // The viewer lists a project's own rows; every other search also reads the projects merged into it.
+    const scopeProjects = viewerSearch ? requestedSearchProjects(project, projects)
+      : projectReadKeysFor(this.sessionStore, project, projects);
+    const scope = {
+      project, projects: scopeProjects.length > 0 ? scopeProjects : undefined, platformSource,
+      ...(viewerSearch && { viewerSearch: true }),
+    };
     const dateRange = options.dateRange ?? (!ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : undefined);
-    const sqlOptions = { project, projects: readKeys, platformSource, orderBy };
-    const observationFilters = { type: obsType, concepts, files };
-    const kinds = SEARCH_CATEGORIES.filter(category => isCategoryRequested(searchType, category))
+    const observationFilters = { type: obsType, concepts, files, ...(hasToolError === true && { hasToolError: true }) };
+    // Only observations carry tool-error evidence.
+    const kinds = SEARCH_CATEGORIES
+      .filter(category => isCategoryRequested(searchType, category) && (category === 'observations' || !hasToolError))
       .map(category => SEARCH_CATEGORY_KIND[category]);
+
     const allowedIds = new Map<DocKind, { has(id: number): boolean }>();
     for (const kind of kinds) {
-      const ids = this.sessionSearch.getVectorScopeIds(kind, { ...sqlOptions, dateRange, ...observationFilters });
+      const ids = this.sessionSearch.getVectorScopeIds(kind, { ...scope, dateRange, ...observationFilters });
       if (ids) allowedIds.set(kind, ids);
     }
-    // Select by similarity before applying date order or reciprocal rank fusion.
-    const pageEnd = offset + limit;
-    let candidateCount: number;
-    if (projection === 'rank') {
-      candidateCount = semanticPageCandidateCount(Math.max(DEFAULT_SEMANTIC_PAGE_END, pageEnd));
-    } else if (!unpaged && orderBy !== 'relevance') {
-      candidateCount = semanticPageCandidateCount(pageEnd);
-    } else {
-      candidateCount = vectorCandidateCount(offset, limit);
-    }
+    const votes = SEARCH_CONSTANTS.SEMANTIC_LEG_CANDIDATES;
+    let pool: number = votes;
+    while (pool < pageEnd) pool = orderBy === 'relevance' ? pageEnd : pool * 2;
     const hits = query
-      ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
+      ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, pool, deadlineMs)
       : [];
+    // Reading summaries by id takes no file filter, so that one is asked for again.
+    if (files?.length && allowedIds.has('summary')) {
+      const current = this.sessionSearch.getVectorScopeIds('summary', { ...scope, dateRange, files });
+      if (current) allowedIds.set('summary', current);
+    }
     const ids: Record<DocKind, number[]> = { observation: [], summary: [], prompt: [] };
     for (const hit of hits) {
       if (kinds.includes(hit.kind) && (allowedIds.get(hit.kind)?.has(hit.id) ?? true)
         && acceptsSemanticDistance(hit.distance, this.maxDistance)) ids[hit.kind].push(hit.id);
     }
-    const { start, end: dateEnd } = dateRange ?? {};
+
+    // Cloud Sync may change a row while the query is being embedded, so the
+    // current row has to pass the same filters again.
+    const readEpoch = viewerSearch ? epochMs : (epoch: number) => epoch;
+    const { start, end } = dateRange ?? {};
     const startEpoch = start != null && start !== '' ? resolveDateBound(start, 'start') : undefined;
-    const endEpoch = dateEnd != null && dateEnd !== '' ? resolveDateBound(dateEnd, 'end') : undefined;
-    // Cloud Sync may change dates while the query embedding is in flight.
-    const acceptsDate = ({ created_at_epoch: epoch }: { created_at_epoch: number }) =>
-      (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
-      && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
-    const end = projection === 'rank' ? undefined : pageEnd;
-    const hydration = {
-      ...sqlOptions,
-      ...(projection && { projection }),
-      ...(startEpoch !== undefined || endEpoch !== undefined ? { createdAt: { start: startEpoch, end: endEpoch } } : {}),
-      // SQLite orders and filters before reading the page's content.
-      ...(end !== undefined && Number.isSafeInteger(end) && end > 0 && { limit: end }),
+    const endEpoch = end != null && end !== '' ? resolveDateBound(end, 'end') : undefined;
+    const acceptsDate = ({ created_at_epoch }: { created_at_epoch: number }) => {
+      if (created_at_epoch == null) return false;
+      const epoch = readEpoch(created_at_epoch);
+      return (startEpoch === undefined || epoch >= startEpoch) && (endEpoch === undefined || epoch <= endEpoch);
     };
-    const results: RankedSearchResults = {
-      observations: ids.observation.length ? this.sessionStore
-        .getObservationsByIds(ids.observation, { ...hydration, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
-      sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(
-        ids.summary, { ...hydration, ...(files?.length && { files }) },
-      ).filter(acceptsDate).slice(offset, end) : [],
-      prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, hydration).filter(acceptsDate).slice(offset, end) : [],
+    const rowOptions = { ...scope, orderBy: 'relevance' as const };
+    const hydrate = (from: number, to?: number): SearchResults => ({
+      observations: hydrateInBatches(ids.observation.slice(from, to), batch => this.sessionStore
+        .getObservationsByIds(batch, { ...rowOptions, ...observationFilters, omitMetadata: true })).filter(acceptsDate),
+      sessions: hydrateInBatches(ids.summary.slice(from, to), batch => this.sessionStore
+        .getSessionSummariesByIds(batch, rowOptions)).filter(acceptsDate),
+      prompts: hydrateInBatches(ids.prompt.slice(from, to), batch => this.sessionStore
+        .getUserPromptsByIds(batch, rowOptions)).filter(acceptsDate),
+    });
+    const { indexed, total } = this.vectorSearch.status();
+    const base = {
+      usedVector: true, strategy: 'vector' as const,
+      ...(indexed < total && { semanticIncomplete: true }),
     };
+    if (orderBy === 'relevance') {
+      return {
+        ...base,
+        results: hydrate(0, votes),
+        ...(kinds.some(kind => ids[kind].length > votes) && { semanticContinuation: hydrate(votes) }),
+      };
+    }
+    const page = <T extends { id: number; created_at_epoch: number }>(rows: T[]): T[] => rows
+      .sort((a, b) => orderBy === 'date_asc'
+        ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+        : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id)
+      .slice(offset, pageEnd);
+    const rows = hydrate(0);
     return {
-      results,
-      usedVector: true,
-      strategy: 'vector',
-      ...(keepSemanticWindow && { omittedLimitCounts: omittedLimitCounts(hits, results, kinds) }),
+      ...base,
+      results: { observations: page(rows.observations), sessions: page(rows.sessions), prompts: page(rows.prompts) },
     };
   }
 
@@ -209,7 +220,8 @@ export class SearchOrchestrator {
     options: NormalizedParams,
     unpaged: boolean,
   ): Promise<StrategySearchResult> {
-    // Both legs resolve the same one-hop project scope.
+    // Resolve the same one-hop project scope as semantic search. Keep the
+    // original options for searchVector, which performs its own single expansion.
     const readKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
     const sqliteOptions = { ...options, projects: readKeys.length > 0 ? readKeys : undefined };
     if (!options.query) {
@@ -218,24 +230,23 @@ export class SearchOrchestrator {
     }
 
     if (this.vectorSearch) {
+      logger.debug('SEARCH', 'Orchestrator: Searching by meaning', {});
       // Supplement genuinely empty categories before paging; an exhausted
       // semantic page must not switch to a different keyword result set.
       const offset = Number(options.offset ?? 0);
       const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-      const candidateOptions = { ...options, offset: 0, limit: offset + limit };
       let vectorResult: StrategySearchResult;
       try {
-        if (options.orderBy === 'relevance') {
-          return await this.searchRelevance({ ...sqliteOptions, limit, offset }, { originalProjects: options.projects });
-        }
-        vectorResult = await this.searchVector(candidateOptions, { unpaged });
+        vectorResult = await this.searchVector({ ...options, offset: 0, limit: offset + limit });
       } catch (error) {
         if (unpaged || !(error instanceof MeaningSearchUnavailableError)) throw error;
-        logger.debug('SEARCH', 'Search by meaning unavailable for this query', { timedOut: error.timedOut });
+        logger.debug('SEARCH', 'Orchestrator: Search by meaning is unavailable for this query', { timedOut: error.timedOut });
         return { ...await this.sqliteStrategy.search(sqliteOptions), keywordFallback: true };
       }
       const pageOptions = { ...sqliteOptions, offset: 0, limit: offset + limit };
-      const supplemented = await this.supplementEmptyCategories(pageOptions, vectorResult);
+      const supplemented = options.orderBy === 'relevance'
+        ? await this.fuseWithKeywordMatches(pageOptions, vectorResult)
+        : await this.supplementEmptyCategories(pageOptions, vectorResult);
       return {
         ...supplemented,
         results: {
@@ -246,62 +257,97 @@ export class SearchOrchestrator {
       };
     }
 
+    // Search by meaning is turned off (CLAUDE_MEM_SEARCH_BY_MEANING=false).
+    // Answer from SQLite/FTS5, as SearchManager.search() does, instead of an
+    // empty result that reads as "no matches" (#4284). Knowledge corpus builds
+    // with a query filter reach this path.
+    logger.debug('SEARCH', 'Orchestrator: Search by meaning is off, using SQLite', {});
     return await this.sqliteStrategy.search(sqliteOptions);
   }
 
-  async searchRelevance(
+  /**
+   * Relevance order: rank each requested category by reciprocal rank fusion of
+   * the semantic rows and the keyword (FTS5) rows, as the server's hybrid search
+   * does. A keyword match counts whether or not search by meaning ranked it, so
+   * an exact identifier the embedding ranks badly still reaches the page
+   * (#6539), and a category search by meaning left empty takes the keyword
+   * order alone.
+   *
+   * Only the first 100 rows of each leg vote (SEMANTIC_LEG_CANDIDATES in
+   * `searchVector`, KEYWORD_LEG_CANDIDATES here). The rows after them extend
+   * the result without voting. So a row both legs rank just below a small page
+   * still reaches it, and the fused order does not change with the page. The
+   * keyword leg applies the row filters and an explicit date range.
+   *
+   * A typed search reads keyword matches of any age, as the keyword-only path
+   * does. Per-prompt injection sets `keywordRecencyWindow`, so a row nobody
+   * asked for keeps the semantic window. `keepSemanticWindow` is for a request
+   * that omitted its limit: a category keeps at least as many rows as search by
+   * meaning voted for it, which such a request has always received.
+   */
+  async fuseWithKeywordMatches(
     options: StrategySearchOptions,
-    { originalProjects, keywordRecencyWindow = false, keepSemanticWindow = false }:
-      { originalProjects?: string[]; keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean },
+    vectorResult: StrategySearchResult,
+    { keywordRecencyWindow = false, keepSemanticWindow = false }:
+      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean } = {}
   ): Promise<StrategySearchResult> {
-    const offset = Number(options.offset ?? 0);
-    const pageEnd = offset + Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    const { results: semantic, omittedLimitCounts: windowCounts } = await this.searchVector({
-      ...options, projects: originalProjects, orderBy: 'relevance', offset: 0,
-      limit: pageEnd,
-    }, { projection: 'rank', keepSemanticWindow });
-    // Typed search keeps all-history keyword matches. Prompt injection uses
-    // the same implicit recency window for both legs.
+    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
     const dateRange = keywordRecencyWindow && !options.dateRange
       && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
-    const keyword = this.sqliteStrategy.searchRanks({
+    const keyword = await this.sqliteStrategy.search({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
-      limit: Math.max(SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES, pageEnd),
+      limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
     });
-    const pageIds = (category: SearchCategory): number[] => {
-      const ranks = semantic[category];
-      const windowSize = windowCounts?.[SEARCH_CATEGORY_KIND[category]] ?? ranks.length;
-      const end = windowCounts ? Math.max(pageEnd, windowSize) : pageEnd;
-      const window = windowSize < ranks.length ? ranks.slice(0, windowSize) : ranks;
-      let page = fuseByReciprocalRank([window, keyword[category]]).slice(offset, end);
-      // A deep offset can exhaust Chroma's window even with more local matches.
-      if (offset > 0 && page.length === 0 && windowSize < ranks.length) {
-        page = fuseByReciprocalRank([ranks, keyword[category]]).slice(offset, end);
-      }
-      return page.map(row => row.id);
+
+    const semantic = vectorResult.results;
+    const fuse = <T extends { id: number; created_at_epoch: number }>(
+      category: SearchCategory, semanticRows: T[], keywordRows: T[], continuation: T[] = []
+    ): T[] => {
+      if (!isCategoryRequested(options.searchType, category)) return semanticRows;
+      const end = keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit;
+      // Freeze the ranks that vote in the fusion. Additional keyword rows can
+      // extend the result without promoting any previous result across a page boundary.
+      const window = SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES;
+      const ranked = fuseByReciprocalRank([semanticRows, keywordRows.slice(0, window)]);
+      const seen = new Set<number>();
+      // Read at least `end` keyword rows above. Until that leg is exhausted,
+      // its union with the ranked prefix already fills the page, so semantic
+      // continuation cannot precede keyword rows discovered by a later page.
+      return [...ranked, ...keywordRows.slice(window), ...continuation].filter(row => {
+        if (seen.has(row.id)) return false;
+        seen.add(row.id);
+        return true;
+      }).slice(0, end);
     };
-    const observations = pageIds('observations');
-    const sessions = pageIds('sessions');
-    const prompts = pageIds('prompts');
-    const { project, projects, platformSource } = options;
-    const scope = { project, projects, platformSource, orderBy: 'relevance' as const };
-    const keywordRows = SEARCH_CATEGORIES.some(category => keyword[category].length > 0);
-    const semanticRows = SEARCH_CATEGORIES.some(category => semantic[category].length > 0);
+    const results: SearchResults = {
+      observations: fuse('observations', semantic.observations, keyword.results.observations, vectorResult.semanticContinuation?.observations),
+      sessions: fuse('sessions', semantic.sessions, keyword.results.sessions, vectorResult.semanticContinuation?.sessions),
+      prompts: fuse('prompts', semantic.prompts, keyword.results.prompts, vectorResult.semanticContinuation?.prompts),
+    };
+
+    const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
+    const keywordRows = requested.some(category => keyword.results[category].length > 0);
+    const semanticRows = requested.some(category => semantic[category].length > 0
+      || (vectorResult.semanticContinuation?.[category].length ?? 0) > 0);
     return {
-      results: {
-        observations: observations.length ? this.sessionStore.getObservationsByIds(observations, scope) : [],
-        sessions: sessions.length ? this.sessionStore.getSessionSummariesByIds(sessions, scope) : [],
-        prompts: prompts.length ? this.sessionStore.getUserPromptsByIds(prompts, scope) : [],
-      },
+      results,
       usedVector: true,
-      strategy: !semanticRows ? 'sqlite' : !keywordRows ? 'vector' : 'hybrid',
+      strategy: !keywordRows ? 'vector' : !semanticRows ? 'sqlite' : 'hybrid',
+      ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
     };
   }
 
   /**
-   * Date order: refill empty vector categories with keyword matches.
-   * Preserve the existing all-history keyword fallback.
+   * Date order: the empty-category fallback policy, shared by this pipeline and SearchManager.search().
+   * A requested category can come back empty even though SQLite would find rows: the index does
+   * not hold them yet, or the default recency window or a distance cutoff dropped every hit. When
+   * every requested category is empty, fall back to SQLite entirely; otherwise refill each empty
+   * category from SQLite and keep the semantic results for the rest.
+   * No recency window is applied on the SQLite side: an exact keyword hit older than 90 days
+   * is the row this exists to surface, and the keyword-only path applies none either.
+   * While the index is still being built, also fill partial pages without dropping their
+   * semantic rows. These additions honor the active date window and row filters.
    */
   async supplementEmptyCategories(
     options: StrategySearchOptions,
@@ -309,26 +355,66 @@ export class SearchOrchestrator {
   ): Promise<StrategySearchResult> {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
+    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const emptyCategories = requestedCategories
       .filter(category => vectorResult.results[category].length === 0);
-    if (emptyCategories.length === 0) return vectorResult;
+    const refillCategories = requestedCategories.filter(category =>
+      vectorResult.results[category].length === 0
+      || (vectorResult.semanticIncomplete && vectorResult.results[category].length < limit));
+
+    if (refillCategories.length === 0) {
+      return vectorResult;
+    }
 
     if (emptyCategories.length === requestedCategories.length) {
-      return { ...await this.sqliteStrategy.search(options), keywordFallback: true };
+      logger.debug('SEARCH', 'Orchestrator: Search by meaning found nothing in any requested category; falling back to SQLite', {});
+      return {
+        ...await this.sqliteStrategy.search(options), keywordFallback: true,
+        ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+      };
     }
+
+    logger.debug('SEARCH', 'Orchestrator: Supplementing semantic categories from SQLite', {
+      categories: refillCategories.join(',')
+    });
 
     const mergedResults: SearchResults = { ...vectorResult.results };
     let supplemented = false;
-    for (const category of emptyCategories) {
-      const sqliteResult = await this.sqliteStrategy.search({ ...options, searchType: category });
+    for (const category of refillCategories) {
+      const semanticRows = vectorResult.results[category];
+      // Empty categories keep the existing all-history fallback. A partial
+      // page must retain its active semantic date window.
+      const dateRange = semanticRows.length > 0 && !options.dateRange
+        && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
+        ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
+      const sqliteResult = await this.sqliteStrategy.search({ ...options, dateRange, searchType: category });
       if (sqliteResult.results[category].length > 0) {
-        copyCategory(mergedResults, sqliteResult.results, category);
+        if (semanticRows.length === 0) {
+          copyCategory(mergedResults, sqliteResult.results, category);
+        } else {
+          const seen = new Set(semanticRows.map(row => row.id));
+          const rows = [...semanticRows, ...sqliteResult.results[category].filter(row => {
+            if (seen.has(row.id)) return false;
+            seen.add(row.id);
+            return true;
+          })];
+          const orderBy = options.orderBy ?? 'date_desc';
+          if (orderBy === 'date_asc' || orderBy === 'date_desc') rows.sort((a, b) => orderBy === 'date_asc'
+            ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+            : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id);
+          // Each category owns a separate SQLite ID space.
+          copyCategory(mergedResults, { ...mergedResults, [category]: rows.slice(0, limit) }, category);
+        }
         supplemented = true;
       }
     }
 
     return supplemented
-      ? { results: mergedResults, usedVector: true, strategy: 'hybrid' }
+      ? {
+          results: mergedResults, usedVector: true, strategy: 'hybrid',
+          ...(vectorResult.semanticIncomplete && { semanticIncomplete: true }),
+        }
       : vectorResult;
   }
 
@@ -344,7 +430,8 @@ export class SearchOrchestrator {
       return await this.hybridStrategy.findByFile(filePath, options);
     }
 
-    // Both strategies resolve the same project aliases for file lookups.
+    // The keys the hybrid strategy scopes its file lookup by, so turning
+    // search by meaning off never changes which projects a file search reads.
     const readKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
     const results = this.sqliteStrategy.findByFile(filePath, {
       ...options,
@@ -400,6 +487,12 @@ export class SearchOrchestrator {
       normalized.isFolder = true;
     } else if (normalized.isFolder === 'false') {
       normalized.isFolder = false;
+    }
+
+    if (normalized.hasToolError === true || normalized.hasToolError === 'true') {
+      normalized.hasToolError = true;
+    } else {
+      delete normalized.hasToolError;
     }
 
     const rawPlatformSource = normalized.platformSource ?? normalized.platform_source;

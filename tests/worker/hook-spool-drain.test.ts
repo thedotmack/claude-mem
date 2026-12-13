@@ -6,7 +6,7 @@ import { join } from 'path';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import * as ingestShared from '../../src/services/worker/http/shared.js';
 import { setIngestContext } from '../../src/services/worker/http/shared.js';
-import { drainHookSpool, HookSpoolDrainer } from '../../src/services/worker/hook-spool-drain.js';
+import { drainHookSpool, HookSpoolDrainer, resetLegacyDiscardWarningForTest } from '../../src/services/worker/hook-spool-drain.js';
 import { HookSpool, hookSpoolKeyFor, HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS } from '../../src/shared/hook-spool.js';
 import { logger } from '../../src/utils/logger.js';
 import { resolveDeliverableBucketDir } from '../../src/shared/deliverables.js';
@@ -178,6 +178,37 @@ describe('drainHookSpool', () => {
       expect(ingest).not.toHaveBeenCalled();
       expect(ensureGeneratorRunning).not.toHaveBeenCalled();
     } finally { ingest.mockRestore(); }
+  });
+
+  it('reports discarded legacy inference in the drain log and warns at most every ten minutes', async () => {
+    resetLegacyDiscardWarningForTest();
+    const spool = new HookSpool(join(spoolDir, 'spool'));
+    const base = Date.now();
+    const clock = spyOn(Date, 'now').mockReturnValue(base);
+    const drainAt = async (at: number, kinds: Array<'observation' | 'summarize'>) => {
+      clock.mockReturnValue(at);
+      for (const kind of kinds) {
+        spool.enqueue(kind, kind === 'observation'
+          ? { contentSessionId: 'skew', platformSource: 'claude', toolName: 'Bash', toolUseId: `skew-${at}`, cwd: '/repo' }
+          : { contentSessionId: 'skew', platformSource: 'claude', lastAssistantMessage: 'done' }, at);
+      }
+      return drainHookSpool(spool);
+    };
+    const info = loggerSpies[1];
+    const warn = loggerSpies[2];
+    try {
+      expect(await drainAt(base, ['observation', 'summarize'])).toEqual({ drained: 2, retained: 0, quarantined: 0, expired: 0 });
+      expect(info).toHaveBeenLastCalledWith('HOOK', 'Drained hook spool', { drained: 2, retained: 0, quarantined: 0, expired: 0, discardedLegacy: 2 });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][2]).toEqual({ discarded: 2 });
+
+      await drainAt(base + 60_000, ['observation']);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      await drainAt(base + 11 * 60_000, ['observation']);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn.mock.calls[1][2]).toEqual({ discarded: 2 });
+    } finally { clock.mockRestore(); }
   });
 
   it('retains a session-end metadata event through the init race', async () => {

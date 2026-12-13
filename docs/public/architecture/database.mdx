@@ -336,7 +336,7 @@ FTS5 full-text search with 8 specialized search methods.
 
 ## Migrations
 
-Database schema is managed via migrations in `src/services/sqlite/migrations.ts`.
+The local SQLite migration chain runs in `src/services/sqlite/SessionStore.ts`.
 
 **Migration History**:
 - Migration 001: Initial schema (sessions, memories, overviews, diagnostics, transcript_events)
@@ -347,6 +347,9 @@ Database schema is managed via migrations in `src/services/sqlite/migrations.ts`
 - Migration 006: FTS5 virtual tables and triggers
 - Migration 007-010: Various improvements and user prompts table
 - Migration 051: `tool_uses` durable raw tool I/O index
+- Migration 079: Removes the legacy `observations.type` constraint and carries
+  the `AUTOINCREMENT` counter through the rebuild so future saves cannot reuse
+  a deleted observation ID.
 
 ## Performance Considerations
 

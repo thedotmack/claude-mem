@@ -55,7 +55,7 @@ export interface ChatMessageOutput {
     role?: string;
     sessionID?: string;
   };
-  parts: Array<{ type: string; text?: string }>;
+  parts: Array<{ type: string; text?: string; synthetic?: boolean; metadata?: Record<string, unknown> }>;
 }
 
 export interface SessionCompactingInput {
@@ -107,7 +107,11 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
       if (!sessionID) return;
 
       if (output.message?.role === "user") {
-        const promptText = textOfParts(output.parts).trim();
+        // OpenCode marks both attachment expansions and user-authored line comments as synthetic.
+        const userParts = output.parts?.filter((part) =>
+          part.synthetic !== true || part.metadata?.opencodeComment !== undefined
+        ) ?? [];
+        const promptText = textOfParts(userParts).trim();
         if (promptText) {
           // Read the model and provider from this prompt's own hook input; no
           // cache, no system.transform handler. An absent or unreadable model

@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   setupV2,
   extractResultText,
@@ -8,6 +10,7 @@ import {
   type V2BusEvent,
   type V2ToolExecuteAfterEvent,
 } from "../../src/integrations/opencode-plugin/v2";
+import { COMPACTION_SAVE_REMINDER } from "../../src/integrations/opencode-plugin/compaction-save";
 import { MAX_ENRICHMENT_CHARS } from "../../src/integrations/opencode-plugin/tool-call-guidance";
 import {
   REGISTERED_OPENCODE_V2_HOOKS,
@@ -42,12 +45,15 @@ class FakeEventStream {
   subscriptions = 0;
   /** Subscriptions that finished: ended, failed, or closed by their signal. */
   closed = 0;
+  /** Envelope of each subscription, including the explicit event types. */
+  subscriptionOptions: Array<{ signal?: AbortSignal; types?: readonly string[] }> = [];
   private pending:
     | { resolve: (result: IteratorResult<V2BusEvent>) => void; reject: (error: Error) => void }
     | undefined;
   private buffered: V2BusEvent[] = [];
 
-  subscribe = (options?: { signal?: AbortSignal }): AsyncIterable<V2BusEvent> => {
+  subscribe = (options?: { signal?: AbortSignal; types?: readonly string[] }): AsyncIterable<V2BusEvent> => {
+    this.subscriptionOptions.push(options ?? {});
     this.subscriptions++;
     const signal = options?.signal;
     let finished = false;
@@ -703,6 +709,127 @@ describe("OpenCode V2 event bus", () => {
     expect(injects()).toBe(2);
   });
 
+  it("asks for a work-state save at the requests after a compaction, with one retry", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_after_compaction", prompt: { text: "Long task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_after_compaction", { text: "compacted" }));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+
+    const first = { sessionID: "ses_save_after_compaction", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", first);
+    expect(first.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+
+    const retry = { sessionID: "ses_save_after_compaction", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", retry);
+    expect(retry.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+
+    const third = { sessionID: "ses_save_after_compaction", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", third);
+    expect(third.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("stops asking after a successful work-state write", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_done", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_done"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const first = { sessionID: "ses_save_done", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", first);
+    expect(first.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+
+    await host.call("tool.execute.after", { sessionID: "ses_save_done", tool: "claude-mem_work_state_write", status: "completed", info: { name: "claude-mem_work_state_write" }, input: {}, result: "" });
+    const after = { sessionID: "ses_save_done", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", after);
+    expect(after.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("keeps the retry after a failed work-state write", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_failed", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_failed"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const first = { sessionID: "ses_save_failed", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", first);
+
+    await host.call("tool.execute.after", { sessionID: "ses_save_failed", tool: "claude-mem_work_state_write", status: "error", info: { name: "claude-mem_work_state_write" }, input: {}, result: "", error: "save failed" });
+    const retry = { sessionID: "ses_save_failed", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", retry);
+    expect(retry.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+  });
+
+  it("does not ask for a save when no compaction succeeded", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_turn_only", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.failed", "ses_turn_only"));
+    host.stream.send(busEvent("session.execution.succeeded", "ses_turn_only"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const event = { sessionID: "ses_turn_only", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("forgets a pending save when the session is deleted", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_deleted", prompt: { text: "Task" } });
+    await host.call("session.prompt", { sessionID: "ses_save_kept", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_deleted"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    // The bus handles events in order: the kept session's summary proves the
+    // deletion above has been processed.
+    host.stream.send(busEvent("session.deleted", "ses_save_deleted", {}, null));
+    host.stream.send(busEvent("session.execution.succeeded", "ses_save_kept"));
+    await until(() => worker.to("/api/sessions/summarize").length === 2);
+    const event = { sessionID: "ses_save_deleted", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("never writes the reminder into the compaction request itself", async () => {
+    const host = await start();
+    host.stream.send(busEvent("session.compaction.ended", "ses_compaction_request"));
+    const event = {
+      sessionID: "ses_compaction_request",
+      system: [] as Array<{ type: string; text?: string }>,
+      messages: [] as unknown[],
+    };
+    await host.call("session.compaction", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("does not ask for a save when work state is disabled", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "cmem-compaction-"));
+    const previous = process.env.CLAUDE_MEM_DATA_DIR;
+    process.env.CLAUDE_MEM_DATA_DIR = dataDir;
+    writeFileSync(join(dataDir, "settings.json"), JSON.stringify({ CLAUDE_MEM_WORK_STATE_ENABLED: "false" }));
+    try {
+      const host = await start();
+      await host.call("session.prompt", { sessionID: "ses_save_disabled", prompt: { text: "Task" } });
+      host.stream.send(busEvent("session.compaction.ended", "ses_save_disabled"));
+      await until(() => worker.to("/api/sessions/summarize").length === 1);
+      const event = { sessionID: "ses_save_disabled", system: [] as Array<{ type: string; text?: string }> };
+      await host.call("session.context", event);
+      expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
+      else process.env.CLAUDE_MEM_DATA_DIR = previous;
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for a save even when the memory context is empty", async () => {
+    worker.restore();
+    worker = recordWorkerRequests((url) =>
+      url.pathname === "/api/context/inject" ? new Response("") : undefined,
+    );
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_no_memory", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_no_memory"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const event = { sessionID: "ses_save_no_memory", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+  });
+
   it("reacts only to the event types in the V2 contract", () => {
     const source = readFileSync("src/integrations/opencode-plugin/v2.ts", "utf8");
     const handled = [...source.matchAll(/case "([a-z.]+)":/g)].map((match) => match[1]).sort();
@@ -1120,7 +1247,7 @@ describe("OpenCode V2 validation issues enrichment", () => {
   it("leaves a non-validation error untouched", () => {
     const original = "permission denied";
     const error = { message: original };
-    expect(enrichValidationError(event(original, error))).toBe(false);
+    expect(enrichValidationError(event(original, error), ["items"])).toBe(false);
     expect(error.message).toBe(original);
   });
 
@@ -1165,8 +1292,9 @@ describe("OpenCode V2 validation issues enrichment", () => {
       metadata: { source: "third-party" },
     } as unknown as Record<string, unknown> & { message: string };
     const wrapped = event(original, error);
-    expect(enrichValidationError(wrapped)).toBe(true);
+    expect(enrichValidationError(wrapped, ["items"])).toBe(true);
     expect(error.message.startsWith(prefix)).toBe(true);
+    expect(error.message).toContain("ignored: items");
     expect(error.message.indexOf("Reissue ")).toBeGreaterThan(error.message.indexOf(prefix));
     expect((error as { _tag?: string })._tag).toBe("Tool.Error");
     expect((error as { error?: unknown }).error).toEqual({ cause: "third-party" });
@@ -1177,7 +1305,7 @@ describe("OpenCode V2 validation issues enrichment", () => {
   it("does not enrich a policy refusal carrying <private>", () => {
     const original = "Permission denied <private>secret</private>";
     const error = { message: original };
-    expect(enrichValidationError(event(original, error))).toBe(false);
+    expect(enrichValidationError(event(original, error), ["items"])).toBe(false);
     expect(error.message).toBe(original);
   });
 
@@ -1252,5 +1380,488 @@ describe("OpenCode V2 validation issues enrichment", () => {
     expect(added.length).toBeLessThanOrEqual(MAX_ENRICHMENT_CHARS);
     expect(added.slice(1).startsWith("Reissue work_state_write with fields: object")).toBe(true);
     expect(added).not.toContain("do-not-log");
+  });
+
+  it("adds ignored after guidance for a validation error with a dropped key", () => {
+    const original = hostMessage(['- fields: Invalid option: expected one of "a"|"b"'], {
+      list: "x",
+      fields: 42,
+    });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error), ["items"])).toBe(true);
+    const added = error.message.slice(original.length);
+    expect(added).toContain("ignored: items");
+    expect(added).not.toContain("undeclared: items");
+    expect(added.indexOf("ignored: items")).toBeGreaterThan(added.indexOf("Reissue "));
+    expect(added.indexOf("ignored: items")).toBeLessThan(added.indexOf("- fields:"));
+  });
+
+  it("subtracts dropped names from undeclared instead of duplicating them", () => {
+    const original = hostMessage(["- fields: Missing key"], {
+      items: [{ task: "two" }],
+      extra: 1,
+    });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error), ["items"])).toBe(true);
+    expect(error.message).toContain("ignored: items");
+    expect(error.message).toContain("undeclared: extra");
+    expect(error.message).not.toContain("undeclared: items");
+  });
+
+  it("keeps the undeclared path when the host did not drop the key", () => {
+    const original = hostMessage(["- items: Missing key"], { items: 1 });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error), [])).toBe(true);
+    expect(error.message).toContain("undeclared: items");
+    expect(error.message).not.toContain("ignored:");
+  });
+
+  it("adds no schema guidance when info is absent", () => {
+    const original = hostMessage(["- fields: Missing key"], { list: "x" });
+    const error = { message: original };
+    const wrapped = { status: "error", tool: "x", error } as V2ToolExecuteAfterEvent;
+    expect(enrichValidationError(wrapped, ["items"])).toBe(true);
+    expect(error.message).toContain("ignored: items");
+    expect(error.message).not.toContain("Reissue ");
+  });
+
+  it("sorts and bounds ignored names without leaking a value", () => {
+    const original = hostMessage(["- fields: Missing key"], { secret: "do-not-log" });
+    const error = { message: original };
+    expect(
+      enrichValidationError(event(original, error), ["zeta", "alpha", "beta", "gamma", "delta"]),
+    ).toBe(true);
+    const added = error.message.slice(original.length);
+    expect(added).toContain("ignored: alpha, beta, delta");
+    expect(added).not.toContain("do-not-log");
+  });
+});
+
+describe("OpenCode V2 dropped arguments", () => {
+  const dropSchema = {
+    type: "object",
+    properties: {
+      list: { type: "string" },
+      fields: { type: "object", additionalProperties: { type: ["string", "number", "boolean", "null"] } },
+    },
+    required: ["list", "fields"],
+    additionalProperties: false,
+  };
+
+  let worker: ReturnType<typeof recordWorkerRequests>;
+  let cleanup: () => Promise<void>;
+  let warnings: string[];
+  const originalWarn = console.warn;
+
+  beforeEach(() => {
+    worker = recordWorkerRequests();
+    cleanup = async () => {};
+    warnings = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map((value) => String(value)).join(" "));
+    };
+  });
+
+  afterEach(async () => {
+    await cleanup();
+    worker.restore();
+    console.warn = originalWarn;
+  });
+
+  async function start(host = createV2Host()) {
+    cleanup = await setupV2(host.ctx, { resubscribeDelayMs: 1 });
+    return host;
+  }
+
+  function afterEvent(overrides: Record<string, unknown> = {}): any {
+    return {
+      tool: "claude-mem_work_state_write",
+      sessionID: "ses_drop",
+      agent: "build",
+      messageID: "msg_drop",
+      id: "call_drop",
+      info: { name: "work_state_write", input: dropSchema },
+      input: { list: "probe", fields: { task: "one" } },
+      status: "completed",
+      result: { content: [{ type: "text", text: "saved" }] },
+      ...overrides,
+    };
+  }
+
+  function sendCalled(
+    host: ReturnType<typeof createV2Host>,
+    input: Record<string, unknown>,
+    id = "call_drop",
+    sessionID = "ses_drop",
+  ): void {
+    host.stream.send(busEvent("session.tool.called", sessionID, { id, input, executed: false }));
+  }
+
+  function warnText(): string {
+    return warnings.join("\n");
+  }
+
+  it("annotates a successful claude-mem result when the host dropped an undeclared key", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [{ task: "two" }] });
+    const event = afterEvent();
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): items",
+    });
+    expect(event.result.content[1]).toEqual({ type: "text", text: "saved" });
+    expect(worker.to("/api/sessions/observations")[0]?.body?.tool_response).toBe("saved");
+    expect(warnText()).toContain("dropped tool arguments: items status=completed");
+    expect(warnText()).not.toContain("two");
+  });
+
+  it("names a dropped key when the host hands an Effect Schema instead of a JSON Schema", async () => {
+    // OpenCode 2.4.4 passes `info.input` as an Effect Schema constructor; the
+    // literal shape lives under `ast.propertySignatures`.
+    const effectSchema = Object.assign(() => {}, {
+      ast: {
+        _tag: "Objects",
+        propertySignatures: [
+          { name: "list", type: { _tag: "String" } },
+          { name: "fields", type: { _tag: "Objects", propertySignatures: [], indexSignatures: [] } },
+        ],
+        indexSignatures: [],
+      },
+    });
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [{ task: "two" }] });
+    const event = afterEvent({ info: { name: "work_state_write", input: effectSchema } });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): items",
+    });
+    expect(warnText()).not.toContain("two");
+  });
+
+  it("leaves a successful call untouched when nothing was dropped", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" } });
+    const result = { content: [{ type: "text", text: "saved" }] };
+    const event = afterEvent({ result });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result).toBe(result);
+    expect(event.result.content).toHaveLength(1);
+    expect(warnings).toEqual([]);
+  });
+
+  it("stays silent when the repaired input still contains the undeclared key", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, extra: "kept" });
+    const event = afterEvent({ input: { list: "probe", fields: { task: "one" }, extra: "kept" } });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("stays silent for a non-claude-mem tool", async () => {
+    const host = await start();
+    sendCalled(host, { command: "echo hi", extra: 1 }, "call_shell");
+    const event = afterEvent({
+      tool: "shell",
+      id: "call_shell",
+      info: { name: "shell", input: { type: "object", properties: { command: { type: "string" } } } },
+      input: { command: "echo hi" },
+    });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("correlates a bus row delivered after the hook starts", async () => {
+    const host = await start();
+    const event = afterEvent({ id: "call_late" });
+    const call = host.call("tool.execute.after", event);
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] }, "call_late");
+    await call;
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): items",
+    });
+  });
+
+  it("stays silent for a Code Mode claude-mem call even with a bus row", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] }, "call_code");
+    const event = afterEvent({ id: "call_code", codemode: true });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("stays silent when no bus event arrived", async () => {
+    const host = await start();
+    const event = afterEvent({ id: "call_without_bus" });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("stays silent when the schema accepts additional properties", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, extra: "kept" });
+    const event = afterEvent({
+      info: {
+        name: "work_state_write",
+        input: { ...dropSchema, additionalProperties: true },
+      },
+      input: { list: "probe", fields: { task: "one" }, extra: "kept" },
+    });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("names at most three keys and never leaks a value", async () => {
+    const host = await start();
+    sendCalled(host, {
+      list: "probe",
+      fields: { task: "one" },
+      alpha: 1,
+      beta: 2,
+      secret: "do-not-log",
+      zeta: 4,
+    });
+    const event = afterEvent();
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): alpha, beta, secret",
+    });
+    expect(warnText()).toContain("alpha, beta, secret");
+    expect(warnText()).not.toContain("do-not-log");
+  });
+
+  it("ignores the value sentinel from a stringified input", async () => {
+    const host = await start();
+    const readSchema = {
+      type: "object",
+      properties: { list: { type: "string" } },
+      additionalProperties: false,
+    };
+    sendCalled(
+      host,
+      { value: '{"list":"x","fields":{},"items":[]}' },
+      "call_stringified",
+    );
+    const event = afterEvent({
+      tool: "claude-mem_work_state_read",
+      id: "call_stringified",
+      info: { name: "work_state_read", input: readSchema },
+      input: {},
+    });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("covers the namespaced work_state_read tool", async () => {
+    const host = await start();
+    const readSchema = {
+      type: "object",
+      properties: { list: { type: "string" } },
+      additionalProperties: false,
+    };
+    sendCalled(host, { bogus: 1 }, "call_read");
+    const event = afterEvent({
+      tool: "claude-mem_work_state_read",
+      id: "call_read",
+      info: { name: "work_state_read", input: readSchema },
+      input: {},
+    });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): bogus",
+    });
+  });
+
+  it("stays silent for a non-object repaired input", async () => {
+    const host = await start();
+    sendCalled(host, { a: 1 }, "call_string_input");
+    const first = afterEvent({ id: "call_string_input", input: "not-an-object" });
+    await host.call("tool.execute.after", first);
+
+    sendCalled(host, { b: 2 }, "call_array_input");
+    const second = afterEvent({ id: "call_array_input", input: [] });
+    await host.call("tool.execute.after", second);
+
+    expect(first.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(second.result.content[0]).toEqual({ type: "text", text: "saved" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("annotates a string content and preserves metadata", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] });
+    const event = afterEvent({ result: { content: "saved", metadata: { ok: true } } });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content).toEqual([
+      { type: "text", text: "Ignored unknown argument(s): items" },
+      { type: "text", text: "saved" },
+    ]);
+    expect(event.result.metadata).toEqual({ ok: true });
+  });
+
+  it("wraps a string result", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] });
+    const event = afterEvent({ result: "saved" });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result).toEqual({
+      content: [
+        { type: "text", text: "Ignored unknown argument(s): items" },
+        { type: "text", text: "saved" },
+      ],
+    });
+  });
+
+  it("serializes output when content is absent", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] });
+    const event = afterEvent({ result: { output: { ok: true } } });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): items",
+    });
+    expect(event.result.content[1].text).toContain('"ok":true');
+    expect(event.result.output).toEqual({ ok: true });
+  });
+
+  it("leaves a non-object result unassigned", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] });
+    const event = afterEvent({ result: null });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result).toBe(null);
+    expect(warnText()).toContain("dropped tool arguments: items");
+  });
+
+  it("leaves a result whose content accessor throws unassigned and still warns", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] });
+    let reads = 0;
+    const result = {
+      get content() {
+        reads = reads + 1;
+        if (reads > 3) throw new Error("boom");
+        return [{ type: "text", text: "saved" }];
+      },
+    };
+    const event = afterEvent({ result });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result).toBe(result);
+    expect(reads).toBeGreaterThanOrEqual(4);
+    expect(warnText()).toContain("dropped tool arguments: items");
+    expect(worker.to("/api/sessions/observations")[0]?.body?.tool_response).toBe("saved");
+  });
+
+  it("annotates a frozen result in a new object", async () => {
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [] });
+    const frozen = Object.freeze({ content: ["saved"], output: "kept" });
+    const event = afterEvent({ result: frozen });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result).not.toBe(frozen);
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): items",
+    });
+    expect(event.result.output).toBe("kept");
+    expect(frozen.content).toEqual(["saved"]);
+  });
+
+  it("keeps undeclared and adds no ignored when the host did not drop the key", async () => {
+    const host = await start();
+    sendCalled(host, { list: "x", items: [{ task: "one" }] }, "call_missing");
+    const original = [
+      'Invalid arguments for tool "work_state_write":',
+      "- fields: Missing key",
+      "",
+      "Arguments provided:",
+      JSON.stringify({ list: "x", items: [{ task: "one" }] }, null, 2),
+      "",
+      "Update the arguments and call the tool again.",
+    ].join("\n");
+    const error = { message: original };
+    const event = afterEvent({
+      id: "call_missing",
+      input: { list: "x", items: [{ task: "one" }] },
+      status: "error",
+      error,
+    });
+    await host.call("tool.execute.after", event);
+
+    expect(error.message).toContain("undeclared: items");
+    expect(error.message).not.toContain("ignored:");
+    expect(warnings).toEqual([]);
+    expect(worker.to("/api/sessions/observations")[0]?.body?.tool_response).toEqual({
+      is_error: true,
+      error: original,
+    });
+  });
+
+  it("adds ignored to a validation error after the host dropped the key", async () => {
+    const host = await start();
+    sendCalled(host, { list: "x", fields: 42, items: [{ task: "one" }] }, "call_invalid");
+    const original = [
+      'Invalid arguments for tool "work_state_write":',
+      "- fields: Invalid option: expected object",
+      "",
+      "Arguments provided:",
+      JSON.stringify({ list: "x", fields: 42 }, null, 2),
+      "",
+      "Update the arguments and call the tool again.",
+    ].join("\n");
+    const error = { message: original };
+    const event = afterEvent({
+      id: "call_invalid",
+      input: { list: "x", fields: 42 },
+      status: "error",
+      error,
+    });
+    await host.call("tool.execute.after", event);
+
+    expect(error.message).toContain("ignored: items");
+    expect(error.message).not.toContain("undeclared: items");
+    expect(warnText()).toContain("dropped tool arguments: items status=error");
+    expect(worker.to("/api/sessions/observations")[0]?.body?.tool_response).toEqual({
+      is_error: true,
+      error: original,
+    });
+  });
+
+  it("subscribes with session.tool.called in the contract types", async () => {
+    const host = await start();
+
+    expect(REAL_OPENCODE_V2_EVENT_TYPES).toContain("session.tool.called");
+    expect(host.stream.subscriptionOptions.at(-1)?.types).toEqual([
+      ...REAL_OPENCODE_V2_EVENT_TYPES,
+    ]);
   });
 });

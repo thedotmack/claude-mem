@@ -489,6 +489,7 @@ export class NotionExporter {
         blocksTotal: children.length,
         reason: notionFailureReason(error),
       });
+      if (error instanceof NotionHttpError && [401, 403, 404].includes(error.status)) throw error;
     }
   }
 

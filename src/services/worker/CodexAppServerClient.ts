@@ -1,3 +1,5 @@
+import { CODEX_LOGIN_REQUIRED_CODE } from './provider-errors.js';
+import type { ObserverUsageSample } from './observer-usage.js';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   chmodSync,
@@ -16,6 +18,7 @@ import {
 import { rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { executableFingerprint } from '../../shared/executable-fingerprint.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand, spawnHidden } from '../../shared/spawn.js';
@@ -119,6 +122,9 @@ interface PrivateRuntime {
   root: string;
   workspace: string;
   codexHome: string;
+  nativeAuth: string;
+  scopedAuth: string;
+  authMode: ScopedAuthMode;
 }
 
 export interface CodexAppServerClientOptions {
@@ -132,6 +138,7 @@ export interface CodexAppServerTurnOptions {
   prompt: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  onUsage?: (sample: ObserverUsageSample, servedModel: string | undefined) => void;
   /** Recheck caller-owned admission after waiting in the serialized queue. */
   beforeSend?: () => void;
   /** Publish admission failures before releasing the queue to the next caller. */
@@ -230,8 +237,8 @@ function resolveNativeCodexHome(explicitHome?: string): string {
  */
 export const CODEX_SETUP_REQUIRED_CODE = 'codex_setup_required';
 
-function codexSetupError(message: string): Error {
-  return Object.assign(new Error(message), { code: CODEX_SETUP_REQUIRED_CODE });
+function codexSetupError(message: string, code = CODEX_SETUP_REQUIRED_CODE): Error {
+  return Object.assign(new Error(message), { code });
 }
 
 /** Codex infers ChatGPT for legacy token files whose optional auth_mode is absent or null. */
@@ -365,9 +372,10 @@ const SYMLINK_UNAVAILABLE_CODES = new Set(['EPERM', 'EACCES', 'ENOTSUP']);
  * A symlink is the supported way to share the file: Codex follows it and
  * replaces the real file, so a refresh in either home reaches both. Where the
  * platform cannot create one (Windows without Developer Mode or elevation) the
- * private home gets its own copy instead. That copy is a snapshot, like the
- * login the app-server read at start; `recycle()` starts a fresh app-server that
- * copies the current credentials.
+ * private home gets its own copy instead. A copy is a snapshot: Codex refresh
+ * tokens are single use, so `syncScopedAuthCopy()` re-aligns it with the
+ * user's file around every turn, whichever side is newer (#7044). `recycle()`
+ * also starts a fresh app-server that copies the current credentials.
  */
 export function provisionScopedAuth(
   nativeAuth: string,
@@ -386,7 +394,83 @@ export function provisionScopedAuth(
     if (platform !== 'win32' || code === undefined || !SYMLINK_UNAVAILABLE_CODES.has(code)) throw error;
   }
   copy(nativeAuth, scopedAuth, fsConstants.COPYFILE_EXCL);
+  logger.debug('SDK', 'Codex scoped auth copied instead of symlinked; Windows Developer Mode (or an elevated shell) enables the shared symlink path', {
+    nativeAuth,
+    scopedAuth,
+  });
   return 'copy';
+}
+
+export type ScopedAuthSyncDirection = 'in-sync' | 'native-to-scoped' | 'scoped-to-native' | 'skipped';
+
+export interface SyncScopedAuthOptions {
+  stat?: (path: string) => Stats;
+  readFile?: (path: string) => Buffer;
+  copy?: (source: string, destination: string, mode?: number) => void;
+  writeAtomic?: (path: string, text: string) => void;
+}
+
+/**
+ * One newer-wins sync between the user's real auth.json and a copy-mode
+ * private copy (#7044). Codex refresh tokens are single use, and a refresh
+ * rewrites auth.json in whichever home performed it. A private copy left
+ * unmanaged goes stale the moment another Codex process refreshes first, and
+ * its next refresh fails with "refresh token already used"; the reverse
+ * divergence is worse, because after this home's own refresh the user's real
+ * auth.json would hold the spent token and break their own sessions until a
+ * fresh `codex login`.
+ *
+ * Content is compared first, so mtimes only break ties between genuinely
+ * different files, and neither side is ever overwritten with older
+ * credentials: when the user's file changes again after the newer side was
+ * decided, the sync skips and the next turn decides once more. Never called
+ * in symlink mode, where both paths are one file.
+ */
+export function syncScopedAuthCopy(
+  nativeAuth: string,
+  scopedAuth: string,
+  options: SyncScopedAuthOptions = {},
+): ScopedAuthSyncDirection {
+  const {
+    stat = statSync,
+    readFile = path => readFileSync(path),
+    copy = copyFileSync,
+    writeAtomic = writeTextFileAtomic,
+  } = options;
+
+  let nativeStats: Stats;
+  try {
+    nativeStats = stat(nativeAuth);
+  } catch {
+    // The login is gone; the next start fails on the setup check with the
+    // actionable message instead of a stale-copy guess here.
+    return 'in-sync';
+  }
+  let scopedStats: Stats;
+  try {
+    scopedStats = stat(scopedAuth);
+  } catch {
+    // The private home lost its copy: re-provision it without clobbering a
+    // file another process may have created there meanwhile.
+    copy(nativeAuth, scopedAuth, fsConstants.COPYFILE_EXCL);
+    return 'native-to-scoped';
+  }
+
+  if (readFile(nativeAuth).equals(readFile(scopedAuth))) return 'in-sync';
+
+  if (nativeStats.mtimeMs >= scopedStats.mtimeMs) {
+    // The user refreshed first: adopt their login into the private home.
+    copy(nativeAuth, scopedAuth);
+    return 'native-to-scoped';
+  }
+
+  // The private copy holds the newer login: publish it back so the user's
+  // real auth.json never keeps a spent refresh token. Re-stat the user's
+  // file first: a refresh landing since the decision above must win over
+  // ours (the write itself replaces the file atomically).
+  if (stat(nativeAuth).mtimeMs >= scopedStats.mtimeMs) return 'skipped';
+  writeAtomic(nativeAuth, readFile(scopedAuth).toString('utf8'));
+  return 'scoped-to-native';
 }
 
 function requireCodexChatGptLogin(nativeCodexHome: string): string {
@@ -395,7 +479,11 @@ function requireCodexChatGptLogin(nativeCodexHome: string): string {
   try {
     authStat = statSync(nativeAuth);
   } catch (error) {
-    throw codexSetupError(`No Codex ChatGPT login at ${nativeAuth} (run \`codex login\`): ${error instanceof Error ? error.message : String(error)}`);
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT';
+    throw codexSetupError(
+      `No Codex ChatGPT login at ${nativeAuth} (run \`codex login\`): ${error instanceof Error ? error.message : String(error)}`,
+      missing ? CODEX_LOGIN_REQUIRED_CODE : CODEX_SETUP_REQUIRED_CODE,
+    );
   }
   if (!authStat.isFile()) throw codexSetupError(`Codex ChatGPT auth is not a file: ${nativeAuth}`);
   if (process.platform !== 'win32') {
@@ -413,7 +501,7 @@ function requireCodexChatGptLogin(nativeCodexHome: string): string {
     throw codexSetupError(`Cannot read Codex ChatGPT auth: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!hasChatGptAuth(auth)) {
-    throw codexSetupError('claude-mem requires Codex CLI to be logged in with ChatGPT, not an API key');
+    throw codexSetupError('claude-mem requires Codex CLI to be logged in with ChatGPT, not an API key', CODEX_LOGIN_REQUIRED_CODE);
   }
   return nativeAuth;
 }
@@ -453,8 +541,9 @@ function createPrivateRuntime(nativeCodexHome: string): PrivateRuntime {
     }
 
     const nativeAuth = requireCodexChatGptLogin(nativeCodexHome);
-    provisionScopedAuth(nativeAuth, join(codexHome, 'auth.json'));
-    return { root, workspace, codexHome };
+    const scopedAuth = join(codexHome, 'auth.json');
+    const authMode = provisionScopedAuth(nativeAuth, scopedAuth);
+    return { root, workspace, codexHome, nativeAuth, scopedAuth, authMode };
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw error;
@@ -465,7 +554,7 @@ function tokenNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function normalizeUsage(usage: JsonObject | null): Omit<CodexAppServerTurnResult, 'content'> {
+function normalizeUsage(usage: JsonObject | null): ObserverUsageSample {
   if (!usage) return {};
 
   const total = isObject(usage.total) ? usage.total : usage;
@@ -473,12 +562,12 @@ function normalizeUsage(usage: JsonObject | null): Omit<CodexAppServerTurnResult
   // breakdowns. Adding those details again inflates usage and context size.
   const inputTokens = tokenNumber(total.inputTokens ?? total.input_tokens);
   const outputTokens = tokenNumber(total.outputTokens ?? total.output_tokens);
-  const tokensUsed = inputTokens === undefined && outputTokens === undefined
-    ? undefined
-    : (inputTokens ?? 0) + (outputTokens ?? 0);
+  const cachedInputTokens = tokenNumber(total.cachedInputTokens ?? total.cached_input_tokens);
+  const tokensUsed = tokenNumber(total.totalTokens ?? total.total_tokens);
 
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(tokensUsed !== undefined ? { tokensUsed } : {}),
   };
@@ -495,6 +584,7 @@ export class CodexAppServerClient {
   private stderrTail = '';
   private privateRoot: string | null = null;
   private workspace: string | null = null;
+  private scopedAuth: { native: string; scoped: string; mode: ScopedAuthMode } | null = null;
   private codexPath = '';
   private binaryFingerprint = '';
   private activeTurn: ActiveTurn | null = null;
@@ -580,6 +670,10 @@ export class CodexAppServerClient {
     await this.ensureStarted(options.codexPath, options.timeoutMs, options.signal);
     const workspace = this.workspace;
     if (!workspace) throw new Error('Codex app-server workspace is unavailable');
+    // Copy mode only (#7044): adopt a token refresh another Codex process
+    // wrote to the user's real auth.json since this app-server started,
+    // before the turn builds on the copy's possibly spent refresh token.
+    this.syncScopedAuth();
 
     const mcpServerNames = await this.readInheritedMcpServerNames(workspace, options.timeoutMs, options.signal);
     const threadConfig = buildCodexAppServerThreadConfig(mcpServerNames);
@@ -634,6 +728,7 @@ export class CodexAppServerClient {
       complete,
     };
     this.activeTurn = active;
+    let completedUsage: ObserverUsageSample | undefined;
 
     try {
       options.beforeSend?.();
@@ -665,6 +760,7 @@ export class CodexAppServerClient {
       if (active.terminalTurn.status !== 'completed') {
         throw codexTurnError(`Codex app-server turn ${String(active.terminalTurn.status)}`, active.terminalTurn.error);
       }
+      completedUsage = normalizeUsage(active.tokenUsage);
       if (active.finalText === null) {
         throw Object.assign(
           new Error(`Codex app-server completed without a final agent message (${this.describeEmptyTurn(active)})`),
@@ -697,10 +793,31 @@ export class CodexAppServerClient {
           diagnostics: this.describeEmptyTurn(active),
         });
       }
-      return { content, ...normalizeUsage(active.tokenUsage) };
+      const { inputTokens, outputTokens } = completedUsage;
+      return {
+        content,
+        ...(inputTokens !== undefined ? { inputTokens } : {}),
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(inputTokens !== undefined || outputTokens !== undefined
+          ? { tokensUsed: (inputTokens ?? 0) + (outputTokens ?? 0) } : {}),
+      };
     } finally {
       if (this.activeTurn === active) this.activeTurn = null;
-      await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+      // Copy mode only (#7044): a turn may have refreshed the private copy's
+      // token; publish it back so the user's real login never keeps a spent
+      // refresh token. Failed turns sync too, newer-wins: they either adopt
+      // the user's newer login for the next attempt or publish a refresh the
+      // observer did land before failing.
+      this.syncScopedAuth();
+      try {
+        const usage = completedUsage ?? normalizeUsage(active.tokenUsage);
+        if (completedUsage || Object.values(usage).some(value => value > 0)) {
+          const servedModel = threadResponse.model;
+          options.onUsage?.(usage, typeof servedModel === 'string' && servedModel ? servedModel : undefined);
+        }
+      } finally {
+        await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+      }
     }
   }
 
@@ -805,6 +922,27 @@ export class CodexAppServerClient {
     }
   }
 
+  /**
+   * One newer-wins sync of a copy-mode private auth.json, best effort: a
+   * failure leaves the app-server with its current credentials and only costs
+   * a debug line, while throwing here would fail turns that would otherwise
+   * succeed on the tokens already in memory.
+   */
+  private syncScopedAuth(): void {
+    const auth = this.scopedAuth;
+    if (!auth || auth.mode !== 'copy') return;
+    try {
+      const direction = syncScopedAuthCopy(auth.native, auth.scoped);
+      if (direction !== 'in-sync') {
+        logger.debug('SDK', 'Codex scoped auth copy resynced with the user\'s login', { direction });
+      }
+    } catch (error) {
+      logger.debug('SDK', 'Codex scoped auth copy sync failed; the app-server keeps its current credentials', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   private async ensureStarted(codexPath: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (this.closed) throw new Error('Codex app-server client closed');
 
@@ -826,6 +964,7 @@ export class CodexAppServerClient {
     const runtime = createPrivateRuntime(this.nativeCodexHome);
     this.privateRoot = runtime.root;
     this.workspace = runtime.workspace;
+    this.scopedAuth = { native: runtime.nativeAuth, scoped: runtime.scopedAuth, mode: runtime.authMode };
     this.codexPath = codexPath;
     this.binaryFingerprint = fingerprint;
     this.protocolFragments = [];
@@ -1109,8 +1248,14 @@ export class CodexAppServerClient {
       this.activeTurn.complete();
     }
     const privateRoot = this.privateRoot;
+    // Publish a refresh from this generation before its private home is
+    // removed, so the user's login keeps working after the observer stops
+    // (#7044). A turn that ends here never reaches its own finally-sync with
+    // the auth paths still set.
+    if (privateRoot) this.syncScopedAuth();
     this.privateRoot = null;
     this.workspace = null;
+    this.scopedAuth = null;
     // Codex can still write state, or hold files open on Windows, until its
     // process tree exits. Capture this generation's root before a new start.
     const cleanup = termination.then(() => {

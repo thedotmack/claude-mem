@@ -60,7 +60,7 @@ async function main(): Promise<number> {
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', version: '15.18.3' }));
   app.get('/api/readiness', (_req, res) => res.json({ status: 'ok' }));
   new SearchRoutes(manager).setupRoutes(app);
-  const databaseManager = { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null } as unknown as DatabaseManager;
+  const databaseManager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
   new MemoryRoutes(databaseManager, project).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));

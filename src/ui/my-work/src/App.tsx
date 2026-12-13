@@ -253,7 +253,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
 
   const above = (
     <>
-      {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} />}
+      {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} annualUpgradeAvailable={trial.annualUpgradeAvailable === true} />}
       {workViewOffer.offer && <WorkViewOfferBanner offer={workViewOffer.offer} onDismiss={workViewOffer.dismiss} onViewPlans={workViewOffer.viewPlans} />}
       {/* The demonstration strip and its At home / On the go switch belong to the sample workspace. */}
       {sample && (

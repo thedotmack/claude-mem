@@ -18,7 +18,7 @@ import { SyncApply } from '../../../../src/services/sync/SyncApply.js';
 async function serve(store: SessionStore, search = false) {
   const app = express();
   app.use(express.json());
-  const facade = { getSessionStore: () => store, getChromaSync: () => null } as never;
+  const facade = { getSessionStore: () => store } as never;
   new DataRoutes({} as never, facade, {} as never, {} as never, {} as never, Date.now()).setupRoutes(app);
   if (search) new SearchRoutes(new SearchManager(new SessionSearch(store.db), store, null,
     new FormattingService(), new TimelineService())).setupRoutes(app);

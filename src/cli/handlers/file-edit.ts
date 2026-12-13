@@ -10,6 +10,7 @@ import { isServerClientError, type ServerRecordEventRequest } from '../../servic
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 
@@ -23,10 +24,12 @@ export const fileEditHandler: EventHandler = {
 
     // Read fresh, not loadFromFileOnce: the long-lived transcript watcher calls
     // this handler too, and its cached settings would miss a change to the toggle.
-    if (!isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    if (!isObserverCaptureEnabled(settings)) {
       logger.debug('HOOK', 'Observer capture disabled, skipping file edit', { filePath });
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
+    const observerClaudeConfigDir = observerConfigDirForHook(settings);
 
     if (!filePath) {
       throw new Error('fileEditHandler requires filePath');
@@ -98,6 +101,7 @@ export const fileEditHandler: EventHandler = {
       toolInput,
       toolResponse,
       cwd,
+      ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       // A live hook's edit happens now; the transcript watcher passes its line's time.
       eventOccurredAtEpochMs: input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs,
     });

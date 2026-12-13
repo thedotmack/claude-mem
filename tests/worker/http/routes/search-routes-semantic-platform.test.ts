@@ -1,13 +1,16 @@
-import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js';
+import { fixedVectorSearch, rankedHits, sqliteVectorSearch } from '../../../helpers/vector-search.js';
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
-import type { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import type { Server } from 'node:http';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
+import type { VectorSearchStrategy } from '../../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
+import { HOOK_TIMEOUTS } from '../../../../src/shared/hook-constants.js';
 import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 
@@ -149,8 +152,8 @@ describe('/api/context/semantic format', () => {
     created_at: '2026-10-04T00:00:00.000Z',
   };
 
-  async function render(body: Record<string, unknown>): Promise<string> {
-    const routes = new SearchRoutes({ search: mock(async () => ({ observations: [observation] })) } as any);
+  async function render(body: Record<string, unknown>, obs: typeof observation = observation): Promise<string> {
+    const routes = new SearchRoutes({ search: mock(async () => ({ observations: [obs] })) } as any);
     const handler = captureSemanticHandler(routes);
     const response = makeResponse();
     handler(makeRequest({ body: { q: LONG_QUERY, ...body } }), response.res);
@@ -169,6 +172,26 @@ describe('/api/context/semantic format', () => {
     expect(context).toContain('- #4118 Semantic injection renders narratives — Index format is opt-in (2026-10-04)');
     expect(context).toContain('get_observations');
     expect(context).not.toContain('NARRATIVE_BODY');
+  });
+
+  it('strips echoed field labels from stored titles and subtitles for format=index', async () => {
+    const context = await render({ format: 'index' }, {
+      ...observation,
+      title: '**title**: Legacy title',
+      subtitle: '**subtitle**: Legacy subtitle',
+    });
+    expect(context).toContain('- #4118 Legacy title — Legacy subtitle (2026-10-04)');
+    expect(context).not.toContain('**title**:');
+    expect(context).not.toContain('**subtitle**:');
+  });
+
+  it('falls back to Observation for a null stored title in format=index', async () => {
+    const context = await render({ format: 'index' }, {
+      ...observation,
+      title: null,
+      subtitle: null,
+    } as any);
+    expect(context).toContain('- #4118 Observation (2026-10-04)');
   });
 });
 
@@ -320,5 +343,251 @@ describe('/api/context/semantic observation filters', () => {
     const unconfigured = await render({});
     process.env[capKey] = '0';
     expect(await render({ [capKey]: '1' })).toEqual(unconfigured);
+  });
+});
+
+describe('/api/context/semantic search budget', () => {
+  const query = 'deadlinefallbackfixture';
+  let store: SessionStore;
+  let handler: SemanticHandler;
+  let vectors: VectorSearchStrategy;
+  let searchByMeaning: ReturnType<typeof spyOn<VectorSearchStrategy, 'searchByMeaning'>>;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:');
+    const now = Date.now();
+    [
+      ['recent scoped keyword match', 'deadline-project', 'claude', now],
+      ['old keyword match', 'deadline-project', 'claude', now - 2 * 86_400_000],
+      ['foreign project keyword match', 'foreign-project', 'claude', now],
+      ['foreign source keyword match', 'deadline-project', 'codex', now],
+    ].forEach(([title, project, platform, time], index) => {
+      const session = store.createSDKSession(`request-${index}`, String(project), 'test', undefined, String(platform));
+      store.ensureMemorySessionIdRegistered(session, `memory-${index}`);
+      store.storeObservation(`memory-${index}`, String(project), {
+        type: 'discovery', title: `${query} ${title}`, subtitle: null,
+        narrative: `Fixture for ${query}`, facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1, 0, Number(time), undefined, { skipTitleDedup: true });
+    });
+    // The query embedding never arrives (e.g. the model is still downloading).
+    // Search must stop waiting in time to deliver the SQLite row.
+    vectors = sqliteVectorSearch(store.db, () => new Promise<never>(() => {}));
+    searchByMeaning = spyOn(vectors, 'searchByMeaning');
+    const manager = new SearchManager(
+      new SessionSearch(store.db), store, vectors, {} as any, {} as any, 86_400_000,
+    );
+    handler = captureSemanticHandler(new SearchRoutes(manager));
+  });
+
+  afterEach(() => store.close());
+
+  function send(budgetMs: unknown, callerWaitMs: number): Promise<{ status: number; body: any }> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('semantic reply missed the caller deadline')), callerWaitMs);
+      let status = 200;
+      const res = {
+        headersSent: false,
+        locals: {},
+        json: (body: unknown) => { clearTimeout(timer); resolve({ status, body }); },
+        status: (code: number) => { status = code; return res; },
+      } as any;
+      handler(makeRequest({ body: { q: query, project: 'deadline-project', platformSource: 'claude', budgetMs } }), res);
+    });
+  }
+
+  it('returns scoped FTS5 results before the caller gives up on a stalled search model', async () => {
+    const deadline = Date.now() + 1_000;
+    const { status, body } = await send(1_000, 1_000);
+    expect(status).toBe(200);
+    expect(body.count).toBe(1);
+    expect(body.context).toContain('recent scoped keyword match');
+    expect(body.context).not.toContain('old keyword match');
+    expect(body.context).not.toContain('foreign');
+    expect(searchByMeaning).toHaveBeenCalledTimes(1);
+    expect(Number(searchByMeaning.mock.calls[0][3])).toBeLessThan(deadline);
+  });
+
+  it('returns scoped fallback over HTTP with a stalled search model and a delayed SQLite read', async () => {
+    const search = new SessionSearch(store.db);
+    const searchObservations = mock(async (...args: Parameters<SessionSearch['searchObservations']>) => {
+      await Bun.sleep(125);
+      return search.searchObservations(...args);
+    });
+    const manager = new SearchManager(
+      search, store, vectors, {} as any, {} as any, 86_400_000,
+      { searchObservations } as any,
+    );
+    const app = express();
+    app.use(express.json());
+    new SearchRoutes(manager).setupRoutes(app);
+    const server = await new Promise<Server>((resolve, reject) => {
+      const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+      listener.once('error', reject);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
+      const callerBudgetMs = 1_750;
+      const res = await fetch(`http://127.0.0.1:${address.port}/api/context/semantic`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          q: query, project: 'deadline-project', platformSource: 'claude',
+          budgetMs: callerBudgetMs,
+        }),
+        signal: AbortSignal.timeout(callerBudgetMs),
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.count).toBe(1);
+      expect(body.context).toContain('recent scoped keyword match');
+      expect(body.context).not.toContain('old keyword match');
+      expect(body.context).not.toContain('foreign');
+      expect(searchByMeaning).toHaveBeenCalledTimes(1);
+      expect(searchObservations).toHaveBeenCalledTimes(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('does not wait for the search model when the fallback reserve exhausts the budget', async () => {
+    const { status, body } = await send(0, 500);
+    expect(status).toBe(200);
+    expect(body.count).toBe(1);
+  });
+
+  it('applies the budget on the worker clock, keeping back the fallback reserve', async () => {
+    searchByMeaning.mockImplementationOnce(async () => []);
+    const startedAt = Date.now();
+    const { status } = await send(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX, 500);
+    expect(status).toBe(200);
+    const meaningDeadline = Number(searchByMeaning.mock.calls[0][3]);
+    expect(meaningDeadline).toBeGreaterThanOrEqual(startedAt + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
+    expect(meaningDeadline).toBeLessThanOrEqual(Date.now() + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
+  });
+
+  it('rejects a budget longer than the hook ever waits', async () => {
+    const { status, body } = await send(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX + 1, 500);
+    expect(status).toBe(400);
+    expect(body.error).toBe('ValidationError');
+    expect(searchByMeaning).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed budget values without running either search leg', async () => {
+    const { status, body } = await send('1000', 500);
+    expect(status).toBe(400);
+    expect(body.error).toBe('ValidationError');
+    expect(searchByMeaning).not.toHaveBeenCalled();
+  });
+});
+
+describe('/api/context/semantic keyword leg', () => {
+  let store: SessionStore;
+  let search: SessionSearch;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:');
+    search = new SessionSearch(store.db);
+  });
+
+  afterEach(() => {
+    store.close();
+  });
+
+  it('runs a long prompt keyword read on the context reader, not the worker event loop', async () => {
+    const sessionId = store.createSDKSession('semantic-reader-content', 'semantic-reader-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(sessionId, 'semantic-reader-memory');
+    const now = Date.now();
+    const targetId = store.storeObservation('semantic-reader-memory', 'semantic-reader-project', {
+      type: 'discovery',
+      title: 'Keyword target survives long prompts',
+      subtitle: null,
+      narrative: 'Found through the keyword leg.',
+      facts: [],
+      concepts: [],
+      files_read: [],
+      files_modified: [],
+    }, 1, 0, now).id;
+
+    const reads: Array<Record<string, unknown>> = [];
+    const reader = {
+      async searchObservations(_query: string, options: Record<string, unknown>) {
+        reads.push(options);
+        return store.getObservationsByIds([targetId], {});
+      },
+      async searchSessions() { return []; },
+      async searchUserPrompts() { return []; },
+    };
+    const vectors = fixedVectorSearch(rankedHits('observation', [targetId]));
+    const mainThreadRead = spyOn(search, 'searchObservations');
+    try {
+      const manager = new SearchManager(search, store, vectors, {} as any, {} as any,
+        undefined, reader as any);
+      const handler = captureSemanticHandler(new SearchRoutes(manager));
+      const response = makeResponse();
+      const longPrompt = `${Array.from({ length: 80 }, (_, index) => `pasted${index}`).join(' ')} keyword target`;
+
+      handler(makeRequest({
+        body: { q: longPrompt, project: 'semantic-reader-project', limit: 5 },
+      }), response.res);
+      for (let turn = 0; turn < 10 && response.json.mock.calls.length === 0; turn++) {
+        await flushAsyncHandlers();
+      }
+
+      expect(mainThreadRead).not.toHaveBeenCalled();
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toEqual(expect.objectContaining({ limit: 100, orderBy: 'relevance' }));
+      expect(response.json).toHaveBeenCalledTimes(1);
+      expect((response.json as any).mock.calls[0][0]).toEqual(expect.objectContaining({ count: 1 }));
+    } finally {
+      mainThreadRead.mockRestore();
+    }
+  });
+});
+
+describe('/api/context/semantic legacy stored label echo', () => {
+  const query = 'legacylabelquery find the stored legacy title';
+  let store: SessionStore;
+  let handler: SemanticHandler;
+  let storedId: number;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:');
+    const now = Date.now();
+    const session = store.createSDKSession('legacy-label-content', 'legacy-label-project', 'test');
+    store.ensureMemorySessionIdRegistered(session, 'legacy-label-memory');
+    storedId = store.storeObservation('legacy-label-memory', 'legacy-label-project', {
+      type: 'discovery', title: '**title**: legacylabelquery legacy title',
+      subtitle: '**subtitle**: Legacy subtitle', narrative: 'Legacy narrative body',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, now, undefined, { skipTitleDedup: true }).id;
+    const vectors = fixedVectorSearch(rankedHits('observation', [storedId]));
+    const manager = new SearchManager(new SessionSearch(store.db), store, vectors, {} as any, {} as any);
+    handler = captureSemanticHandler(new SearchRoutes(manager));
+  });
+
+  afterEach(() => store.close());
+
+  async function renderLegacy(format?: string): Promise<string> {
+    const response = makeResponse();
+    handler(makeRequest({ body: { q: query, project: 'legacy-label-project', ...(format ? { format } : {}) } }), response.res);
+    await flushAsyncHandlers();
+    expect(response.json).toHaveBeenCalledTimes(1);
+    return ((response.json as any).mock.calls[0][0] as { context: string }).context;
+  }
+
+  it('renders a pre-fix stored title clean in index format', async () => {
+    const context = await renderLegacy('index');
+    expect(context).toContain(`- #${storedId} legacylabelquery legacy title — Legacy subtitle (`);
+    expect(context).not.toContain('**title**:');
+    expect(context).not.toContain('**subtitle**:');
+  });
+
+  it('renders a pre-fix stored title clean in narrative format', async () => {
+    const context = await renderLegacy();
+    expect(context).toContain('### legacylabelquery legacy title (');
+    expect(context).not.toContain('**title**:');
+    expect(context).toContain('Legacy narrative body');
   });
 });

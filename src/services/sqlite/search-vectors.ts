@@ -238,15 +238,16 @@ export function listDocumentsMissingVectors(
   return missing;
 }
 
+/** A quarantined document counts as indexed: no more work is due for it, so progress can reach the total. */
 export function countIndexed(db: Database, model: string, page?: SearchIndexPage): { indexed: number; total: number } {
   const counts = { indexed: 0, total: 0 };
   const bounds = page ? [page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE] : [];
   for (const kind of page ? [page.kind] : DOC_KINDS) {
     const { table } = SEARCH_DOCUMENTS[kind];
-    const results = db.query<{ indexed: number; total: number }, [DocKind, string, ...number[]]>(`
-      SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COUNT(*) AS total
+    const results = db.query<{ indexed: number; total: number }, [DocKind, string, DocKind, string, ...number[]]>(`
+      SELECT COALESCE(SUM(${HAS_VECTOR} OR ${HAS_FAILURE}), 0) AS indexed, COUNT(*) AS total
       FROM ${table} d WHERE (${hasSearchText(kind)}) ${page ? 'AND id >= ? AND id < ?' : ''}
-    `).get(kind, model, ...bounds)!;
+    `).get(kind, model, kind, model, ...bounds)!;
     counts.indexed += results.indexed;
     counts.total += results.total;
   }

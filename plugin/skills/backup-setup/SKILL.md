@@ -5,7 +5,7 @@ allowed-tools:
   - Bash
   - Read
   - AskUserQuestion
-argument-hint: [setup|restore|status]
+argument-hint: "[setup|restore|status]"
 ---
 
 # Backups (local snapshots)

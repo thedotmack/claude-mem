@@ -39,7 +39,7 @@ indexer.start();
 const vectors = sqliteVectorSearch(store.db);
 const dbManager = {
   getConnection: () => store.db, getSessionStore: () => store,
-  getCloudSync: () => null, getChromaSync: () => null,
+  getCloudSync: () => null, 
 };
 const app = express();
 app.use(express.json());

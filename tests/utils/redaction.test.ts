@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'bun:test';
-import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, OVERSIZE_MARKER } from '../../src/utils/redaction.js';
+import { describe, it, expect, spyOn } from 'bun:test';
+import { redactSensitive, redactJsonStrings, loadRedactionConfig, hasRedactionMarker, OVERSIZE_MARKER, _resetRedactionConfigCache } from '../../src/utils/redaction.js';
+import { logger } from '../../src/utils/logger.js';
 
 describe('redactSensitive', () => {
   it('returns input unchanged when config.enabled is false', () => {
@@ -982,6 +983,38 @@ describe('redactSensitive custom patterns', () => {
     expect(result.redacted).toContain("<redacted type='ok'/>");
     expect(result.redacted).toContain("<redacted type='aws_access_key'/>");
     expect(result.counts.broken).toBeUndefined();
+  });
+
+  it('warns about an invalid custom regex once, not on every field', () => {
+    _resetRedactionConfigCache();
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const config = {
+        enabled: true,
+        customPatterns: [
+          { name: 'broken', regex: '(unclosed[group' },
+          { name: '', regex: 'nameless' },
+          { name: 'ok', regex: 'here' },
+        ],
+      };
+      for (let i = 0; i < 50; i++) {
+        expect(redactSensitive(`field ${i} here`, config).counts.ok).toBe(1);
+      }
+      const messages = warn.mock.calls.map(call => call[1]);
+      expect(messages.filter(m => m === 'custom pattern "broken" is not a valid regex, so nothing is being redacted for it')).toHaveLength(1);
+      expect(messages.filter(m => m === 'custom pattern has no name, so nothing is being redacted for it')).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+      _resetRedactionConfigCache();
+    }
+  });
+
+  it('reuses one compiled custom pattern across calls without carrying match state', () => {
+    _resetRedactionConfigCache();
+    const config = { enabled: true, customPatterns: [{ name: 'tok', regex: 'TOK-[0-9]{4}' }] };
+    expect(redactSensitive('a TOK-1234 b TOK-5678', config).counts.tok).toBe(2);
+    expect(redactSensitive('TOK-0000', config).redacted).toBe("<redacted type='tok'/>");
+    _resetRedactionConfigCache();
   });
 
   it('skips a custom pattern with empty/missing name', () => {

@@ -23,14 +23,14 @@ jobs:
     # The deadline only stops a hung run.
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun (worker runtime + test runner)
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
@@ -61,6 +61,12 @@ jobs:
       # server budget. A bundle that grows past threshold fails here → fails CI.
       - name: Build (includes bundle-size guardrails)
         run: npm run build
+
+      # The build regenerates plugin/package.json's allowScripts from the
+      # allowlist; fail here if the manifests drift from it, before any artifact
+      # is published.
+      - name: Check the postinstall allowlist
+        run: npm run check:postinstall-allowlist
 
       - name: Provider import CLI and real-worker smoke
         run: python3 tests/fixtures/import-provider-smoke.py
@@ -152,7 +158,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Dumb-grep guard for the Durable Object source (plan Phase 4 / Phase 0.4):
       # complements the ESLint rules in services/sync-hub/eslint.config.mjs and
@@ -175,7 +181,7 @@ jobs:
           echo "clean"
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
@@ -215,14 +221,14 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/sync_api_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
@@ -279,7 +285,7 @@ jobs:
       # Fail, rather than skip, a search-by-meaning test that finds no pgvector.
       CLAUDE_MEM_TEST_PGVECTOR: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build and start Postgres from docker/postgres
         run: |
@@ -295,12 +301,12 @@ jobs:
           docker logs search-postgres
           exit 1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
@@ -313,6 +319,7 @@ jobs:
         run: >-
           bun test
           tests/storage/postgres/postgres-storage.test.ts
+          tests/storage/postgres/postgres-cjk-search.test.ts
           tests/storage/postgres/observation-embeddings.test.ts
           tests/server/embedding-parts-contract.test.ts
           tests/server/runtime/memories-vector-write.test.ts
@@ -324,14 +331,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun (worker runtime + test runner)
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
@@ -382,19 +389,22 @@ jobs:
     # `build` job; a failure here surfaces a server-runtime regression before a
     # user can file one (plan-07 test matrix).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
 
       - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
 
       # See note in the build job: no committed lockfile, so npm install.
       - name: Install dependencies
+        env:
+          # This CPU-only job uses the bundled ONNX runtime. Skip the CUDA download from NuGet.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: npm install --no-audit --no-fund
 
       - name: Verify Docker is available
@@ -411,10 +421,10 @@ jobs:
       run:
         working-directory: integrations/eve/provider
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # eve requires Node.js 24.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 

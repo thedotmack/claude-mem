@@ -3,8 +3,9 @@ import { useI18n, interpolate } from '../../i18n';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import { categoryOf } from '../utils/category';
 import { feedItemKey } from '../utils/feed-display';
-import { formatCount, formatDate, formatShortTime } from '../utils/formatters';
+import { epochMs, formatCount, formatDate, formatShortTime } from '../utils/formatters';
 import { parseStoredStringList } from '../utils/stored-string-list';
+import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
 import type { DeletableItemType } from '../utils/feed-deletion';
 import { ObservationMediaSection } from './ObservationMedia';
@@ -82,7 +83,7 @@ function recordText(item: FeedItem, t: Translate): string {
 
 /** The words a row leads with: an observation's title, a summary's request, a prompt's own words (CSS keeps its first lines). */
 export function recordTitle(item: FeedItem, t: Translate): string {
-  if (item.itemType === 'observation') return item.title?.trim() || t('Untitled');
+  if (item.itemType === 'observation') return unwrapLeadingFieldLabel(item.title?.trim(), 'title', true) || t('Untitled');
   if (item.itemType === 'summary') return item.request?.trim() || t('Untitled');
   return item.prompt_text;
 }
@@ -98,7 +99,7 @@ function kindWords(item: FeedItem, t: Translate): string {
 
 /** "6:07 pm" for the row; a stamp that is not a real time reads "Unknown time" instead of stopping the list. */
 function rowTime(epoch: number, t: Translate): { short: string; full: string; iso?: string } {
-  const date = new Date(epoch);
+  const date = new Date(epochMs(epoch));
   if (!Number.isFinite(date.getTime())) return { short: t('Unknown time'), full: t('Unknown time') };
   return { short: formatShortTime(epoch), full: formatDate(epoch), iso: date.toISOString() };
 }
@@ -204,6 +205,7 @@ interface RecordRowProps {
   repeats?: UserPrompt[];
   /** This row's delete, held by the list so it outlives the row (observations and summaries; a prompt has none). */
   deletion?: FeedItemDeletion;
+  search?: { title: React.ReactNode; excerpt?: React.ReactNode; match?: string };
 }
 
 /**
@@ -213,8 +215,8 @@ interface RecordRowProps {
  * id and stamp, Copy text and Record actions (Copy id, Delete). The row's button says whether it is open and names
  * the details it controls, as a logs page row does (LogsPage.tsx).
  */
-export function RecordRow({ item, open, onToggle, showProject = true, repeats = [], deletion }: RecordRowProps) {
-  const { t } = useI18n();
+export function RecordRow({ item, open, onToggle, showProject = true, repeats = [], deletion, search }: RecordRowProps) {
+  const { t, locale } = useI18n();
   const key = feedItemKey(item);
   const kind = categoryOf(item);
   const title = recordTitle(item, t);
@@ -253,18 +255,38 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
     <div className={`mem-record mem-record--${item.itemType}${open ? ' mem-record--open' : ''}`}>
       <button ref={rowRef} type="button" className="mem-row mem-row--record mem-record-row" aria-expanded={open}
         aria-controls={open ? detailsId : undefined} onClick={() => onToggle(key)}>
-        <time className="mem-time" dateTime={time.iso} title={time.full}>{time.short}</time>
+        <time className="mem-time" dateTime={time.iso} title={time.full}>
+          {search && time.iso && <span>{new Date(time.iso).toLocaleDateString(locale, { year: '2-digit', month: 'numeric', day: 'numeric' })}</span>}
+          {time.short}
+        </time>
         <KindMark kind={kind} />
         <span className="mem-row-body">
-          <span className="mem-row-title" id={titleId}>{title}</span>
+          <span className="mem-row-title" id={titleId}>{search?.title ?? title}</span>
           <span className="mem-row-meta">
             <span>{kindWords(item, t)}</span>
+            {item.itemType === 'observation' && item.hasToolError === true && (
+              <>
+                <span className="mem-sep" aria-hidden="true">·</span>
+                <span className="mem-tool-error-badge" data-testid="tool-error-badge">
+                  {(item.validationIssueCount ?? 0) > 0
+                    ? interpolate(
+                        t(item.validationIssueCount === 1
+                          ? 'Tool error ({count} validation issue)'
+                          : 'Tool error ({count} validation issues)'),
+                        { count: formatCount(item.validationIssueCount!) },
+                      )
+                    : t('Tool error')}
+                </span>
+              </>
+            )}
             {showProject && <><span className="mem-sep" aria-hidden="true">·</span><span className="mem-record-project">{item.project}</span></>}
+            {search?.match && <><span className="mem-sep" aria-hidden="true">·</span><span>{search.match}</span></>}
             {repeats.length > 0 && (
               <><span className="mem-sep" aria-hidden="true">·</span>
                 <span>{interpolate(t('{count} times in a row'), { count: formatCount(repeats.length + 1) })}</span></>
             )}
           </span>
+          {search?.excerpt && <span className="mem-search-excerpt">{search.excerpt}</span>}
         </span>
         <span className="mem-chev mem-record-chev" aria-hidden="true"><ChevronRightIcon size={18} /></span>
       </button>
@@ -293,7 +315,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
               icon={<><MoreHorizontalIcon size={18} /><span>{t('Record actions')}</span></>}>
               {close => (
                 <>
-                  <CopyMenuItem label={interpolate(t('Copy id #{id}'), { id: item.id })} text={() => String(item.id)} />
+                  <CopyMenuItem label={interpolate(t('Copy id #{id}'), { id: item.id })} text={() => `#${item.id}`} />
                   {deleteType && rowDeletion && (
                     <>
                       <MenuSeparator />

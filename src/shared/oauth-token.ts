@@ -126,6 +126,20 @@ export function resolveClaudeCredentialProfile(settingValue?: string): ClaudeCre
 }
 
 /**
+ * The credential profile a host session named with its own CLAUDE_CONFIG_DIR.
+ * `null` means the session exported no value and therefore used Claude Code's
+ * bare default keychain entry. A non-null value is explicit even when it names
+ * `~/.claude`: Claude Code treats a SET CLAUDE_CONFIG_DIR as a named profile
+ * (#4149), so the observer must read the same suffixed keychain entry.
+ */
+export function resolveSessionClaudeCredentialProfile(configDir: string | null): ClaudeCredentialProfile {
+  if (configDir === null) {
+    return { configDir: DEFAULT_CLAUDE_CONFIG_DIR, explicitConfigDir: false };
+  }
+  return { configDir: resolveEffectiveClaudeConfigDir(configDir), explicitConfigDir: true };
+}
+
+/**
  * #2753 — macOS derivation, empirically verified on the Studio (see #2756/
  * #2753 background table): Claude Code stores credentials under
  * 'Claude Code-credentials' for the default profile, and under
@@ -797,12 +811,16 @@ async function readStoredClaudeCredential(
  */
 export async function readClaudeOAuthToken(
   execImpl: typeof execFileAsync = execFileAsync,
+  profileOverride?: ClaudeCredentialProfile,
 ): Promise<OAuthTokenResult> {
   // #2753 / #4149 — resolve the credential profile (setting > env > default)
   // once per call. Its config dir locates `.credentials.json` on every
   // platform; only the macOS keychain also derives a service name from it.
+  // A per-session observer account supplies its own profile, so one worker can
+  // bill each session to the login its host actually exported.
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  const credentialProfile = resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
+  const credentialProfile = profileOverride
+    ?? resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
 
   const storedResult = await readStoredClaudeCredential(credentialProfile, execImpl);
   if (storedResult.kind === 'present') return storedResult;

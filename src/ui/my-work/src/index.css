@@ -1138,6 +1138,20 @@ html[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFo
 html[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; --font-heading: var(--font-sans); }
 html[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; --font-heading: var(--font-sans); }
 
+html:lang(ja) {
+  --japanese-font-fallbacks: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", "Meiryo";
+  --font-sans: 'Geist Variable', var(--japanese-font-fallbacks), sans-serif;
+  font-family: var(--font-sans);
+}
+html:lang(ja)[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', var(--japanese-font-fallbacks), sans-serif; }
+html:lang(ja)[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'MS Mincho', serif; }
+html:lang(ja)[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, var(--japanese-font-fallbacks), monospace; }
+
+body:lang(ja) { line-break: strict; }
+:is(h1, h2, h3, .text-lead-title-phone, .text-card-title-phone, .card-title, [data-slot="card-title"]):lang(ja) {
+  word-break: auto-phrase;
+}
+
 /* Reading sizes scale the root font size, so every rem-based Tailwind size follows; not zoom, which moves the
    coordinates Radix's popovers and menus are placed by. */
 html[data-reading="compact"] { --theme-scale: 0.94; --theme-line-height: 1.45; }

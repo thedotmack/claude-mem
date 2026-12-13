@@ -32,7 +32,6 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { conversationKey, copiesOpeningAsk, FOCUS_ASK_CHARS, isConversationKey, isHumanActionRequest, originalFor, placeholderTitleFromAsk, requestText } from './request-projection.mjs';
 import { GOAL_KINDS, goalKindOf, OWNER_GOALS_LIST } from './owner-goals.mjs';
@@ -42,11 +41,13 @@ import { SUB_FOCUS_MIN_CARDS } from './sub-focus-rules.mjs';
 import { beforeSharedFileWrite } from './shared-file-hooks.mjs';
 import { isClosedWorkStateStatus } from './work-state-status.mjs';
 import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
-import { buildRules, MY_RULES_LIST } from './my-rules.mjs';
+import { filePatterns } from './rule-files.mjs';
+import { buildRules, MY_RULES_LIST, RULE_SCOPE_TIERS, ruleMergePair, ruleIdForPreference } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { resolveDataDir } from '../../shared/data-dir.js';
 
-const DATA_DIR = process.env.CLAUDE_MEM_DATA_DIR || join(homedir(), '.claude-mem');
+const DATA_DIR = resolveDataDir();
 export const LEDGER_DIR = join(DATA_DIR, 'work-view');
 /** Hook-recorded prompts the setup scan judged agent-written; they never become asks. */
 export const AGENT_WRITTEN_PROMPTS_FILE = 'agent-written-prompts.json';
@@ -519,6 +520,32 @@ export function validateOutcome(outcome, options = {}) {
   };
 }
 
+// Keep legacy unscoped preferences readable. A partial scope must never turn into an everywhere rule,
+// including on the retry (shortening a project key or a glob changes what it matches).
+function preferenceScope(preference, label) {
+  const { scopeTier, scopeName, when = '' } = preference;
+  if (scopeTier !== undefined && !RULE_SCOPE_TIERS.includes(scopeTier)) throw new TypeError(`${label}.scopeTier must be everywhere, project or situation.`);
+  const scope = {};
+  if (scopeTier !== undefined) scope.scopeTier = scopeTier;
+  if (scopeTier === 'project' || scopeTier === 'situation') {
+    const name = boundedText(scopeName, 80, `${label}.scopeName`);
+    if (/^(everywhere|\?)$/i.test(name) || /[\r\n\0]/.test(name)) throw new TypeError(`${label}.scopeName needs a real project or situation.`);
+    scope.scopeName = name;
+  } else if (scopeName !== undefined && !(scopeTier === 'everywhere' && scopeName === 'Everywhere')) {
+    throw new TypeError(`${label}.scopeName requires project or situation scopeTier.`);
+  }
+  if (when !== '') {
+    scope.when = boundedText(when, 200, `${label}.when`);
+    const patterns = filePatterns(scope.when);
+    if (patterns !== null && (scopeTier !== 'project' || !patterns.length ||
+        !/^files: [^\s,，：\\]+(?:, [^\s,，：\\]+)*$/u.test(scope.when) ||
+        patterns.some(pattern => pattern.startsWith('~/')))) {
+      throw new TypeError(`${label}.when needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts".`);
+    }
+  }
+  return scope;
+}
+
 /** Progress reviews are agent assessments; keep them bounded and dated. */
 export function validateProgress(entry, knownGroups, options = {}) {
   if (!entry || typeof entry !== 'object') throw new TypeError('Progress must be an object.');
@@ -559,7 +586,9 @@ export function validateProgress(entry, knownGroups, options = {}) {
     preferences: preferences.map((preference, index) => {
       if (!PREFERENCE_KINDS.includes(preference.kind)) throw new TypeError(`preferences[${index}].kind must be one of ${PREFERENCE_KINDS.join(', ')}.`);
       if (!isIsoOrNull(preference.at ?? null)) throw new TypeError(`preferences[${index}].at must be an ISO date or null.`);
-      return { kind: preference.kind, preference: text(preference.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference.quote, 300, `preferences[${index}].quote`, options), at: preference.at ?? null };
+      return { kind: preference.kind, preference: text(preference.preference, 200, `preferences[${index}].preference`),
+        ...preferenceScope(preference, `preferences[${index}]`),
+        quote: reviewQuote(preference.quote, 300, `preferences[${index}].quote`, options), at: preference.at ?? null };
     }),
     outcome: validateOutcome(entry.outcome, options),
     ...(ownerMove ? { ownerMove } : {}),
@@ -680,7 +709,201 @@ export function trimStoryPreferences(story, coercedFields = new Set(), droppedPr
       ? [{ ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) }] : [preference]) };
 }
 
-export function validateStory(story) {
+// A bare echo may refer to one saved preference. Once the model supplies any scope, require
+// that exact boundary before reusing evidence. Never choose between same-worded rules by order.
+// Returns the checked preference, or why it is left out.
+function storyPreference(preference, index, previousPreferences) {
+  const label = `preferences[${index}]`;
+  if (typeof preference?.preference !== 'string' || !preference.preference.trim()) return { refused: 'no statement' };
+  const statement = boundedText(preference.preference, 200, `${label}.preference`);
+  const sameWords = previousPreferences.filter(item => item?.preference === statement);
+  const bare = preference.scopeTier === undefined && preference.scopeName === undefined && preference.when === undefined;
+  if (bare && sameWords.length > 1) return { refused: 'it matches several saved suggestions' };
+
+  let scope;
+  try {
+    scope = preferenceScope(bare && sameWords.length ? sameWords[0] : preference, label);
+  } catch (error) {
+    if (error instanceof TypeError) return { refused: 'its scope is not valid' };
+    throw error;
+  }
+  const sameScope = sameWords.filter(item =>
+    (item.scopeTier ?? 'everywhere') === (scope.scopeTier ?? 'everywhere') &&
+    (item.scopeName ?? '') === (scope.scopeName ?? ''));
+  const matches = sameScope.filter(item => (item.when ?? '') === (scope.when ?? ''));
+  const previous = matches.length === 1 ? matches[0] : null;
+  // A partial echo must not widen a conditional or project rule to an unconditional one.
+  if (!previous && sameWords.length && !scope.scopeTier) return { refused: 'its scope differs from the saved suggestion' };
+  if (!previous && sameScope.length && !scope.when) return { refused: 'its trigger differs from the saved suggestion' };
+
+  const usable = quote => typeof quote?.quote === 'string' && quote.quote.trim();
+  const quotes = Array.isArray(preference.quotes) ? preference.quotes.filter(usable) : [];
+  const hasQuote = (item, quote) => Array.isArray(item?.quotes) && item.quotes.some(saved =>
+    saved?.quote === quote.quote && (saved.at ?? null) === (quote.at ?? null));
+  // Do not relabel an old quote from another project, even when the model copied it explicitly. A suggestion saved
+  // before scopes existed names no project, so its quotes may be given their real one (groundStoryPreferences checks it).
+  if (quotes.some(quote => !hasQuote(previous, quote) && sameWords.some(item => item.scopeTier && hasQuote(item, quote)))) return { refused: 'its quote belongs to another scope' };
+  if (bare && previous?.scopeTier && quotes.some(quote => !hasQuote(previous, quote))) return { refused: 'a new quote came without its scope' };
+  if (!quotes.length && Array.isArray(previous?.quotes)) quotes.push(...previous.quotes.filter(usable));
+  if (!quotes.length) return { refused: 'no owner quote' };
+  return { kept: {
+    preference: statement, ...scope,
+    kind: PREFERENCE_KINDS.includes(preference.kind) ? preference.kind : previous?.kind ?? 'directive',
+    supportCount: Number.isInteger(preference.supportCount) && preference.supportCount > 0 ? preference.supportCount : previous?.supportCount ?? 1,
+    quotes: quotes.slice(0, 3).map((quote, quoteIndex) => ({ quote: boundedQuote(quote.quote, 300, `${label}.quotes[${quoteIndex}]`), at: isIsoOrNull(quote.at ?? null) ? quote.at ?? null : null })),
+  } };
+}
+
+/** The preferences `check` keeps. One it refuses falls back to the suggestion already saved under the same words, so an
+ * answer that repeats a saved suggestion badly never removes it from My Rules; only a refused new one is left out. Each
+ * refusal is added to `refused` with its reason, for the refresh to report. */
+function checkedPreferences(preferences, saved, refused, check) {
+  const kept = [];
+  for (const [index, preference] of preferences.entries()) {
+    const result = check(preference, index);
+    if (result.kept) { kept.push(result.kept); continue; }
+    const words = typeof preference?.preference === 'string' ? preference.preference.trim() : '';
+    const fallbacks = saved.filter(item => item?.preference === words && !kept.includes(item));
+    refused.push({ preference: words, reason: result.refused, keptSaved: saved.some(item => item?.preference === words) });
+    kept.push(...fallbacks);
+  }
+  return kept;
+}
+
+// A quote's words, compared the way save_goals.py compares them: the case, spacing and style of quote marks are often
+// switched when words are copied, and "..." stands for words left out.
+const comparableQuote = value => value.normalize('NFKC').replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+const quotePieces = quote => quote.split(/\.\.\.|…/).map(comparableQuote).filter(Boolean);
+
+/** The stretch of time a quote's `at` names, as precisely as it is written: a millisecond, a second, a minute or a day. */
+function quotedTime(at) {
+  const from = Date.parse(at ?? '');
+  if (!Number.isFinite(from)) return null;
+  const length = /\d:\d\d:\d\d[.,]\d/.test(at) ? 1 : /\d:\d\d:\d\d/.test(at) ? 1000 : /\d:\d\d/.test(at) ? 60_000 : 86_400_000;
+  return { from, to: from + length, dayOnly: length === 86_400_000, exact: length <= 1000 };
+}
+
+// The story writer is not the source of truth for a quotation or a request count. Look each new quote up in the
+// owner's own prompts: first the prompts at the time the quote gives, then, for a quote not found there, every prompt
+// of the reviewed conversations (about 1 second for 30,000 prompts of 2 KB, so only when it is needed).
+// A quote is refused only when those prompts show it is not the owner's words. When they are not all on this computer
+// (a review synced from another one) it is kept as it was written.
+function groundStoryPreferences(preferences, ledger, open, refused) {
+  const existing = (ledger.story?.preferences ?? []).filter(item => item?.source !== OWNER_GOALS_LIST);
+  const savedFor = item => existing.find(saved => saved.preference === item.preference &&
+    (saved.scopeTier ?? 'everywhere') === (item.scopeTier ?? 'everywhere') &&
+    (saved.scopeName ?? '') === (item.scopeName ?? '') && (saved.when ?? '') === (item.when ?? ''));
+  const isSaved = (item, quote) => savedFor(item)?.quotes?.some(saved => saved.quote === quote.quote && (saved.at ?? null) === quote.at);
+  const checks = new Map();
+  for (const item of preferences) for (const quote of item.quotes) {
+    checks.set(quote, { pieces: quotePieces(quote.quote), time: quotedTime(quote.at), said: [], timeRead: false });
+  }
+  // The story is written from the reviews. With none, a new quote has nowhere to come from; a review that does not say
+  // which conversations it read cannot settle one.
+  let everyPromptRead = true;
+  const groups = new Map();
+  for (const review of Object.values(ledger.progress)) {
+    const keys = (review.reviewedConversations ?? []).filter(isConversationKey);
+    if (!keys.length) everyPromptRead = false;
+    for (const key of keys) groups.set(key, ledger.groups.conversations?.[key] === review.groupId ? review.groupId : groups.get(key) ?? null);
+  }
+  const projects = new Map();
+  const spokenInScope = (item, quote) => checks.get(quote).said.filter(({ key }) => item.scopeTier !== 'project' || item.scopeName === projects.get(key));
+  if (checks.size && groups.size) {
+    const database = open();
+    // The same checkout identity show and story-input give the writer.
+    const readProjects = () => {
+      const keys = new Set([...checks.values()].flatMap(check => check.said.map(said => said.key)).filter(key => !projects.has(key)));
+      if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
+    };
+    const seen = new Set();
+    const read = (session, prompts) => {
+      for (const prompt of prompts) {
+        if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
+        seen.add(prompt.id);
+        const at = prompt.created_at_epoch, words = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? '');
+        for (const check of checks.values()) {
+          if (words && check.pieces.length && check.pieces.every(piece => words.includes(piece))) check.said.push({ at, key: conversationKey(session) });
+          // Only an exact time is this one prompt; another computer's prompt can share its minute.
+          if (check.time?.exact && at >= check.time.from && at < check.time.to) check.timeRead = true;
+        }
+      }
+    };
+    const times = [...checks.values()].map(check => check.time).filter(time => time && !time.dayOnly);
+    for (const { from, to } of times) {
+      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
+      for (const row of rows) read(row, [row]);
+    }
+    readProjects();
+    if (preferences.some(item => item.quotes.some(quote => !isSaved(item, quote) && !spokenInScope(item, quote).length))) {
+      const sessions = sessionsOf(database, [...groups.keys()]);
+      const readSessions = chunk => {
+        const bySession = promptsOf(database, chunk.map(session => session.id), { fullAsks: true });
+        for (const session of chunk) {
+          const prompts = bySession.get(session.id) ?? [];
+          // The session's stored opening ask stands in for a first prompt that has no row of its own.
+          const { original } = openingAsk(session, prompts, ledger.agentWrittenPromptIds);
+          read(session, prompts);
+          if (original?.source === 'session-initial-request') read(session, [{ id: `session:${session.id}`, prompt_text: session.user_prompt, created_at_epoch: original.atEpoch }]);
+          if (!prompts.length && !original) everyPromptRead = false;
+        }
+      };
+      // 100 conversations at a time, so one chunk's full prompts are let go before the next is read.
+      for (let index = 0; index < sessions.length; index += 100) readSessions(sessions.slice(index, index + 100));
+      if (sessions.length < groups.size) everyPromptRead = false;
+      readProjects();
+    }
+  }
+  return checkedPreferences(preferences, existing, refused, item => {
+    const support = new Set(), spokenIn = new Set();
+    const quotes = [];
+    let reason = null, everyQuoteFound = true;
+    for (const quote of item.quotes) {
+      const { time, said, timeRead } = checks.get(quote);
+      const inScope = spokenInScope(item, quote);
+      if (inScope.length) {
+        const atThatTime = inScope.filter(({ at }) => time && at >= time.from && at < time.to);
+        const spoken = atThatTime.length ? atThatTime : inScope;
+        for (const { key } of spoken) {
+          if (groups.get(key)) support.add(groups.get(key));
+          spokenIn.add(projects.get(key) ?? '');
+        }
+        // One prompt says it: give the quote that prompt's own time, so a date or a minute becomes exact.
+        quotes.push(spoken.length === 1 && Number.isFinite(spoken[0].at) && !isSaved(item, quote) ? { ...quote, at: iso(spoken[0].at) } : quote);
+      } else if (isSaved(item, quote) || (!said.length && !timeRead && !everyPromptRead)) {
+        quotes.push(quote);
+        everyQuoteFound = false;
+      } else reason = said.length ? 'its quote is from another project' : 'its quote is not in the owner\'s prompts';
+    }
+    if (!quotes.length) return { refused: reason };
+    const old = savedFor(item);
+    const scope = !old && item.scopeTier === undefined && everyQuoteFound && spokenIn.size === 1 && !spokenIn.has('')
+      ? { scopeTier: 'project', scopeName: [...spokenIn][0] } : {};
+    return { kept: { ...item, ...scope, quotes, supportCount: everyQuoteFound || support.size ? Math.max(old?.supportCount || 1, support.size) : item.supportCount } };
+  });
+}
+
+// The existing story call can nominate paraphrases across languages. Reject
+// malformed pairs independently: a hint can never invalidate the story.
+// 20 pairs: each repeats two instructions of about 150 characters and their scope, so 20 take about as much of the
+// answer as the 8,000-character narrative. The skill tells the writer the same number, and shared-projection.mjs
+// refuses a longer list.
+const STORY_MERGE_PAIRS_MAX = 20;
+function mergeSuggestions(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, STORY_MERGE_PAIRS_MAX).flatMap(pair => {
+    if (!RULE_SCOPE_TIERS.includes(pair?.scopeTier) || typeof pair.when !== 'string') return [];
+    const { left, right } = pair;
+    if (![left, right].every(t => typeof t === 'string' && t.trim() && t.length <= 600) || left === right) return [];
+    try {
+      return [{ ...preferenceScope(pair, 'mergeSuggestions'), when: pair.when.trim(), left: left.trim(), right: right.trim() }];
+    } catch { return []; }
+  });
+}
+
+/** `refused` collects each preference left out, with why (checkedPreferences). */
+export function validateStory(story, previousPreferences = [], refused = []) {
   const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, 'preferences');
   // The refusal names the target and the parts furthest over budget, so the retry condenses toward the target
   // instead of landing just under the cap again.
@@ -700,13 +923,9 @@ export function validateStory(story) {
     throw new TypeError(`narrative is ${narrativeChars} characters; it must be 1–${STORY_NARRATIVE_MAX}. Bring it to about ${STORY_NARRATIVE_TARGET} characters: ${steps.join(', then ') || 'condense every part'}.`);
   }
   return {
+    ...(Array.isArray(story.mergeSuggestions) ? { mergeSuggestions: mergeSuggestions(story.mergeSuggestions) } : {}),
     narrative: boundedText(story?.narrative, STORY_NARRATIVE_MAX, 'narrative'),
-    preferences: preferences.map((preference, index) => ({
-      preference: boundedText(preference.preference, 200, `preferences[${index}].preference`),
-      kind: PREFERENCE_KINDS.includes(preference.kind) ? preference.kind : 'directive',
-      supportCount: Number.isInteger(preference.supportCount) && preference.supportCount > 0 ? preference.supportCount : 1,
-      quotes: (preference.quotes ?? []).slice(0, 3).map((quote, quoteIndex) => ({ quote: boundedQuote(quote.quote, 300, `preferences[${index}].quotes[${quoteIndex}]`), at: isIsoOrNull(quote.at ?? null) ? quote.at ?? null : null })),
-    })),
+    preferences: checkedPreferences(preferences, previousPreferences, refused, (preference, index) => storyPreference(preference, index, previousPreferences)).slice(0, STORY_PREFERENCES_MAX),
   };
 }
 
@@ -717,16 +936,45 @@ export function validateStory(story) {
  * they never propose one again in any wording. The row keeps the rule whole, so My Rules can put it back without the
  * story (my-rules.mjs restoredSuggestionRowFields). An owner's own rule taken back is gone, not rejected (buildRules
  * leaves it out). Rows only: the story's own preferences are what is being rewritten.
+ *
+ * A rejection everywhere is its words alone. A scoped rejection travels with its project or situation and its trigger,
+ * so it does not veto the same practice elsewhere.
  */
 export function dismissedRuleStatements(database, { localDeviceId = '' } = {}) {
   const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId });
-  return buildRules(state, null).rules.filter((rule) => rule.status === 'dismissed').map((rule) => rule.then);
+  return buildRules(state, null).rules.filter((rule) => rule.status === 'dismissed')
+    .map(({ scopeTier, scopeName, when, then }) => scopeTier === 'everywhere' && !when
+      ? then : { scopeTier, scopeName, when, then });
 }
 
-/** The story step's input: the reviews to tell, the story they update and its budgets, and the words of the rules the
- * owner rejected (dismissedRuleStatements), never to be proposed again. `story-input` builds it from the saved story; the
- * worker builds each later part of a story written in parts (#6226) from the part before, with the same rejected rules. */
-export function storyInput(groups, reviews, story, dismissedRules) {
+/**
+ * Rules the owner already set or approved in My Rules (on or off), so the story and owner-goals steps
+ * never paraphrase an existing rule into a duplicate suggestion.
+ */
+export function activeRuleStatements(database, { localDeviceId = '' } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId });
+  return buildRules(state, null).rules
+    .filter((rule) => rule.status === 'on' || rule.status === 'off')
+    .map((rule) => ({
+      ruleId: rule.ruleId,
+      scopeTier: rule.scopeTier,
+      scopeName: rule.scopeName,
+      when: rule.when,
+      then: rule.then,
+      status: rule.status,
+    }));
+}
+
+/** The same rule representation in both directions between owner-goals and request-progress. */
+export function preferenceRule({ preference, scopeTier, scopeName, when = '' }) {
+  return { then: preference, when, ...(scopeTier !== undefined ? { scopeTier } : {}), ...(scopeName !== undefined ? { scopeName } : {}) };
+}
+
+/** The story step's input: the reviews to tell, the story they update and its budgets, the words of the rules the
+ * owner rejected (dismissedRuleStatements) and the rules already active in My Rules (activeRuleStatements), neither to
+ * be proposed again in any wording. `story-input` builds it from the saved story; the worker builds each later part of a
+ * story written in parts (#6226) from the part before, with the same rejected and active rules. */
+export function storyInput(groups, reviews, story, dismissedRules, activeRules = []) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ''));
   // An update only ever added to the story until it reached the cap and every update was refused (Oct 24: 11,958 of 12,000),
   // so the agent is told the budget and the previous story's length up front.
@@ -735,11 +983,16 @@ export function storyInput(groups, reviews, story, dismissedRules) {
   // With room counted up to the cap, updates still aimed at the cap and landed over it (Oct 24–26), so the room is
   // counted up to the target, and a previous story past the target is first condensed back to it, part by part.
   const previousNarrativeChars = story?.narrative?.length ?? 0;
+  const ownerGoalsRules = (story?.preferences ?? [])
+    .filter((preference) => preference?.source === OWNER_GOALS_LIST && typeof preference?.preference === 'string' && preference.preference.trim())
+    .map(preferenceRule);
   return { groups, update, narrativeTarget: STORY_NARRATIVE_TARGET, narrativeLimit: STORY_NARRATIVE_MAX, previousNarrativeChars,
     roomChars: Math.max(0, STORY_NARRATIVE_TARGET - previousNarrativeChars), condenseChars: Math.max(0, previousNarrativeChars - STORY_NARRATIVE_TARGET),
     previousParts: update ? storyParts(story.narrative) : [], mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
     dismissedRules,
+    activeRules,
+    ownerGoalsRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference) => preference?.source !== OWNER_GOALS_LIST) } };
@@ -1479,6 +1732,11 @@ export function applyDecisions(stored, decisions, { database, now = Date.now(), 
  * judge: the Jev judge for the `judge` command: undefined reads it from the install's settings
  * (request-judge.mjs configuredJudge), null routes with code links only. That command returns a promise.
  */
+/** The read-only commands the My Work refresh job runs in its reader thread (refresh-task.ts, refresh-needs-reader.mjs,
+ * #7003). Each reads the ledger and the database and writes nothing; every other command the job uses writes the ledger
+ * or saves through the worker, so it stays on the worker. */
+export const REFRESH_CLI_READ_COMMANDS = Object.freeze(['grouping-input', 'pending', 'show', 'title-input', 'focus-input', 'sub-focus-input', 'story-input']);
+
 export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), print = (value) => console.log(JSON.stringify(value, null, 2)), localDeviceId, saveFocus = null, judge = undefined, coerceProgress = false } = {}) {
   const [command, ...args] = argv;
   const db = () => database ?? openDatabase();
@@ -1575,23 +1833,54 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
   }
   if (command === 'story-input') {
     const { groups, progress, story } = readLedger(dir);
-    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+    // Oldest start first, then by group id: reviews with the same start, or none, would otherwise follow the order the
+    // progress folder lists its files in, which differs between computers.
+    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)) || a.groupId.localeCompare(b.groupId));
     // With a previous story, only reviews whose facts changed after it was written.
     const writtenAt = Date.parse(story?.writtenAt ?? '');
-    return print(storyInput(Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews, story,
-      dismissedRuleStatements(db(), { localDeviceId })));
+    const databaseHandle = db();
+    const moved = Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews;
+    // Group roots may be shortened or manually named. Resolve the actual keys from the reviewed sessions.
+    const projects = readConversationProjects(databaseHandle, moved.flatMap(review => review.reviewedConversations ?? []));
+    for (const review of moved) {
+      review.projects = [...new Set((review.reviewedConversations ?? []).map(key => projects.get(key)).filter(Boolean))];
+    }
+    return print(storyInput(Object.keys(groups.groups).length, moved, story,
+      dismissedRuleStatements(databaseHandle, { localDeviceId }),
+      activeRuleStatements(databaseHandle, { localDeviceId })));
   }
   // The words owner-goals is told never to propose again (plugin/skills/owner-goals/SKILL.md), read as story-input reads them.
-  if (command === 'dismissed-rules') return print({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId }) });
+  if (command === 'dismissed-rules') {
+    const databaseHandle = db();
+    return print({
+      dismissedRules: dismissedRuleStatements(databaseHandle, { localDeviceId }),
+      activeRules: activeRuleStatements(databaseHandle, { localDeviceId }),
+    });
+  }
   if (command === 'record-story') {
-    const validated = validateStory(readInput(args[0] ?? '-'));
     // Rules owner-goals found in the owner's prompts (save_goals.py) are its to replace, not the story's.
     const ledger = readLedger(dir);
+    const refused = [];
+    const validated = validateStory(readInput(args[0] ?? '-'), (ledger.story?.preferences ?? []).filter(item => item?.source !== OWNER_GOALS_LIST), refused);
+    validated.preferences = groundStoryPreferences(validated.preferences, ledger, db, refused);
     const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference) => preference?.source === OWNER_GOALS_LIST);
-    const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso(now) };
+    const { mergeSuggestions: proposed, ...content } = validated;
+    const story = { ...content, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso(now) };
+    // Store only fingerprints of live, compatible pairs. Never trust model prose
+    // as a new action. Missing hints on older clients retain still-current pairs.
+    const pairs = proposed?.map(({ left, right, ...scope }) =>
+      ruleMergePair({ ...scope, then: left }, { ...scope, then: right })) ?? ledger.story?.ruleMergePairs;
+    if (Array.isArray(pairs) && pairs.length) {
+      const state = reduceWorkState(readWorkStateRows(db(), { listName: MY_RULES_LIST }), { localDeviceId });
+      const { rules } = buildRules(state, { story }, { includeHints: false });
+      const available = new Set(rules.filter(rule => ['on', 'off', 'suggested'].includes(rule.status))
+        .map(rule => ruleIdForPreference(rule.then, rule)));
+      const current = [...new Set(pairs.slice(0, STORY_MERGE_PAIRS_MAX))].filter(pair => typeof pair === 'string'
+        && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair) && pair.split(':').every(id => available.has(id)));
+      if (current.length) story.ruleMergePairs = current;
+    }
     writeJsonAtomic(join(dir, 'story.json'), story, { readHash: readHashOf(ledger, 'story.json') });
-    return print({ recorded: 'story', preferences: story.preferences.length });
+    return print({ recorded: 'story', preferences: story.preferences.length, ...(refused.length ? { refusedPreferences: refused } : {}) });
   }
   // focus-input and record-focus take the same flags, so record-focus checks the answer against the input it answers.
   const focusQuestion = () => {

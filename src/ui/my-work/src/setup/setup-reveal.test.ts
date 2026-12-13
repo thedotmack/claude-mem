@@ -59,7 +59,7 @@ describe('the Reveal from the live snapshot', () => {
     assert.deepEqual(reveal.focusAreas?.map((item) => item.id), ['fa_work', 'fa_other'])
     assert.equal(reveal.focusAreas?.[0].goal, 'Ship a useful work view.')
     assert.equal(reveal.focusAreas?.[0].about, 'The viewer and its onboarding payoff.')
-    assert.deepEqual(reveal.focusAreas?.[0].quotes, [{ quote: 'ship it', at: '10-21 17:42' }])
+    assert.deepEqual(reveal.focusAreas?.[0].quotes, [{ quote: 'ship it', at: '10-21 17:42', recordedAt: '2026-10-21 17:42' }])
     assert.equal(reveal.focusAreas?.[0].timesAsked, 3)
     assert.equal(reveal.work, null)
     assert.equal(reveal.rules, null)

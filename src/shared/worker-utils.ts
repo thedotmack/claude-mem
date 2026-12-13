@@ -332,6 +332,15 @@ function getWorkerSettingsPath(): string {
   return path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
 }
 
+/**
+ * The settings.json the worker reads its token and remote-host opt-in from (USER_SETTINGS_PATH),
+ * including a data dir named in ~/.claude-mem/settings.json. Port and host stay on
+ * getWorkerSettingsPath(), where the worker reads them.
+ */
+function getWorkerTokenSettingsPath(): string {
+  return path.join(resolveDataDir(), 'settings.json');
+}
+
 function getWorkerSettings(options: { readOnly?: boolean } = {}): SettingsDefaults {
   // Doctor reports state without seeding settings.json or running migrations.
   // Do not reuse a cached mutating read for a diagnostic request.
@@ -525,17 +534,15 @@ export function buildWorkerUrl(apiPath: string): string {
 
 /**
  * The local API token (#5141) clients send, from settings.json alone, the way the servers read
- * it: the environment cannot change what clients send. When neither settings.json (through the
- * cached read) nor the environment names a token, the mode is off and nothing more is read.
+ * it: the environment cannot change what clients send. It comes from the worker's own file,
+ * `<data dir>/settings.json` (getWorkerTokenSettingsPath), so a data dir named in
+ * ~/.claude-mem/settings.json authenticates too (#6845). One read per process: the result,
+ * empty when the mode is off, is cached, and nothing more is read until clearPortCache.
  */
 function clientLocalApiToken(options: { readOnly?: boolean }): string {
-  if (!normalizeLocalApiToken(getWorkerSettings(options).CLAUDE_MEM_LOCAL_API_TOKEN)
-    && process.env.CLAUDE_MEM_LOCAL_API_TOKEN === undefined) {
-    return '';
-  }
   if (!options.readOnly && cachedLocalApiToken !== null) return cachedLocalApiToken;
   const token = normalizeLocalApiToken(
-    SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
+    SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
   );
   if (!options.readOnly) cachedLocalApiToken = token;
   return token;
@@ -559,7 +566,7 @@ export function workerAuthHeaders(options: { readOnly?: boolean } = {}): Record<
     configuredHost: getWorkerHost(options),
     // From the file alone, like the token: an environment variable must not be able to
     // opt in to a host the person never named in settings.json.
-    remoteTokenHost: SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true })
+    remoteTokenHost: SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true })
       .CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
   });
 }
@@ -664,6 +671,17 @@ export function compareVersionsDescending(a: string, b: string): number {
   const bIsPrerelease = b.includes('-') ? 1 : 0;
   if (aIsPrerelease !== bIsPrerelease) return aIsPrerelease - bIsPrerelease;
   return a < b ? 1 : a > b ? -1 : 0;
+}
+
+// Only order plain release versions for this guard. The resolver's ordering
+// also ranks development names, but that is not evidence of a downgrade.
+const STABLE_WORKER_VERSION = /^(0|[1-9]\d{0,14})\.(0|[1-9]\d{0,14})\.(0|[1-9]\d{0,14})$/;
+
+function wouldDowngradeWorker(pluginVersion: string, workerVersion: string | null): boolean {
+  return workerVersion !== null &&
+    STABLE_WORKER_VERSION.test(pluginVersion) &&
+    STABLE_WORKER_VERSION.test(workerVersion) &&
+    compareVersionsDescending(workerVersion, pluginVersion) < 0;
 }
 
 export function cacheWorkerScriptCandidates(
@@ -1451,11 +1469,8 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
 
   if (outOfBudget('health probe')) return false;
   if (await isWorkerPortAlive(preSpawnDeadline)) {
-    // A worker is already alive. If it is a DIFFERENT version than the one
-    // this resolution would spawn (e.g. the user upgraded but the previous
-    // worker is still squatting the port), recycle it so the resolved
-    // version takes over — otherwise the stale worker keeps serving
-    // indefinitely.
+    // After an upgrade, recycle a stale worker so the resolved version takes
+    // over. A stale install path must not downgrade a newer worker.
     if (outOfBudget('version probe')) return false;
     const { matches, pluginVersion, workerVersion } = await checkVersionMatch(
       getWorkerPort(),
@@ -1513,6 +1528,13 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
           pluginVersion,
           workerVersion,
         });
+        if (outOfBudget('readiness wait')) return false;
+        return (await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt))).outcome === 'ready';
+      }
+      if (wouldDowngradeWorker(pluginVersion, workerVersion)) {
+        // The newer worker may already have migrated the database. Do not
+        // kill it or spawn an older bundle even if it is still initializing.
+        logger.debug('SYSTEM', 'Skipping automatic worker downgrade', { pluginVersion, workerVersion });
         if (outOfBudget('readiness wait')) return false;
         return (await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt))).outcome === 'ready';
       }
@@ -2212,17 +2234,25 @@ export function getActiveHookType(): TelemetryHookType | null {
 }
 
 /**
- * The worker-outage notice. The worker is an optional background service, so
- * the notice only ever informs: it says memory is degraded, that nothing was
- * blocked, and how to recover. When this hook process diagnosed an orphaned
- * port, the port fix replaces the generic recovery hint.
+ * The worker-outage notice, read by the user and the agent. The worker is an
+ * optional background service, so the notice never blocks: it says memory is
+ * degraded, that nothing was blocked, and how to recover. When the recovery is
+ * a restart, the agent runs it itself and tells the user. The latch shows it
+ * once per session per outage, so each session restarts at most once. When
+ * this hook process diagnosed an orphaned or unbindable port, a restart cannot
+ * bind it either: the port fix replaces the restart.
  */
 function buildWorkerOutageNotice(consecutiveFailures: number): string {
   const recovery = unbindablePortDiagnosis !== null
     ? `The worker cannot bind port ${unbindablePortDiagnosis} on ${getWorkerHost()}: the system refuses it (EACCES or EADDRNOTAVAIL). ${UNBINDABLE_PORT_REMEDIATION}.`
     : orphanedPortDiagnosis !== null
       ? `Port ${orphanedPortDiagnosis} is held by an unreachable process that no PID file claims, so the worker cannot bind it. ${ORPHANED_PORT_REMEDIATION}.`
-      : 'Run `npx claude-mem restart`; if it keeps failing, run `npx claude-mem doctor`.';
+      : [
+        'Run `npx claude-mem restart`; if it keeps failing, run `npx claude-mem doctor`.',
+        '(Assistant: restart the worker yourself right now: run `npx claude-mem restart`, then `npx claude-mem status`',
+        'to confirm it is running. At the start of your reply, tell the user claude-mem was down and you restarted it.',
+        'If it is still down, run `npx claude-mem doctor` and report what it found.)',
+      ].join('\n');
   return `claude-mem worker unreachable for ${consecutiveFailures} consecutive hooks — memory features are degraded, but your prompts are not blocked. ${recovery}`;
 }
 

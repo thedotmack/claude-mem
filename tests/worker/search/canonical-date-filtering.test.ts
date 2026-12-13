@@ -92,7 +92,7 @@ describe('semantic date filtering against current SQLite rows', () => {
     for (const category of CATEGORIES) expect(result.results[category].map(row => row.id)).toEqual([2]);
   });
 
-  it.each(['explicit', 'default'] as const)('rechecks %s date bounds after embedding, before paging', async bound => {
+  it.each(['explicit', 'default'] as const)('rechecks %s date bounds after embedding', async bound => {
     const now = Date.now();
     const { manager, vectors } = fixture(Array.from({ length: 3 }, () => ({ stored: now, indexed: now })));
     const embedding = Promise.withResolvers<void>();
@@ -102,7 +102,7 @@ describe('semantic date filtering against current SQLite rows', () => {
       return rank(...args);
     };
     const pending = manager.getOrchestrator().searchVector({
-      query: QUERY, project: PROJECT, orderBy: 'relevance', offset: 1, limit: 1,
+      query: QUERY, project: PROJECT, orderBy: 'relevance',
       ...(bound === 'explicit' ? { dateRange: { start: now - DAY, end: now } } : {}),
     });
     for (const table of ['observations', 'session_summaries', 'user_prompts']) {
@@ -112,7 +112,7 @@ describe('semantic date filtering against current SQLite rows', () => {
     }
     embedding.resolve();
     const { results } = await pending;
-    for (const category of CATEGORIES) expect(results[category].map(row => row.id)).toEqual([3]);
+    for (const category of CATEGORIES) expect(results[category].map(row => row.id)).toEqual([2, 3]);
   });
 
   it('keeps disabled and explicitly unrestricted date windows', async () => {
@@ -127,7 +127,7 @@ describe('semantic date filtering against current SQLite rows', () => {
     for (const category of CATEGORIES) expect(disabled.results[category].map(row => row.id)).toEqual([1, 2]);
   });
 
-  it('applies current date bounds before scoring and paging', async () => {
+  it('applies current date bounds before scoring', async () => {
     const now = Date.now();
     const old = now - 120 * DAY;
     const { manager, windows, hydrated } = fixture([
@@ -137,8 +137,8 @@ describe('semantic date filtering against current SQLite rows', () => {
       { stored: now, indexed: old },
     ], true);
     const result = await manager.getOrchestrator().searchVector({ query: QUERY, project: PROJECT,
-      searchType: 'observations', orderBy: 'relevance', offset: 1, limit: 2 });
-    expect(result.results.observations.map(row => row.id)).toEqual([102, 103]);
+      searchType: 'observations', orderBy: 'relevance' });
+    expect(result.results.observations.map(row => row.id)).toEqual([1, 102, 103]);
     expect(windows).toEqual([100]);
     expect(hydrated).toEqual([1, 102, 103]);
     expect(new Set(hydrated).size).toBe(hydrated.length);

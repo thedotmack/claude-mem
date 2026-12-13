@@ -367,7 +367,7 @@ export function getZedSettingsPath(platform: NodeJS.Platform = process.platform,
  * settings.json is the user's whole editor config, not a claude-mem-owned
  * file, so install must never be the first thing to touch it without a copy.
  */
-function backupZedSettingsOnce(configPath: string): void {
+function backupSettingsOnce(configPath: string): void {
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const backupPath = `${configPath}.bak-${stamp}`;
   if (existsSync(configPath) && !existsSync(backupPath)) {
@@ -375,20 +375,24 @@ function backupZedSettingsOnce(configPath: string): void {
   }
 }
 
-function corruptZedSettingsError(configPath: string, cause: unknown): Error {
+function backupZedSettingsOnce(configPath: string): void {
+  backupSettingsOnce(configPath);
+}
+
+function corruptSettingsError(configPath: string, cause: unknown): Error {
   const detail = cause instanceof Error ? cause.message : String(cause);
   return new Error(`Corrupt JSON file, refusing to overwrite: ${configPath}: ${detail}`);
 }
 
 /**
- * Read Zed's settings.json. A file that parses as strict JSON takes the
- * exact current path. A file Zed itself reads fine but strict JSON.parse
- * refuses — comments or trailing commas — is parsed as JSONC instead, and
- * `jsonc` tells the caller the file must be edited textually so its
- * comments survive. A file that parses as neither is corrupt and throws,
+ * Read a host's whole settings file. A file that parses as strict JSON takes
+ * the exact current path. A file the host itself reads fine but strict
+ * JSON.parse refuses — comments or trailing commas — is parsed as JSONC
+ * instead, and `jsonc` tells the caller the file must be edited textually so
+ * its comments survive. A file that parses as neither is corrupt and throws,
  * so install/uninstall never overwrite it.
  */
-function readZedSettings(configPath: string): { config: Record<string, any>; jsonc: boolean; raw: string } {
+function readSettingsForEdit(configPath: string): { config: Record<string, any>; jsonc: boolean; raw: string } {
   const raw = readFileSync(configPath, 'utf-8');
   try {
     return { config: parseJsonWithBom<Record<string, any>>(raw), jsonc: false, raw };
@@ -396,13 +400,17 @@ function readZedSettings(configPath: string): { config: Record<string, any>; jso
     try {
       return { config: parseJsonc<Record<string, any>>(raw), jsonc: true, raw };
     } catch {
-      throw corruptZedSettingsError(configPath, strictError);
+      throw corruptSettingsError(configPath, strictError);
     }
   }
 }
 
+function readZedSettings(configPath: string): { config: Record<string, any>; jsonc: boolean; raw: string } {
+  return readSettingsForEdit(configPath);
+}
+
 /** Index just past any whitespace and `//` / `/* *\/` comments from `i`. */
-function skipJsoncTrivia(text: string, i: number): number {
+function skipJsoncTrivia(text: string, i: number, label: string = 'Zed settings'): number {
   for (;;) {
     const ch = text[i];
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
@@ -416,7 +424,7 @@ function skipJsoncTrivia(text: string, i: number): number {
     }
     if (ch === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2);
-      if (end === -1) throw new Error('Unterminated block comment in Zed settings');
+      if (end === -1) throw new Error(`Unterminated block comment in ${label}`);
       i = end + 2;
       continue;
     }
@@ -425,7 +433,7 @@ function skipJsoncTrivia(text: string, i: number): number {
 }
 
 /** Index just past the JSON string starting at `i` (which must be `"`). */
-function scanJsoncString(text: string, i: number): number {
+function scanJsoncString(text: string, i: number, label: string = 'Zed settings'): number {
   i++;
   while (i < text.length) {
     if (text[i] === '\\') {
@@ -433,17 +441,17 @@ function scanJsoncString(text: string, i: number): number {
       continue;
     }
     if (text[i] === '"') return i + 1;
-    if (text[i] === '\n') throw new Error('Unterminated string in Zed settings');
+    if (text[i] === '\n') throw new Error(`Unterminated string in ${label}`);
     i++;
   }
-  throw new Error('Unterminated string in Zed settings');
+  throw new Error(`Unterminated string in ${label}`);
 }
 
 /** Index just past the JSON value starting at `i` (after trivia). */
-function scanJsoncValue(text: string, i: number): number {
-  i = skipJsoncTrivia(text, i);
+function scanJsoncValue(text: string, i: number, label: string = 'Zed settings'): number {
+  i = skipJsoncTrivia(text, i, label);
   const ch = text[i];
-  if (ch === '"') return scanJsoncString(text, i);
+  if (ch === '"') return scanJsoncString(text, i, label);
   if (ch === '{' || ch === '[') {
     const open = ch;
     const close = ch === '{' ? '}' : ']';
@@ -451,11 +459,11 @@ function scanJsoncValue(text: string, i: number): number {
     while (i < text.length) {
       const c = text[i];
       if (c === '"') {
-        i = scanJsoncString(text, i);
+        i = scanJsoncString(text, i, label);
         continue;
       }
       if (c === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
-        i = skipJsoncTrivia(text, i);
+        i = skipJsoncTrivia(text, i, label);
         continue;
       }
       if (c === open) depth++;
@@ -465,7 +473,7 @@ function scanJsoncValue(text: string, i: number): number {
       }
       i++;
     }
-    throw new Error('Unterminated value in Zed settings');
+    throw new Error(`Unterminated value in ${label}`);
   }
   // Literal or number: stop at whitespace, comment start, or structural punctuation
   // so inline comments containing `,`, `}`, or `]` are skipped as trivia rather than
@@ -492,33 +500,33 @@ interface JsoncMemberSpan {
 }
 
 /** Every member of the object starting at `objStart` (`{`). */
-function scanJsoncObjectMembers(text: string, objStart: number, objEnd: number): JsoncMemberSpan[] {
+function scanJsoncObjectMembers(text: string, objStart: number, objEnd: number, label: string = 'Zed settings'): JsoncMemberSpan[] {
   const members: JsoncMemberSpan[] = [];
-  let i = skipJsoncTrivia(text, objStart + 1);
+  let i = skipJsoncTrivia(text, objStart + 1, label);
   while (i < objEnd) {
     if (text[i] === '}') return members;
     const keyStart = i;
-    if (text[i] !== '"') throw new Error('Expected a string key in Zed settings');
-    const keyEnd = scanJsoncString(text, i);
+    if (text[i] !== '"') throw new Error(`Expected a string key in ${label}`);
+    const keyEnd = scanJsoncString(text, i, label);
     let key: unknown;
     try {
       key = JSON.parse(text.slice(keyStart, keyEnd));
     } catch {
-      throw new Error('Invalid object key in Zed settings');
+      throw new Error(`Invalid object key in ${label}`);
     }
-    if (typeof key !== 'string') throw new Error('Expected a string key in Zed settings');
-    i = skipJsoncTrivia(text, keyEnd);
-    if (text[i] !== ':') throw new Error('Expected ":" after an object key in Zed settings');
-    i = skipJsoncTrivia(text, i + 1);
+    if (typeof key !== 'string') throw new Error(`Expected a string key in ${label}`);
+    i = skipJsoncTrivia(text, keyEnd, label);
+    if (text[i] !== ':') throw new Error(`Expected ":" after an object key in ${label}`);
+    i = skipJsoncTrivia(text, i + 1, label);
     const valueStart = i;
-    const valueEnd = scanJsoncValue(text, i);
-    i = skipJsoncTrivia(text, valueEnd);
+    const valueEnd = scanJsoncValue(text, i, label);
+    i = skipJsoncTrivia(text, valueEnd, label);
     let commaAfter = -1;
     if (text[i] === ',') {
       commaAfter = i;
-      i = skipJsoncTrivia(text, i + 1);
+      i = skipJsoncTrivia(text, i + 1, label);
     } else if (text[i] !== '}') {
-      throw new Error('Expected "," or "}" in Zed settings');
+      throw new Error(`Expected "," or "}" in ${label}`);
     }
     members.push({ key, keyStart, valueStart, valueEnd, commaAfter });
   }
@@ -575,8 +583,8 @@ function endOfSameLineComments(text: string, start: number, limit: number): numb
  * comments, trailing commas and other members are untouched.
  * `memberIndent` is the indent the new member's line gets.
  */
-function insertJsoncMember(text: string, objStart: number, objEnd: number, memberText: string, memberIndent: string): string {
-  const members = scanJsoncObjectMembers(text, objStart, objEnd);
+function insertJsoncMember(text: string, objStart: number, objEnd: number, memberText: string, memberIndent: string, label: string = 'Zed settings'): string {
+  const members = scanJsoncObjectMembers(text, objStart, objEnd, label);
   if (members.length === 0) {
     const objIndent = jsoncLineIndent(text, objStart);
     const needsCloseNewline = text[objStart + 1] === '}';
@@ -614,8 +622,8 @@ function insertJsoncMember(text: string, objStart: number, objEnd: number, membe
  * the previous member is kept, which restores a trailing comma the file
  * already had. Returns null when the key is absent.
  */
-function removeJsoncMember(text: string, objStart: number, objEnd: number, key: string): string | null {
-  const members = scanJsoncObjectMembers(text, objStart, objEnd);
+function removeJsoncMember(text: string, objStart: number, objEnd: number, key: string, label: string = 'Zed settings'): string | null {
+  const members = scanJsoncObjectMembers(text, objStart, objEnd, label);
   const index = members.findIndex((m) => m.key === key);
   if (index === -1) return null;
   const member = members[index];
@@ -642,7 +650,7 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
   const lineStart = text.lastIndexOf('\n', member.keyStart - 1) + 1;
   const start = /^\s*$/.test(text.slice(lineStart, member.keyStart)) ? lineStart : member.keyStart;
   let end = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
-  const after = skipJsoncTrivia(text, end);
+  const after = skipJsoncTrivia(text, end, label);
   if (text[after] === '}' && text.slice(end, after).includes('\n')) {
     end = text.indexOf('\n', end) + 1;
   }
@@ -650,28 +658,28 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
 }
 
 /**
- * Insert or replace the `claude-mem` entry inside `context_servers`,
- * editing only that member in the original text: comments, trailing
- * commas and every unrelated setting survive byte for byte. The caller
- * has already validated the file parses as JSONC.
+ * Insert or replace the `claude-mem` entry inside the top-level mapping named
+ * `serversKey`, editing only that member in the original text: comments,
+ * trailing commas and every unrelated setting survive byte for byte. The
+ * caller has already validated the file parses as JSONC.
  */
-function upsertZedContextServer(raw: string, entry: { command: string; args: string[] }): string {
+function upsertClaudeMemServer(raw: string, serversKey: string, entry: { command: string; args: string[] }, label: string = 'Zed settings'): string {
   const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
   const text = stripUtf8Bom(raw);
-  const objStart = skipJsoncTrivia(text, 0);
-  if (text[objStart] !== '{') throw new Error('Zed settings must be a JSON object');
-  const objEnd = scanJsoncValue(text, objStart);
-  const topMembers = scanJsoncObjectMembers(text, objStart, objEnd);
-  const servers = topMembers.find((m) => m.key === 'context_servers');
+  const objStart = skipJsoncTrivia(text, 0, label);
+  if (text[objStart] !== '{') throw new Error(`${label} must be a JSON object`);
+  const objEnd = scanJsoncValue(text, objStart, label);
+  const topMembers = scanJsoncObjectMembers(text, objStart, objEnd, label);
+  const servers = topMembers.find((m) => m.key === serversKey);
   const topIndent = jsoncLineIndent(text, objStart) + '  ';
   if (!servers) {
-    const memberText = `"context_servers": ${formatJsoncValue({ 'claude-mem': entry }, topIndent)}`;
-    return bom + insertJsoncMember(text, objStart, objEnd, memberText, topIndent);
+    const memberText = `${JSON.stringify(serversKey)}: ${formatJsoncValue({ 'claude-mem': entry }, topIndent)}`;
+    return bom + insertJsoncMember(text, objStart, objEnd, memberText, topIndent, label);
   }
-  const serversObjStart = skipJsoncTrivia(text, servers.valueStart);
-  if (text[serversObjStart] !== '{') throw new Error('Zed settings context_servers must be an object');
-  const serversObjEnd = scanJsoncValue(text, serversObjStart);
-  const inner = scanJsoncObjectMembers(text, serversObjStart, serversObjEnd);
+  const serversObjStart = skipJsoncTrivia(text, servers.valueStart, label);
+  if (text[serversObjStart] !== '{') throw new Error(`${label} ${serversKey} must be an object`);
+  const serversObjEnd = scanJsoncValue(text, serversObjStart, label);
+  const inner = scanJsoncObjectMembers(text, serversObjStart, serversObjEnd, label);
   const innerIndent = jsoncLineIndent(text, serversObjStart) + '  ';
   const existing = inner.find((m) => m.key === 'claude-mem');
   if (existing) {
@@ -679,54 +687,73 @@ function upsertZedContextServer(raw: string, entry: { command: string; args: str
     return bom + text.slice(0, existing.valueStart) + formatted + text.slice(existing.valueEnd);
   }
   const memberText = `"claude-mem": ${formatJsoncValue(entry, innerIndent)}`;
-  return bom + insertJsoncMember(text, serversObjStart, serversObjEnd, memberText, innerIndent);
+  return bom + insertJsoncMember(text, serversObjStart, serversObjEnd, memberText, innerIndent, label);
 }
 
 /**
- * Remove the `claude-mem` entry from `context_servers`, editing only
- * that member in the original text. Returns null when there is no such
- * entry. The caller has already checked ownership from the parsed model.
+ * Remove the `claude-mem` entry from the top-level mapping named `serversKey`,
+ * editing only that member in the original text. Returns null when there is no
+ * such entry. The caller has already checked ownership from the parsed model.
  */
-function removeZedContextServer(raw: string): string | null {
+function removeClaudeMemServer(raw: string, serversKey: string, label: string = 'Zed settings'): string | null {
   const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
   const text = stripUtf8Bom(raw);
-  const objStart = skipJsoncTrivia(text, 0);
-  if (text[objStart] !== '{') throw new Error('Zed settings must be a JSON object');
-  const objEnd = scanJsoncValue(text, objStart);
-  const topMembers = scanJsoncObjectMembers(text, objStart, objEnd);
-  const servers = topMembers.find((m) => m.key === 'context_servers');
+  const objStart = skipJsoncTrivia(text, 0, label);
+  if (text[objStart] !== '{') throw new Error(`${label} must be a JSON object`);
+  const objEnd = scanJsoncValue(text, objStart, label);
+  const topMembers = scanJsoncObjectMembers(text, objStart, objEnd, label);
+  const servers = topMembers.find((m) => m.key === serversKey);
   if (!servers) return null;
-  const serversObjStart = skipJsoncTrivia(text, servers.valueStart);
-  if (text[serversObjStart] !== '{') throw new Error('Zed settings context_servers must be an object');
-  const serversObjEnd = scanJsoncValue(text, serversObjStart);
-  const next = removeJsoncMember(text, serversObjStart, serversObjEnd, 'claude-mem');
+  const serversObjStart = skipJsoncTrivia(text, servers.valueStart, label);
+  if (text[serversObjStart] !== '{') throw new Error(`${label} ${serversKey} must be an object`);
+  const serversObjEnd = scanJsoncValue(text, serversObjStart, label);
+  const next = removeJsoncMember(text, serversObjStart, serversObjEnd, 'claude-mem', label);
   return next === null ? null : bom + next;
 }
 
+/** Zed's `context_servers` entry. */
+function upsertZedContextServer(raw: string, entry: { command: string; args: string[] }): string {
+  return upsertClaudeMemServer(raw, 'context_servers', entry);
+}
+
+/** Zed's `context_servers` entry. */
+function removeZedContextServer(raw: string): string | null {
+  return removeClaudeMemServer(raw, 'context_servers');
+}
+
 /**
- * Write the claude-mem entry into Zed's settings.json. A file that
+ * Write the claude-mem entry into a host's whole settings file. A file that
  * parses as strict JSON takes the existing whole-file path
  * (writeMcpJsonConfig). A JSONC file — comments or trailing commas — is
- * edited textually so its comments survive (see upsertZedContextServer).
+ * edited textually so its comments survive (see upsertClaudeMemServer).
  * A file that parses as neither is refused, never overwritten.
  */
-function writeZedMcpJsonConfig(configPath: string, mcpServerPath: string): void {
+function writeClaudeMemSettingsConfig(
+  configPath: string,
+  serversKey: string,
+  mcpServerPath: string,
+  label: string = 'Zed settings',
+): void {
   const parentDirectory = path.dirname(configPath);
   mkdirSync(parentDirectory, { recursive: true });
   if (!existsSync(configPath)) {
-    writeMcpJsonConfig(configPath, mcpServerPath, 'context_servers');
+    writeMcpJsonConfig(configPath, mcpServerPath, serversKey);
     return;
   }
-  const { config, jsonc, raw } = readZedSettings(configPath);
-  const servers = (config as Record<string, any>).context_servers;
+  const { config, jsonc, raw } = readSettingsForEdit(configPath);
+  const servers = (config as Record<string, any>)[serversKey];
   if (servers !== undefined && (typeof servers !== 'object' || servers === null || Array.isArray(servers))) {
-    throw new Error(`Zed settings context_servers must be an object, refusing to overwrite: ${configPath}`);
+    throw new Error(`${label} ${serversKey} must be an object, refusing to overwrite: ${configPath}`);
   }
   if (!jsonc) {
-    writeMcpJsonConfig(configPath, mcpServerPath, 'context_servers');
+    writeMcpJsonConfig(configPath, mcpServerPath, serversKey);
     return;
   }
-  writeTextFileAtomic(configPath, upsertZedContextServer(raw, buildMcpServerEntry(mcpServerPath)));
+  writeTextFileAtomic(configPath, upsertClaudeMemServer(raw, serversKey, buildMcpServerEntry(mcpServerPath), label));
+}
+
+function writeZedMcpJsonConfig(configPath: string, mcpServerPath: string): void {
+  writeClaudeMemSettingsConfig(configPath, 'context_servers', mcpServerPath);
 }
 
 export async function installZedMcpIntegration(): Promise<number> {
@@ -808,6 +835,112 @@ export function uninstallZedMcpIntegration(configPath: string = getZedSettingsPa
   return 0;
 }
 
+/**
+ * Amp reads user settings from `~/.config/amp/settings.json` or
+ * `~/.config/amp/settings.jsonc` on macOS and Linux, and
+ * `%USERPROFILE%\.config\amp\settings.json` (or `.jsonc`) on Windows
+ * (ampcode.com/docs/cli/settings). Its local MCP servers live under the
+ * dotted top-level key `amp.mcpServers`, not `mcpServers`. A workspace
+ * `.amp/settings.json` exists too, but it is typically committed to git, so
+ * the installer only writes the user-level file: an absolute local MCP path
+ * must not leak into a shared repo.
+ */
+export const AMP_MCP_SERVERS_KEY = 'amp.mcpServers';
+
+export function getAmpSettingsPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  // On macOS and Linux, homedir() already returns $HOME; calling it (as
+  // getZedSettingsPath does) keeps a scoped homedir() in tests authoritative.
+  const home = platform === 'win32'
+    ? (env.USERPROFILE || homedir())
+    : homedir();
+  const joinPath = platform === 'win32' ? path.win32.join : path.join;
+  // Amp resolves settings under XDG_CONFIG_HOME when it is set, else
+  // ~/.config; on Windows the documented default is %USERPROFILE%\.config.
+  const configHome = env.XDG_CONFIG_HOME || joinPath(home, '.config');
+  const configDirectory = joinPath(configHome, 'amp');
+  const jsonPath = joinPath(configDirectory, 'settings.json');
+  const jsoncPath = joinPath(configDirectory, 'settings.jsonc');
+  // Amp accepts either file; edit the one the user already has. When both
+  // exist, settings.json wins, the order Amp's own documentation lists them.
+  if (existsSync(jsonPath)) return jsonPath;
+  if (existsSync(jsoncPath)) return jsoncPath;
+  return jsonPath;
+}
+
+export async function installAmpMcpIntegration(): Promise<number> {
+  console.log('\nInstalling Claude-Mem MCP integration for Amp...\n');
+
+  const mcpServerPath = getMcpServerAbsolutePath();
+  if (!mcpServerPath) {
+    console.error('Could not find MCP server script');
+    console.error('   Expected at: ~/.claude/plugins/marketplaces/thedotmack/plugin/scripts/mcp-server.cjs');
+    return 1;
+  }
+
+  const configPath = getAmpSettingsPath();
+
+  try {
+    backupSettingsOnce(configPath);
+    writeClaudeMemSettingsConfig(configPath, AMP_MCP_SERVERS_KEY, mcpServerPath, 'Amp settings');
+    console.log(`  MCP config written to: ${configPath}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`\nInstallation failed: ${message}`);
+    return 1;
+  }
+
+  console.log(`
+Installation complete!
+
+MCP config:  ${configPath}
+
+Note: This is an MCP-only integration providing search tools and explicit save.
+Amp sessions are not captured automatically: this integration adds no hook or
+transcript adapter. Use the MCP tools to search memory and save notes on purpose.
+
+Next steps:
+  1. Start claude-mem worker: npx claude-mem start
+  2. Restart Amp, then run: amp mcp doctor
+     and amp tools show to confirm the claude-mem tools are available
+`);
+  return 0;
+}
+
+/**
+ * Remove claude-mem from Amp's amp.mcpServers, but only the entry this
+ * installer wrote (its args end with mcp-server.cjs): the name is generic
+ * enough that a user could have their own `claude-mem` server, and uninstall
+ * must never remove that. Returns 0 when an entry was removed. A settings
+ * file that does not parse is left alone (readSettingsForEdit throws instead
+ * of returning an empty object for it to overwrite). A JSONC file is edited
+ * textually so its comments survive the removal.
+ */
+export function uninstallAmpMcpIntegration(configPath: string = getAmpSettingsPath()): number {
+  if (!existsSync(configPath)) return 1;
+  const { config, jsonc, raw } = readSettingsForEdit(configPath);
+  const servers = config[AMP_MCP_SERVERS_KEY] as Record<string, any> | undefined;
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return 1;
+  const entry = servers['claude-mem'] as { args?: unknown } | undefined;
+  if (!entry) return 1;
+  const args = entry.args;
+  const isOurs = Array.isArray(args) && args.some((arg) => typeof arg === 'string' && arg.endsWith('mcp-server.cjs'));
+  if (!isOurs) return 1;
+  if (!jsonc) {
+    delete servers['claude-mem'];
+    writeJsonFileAtomic(configPath, config);
+  } else {
+    const next = removeClaudeMemServer(raw, AMP_MCP_SERVERS_KEY, 'Amp settings');
+    if (next === null) return 1;
+    // The textual edit must still parse as JSONC before it is written:
+    // uninstall writes straight to the user's whole editor config, so a
+    // broken edit must fail loudly here instead of corrupting settings.
+    parseJsonc(next);
+    writeTextFileAtomic(configPath, next);
+  }
+  console.log(`  Removed claude-mem from the Amp MCP servers in: ${configPath}`);
+  return 0;
+}
+
 // NOTE: 'antigravity' is intentionally absent here. It graduated from an
 // MCP-only integration to a full hooks+MCP installer — see
 // AntigravityCliHooksInstaller.ts, which owns Antigravity's install/uninstall
@@ -815,6 +948,7 @@ export function uninstallZedMcpIntegration(configPath: string = getZedSettingsPa
 // for its MCP half). Leaving an entry here too would create two competing
 // install paths for the same IDE.
 export const MCP_IDE_INSTALLERS: Record<string, () => Promise<number>> = {
+  'amp': installAmpMcpIntegration,
   'copilot-cli': installMcpIntegration(COPILOT_CLI_CONFIG),
   // VS Code's Copilot reads the same file; a separate id keeps the setup name and messages accurate.
   'copilot-vscode': installMcpIntegration({ ...COPILOT_CLI_CONFIG, ideId: 'copilot-vscode', ideLabel: 'Copilot in VS Code', contextPath: undefined }),

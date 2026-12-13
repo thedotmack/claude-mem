@@ -39,7 +39,7 @@ beforeEach(async () => {
   store = new SessionStore(':memory:');
   dbManager = {
     getSessionById: (id: number) => store.getSessionById(id),
-    getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null,
+    getSessionStore: () => store, getCloudSync: () => null,
   } as unknown as DatabaseManager;
   manager = new SessionManager(dbManager);
   setIngestContext({

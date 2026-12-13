@@ -191,7 +191,6 @@ function provider(claimed: () => PendingMessageWithId[]) {
   const dbManager = {
     getSessionStore: () => sessions,
     getMediaStore: () => media,
-    getChromaSync: () => null,
     getCloudSync: () => ({ notify: () => { cloudNotifies++; } }),
   };
   const sessionManager = {
@@ -653,7 +652,7 @@ describe('linkage and durable results', () => {
     // Mutating session state after the send cannot re-target labels.
     session.claimedMessageIds = [];
     await processAgentResponse(xml, session, {
-      getSessionStore: () => sessions, getMediaStore: () => media, getChromaSync: () => null, getCloudSync: () => ({ notify: () => {} }),
+      getSessionStore: () => sessions, getMediaStore: () => media, getCloudSync: () => ({ notify: () => {} }),
     } as any, {
       getClaimedMessages: () => [], confirmClaimedMessages: async () => 1, resetProcessingToPending: async () => 0,
     } as any, undefined, 0, Date.now(), 'OpenRouter', join(dir, 'project'), IMAGE_MODEL, context);
@@ -891,8 +890,8 @@ describe('observation media feeds (phase 6)', () => {
     const batch = await call(handlers.get('/api/observations/batch')!, { body: { ids: [id] } });
     for (const row of [paged.items[0], byId, batch[0], sse[0]]) expect('media' in row).toBe(false);
     expect(Object.keys(paged.items[0]).sort()).toEqual([
-      'concepts', 'content_session_id', 'created_at', 'created_at_epoch', 'facts', 'files_modified', 'files_read', 'id',
-      'memory_session_id', 'merged_into_project', 'narrative', 'platform_source', 'project', 'prompt_number', 'subtitle', 'text', 'title', 'type',
+      'concepts', 'content_session_id', 'created_at', 'created_at_epoch', 'facts', 'files_modified', 'files_read', 'hasToolError', 'id',
+      'memory_session_id', 'merged_into_project', 'narrative', 'platform_source', 'project', 'prompt_number', 'subtitle', 'text', 'title', 'type', 'validationIssueCount',
     ]);
   });
 
@@ -1033,7 +1032,7 @@ describe('capture-only linkage', () => {
     const xml = '<observation><type>discovery</type><title>Before</title></observation>'
       + '<observation><type>change</type><title>After</title><attachments><attachment>event1_image1</attachment></attachments></observation>';
     await processAgentResponse(xml, session, {
-      getSessionStore: () => sessions, getMediaStore: () => media, getChromaSync: () => null, getCloudSync: () => ({ notify: () => {} }),
+      getSessionStore: () => sessions, getMediaStore: () => media, getCloudSync: () => ({ notify: () => {} }),
     } as any, {
       getClaimedMessages: () => messages, confirmClaimedMessages: async () => 2, resetProcessingToPending: async () => 0,
     } as any, undefined, 0, Date.now(), 'Claude', join(dir, 'project'), 'haiku', context);
@@ -1112,7 +1111,7 @@ describe('capture-only linkage, a turn that stored no observation', () => {
     const context = snapshotResponseContext(session);
     const worker = options.events ? { sseBroadcaster: { broadcast: (event: any) => options.events!.push(event) } } : undefined;
     await processAgentResponse(xml, session, {
-      getSessionStore: () => sessions, getMediaStore: () => media, getChromaSync: () => null,
+      getSessionStore: () => sessions, getMediaStore: () => media, 
       getCloudSync: () => ({ notify: () => { cloudNotifies++; } }),
     } as any, {
       getClaimedMessages: () => claimed, confirmClaimedMessages: async () => claimed.length, resetProcessingToPending: async () => 0,

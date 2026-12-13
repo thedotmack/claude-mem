@@ -1,6 +1,6 @@
 {
   "name": "claude-mem",
-  "version": "17.2.4",
+  "version": "17.4.0",
   "description": "Persistent memory for AI coding agents: the next session starts where the last one left off. Works with Claude Code, Codex, Cursor, OpenCode and more.",
   "author": {
     "name": "Alex Newman",
@@ -37,10 +37,17 @@
     ],
     "websiteURL": "https://github.com/thedotmack/claude-mem",
     "defaultPrompt": [
+      "Verify Claude-Mem capture and fresh-session recall in this Codex checkout.",
       "Find what I already learned about this codebase before I start a new task.",
-      "Show recent observations related to the files I am editing right now.",
-      "Summarize the last session and inject the most relevant context into this one."
+      "Show recent observations related to the files I am editing right now."
     ],
-    "brandColor": "#1F6FEB"
+    "brandColor": "#1F6FEB",
+    "composerIcon": "./plugin/ui/claude-mem-logo-stylized.png",
+    "logo": "./plugin/ui/claude-mem-logo-stylized.png"
+  },
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./plugin/skills/codex-setup/SKILL.md"
+    }
   }
 }

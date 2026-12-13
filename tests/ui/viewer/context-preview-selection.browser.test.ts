@@ -18,7 +18,6 @@ for (const { oldStatus, emptySource } of [
         import React from 'react';
         import { createRoot } from 'react-dom/client';
         import { useContextPreview } from './src/ui/viewer/hooks/useContextPreview';
-        import { DEFAULT_SETTINGS } from './src/ui/viewer/constants/settings';
         let oldBodyRead = false;
         const nativeFetch = window.fetch.bind(window);
         window.fetch = async (...args) => {
@@ -34,7 +33,7 @@ for (const { oldStatus, emptySource } of [
           return response;
         };
         let current;
-        function Probe() { current = useContextPreview(DEFAULT_SETTINGS); return null; }
+        function Probe() { current = useContextPreview({ CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: 'false' }); return null; }
         createRoot(document.getElementById('root')).render(<Probe />);
         async function until(predicate) {
           const deadline = Date.now() + 6000;

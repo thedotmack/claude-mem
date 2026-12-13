@@ -21,6 +21,7 @@ const dshPackagePath = path.join(rootDir, 'dsh', 'package.json');
 const openClawPluginPath = path.join(rootDir, 'openclaw', 'openclaw.plugin.json');
 const cursorPluginPaths = [
   path.join(rootDir, 'claude-mem-cursor', '.cursor-plugin', 'plugin.json'),
+  path.join(rootDir, 'claude-mem-cloud', '.cursor-plugin', 'plugin.json'),
   path.join(rootDir, 'claude-mem-grok-bot', '.cursor-plugin', 'plugin.json'),
 ];
 

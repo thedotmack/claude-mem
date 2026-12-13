@@ -1,3 +1,29 @@
+/*!
+ * This file bundles code from Zod v4.6.7 (https://zod.dev),
+ * distributed under the MIT License below:
+ *
+ * MIT License
+ *
+ * Copyright (c) 2025 Colin McDonnell
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res, err) => function __init() {
@@ -12,131 +38,6 @@ var __export = (target, all) => {
   for (var name in all)
     __defProp(target, name, { get: all[name], enumerable: true });
 };
-
-// src/shared/expand-home.ts
-import { homedir } from "os";
-import { join } from "path";
-function expandHome(filePath, platform = process.platform, home = homedir()) {
-  if (typeof filePath !== "string" || filePath.length === 0) return filePath;
-  if (filePath === "~") return home;
-  if (filePath.startsWith("~/") || platform === "win32" && filePath.startsWith("~\\")) {
-    return join(home, filePath.slice(2));
-  }
-  return filePath;
-}
-var init_expand_home = __esm({
-  "src/shared/expand-home.ts"() {
-    "use strict";
-  }
-});
-
-// src/shared/hook-constants.ts
-function hookProcessOverheadMs(platform = process.platform) {
-  return platform === "win32" ? 8e3 : 5e3;
-}
-function defaultSessionInitRequestTimeoutMs(platform = process.platform) {
-  return HOOK_TIMEOUTS.SESSION_INIT_HOOK_CAP - hookProcessOverheadMs(platform);
-}
-function getTimeout(baseTimeout) {
-  return process.platform === "win32" ? Math.round(baseTimeout * HOOK_TIMEOUTS.WINDOWS_MULTIPLIER) : baseTimeout;
-}
-var SESSION_INIT_HOOK_CAP_MS, HOOK_TIMEOUTS;
-var init_hook_constants = __esm({
-  "src/shared/hook-constants.ts"() {
-    "use strict";
-    SESSION_INIT_HOOK_CAP_MS = 15e3;
-    HOOK_TIMEOUTS = {
-      HEALTH_CHECK: 3e3,
-      // Worker health check (3s — healthy worker responds in <100ms)
-      API_REQUEST: 3e4,
-      // Hook API calls should outlive health probes but stay below hook caps
-      SESSION_INIT_HOOK_CAP: SESSION_INIT_HOOK_CAP_MS,
-      SESSION_INIT_REQUEST: 1e4,
-      // POSIX default for the whole session-init round-trip (plan-17 step 3): the cap minus the hook's own overhead; never Windows-scaled up
-      SESSION_INIT_REQUEST_MAX: SESSION_INIT_HOOK_CAP_MS - 1e3,
-      // Upper bound for CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: process-exit margin below the cap
-      HOOK_READINESS_WAIT: 1e4,
-      // Per-hook wait for an already-starting worker to finish DB/search init
-      POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn
-      READINESS_WAIT: 3e4,
-      // Wait for DB + search init after spawn (typically <5s)
-      PORT_IN_USE_WAIT: 3e3,
-      // Wait when port occupied but health failing
-      POWERSHELL_COMMAND: 1e4,
-      // PowerShell process enumeration (10s - typically completes in <1s)
-      WINDOWS_MULTIPLIER: 1.5
-    };
-  }
-});
-
-// src/shared/install-port.ts
-import { createHash } from "crypto";
-import { existsSync, readFileSync } from "fs";
-import { homedir as homedir2 } from "os";
-import { join as join2, resolve, win32 } from "path";
-function defaultDataDir() {
-  return process.env.CLAUDE_MEM_DATA_DIR || join2(homedir2(), ".claude-mem");
-}
-function readSettings(dataDir) {
-  const settingsPath = join2(expandHome(dataDir), "settings.json");
-  if (!existsSync(settingsPath)) return null;
-  try {
-    const document = JSON.parse(readFileSync(settingsPath, "utf8").replace(/^\uFEFF/, ""));
-    const nested = document.env;
-    return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document;
-  } catch {
-    return null;
-  }
-}
-function hasLegacyWindowsWorkerPort(dataDir) {
-  return String(readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT ?? "").trim() === LEGACY_WINDOWS_WORKER_PORT;
-}
-function hasLegacyWindowsServerPort(dataDir) {
-  const settings2 = readSettings(dataDir);
-  return ["CLAUDE_MEM_SERVER_URL", "CLAUDE_MEM_SERVER_BETA_URL"].some((key) => {
-    const value = settings2?.[key];
-    if (typeof value !== "string") return false;
-    try {
-      return new URL(value).port === String(LEGACY_WINDOWS_SERVER_PORT);
-    } catch {
-      return false;
-    }
-  });
-}
-function getInstallPortOffset(dataDir = defaultDataDir(), options = {}) {
-  const platform = options.platform ?? process.platform;
-  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
-  if (uid !== null) return (uid % 100 + 100) % 100;
-  if (platform === "win32" && hasLegacyWindowsWorkerPort(dataDir)) return LEGACY_WINDOWS_PORT_OFFSET;
-  const expandedDataDir = expandHome(dataDir, platform);
-  let normalizedDataDir = platform === "win32" ? win32.resolve(expandedDataDir) : resolve(expandedDataDir);
-  if (platform === "win32") normalizedDataDir = normalizedDataDir.toLowerCase();
-  return createHash("sha256").update(normalizedDataDir, "utf8").digest().readUInt32BE(0) % 100;
-}
-function getDefaultWorkerPort(dataDir, options) {
-  return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
-}
-function getDefaultServerPort(dataDir = defaultDataDir(), options = {}) {
-  const platform = options.platform ?? process.platform;
-  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
-  if (platform === "win32" && uid === null && hasLegacyWindowsServerPort(dataDir)) {
-    return LEGACY_WINDOWS_SERVER_PORT;
-  }
-  return SERVER_PORT_BASE + getInstallPortOffset(dataDir, options);
-}
-var WORKER_PORT_BASE, SERVER_PORT_BASE, LEGACY_WINDOWS_WORKER_PORT, LEGACY_WINDOWS_PORT_OFFSET, LEGACY_WINDOWS_SERVER_PORT;
-var init_install_port = __esm({
-  "src/shared/install-port.ts"() {
-    "use strict";
-    init_expand_home();
-    WORKER_PORT_BASE = 37700;
-    SERVER_PORT_BASE = 37877;
-    LEGACY_WINDOWS_WORKER_PORT = "37777";
-    LEGACY_WINDOWS_PORT_OFFSET = 77;
-    LEGACY_WINDOWS_SERVER_PORT = 37954;
-  }
-});
 
 // src/shared/hook-io.ts
 function bypassWrite(chunk) {
@@ -158,13 +59,13 @@ var init_hook_io = __esm({
 // src/shared/atomic-json.ts
 import {
   closeSync,
-  existsSync as existsSync2,
+  existsSync,
   fchmodSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync as readFileSync2,
+  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -173,7 +74,7 @@ import {
   writeSync
 } from "fs";
 import { randomBytes } from "crypto";
-import { basename, dirname, join as join3, resolve as resolve2 } from "path";
+import { basename, dirname, join, resolve } from "path";
 function stripUtf8Bom(raw) {
   return raw.replace(/^\uFEFF/, "");
 }
@@ -181,10 +82,10 @@ function parseJsonWithBom(raw) {
   return JSON.parse(stripUtf8Bom(raw));
 }
 function readJsonFileWithBom(filepath) {
-  return parseJsonWithBom(readFileSync2(filepath, "utf-8"));
+  return parseJsonWithBom(readFileSync(filepath, "utf-8"));
 }
 function ensureDirectoryExists(directoryPath) {
-  if (!existsSync2(directoryPath)) {
+  if (!existsSync(directoryPath)) {
     mkdirSync(directoryPath, { recursive: true });
   }
 }
@@ -195,7 +96,7 @@ function physicalPathOf(filePath) {
     if (err.code !== "ENOENT") throw err;
     const parent = dirname(filePath);
     if (parent === filePath) return filePath;
-    return join3(physicalPathOf(parent), basename(filePath));
+    return join(physicalPathOf(parent), basename(filePath));
   }
 }
 function resolveSymlinkWriteTarget(filePath) {
@@ -203,7 +104,7 @@ function resolveSymlinkWriteTarget(filePath) {
   const followed = /* @__PURE__ */ new Set();
   try {
     while (lstatSync(resolved).isSymbolicLink()) {
-      const absolute = resolve2(resolved);
+      const absolute = resolve(resolved);
       if (followed.has(absolute)) {
         throw Object.assign(new Error(`Symlink loop at ${resolved}`), { code: "ELOOP" });
       }
@@ -216,7 +117,7 @@ function resolveSymlinkWriteTarget(filePath) {
         emitDiagnostic(`claude-mem: realpathSync failed for ${resolved}, resolving symlink manually: ${realpathError.message}
 `);
         const linkTarget = readlinkSync(resolved);
-        resolved = resolve2(physicalPathOf(dirname(resolve2(resolved))), linkTarget);
+        resolved = resolve(physicalPathOf(dirname(resolve(resolved))), linkTarget);
       }
     }
   } catch (err) {
@@ -250,7 +151,7 @@ function writeBufferAtomic(filepath, payload, options = {}) {
   ensureDirectoryExists(dirname(resolved));
   const dir = dirname(resolved);
   const base = basename(resolved);
-  const tmpPath = join3(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  const tmpPath = join(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   let mode = options.mode;
   if (mode === void 0) {
     try {
@@ -320,6 +221,23 @@ var init_atomic_json = __esm({
   }
 });
 
+// src/shared/expand-home.ts
+import { homedir } from "os";
+import { join as join2 } from "path";
+function expandHome(filePath, platform = process.platform, home = homedir()) {
+  if (typeof filePath !== "string" || filePath.length === 0) return filePath;
+  if (filePath === "~") return home;
+  if (filePath.startsWith("~/") || platform === "win32" && filePath.startsWith("~\\")) {
+    return join2(home, filePath.slice(2));
+  }
+  return filePath;
+}
+var init_expand_home = __esm({
+  "src/shared/expand-home.ts"() {
+    "use strict";
+  }
+});
+
 // src/shared/settings-document-shape.ts
 function classifySettingsDocument(document) {
   const env = document.env;
@@ -337,7 +255,7 @@ var init_settings_document_shape = __esm({
 });
 
 // src/shared/settings-document.ts
-import { existsSync as existsSync3, renameSync as renameSync2 } from "fs";
+import { existsSync as existsSync2, renameSync as renameSync2 } from "fs";
 function withoutStaleRootCopies(document) {
   if (classifySettingsDocument(document) !== "nested") return document;
   return Object.fromEntries(Object.entries(document).filter(([key]) => !key.startsWith("CLAUDE_MEM_")));
@@ -346,7 +264,7 @@ function cloneDocument(document) {
   return JSON.parse(JSON.stringify(document));
 }
 function loadDocument(path4) {
-  if (!existsSync3(path4)) return { exists: false };
+  if (!existsSync2(path4)) return { exists: false };
   try {
     const parsed = readJsonFileWithBom(path4);
     if (!isSettingsRecord(parsed)) return { exists: true, error: new Error("settings.json must contain a JSON object") };
@@ -358,7 +276,7 @@ function loadDocument(path4) {
 function unusedQuarantinePath(path4) {
   const base = `${path4}.corrupt-${Date.now()}`;
   let candidate = base;
-  for (let suffix = 1; existsSync3(candidate); suffix++) candidate = `${base}-${suffix}`;
+  for (let suffix = 1; existsSync2(candidate); suffix++) candidate = `${base}-${suffix}`;
   return candidate;
 }
 function updateSettingsDocument(path4, updates, seed = {}, mutate, options = {}) {
@@ -392,7 +310,7 @@ function updateSettingsDocument(path4, updates, seed = {}, mutate, options = {})
   }
 }
 function restoreQuarantined(quarantinedTo, path4) {
-  if (existsSync3(path4)) return false;
+  if (existsSync2(path4)) return false;
   try {
     renameSync2(quarantinedTo, path4);
     return true;
@@ -411,17 +329,17 @@ var init_settings_document = __esm({
 });
 
 // src/shared/data-dir.ts
-import { existsSync as existsSync4 } from "fs";
-import { homedir as homedir3 } from "os";
-import { join as join4 } from "path";
+import { existsSync as existsSync3 } from "fs";
+import { homedir as homedir2 } from "os";
+import { join as join3 } from "path";
 function resolveDataDir() {
   if (process.env.CLAUDE_MEM_DATA_DIR) {
     return expandHome(process.env.CLAUDE_MEM_DATA_DIR);
   }
-  const defaultDataDir2 = join4(homedir3(), ".claude-mem");
-  const settingsPath = join4(defaultDataDir2, "settings.json");
+  const defaultDataDir2 = join3(homedir2(), ".claude-mem");
+  const settingsPath = join3(defaultDataDir2, "settings.json");
   try {
-    if (existsSync4(settingsPath)) {
+    if (existsSync3(settingsPath)) {
       const raw = readJsonFileWithBom(settingsPath);
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return defaultDataDir2;
       const settings2 = settingsTarget(raw);
@@ -442,9 +360,126 @@ var init_data_dir = __esm({
   }
 });
 
+// src/shared/hook-constants.ts
+function hookProcessOverheadMs(platform = process.platform) {
+  return platform === "win32" ? 8e3 : 5e3;
+}
+function defaultSessionInitRequestTimeoutMs(platform = process.platform) {
+  return HOOK_TIMEOUTS.SESSION_INIT_HOOK_CAP - hookProcessOverheadMs(platform);
+}
+function getTimeout(baseTimeout) {
+  return process.platform === "win32" ? Math.round(baseTimeout * HOOK_TIMEOUTS.WINDOWS_MULTIPLIER) : baseTimeout;
+}
+var SESSION_INIT_HOOK_CAP_MS, HOOK_TIMEOUTS;
+var init_hook_constants = __esm({
+  "src/shared/hook-constants.ts"() {
+    "use strict";
+    SESSION_INIT_HOOK_CAP_MS = 15e3;
+    HOOK_TIMEOUTS = {
+      HEALTH_CHECK: 3e3,
+      // Worker health check (3s — healthy worker responds in <100ms)
+      API_REQUEST: 3e4,
+      // Hook API calls should outlive health probes but stay below hook caps
+      SESSION_INIT_HOOK_CAP: SESSION_INIT_HOOK_CAP_MS,
+      SESSION_INIT_REQUEST: 1e4,
+      // POSIX default for the whole session-init round-trip (plan-17 step 3): the cap minus the hook's own overhead; never Windows-scaled up
+      SESSION_INIT_REQUEST_MAX: SESSION_INIT_HOOK_CAP_MS - 1e3,
+      // Upper bound for CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: process-exit margin below the cap
+      HOOK_READINESS_WAIT: 1e4,
+      // Per-hook wait for an already-starting worker to finish DB/search init
+      POST_SPAWN_WAIT: 15e3,
+      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      READINESS_WAIT: 3e4,
+      // Wait for DB + search init after spawn (typically <5s)
+      PORT_IN_USE_WAIT: 3e3,
+      // Wait when port occupied but health failing
+      POWERSHELL_COMMAND: 1e4,
+      // PowerShell process enumeration (10s - typically completes in <1s)
+      WINDOWS_MULTIPLIER: 1.5
+    };
+  }
+});
+
+// src/shared/install-port.ts
+import { createHash } from "crypto";
+import { existsSync as existsSync4, readFileSync as readFileSync2 } from "fs";
+import { homedir as homedir3 } from "os";
+import { join as join4, resolve as resolve2, win32 } from "path";
+function defaultDataDir() {
+  return process.env.CLAUDE_MEM_DATA_DIR || join4(homedir3(), ".claude-mem");
+}
+function readSettings(dataDir) {
+  const settingsPath = join4(expandHome(dataDir), "settings.json");
+  if (!existsSync4(settingsPath)) return null;
+  try {
+    const document = JSON.parse(readFileSync2(settingsPath, "utf8").replace(/^\uFEFF/, ""));
+    const nested = document.env;
+    return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document;
+  } catch {
+    return null;
+  }
+}
+function hasLegacyWindowsWorkerPort(dataDir) {
+  return String(readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT ?? "").trim() === LEGACY_WINDOWS_WORKER_PORT;
+}
+function hasLegacyWindowsServerPort(dataDir) {
+  const settings2 = readSettings(dataDir);
+  return ["CLAUDE_MEM_SERVER_URL", "CLAUDE_MEM_SERVER_BETA_URL"].some((key) => {
+    const value = settings2?.[key];
+    if (typeof value !== "string") return false;
+    try {
+      return new URL(value).port === String(LEGACY_WINDOWS_SERVER_PORT);
+    } catch {
+      return false;
+    }
+  });
+}
+function getInstallPortOffset(dataDir = defaultDataDir(), options = {}) {
+  const platform = options.platform ?? process.platform;
+  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
+  if (uid !== null) return (uid % 100 + 100) % 100;
+  if (platform === "win32" && hasLegacyWindowsWorkerPort(dataDir)) return LEGACY_WINDOWS_PORT_OFFSET;
+  const expandedDataDir = expandHome(dataDir, platform);
+  let normalizedDataDir = platform === "win32" ? win32.resolve(expandedDataDir) : resolve2(expandedDataDir);
+  if (platform === "win32") normalizedDataDir = normalizedDataDir.toLowerCase();
+  return createHash("sha256").update(normalizedDataDir, "utf8").digest().readUInt32BE(0) % 100;
+}
+function getDefaultWorkerPort(dataDir, options) {
+  return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
+}
+function parseWorkerPortValue(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text6 = String(raw).trim();
+  if (!/^\d+$/.test(text6)) return null;
+  const port = Number(text6);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return port;
+}
+function getDefaultServerPort(dataDir = defaultDataDir(), options = {}) {
+  const platform = options.platform ?? process.platform;
+  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
+  if (platform === "win32" && uid === null && hasLegacyWindowsServerPort(dataDir)) {
+    return LEGACY_WINDOWS_SERVER_PORT;
+  }
+  return SERVER_PORT_BASE + getInstallPortOffset(dataDir, options);
+}
+var WORKER_PORT_BASE, SERVER_PORT_BASE, LEGACY_WINDOWS_WORKER_PORT, LEGACY_WINDOWS_PORT_OFFSET, LEGACY_WINDOWS_SERVER_PORT;
+var init_install_port = __esm({
+  "src/shared/install-port.ts"() {
+    "use strict";
+    init_expand_home();
+    WORKER_PORT_BASE = 37700;
+    SERVER_PORT_BASE = 37877;
+    LEGACY_WINDOWS_WORKER_PORT = "37777";
+    LEGACY_WINDOWS_PORT_OFFSET = 77;
+    LEGACY_WINDOWS_SERVER_PORT = 37954;
+  }
+});
+
 // src/shared/paths.ts
 import { join as join5, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir4 } from "os";
+import { mkdirSync as mkdirSync2, chmodSync } from "fs";
 import { fileURLToPath } from "url";
 function getDirname() {
   if (typeof __dirname !== "undefined") {
@@ -452,7 +487,15 @@ function getDirname() {
   }
   return dirname2(fileURLToPath(import.meta.url));
 }
-var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, paths;
+function ensurePrivateDir(dirPath) {
+  mkdirSync2(dirPath, { recursive: true, mode: OWNER_ONLY_DIR_MODE });
+  if (process.platform === "win32") return;
+  try {
+    chmodSync(dirPath, OWNER_ONLY_DIR_MODE);
+  } catch {
+  }
+}
+var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, OWNER_ONLY_DIR_MODE, paths;
 var init_paths = __esm({
   "src/shared/paths.ts"() {
     "use strict";
@@ -471,6 +514,7 @@ var init_paths = __esm({
     DB_PATH = join5(DATA_DIR, DB_FILENAME);
     OBSERVER_SESSIONS_DIR = join5(DATA_DIR, "observer-sessions");
     OBSERVER_SESSIONS_PROJECT = basename2(OBSERVER_SESSIONS_DIR);
+    OWNER_ONLY_DIR_MODE = 448;
     paths = {
       dataDir: () => DATA_DIR,
       workerPid: () => join5(DATA_DIR, "worker.pid"),
@@ -491,6 +535,7 @@ var init_paths = __esm({
       // boot before it opens the database, and the outcome of the last one.
       pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
       lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
+      chroma: () => join5(DATA_DIR, "chroma"),
       combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
       transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
       transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
@@ -503,8 +548,13 @@ var init_paths = __esm({
 });
 
 // src/utils/logger.ts
-import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
+import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync3, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
 import { dirname as dirname3, join as join6 } from "path";
+function parseLogLevel(value) {
+  const name = (value || "INFO").toString().toUpperCase();
+  const level = LogLevel[name];
+  return typeof level === "number" ? level : 1 /* INFO */;
+}
 function escapeLineBreaks(value) {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
@@ -548,7 +598,7 @@ var init_logger = __esm({
         try {
           const logsDir = paths.logsDir();
           if (!existsSync5(logsDir)) {
-            mkdirSync2(logsDir, { recursive: true });
+            ensurePrivateDir(logsDir);
           }
           this.logFilePath = join6(logsDir, `claude-mem-${date6}.log`);
           this.logFileInitialized = true;
@@ -590,7 +640,7 @@ var init_logger = __esm({
           if (!current) this.closeLogFd();
         }
         if (this.logFd === null) {
-          mkdirSync2(dirname3(path4), { recursive: true });
+          mkdirSync3(dirname3(path4), { recursive: true });
           this.logFd = openSync2(path4, "a");
         }
         try {
@@ -611,8 +661,7 @@ var init_logger = __esm({
             const settingsPath = paths.settings();
             if (existsSync5(settingsPath)) {
               const settings2 = settingsTarget(readJsonFileWithBom(settingsPath));
-              const envLevel = (settings2.CLAUDE_MEM_LOG_LEVEL || "INFO").toString().toUpperCase();
-              this.level = LogLevel[envLevel] ?? 1 /* INFO */;
+              this.level = parseLogLevel(settings2.CLAUDE_MEM_LOG_LEVEL);
             } else {
               this.level = 1 /* INFO */;
             }
@@ -863,7 +912,7 @@ var init_api_agent_limits = __esm({
   }
 });
 
-// src/shared/openrouter-base-url.ts
+// src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
     return HTTP_URL_PROTOCOLS.has(new URL(value).protocol);
@@ -871,18 +920,24 @@ function isHttpUrl(value) {
     return false;
   }
 }
-function warnUnusableBaseUrl(value) {
-  if (lastWarnedBaseUrl === value) return;
-  lastWarnedBaseUrl = value;
-  logger.warn("SDK", "CLAUDE_MEM_OPENROUTER_BASE_URL is not an http(s) URL; requests to it will fail until it is fixed", { baseUrl: value });
+function warnUnusableBaseUrl(value, settingName) {
+  if (lastWarnedBaseUrlBySetting.get(settingName) === value) return;
+  if (!lastWarnedBaseUrlBySetting.has(settingName) && lastWarnedBaseUrlBySetting.size >= MAX_WARNED_SETTINGS) {
+    const oldestKey = lastWarnedBaseUrlBySetting.keys().next().value;
+    if (oldestKey !== void 0) {
+      lastWarnedBaseUrlBySetting.delete(oldestKey);
+    }
+  }
+  lastWarnedBaseUrlBySetting.set(settingName, value);
+  logger.warn("SDK", `${settingName} is not an http(s) URL; requests to it will fail until it is fixed`, { baseUrl: value });
 }
-function resolveOpenRouterChatCompletionsUrl(baseUrl) {
+function resolveChatCompletionsUrl(baseUrl, options) {
   const trimmed = (baseUrl ?? "").trim();
   if (!trimmed) {
-    return DEFAULT_OPENROUTER_API_URL;
+    return options?.defaultUrl ?? "";
   }
   if (!isHttpUrl(trimmed)) {
-    warnUnusableBaseUrl(trimmed);
+    warnUnusableBaseUrl(trimmed, options?.settingName || "Base URL");
     const normalized = trimmed.replace(TRAILING_SLASHES, "");
     return normalized.toLowerCase().endsWith(CHAT_COMPLETIONS_PATH) ? normalized : `${normalized}${CHAT_COMPLETIONS_PATH}`;
   }
@@ -891,6 +946,26 @@ function resolveOpenRouterChatCompletionsUrl(baseUrl) {
   url3.pathname = path4.toLowerCase().endsWith(CHAT_COMPLETIONS_PATH) ? path4 : `${path4}${CHAT_COMPLETIONS_PATH}`;
   return url3.href;
 }
+var CHAT_COMPLETIONS_PATH, HTTP_URL_PROTOCOLS, TRAILING_SLASHES, MAX_WARNED_SETTINGS, lastWarnedBaseUrlBySetting;
+var init_chat_completions_url = __esm({
+  "src/shared/chat-completions-url.ts"() {
+    "use strict";
+    init_logger();
+    CHAT_COMPLETIONS_PATH = "/chat/completions";
+    HTTP_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
+    TRAILING_SLASHES = /\/+$/;
+    MAX_WARNED_SETTINGS = 16;
+    lastWarnedBaseUrlBySetting = /* @__PURE__ */ new Map();
+  }
+});
+
+// src/shared/openrouter-base-url.ts
+function resolveOpenRouterChatCompletionsUrl(baseUrl) {
+  return resolveChatCompletionsUrl(baseUrl, {
+    defaultUrl: DEFAULT_OPENROUTER_API_URL,
+    settingName: "CLAUDE_MEM_OPENROUTER_BASE_URL"
+  });
+}
 function isOpenRouterApiUrl(apiUrl) {
   try {
     return new URL(apiUrl).hostname.toLowerCase() === "openrouter.ai";
@@ -898,16 +973,12 @@ function isOpenRouterApiUrl(apiUrl) {
     return false;
   }
 }
-var DEFAULT_OPENROUTER_API_URL, CHAT_COMPLETIONS_PATH, HTTP_URL_PROTOCOLS, TRAILING_SLASHES, lastWarnedBaseUrl;
+var DEFAULT_OPENROUTER_API_URL;
 var init_openrouter_base_url = __esm({
   "src/shared/openrouter-base-url.ts"() {
     "use strict";
-    init_logger();
+    init_chat_completions_url();
     DEFAULT_OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
-    CHAT_COMPLETIONS_PATH = "/chat/completions";
-    HTTP_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
-    TRAILING_SLASHES = /\/+$/;
-    lastWarnedBaseUrl = null;
   }
 });
 
@@ -929,13 +1000,14 @@ function envFileSetsAnthropicBaseUrl(settingsPath) {
     return true;
   }
 }
-function hasPinnedShippedHaiku(flatSettings, settingsPath) {
+function aliasForPinnedShippedModel(flatSettings, settingsPath) {
   const model = flatSettings.CLAUDE_MEM_MODEL;
-  if (typeof model !== "string" || !PINNED_SHIPPED_HAIKU_MODELS.has(model.trim())) {
-    return false;
-  }
+  if (typeof model !== "string") return null;
+  const trimmed = model.trim();
+  const alias = PINNED_SHIPPED_HAIKU_MODELS.has(trimmed) ? "haiku" : PINNED_SHIPPED_SONNET_MODELS.has(trimmed) ? "sonnet" : null;
+  if (alias === null) return null;
   const authMethod = typeof flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD === "string" ? flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD.trim() : "";
-  return authMethod !== "gateway" && !envFileSetsAnthropicBaseUrl(settingsPath);
+  return authMethod !== "gateway" && !envFileSetsAnthropicBaseUrl(settingsPath) ? alias : null;
 }
 function hasRetiredOpenRouterDefault(flatSettings) {
   const model = flatSettings.CLAUDE_MEM_OPENROUTER_MODEL;
@@ -945,24 +1017,17 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === "string" ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim() : "";
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
-function migrationMarkerPath(settingsPath, markerTag) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${markerTag}`);
+function raisedDefaultMarkerPath(settingsPath, raised) {
+  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
 }
-function markSettingsMigrationDone(settingsPath, markerTag) {
+function markRaisedDefaultDone(settingsPath, raised) {
   try {
-    writeFileSync(migrationMarkerPath(settingsPath, markerTag), (/* @__PURE__ */ new Date()).toISOString(), {
+    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), (/* @__PURE__ */ new Date()).toISOString(), {
       encoding: "utf-8",
       mode: 384
     });
   } catch {
   }
-}
-function warnRemoteChromaUnsupportedOnce(target, warn = console.warn) {
-  if (warnedRemoteChromaTargets.has(target)) return;
-  warnedRemoteChromaTargets.add(target);
-  warn(
-    `[SETTINGS] CLAUDE_MEM_CHROMA_MODE=remote is no longer supported; search by meaning is disabled (${target}). Set CLAUDE_MEM_SEARCH_BY_MEANING=true to use the local in-process index instead.`
-  );
 }
 function migratedCloudSyncHubUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -978,7 +1043,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1000,6 +1065,10 @@ var init_SettingsDefaultsManager = __esm({
       "claude-haiku-4-5-20251001",
       "claude-haiku-4-5"
     ]);
+    PINNED_SHIPPED_SONNET_MODELS = /* @__PURE__ */ new Set([
+      "claude-sonnet-4-5",
+      "claude-sonnet-4-6"
+    ]);
     DEFAULT_LLM_TIMEOUT_MS = 18e4;
     CHANGED_SHIPPED_DEFAULTS = [
       // Seeded from #4125 (13.25.2) until #4278.
@@ -1019,13 +1088,15 @@ var init_SettingsDefaultsManager = __esm({
       // memory, like the deadlines.
       { key: "CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS", legacy: "400000", markerTag: "observer-max-conversation-chars-v1", unit: " chars", applyOnlyWhenSaved: false }
     ];
-    settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
-    SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
-    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
-    warnedRemoteChromaTargets = /* @__PURE__ */ new Set();
+    raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
+        // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
+        CLAUDE_MEM_HOOKS_MODULE_DISABLED: "false",
+        // auto | compiled | node: what the installed hooks.json runs (hooks-launcher-selection.ts).
+        // File/env only, never settings-schema.ts: it decides what Claude Code executes.
+        CLAUDE_MEM_LAUNCHER: "auto",
         CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: "true",
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "true",
         // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -1083,6 +1154,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_PROVIDER_BY_SOURCE: "",
         CLAUDE_MEM_OBSERVER_ENABLED: "true",
         // 'false' disables new observation and session-summary capture calls
+        CLAUDE_MEM_OBSERVER_ACCOUNT: "",
+        // '' = one worker-wide Claude account; 'session' = each session's own CLAUDE_CONFIG_DIR account
         // Image capture is on: the viewer's "Keep images" switch turns it off.
         // No total local cap, by the owner's call (2026-11-05): each image is
         // bounded (MEDIA_LIMITS in media-contract.ts: 3 MiB canonical, 256 KiB
@@ -1135,6 +1208,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENROUTER_EXTRA_BODY: "",
         CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: "",
         // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+        CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: "1",
+        // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
         CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
         // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
@@ -1156,22 +1231,44 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING: "",
         // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
+        CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: "",
         CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: "1",
         // Queued same-context events per observer prompt (1-32); opt-in.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: "",
+        // Opt-in ordered same-endpoint fallback models (comma/newline separated); file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: "",
+        // Opt-in secondary openai-compatible preset; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: "",
+        // Opt-in secondary openai-compatible base URL; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: "",
+        // Opt-in secondary openai-compatible model id; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: "",
+        // Opt-in secondary openai-compatible API key; never inherits primary key; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: "",
+        // Opt-in secondary openai-compatible API key pool; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_PROFILES: "",
+        // JSON map of named openai-compatible profiles (no raw credentials); file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: "",
+        // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for primary endpoint; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: "",
+        // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for secondary failover; file/env only.
         CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
         // 'claude' (the Anthropic plan; '' means this too) | 'codex' (the local Codex CLI's ChatGPT login) | 'gemini' | 'openrouter' | 'openai-compatible' | 'off': where observer work goes while the selected provider cannot serve (spent allowance, rate limit or over capacity past its retries, outage, repeated unusable replies). Claude is used only when a Claude login or key exists; Codex only when a ChatGPT login exists. Values: QUOTA_FALLBACK_OPTIONS in src/ui/provider-options.ts
         CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "",
         // Claude model for a Claude fallback run; '' = CLAUDE_MEM_MODEL and tier routing. Ignored for other fallbacks (only ClaudeProvider reads modelOverride)
         CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: "",
         // '' (off) | 'subscription' | 'api-key': the Claude credential to run on while the primary one is held for quota. 'subscription': the Claude Code login, for a spent ANTHROPIC_API_KEY. 'api-key': ANTHROPIC_FALLBACK_API_KEY from .env, for a login that is spent or paused by the quota guard. Tried before CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER
+        CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: "false",
+        // Opt-in: when Claude's current rate-limit event confirms extra usage, the subscription observer skips the included windows (five-hour, weekly); the overage window's threshold and refusal still apply
         CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: "0.95",
-        // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it
+        // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it, unless CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE is on and Claude confirms extra usage
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
         CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
+        CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
         // Empty means auto-detect via 'which claude'
         CLAUDE_MEM_CLAUDE_CONFIG_DIR: "",
@@ -1200,6 +1297,10 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
         CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
         // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+        CLAUDE_MEM_COMPACTION_NOTE_ENABLED: "false",
+        // opt-in: after a compaction, open the block with this thread's own prompts and the project's last recorded work state
+        CLAUDE_MEM_ENRICH_ALL_TOOLS: "false",
+        // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
         // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
         CLAUDE_MEM_AUTO_CLEAR_PERCENT: "40",
@@ -1208,6 +1309,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = never block a full-file Read; the file's observation timeline is still added as context
         CLAUDE_MEM_LINE_ANCHORS_ENABLED: "false",
         // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
+        CLAUDE_MEM_PI_TOOL_HINT_ENABLED: "false",
+        // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
         CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: "false",
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
@@ -1262,6 +1365,10 @@ var init_SettingsDefaultsManager = __esm({
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
+        CLAUDE_MEM_RULES_INJECT_MODE: "file",
+        // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
+        CLAUDE_MEM_RULES_STATIC_MAX_CHARS: "",
+        // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
         // Route observations to models by complexity
         CLAUDE_MEM_TIER_SIMPLE_MODEL: "haiku",
@@ -1272,6 +1379,44 @@ var init_SettingsDefaultsManager = __esm({
         // #2289 — $TIER:fast resolves here (portable alias)
         CLAUDE_MEM_TIER_SMART_MODEL: "sonnet",
         // #2289 — $TIER:smart resolves here (portable alias)
+        CLAUDE_MEM_CHROMA_ENABLED: "true",
+        // Set to 'false' to disable Chroma and use SQLite-only search
+        CLAUDE_MEM_CHROMA_MODE: "local",
+        // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
+        CLAUDE_MEM_CHROMA_HOST: "127.0.0.1",
+        CLAUDE_MEM_CHROMA_PORT: "8000",
+        CLAUDE_MEM_CHROMA_SSL: "false",
+        CLAUDE_MEM_CHROMA_API_KEY: "",
+        CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
+        CLAUDE_MEM_CHROMA_DATABASE: "default_database",
+        CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
+        CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS: "20000",
+        // Callers wait 30s for a search, so the budget stays in 5000-25000
+        CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
+        // Chroma embedding/index writes can exceed the MCP SDK's 60s default
+        CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
+        // Bound burst imports without changing normal live indexing
+        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: "1",
+        // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
+        CLAUDE_MEM_CHROMA_PROCESS_NICE: "10",
+        // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
+        CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
+        // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
+        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
+        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
+        // Embedding function used when creating the Chroma collection. 'default' is
+        // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
+        // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
+        // API-backed, need the vendor's API key in the environment, and send your
+        // memory text to that vendor. Any other value is rejected. Applies to new
+        // collections only — changing it requires re-indexing.
+        CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
+        // How observation facts enter the vector index. 'separate' keeps the
+        // historical one-document-per-fact shape; 'joined' embeds one document for
+        // all of a row's facts; 'off' leaves them out and indexes the narrative and
+        // other fields. Changing it rebuilds the collection from SQLite once, at
+        // the next worker start, so the old documents go away (#6818).
+        CLAUDE_MEM_CHROMA_FACT_MODE: "separate",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1282,26 +1427,24 @@ var init_SettingsDefaultsManager = __esm({
         // current model (search by meaning just turned on, or the model changed)
         // embeds them in the background, which can take hours on a large store.
         // That start caps the embedder at this many CPU threads until the next
-        // restart: empty is half the machine's threads, 0 is every thread.
+        // restart: empty is half the machine's threads, 0 is every thread. This
+        // applies to the hosted server only: local Chroma uses
+        // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
+        // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
         // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is the English default
+        // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
-        CLAUDE_MEM_EMBEDDING_PROCESS_NICE: "10",
-        // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
-        CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: "1",
-        // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
-        CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
-        // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
+        CLAUDE_MEM_CHROMA_UVX_PATH: "",
+        // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
-        CLAUDE_MEM_SEARCH_BY_MEANING: "true",
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1385,6 +1528,14 @@ var init_SettingsDefaultsManager = __esm({
         // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
         CLAUDE_MEM_WORK_VIEW_COPY_MODEL: "",
         // Optional model override for generated My Work copy; empty uses the selected provider's configured model
+        CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: "",
+        // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
+        CLAUDE_MEM_DREX_API_KEY: "",
+        // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+        CLAUDE_MEM_DREX_MODEL: "drex-latest",
+        // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
+        CLAUDE_MEM_DREX_BASE_URL: "",
+        // Empty = https://console.nace.ai/v1
         CLAUDE_MEM_WORK_VIEW_AGENT: "",
         // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
         CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: "",
@@ -1440,6 +1591,15 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_NOTION_TOKEN: "",
         CLAUDE_MEM_NOTION_DATABASE_ID: "",
         CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: "true",
+        // Optional Hindsight export: each new observation is retained into a
+        // Hindsight memory bank, where Epimetheus (the pi coding agent's memory
+        // extension) can recall it. Off by default; a no-op until the server URL
+        // and bank id are set. The API key is file/env only and masked on
+        // GET /api/settings.
+        CLAUDE_MEM_HINDSIGHT_ENABLED: "false",
+        CLAUDE_MEM_HINDSIGHT_URL: "http://localhost:8888",
+        CLAUDE_MEM_HINDSIGHT_API_KEY: "",
+        CLAUDE_MEM_HINDSIGHT_BANK_ID: "claude-mem",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -1496,6 +1656,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: "50000",
         // dedup-scan skips a project with more rows than this (memory safety)
         CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: "false",
+        CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: "false",
         CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: "0",
         // 0 = keep forever (default); N = purge linked tool_uses older than N days at worker start
         CLAUDE_MEM_LOG_RETENTION_DAYS: "30",
@@ -1520,10 +1681,10 @@ var init_SettingsDefaultsManager = __esm({
       static defaultsForSettingsPath(settingsPath) {
         const defaults = { ...this.DEFAULTS };
         const dataDir = dirname4(settingsPath);
-        const workerPort = String(getDefaultWorkerPort(dataDir));
+        const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
         const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
         defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-        defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+        defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
         defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
         defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
         return defaults;
@@ -1545,8 +1706,8 @@ var init_SettingsDefaultsManager = __esm({
       static normalizeWorkerHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
-      static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
-        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
+      static finalizeSettings(settings2, applyEnvOverrides) {
+        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2) : settings2;
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
@@ -1558,55 +1719,30 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
-      static environmentOverride(key, warn = console.warn) {
-        if (process.env[key] !== void 0) return process.env[key];
-        if (key === "CLAUDE_MEM_EMBEDDING_PROCESS_NICE") return process.env.CLAUDE_MEM_CHROMA_PROCESS_NICE;
-        if (key === "CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO") return process.env.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO;
-        if (key === "CLAUDE_MEM_EMBEDDING_MAX_THREADS") {
-          const legacyThreads = process.env.CLAUDE_MEM_CHROMA_MAX_THREADS?.trim();
-          return legacyThreads && legacyThreads !== "0" ? legacyThreads : void 0;
-        }
-        if (key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return void 0;
-        if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === "true") return "false";
-        if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === "remote") {
-          warnRemoteChromaUnsupportedOnce("env", warn);
-          return "false";
-        }
-        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
-        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
-      }
-      /** Test seam to clear once-per-target remote Chroma warnings between isolated tests. */
-      static resetRemoteChromaWarningsForTest() {
-        warnedRemoteChromaTargets.clear();
-      }
-      static applyEnvOverrides(settings2, warn = console.warn) {
+      static applyEnvOverrides(settings2) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          const override = this.environmentOverride(key, warn);
-          if (override !== void 0) result[key] = override;
+          if (process.env[key] !== void 0) {
+            result[key] = process.env[key];
+          }
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
-        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides, warn);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
           if (!existsSync7(settingsPath)) {
             if (!options.readOnly) {
               try {
-                const seeded = { ...defaults };
-                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
-                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
-                for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
-                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
-                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
+                for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return finalize2(defaults);
+            return this.finalizeSettings(defaults, applyEnvOverrides);
           }
           const settingsData = readFileSync5(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
@@ -1642,11 +1778,12 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
-          if (hasPinnedShippedHaiku(flatSettings, settingsPath)) {
+          const pinnedModelAlias = aliasForPinnedShippedModel(flatSettings, settingsPath);
+          if (pinnedModelAlias !== null) {
             const pinnedModel = String(flatSettings.CLAUDE_MEM_MODEL).trim();
             flatSettings = {
               ...flatSettings,
-              CLAUDE_MEM_MODEL: this.DEFAULTS.CLAUDE_MEM_MODEL
+              CLAUDE_MEM_MODEL: pinnedModelAlias
             };
             if (!options.readOnly) {
               try {
@@ -1656,7 +1793,7 @@ var init_SettingsDefaultsManager = __esm({
                   { mode: 384 }
                 );
                 warn(
-                  `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${this.DEFAULTS.CLAUDE_MEM_MODEL}:`,
+                  `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${pinnedModelAlias}:`,
                   settingsPath
                 );
               } catch (error62) {
@@ -1706,9 +1843,9 @@ var init_SettingsDefaultsManager = __esm({
             }
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-            if (existsSync7(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
+            if (existsSync7(raisedDefaultMarkerPath(settingsPath, raised))) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
-              if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
+              if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
               continue;
             }
             if (options.readOnly && raised.applyOnlyWhenSaved) continue;
@@ -1724,7 +1861,7 @@ var init_SettingsDefaultsManager = __esm({
                   hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
                   { mode: 384 }
                 );
-                markSettingsMigrationDone(settingsPath, raised.markerTag);
+                markRaisedDefaultDone(settingsPath, raised);
                 warn(
                   `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
                   settingsPath
@@ -1732,8 +1869,8 @@ var init_SettingsDefaultsManager = __esm({
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
                 const reported = `${raised.key}\0${settingsPath}`;
-                if (!settingsMigrationFailuresReported.has(reported)) {
-                  settingsMigrationFailuresReported.add(reported);
+                if (!raisedDefaultFailuresReported.has(reported)) {
+                  raisedDefaultFailuresReported.add(reported);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -1743,104 +1880,17 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
-          const persistedDisableVector = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_DISABLE_VECTOR_SEARCH);
-          const persistedChromaMode = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MODE);
-          const legacyDisabledVector = typeof persistedDisableVector === "string" && persistedDisableVector.trim().toLowerCase() === "true";
-          const legacyRemoteChroma = typeof persistedChromaMode === "string" && persistedChromaMode.trim().toLowerCase() === "remote";
-          const legacyChromaDisabled = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false";
-          const explicitMeaningSetting = flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0;
-          if (!explicitMeaningSetting && legacyRemoteChroma) {
-            warnRemoteChromaUnsupportedOnce(settingsPath, warn);
-          }
-          if (flatSettings.CLAUDE_MEM_EMBEDDING_PROCESS_NICE === void 0 && flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE !== void 0) {
-            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_PROCESS_NICE: flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE };
-          }
-          if (flatSettings.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO === void 0 && flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO !== void 0) {
-            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
-          }
-          const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
-          const legacyMaxThreads = typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
-          if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
-            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
-          }
-          if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
-            flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
-            if (legacyDisabledVector && !options.readOnly && !existsSync7(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
-              try {
-                writeJsonFileAtomic(
-                  settingsPath,
-                  hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
-                  { mode: 384 }
-                );
-                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
-              } catch (error62) {
-                warn(
-                  "[SETTINGS] Failed to save the keyword-only search setting:",
-                  settingsPath,
-                  error62 instanceof Error ? error62.message : String(error62)
-                );
-              }
-            }
-          } else if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
-            if (!explicitMeaningSetting && legacyChromaDisabled) {
-              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
-              if (!options.readOnly) {
-                try {
-                  writeJsonFileAtomic(
-                    settingsPath,
-                    hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
-                    { mode: 384 }
-                  );
-                  markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
-                } catch (error62) {
-                  warn(
-                    "[SETTINGS] Failed to save the keyword-only search setting:",
-                    settingsPath,
-                    error62 instanceof Error ? error62.message : String(error62)
-                  );
-                }
-              }
-            } else if (!options.readOnly) {
-              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
-            }
-          }
-          if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
-            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
-            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
-            if (hasCutoff) {
-              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
-              if (!options.readOnly) {
-                try {
-                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
-                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
-                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
-                } catch (error62) {
-                  const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
-                  if (!settingsMigrationFailuresReported.has(reported)) {
-                    settingsMigrationFailuresReported.add(reported);
-                    warn(
-                      "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
-                      settingsPath,
-                      error62 instanceof Error ? error62.message : String(error62)
-                    );
-                  }
-                }
-              }
-            } else if (!options.readOnly) {
-              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
-            }
-          }
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return finalize2(result);
+          return this.finalizeSettings(result, applyEnvOverrides);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return finalize2(defaults);
+          return this.finalizeSettings(defaults, applyEnvOverrides);
         }
       }
     };
@@ -1863,6 +1913,28 @@ function matchAfterEscapedWhitespace(pattern) {
   const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
+function warnCustomPatternOnce(key, warn) {
+  if (warnedCustomPatterns.has(key)) return;
+  warnedCustomPatterns.add(key);
+  warn();
+}
+function compileCustomPattern(name, source) {
+  const cached2 = customPatternCache.get(source);
+  if (cached2 !== void 0) return cached2;
+  let compiled = null;
+  try {
+    compiled = new RegExp(source, "g");
+  } catch (error62) {
+    warnCustomPatternOnce(`invalid\0${source}`, () => logger.warn(
+      "REDACT",
+      `custom pattern "${name}" is not a valid regex, so nothing is being redacted for it`,
+      { name },
+      error62 instanceof Error ? error62 : new Error(String(error62))
+    ));
+  }
+  customPatternCache.set(source, compiled);
+  return compiled;
+}
 function redactSensitive(input2, config2) {
   if (!config2.enabled || input2.length === 0) {
     return { redacted: input2, counts: {}, oversize: false };
@@ -1879,14 +1951,11 @@ function redactSensitive(input2, config2) {
   const compiledCustom = [];
   for (const cp of config2.customPatterns ?? []) {
     if (!cp.name || cp.name.length === 0) {
-      logger.warn("REDACT", "custom pattern skipped: missing name", void 0, { pattern: cp });
+      warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
       continue;
     }
-    try {
-      compiledCustom.push({ name: cp.name, regex: new RegExp(cp.regex, "g") });
-    } catch (error62) {
-      logger.warn("REDACT", "custom pattern skipped: invalid regex", { name: cp.name }, error62 instanceof Error ? error62 : new Error(String(error62)));
-    }
+    const regex = compileCustomPattern(cp.name, cp.regex);
+    if (regex) compiledCustom.push({ name: cp.name, regex });
   }
   const allPatterns = [
     ...compiledCustom,
@@ -1907,23 +1976,26 @@ function redactSensitive(input2, config2) {
   return { redacted: working, counts, oversize: false };
 }
 function safeParseCustomPatterns(raw) {
-  if (!raw || raw.trim() === "") return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      logger.warn("REDACT", "CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring");
+  let parsed = raw;
+  if (typeof raw === "string") {
+    if (raw.trim() === "") return [];
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error62) {
+      logger.warn(
+        "REDACT",
+        "failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON",
+        void 0,
+        error62 instanceof Error ? error62 : new Error(String(error62))
+      );
       return [];
     }
-    return parsed.filter((p) => p && typeof p.name === "string" && typeof p.regex === "string");
-  } catch (error62) {
-    logger.warn(
-      "REDACT",
-      "failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON",
-      void 0,
-      error62 instanceof Error ? error62 : new Error(String(error62))
-    );
+  }
+  if (!Array.isArray(parsed)) {
+    logger.warn("REDACT", "CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring");
     return [];
   }
+  return parsed.filter((p) => p && typeof p.name === "string" && typeof p.regex === "string");
 }
 function loadRedactionConfig(settings2) {
   return {
@@ -2034,7 +2106,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2238,6 +2310,8 @@ var init_redaction = __esm({
     ];
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERSIZE_MARKER = "<redacted type='oversize'/>";
+    customPatternCache = /* @__PURE__ */ new Map();
+    warnedCustomPatterns = /* @__PURE__ */ new Set();
     cachedConfig = null;
     cacheStamp = 0;
     CACHE_TTL_MS = 5e3;
@@ -2765,10 +2839,11 @@ function pullRequestFrom(command2, response, out, { atEpoch, sourceRef: sourceRe
   const titleText = title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
   return [{ kind: "pull-request", title: short(titleText) ?? `PR #${url3.split("/").at(-1)}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
 }
-function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2 }) {
+function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector = false }) {
   const repoPart = (value) => typeof value === "string" && /^[\w.-]+$/.test(value);
   const numericId = (value) => typeof value === "string" && /^[1-9]\d*$/.test(value) || Number.isSafeInteger(value) && value > 0;
-  if (!repoPart(input2.owner) || !repoPart(input2.repo)) return [];
+  const [owner, repo] = connector && typeof input2.repository_full_name === "string" ? input2.repository_full_name.split("/") : [input2.owner, input2.repo];
+  if (!repoPart(owner) || !repoPart(repo) || connector && input2.repository_full_name !== `${owner}/${repo}`) return [];
   const refused = (value) => value?.isError === true || value?.is_error === true || value?.error != null || value?.status === "awaiting_user_submission";
   if (refused(response) || refused(response?.structuredContent)) return [];
   const blocks = Array.isArray(response) ? response : response?.content;
@@ -2778,11 +2853,13 @@ function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourc
     ...Array.isArray(blocks) ? blocks.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => parse(block.text)) : []
   ];
   for (const result of candidates) {
-    if (!result || typeof result !== "object" || refused(result) || !numericId(result.id)) continue;
-    const url3 = safeWebUrl(result.html_url ?? result.url);
+    if (!result || typeof result !== "object" || refused(result)) continue;
+    const created = connector ? Number.isSafeInteger(result.number) && result.number > 0 && (result.state === "open" || result.state === "closed") && typeof result.head_sha === "string" && /^[0-9a-f]{40}$/i.test(result.head_sha) && !/^0+$/.test(result.head_sha) : numericId(result.id);
+    if (!created) continue;
+    const url3 = safeWebUrl(connector ? result.url : result.html_url ?? result.url);
     if (!url3) continue;
     const parsed = new URL(url3), path4 = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(parsed.pathname);
-    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com" || parsed.port || parsed.search || parsed.hash || !path4 || path4[1].toLowerCase() !== input2.owner.toLowerCase() || path4[2].toLowerCase() !== input2.repo.toLowerCase() || result.number !== void 0 && (!numericId(result.number) || String(result.number) !== path4[3])) continue;
+    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com" || parsed.port || parsed.search || parsed.hash || !path4 || path4[1].toLowerCase() !== owner.toLowerCase() || path4[2].toLowerCase() !== repo.toLowerCase() || result.number !== void 0 && (!numericId(result.number) || String(result.number) !== path4[3])) continue;
     return [{ kind: "pull-request", title: short(result.title ?? input2.title) ?? `PR #${path4[3]}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
   }
   return [];
@@ -2803,13 +2880,16 @@ function productsFromToolUse(call) {
   const input2 = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
   const sourceRef2 = { kind: "tool-use", id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
-  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name)) return pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2 });
+  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
+    return pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
+  }
   if (call.tool_name === "Bash" && typeof input2.command === "string") {
     const out = outputText(call, response);
     return [...pullRequestFrom(input2.command, response, out, { atEpoch, sourceRef: sourceRef2 }), ...gitProductsFromCommand(input2.command, response, out, { atEpoch, sourceRef: sourceRef2 })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
+  if (response.isError === true || response.is_error === true) return [];
   if (call.tool_name === "Artifact" && (input2.action ?? "publish") !== "publish") return [];
   if (call.tool_name === "Artifact" && input2.asset) return [];
   const urls = [...new Set(urlsIn(response))].filter((url3) => !/\/(?:api|oauth)\//.test(new URL(url3).pathname));
@@ -2856,10 +2936,12 @@ function mergeProducts(lists, limit = 60) {
   const recorded = lists.flat();
   const resolveSha = commitShaResolver(recorded.flatMap((product) => product.kind === "commit" && product.sha ? [product.sha] : product.heads ?? []));
   const products = recorded.map((product) => product.kind === "commit" && product.sha ? { ...product, sha: resolveSha(product.sha) ?? product.sha } : product);
+  products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0));
   const pushesByBranch = /* @__PURE__ */ new Map(), repoByHead = /* @__PURE__ */ new Map(), repoBySource = /* @__PURE__ */ new Map();
   for (const product of products) if (product.kind === "branch" && product.repo) {
-    if (!pushesByBranch.has(product.branch)) pushesByBranch.set(product.branch, []);
-    pushesByBranch.get(product.branch).push(product);
+    const latest = pushesByBranch.get(product.branch);
+    if (!latest) pushesByBranch.set(product.branch, [product]);
+    else if (latest.length === 1 && latest[0].repo !== product.repo) latest.push(product);
     for (const head of product.heads ?? []) {
       const sha = resolveSha(head);
       if (sha === null) continue;
@@ -2883,7 +2965,7 @@ function mergeProducts(lists, limit = 60) {
     repoBySource.get(source).add(repo);
   }
   const unique = /* @__PURE__ */ new Map();
-  for (const product of products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0))) {
+  for (const product of products) {
     const isGit = product.kind === "commit" || product.kind === "branch";
     const sourceRepos = repoBySource.get(sourceKey(product));
     const repo = isGit && !product.repo ? repoOf(product) ?? (product.kind === "commit" && sourceRepos?.size === 1 ? [...sourceRepos][0] : null) : null;
@@ -2998,7 +3080,7 @@ function readProductRecords(read, sinceEpoch, limit = 2e3, { database } = {}) {
     FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
-var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
+var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -3028,6 +3110,7 @@ var init_work_product = __esm({
       { match: /sites__save_version_and_deploy/, kind: "deployment" }
     ];
     GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
+    GITHUB_CONNECTOR_PULL_REQUEST_TOOL = "mcp__codex_apps__github_create_pull_request";
     WORK_PRODUCT_FIELDS = /* @__PURE__ */ new Set(["work_product", "work_products", "deliverable", "deliverables"]);
     LEGACY_KINDS = { docs_url: "documentation", documentation_url: "documentation", promo_url: "promotion", announcement_url: "promotion", pr_url: "pull-request", deck_url: "deck", artifact_url: "artifact" };
     MAX_TITLE = 140;
@@ -3037,7 +3120,9 @@ var init_work_product = __esm({
       const codePoints = [...text6];
       return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join("").trimEnd()}\u2026` : text6;
     };
-    GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
+    GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+    GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks` + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}` + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
+    GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
     gitPattern = (subcommand, flags = "") => new RegExp(GIT_PREFIX + subcommand, flags);
     GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|(?:git@)?github\.com:|ssh:\/\/(?:git@)?(?:github\.com(?::22)?|ssh\.github\.com:443)\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
     SHA = "[0-9a-f]{7,40}";
@@ -3049,6 +3134,7 @@ var init_work_product = __esm({
     PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
+  OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
   OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
     GIT_PRODUCT_PREDICATE = `tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
   AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
@@ -3150,7 +3236,7 @@ function globToRegex(pattern) {
   expanded = expanded.replace(/\\/g, "/");
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
-  return new RegExp(`^${regex}$`, "s");
+  return new RegExp(`^${regex}$`, "su");
 }
 function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
   const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
@@ -3740,8 +3826,8 @@ function humanRequestTitle(original) {
   const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
   const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}\u2026`;
+  const cut = clause.slice(0, 99), boundary2 = cut.lastIndexOf(" ");
+  return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}\u2026`;
 }
 function placeholderTitleFromAsk(askText) {
   const ask = requestText(askText ?? null, FOCUS_ASK_CHARS);
@@ -3786,17 +3872,28 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
   const flattened = (view.agents ?? []).flatMap((agent) => (agent.work ?? []).map((item) => ({ ...item, agentId: agent.id, agentLabel: agent.label, agentSessionId: agent.sessionId })));
   const subagentIds = new Set((view.agents ?? []).filter((agent) => agent.isSubagent).map((agent) => agent.id));
   const activityPool = /* @__PURE__ */ new Map();
+  const agentsById = /* @__PURE__ */ new Map();
+  const agentsBySession = /* @__PURE__ */ new Map();
+  for (const [order, agent] of (view.agents ?? []).entries()) {
+    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+    if (!agentsBySession.has(agent.sessionId)) agentsBySession.set(agent.sessionId, []);
+    agentsBySession.get(agent.sessionId).push({ agent, order });
+  }
   for (const agent of view.agents ?? []) for (const activity of agent.activity ?? []) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
   for (const activity of view.recentActivity ?? []) {
-    const agent = (view.agents ?? []).find((candidate) => candidate.id === activity.agentGroupId);
+    const agent = agentsById.get(activity.agentGroupId);
     if (agent) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
+  }
+  const activityByAgent = /* @__PURE__ */ new Map();
+  for (const activity of activityPool.values()) {
+    if (!activityByAgent.has(activity.agentId)) activityByAgent.set(activity.agentId, []);
+    activityByAgent.get(activity.agentId).push(activity);
   }
   function activityFor(items, requestId, limit) {
     const matches = /* @__PURE__ */ new Map();
     for (const item of items) {
       const refs = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
-      for (const activity of activityPool.values()) {
-        if (activity.agentId !== item.agentId) continue;
+      for (const activity of activityByAgent.get(item.agentId) ?? []) {
         const direct = refs.has(activity.id) || activity.sourceRef && refs.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`);
         const observationForPrompt = activity.kind === "observation" && item.request?.key && activity.requestKey === item.request.key;
         if (direct || observationForPrompt) matches.set(`${activity.agentId}:${activity.id}`, { ...activity, promptRequestKey: activity.requestKey ?? null, requestKey: requestId });
@@ -3817,10 +3914,20 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     const key = conversationKey(session);
     if (key && !sessionsByKey.has(key)) sessionsByKey.set(key, session);
   }
+  let projectsByGroup;
   const rootFromMembers = (groupId, group) => {
     const anchorRoot = getProjectRoot(sessionsByKey.get(group.anchor)?.project);
     if (anchorRoot) return anchorRoot;
-    const memberRoots = new Set(Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => getProjectRoot(sessionsByKey.get(key)?.project)).filter(Boolean));
+    if (!projectsByGroup) {
+      projectsByGroup = /* @__PURE__ */ new Map();
+      for (const [key, session] of sessionsByKey) {
+        const id = ledger.groups.conversations[key];
+        if (!id) continue;
+        if (!projectsByGroup.has(id)) projectsByGroup.set(id, []);
+        projectsByGroup.get(id).push(session.project);
+      }
+    }
+    const memberRoots = new Set((projectsByGroup.get(groupId) ?? []).map((project) => getProjectRoot(project)).filter(Boolean));
     return memberRoots.size === 1 ? [...memberRoots][0] : NO_PROJECT;
   };
   const derivedRoots = /* @__PURE__ */ new Map();
@@ -3930,7 +4037,13 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
   for (const request of requests.values()) {
     const merged = mergeProducts([...recordedProducts.get(request) ?? [], ...request.items.flatMap((item) => item.workProduct ?? [])]);
     request.sourceProductHash = createHash4("sha256").update(canonicalJson(JSON.parse(JSON.stringify(merged)))).digest("hex");
-    request.sourceProductRecordedAtEpoch = merged.every((product) => Number.isFinite(product.atEpoch) && product.atEpoch > 0) ? merged.reduce((latest, product) => Math.max(latest, product.atEpoch), 0) : null;
+    let latestProductEpoch = 0, allProductTimesKnown = true;
+    for (const product of merged) {
+      if (Number.isFinite(product.atEpoch) && product.atEpoch > 0) latestProductEpoch = Math.max(latestProductEpoch, product.atEpoch);
+      else allProductTimesKnown = false;
+    }
+    request.sourceProductRecordedAtEpoch = allProductTimesKnown ? latestProductEpoch : null;
+    request.updatedAtEpoch = Math.max(request.updatedAtEpoch, latestProductEpoch);
     const copies = localFiles ? merged.filter((product) => product.deliverable && product.sourcePath) : [];
     const coverage = new Map(copies.map((copy) => [copy, copyCoversSource(copy, copy.sourcePath)]));
     const covered = (product) => Boolean(product.path) && copies.some((copy) => copy.sourcePath === product.path && coverage.get(copy));
@@ -3943,7 +4056,8 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     const related = [...relatedIds].flatMap((id) => promptsBySession.get(id) ?? []);
     request.updatedAtEpoch = Math.max(request.updatedAtEpoch, request.original.atEpoch ?? 0, ...related.map((prompt) => prompt.created_at_epoch ?? 0));
     if (!request.agentIds.length) {
-      for (const agent of view.agents ?? []) if (relatedIds.has(agent.sessionId) && !request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+      const relatedAgents = [...relatedIds].flatMap((id) => agentsBySession.get(id) ?? []).sort((a, b) => a.order - b.order);
+      for (const { agent } of relatedAgents) if (!request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
     }
     request.scopeUpdates = related.filter((prompt) => !(request.original.source === "user-prompt" && prompt.id === request.original.sourceId) && requestText(prompt.prompt_text) && (request.original.promptNumber == null || prompt.prompt_number >= request.original.promptNumber)).sort((a, b) => {
       const first = conversationKey(sessions.get(a.session_db_id)) ?? "";
@@ -4092,19 +4206,23 @@ function createSharedBatch(entries, { batchId, writer }) {
   if (!Array.isArray(entries) || !entries.length || entries.length > SHARED_WORK_MAX_UPDATES) fail("invalid batch size");
   const identities = /* @__PURE__ */ new Set();
   const groups = [[]];
+  let groupBytes = 2;
   for (const entry of entries) {
     if (entry.batch !== batchId || entry.writer !== writer) fail("entry belongs to another batch");
     const identity = sharedIdentity(entry.kind, entry.key);
     if (identities.has(identity)) fail("duplicate logical object in batch");
     identities.add(identity);
     const ref = sharedEntryRef(entry);
+    const refBytes = bytes(canonicalJson(ref));
+    if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
     let group = groups.at(-1);
-    if (bytes(canonicalJson([...group, ref])) > SHARED_WORK_MAX_MANIFEST_BYTES) {
+    if (group.length && groupBytes + 1 + refBytes > SHARED_WORK_MAX_MANIFEST_BYTES) {
       group = [];
       groups.push(group);
+      groupBytes = 2;
     }
+    groupBytes += (group.length ? 1 : 0) + refBytes;
     group.push(ref);
-    if (bytes(canonicalJson(group)) > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail("too many manifest parts");
   const manifests = groups.map((refs, part) => {
@@ -4185,7 +4303,7 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
   }
   fail("unknown record type");
 }
-var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
+var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, AUTO_RESOLVED_KINDS, sharedKindResolvesConflict, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
 var init_shared_records = __esm({
   "src/services/work-view/shared-records.mjs"() {
     "use strict";
@@ -4201,6 +4319,8 @@ var init_shared_records = __esm({
   AND substr(${expression}, 12, instr(substr(${expression}, 12), ':') - 1) NOT GLOB '*[^0-9]*')`;
     sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
     sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
+    AUTO_RESOLVED_KINDS = /* @__PURE__ */ new Set(["copy", "story"]);
+    sharedKindResolvesConflict = (kind) => AUTO_RESOLVED_KINDS.has(kind);
     fail = (message) => {
       throw new TypeError(`Shared My Work: ${message}`);
     };
@@ -4640,8 +4760,177 @@ var init_shared_file_hooks = __esm({
   }
 });
 
+// src/services/work-view/rule-files.mjs
+function filePatterns(when) {
+  const match = /^files\s*[:：](.*)$/is.exec(when.trim());
+  if (!match) return null;
+  const patterns = match[1].split(/[,，]/).map((part) => part.trim().replaceAll("\\", "/").replace(/^\.\//, ""));
+  if (patterns.length > 12 || patterns.some(
+    (pattern) => !pattern || pattern.length > 300 || /[:\r\n\0\[\]{}]/.test(pattern) || pattern.split("/").some((part) => !part || part === "." || part === ".." || part.includes("**") && part !== "**")
+  )) return [];
+  return [...new Set(patterns)].sort();
+}
+function ruleActionKey(rule) {
+  return rule.then.trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+}
+var init_rule_files = __esm({
+  "src/services/work-view/rule-files.mjs"() {
+    "use strict";
+  }
+});
+
 // src/services/work-view/my-rules.mjs
 import { createHash as createHash5 } from "node:crypto";
+function ruleFeatureWeights(raw) {
+  const normalized = text3(raw).toLowerCase();
+  const weights = /* @__PURE__ */ new Map();
+  const add = (key, weight) => weights.set(key, Math.max(weights.get(key) ?? 0, weight));
+  for (const match of normalized.matchAll(CJK_RUN_RE)) {
+    const run = match[0];
+    for (let index = 0; index < run.length; index++) {
+      const ch = run[index];
+      if (!CJK_STOP_CHARS.has(ch)) add(`c1:${ch}`, 0.35);
+      if (index + 1 < run.length) {
+        const bg = run.slice(index, index + 2);
+        add(`c2:${bg}`, 1);
+      }
+    }
+  }
+  for (const match of normalized.matchAll(LATIN_WORD_RE)) {
+    const word = match[0];
+    if (word.length < 2 || LATIN_STOP_WORDS.has(word)) continue;
+    add(`w:${word}`, 1);
+    if (word.length >= 5) {
+      for (let index = 0; index <= word.length - 3; index++) add(`l3:${word.slice(index, index + 3)}`, 0.3);
+    }
+  }
+  let sum = 0;
+  for (const weight of weights.values()) sum += weight;
+  return { weights, sum };
+}
+function weightedFeatureSimilarity({ weights: aWeights, sum: sumA }, { weights: bWeights, sum: sumB }) {
+  let overlap = 0;
+  if (!sumA || !sumB) return 0;
+  const [smaller, larger] = aWeights.size <= bWeights.size ? [aWeights, bWeights] : [bWeights, aWeights];
+  for (const [key, weight] of smaller) {
+    const other = larger.get(key);
+    if (other) overlap += Math.min(weight, other);
+  }
+  if (!overlap) return 0;
+  const dice = 2 * overlap / (sumA + sumB);
+  const containment = overlap / Math.min(sumA, sumB);
+  const lenRatio = Math.min(sumA, sumB) / Math.max(sumA, sumB);
+  return lenRatio >= 0.45 ? 0.55 * dice + 0.45 * containment : dice;
+}
+function ruleTextSimilarity(a, b) {
+  const aThen = typeof a === "string" ? text3(a) : text3(a?.then);
+  const bThen = typeof b === "string" ? text3(b) : text3(b?.then);
+  const aFull = typeof a === "string" ? aThen : [text3(a?.when), aThen].filter(Boolean).join(" ");
+  const bFull = typeof b === "string" ? bThen : [text3(b?.when), bThen].filter(Boolean).join(" ");
+  if (!aFull || !bFull) return 0;
+  if (aFull.toLowerCase() === bFull.toLowerCase() || aThen && aThen.toLowerCase() === bThen.toLowerCase()) return 1;
+  const fullScore = weightedFeatureSimilarity(ruleFeatureWeights(aFull), ruleFeatureWeights(bFull));
+  const thenScore = aThen && bThen && (aFull !== aThen || bFull !== bThen) ? weightedFeatureSimilarity(ruleFeatureWeights(aThen), ruleFeatureWeights(bThen)) * 0.96 : 0;
+  return Math.min(1, Math.max(fullScore, thenScore));
+}
+function boundary(rule) {
+  const patterns = filePatterns(text3(rule.when));
+  return JSON.stringify([
+    rule.scopeTier,
+    rule.scopeTier === "everywhere" ? "" : text3(rule.scopeName),
+    patterns ?? text3(rule.when)
+  ]);
+}
+function sameRuleScope(a, b) {
+  return boundary(a) === boundary(b);
+}
+function constraints(raw) {
+  const value = raw.normalize("NFKC").toLowerCase();
+  const negative = value.match(/不要|不得|不许|禁止|不能|不准|切勿|避免|无需|不必|别|不|勿|严禁|\b(?:no|not|never|without|avoid|forbid|skip)\b|n['’]t/g) ?? [];
+  const direction = value.match(/启用|禁用|关闭|开启|允许|拒绝|删除|保留|增加|减少|\b(?:enable|disable|allow|deny|remove|keep|delete|before|after|increase|decrease)\b/g) ?? [];
+  const numbers = (value.match(quantity) ?? []).map((n) => countWords.get(n) ?? n);
+  const names = raw.match(/[\w.-]+(?:\/[\w.-]+)+|[\w-]+\.[a-zA-Z]+|\b[A-Z][A-Z0-9_]{1,}\b/g) ?? [];
+  return { negative, direction, numbers, names };
+}
+function ruleMergePair(left, right) {
+  return [left, right].map((rule) => ruleIdForPreference(rule.then, rule)).sort().join(":");
+}
+function actionFacts(action) {
+  const { negative, direction, numbers, names } = constraints(action);
+  return {
+    negative: negative.length > 0,
+    startsNegative: startsNegative.test(action),
+    limits: JSON.stringify([numbers, names]),
+    all: JSON.stringify([negative, direction, numbers, names]),
+    sides: opposites.map(([up, down]) => [up.test(action), down.test(action)])
+  };
+}
+function conflictingActions(left, right, semantic, close) {
+  if (left.sides.some(([up, down], i) => up && right.sides[i][1] || down && right.sides[i][0])) return true;
+  if (left.limits !== right.limits) return true;
+  if (semantic) return left.negative !== right.negative;
+  if (close) return left.all !== right.all;
+  return left.negative !== right.negative && (left.startsNegative || right.startsNegative);
+}
+function comparableScore(left, right) {
+  if (!sameRuleScope(left, right) || actionFacts(left.then).all !== actionFacts(right.then).all) return 0;
+  return ruleTextSimilarity(left.then, right.then);
+}
+function ruleWordingKey(rule) {
+  return JSON.stringify([boundary(rule), ruleActionKey(rule)]);
+}
+function combinedCount(rules) {
+  const seen = /* @__PURE__ */ new Set();
+  let count2 = 0;
+  for (const rule of rules) {
+    const keys = new Set(rule.quotes.map((item) => quoteKey(item.quote)).filter(Boolean));
+    const overlap = [...keys].filter((key) => seen.has(key)).length;
+    const n = Math.max(1, rule.timesSeen || 1);
+    count2 = keys.size && overlap === keys.size ? Math.max(count2, n) : count2 + Math.max(0, n - overlap);
+    for (const key of keys) seen.add(key);
+  }
+  return count2;
+}
+function mergeQuotes(lists) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const list2 of lists) {
+    for (const quote2 of list2 ?? []) {
+      const cleaned = text3(quote2?.quote);
+      if (!cleaned) continue;
+      const key = quoteKey(cleaned);
+      const existing = byKey.get(key);
+      const ts = Date.parse(quote2.at ?? "");
+      const existingTs = Date.parse(existing?.at ?? "");
+      if (!existing || Number.isFinite(ts) && (!Number.isFinite(existingTs) || ts > existingTs)) {
+        byKey.set(key, { at: quote2.at ?? null, quote: shortQuote(cleaned), kind: quote2.kind ?? "directive" });
+      }
+    }
+  }
+  const all = [...byKey.values()].sort((a, b) => (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0));
+  return { quotes: all.slice(0, MAX_QUOTES), total: all.length };
+}
+function maxLatestAt(values2) {
+  const parsed = values2.map((value) => Date.parse(value ?? "")).filter(Number.isFinite);
+  return parsed.length ? new Date(Math.max(...parsed)).toISOString() : null;
+}
+function foldIntoRule(target, incoming) {
+  const merged = mergeQuotes([target.quotes, incoming.quotes]);
+  const totalQuotes = Math.max(merged.total, target.quotesTotal ?? 0, incoming.quotesTotal ?? 0);
+  const latestAt = maxLatestAt([target.latestAt, incoming.latestAt]);
+  return {
+    ...target,
+    timesSeen: combinedCount([target, incoming]),
+    latestAt: latestAt ?? target.latestAt,
+    quotes: merged.quotes,
+    quotesTotal: totalQuotes,
+    quotesOmitted: Math.max(0, totalQuotes - merged.quotes.length)
+  };
+}
+function ruleIdForPreference(preference2, scope = {}) {
+  const { scopeTier = "everywhere", scopeName = "", when = "" } = scope;
+  const key = scopeTier === "everywhere" && !text3(when) ? String(preference2) : JSON.stringify([preference2, boundary({ scopeTier, scopeName, when })]);
+  return `pref_${createHash5("sha256").update(key).digest("hex").slice(0, 12)}`;
+}
 function parseQuoteLines(value, kind) {
   if (typeof value !== "string") return [];
   return value.split("\n").flatMap((line) => {
@@ -4652,14 +4941,24 @@ function parseQuoteLines(value, kind) {
 }
 function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
+  return preferences.filter((preference2) => {
+    if (!text3(preference2?.preference)) return false;
+    if (preference2.scopeTier === void 0) return true;
+    const tier = preference2.scopeTier;
+    if (!RULE_SCOPE_TIERS.includes(tier) || tier !== "everywhere" && !text3(preference2.scopeName)) return false;
+    const patterns = filePatterns(text3(preference2.when));
+    return !patterns || tier === "project" && patterns.length > 0;
+  }).map((preference2) => {
+    const ruleId = ruleIdForPreference(preference2.preference, preference2);
+    const originalQuotes = (Array.isArray(preference2.quotes) ? preference2.quotes : []).filter((quote2) => text3(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind ?? "directive" }));
     const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    const scopeTier = RULE_SCOPE_TIERS.includes(preference2.scopeTier) ? preference2.scopeTier : "everywhere";
+    const scopeName = scopeTier === "everywhere" ? "Everywhere" : text3(preference2.scopeName) || "Everywhere";
     return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
+      ruleId,
+      scopeTier,
+      scopeName,
       // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
       // would need a model call, which this view never makes; owner-goals' rules already carry their own.
       when: text3(preference2.when),
@@ -4677,13 +4976,35 @@ function suggestionsFromStory(story) {
     };
   });
 }
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+function buildRules(state, ledger, { includeHints = true } = {}) {
+  const storySuggestions = suggestionsFromStory(ledger?.story);
+  const rules = /* @__PURE__ */ new Map();
   const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
   const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  const savedById = new Map(ruleTasks.map(({ fields }) => [fields.rule_id, fields]));
+  for (const rule of storySuggestions) {
+    const legacyId = ruleIdForPreference(rule.then);
+    const saved = savedById.get(legacyId);
+    if (saved) {
+      const same = sameRuleScope(rule, {
+        scopeTier: saved.scope_tier ?? "everywhere",
+        scopeName: saved.scope_name,
+        when: saved.when
+      });
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? "everywhere") === "everywhere" && !text3(saved.when)) continue;
+      if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
+      else if (!same && saved.status === "dismissed" && rule.ruleId === legacyId && saved.then === rule.then) {
+        rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
+      }
+    }
+    const existing = rules.get(rule.ruleId);
+    rules.set(rule.ruleId, existing ? foldIntoRule(existing, rule) : rule);
+  }
+  const savedRuleIds = /* @__PURE__ */ new Set();
   for (const task of ruleTasks) {
     const fields = task.fields;
     const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    savedRuleIds.add(ruleId);
     const base = rules.get(ruleId) ?? {
       ruleId,
       scopeTier: "everywhere",
@@ -4724,7 +5045,59 @@ function buildRules(state, ledger) {
       savedAt: task.updatedAt
     });
   }
+  const representatives = /* @__PURE__ */ new Map();
+  const rejected = [];
+  const closeToRejected = [];
+  for (const rule of rules.values()) {
+    if (!rule.then) continue;
+    if (rule.status === "on" || rule.status === "off") representatives.set(ruleWordingKey(rule), rule.ruleId);
+    if (rule.status === "dismissed" && rule.setBy !== "owner") rejected.push(rule);
+  }
+  for (const [id, rule] of rules) {
+    if (savedRuleIds.has(id) || rule.status !== "suggested") continue;
+    const near = rejected.find((other) => comparableScore(rule, other) >= AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+    if (near) {
+      closeToRejected.push({ ruleId: id, when: rule.when, then: rule.then, rejectedRuleId: near.ruleId, rejectedThen: near.then });
+      rules.delete(id);
+      continue;
+    }
+    const key = ruleWordingKey(rule);
+    const prior = representatives.get(key);
+    if (prior) {
+      rules.set(prior, foldIntoRule(rules.get(prior), rule));
+      rules.delete(id);
+    } else representatives.set(key, id);
+  }
   const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const comparePool = shown.filter((rule) => rule.status === "on" || rule.status === "off" || rule.status === "suggested");
+  const similarById = /* @__PURE__ */ new Map();
+  const semanticPairs = new Set(includeHints && Array.isArray(ledger?.story?.ruleMergePairs) ? ledger.story.ruleMergePairs : []);
+  const fingerprints = semanticPairs.size ? comparePool.map((rule) => ruleIdForPreference(rule.then, rule)) : [];
+  const boundaries = includeHints ? comparePool.map(boundary) : [];
+  const features = includeHints ? comparePool.map((rule) => ruleFeatureWeights(rule.then)) : [];
+  const facts = includeHints ? comparePool.map((rule) => actionFacts(rule.then)) : [];
+  for (let i = 0; includeHints && i < comparePool.length; i++) {
+    const left = comparePool[i];
+    for (let j = i + 1; j < comparePool.length; j++) {
+      const right = comparePool[j];
+      if (boundaries[i] !== boundaries[j]) continue;
+      const semantic = semanticPairs.size > 0 && semanticPairs.has([fingerprints[i], fingerprints[j]].sort().join(":"));
+      const score = left.then.toLowerCase() === right.then.toLowerCase() ? 1 : weightedFeatureSimilarity(features[i], features[j]);
+      if (!semantic && score < SIMILAR_HINT_MIN_SIMILARITY) continue;
+      if (conflictingActions(facts[i], facts[j], semantic, score >= CLOSE_WORDING_SIMILARITY)) continue;
+      const rounded = Math.round(score * 100) / 100;
+      const pushHint = (ownerId, other) => {
+        const list2 = similarById.get(ownerId) ?? [];
+        list2.push({ ruleId: other.ruleId, score: rounded, ...semantic ? { semantic: true } : {}, status: other.status, when: other.when, then: other.then });
+        similarById.set(ownerId, list2);
+      };
+      pushHint(left.ruleId, right);
+      pushHint(right.ruleId, left);
+    }
+  }
+  for (const list2 of similarById.values()) {
+    list2.sort((a, b) => Number(a.status !== "on") - Number(b.status !== "on") || Number(!!b.semantic) - Number(!!a.semantic) || b.score - a.score);
+  }
   const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
   for (const rule of shown) {
     const id = ruleScopeId(rule.scopeTier, rule.scopeName);
@@ -4732,20 +5105,31 @@ function buildRules(state, ledger) {
   }
   const story = ledger?.story ?? null;
   return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    rules: shown.map((rule) => {
+      const similarTo = similarById.get(rule.ruleId)?.slice(0, MAX_SIMILAR_HINTS);
+      return {
+        ...rule,
+        // Fingerprint the source before adding hints or local display metadata.
+        mergeVersion: createHash5("sha256").update(JSON.stringify(rule)).digest("hex"),
+        scopeId: ruleScopeId(rule.scopeTier, rule.scopeName),
+        ...similarTo?.length ? { similarTo } : {}
+      };
+    }),
     ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
     rulesLearning: story ? {
       preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
       newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
       reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
+      writtenAt: story.writtenAt ?? null,
+      closeToRejected
     } : null
   };
 }
-var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, text3, count, quoteCount, shortQuote, ruleScopeId;
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, CLOSE_WORDING_SIMILARITY, AUTO_SUPPRESS_DISMISSED_SIMILARITY, SIMILAR_HINT_MIN_SIMILARITY, MAX_SIMILAR_HINTS, CJK_RUN_RE, LATIN_WORD_RE, CJK_STOP_CHARS, LATIN_STOP_WORDS, countWords, quantity, opposites, startsNegative, quoteKey, isMyRulesList, text3, count, quoteCount, shortQuote, ruleScopeId;
 var init_my_rules = __esm({
   "src/services/work-view/my-rules.mjs"() {
     "use strict";
+    init_rule_files();
     MY_RULES_LIST = "my-rules";
     RULE_TASK_PREFIX = "Rule: ";
     RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
@@ -4753,12 +5137,58 @@ var init_my_rules = __esm({
     SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
     MAX_QUOTES = 3;
     MAX_QUOTE_CHARS = 200;
+    CLOSE_WORDING_SIMILARITY = 0.78;
+    AUTO_SUPPRESS_DISMISSED_SIMILARITY = 0.9;
+    SIMILAR_HINT_MIN_SIMILARITY = 0.36;
+    MAX_SIMILAR_HINTS = 3;
+    CJK_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
+    LATIN_WORD_RE = /[a-z0-9]+/g;
+    CJK_STOP_CHARS = /* @__PURE__ */ new Set([..."\u7684\u4E86\u662F\u5728\u548C\u4E0E\u53CA\u8981\u4E0D\u628A\u7ED9\u7528\u6309\u53EA\u5148\u518D\u4ECE\u5BF9\u4E3A\u5230\u4E5F\u90FD\u6709\u5C31\u8FD9\u90A3\u4F1A\u8BA9\u65F6\u4E2D\u91CC\u4E0A\u4E0B\u6765\u53BB\u5E76\u6216\u800C\u88AB\u5C06\u5F88\u66F4\u6700"]);
+    LATIN_STOP_WORDS = /* @__PURE__ */ new Set(["the", "a", "an", "to", "of", "in", "on", "for", "with", "by", "is", "are", "be", "it", "this", "that", "when", "then", "and", "or", "not", "do", "always", "never", "use", "make"]);
+    countWords = /* @__PURE__ */ new Map([
+      ["once", "1"],
+      ["twice", "2"],
+      ["one", "1"],
+      ["two", "2"],
+      ["three", "3"],
+      ["four", "4"],
+      ["five", "5"],
+      ["six", "6"],
+      ["seven", "7"],
+      ["eight", "8"],
+      ["nine", "9"],
+      ["ten", "10"],
+      ["\u4E00", "1"],
+      ["\u4E24", "2"],
+      ["\u4E8C", "2"],
+      ["\u4E09", "3"],
+      ["\u56DB", "4"],
+      ["\u4E94", "5"],
+      ["\u516D", "6"],
+      ["\u4E03", "7"],
+      ["\u516B", "8"],
+      ["\u4E5D", "9"],
+      ["\u5341", "10"]
+    ]);
+    quantity = /\d+(?:\.\d+)?%?|\b(?:once|twice)\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:times?|attempts?|retries|seconds?|minutes?|hours?|days?|steps?|lines?)\b)|(?<!哪|每|这|那|第)[一两二三四五六七八九十](?=次|遍|轮|步|行|秒|分钟|小时|天)/g;
+    opposites = [
+      [/\b(?:enable|allow)\b|开启|启用|允许/i, /\b(?:disable|deny|forbid)\b|关闭|禁用|禁止/i],
+      [/\b(?:delete|remove|discard)\b|删除|移除/i, /\b(?:keep|retain|preserve)\b|保留/i],
+      [/\bbefore\b|之前/i, /\bafter\b|之后/i],
+      [/\b(?:increase|raise)\b|增加|提高/i, /\b(?:decrease|lower)\b|减少|降低/i]
+    ];
+    startsNegative = /^(?:never\b|do not\b|don['’]t\b|不要|不得|禁止|不许|不能|严禁|切勿|避免)/i;
+    quoteKey = (value) => text3(value).replace(/\s+/g, " ").toLowerCase();
     isMyRulesList = (name) => name === MY_RULES_LIST;
-    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
     text3 = (value) => typeof value === "string" ? value.trim() : "";
     count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
     quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-    shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}\u2026` : quote2;
+    shortQuote = (quote2) => {
+      if (quote2.length <= MAX_QUOTE_CHARS) return quote2;
+      let end = MAX_QUOTE_CHARS - 1;
+      if (/[\uD800-\uDBFF]/.test(quote2[end - 1]) && /[\uDC00-\uDFFF]/.test(quote2[end])) end -= 1;
+      return `${quote2.slice(0, end)}\u2026`;
+    };
     ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
   }
 });
@@ -4842,7 +5272,11 @@ var init_env_sanitizer = __esm({
       // load those settings, so the flag has to travel with the other proxy vars
       // (#5400). The lowercase spelling matches the http_proxy family.
       "NODE_USE_ENV_PROXY",
-      "node_use_env_proxy"
+      "node_use_env_proxy",
+      // The observer reaches the provider through the same TLS-intercepting proxy
+      // as Claude Code, but does not load the user's settings, so it also needs
+      // the CA bundle that makes that proxy's certificate trusted.
+      "NODE_EXTRA_CA_CERTS"
     ]);
     ENV_PRESERVE = /* @__PURE__ */ new Set([
       "CLAUDE_CODE_OAUTH_TOKEN",
@@ -4892,6 +5326,15 @@ var init_env_sanitizer = __esm({
   }
 });
 
+// src/shared/observed-billing.ts
+var init_observed_billing = __esm({
+  "src/shared/observed-billing.ts"() {
+    "use strict";
+    init_logger();
+    init_atomic_json();
+  }
+});
+
 // src/shared/oauth-token.ts
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -4907,7 +5350,7 @@ var init_oauth_token = __esm({
 });
 
 // src/shared/EnvManager.ts
-import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, chmodSync } from "fs";
+import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync4, chmodSync as chmodSync2 } from "fs";
 import { parseEnv as parseEnv2 } from "util";
 function envFilePath() {
   return process.env.CLAUDE_MEM_ENV_FILE ?? paths.envFile();
@@ -4946,6 +5389,7 @@ var init_EnvManager = __esm({
     init_paths();
     init_atomic_json();
     init_SettingsDefaultsManager();
+    init_observed_billing();
     init_oauth_token();
     CREDENTIAL_KEYS = [
       "ANTHROPIC_API_KEY",
@@ -5020,9 +5464,42 @@ var init_cmem_gateway = __esm({
   }
 });
 
+// src/shared/openrouter-endpoint.ts
+function trimmedString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function isPersistedCmemTupleLocked(persistedBaseUrl, env = process.env) {
+  return isCmemGatewayUrl(trimmedString(persistedBaseUrl)) && !Object.prototype.hasOwnProperty.call(env, "CLAUDE_MEM_OPENROUTER_BASE_URL");
+}
+function resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl, configuredBaseUrl, env = process.env) {
+  if (isPersistedCmemTupleLocked(persistedBaseUrl, env)) {
+    return trimmedString(persistedBaseUrl);
+  }
+  const configured = trimmedString(configuredBaseUrl);
+  if (configured) {
+    return configured;
+  }
+  if (Object.prototype.hasOwnProperty.call(env, "CLAUDE_MEM_OPENROUTER_BASE_URL")) {
+    return "";
+  }
+  return trimmedString(env.OPENROUTER_BASE_URL);
+}
+var init_openrouter_endpoint = __esm({
+  "src/shared/openrouter-endpoint.ts"() {
+    "use strict";
+    init_cmem_gateway();
+    init_openrouter_base_url();
+  }
+});
+
 // src/services/work-view/request-judge.mjs
 var request_judge_exports = {};
 __export(request_judge_exports, {
+  DREX_BASE_URL: () => DREX_BASE_URL,
+  DREX_CLIENT_NAME: () => DREX_CLIENT_NAME,
+  DREX_JOIN_THRESHOLD: () => DREX_JOIN_THRESHOLD,
+  DREX_MODEL: () => DREX_MODEL,
+  DREX_SUGGEST_THRESHOLD: () => DREX_SUGGEST_THRESHOLD,
   JEV_MODEL: () => JEV_MODEL,
   JOIN_THRESHOLD: () => JOIN_THRESHOLD,
   MAX_CANDIDATE_REQUESTS: () => MAX_CANDIDATE_REQUESTS,
@@ -5031,27 +5508,44 @@ __export(request_judge_exports, {
   SUGGEST_THRESHOLD: () => SUGGEST_THRESHOLD,
   answerOf: () => answerOf,
   bandFor: () => bandFor,
+  configuredDecisionClient: () => configuredDecisionClient,
   configuredJudge: () => configuredJudge,
   contextReader: () => contextReader,
   decideSuggestion: () => decideSuggestion,
+  decisionClientFromSettings: () => decisionClientFromSettings,
+  decisionJudge: () => decisionJudge,
+  drexClient: () => drexClient,
+  drexClientFromSettings: () => drexClientFromSettings,
+  drexClientHeader: () => drexClientHeader,
   jevClient: () => jevClient,
   jevClientFromSettings: () => jevClientFromSettings,
   jevJudge: () => jevJudge,
   judgeConversation: () => judgeConversation,
+  packageVersion: () => packageVersion,
   routeUndecided: () => routeUndecided,
   rulesJudge: () => rulesJudge
 });
+import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
-function bandFor(confidence) {
+function packageVersion() {
+  if (true) return "17.4.0";
+  try {
+    return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
+  } catch {
+    return "0.0.0-dev";
+  }
+}
+function bandFor(confidence, { join: join14 = JOIN_THRESHOLD, suggest = SUGGEST_THRESHOLD } = {}) {
   if (!Number.isFinite(confidence)) throw new TypeError(`A judge's confidence must be a number, got ${confidence}.`);
-  return confidence >= JOIN_THRESHOLD ? "join" : confidence >= SUGGEST_THRESHOLD ? "suggest" : "new";
+  return confidence >= join14 ? "join" : confidence >= suggest ? "suggest" : "new";
 }
 function contextReader(database) {
-  const sessions = database.prepare("SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id");
+  let sessions = null;
   const cache = /* @__PURE__ */ new Map();
   return (conversationKey2, { project = null, startedAt = null } = {}) => {
     if (cache.has(conversationKey2)) return cache.get(conversationKey2);
     const [, platform, sessionId] = JSON.parse(conversationKey2);
+    sessions ??= database.prepare("SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id");
     const rows = sessions.all(platform, sessionId);
     const ids = rows.map((row) => row.id);
     const memories = [...new Set(rows.map((row) => row.memory_session_id).filter(Boolean))];
@@ -5068,55 +5562,58 @@ function contextReader(database) {
     return context;
   };
 }
-function answerOf(result, id, type) {
+function answerOf(result, id, type, label = "Jev") {
   const answer = result?.answers?.[id];
-  if (!answer || answer.type !== type) throw new Error(`Jev answered without a ${type} answer for "${id}".`);
+  if (!answer || answer.type !== type) throw new Error(`${label} answered without a ${type} answer for "${id}".`);
   return answer;
 }
-function jevJudge(client) {
+function decisionJudge(client) {
+  const name = client.name ?? "jev", label = client.label ?? "Jev";
   return {
-    name: "jev",
+    name,
+    thresholds: client.thresholds ?? { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD },
     async judge(conversation2, openRequests) {
-      if (!openRequests.length) return { requestId: null, confidence: 1, evidence: "Judge jev: no open request in this project root to continue." };
+      if (!openRequests.length) return { requestId: null, confidence: 1, evidence: `Judge ${name}: no open request in this project root to continue.` };
       const candidates = openRequests.slice(0, MAX_CANDIDATE_REQUESTS);
       const considered = candidates.length === openRequests.length ? `${openRequests.length} open request${openRequests.length === 1 ? "" : "s"}` : `the ${candidates.length} most recently active of ${openRequests.length} open requests`;
       const picked = await client.decide(
         { conversation: conversation2.context, requests: Object.fromEntries(candidates.map((request2) => [request2.groupId, request2.context])) },
         { pick: { type: "choice", instructions: PICK_INSTRUCTIONS, criteria: { ...Object.fromEntries(candidates.map((request2) => [request2.groupId, `\`requests.${request2.groupId}\`: ${request2.title}`])), none: "None of these: a separate ask of its own" } } }
       );
-      const pick3 = answerOf(picked, "pick", "choice");
+      const pick3 = answerOf(picked, "pick", "choice", label);
       const model = typeof picked.model === "string" && picked.model ? picked.model : client.model;
       const probability = (choice) => {
         const value = pick3.probabilities?.[choice];
-        if (!Number.isFinite(value)) throw new Error(`Jev gave no probability for "${choice}".`);
+        if (!Number.isFinite(value)) throw new Error(`${label} gave no probability for "${choice}".`);
         return value;
       };
-      if (pick3.choice === "none") return { requestId: null, confidence: probability("none"), evidence: `Judge jev (${model}): none of ${considered} is continued (p ${probability("none").toFixed(2)}).` };
+      if (pick3.choice === "none") return { requestId: null, confidence: probability("none"), evidence: `Judge ${name} (${model}): none of ${considered} is continued (p ${probability("none").toFixed(2)}).` };
       const request = candidates.find((candidate) => candidate.groupId === pick3.choice);
-      if (!request) throw new Error(`Jev picked "${pick3.choice}", which was not offered.`);
+      if (!request) throw new Error(`${label} picked "${pick3.choice}", which was not offered.`);
       const checked = await client.decide({ request: request.context, conversation: conversation2.context }, { same: { type: "noul", instructions: CHECK_INSTRUCTIONS, criteria: CHECK_CRITERIA } });
-      const score = answerOf(checked, "same", "noul").noul;
-      if (!Number.isFinite(score)) throw new Error("Jev's check gave no score.");
-      return { requestId: request.groupId, confidence: score, evidence: `Judge jev (${model}): picked "${request.title}" over ${considered} (p ${probability(pick3.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
+      const score = answerOf(checked, "same", "noul", label).noul;
+      if (!Number.isFinite(score)) throw new Error(`${label}'s check gave no score.`);
+      return { requestId: request.groupId, confidence: score, evidence: `Judge ${name} (${model}): picked "${request.title}" over ${considered} (p ${probability(pick3.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
     }
   };
 }
-function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
-  if (typeof url3 !== "string" || !url3 || typeof apiKey !== "string" || !apiKey) throw new TypeError("A Jev client needs a url and an apiKey.");
+function decisionClient({ name, label, url: url3, apiKey, model, sendModel, thresholds, headers = {}, fetchImpl = fetch }) {
   return {
-    name: "jev",
+    name,
+    label,
     url: url3,
-    model: model ?? JEV_MODEL,
+    model,
+    thresholds,
     async decide(state, questions) {
-      const body = JSON.stringify(model ? { model, state, questions } : { state, questions });
+      const body = JSON.stringify(sendModel ? { model, state, questions } : { state, questions });
       const bytes2 = Buffer.byteLength(body, "utf8");
-      if (bytes2 > MAX_DECISION_BODY_BYTES) throw new Error(`Jev request is ${bytes2} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
+      if (bytes2 > MAX_DECISION_BODY_BYTES) throw new Error(`${label} request is ${bytes2} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
       let response, text6;
       try {
-        response = await fetchImpl(url3, { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
+        response = await fetchImpl(url3, { method: "POST", headers: { ...headers, Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
         text6 = await response.text();
       } catch (error62) {
-        throw new Error(`Jev request failed: ${error62 instanceof Error ? error62.message : String(error62)}`);
+        throw new Error(`${label} request failed: ${error62 instanceof Error ? error62.message : String(error62)}`);
       }
       let parsed = null;
       try {
@@ -5125,17 +5622,46 @@ function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
       }
       if (!response.ok) {
         const failure2 = parsed?.error && typeof parsed.error === "object" ? parsed.error : {};
-        throw new Error(`Jev answered ${response.status}${failure2.code ? ` ${failure2.code}` : ""}: ${failure2.message ?? text6.slice(0, 200) ?? "no body"}${failure2.request_id ? ` (request ${failure2.request_id})` : ""}`);
+        throw new Error(`${label} answered ${response.status}${failure2.code ? ` ${failure2.code}` : ""}: ${failure2.message ?? text6.slice(0, 200) ?? "no body"}${failure2.request_id ? ` (request ${failure2.request_id})` : ""}`);
       }
-      if (!parsed?.answers || typeof parsed.answers !== "object") throw new Error("Jev answered without answers.");
+      if (!parsed?.answers || typeof parsed.answers !== "object") throw new Error(`${label} answered without answers.`);
       return parsed;
     }
   };
 }
-function jevClientFromSettings(settings2, { credential = (name) => getCredential(name), fetchImpl } = {}) {
+function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
+  if (typeof url3 !== "string" || !url3 || typeof apiKey !== "string" || !apiKey) throw new TypeError("A Jev client needs a url and an apiKey.");
+  return decisionClient({
+    name: "jev",
+    label: "Jev",
+    url: url3,
+    apiKey,
+    model: model ?? JEV_MODEL,
+    sendModel: Boolean(model),
+    thresholds: { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD },
+    fetchImpl
+  });
+}
+function drexClient({ apiKey, baseUrl = DREX_BASE_URL, model = DREX_MODEL, fetchImpl = fetch, version: version2 = packageVersion() }) {
+  if (typeof apiKey !== "string" || !apiKey) throw new TypeError("A Drex client needs an apiKey.");
+  const url3 = `${String(baseUrl || DREX_BASE_URL).replace(/\/+$/, "")}/systemone`;
+  const client = drexClientHeader(version2);
+  return decisionClient({
+    name: "drex",
+    label: "Drex",
+    url: url3,
+    apiKey,
+    model: model || DREX_MODEL,
+    sendModel: true,
+    thresholds: { join: DREX_JOIN_THRESHOLD, suggest: DREX_SUGGEST_THRESHOLD },
+    headers: { "X-Nace-Client": client, "User-Agent": client },
+    fetchImpl
+  });
+}
+function jevClientFromSettings(settings2, { credential = (name) => getCredential(name), fetchImpl, persistedBaseUrl, env } = {}) {
   if (settings2?.CLAUDE_MEM_PROVIDER !== "openrouter") return null;
   const apiKey = String(settings2.CLAUDE_MEM_OPENROUTER_API_KEY ?? "").trim() || credential("OPENROUTER_API_KEY") || "";
-  const base = String(settings2.CLAUDE_MEM_OPENROUTER_BASE_URL ?? "").trim();
+  const base = resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl ?? "", settings2.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
   if (isCmemGatewayUrl(base)) {
     const url3 = `${base.replace(/\/+$/, "")}/decisions`;
     return apiKey && isKeyAllowedForEndpoint(url3, apiKey) ? jevClient({ url: url3, apiKey, fetchImpl }) : null;
@@ -5145,15 +5671,33 @@ function jevClientFromSettings(settings2, { credential = (name) => getCredential
   const key = pool.find((candidate) => isKeyAllowedForEndpoint(OPENROUTER_DECISIONS_URL, candidate));
   return key ? jevClient({ url: OPENROUTER_DECISIONS_URL, apiKey: key, model: JEV_MODEL, fetchImpl }) : null;
 }
+function drexClientFromSettings(settings2, { fetchImpl } = {}) {
+  const apiKey = String(settings2?.CLAUDE_MEM_DREX_API_KEY ?? "").trim();
+  if (!apiKey) return null;
+  const model = String(settings2?.CLAUDE_MEM_DREX_MODEL ?? "").trim() || DREX_MODEL;
+  const baseUrl = String(settings2?.CLAUDE_MEM_DREX_BASE_URL ?? "").trim() || DREX_BASE_URL;
+  return drexClient({ apiKey, baseUrl, model, ...fetchImpl ? { fetchImpl } : {} });
+}
+function decisionClientFromSettings(settings2, options = {}) {
+  const provider = String(settings2?.CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER ?? "").trim().toLowerCase();
+  if (provider === "drex") return drexClientFromSettings(settings2, options);
+  return jevClientFromSettings(settings2, options);
+}
+function configuredDecisionClient(settingsPath = USER_SETTINGS_PATH) {
+  return decisionClientFromSettings(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL }
+  );
+}
 function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
-  return client ? jevJudge(client) : null;
+  const client = configuredDecisionClient(settingsPath);
+  return client ? decisionJudge(client) : null;
 }
 async function judgeConversation(conversation2, openRequests, judge) {
   const pick3 = await judge.judge(conversation2, openRequests);
   if (!pick3) return null;
   if (pick3.requestId != null && !openRequests.some((request) => request.groupId === pick3.requestId)) throw new Error(`Judge ${judge.name} picked ${pick3.requestId}, which is not an open request.`);
-  const band = pick3.requestId == null ? "new" : bandFor(pick3.confidence);
+  const band = pick3.requestId == null ? "new" : bandFor(pick3.confidence, judge.thresholds);
   return {
     requestId: band === "new" ? null : pick3.requestId,
     confidence: pick3.confidence,
@@ -5163,7 +5707,7 @@ async function judgeConversation(conversation2, openRequests, judge) {
     ...band === "new" && pick3.requestId != null ? { rejected: pick3.requestId } : {}
   };
 }
-async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false }) {
+async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false, readGroupingInput = null }) {
   const judges = [rulesJudge, ...judge ? [judge] : []];
   const ledger = readLedger(dir);
   const sinceEpoch = now - days * DAY_MS;
@@ -5176,7 +5720,7 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
     if (apply) writeJsonAtomic(join10(dir, "request-groups.json"), working, { readHash });
   };
   for (; ; ) {
-    const input2 = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
+    const input2 = readGroupingInput ? await readGroupingInput({ ledger: { groups: working, progress: ledger.progress, agentWrittenPromptIds: ledger.agentWrittenPromptIds }, sinceEpoch, skip: [...skip] }) : groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
     if (!input2.conversations.length) break;
     const { root } = input2;
     const anchors = new Map(readCandidates(database, { conversationKeys: input2.openRequests.map((request) => request.anchor), excludedPromptIds: ledger.agentWrittenPromptIds }).map((candidate) => [candidate.conversationKey, candidate]));
@@ -5297,7 +5841,7 @@ function decideSuggestion({ dir, database, conversationKey: conversationKey2, ac
   else writeJsonAtomic(join10(dir, "request-groups.json"), next);
   return { status: next.suggestions[conversationKey2].status, requestId: next.conversations[conversationKey2] ?? null };
 }
-var DAY_MS, iso2, JOIN_THRESHOLD, SUGGEST_THRESHOLD, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES, DECISION_TIMEOUT_MS, JEV_MODEL, OPENROUTER_DECISIONS_URL, CONTEXT_PROMPTS, CONTEXT_PROMPT_CHARS, CONTEXT_RECORDED_TITLES, CONTEXT_TITLE_CHARS, PICK_INSTRUCTIONS, CHECK_INSTRUCTIONS, CHECK_CRITERIA, clean, rulesJudge;
+var DAY_MS, iso2, JOIN_THRESHOLD, SUGGEST_THRESHOLD, DREX_JOIN_THRESHOLD, DREX_SUGGEST_THRESHOLD, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES, DECISION_TIMEOUT_MS, JEV_MODEL, OPENROUTER_DECISIONS_URL, DREX_BASE_URL, DREX_MODEL, DREX_CLIENT_NAME, CONTEXT_PROMPTS, CONTEXT_PROMPT_CHARS, CONTEXT_RECORDED_TITLES, CONTEXT_TITLE_CHARS, PICK_INSTRUCTIONS, CHECK_INSTRUCTIONS, CHECK_CRITERIA, clean, rulesJudge, jevJudge, drexClientHeader;
 var init_request_judge = __esm({
   "src/services/work-view/request-judge.mjs"() {
     "use strict";
@@ -5305,6 +5849,7 @@ var init_request_judge = __esm({
     init_EnvManager();
     init_cmem_gateway();
     init_openrouter_base_url();
+    init_openrouter_endpoint();
     init_paths();
     init_SettingsDefaultsManager();
     init_request_groups();
@@ -5312,11 +5857,16 @@ var init_request_judge = __esm({
     iso2 = (epoch2) => new Date(epoch2).toISOString();
     JOIN_THRESHOLD = 0.8;
     SUGGEST_THRESHOLD = 0.5;
+    DREX_JOIN_THRESHOLD = 0.93;
+    DREX_SUGGEST_THRESHOLD = 0.5;
     MAX_CANDIDATE_REQUESTS = 19;
     MAX_DECISION_BODY_BYTES = 64 * 1024;
     DECISION_TIMEOUT_MS = 6e4;
     JEV_MODEL = "typesafe/jev-1.14";
     OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions";
+    DREX_BASE_URL = "https://console.nace.ai/v1";
+    DREX_MODEL = "drex-latest";
+    DREX_CLIENT_NAME = "claude-mem";
     CONTEXT_PROMPTS = 3;
     CONTEXT_PROMPT_CHARS = 250;
     CONTEXT_RECORDED_TITLES = 8;
@@ -5336,14 +5886,15 @@ var init_request_judge = __esm({
         return { requestId: groupId, confidence: 1, evidence: `Judge rules: ${link.kind} ${link.evidence}` };
       }
     };
+    jevJudge = decisionJudge;
+    drexClientHeader = (version2 = packageVersion()) => `${DREX_CLIENT_NAME}/${version2}`;
   }
 });
 
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync9, readdirSync, statSync as statSync6 } from "node:fs";
-import { homedir as homedir9 } from "node:os";
+import { readFileSync as readFileSync10, readdirSync, statSync as statSync6 } from "node:fs";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
@@ -5528,7 +6079,7 @@ function readGoals(database) {
 }
 function readBytes(path4) {
   try {
-    return readFileSync9(path4);
+    return readFileSync10(path4);
   } catch (error62) {
     if (error62.code === "ENOENT") return null;
     throw error62;
@@ -5641,8 +6192,8 @@ function reviewText(value, max, label, options) {
   const suffix = "\u2026";
   let prefix = text6.slice(0, max - suffix.length);
   if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
-  const boundary = prefix.lastIndexOf(" ");
-  if (boundary >= prefix.length - 40) prefix = prefix.slice(0, boundary);
+  const boundary2 = prefix.lastIndexOf(" ");
+  if (boundary2 >= prefix.length - 40) prefix = prefix.slice(0, boundary2);
   return `${prefix.trimEnd()}${suffix}`;
 }
 function reviewQuote(value, max, label, options) {
@@ -5652,8 +6203,8 @@ function reviewQuote(value, max, label, options) {
   options.coercedFields.add(label);
   let quote2 = text6.slice(0, max);
   if (/[\uD800-\uDBFF]$/.test(quote2)) quote2 = quote2.slice(0, -1);
-  const boundary = quote2.lastIndexOf(" ");
-  if (boundary >= quote2.length - 40) quote2 = quote2.slice(0, boundary);
+  const boundary2 = quote2.lastIndexOf(" ");
+  if (boundary2 >= quote2.length - 40) quote2 = quote2.slice(0, boundary2);
   return quote2.trimEnd();
 }
 function reviewList(value, max, label, options) {
@@ -5726,6 +6277,27 @@ function validateOutcome(outcome2, options = {}) {
     }))
   };
 }
+function preferenceScope(preference2, label) {
+  const { scopeTier, scopeName, when = "" } = preference2;
+  if (scopeTier !== void 0 && !RULE_SCOPE_TIERS.includes(scopeTier)) throw new TypeError(`${label}.scopeTier must be everywhere, project or situation.`);
+  const scope = {};
+  if (scopeTier !== void 0) scope.scopeTier = scopeTier;
+  if (scopeTier === "project" || scopeTier === "situation") {
+    const name = boundedText(scopeName, 80, `${label}.scopeName`);
+    if (/^(everywhere|\?)$/i.test(name) || /[\r\n\0]/.test(name)) throw new TypeError(`${label}.scopeName needs a real project or situation.`);
+    scope.scopeName = name;
+  } else if (scopeName !== void 0 && !(scopeTier === "everywhere" && scopeName === "Everywhere")) {
+    throw new TypeError(`${label}.scopeName requires project or situation scopeTier.`);
+  }
+  if (when !== "") {
+    scope.when = boundedText(when, 200, `${label}.when`);
+    const patterns = filePatterns(scope.when);
+    if (patterns !== null && (scopeTier !== "project" || !patterns.length || !/^files: [^\s,，：\\]+(?:, [^\s,，：\\]+)*$/u.test(scope.when) || patterns.some((pattern) => pattern.startsWith("~/")))) {
+      throw new TypeError(`${label}.when needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts".`);
+    }
+  }
+  return scope;
+}
 function validateProgress(entry, knownGroups, options = {}) {
   if (!entry || typeof entry !== "object") throw new TypeError("Progress must be an object.");
   options = { coerce: false, coercedFields: /* @__PURE__ */ new Set(), droppedPreferences: /* @__PURE__ */ new Set(), ...options };
@@ -5765,7 +6337,13 @@ function validateProgress(entry, knownGroups, options = {}) {
     preferences: preferences.map((preference2, index) => {
       if (!PREFERENCE_KINDS.includes(preference2.kind)) throw new TypeError(`preferences[${index}].kind must be one of ${PREFERENCE_KINDS.join(", ")}.`);
       if (!isIsoOrNull(preference2.at ?? null)) throw new TypeError(`preferences[${index}].at must be an ISO date or null.`);
-      return { kind: preference2.kind, preference: text6(preference2.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options), at: preference2.at ?? null };
+      return {
+        kind: preference2.kind,
+        preference: text6(preference2.preference, 200, `preferences[${index}].preference`),
+        ...preferenceScope(preference2, `preferences[${index}]`),
+        quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options),
+        at: preference2.at ?? null
+      };
     }),
     outcome: validateOutcome(entry.outcome, options),
     ...ownerMove ? { ownerMove } : {},
@@ -5828,7 +6406,160 @@ function storyParts(narrative) {
     return { part, chars: text6.length, words: words2, budgetChars, budgetWords: Math.max(1, Math.floor(budgetChars / charsPerWord)), overBudgetChars: Math.max(0, text6.length - budgetChars) };
   });
 }
-function validateStory(story) {
+function storyPreference(preference2, index, previousPreferences) {
+  const label = `preferences[${index}]`;
+  if (typeof preference2?.preference !== "string" || !preference2.preference.trim()) return { refused: "no statement" };
+  const statement = boundedText(preference2.preference, 200, `${label}.preference`);
+  const sameWords = previousPreferences.filter((item) => item?.preference === statement);
+  const bare = preference2.scopeTier === void 0 && preference2.scopeName === void 0 && preference2.when === void 0;
+  if (bare && sameWords.length > 1) return { refused: "it matches several saved suggestions" };
+  let scope;
+  try {
+    scope = preferenceScope(bare && sameWords.length ? sameWords[0] : preference2, label);
+  } catch (error62) {
+    if (error62 instanceof TypeError) return { refused: "its scope is not valid" };
+    throw error62;
+  }
+  const sameScope = sameWords.filter((item) => (item.scopeTier ?? "everywhere") === (scope.scopeTier ?? "everywhere") && (item.scopeName ?? "") === (scope.scopeName ?? ""));
+  const matches = sameScope.filter((item) => (item.when ?? "") === (scope.when ?? ""));
+  const previous = matches.length === 1 ? matches[0] : null;
+  if (!previous && sameWords.length && !scope.scopeTier) return { refused: "its scope differs from the saved suggestion" };
+  if (!previous && sameScope.length && !scope.when) return { refused: "its trigger differs from the saved suggestion" };
+  const usable = (quote2) => typeof quote2?.quote === "string" && quote2.quote.trim();
+  const quotes = Array.isArray(preference2.quotes) ? preference2.quotes.filter(usable) : [];
+  const hasQuote = (item, quote2) => Array.isArray(item?.quotes) && item.quotes.some((saved) => saved?.quote === quote2.quote && (saved.at ?? null) === (quote2.at ?? null));
+  if (quotes.some((quote2) => !hasQuote(previous, quote2) && sameWords.some((item) => item.scopeTier && hasQuote(item, quote2)))) return { refused: "its quote belongs to another scope" };
+  if (bare && previous?.scopeTier && quotes.some((quote2) => !hasQuote(previous, quote2))) return { refused: "a new quote came without its scope" };
+  if (!quotes.length && Array.isArray(previous?.quotes)) quotes.push(...previous.quotes.filter(usable));
+  if (!quotes.length) return { refused: "no owner quote" };
+  return { kept: {
+    preference: statement,
+    ...scope,
+    kind: PREFERENCE_KINDS.includes(preference2.kind) ? preference2.kind : previous?.kind ?? "directive",
+    supportCount: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : previous?.supportCount ?? 1,
+    quotes: quotes.slice(0, 3).map((quote2, quoteIndex) => ({ quote: boundedQuote(quote2.quote, 300, `${label}.quotes[${quoteIndex}]`), at: isIsoOrNull(quote2.at ?? null) ? quote2.at ?? null : null }))
+  } };
+}
+function checkedPreferences(preferences, saved, refused, check2) {
+  const kept = [];
+  for (const [index, preference2] of preferences.entries()) {
+    const result = check2(preference2, index);
+    if (result.kept) {
+      kept.push(result.kept);
+      continue;
+    }
+    const words2 = typeof preference2?.preference === "string" ? preference2.preference.trim() : "";
+    const fallbacks = saved.filter((item) => item?.preference === words2 && !kept.includes(item));
+    refused.push({ preference: words2, reason: result.refused, keptSaved: saved.some((item) => item?.preference === words2) });
+    kept.push(...fallbacks);
+  }
+  return kept;
+}
+function quotedTime(at) {
+  const from = Date.parse(at ?? "");
+  if (!Number.isFinite(from)) return null;
+  const length = /\d:\d\d:\d\d[.,]\d/.test(at) ? 1 : /\d:\d\d:\d\d/.test(at) ? 1e3 : /\d:\d\d/.test(at) ? 6e4 : 864e5;
+  return { from, to: from + length, dayOnly: length === 864e5, exact: length <= 1e3 };
+}
+function groundStoryPreferences(preferences, ledger, open2, refused) {
+  const existing = (ledger.story?.preferences ?? []).filter((item) => item?.source !== OWNER_GOALS_LIST);
+  const savedFor = (item) => existing.find((saved) => saved.preference === item.preference && (saved.scopeTier ?? "everywhere") === (item.scopeTier ?? "everywhere") && (saved.scopeName ?? "") === (item.scopeName ?? "") && (saved.when ?? "") === (item.when ?? ""));
+  const isSaved = (item, quote2) => savedFor(item)?.quotes?.some((saved) => saved.quote === quote2.quote && (saved.at ?? null) === quote2.at);
+  const checks = /* @__PURE__ */ new Map();
+  for (const item of preferences) for (const quote2 of item.quotes) {
+    checks.set(quote2, { pieces: quotePieces(quote2.quote), time: quotedTime(quote2.at), said: [], timeRead: false });
+  }
+  let everyPromptRead = true;
+  const groups = /* @__PURE__ */ new Map();
+  for (const review of Object.values(ledger.progress)) {
+    const keys = (review.reviewedConversations ?? []).filter(isConversationKey);
+    if (!keys.length) everyPromptRead = false;
+    for (const key of keys) groups.set(key, ledger.groups.conversations?.[key] === review.groupId ? review.groupId : groups.get(key) ?? null);
+  }
+  const projects = /* @__PURE__ */ new Map();
+  const spokenInScope = (item, quote2) => checks.get(quote2).said.filter(({ key }) => item.scopeTier !== "project" || item.scopeName === projects.get(key));
+  if (checks.size && groups.size) {
+    const database = open2();
+    const readProjects = () => {
+      const keys = new Set([...checks.values()].flatMap((check2) => check2.said.map((said) => said.key)).filter((key) => !projects.has(key)));
+      if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
+    };
+    const seen = /* @__PURE__ */ new Set();
+    const read = (session, prompts) => {
+      for (const prompt of prompts) {
+        if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
+        seen.add(prompt.id);
+        const at = prompt.created_at_epoch, words2 = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? "");
+        for (const check2 of checks.values()) {
+          if (words2 && check2.pieces.length && check2.pieces.every((piece) => words2.includes(piece))) check2.said.push({ at, key: conversationKey(session) });
+          if (check2.time?.exact && at >= check2.time.from && at < check2.time.to) check2.timeRead = true;
+        }
+      }
+    };
+    const times = [...checks.values()].map((check2) => check2.time).filter((time4) => time4 && !time4.dayOnly);
+    for (const { from, to } of times) {
+      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
+      for (const row of rows) read(row, [row]);
+    }
+    readProjects();
+    if (preferences.some((item) => item.quotes.some((quote2) => !isSaved(item, quote2) && !spokenInScope(item, quote2).length))) {
+      const sessions = sessionsOf(database, [...groups.keys()]);
+      const readSessions = (chunk) => {
+        const bySession = promptsOf(database, chunk.map((session) => session.id), { fullAsks: true });
+        for (const session of chunk) {
+          const prompts = bySession.get(session.id) ?? [];
+          const { original } = openingAsk(session, prompts, ledger.agentWrittenPromptIds);
+          read(session, prompts);
+          if (original?.source === "session-initial-request") read(session, [{ id: `session:${session.id}`, prompt_text: session.user_prompt, created_at_epoch: original.atEpoch }]);
+          if (!prompts.length && !original) everyPromptRead = false;
+        }
+      };
+      for (let index = 0; index < sessions.length; index += 100) readSessions(sessions.slice(index, index + 100));
+      if (sessions.length < groups.size) everyPromptRead = false;
+      readProjects();
+    }
+  }
+  return checkedPreferences(preferences, existing, refused, (item) => {
+    const support = /* @__PURE__ */ new Set(), spokenIn = /* @__PURE__ */ new Set();
+    const quotes = [];
+    let reason = null, everyQuoteFound = true;
+    for (const quote2 of item.quotes) {
+      const { time: time4, said, timeRead } = checks.get(quote2);
+      const inScope = spokenInScope(item, quote2);
+      if (inScope.length) {
+        const atThatTime = inScope.filter(({ at }) => time4 && at >= time4.from && at < time4.to);
+        const spoken = atThatTime.length ? atThatTime : inScope;
+        for (const { key } of spoken) {
+          if (groups.get(key)) support.add(groups.get(key));
+          spokenIn.add(projects.get(key) ?? "");
+        }
+        quotes.push(spoken.length === 1 && Number.isFinite(spoken[0].at) && !isSaved(item, quote2) ? { ...quote2, at: iso3(spoken[0].at) } : quote2);
+      } else if (isSaved(item, quote2) || !said.length && !timeRead && !everyPromptRead) {
+        quotes.push(quote2);
+        everyQuoteFound = false;
+      } else reason = said.length ? "its quote is from another project" : "its quote is not in the owner's prompts";
+    }
+    if (!quotes.length) return { refused: reason };
+    const old = savedFor(item);
+    const scope = !old && item.scopeTier === void 0 && everyQuoteFound && spokenIn.size === 1 && !spokenIn.has("") ? { scopeTier: "project", scopeName: [...spokenIn][0] } : {};
+    return { kept: { ...item, ...scope, quotes, supportCount: everyQuoteFound || support.size ? Math.max(old?.supportCount || 1, support.size) : item.supportCount } };
+  });
+}
+function mergeSuggestions(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, STORY_MERGE_PAIRS_MAX).flatMap((pair) => {
+    if (!RULE_SCOPE_TIERS.includes(pair?.scopeTier) || typeof pair.when !== "string") return [];
+    const { left, right } = pair;
+    if (![left, right].every((t) => typeof t === "string" && t.trim() && t.length <= 600) || left === right) return [];
+    try {
+      return [{ ...preferenceScope(pair, "mergeSuggestions"), when: pair.when.trim(), left: left.trim(), right: right.trim() }];
+    } catch {
+      return [];
+    }
+  });
+}
+function validateStory(story, previousPreferences = [], refused = []) {
   const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, "preferences");
   const narrativeChars = typeof story?.narrative === "string" ? story.narrative.length : 0;
   if (narrativeChars > STORY_NARRATIVE_MAX) {
@@ -5844,22 +6575,33 @@ function validateStory(story) {
     throw new TypeError(`narrative is ${narrativeChars} characters; it must be 1\u2013${STORY_NARRATIVE_MAX}. Bring it to about ${STORY_NARRATIVE_TARGET} characters: ${steps.join(", then ") || "condense every part"}.`);
   }
   return {
+    ...Array.isArray(story.mergeSuggestions) ? { mergeSuggestions: mergeSuggestions(story.mergeSuggestions) } : {},
     narrative: boundedText(story?.narrative, STORY_NARRATIVE_MAX, "narrative"),
-    preferences: preferences.map((preference2, index) => ({
-      preference: boundedText(preference2.preference, 200, `preferences[${index}].preference`),
-      kind: PREFERENCE_KINDS.includes(preference2.kind) ? preference2.kind : "directive",
-      supportCount: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
-      quotes: (preference2.quotes ?? []).slice(0, 3).map((quote2, quoteIndex) => ({ quote: boundedQuote(quote2.quote, 300, `preferences[${index}].quotes[${quoteIndex}]`), at: isIsoOrNull(quote2.at ?? null) ? quote2.at ?? null : null }))
-    }))
+    preferences: checkedPreferences(preferences, previousPreferences, refused, (preference2, index) => storyPreference(preference2, index, previousPreferences)).slice(0, STORY_PREFERENCES_MAX)
   };
 }
 function dismissedRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
   const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
-  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map((rule) => rule.then);
+  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map(({ scopeTier, scopeName, when, then }) => scopeTier === "everywhere" && !when ? then : { scopeTier, scopeName, when, then });
 }
-function storyInput(groups, reviews, story, dismissedRules) {
+function activeRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+  return buildRules(state, null).rules.filter((rule) => rule.status === "on" || rule.status === "off").map((rule) => ({
+    ruleId: rule.ruleId,
+    scopeTier: rule.scopeTier,
+    scopeName: rule.scopeName,
+    when: rule.when,
+    then: rule.then,
+    status: rule.status
+  }));
+}
+function preferenceRule({ preference: preference2, scopeTier, scopeName, when = "" }) {
+  return { then: preference2, when, ...scopeTier !== void 0 ? { scopeTier } : {}, ...scopeName !== void 0 ? { scopeName } : {} };
+}
+function storyInput(groups, reviews, story, dismissedRules, activeRules = []) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ""));
   const previousNarrativeChars = story?.narrative?.length ?? 0;
+  const ownerGoalsRules = (story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST && typeof preference2?.preference === "string" && preference2.preference.trim()).map(preferenceRule);
   return {
     groups,
     update,
@@ -5872,6 +6614,8 @@ function storyInput(groups, reviews, story, dismissedRules) {
     mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
     dismissedRules,
+    activeRules,
+    ownerGoalsRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference2) => preference2?.source !== OWNER_GOALS_LIST) }
@@ -6278,7 +7022,7 @@ function refreshNeeds({ dir = LEDGER_DIR, database, now = Date.now(), days = 14,
   };
 }
 function readInput(source) {
-  return JSON.parse(readFileSync9(source === "-" ? 0 : source, "utf8"));
+  return JSON.parse(readFileSync10(source === "-" ? 0 : source, "utf8"));
 }
 function textOption(args, name) {
   const index = args.indexOf(`--${name}`);
@@ -6448,23 +7192,47 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   }
   if (command2 === "story-input") {
     const { groups, progress, story } = readLedger(dir);
-    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)) || a.groupId.localeCompare(b.groupId));
     const writtenAt = Date.parse(story?.writtenAt ?? "");
+    const databaseHandle = db();
+    const moved = Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews;
+    const projects = readConversationProjects(databaseHandle, moved.flatMap((review) => review.reviewedConversations ?? []));
+    for (const review of moved) {
+      review.projects = [...new Set((review.reviewedConversations ?? []).map((key) => projects.get(key)).filter(Boolean))];
+    }
     return print2(storyInput(
       Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews,
+      moved,
       story,
-      dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 })
+      dismissedRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 }),
+      activeRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 })
     ));
   }
-  if (command2 === "dismissed-rules") return print2({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 }) });
+  if (command2 === "dismissed-rules") {
+    const databaseHandle = db();
+    return print2({
+      dismissedRules: dismissedRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 }),
+      activeRules: activeRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 })
+    });
+  }
   if (command2 === "record-story") {
-    const validated = validateStory(readInput(args[0] ?? "-"));
     const ledger = readLedger(dir);
+    const refused = [];
+    const validated = validateStory(readInput(args[0] ?? "-"), (ledger.story?.preferences ?? []).filter((item) => item?.source !== OWNER_GOALS_LIST), refused);
+    validated.preferences = groundStoryPreferences(validated.preferences, ledger, db, refused);
     const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST);
-    const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
+    const { mergeSuggestions: proposed, ...content } = validated;
+    const story = { ...content, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
+    const pairs = proposed?.map(({ left, right, ...scope }) => ruleMergePair({ ...scope, then: left }, { ...scope, then: right })) ?? ledger.story?.ruleMergePairs;
+    if (Array.isArray(pairs) && pairs.length) {
+      const state = reduceWorkState(readWorkStateRows(db(), { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+      const { rules } = buildRules(state, { story }, { includeHints: false });
+      const available = new Set(rules.filter((rule) => ["on", "off", "suggested"].includes(rule.status)).map((rule) => ruleIdForPreference(rule.then, rule)));
+      const current = [...new Set(pairs.slice(0, STORY_MERGE_PAIRS_MAX))].filter((pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair) && pair.split(":").every((id) => available.has(id)));
+      if (current.length) story.ruleMergePairs = current;
+    }
     writeJsonAtomic(join11(dir, "story.json"), story, { readHash: readHashOf(ledger, "story.json") });
-    return print2({ recorded: "story", preferences: story.preferences.length });
+    return print2({ recorded: "story", preferences: story.preferences.length, ...refused.length ? { refusedPreferences: refused } : {} });
   }
   const focusQuestion = () => {
     const ledger = readLedger(dir), focus2 = readFocus(db(), { localDeviceId: requireDeviceId(localDeviceId2) });
@@ -6497,7 +7265,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
   throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, comparableQuote, quotePieces, STORY_MERGE_PAIRS_MAX, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, REFRESH_CLI_READ_COMMANDS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -6509,11 +7277,13 @@ var init_request_groups = __esm({
     init_shared_file_hooks();
     init_work_state_status();
     init_work_state_reduce();
+    init_rule_files();
     init_my_rules();
     init_progress_states();
     init_atomic_json();
+    init_data_dir();
     init_request_projection();
-    DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join11(homedir9(), ".claude-mem");
+    DATA_DIR2 = resolveDataDir();
     LEDGER_DIR = join11(DATA_DIR2, "work-view");
     AGENT_WRITTEN_PROMPTS_FILE = "agent-written-prompts.json";
     DAY_MS2 = 864e5;
@@ -6541,6 +7311,9 @@ var init_request_groups = __esm({
     STORY_CHAPTER_MIN_BUDGET = 300;
     STORY_CHARS_PER_WORD = 6;
     STORY_REFUSAL_PARTS = 6;
+    comparableQuote = (value) => value.normalize("NFKC").replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+    quotePieces = (quote2) => quote2.split(/\.\.\.|…/).map(comparableQuote).filter(Boolean);
+    STORY_MERGE_PAIRS_MAX = 20;
     readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
     CONVERSATIONS_PER_QUERY = 400;
     records = (database, ledger, groupIds, requests) => {
@@ -6561,6 +7334,7 @@ var init_request_groups = __esm({
     GROUPING_BATCH = 20;
     FOCUS_BATCH = GROUPING_BATCH;
     TITLE_BATCH = GROUPING_BATCH;
+    REFRESH_CLI_READ_COMMANDS = Object.freeze(["grouping-input", "pending", "show", "title-input", "focus-input", "sub-focus-input", "story-input"]);
   }
 });
 
@@ -6571,6 +7345,7 @@ import { join as join13 } from "node:path";
 import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { join as join7 } from "node:path";
+init_data_dir();
 init_expand_home();
 init_hook_constants();
 init_install_port();
@@ -6693,7 +7468,7 @@ function resolveHarnessWorkerUrl() {
   return normalizeWorkerBaseUrl(harnessSetting()("CLAUDE_MEM_WORKER_URL", "")) || resolveHarnessHostPortOrigin();
 }
 function resolveHarnessAuthHeaders(baseUrl = resolveHarnessWorkerUrl()) {
-  const settings2 = readHarnessSettingsFile(dataDirectory());
+  const settings2 = readHarnessSettingsFile(resolveDataDir());
   const token = normalizeLocalApiToken(settings2.CLAUDE_MEM_LOCAL_API_TOKEN);
   if (!token) return {};
   try {
@@ -6728,7 +7503,7 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync10, readdirSync as readdirSync2, mkdirSync as mkdirSync4, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -6896,7 +7671,9 @@ function safeRead(database, sql, params = []) {
 }
 function activitySignature(database) {
   const heads = ["observations", "session_summaries", "tool_uses", "user_prompts"].map((table) => {
-    const row = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count FROM ${table}`)[0];
+    const row = safeRead(database, `SELECT
+      (SELECT MAX(id) FROM ${table}) AS id,
+      (SELECT COUNT(*) FROM ${table}) AS count`)[0];
     return `${table}:${row?.id ?? 0}:${row?.count ?? 0}`;
   });
   const sessions = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count, MAX(completed_at_epoch) AS completed,
@@ -6934,7 +7711,8 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
     predicates.push(`memory_session_id IN (${memoryIds.map(() => "?")})`);
     args.push(...memoryIds);
   }
-  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch";
+  const hasCwd = safeRead(database, "PRAGMA table_info(sdk_sessions)").some((column) => column.name === "cwd");
+  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch" + (hasCwd ? ", cwd" : "");
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(" OR ")}`, args) : []).map((session) => [session.id, session]));
   const recentAsks = safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE id IN (
     SELECT session_db_id FROM user_prompts WHERE created_at_epoch >= ? GROUP BY session_db_id ORDER BY MAX(created_at_epoch) DESC LIMIT ?)`, [now - REQUEST_WINDOW_MS, requestSessionLimit]);
@@ -6946,12 +7724,13 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
       return [];
     }
   });
-  const groupedSessions = [];
-  for (let index = 0; index < grouped.length; index += 400) {
-    const chunk = grouped.slice(index, index + 400);
-    groupedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, chunk.flat()));
+  const linked = [...new Map([...grouped, ...productDeliverables.map((row) => [row.platform_source, row.content_session_id])].map((pair) => [JSON.stringify(pair), pair])).values()];
+  const linkedSessions = [];
+  for (let index = 0; index < linked.length; index += 400) {
+    const chunk = linked.slice(index, index + 400);
+    linkedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, chunk.flat()));
   }
-  for (const session of [...recentAsks, ...groupedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
+  for (const session of [...recentAsks, ...linkedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
   const sessions = withDerivedProjects(database, [...loaded.values()]);
   const sessionIds = sessions.map((session) => session.id);
   const prompts = sessionIds.length ? safeRead(database, `SELECT id, session_db_id, prompt_number, substr(prompt_text, 1, 1200) AS prompt_text, created_at_epoch
@@ -23446,16 +24225,16 @@ function foldObjects(members3) {
   if (objects.every((object4) => object4.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
-    const constraints = [];
+    const constraints2 = [];
     for (const object4 of objects) {
       const constraint = undeclaredConstraint(object4);
-      if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
-        constraints.push(constraint);
+      if (constraint && !constraints2.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+        constraints2.push(constraint);
     }
-    if (constraints.length === 1)
-      folded.additionalProperties = constraints[0];
-    else if (constraints.length > 1)
-      folded.additionalProperties = { allOf: constraints };
+    if (constraints2.length === 1)
+      folded.additionalProperties = constraints2[0];
+    else if (constraints2.length > 1)
+      folded.additionalProperties = { allOf: constraints2 };
   }
   return folded;
 }
@@ -27490,7 +28269,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (!object3(value)) return false;
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
   if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
-  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
+  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
     let identity;
@@ -27683,7 +28462,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
   }
   for (const [key, ignored] of Object.entries(ledger?.groups?.ignored ?? {})) add("ignored", key, portableWorkValue(database, ignored, deviceId));
   for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add("progress", id, portableWorkValue(database, pick2(progress, ["groupId", "state", "percent", "startedAt", "shippedAt", "lastActivityAt", "summary", "narrative", "milestones", "preferences", "outcome", "ownerMove", "evidence", "reviewedThrough", "reviewedConversations", "coercedFields", "checkedAt", "changedAt", "readings", "title"]), deviceId));
-  if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "writtenAt", "generatedAt", "source"]), deviceId));
+  if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "ruleMergePairs", "writtenAt", "generatedAt", "source"]), deviceId));
   if (ledger?.refresh) {
     const fields = ["state", "reason", "agent", "result", "startedAt", "finishedAt", "checkedAt"];
     add("refresh", deviceId, { originDeviceId: deviceId, ...Object.fromEntries(fields.filter((key) => ledger.refresh[key] !== void 0).map((key) => [key, ledger.refresh[key]])) });
@@ -28237,10 +29016,13 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         valueHash: sharedValueHash(entry.kind, entry.key, entry.value, entry.deleted)
       };
     };
-    const current = recordOf(latest);
-    heads.set(identity, sameRevision.map(recordOf));
-    if (history && latest.kind === "group") history.set(identity, entries.map(recordOf));
-    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1) {
+    const currentHeads = sameRevision.map(recordOf);
+    heads.set(identity, currentHeads);
+    if (history && latest.kind === "group") {
+      const earlier = entries.slice(0, -currentHeads.length).map(recordOf);
+      history.set(identity, earlier.concat(currentHeads.map((head) => ({ ...head }))));
+    }
+    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
         kind: latest.kind,
         key: latest.key,
@@ -28248,7 +29030,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         writers: [...new Set(sameRevision.map((entry) => entry.writer))].sort()
       });
     }
-    records2.set(identity, current);
+    records2.set(identity, { ...currentHeads.at(-1) });
   }
   diagnostics.conflicts.sort((a, b) => compareText(sharedRecordKey(a.kind, a.key), sharedRecordKey(b.kind, b.key)));
   const revision = sha256Base64Url(canonicalJson([...records2].sort(([a], [b]) => compareText(a, b)).map(([key, record2]) => [
@@ -28416,7 +29198,7 @@ var fixedFiles = ["request-groups.json", "story.json", "refresh.json", "agent-wr
 var fileKinds = (name) => name === "request-groups.json" ? ["group", "ignored"] : name === "story.json" ? ["story"] : name === "refresh.json" ? ["refresh"] : name === "agent-written-prompts.json" ? ["exclusion"] : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ["progress"] : [];
 function load(path4) {
   try {
-    const raw = readFileSync10(path4);
+    const raw = readFileSync11(path4);
     if (raw.byteLength > MAX_FILE_BYTES) throw new RangeError("Shared My Work file is over the local import limit");
     return JSON.parse(raw.toString("utf8"));
   } catch (error62) {
@@ -28429,11 +29211,11 @@ function observedFileHash(path4) {
     return digest2(load(path4));
   } catch (error62) {
     if (!(error62 instanceof SyntaxError)) throw error62;
-    return `unparsed:${createHash9("sha256").update(readFileSync10(path4)).digest("hex")}`;
+    return `unparsed:${createHash9("sha256").update(readFileSync11(path4)).digest("hex")}`;
   }
 }
 function writeTemporary(path4, value) {
-  mkdirSync4(join12(path4, ".."), { recursive: true });
+  mkdirSync5(join12(path4, ".."), { recursive: true });
   const temp = `${path4}.${randomUUID3()}.shared.tmp`;
   try {
     writeFileSync3(temp, `${JSON.stringify(value, null, 2)}
@@ -28690,20 +29472,22 @@ var SharedLedgerAdapter = class {
           const key = sharedRecordKey(update.kind, update.key);
           if (resolving.size && update.kind === "group" && !resolving.has(key)) return [];
           const existing = shared.records.get(key);
-          if (conflicted.has(key) && !resolving.has(key)) {
+          const autoResolve = sharedKindResolvesConflict(update.kind);
+          if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
             throw new Error("Shared My Work has a conflicting decision; retained the local file");
           }
-          return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
+          return [{ ...update, expectedHash: resolving.has(key) || autoResolve ? existing?.hash ?? null : prior.bases[key] ?? null }];
         });
         for (const key of /* @__PURE__ */ new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
           const existing = shared.records.get(key);
           if (existing) {
             if (resolving.size && existing.kind === "group" && !resolving.has(key)) continue;
-            if (conflicted.has(key) && !resolving.has(key)) {
+            const autoResolve = sharedKindResolvesConflict(existing.kind);
+            if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
               if (existing.deleted) continue;
               throw new Error("Shared My Work has a conflicting decision; retained the local file");
             }
-            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
+            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) || autoResolve ? existing.hash : prior.bases[key] ?? null });
           }
         }
         for (const change of changes) {

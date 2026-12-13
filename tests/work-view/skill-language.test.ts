@@ -36,6 +36,12 @@ describe('My Work skills write in the owner\'s language', () => {
       .toContain('Preference statements carried over from the previous story keep their wording');
   });
 
+  it('both skills never propose a rejected rule again, in any wording', () => {
+    for (const name of ['request-progress', 'owner-goals']) {
+      expect(skill(name)).toMatch(/Never (?:propose|write) one of them (?:as a rule )?again, in any wording: .* reworded, narrowed, widened or merged into another is that rejected rule\. Leave it out/);
+    }
+  });
+
   it('owner-goals states the rule, hands it to the map subagent and keeps kept rules as written', () => {
     const text = skill('owner-goals');
     expect(text).toMatch(OWNER_LANGUAGE);

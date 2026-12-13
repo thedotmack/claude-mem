@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
+import { activitySignature } from '../../../src/services/work-view/agent-view.mjs';
 import { workStateRowsRevision } from '../../../src/services/work-view/shared-record-store.mjs';
 
 const START = Date.parse('2026-10-28T00:00:00Z');
@@ -30,6 +31,28 @@ afterEach(() => {
   Bun.gc(true);
   rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   setSystemTime();
+});
+
+test('activity heads retain row counts across ID gaps, deletions and same-size edits', () => {
+  const tables = ['observations', 'session_summaries', 'tool_uses', 'user_prompts'];
+  for (const table of tables) {
+    writer.exec(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, body TEXT);
+      INSERT INTO ${table} VALUES (3, 'first'), (97, 'last')`);
+  }
+  const database = source.openDatabase();
+  const initial = activitySignature(database);
+  expect(initial.split('|').slice(0, 4)).toEqual(tables.map(table => `${table}:97:2`));
+  expect(activitySignature(database)).toBe(initial);
+
+  writer.exec("UPDATE observations SET body = 'edited' WHERE id = 3");
+  const edited = activitySignature(database);
+  expect(edited.split('|').slice(0, 4)).toEqual(initial.split('|').slice(0, 4));
+  expect(edited).not.toBe(initial);
+
+  for (const table of tables) writer.exec(`DELETE FROM ${table} WHERE id = 97`);
+  expect(activitySignature(database).split('|').slice(0, 4)).toEqual(tables.map(table => `${table}:3:1`));
+  for (const table of tables) writer.exec(`DELETE FROM ${table}`);
+  expect(activitySignature(database).split('|').slice(0, 4)).toEqual(tables.map(table => `${table}:0:0`));
 });
 
 test('activity commits do not rebuild on every poll, but the window has a fixed deadline', () => {

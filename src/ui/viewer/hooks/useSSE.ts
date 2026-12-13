@@ -57,6 +57,7 @@ export function useSSE(handlers: StreamHandlers) {
   const [projects, setProjects] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
+  const [streamSupportsMemorySearch, setStreamSupportsMemorySearch] = useState(false);
   const [syncStatus, setSyncStatus] = useState(() => presentSync(null, null, performance.now()));
   const eventSourceRef = useRef<EventSource | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | undefined>(undefined);
@@ -215,6 +216,7 @@ export function useSSE(handlers: StreamHandlers) {
             projectRequestRef.current?.abort();
             projectRequestRef.current = null;
             setProjects(data.projects || []);
+            setStreamSupportsMemorySearch(data.capabilities?.memorySearch === true);
             acceptSync(data.sync);
             break;
 
@@ -317,6 +319,7 @@ export function useSSE(handlers: StreamHandlers) {
     projects,
     isProcessing,
     isConnected,
+    streamSupportsMemorySearch,
     syncStatus,
     captureLiveVersion,
     clearLiveThrough,

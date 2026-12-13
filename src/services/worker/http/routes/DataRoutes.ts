@@ -16,12 +16,14 @@ import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
+import { REJECTED_PARENT_REASON, rejectedMemorySessionIds } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { getObservationsByFilePath } from '../../../sqlite/observations/get.js';
 import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recent.js';
 import { getParkedSlotWaiterCount } from '../../../../supervisor/process-registry.js';
 import { getUptimeSeconds } from '../../../../shared/uptime.js';
 import { readObserverHealth } from '../../../../shared/observer-health.js';
+import { readObserverLoss, toObserverLossStatus } from '../../../../shared/observer-loss.js';
 import { assertCanonicalDecimal, type ContentKind } from '../../../sync/CanonicalContent.js';
 import type { CloudSync } from '../../../sync/CloudSync.js';
 import { emitContextInvalidation } from '../../../../shared/context-invalidation.js';
@@ -795,6 +797,9 @@ export class DataRoutes extends BaseRouteHandler {
     // /api/health keep reporting green (one installation went 26 h with no
     // saves behind an "ok" health check).
     const lastSuccessfulStoreAt = readObserverHealth()?.lastSuccessAt ?? null;
+    // Cumulative live-input losses survive restarts in a dedicated ledger; the
+    // existing per-worker counters keep their "this worker's lifetime" meaning.
+    const loss = toObserverLossStatus(readObserverLoss());
     // #5405 — additive: sessions the response-stall pacer abandoned, with the
     // messages they hold, so a stuck-looking queue can be told apart from a
     // busy one. Reporting only — nothing here resumes or discards them.
@@ -806,6 +811,10 @@ export class DataRoutes extends BaseRouteHandler {
     // Additive: parked inputs (never resent) evicted to keep the buffer's hard
     // caps while new live input arrives.
     const evictedParkedObserverInputs = this.sessionManager.getEvictedParkedObserverInputCount();
+    // Additive: live inputs rejected because the buffer was full, and every
+    // explicit discard, over this worker's lifetime.
+    const skippedFullBufferObserverInputs = this.sessionManager.getSkippedFullBufferObserverInputCount();
+    const discardedObserverInputs = this.sessionManager.getDiscardedObserverInputCount();
     res.json({
       isProcessing,
       queueDepth,
@@ -814,6 +823,9 @@ export class DataRoutes extends BaseRouteHandler {
       abandonedStallSessions,
       expiredObserverInputs,
       evictedParkedObserverInputs,
+      skippedFullBufferObserverInputs,
+      discardedObserverInputs,
+      ...loss,
     });
   });
 
@@ -874,10 +886,6 @@ export class DataRoutes extends BaseRouteHandler {
 
     const store = this.dbManager.getSessionStore();
     const importedMemorySessionIds = new Map<string, string>();
-    const remapImportedMemorySession = <T extends { memory_session_id: string }>(row: T): T => {
-      const memorySessionId = importedMemorySessionIds.get(row.memory_session_id);
-      return memorySessionId === undefined ? row : { ...row, memory_session_id: memorySessionId };
-    };
     const sessionContextByKey = new Map<string, { id: number; platformSource: string }>();
     const sessionContextsByContentId = new Map<string, Array<{ id: number; platformSource: string }>>();
     const sessionContextKey = (platformSource: string, contentSessionId: string): string =>
@@ -935,6 +943,15 @@ export class DataRoutes extends BaseRouteHandler {
         stats.sessionsSkipped++;
       }
     });
+
+    const rejectedParents = rejectedMemorySessionIds(sessions, rejected.sessions, memorySessionId =>
+      store.db.query('SELECT content_session_id FROM sdk_sessions WHERE memory_session_id = ?')
+        .get(memorySessionId) as { content_session_id: string } | null);
+    const remapImportedMemorySession = <T extends { memory_session_id: string }>(row: T): T => {
+      if (rejectedParents.has(row.memory_session_id)) throw new Error(REJECTED_PARENT_REASON);
+      const memorySessionId = importedMemorySessionIds.get(row.memory_session_id);
+      return memorySessionId === undefined ? row : { ...row, memory_session_id: memorySessionId };
+    };
 
     importEachRow('summaries', summaries, (summary) => {
       const result = store.importSessionSummary(remapImportedMemorySession(summary));
@@ -1021,6 +1038,7 @@ export class DataRoutes extends BaseRouteHandler {
       sessionIdentities: {
         memorySessionIds: [...importedMemorySessionIds],
         contentSessionIds: [...sessionContextsByContentId],
+        rejectedMemorySessionIds: [...rejectedParents],
       },
     });
   });

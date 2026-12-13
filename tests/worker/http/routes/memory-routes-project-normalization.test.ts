@@ -68,7 +68,6 @@ async function startSaveRoute(exclusions?: string): Promise<SaveRouteHarness> {
     getSessionStore: () => store,
     getConnection: () => store.db,
     getCloudSync: () => null,
-    getChromaSync: () => null,
   } as unknown as DatabaseManager, 'default-project').setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');

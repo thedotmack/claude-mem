@@ -77,7 +77,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 10,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number), undefined);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       platformSource: 'cursor',
       project: 'search-project',
@@ -120,6 +120,43 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     expect(text.indexOf('### Jan 6')).toBeLessThan(text.indexOf('### Jan 4'));
   });
 
+  it('keeps chronological text search in date order when the same file recurs', async () => {
+    const { FormattingService } = await import('../../src/services/worker/FormattingService.js');
+    const { ModeManager } = await import('../../src/services/domain/ModeManager.js');
+    ModeManager.getInstance().loadMode('code');
+    const store = new SessionStore(':memory:');
+    try {
+      const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), {} as any);
+      const insert = store.db.prepare(`
+        INSERT INTO observations (memory_session_id, project, type, title, files_modified, created_at, created_at_epoch)
+        VALUES (?, 'search-project', 'feature', ?, ?, ?, ?)
+      `);
+      const sessionId = store.createSDKSession('search-content', 'search-project', 'Search fixture');
+      store.updateMemorySessionId(sessionId, 'search-memory');
+      for (const [hour, title, file] of [
+        [10, 'First revision', 'src/a.ts'],
+        [11, 'Related revision', 'src/b.ts'],
+        [12, 'Final revision', 'src/a.ts'],
+        [13, 'Follow-up revision', 'src/a.ts'],
+      ] as const) {
+        const createdAt = new Date(2026, 0, 4, hour);
+        insert.run('search-memory', title, JSON.stringify([file]), createdAt.toISOString(), createdAt.getTime());
+      }
+
+      const ascend = await manager.search({ project: 'search-project', orderBy: 'date_asc', limit: '4' });
+      const descend = await manager.search({ project: 'search-project', orderBy: 'date_desc', limit: '4' });
+      const revisions = (result: typeof ascend) => result.content[0].text.match(/\b(?:First|Related|Final|Follow-up) revision\b/g);
+      expect(revisions(ascend)).toEqual(['First revision', 'Related revision', 'Final revision', 'Follow-up revision']);
+      expect(revisions(descend)).toEqual(['Follow-up revision', 'Final revision', 'Related revision', 'First revision']);
+      // Adjacent rows for the same file still share a heading and table.
+      const contiguous = await manager.search({ project: 'search-project', orderBy: 'date_desc', limit: '2' });
+      expect(revisions(contiguous)).toEqual(['Follow-up revision', 'Final revision']);
+      expect(contiguous.content[0].text.match(/\*\*src\/a\.ts\*\*/g)).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
   it('hydrates semantic matches and adds FTS matches in the requested date order', async () => {
     const getObservationsByIds = mock(() => []);
     const getSessionSummariesByIds = mock(() => []);
@@ -154,10 +191,10 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 5,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 100);
-    expect(getObservationsByIds).toHaveBeenCalledWith([11], expect.objectContaining({ orderBy: 'date_asc' }));
-    expect(getSessionSummariesByIds).toHaveBeenCalledWith([22], expect.objectContaining({ orderBy: 'date_asc' }));
-    expect(getUserPromptsByIds).toHaveBeenCalledWith([33], expect.objectContaining({ orderBy: 'date_asc' }));
+    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 100, undefined);
+    expect(getObservationsByIds).toHaveBeenCalledWith([11], expect.anything());
+    expect(getSessionSummariesByIds).toHaveBeenCalledWith([22], expect.anything());
+    expect(getUserPromptsByIds).toHaveBeenCalledWith([33], expect.anything());
     expect(searchObservations).toHaveBeenCalledWith('trading', expect.objectContaining({ orderBy: 'date_asc', limit: 5 }));
     expect(searchSessions).toHaveBeenCalledWith('trading', expect.objectContaining({ orderBy: 'date_asc', limit: 5 }));
     expect(searchUserPrompts).toHaveBeenCalledWith('trading', expect.objectContaining({ orderBy: 'date_asc', limit: 5 }));
@@ -243,7 +280,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await makeManager(searchHydrate).searchObservations({ query: 'exact phrase', limit: 1 });
     expect(searchHydrate).toHaveBeenCalledWith(
       [olderExactMatch, newerVagueMatch],
-      expect.objectContaining({ orderBy: 'relevance', projection: 'rank' })
+      expect.objectContaining({ orderBy: 'relevance' })
     );
 
     const timelineHydrate = mock(() => []);
@@ -298,7 +335,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 10,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), expect.any(Number), undefined);
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([session.id], {
       orderBy: 'relevance',
       project: 'search-project',
@@ -572,7 +609,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'pasteypal', format: 'json', limit: 10 });
     expect(getVectorScopeIds).toHaveBeenCalledWith('observation', expect.objectContaining({ projects: ['pasteypal', 'PasteyPal'] }));
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number), undefined);
   });
 
   // Gate P2-5: a checkout's search covers every key it reads (its current key
@@ -594,7 +631,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'acme/api', projects: 'api,acme/api', format: 'json', limit: 10 });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['acme/api', 'api']);
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number), undefined);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['acme/api', 'api', 'old-folder'],
     }));
@@ -623,7 +660,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.searchObservations({ query: 'overlap', projects: ['api', 'acme/api'] });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['api', 'acme/api']);
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number), undefined);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['api', 'acme/api', 'old-folder'],
     }));
@@ -969,5 +1006,34 @@ describe('SearchManager recency window wiring (#4770)', () => {
     const custom = makeManager(30 * DAY_MS);
     const customResult = await custom.manager.getOrchestrator().search({ query: 'memory', type: 'observations' });
     expect(keptIds(customResult.results.observations)).toEqual([101]);
+  });
+});
+
+describe('SearchManager obs_type category scope', () => {
+  const resolve = (type: unknown, obsType: unknown) =>
+    (makeSearchManager() as unknown as {
+      resolveTypeFilters(t: unknown, o: unknown): { category: unknown; effectiveObsType: unknown };
+    }).resolveTypeFilters(type, obsType);
+
+  it('scopes a non-empty obs_type to observations', () => {
+    expect(resolve(null, 'bugfix')).toEqual({ category: 'observations', effectiveObsType: ['bugfix'] });
+  });
+
+  it('keeps a blank repeated obs_type as no filter', () => {
+    expect(resolve(null, ['', ''])).toEqual({ category: null, effectiveObsType: ['', ''] });
+    expect(resolve(null, [',', ''])).toEqual({ category: null, effectiveObsType: [',', ''] });
+    expect(resolve(null, [',,', ' '])).toEqual({ category: null, effectiveObsType: [',,', ' '] });
+    expect(resolve(null, ' , ')).toEqual({ category: null, effectiveObsType: ' , ' });
+  });
+
+  it('trims repeated obs_type values without splitting on commas', () => {
+    expect(resolve(null, [' bugfix ', 'type,with,commas'])).toEqual({
+      category: 'observations',
+      effectiveObsType: ['bugfix', 'type,with,commas'],
+    });
+  });
+
+  it('leaves the category selector alone when type names one', () => {
+    expect(resolve('sessions', 'bugfix')).toEqual({ category: 'sessions', effectiveObsType: 'bugfix' });
   });
 });

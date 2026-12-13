@@ -4,7 +4,7 @@
     "name": "Alex Newman"
   },
   "metadata": {
-    "description": "Persistent memory for Cursor and Grok Bot. Install either host, or both. Worker and observer can be local or remote."
+    "description": "Connect Cursor to your synced Claude-Mem memories or install session capture for Cursor and Grok Bot."
   },
   "plugins": [
     {
@@ -16,6 +16,11 @@
       "name": "claude-mem-grok-bot",
       "source": "claude-mem-grok-bot",
       "description": "claude-mem for Grok Bot: MCP search, session-start skill, host-login observer. No Cursor hooks."
+    },
+    {
+      "name": "claude-mem-cloud",
+      "source": "claude-mem-cloud",
+      "description": "Search project decisions and handoffs in your Claude-Mem Cloud Sync account."
     }
   ]
 }

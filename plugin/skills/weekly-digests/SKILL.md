@@ -277,7 +277,7 @@ These rules emerged from running the pipeline end-to-end. Encode them every time
 ## Error Handling
 
 - **Step 2 failed**: report the fetch error and stop before splitting the timeline or launching digest agents. For an empty response, check the project name.
-- **Worker not running**: start it via your usual method or check `ps aux | grep worker-service`.
+- **Worker not running**: run `npx claude-mem doctor` in the same environment to check the worker, then start it via your usual method if it is stopped.
 - **Subagent returns malformed carry-forward**: extract the carry-forward block by regex (` ```carry-forward ... ``` `) and pass forward verbatim. If missing, ask the agent to retry with the explicit instruction "your reply MUST include the carry-forward block fenced as ```carry-forward ... ``` at the very end."
 - **One agent fails mid-pipeline**: retry that week with the same carry-forward. Don't skip — the chain breaks.
 - **Carry-forward growing past ~500 words**: tighten the discipline instruction in subsequent prompts. Force pruning explicitly.

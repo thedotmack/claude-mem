@@ -1,5 +1,5 @@
 import { env, evictDurableObject, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AUTH_EXPIRED_CLOSE_CODE,
 	DEVICE_LIMIT_ERROR,
@@ -191,6 +191,17 @@ describe("canonical advisory fan-out", () => {
 });
 
 describe("socket auth deadline", () => {
+	beforeEach(() => {
+		// Only Date is mocked: real WebSocket events and storage I/O still run.
+		// Keep native alarms beyond the test timeout so only the explicit
+		// runDurableObjectAlarm calls can expire these sockets.
+		vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 60_000 });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
 	it("refuses an upgrade without a deadline", async () => {
 		const user = "user-ws-no-deadline";
 		const stub = env.SYNC_HUB.getByName(user);
@@ -203,11 +214,12 @@ describe("socket auth deadline", () => {
 	it("closes a socket whose verdict lapsed instead of feeding it committed ops", async () => {
 		const user = "user-ws-auth-deadline";
 		const stub = env.SYNC_HUB.getByName(user);
+		const deadline = Date.now() + 60;
 		const response = await stub.fetch(new Request(`${base}/v1/sync/ws`, {
 			headers: {
 				...headers(user, "dev-b"),
 				Upgrade: "websocket",
-				[SOCKET_AUTH_DEADLINE_HEADER]: String(Date.now() + 60),
+				[SOCKET_AUTH_DEADLINE_HEADER]: String(deadline),
 			},
 		}));
 		expect(response.status).toBe(101);
@@ -220,9 +232,9 @@ describe("socket auth deadline", () => {
 			ws.addEventListener("close", (event) => resolve(event.code));
 		});
 
-		// Past the deadline the socket must be closed as unauthorized (4401), and
+		// At the deadline the socket must be closed as unauthorized (4401), and
 		// the fan-out that follows must not hand it the committed op.
-		await new Promise((resolve) => setTimeout(resolve, 120));
+		vi.setSystemTime(deadline);
 		const result = ok(await stub.pushOps("dev-a", [await observationOp("1")]));
 		expect(result.acked).toHaveLength(1);
 		expect(await closedCode).toBe(AUTH_EXPIRED_CLOSE_CODE);
@@ -252,7 +264,7 @@ describe("socket auth deadline", () => {
 		});
 
 		// Nothing is pushed: the log stays quiet, so only the alarm can close it.
-		await new Promise((resolve) => setTimeout(resolve, 250));
+		vi.setSystemTime(deadline);
 		expect(await runDurableObjectAlarm(stub)).toBe(true);
 		expect(await closedCode).toBe(AUTH_EXPIRED_CLOSE_CODE);
 		expect(messages).toHaveLength(0);
@@ -288,14 +300,20 @@ describe("socket auth deadline", () => {
 		let lateClosedEarly = false;
 		void lateClosed.then(() => { lateClosedEarly = true; });
 
-		await new Promise((resolve) => setTimeout(resolve, 250));
+		vi.setSystemTime(earlyDeadline - 1);
+		expect(await runDurableObjectAlarm(stub)).toBe(true);
+		expect(await runInDurableObject(stub, (_instance: SyncHub, state) => state.storage.getAlarm())).toBe(earlyDeadline);
+		expect(early.readyState).toBe(WebSocket.OPEN);
+		expect(late.readyState).toBe(WebSocket.OPEN);
+
+		vi.setSystemTime(earlyDeadline);
 		expect(await runDurableObjectAlarm(stub)).toBe(true);
 		expect(await earlyClosed).toBe(AUTH_EXPIRED_CLOSE_CODE);
 		expect(await runInDurableObject(stub, (_instance: SyncHub, state) => state.storage.getAlarm())).toBe(lateDeadline);
 		// The still-valid socket survives, and the alarm was re-armed for it: a
 		// second run only exists because the handler scheduled the later deadline.
 		expect(lateClosedEarly).toBe(false);
-		await new Promise((resolve) => setTimeout(resolve, 900));
+		vi.setSystemTime(lateDeadline);
 		expect(await runDurableObjectAlarm(stub)).toBe(true);
 		expect(await lateClosed).toBe(AUTH_EXPIRED_CLOSE_CODE);
 	});

@@ -100,6 +100,7 @@ describe('npx CLI subcommand --help', () => {
     ['hermes', 'uninstall'],
     ['devin', 'uninstall'],
     ['zcode', 'uninstall'],
+    ['kiro', 'uninstall'],
     ['mcode', 'uninstall'],
     ['muse-code'],
     ['muse-code', 'uninstall'],

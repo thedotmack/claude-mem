@@ -3,12 +3,15 @@ import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import {
   buildTimeline,
-  countObservationsByProjects,
+  hasContextMemory,
+  prepareSummariesForTimeline,
   queryObservationsMulti,
   queryObservationsNewest,
   querySummariesMulti,
 } from '../../src/services/context/ObservationCompiler.js';
 import type { ContextConfig, Observation, SummaryTimelineItem } from '../../src/services/context/types.js';
+import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 
 function createTestObservation(overrides: Partial<Observation> = {}): Observation {
   return {
@@ -80,6 +83,74 @@ describe('buildTimeline', () => {
     expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(expected);
     for (const item of timeline) {
       expect(item.data).toHaveProperty(item.type === 'observation' ? 'narrative' : 'request');
+    }
+  });
+});
+
+describe('timeline of every summary a project has', () => {
+  // Newest first, as querySummariesMulti returns them; fewer than the session
+  // count, so the oldest has no older summary to borrow a display time from.
+  const summaries = [3, 2, 1].map(id => createTestSummaryTimelineItem({
+    id, created_at_epoch: id * 1000, created_at: new Date(id * 1000).toISOString(),
+  }));
+
+  it('lists the oldest two summaries oldest first', () => {
+    const timeline = buildTimeline([], prepareSummariesForTimeline(summaries, summaries));
+    expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:1', 'summary:2', 'summary:3']);
+  });
+
+  it('places an observation of the oldest session before the summary that follows it', () => {
+    const timeline = buildTimeline(
+      [createTestObservation({ id: 7, created_at_epoch: 1500 })],
+      prepareSummariesForTimeline(summaries.slice(0, 2), summaries),
+    );
+    expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:2', 'observation:7', 'summary:3']);
+  });
+
+  it('keeps an observation at the shared display time ahead of both summaries', () => {
+    const timeline = buildTimeline(
+      [createTestObservation({ id: 7, created_at_epoch: 1000 })],
+      prepareSummariesForTimeline(summaries, summaries),
+    );
+    expect(timeline.map(item => `${item.type}:${item.data.id}`))
+      .toEqual(['observation:7', 'summary:1', 'summary:2', 'summary:3']);
+  });
+
+  it('ends on the newest of two summaries stored at one time, with its details after it', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    try {
+      mode.loadMode('code');
+      const sessionDbId = store.createSDKSession('content-same-time', 'same-time', 'prompt');
+      store.ensureMemorySessionIdRegistered(sessionDbId, 'memory-same-time');
+      const summary = (request: string, learned: string) => ({
+        request, investigated: '', learned, completed: '', next_steps: '', notes: null,
+      });
+      store.storeSummary('memory-same-time', 'same-time', summary('OLDER_REQUEST', 'OLDER_DETAIL'), 1, 0, 1_700_000_000_000);
+      store.storeSummary('memory-same-time', 'same-time', summary('NEWER_REQUEST', 'NEWER_DETAIL'), 2, 0, 1_700_000_000_000);
+      const sessionConfig = { ...config('same-time'), sessionCount: 3, showLastSummary: true };
+      const rows = querySummariesMulti(store, ['same-time'], sessionConfig);
+      expect(rows.map(row => row.request)).toEqual(['NEWER_REQUEST', 'OLDER_REQUEST']);
+
+      const timeline = buildTimeline([], prepareSummariesForTimeline(rows, rows));
+      expect(timeline.map(item => (item.data as SummaryTimelineItem).request)).toEqual(['OLDER_REQUEST', 'NEWER_REQUEST']);
+
+      for (const forHuman of [false, true]) {
+        const { text } = renderContextFromRows({ observations: [], summaries: rows }, undefined, forHuman,
+          { config: sessionConfig, cwd: '/same-time-fixture' });
+        const older = text.indexOf('OLDER_REQUEST');
+        const newer = text.indexOf('NEWER_REQUEST');
+        const detail = text.indexOf('NEWER_DETAIL');
+        expect({ forHuman, older: older >= 0, ordered: older < newer && newer < detail })
+          .toEqual({ forHuman, older: true, ordered: true });
+        expect(text).not.toContain('OLDER_DETAIL');
+      }
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
     }
   });
 });
@@ -228,9 +299,9 @@ describe('context compiler platform scoping', () => {
       expect(codexSummaries.map(summary => summary.request)).toEqual(['CODEX_CONTEXT_SUMMARY']);
       expect(codexSummaries[0].platform_source).toBe('codex');
 
-      expect(countObservationsByProjects(store, ['context-platform-project'], 'codex')).toBe(1);
-      expect(countObservationsByProjects(store, ['context-platform-project'], 'claude')).toBe(1);
-      expect(countObservationsByProjects(store, ['context-platform-project'])).toBe(2);
+      expect(hasContextMemory(store, ['context-platform-project'], 'codex')).toBe(true);
+      expect(hasContextMemory(store, ['context-platform-project'], 'claude')).toBe(true);
+      expect(hasContextMemory(store, ['context-platform-project'])).toBe(true);
     } finally {
       store.close();
     }
@@ -328,7 +399,7 @@ describe('case-insensitive project retrieval (#3531)', () => {
 
       expect(queryObservationsMulti(store, ['pasteypal'], contextConfig).map(o => o.title)).toEqual(['CASE_OBS']);
       expect(querySummariesMulti(store, ['pasteypal'], contextConfig).map(s => s.request)).toEqual(['CASE_SUMMARY']);
-      expect(countObservationsByProjects(store, ['pasteypal'])).toBe(1);
+      expect(hasContextMemory(store, ['pasteypal'])).toBe(true);
     } finally {
       store.close();
     }
@@ -556,7 +627,7 @@ describe('context compiler main-agent-only injection filtering', () => {
     }
   });
 
-  it('includes subagent observations when mainAgentOnly is false (backward compat) and leaves the count query unfiltered', () => {
+  it('includes subagent observations when mainAgentOnly is false (backward compat) and recognizes a subagent-only project as nonempty', () => {
     const store = new SessionStore(':memory:');
     try {
       seedMix(store, 'agent-scope-project');
@@ -568,9 +639,9 @@ describe('context compiler main-agent-only injection filtering', () => {
       );
       expect(observations.map(obs => obs.title).sort()).toEqual(['MAIN_OBS', 'SUB_OBS']);
 
-      // Guard the "don't over-filter" constraint: the count query has no
-      // agent_id filter, so it still sees both main and subagent rows.
-      expect(countObservationsByProjects(store, ['agent-scope-project'])).toBe(2);
+      // The welcome hint checks whether anything was stored in the project.
+      store.db.run("DELETE FROM observations WHERE title = 'MAIN_OBS'");
+      expect(hasContextMemory(store, ['agent-scope-project'])).toBe(true);
     } finally {
       store.close();
     }

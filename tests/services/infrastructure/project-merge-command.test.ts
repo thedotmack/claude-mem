@@ -1,5 +1,11 @@
+// Gate P2-4: the CLI's `project merge` runs inside the running worker. Only when
+// no worker answers does the CLI process run the merge itself; it is then the
+// only writer.
+//
+// The worker request is passed in directly: many test files mock the shared
+// worker-utils module for the whole test process.
 import { afterAll, afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -7,13 +13,18 @@ import { tmpdir } from 'node:os';
 
 import { runProjectMergeCommand } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 
 type WorkerRequest = NonNullable<Parameters<typeof runProjectMergeCommand>[1]>;
 
 let tempRoot: string | undefined;
 
-afterEach(() => {
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+afterEach(async () => {
+  if (tempRoot) {
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    Bun.gc(true);
+    await removeTempDir(tempRoot);
+  }
   tempRoot = undefined;
 });
 

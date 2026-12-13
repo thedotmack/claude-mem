@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { assertConsistentRequest, EVIDENCE_KINDS } from '../data.ts'
-import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
+import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, cleanText, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
 import type { WorkViewHumanRequest, WorkViewSnapshot } from './work-view-api-types.ts'
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from '../../../../services/work-view/request-limits.mjs'
 import { myworkFr } from '../../../i18n/mywork-fr.ts'
@@ -798,4 +798,23 @@ test('an older worker\'s English for a missing start, workstream title, task nam
   assert.deepEqual(evidenceShown({ title: 'Work state: Write it', href }), { kind: 'work-state', title: 'Write it' })
   assert.deepEqual(evidenceShown({ title: 'A title naming no kind', href }), { kind: null, title: 'A title naming no kind' })
   assert.deepEqual(evidenceShown({ kind: 'session', title: 'Session 4', href }), { kind: 'session', title: 'Session 4' })
+})
+
+// cleanText fits a work product title, a milestone line or a next step to the board. It cuts at the last word
+// boundary that fits; with no space near the cut — a run of emoji, or a language written without spaces — the raw
+// slice lands inside a surrogate pair and the string keeps a lone high surrogate, which a screen draws as a
+// replacement character. It cuts on a code point boundary instead (retainTextHeadTail, as fitLine did).
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+test('cleanText keeps whole code points when there is no word boundary to cut at', () => {
+  const text = cleanText('🎯'.repeat(80), 140)
+
+  assert.ok(text.length <= 140)
+  assert.ok(text.endsWith('…'))
+  assert.equal(LONE_SURROGATE.test(text), false)
+})
+
+test('cleanText still cuts at a word boundary, and leaves text within the limit alone', () => {
+  assert.equal(cleanText(`${'word '.repeat(40)}tail`, 30), 'word word word word word…')
+  assert.equal(cleanText('Ship the retry fix', 140), 'Ship the retry fix')
 })

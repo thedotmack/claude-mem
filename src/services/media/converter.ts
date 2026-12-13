@@ -271,11 +271,15 @@ export function createMediaConverter(options: {
         };
         const webp = recipe === 'screenshot-v1' ? SCREENSHOT_WEBP : PHOTO_WEBP;
         const derivativeLongestEdge = Math.min(sourceLongestEdge, MEDIA_LIMITS.maxDerivativeDimension, reviewThumbnail?.maxDimension ?? Infinity);
+        const initialDerivative = await encode(derivativeLongestEdge, webp);
         const llm = await shrinkUntilFits(
-          await encode(derivativeLongestEdge, webp), Math.min(MEDIA_LIMITS.maxDerivativeBytes, reviewThumbnail?.maxBytes ?? Infinity), webp);
+          initialDerivative, Math.min(MEDIA_LIMITS.maxDerivativeBytes, reviewThumbnail?.maxBytes ?? Infinity), webp);
         // A review card only needs its thumbnail. Avoid encoding a second, full-size copy.
+        // Matching dimensions share the initial encode, before the derivative's
+        // smaller byte ceiling can shrink it below the canonical size.
         const viewer = reviewThumbnail ? llm : await shrinkUntilFits(
-          await encode(canonicalLongestEdge, webp), MEDIA_LIMITS.maxEncodedCanonicalBytes, webp);
+          canonicalLongestEdge === derivativeLongestEdge ? initialDerivative : await encode(canonicalLongestEdge, webp),
+          MEDIA_LIMITS.maxEncodedCanonicalBytes, webp);
         return {
           viewer, llm, source: {
             sha256: createHash('sha256').update(bytes).digest('hex'),

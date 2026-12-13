@@ -249,18 +249,38 @@ send its key to that gateway.
 A cmem.ai memory key (`cm_pro_…`) is refused on this provider, as the API key
 or inside a custom header; it only works on the cmem.ai gateway.
 
+### OpenAI-compatible provider
+
+Set `CLAUDE_MEM_SERVER_PROVIDER=openai-compatible` on the generation worker to
+route observation extraction to NVIDIA NIM, DeepSeek, Groq, Together, Ollama,
+LM Studio, or any OpenAI-compatible `/chat/completions` endpoint. The hosted
+worker reads these environment variables only (never `settings.json`):
+
+| Setting | Description |
+|---------|-------------|
+| `CLAUDE_MEM_OPENAI_COMPAT_PRESET` | Named preset (for example `nvidia-nim`, `deepseek`, `ollama`, or `custom`) |
+| `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` | Base URL override; `/chat/completions` is appended if absent. Local endpoints skip the API key requirement |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL` | Model id override (`CLAUDE_MEM_SERVER_MODEL` takes precedence if set, then `CLAUDE_MEM_OPENAI_COMPAT_MODEL`, then the preset default) |
+| `OPENAI_COMPAT_API_KEY` | Primary API key (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is used as a fallback). A `cm_pro_` key is withheld on non-gateway endpoints |
+| `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `off` (default) disables reasoning using the preset's wire format; `on` leaves reasoning to the endpoint |
+| `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max` |
+| `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | Optional JSON object of extra request fields; invalid JSON logs a warning and is ignored |
+
 ### Custom generation provider (advanced)
 
-The generation worker ships with `claude`, `gemini` and `openrouter` providers, and
-each one reads a single set of credentials from its environment. If your deployment
+The generation worker ships with `claude`, `gemini`, `openrouter` and
+`openai-compatible` providers, and each one reads a single set of credentials
+from its environment. If your deployment
 needs something else, such as a different key per project, set
 `CLAUDE_MEM_SERVER_PROVIDER=custom` and point `CLAUDE_MEM_CUSTOM_PROVIDER_MODULE`
 at a JavaScript module. The module must export `createProvider(helpers)`, which
-returns an object with a `generate(context)` method. `helpers` gives the module this
-server's prompt builder, its Anthropic client (`ClaudeObservationProvider`, which
-accepts a `baseUrl`), its retryable error class, the resolved `maxOutputTokens`, and
-an `apiVersion` (currently `1`) that changes whenever any of those contracts
-change.
+returns an object with a `generate(context)` method. `helpers` is a frozen object
+that gives the module this server's prompt builder, its built-in provider clients
+(`ClaudeObservationProvider`, `GeminiObservationProvider`,
+`OpenRouterObservationProvider`, and `OpenAICompatObservationProvider`), its
+retryable error class (`ServerClassifiedProviderError`), the resolved
+`maxOutputTokens`, and an `apiVersion` (currently `1`) that is bumped on breaking
+contract changes (additive helpers keep the same version).
 
 <Warning>
 The module runs inside the generation worker with everything that process holds:

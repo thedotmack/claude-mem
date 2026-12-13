@@ -1,3 +1,4 @@
+import type { VectorSearchSource } from '../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { describe, it, expect, mock } from 'bun:test';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
@@ -79,7 +80,7 @@ describe('SearchOrchestrator vector search zero fallback', () => {
       limit: 5,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('legacy docs', expect.objectContaining({ kinds: ['observation'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('legacy docs', expect.objectContaining({ kinds: ['observation'] }), 100, undefined);
     expect(searchObservations).toHaveBeenCalledWith('legacy docs', expect.objectContaining({
       project: 'orchestrator-project',
       platformSource: 'cursor',
@@ -215,6 +216,7 @@ describe('SearchOrchestrator per-category SQLite supplement', () => {
     searchByMeaning: ReturnType<typeof mock>;
     getUserPromptsByIds?: ReturnType<typeof mock>;
     getObservationsByIds?: ReturnType<typeof mock>;
+    status?: VectorSearchSource['status'];
   }) {
     return new SearchOrchestrator(
       {
@@ -229,7 +231,7 @@ describe('SearchOrchestrator per-category SQLite supplement', () => {
         getUserPromptsByIds: mocks.getUserPromptsByIds ?? mock(() => []),
         getProjectReadKeys: (projects: string[]) => projects,
       } as any,
-      { ...fixedVectorSearch(), searchByMeaning: mocks.searchByMeaning },
+      { ...fixedVectorSearch(), searchByMeaning: mocks.searchByMeaning, ...(mocks.status && { status: mocks.status }) },
     );
   }
 
@@ -308,5 +310,40 @@ describe('SearchOrchestrator per-category SQLite supplement', () => {
     expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({
       dateRange,
     }));
+  });
+
+  it('sorts supplemented partial pages by date_desc when orderBy is omitted', async () => {
+    const now = Date.now();
+    const oldest = { ...observation, id: 1, title: 'oldest', created_at_epoch: now - 5_000 };
+    const middle = { ...observation, id: 2, title: 'middle', created_at_epoch: now - 2_000 };
+    const newest = { ...observation, id: 3, title: 'newest', created_at_epoch: now - 1_000 };
+
+    // Only `oldest` has vectors yet, so the semantic page is partial (< limit)
+    // while the index is being built, and SQLite refills it.
+    const searchByMeaning = mock(async () => rankedHits('observation', [1]));
+    const status = () => ({ state: 'loading' as const, model: null, indexed: 1, total: 3 });
+    const getObservationsByIds = mock((ids: number[]) => (ids.includes(1) ? [oldest] : []));
+    const searchObservations = mock(() => [newest, middle, oldest]);
+    const orchestrator = buildOrchestrator({ searchByMeaning, status, searchObservations, getObservationsByIds });
+
+    const implicitDefault = await orchestrator.search({
+      query: 'auth',
+      searchType: 'observations',
+      project: 'orchestrator-project',
+      limit: 2,
+    });
+    const explicitDesc = await orchestrator.search({
+      query: 'auth',
+      searchType: 'observations',
+      project: 'orchestrator-project',
+      limit: 2,
+      orderBy: 'date_desc',
+    });
+
+    expect(implicitDefault.strategy).toBe('hybrid');
+    expect(implicitDefault.results.observations.map(row => row.id)).toEqual([3, 2]);
+    expect(implicitDefault.results.observations.map(row => row.id)).toEqual(
+      explicitDesc.results.observations.map(row => row.id),
+    );
   });
 });

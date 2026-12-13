@@ -8,6 +8,7 @@ import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkVie
 import * as telegramWrapupNotifier from '../../../src/services/integrations/TelegramWrapupNotifier.js';
 import * as autoUpdateCheck from '../../../src/services/auto-update/auto-update-check.js';
 import {
+  AUTO_UPDATE_CHECK_INTERVAL_MS,
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
   AUTO_UPDATE_QUIET_WINDOW_MS,
   AUTO_UPDATE_TICK_INTERVAL_MS,
@@ -104,6 +105,9 @@ function buildWorkerFixture() {
   Object.assign(worker, {
     isShuttingDown: false,
     autoUpdateTimer: null,
+    autoUpdateRetryTimer: null,
+    autoUpdateTickRunning: false,
+    autoUpdateTickQueued: false,
     sessionManager: {
       hasSessionActivitySince: (cutoffMs: number) => { sessionCutoffs.push(cutoffMs); return signals.sessionActivity; },
       getTotalQueueDepth: () => signals.queueDepth,
@@ -213,6 +217,212 @@ describe('WorkerService.startAutoUpdateTimer', () => {
 
     workerFixture.worker.startAutoUpdateTimer();
     expect(workerFixture.timeouts).toHaveLength(1);
+  });
+
+  it('arms a one-shot retry after a transient failure and stops when a retry succeeds', async () => {
+    const workerFixture = buildWorkerFixture();
+    let now = Date.now();
+    let failing = true;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      fetchJson: async (url) => {
+        if (failing) throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' });
+        return url === npmVersionMetadataUrl(PROMOTED)
+          ? json({ name: 'claude-mem', version: PROMOTED, gitHead: 'eb00299a6', dist: { attestations: { provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } } })
+          : json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS, 60_000]);
+
+    now = now + 60_000;
+    failing = false;
+    workerFixture.timeouts[1].callback();
+    await settle();
+    expect(workerFixture.timeouts).toHaveLength(2);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+  });
+
+  it('re-arms a pending retry seen by the first tick 5 minutes after a restart', async () => {
+    const workerFixture = buildWorkerFixture();
+    const startedAt = Date.now();
+    let now = startedAt;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => ({
+        ...defaultAutoUpdateState(),
+        lastNetworkCheckAt: startedAt - 60_000,
+        networkRetryAt: startedAt + 10 * 60_000,
+        networkRetryCount: 2,
+      }),
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    now = now + AUTO_UPDATE_FIRST_TICK_DELAY_MS;
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS, 5 * 60_000]);
+  });
+
+  it('runs a retry that became due during a restart at the first tick', async () => {
+    const workerFixture = buildWorkerFixture();
+    const startedAt = Date.now();
+    let now = startedAt;
+    let fetches = 0;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => ({
+        ...defaultAutoUpdateState(),
+        lastNetworkCheckAt: startedAt - 60_000,
+        networkRetryAt: startedAt - 60_000,
+        networkRetryCount: 1,
+      }),
+      fetchJson: async (url) => {
+        fetches = fetches + 1;
+        return url === npmVersionMetadataUrl(PROMOTED)
+          ? json({ name: 'claude-mem', version: PROMOTED, gitHead: 'eb00299a6', dist: { attestations: { provenance: { predicateType: 'https://slsa.dev/provenance/v1' } } } })
+          : json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    now = now + AUTO_UPDATE_FIRST_TICK_DELAY_MS;
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(fetches).toBe(2);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+  });
+
+  it('re-arms a due retry while an attempt is in flight, without spinning', async () => {
+    const workerFixture = buildWorkerFixture();
+    const now = Date.now();
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => ({
+        ...defaultAutoUpdateState(),
+        lastNetworkCheckAt: now - 60_000,
+        networkRetryAt: now - 1_000,
+        networkRetryCount: 1,
+        inFlightAttempt: { targetVersion: PROMOTED, previousVersion: INSTALLED, startedAt: now - 1_000, supervisorPid: null },
+      }),
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.fetchSpy).not.toHaveBeenCalled();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS, 60_000]);
+  });
+
+  it('does not re-arm a pending retry when a tick throws: the hourly tick consumes it', async () => {
+    const workerFixture = buildWorkerFixture();
+    const now = Date.now();
+    let reads = 0;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      readState: () => {
+        reads = reads + 1;
+        if (reads <= 2) throw new Error('state file temporarily unreadable');
+        return { ...defaultAutoUpdateState(), lastNetworkCheckAt: now - 60_000, networkRetryAt: now - 1_000, networkRetryCount: 1 };
+      },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.error).toHaveBeenCalledTimes(1);
+    expect(reads).toBe(1);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS]);
+
+    workerFixture.intervals[0].callback();
+    await settle();
+    expect(reads).toBe(2);
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+    expect(workerFixture.timeouts.map((timer) => timer.delayMs)).toEqual([AUTO_UPDATE_FIRST_TICK_DELAY_MS]);
+  });
+
+  it('clears an armed retry on stop', async () => {
+    const workerFixture = buildWorkerFixture();
+    const deps = workerTickDeps(workerFixture.worker, {
+      fetchJson: async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    await settle();
+    expect(workerFixture.worker.autoUpdateRetryTimer).not.toBeNull();
+    workerFixture.worker.stopAutoUpdateTimer();
+    expect(workerFixture.worker.autoUpdateRetryTimer).toBeNull();
+    expect(workerFixture.cleared.timeouts).toBe(2);
+  });
+
+  it('performs at most four attempts, then waits for the daily check', async () => {
+    const workerFixture = buildWorkerFixture();
+    let now = Date.now();
+    let attempts = 0;
+    const deps = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      fetchJson: async (url) => { attempts = attempts + 1; throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' }); },
+    });
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    now = now + AUTO_UPDATE_FIRST_TICK_DELAY_MS;
+    workerFixture.timeouts[0].callback();
+    await settle();
+    for (const delayMs of [60_000, 5 * 60_000, 15 * 60_000]) {
+      now = now + delayMs;
+      workerFixture.timeouts.at(-1)!.callback();
+      await settle();
+    }
+    const lastFailureAt = now;
+    expect(attempts).toBe(4);
+    expect(workerFixture.timeouts).toHaveLength(4);
+    expect(deps.stored()).toMatchObject({ networkRetryAt: null, networkRetryCount: 0, lastNetworkCheckAt: lastFailureAt });
+
+    now = lastFailureAt + AUTO_UPDATE_CHECK_INTERVAL_MS;
+    workerFixture.intervals[0].callback();
+    await settle();
+    expect(attempts).toBe(5);
+    expect(workerFixture.timeouts).toHaveLength(5);
+    expect(workerFixture.timeouts.at(-1)!.delayMs).toBe(60_000);
+  });
+
+  it('serializes a retry that fires while a tick is running', async () => {
+    const workerFixture = buildWorkerFixture();
+    const now = Date.now();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let attempts = 0;
+    let writes = 0;
+    const base = workerTickDeps(workerFixture.worker, {
+      now: () => now,
+      fetchJson: async (url) => {
+        attempts = attempts + 1;
+        if (attempts === 1) { await gate; throw Object.assign(new TypeError(`getaddrinfo ENOTFOUND ${url}`), { code: 'ENOTFOUND' }); }
+        return json({ schemaVersion: 1, promotedVersion: PROMOTED });
+      },
+    });
+    const deps = { ...base, writeState: (state: AutoUpdateState) => { writes = writes + 1; base.writeState(state); } };
+    spyOn(workerFixture.worker, 'buildAutoUpdateCheckDeps').mockReturnValue(deps as any);
+
+    workerFixture.worker.startAutoUpdateTimer();
+    workerFixture.timeouts[0].callback();
+    workerFixture.intervals[0].callback();
+    release();
+    await settle();
+    expect(writes).toBeGreaterThanOrEqual(2);
+    expect(attempts).toBe(1);
   });
 
   it('never starts during shutdown, and stop clears whichever timer is armed', () => {
@@ -696,7 +906,7 @@ describe('the long-running jobs the quiet check reads', () => {
     const finishBuild: Array<() => void> = [];
     const build = mock((name: string) => new Promise((resolve) => { finishBuild.push(() => resolve(corpusFile(name))); }));
     const routes = new CorpusRoutes(
-      { read: mock(() => corpusFile('existing')), write: mock(() => {}), list: mock(() => []), delete: mock(() => false) } as any,
+      { exists: (name: string) => name === 'existing', read: mock(() => corpusFile('existing')), write: mock(() => {}), list: mock(() => []), delete: mock(() => false) } as any,
       { build } as any,
       {} as any,
     );

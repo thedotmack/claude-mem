@@ -116,6 +116,19 @@ describe('Project Filter', () => {
         expect(isProjectExcluded('/tmp/a', '/tmp/?')).toBe(true);
         expect(isProjectExcluded('/tmp/ab', '/tmp/?')).toBe(false);
       });
+
+      it('matches a supplementary Unicode character as one path character', () => {
+        for (const character of ['🧪', '𠀀']) {
+          const folder = `/workspace/client-${character}`;
+          for (const pattern of ['/workspace/client-?', 'client-?']) {
+            expect(isProjectExcluded(folder, pattern)).toBe(true);
+            expect(matchesAnyGlob(folder, [pattern])).toBe(true);
+          }
+          expect(isProjectExcluded(`${folder}${character}`, '/workspace/client-?')).toBe(false);
+          expect(matchesAnyGlob(`${folder}/nested`, ['/workspace/client-?'])).toBe(false);
+          expect(isProjectExcluded(`${folder}/nested`, '/workspace/client-?/**')).toBe(true);
+        }
+      });
     });
 
     describe('with ~ home directory expansion', () => {

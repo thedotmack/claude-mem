@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
-import type { WorkStateFields } from '../../sqlite/work-state.js';
+import type { WorkStateEntry, WorkStateFields } from '../../sqlite/work-state.js';
+import { isClosedWorkStateStatus } from '../../work-view/work-state-status.mjs';
+import { foldWorkStateList } from '../../context/sections/WorkStateRenderer.js';
 
 const configSchema = z.object({
   version: z.literal(1),
@@ -35,6 +37,34 @@ export interface WorkStateWriteContext {
 export interface WorkStateWriteCheck {
   checked: boolean;
   refusal?: string;
+}
+
+export function buildWorkStateGuardContext(
+  entries: WorkStateEntry[],
+  scope: Pick<WorkStateWriteContext, 'project' | 'projects' | 'list'>,
+  fields: WorkStateFields,
+): WorkStateWriteContext {
+  const scopedEntries = entries.filter(entry => (entry.scope_project ?? entry.project) === scope.project);
+  const task = fields.task == null ? '' : String(fields.task);
+  const folded = foldWorkStateList(scopedEntries);
+  const current: WorkStateFields = task ? folded.tasks.get(task)?.fields ?? {} : folded.state;
+  let status: WorkStateFields[string] | undefined;
+  const history = scopedEntries
+    .filter(entry => (entry.fields.task == null ? '' : String(entry.fields.task)) === task)
+    .map(entry => {
+      if (Object.hasOwn(entry.fields, 'status')) status = entry.fields.status;
+      return { fields: entry.fields, closing: isClosedWorkStateStatus(status) };
+    });
+  const proposed = { ...current, ...fields };
+  return {
+    ...scope,
+    fields,
+    current,
+    proposed,
+    history,
+    closing: isClosedWorkStateStatus(proposed.status),
+    currentClosing: isClosedWorkStateStatus(current.status),
+  };
 }
 
 export async function checkWorkStateWrite(

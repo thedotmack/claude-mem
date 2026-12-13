@@ -1,13 +1,13 @@
 ---
 title: "Private Tags"
-description: "Control what gets stored in memory with privacy tags"
+description: "Keep content out of automatic capture with privacy tags"
 ---
 
 # Private Tags
 
 ## Overview
 
-Use `<private>` tags to mark content you don't want persisted in claude-mem's observation database. This gives you fine-grained control over what gets remembered across sessions.
+Use `<private>` tags to mark content you don't want claude-mem's automatic capture to persist in its observation database. This gives you fine-grained control over what gets remembered across sessions. Explicit saves are different: on the local worker (the default runtime), they keep the text as sent. See [Explicit saves](#explicit-saves).
 
 ## How It Works
 
@@ -15,11 +15,11 @@ Wrap any content in `<private>` tags:
 
 ```
 <private>
-This content will not be stored in memory
+This content is left out of automatic capture
 </private>
 ```
 
-Claude can see and use this content during the current session, but it won't be saved as an observation.
+Claude can see and use this content during the current session, but automatic capture does not save it as an observation.
 
 ## Use Cases
 
@@ -38,7 +38,7 @@ User: admin_user
 What might be causing this?
 ```
 
-Claude sees the full error but only the question gets stored.
+Claude sees the full error, but automatic capture stores only the question.
 
 ### 2. Temporary Context
 
@@ -85,18 +85,33 @@ What are some wild approaches to solving this?
 
 ### What Gets Filtered
 
-The `<private>` tag filters content from storage and memory:
-- **User prompt storage** - Tags are stripped before saving to the user_prompts table
+The `<private>` tag filters content from automatic capture:
+- **Captured prompts** - Tags and their content are stripped before the prompt is saved to the user_prompts table
 - **Tool inputs** - Parameters passed to tools are filtered before observation creation
 - **Tool responses** - Output from tools is filtered before observation creation
-- **All searchable content** - Private content never reaches the database or search indices
+- **Search and Cloud Sync** - Private content from these capture paths does not reach the database, search indices or Cloud Sync
 
-**Important**: Tags are stripped during storage, not from the live conversation. Claude sees the full content including `<private>` tags during the session, and they only disappear when content is persisted to the database.
+**Important**: Tags are stripped when automatic capture stores content, not from the live conversation. Claude sees the full content including `<private>` tags during the session; the tags and their content are absent only from the captured copy.
+
+### Explicit Saves
+
+On the local worker (the default runtime), an explicit save stores the text you submit as sent, including `<private>` blocks. The tags do not filter an explicit save. This applies to:
+
+- MCP `save_memory`
+- `POST /api/memory/save`
+- `claude-mem import`
+- `claude-mem memory ingest`
+- `work_state_write`
+
+A `<private>` block in an explicit save stays with the saved record. Saved observations can appear in search results, and saved records can be carried by existing Cloud Sync or export settings. If content must not be stored at all, do not send it in an explicit save; `<private>` tags do not remove it.
+
+The server runtime (`CLAUDE_MEM_RUNTIME=server`) strips memory tags from explicitly saved memory items.
 
 ### What Doesn't Get Filtered
 
 - Session summaries (generated from non-private observations only)
 - Claude's responses (not captured by claude-mem)
+- Explicit saves on the local worker ([listed above](#explicit-saves))
 
 ## Examples
 
@@ -127,14 +142,14 @@ The personal context helps Claude understand your request without polluting your
 
 ## Best Practices
 
-1. **Don't over-tag**: Only use `<private>` for content you genuinely don't want stored
+1. **Don't over-tag**: Only use `<private>` for content you genuinely don't want automatic capture to store
 2. **Context matters**: Claude's understanding of your project comes from observations - excessive private tagging reduces future context quality
-3. **Secrets belong elsewhere**: While `<private>` prevents storage, sensitive data should still use proper secrets management
+3. **Secrets belong elsewhere**: While `<private>` keeps content out of automatic capture, sensitive data should still use proper secrets management
 4. **Test it works**: Check `~/.claude-mem/silent.log` if you're unsure whether tags are being stripped
 
 ## Verification
 
-To verify tags are working:
+To verify tags are working for automatic capture:
 
 1. Submit a prompt with `<private>` tags
 2. Check the database to ensure private content is not stored:
@@ -148,20 +163,22 @@ To verify tags are working:
 3. The private content should NOT appear in either user_prompts or observations
 4. The `<private>` tags themselves should also be stripped
 
+This check covers captured prompts and observations. It does not apply to records you saved explicitly.
+
 ## Architecture
 
 The `<private>` tag uses an **edge processing pattern**:
 
-- Content is filtered at the hook layer before any storage
+- Content is filtered at the hook layer before captured content is stored
   - **UserPromptSubmit hook**: Strips tags from user prompts before saving to the user_prompts table (your typed prompts are cleaned before database storage)
   - **PostToolUse hook**: Strips tags from serialized tool_input and tool_response JSON before observation creation
-- Filtering happens before data reaches the worker service or database
+- Filtering happens before captured data reaches the worker service or database
 - This keeps the worker simple and follows a one-way data stream
-- Tags remain visible in the live conversation but are stripped from all persistent storage
+- Tags remain visible in the live conversation but are stripped from captured records before storage
 
 **Tag Stripping Scope**: The implementation strips tags from the *serialized JSON representations* of tool inputs and tool responses, not from the original user prompt text in the conversation UI. The user prompt text you type is stored in a separate table (user_prompts) where tags are also stripped before storage.
 
-This design ensures that private content never reaches the database, search indices, or memory agent, maintaining a clean separation between ephemeral and persistent data.
+For automatic capture, this design keeps private content out of the database, search indices and memory agent. On the local worker, explicit saves do not pass through this filter and keep the text as sent.
 
 ## Related Features
 

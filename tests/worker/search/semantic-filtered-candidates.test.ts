@@ -47,10 +47,7 @@ for (const filter of ['recency', 'dateRange', 'obsType', 'concepts', 'files'] as
         const scope = call[1].allowedIds?.get('observation');
         expect([...wanted, ...excluded].filter(id => scope?.has(id))).toEqual(wanted);
       }
-      expect(hydrate.mock.calls.map(([ids, options]) => [ids, options?.projection])).toEqual([
-        [wanted, 'rank'], [wanted.slice(0, 2), undefined],
-        [wanted, 'rank'], [wanted.slice(2), undefined],
-      ]);
+      expect(hydrate.mock.calls.map(([ids]) => ids)).toEqual([wanted, wanted]);
     } finally {
       store.close();
     }

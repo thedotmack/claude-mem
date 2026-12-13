@@ -28,7 +28,7 @@ function globToRegex(pattern: string): RegExp {
     .replace(/<<<GLOBSTAR_DIR>>>\//g, '(?:.*/)?');
 
   // Directory names may contain line terminators, which globstars must also match.
-  return new RegExp(`^${regex}$`, 's');
+  return new RegExp(`^${regex}$`, 'su');
 }
 
 /**

@@ -57,3 +57,17 @@ test('valid descriptor and image responses preserve their payloads', async () =>
   assert.equal(image.kind, 'ok');
   if (image.kind === 'ok') assert.deepEqual(image.value, bytes);
 });
+
+test('a media request refuses redirects instead of following one', async () => {
+  let seen: RequestInit | undefined;
+  const capturing = new MediaCloudClient({
+    baseUrl: 'https://media.test',
+    token: 'test',
+    fetchImpl: (async (_url: string, init: RequestInit) => {
+      seen = init;
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch,
+  });
+  await capturing.describe(id);
+  assert.equal(seen?.redirect, 'error');
+});

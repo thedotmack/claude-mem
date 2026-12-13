@@ -607,6 +607,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallZedMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallZedMcpIntegration();
     }},
+    { label: 'Amp MCP server', fn: async () => {
+      const { uninstallAmpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallAmpMcpIntegration();
+    }},
     { label: 'OpenCode plugin', fn: async () => {
       const { uninstallOpenCodePlugin } = await import('../../services/integrations/OpenCodeInstaller.js');
       return uninstallOpenCodePlugin();
@@ -638,6 +642,10 @@ export async function runUninstallCommand(): Promise<void> {
     { label: 'ZCode hooks + MCP', fn: async () => {
       const { uninstallZCode } = await import('../../services/integrations/ZCodeHooksInstaller.js');
       return uninstallZCode();
+    }},
+    { label: 'Kiro hooks + MCP', fn: async () => {
+      const { uninstallKiroHooks } = await import('../../services/integrations/KiroHooksInstaller.js');
+      return uninstallKiroHooks();
     }},
     { label: 'MiniMax Code hooks + MCP', fn: async () => {
       const { uninstallMCode } = await import('../../services/integrations/MCodeHooksInstaller.js');

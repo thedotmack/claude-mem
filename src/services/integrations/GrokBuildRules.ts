@@ -1,5 +1,5 @@
 import path from 'path';
-import { existsSync, readFileSync, rmdirSync, unlinkSync } from 'fs';
+import { existsSync, readFileSync, rmdirSync, statSync, unlinkSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { logger } from '../../utils/logger.js';
 import { toBmpSafe } from '../../utils/bmp-safe.js';
@@ -212,14 +212,27 @@ export function uninstallGrokBuildContext(workspaceRoot: string): void {
 }
 
 export function grokBuildContextStatus(workspaceRoot: string): {
-  installed: boolean; registered: boolean; file: string; staleProject?: { stored: string | null; current: string };
+  installed: boolean;
+  registered: boolean;
+  file: string;
+  project: string;
+  rulesWrittenAt: number | null;
+  staleProject?: { stored: string | null; current: string };
 } {
   const file = grokRulesFile(workspaceRoot);
   const entry = readRegistry()[registryKey(workspaceRoot)];
-  const status = { installed: existsSync(file), registered: Boolean(entry), file };
-  if (!entry) return status;
-  const current = getProjectContext(workspaceRoot).primary;
-  return entry.projectName === current ? status : { ...status, staleProject: { stored: entry.projectName ?? null, current } };
+  const stat = statSync(file, { throwIfNoEntry: false });
+  const project = getProjectContext(workspaceRoot).primary;
+  const status = {
+    installed: stat?.isFile() ?? false,
+    registered: Boolean(entry),
+    file,
+    project,
+    rulesWrittenAt: stat?.isFile() ? stat.mtimeMs : null,
+  };
+  return !entry || entry.projectName === project
+    ? status
+    : { ...status, staleProject: { stored: entry.projectName ?? null, current: project } };
 }
 
 /**

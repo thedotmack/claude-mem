@@ -21,6 +21,8 @@ import type {
 } from './types.js';
 import { SUMMARY_LOOKAHEAD } from './types.js';
 import { CONCEPT_ARRAY_JSON_SQL } from '../sqlite/concept-array-sql.js';
+import { projectReadKeys } from '../sqlite/project-read-keys.js';
+import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
 
 type DatabaseOwner = { db: Database };
 
@@ -39,25 +41,36 @@ const OBSERVATION_SELECT = `
       o.files_modified,
       o.discovery_tokens,
       o.created_at,
-      o.created_at_epoch,
+      ${asMs('o.created_at_epoch')} AS created_at_epoch,
       o.project
 `;
 
 // Each project key can match on `project` or `merged_into_project`. One
 // `(project IN … OR merged_into_project IN …) ORDER BY … LIMIT n` makes SQLite
 // fetch every matching row and sort them all. Instead take the newest `limit`
-// rows per (column, key) from the v63 (key COLLATE NOCASE, created_at_epoch DESC)
-// indexes, and keep the newest `limit` ids of the union.
+// rows per (column, key, epoch unit) from the v63 indexes, and keep the newest
+// `limit` ids of the union. Separate seconds/milliseconds ranges retain indexed
+// seeks: ordering by a normalization expression inside each key would sort all
+// its history, while ordering only the raw value would discard newer seconds
+// rows before the global LIMIT. Normalize the returned rows for the timeline.
 const PROJECT_KEY_COLUMNS = ['project', 'merged_into_project'] as const;
+const EPOCH_RANGES = [`>= ${MILLIS_EPOCH_FLOOR}`, `< ${MILLIS_EPOCH_FLOOR}`] as const;
 
 // SQLite accepts at most 500 terms in a compound SELECT. Each key contributes
-// one term per project column, so bound batches before applying the global cap.
-const PROJECT_KEYS_PER_QUERY = 250;
+// one term per project column and epoch unit, so bound batches accordingly.
+const PROJECT_KEYS_PER_QUERY = 125;
 
 function newestUniqueRows<T extends { id: number; created_at_epoch: number }>(batches: T[][], limit: number): T[] {
   const rows = new Map<number, T>();
   for (const batch of batches) for (const row of batch) rows.set(row.id, row);
   return [...rows.values()].sort((a, b) => b.created_at_epoch - a.created_at_epoch || b.id - a.id).slice(0, limit);
+}
+
+function newestIdsSql(queries: string[]): string {
+  return `
+    SELECT id FROM (${queries.map(sql => `SELECT * FROM (${sql})`).join(' UNION ')})
+    ORDER BY created_at_epoch DESC, id DESC
+    LIMIT ?`;
 }
 
 function newestIdsPerProjectKeySql(
@@ -68,13 +81,12 @@ function newestIdsPerProjectKeySql(
   const parts: string[] = [];
   for (const column of PROJECT_KEY_COLUMNS) {
     for (let i = 0; i < projectCount; i++) {
-      parts.push(`SELECT * FROM (${perKeySql(`${alias}.${column} COLLATE NOCASE = ?`)})`);
+      for (const range of EPOCH_RANGES) {
+        parts.push(perKeySql(`${alias}.${column} COLLATE NOCASE = ? AND ${alias}.created_at_epoch ${range}`));
+      }
     }
   }
-  return `
-    SELECT id FROM (${parts.join(' UNION ')})
-    ORDER BY created_at_epoch DESC, id DESC
-    LIMIT ?`;
+  return newestIdsSql(parts);
 }
 
 export function queryObservationsMulti(
@@ -170,32 +182,28 @@ export function queryObservationsNewest(
     ...conceptArray,
   ];
 
-  if (projects.length === 0) {
-    const statement = db.db.prepare(`
-      SELECT
-        ${OBSERVATION_SELECT}${reinforcementColumn}
-      FROM observations o
+  // The house feed needs the same bounded windows. Force the global recency
+  // index: without statistics SQLite can prefer the type index and sort every
+  // matching observation (including its potentially large narrative).
+  const winnersSql = projects.length === 0
+    ? newestIdsSql(EPOCH_RANGES.map(range => `
+      SELECT o.id, ${asMs('o.created_at_epoch')} AS created_at_epoch
+      FROM observations o INDEXED BY idx_observations_created
       LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-      WHERE ${filterSql}
+      WHERE o.created_at_epoch ${range} AND ${filterSql}
       ORDER BY o.created_at_epoch DESC, o.id DESC
-      LIMIT ?
-    `);
-    try {
-      return statement.all(...filterParams, options.limit) as LocalObservation[];
-    } finally {
-      statement.finalize();
-    }
-  }
-
-  const winnersSql = newestIdsPerProjectKeySql('o', projects.length, keyPredicate => `
-      SELECT o.id, o.created_at_epoch
+      LIMIT ?`))
+    : newestIdsPerProjectKeySql('o', projects.length, keyPredicate => `
+      SELECT o.id, ${asMs('o.created_at_epoch')} AS created_at_epoch
       FROM observations o
       LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
       WHERE ${keyPredicate} AND ${filterSql}
       ORDER BY o.created_at_epoch DESC, o.id DESC
       LIMIT ?`);
-  const perKeyParams = PROJECT_KEY_COLUMNS.flatMap(() =>
-    projects.flatMap(project => [project, ...filterParams, options.limit]));
+  const candidateParams = projects.length === 0
+    ? EPOCH_RANGES.flatMap(() => [...filterParams, options.limit])
+    : PROJECT_KEY_COLUMNS.flatMap(() =>
+      projects.flatMap(project => EPOCH_RANGES.flatMap(() => [project, ...filterParams, options.limit])));
 
   const statement = db.db.prepare(`
     SELECT
@@ -203,29 +211,32 @@ export function queryObservationsNewest(
     FROM (${winnersSql}) w
     JOIN observations o ON o.id = w.id
     LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-    ORDER BY o.created_at_epoch DESC, o.id DESC
+    ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC
   `);
   try {
-    return statement.all(...perKeyParams, options.limit) as LocalObservation[];
+    return statement.all(...candidateParams, options.limit) as LocalObservation[];
   } finally {
     statement.finalize();
   }
 }
 
-export function countObservationsByProjects(db: DatabaseOwner, projects: string[], platformSource?: string): number {
-  if (projects.length === 0) return 0;
-  const projectPlaceholders = projects.map(() => '?').join(',');
-  const statement = db.db.prepare(`
-    SELECT COUNT(*) as count
-    FROM observations o
-    LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-    WHERE (o.project COLLATE NOCASE IN (${projectPlaceholders})
-       OR o.merged_into_project COLLATE NOCASE IN (${projectPlaceholders}))
-      AND (? IS NULL OR s.platform_source = ?)
-  `);
+/** The welcome hint is for a checkout with neither kind of timeline memory. */
+export function hasContextMemory(db: DatabaseOwner, requestedProjects: string[], platformSource?: string): boolean {
+  const projects = projectReadKeys(db.db, requestedProjects);
+  if (projects.length === 0) return false;
+  // Reuse the same bindings in each branch. An all-projects request may have
+  // many keys, and the first matching row is enough.
+  const projectParams = projects.map((_, index) => `?${index + 1}`).join(',');
+  const sourceParam = `?${projects.length + 1}`;
+  const branches = ['observations', 'session_summaries'].map(table => `
+    SELECT 1 FROM ${table} m
+    LEFT JOIN sdk_sessions s ON m.memory_session_id = s.memory_session_id
+    WHERE (m.project COLLATE NOCASE IN (${projectParams})
+       OR m.merged_into_project COLLATE NOCASE IN (${projectParams}))
+      AND (${sourceParam} IS NULL OR s.platform_source = ${sourceParam})`);
+  const statement = db.db.prepare(`${branches.join(' UNION ALL ')} LIMIT 1`);
   try {
-    const row = statement.get(...projects, ...projects, platformSource ?? null, platformSource ?? null) as { count: number } | undefined;
-    return row?.count ?? 0;
+    return Boolean(statement.get(...projects, platformSource ?? null));
   } finally {
     statement.finalize();
   }
@@ -249,14 +260,14 @@ export function querySummariesMulti(
   const platformParams = [platformSource ?? null, platformSource ?? null];
 
   const winnersSql = newestIdsPerProjectKeySql('ss', projects.length, keyPredicate => `
-      SELECT ss.id, ss.created_at_epoch
+      SELECT ss.id, ${asMs('ss.created_at_epoch')} AS created_at_epoch
       FROM session_summaries ss
       LEFT JOIN sdk_sessions s ON ss.memory_session_id = s.memory_session_id
       WHERE ${keyPredicate} AND (? IS NULL OR s.platform_source = ?)
       ORDER BY ss.created_at_epoch DESC, ss.id DESC
       LIMIT ?`);
   const perKeyParams = PROJECT_KEY_COLUMNS.flatMap(() =>
-    projects.flatMap(project => [project, ...platformParams, limit]));
+    projects.flatMap(project => EPOCH_RANGES.flatMap(() => [project, ...platformParams, limit])));
 
   const statement = db.db.prepare(`
     SELECT
@@ -270,12 +281,12 @@ export function querySummariesMulti(
       ss.next_steps,
       ss.notes,
       ss.created_at,
-      ss.created_at_epoch,
+      ${asMs('ss.created_at_epoch')} AS created_at_epoch,
       ss.project
     FROM (${winnersSql}) w
     JOIN session_summaries ss ON ss.id = w.id
     LEFT JOIN sdk_sessions s ON ss.memory_session_id = s.memory_session_id
-    ORDER BY ss.created_at_epoch DESC, ss.id DESC
+    ORDER BY ${asMs('ss.created_at_epoch')} DESC, ss.id DESC
   `);
   try {
     return statement.all(...perKeyParams, limit) as LocalSessionSummary[];
@@ -410,7 +421,11 @@ export function buildTimeline(
     || (typeof a.id === 'number' && typeof b.id === 'number' ? a.id - b.id : 0));
   const timeline: TimelineItem[] = [
     ...oldestFirst.map(obs => ({ type: 'observation' as const, data: obs })),
-    ...summaries.map(summary => ({ type: 'summary' as const, data: summary }))
+    // Summaries arrive newest first (created_at_epoch DESC, id DESC). The
+    // oldest one shown keeps its own time, which the next one borrows, so two
+    // can share a display time; oldest first keeps them in stored order and
+    // ends on the newest, whose details the context prints after the timeline.
+    ...[...summaries].reverse().map(summary => ({ type: 'summary' as const, data: summary }))
   ];
 
   timeline.sort((a, b) => {

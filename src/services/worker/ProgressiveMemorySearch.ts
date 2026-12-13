@@ -3,6 +3,7 @@ import type { SearchManager } from './SearchManager.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { SEARCH_CONSTANTS } from './search/types.js';
 import { logger } from '../../utils/logger.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 
 type StoredRow = {
   id: number; project: string; title?: string | null; request?: string | null;
@@ -65,42 +66,57 @@ export class ProgressiveMemorySearch {
   private timeline(anchor: MemoryIndexRow, before: number, after: number): MemoryIndexRow[] {
     // Use the matched row's stored project. Search can span parent/re-keyed projects;
     // repeating the requested checkout key here would silently lose the anchor.
-    const epoch = anchor.createdAt;
-    if (epoch === null) return [anchor];
+    if (anchor.createdAt === null) return [anchor];
+    const epoch = epochMs(anchor.createdAt);
     const numericId = Number(anchor.id.replace(/^[SP]/, ''));
     // Each arm is a subquery so its boundary predicate, ORDER BY and LIMIT stay
     // inside it: the arm then reads its project index in order and stops at
     // `limit` instead of materialising every row of the project. SQLite rejects
     // an ORDER BY placed directly between UNION ALL arms, hence the wrapper.
-    const query = (comparison: '<' | '>', order: 'ASC' | 'DESC', limit: number) => this.store.db.prepare(`
+    type TimelineRow = StoredRow & { kind: MemoryIndexRow['kind']; created_at_epoch: number };
+    const queryUnit = (comparison: '<' | '>', order: 'ASC' | 'DESC', limit: number, scale: 1 | 1000) => this.store.db.prepare(`
       WITH memory_index AS (
         SELECT * FROM (
           SELECT id, project, title, type, created_at_epoch, 'observation' AS kind FROM observations
-          WHERE project COLLATE NOCASE = ? AND (created_at_epoch, 'observation', id) ${comparison} (?, ?, ?)
+          WHERE project COLLATE NOCASE = ? AND created_at_epoch ${scale === 1000 ? '<' : '>='} 1000000000000
+            AND (created_at_epoch, 'observation', id) ${comparison} (?, ?, ?)
           ORDER BY created_at_epoch ${order}, id ${order} LIMIT ?
         )
         UNION ALL
         SELECT * FROM (
           SELECT id, project, request AS title, NULL AS type, created_at_epoch, 'summary' AS kind FROM session_summaries
-          WHERE project COLLATE NOCASE = ? AND (created_at_epoch, 'summary', id) ${comparison} (?, ?, ?)
+          WHERE project COLLATE NOCASE = ? AND created_at_epoch ${scale === 1000 ? '<' : '>='} 1000000000000
+            AND (created_at_epoch, 'summary', id) ${comparison} (?, ?, ?)
           ORDER BY created_at_epoch ${order}, id ${order} LIMIT ?
         )
         UNION ALL
         SELECT * FROM (
           SELECT up.id, s.project, substr(up.prompt_text, 1, 160) AS title, NULL AS type, up.created_at_epoch, 'prompt' AS kind
           FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
-          WHERE s.project COLLATE NOCASE = ? AND (up.created_at_epoch, 'prompt', up.id) ${comparison} (?, ?, ?)
+          WHERE s.project COLLATE NOCASE = ? AND up.created_at_epoch ${scale === 1000 ? '<' : '>='} 1000000000000
+            AND (up.created_at_epoch, 'prompt', up.id) ${comparison} (?, ?, ?)
           ORDER BY up.created_at_epoch ${order}, up.id ${order} LIMIT ?
         )
       )
       SELECT * FROM memory_index
       ORDER BY created_at_epoch ${order}, kind ${order}, id ${order} LIMIT ?
     `).all(
-      anchor.project, epoch, anchor.kind, numericId, limit,
-      anchor.project, epoch, anchor.kind, numericId, limit,
-      anchor.project, epoch, anchor.kind, numericId, limit,
+      anchor.project, epoch / scale, anchor.kind, numericId, limit,
+      anchor.project, epoch / scale, anchor.kind, numericId, limit,
+      anchor.project, epoch / scale, anchor.kind, numericId, limit,
       limit,
-    ) as Array<StoredRow & { kind: MemoryIndexRow['kind'] }>;
+    ) as TimelineRow[];
+    const query = (comparison: '<' | '>', order: 'ASC' | 'DESC', limit: number): TimelineRow[] => {
+      if (limit === 0) return [];
+      // Legacy seconds and current milliseconds each remain an indexed,
+      // bounded window. Normalize only their small merged candidate set;
+      // applying CASE to the column before LIMIT would sort the whole project.
+      const direction = order === 'ASC' ? 1 : -1;
+      return [...queryUnit(comparison, order, limit, 1), ...queryUnit(comparison, order, limit, 1000)]
+        .sort((a, b) => direction * (epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch)
+          || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || a.id - b.id))
+        .slice(0, limit);
+    };
     return [
       ...query('<', 'DESC', before).reverse().map(row => indexRow(row, row.kind)),
       anchor,

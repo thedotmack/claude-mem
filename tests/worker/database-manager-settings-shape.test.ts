@@ -22,14 +22,14 @@ function writeOldViewerSettings(): void {
     CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
     CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
     CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
-    CLAUDE_MEM_CHROMA_ENABLED: 'false',
+    CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     env: {
       CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-v1-real',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token',
       CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-1',
       CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.example',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '00000000-0000-4000-8000-000000000001',
-      CLAUDE_MEM_CHROMA_ENABLED: 'false',
+      CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     },
   }), 'utf-8');
 }
@@ -76,7 +76,7 @@ describe('DatabaseManager reads cloud sync from the settings claude-mem actually
     const install = spyOn(vectorRuntime, 'ensureVectorRuntime').mockResolvedValue({ ok: false, reason: 'test' });
     const thread = spyOn(workerThreads, 'Worker');
     try {
-      writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+      writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
       manager = new DatabaseManager();
       await manager.initialize();
       const meaningSearch = manager.getMeaningSearch();

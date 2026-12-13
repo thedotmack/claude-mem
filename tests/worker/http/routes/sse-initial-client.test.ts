@@ -8,7 +8,7 @@ import type { SessionManager } from '../../../../src/services/worker/SessionMana
 import { composeViewerSyncStatus, type ViewerSyncStatus } from '../../../../src/shared/viewer-sync-status.js';
 
 class Viewer extends EventEmitter {
-  readonly frames: Array<{ type: string; queueDepth?: number; projects?: string[]; sync?: ViewerSyncStatus }> = [];
+  readonly frames: Array<{ type: string; queueDepth?: number; projects?: string[]; sync?: ViewerSyncStatus; capabilities?: unknown }> = [];
   destroyed = false;
   writableEnded = false;
   setHeader() { return this; }
@@ -73,6 +73,14 @@ describe('viewer connection snapshots', () => {
       const viewer = h.connect(); await settled();
       expect(viewer.frames[1].projects).toEqual(['project']);
       expect(viewer.frames[1].sync).toBeUndefined();
+    } finally { h.close(); }
+  });
+
+  it('advertises whole-memory search in the initial stream snapshot', async () => {
+    const h = harness();
+    try {
+      const viewer = h.connect(); await settled();
+      expect(viewer.frames[1].capabilities).toEqual({ memorySearch: true });
     } finally { h.close(); }
   });
 

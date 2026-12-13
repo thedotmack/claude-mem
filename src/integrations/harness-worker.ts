@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { isConnectionRefusedError } from '../shared/connection-errors.js';
+import { resolveDataDir } from '../shared/data-dir.js';
 import { expandHome } from '../shared/expand-home.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../shared/hook-constants.js';
 import { getDefaultWorkerPort } from '../shared/install-port.js';
@@ -39,6 +40,16 @@ function harnessSetting(dataDir = dataDirectory()): (key: string, fallback: stri
   };
 }
 
+export function readHarnessBooleanSetting(key: string, fallback = false): boolean {
+  const envVal = process.env[key];
+  if (envVal === 'true') return true;
+  if (envVal === 'false') return false;
+  const saved = readHarnessSettingsFile(dataDirectory())[key];
+  if (saved === true || saved === 'true') return true;
+  if (saved === false || saved === 'false') return false;
+  return fallback;
+}
+
 /** This machine's worker by CLAUDE_MEM_WORKER_HOST and _PORT, as the worker binds it. */
 function resolveHarnessHostPortOrigin(): string {
   const dataDir = dataDirectory();
@@ -63,12 +74,12 @@ export function resolveHarnessWorkerUrl(): string {
  * The local API token (#5141) as request headers, when settings.json has one and `baseUrl` is
  * this machine's loopback worker at host and port, or the one remote host named in
  * CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST (#6390); `{}` otherwise. Decided by the shared rule
- * (localApiTokenHeadersFor). The token and the opt-in are read from settings.json alone, like
- * the worker reads them, so the environment cannot change what is sent or where. Any other
+ * (localApiTokenHeadersFor). The token and the opt-in come from the active data directory's
+ * settings.json alone, like the worker reads them. Any other
  * address, another loopback port included (it may be an SSH forward), never receives it.
  */
 export function resolveHarnessAuthHeaders(baseUrl: string = resolveHarnessWorkerUrl()): Record<string, string> {
-  const settings = readHarnessSettingsFile(dataDirectory());
+  const settings = readHarnessSettingsFile(resolveDataDir());
   const token = normalizeLocalApiToken(settings.CLAUDE_MEM_LOCAL_API_TOKEN);
   if (!token) return {};
   try {
@@ -164,7 +175,9 @@ export function createHarnessWorkerClient({ startIfNeeded = true }: { startIfNee
       return (await this.request('/api/context/inject?' + query, {}, contextTimeoutMs)).text();
     },
     async post(route: string, body: unknown): Promise<Response> {
-      return this.request(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      // Bun before 1.4 can transparently replay a POST if a reused socket closes
+      // before the acknowledgement. Give each live handoff a fresh socket.
+      return this.request(route, { method: 'POST', keepalive: false, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     },
   };
 }

@@ -42,6 +42,7 @@ import {
   type AutoUpdateStateFileRead,
 } from '../../services/auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/auto-update-switch-readers.js';
+import { clampRetryAt } from '../../services/auto-update/auto-update-retry.js';
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
 import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
@@ -51,8 +52,20 @@ import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } f
 import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
 import { getCredential } from '../../shared/EnvManager.js';
+import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
-import { resolveOpenAICompatPreset, resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
+import { isCmemGatewayUrl, keysForEndpoint } from '../../shared/cmem-gateway.js';
+import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import {
+  configuredOpenRouterEndpointClass,
+  isPersistedCmemTupleLocked,
+  openRouterEndpointLabel,
+  resolveEffectiveOpenRouterBaseUrl,
+  type OpenRouterEndpointClass,
+} from '../../shared/openrouter-endpoint.js';
+import { resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
+import { resolveOpenAICompatEffectiveEndpoint, selectProfileKeys } from '../../shared/openai-compat-profiles.js';
+import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-compat-host-diagnosis.js';
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
@@ -86,6 +99,7 @@ import {
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
+import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -452,9 +466,25 @@ export function hookLauncherCheck(
   runningCliPath: string | undefined = process.argv[1],
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
+  launcherMode: () => 'node' | 'compiled' = readLauncherMode,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
+  let activeLauncherMode: 'node' | 'compiled' = 'compiled';
+  try {
+    activeLauncherMode = launcherMode();
+  } catch {
+    // An unreadable launcher setting does not answer this row; keep checking
+    // the launcher itself.
+  }
+  if (activeLauncherMode === 'node') {
+    return {
+      name,
+      status: 'ok',
+      detail: 'hooks run through the Node launcher (CLAUDE_MEM_LAUNCHER=node or a Windows App Control fallback); the compiled launcher is not used',
+      required: true,
+    };
+  }
   const searchPath = pathWithoutRunningCli(host.environmentVariables.PATH ?? '', host.platform, runningCliPath);
   const launcherOnPath = findExecutableOnPath('claude-mem', searchPath, host.platform);
   if (!launcherOnPath) {
@@ -676,9 +706,16 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
     if (shape.kind === 'registration-unreadable') unreadable.push(`Cannot check the install for an interrupted update: ${shape.problem}`);
     return shape;
   });
+  // A future retry is a scheduled action, not an unexplained failure: the
+  // warning says when it runs, and a due retry (or an updater that is off)
+  // shows no stale time.
+  const rawRetryAt = state?.networkRetryAt ?? null;
+  const retryAt = rawRetryAt === null ? null : clampRetryAt(rawRetryAt, sources.now);
+  const retryIsAhead = retryAt !== null && retryAt > sources.now;
+  const retrySuffix = retryIsAhead ? ` Retrying at ${time(retryAt)}.` : '';
   const warnings: string[] = [];
   if (broken !== null) warnings.push(`claude-mem may not work: ${describeAutoUpdateBrokenInstall(broken)}`);
-  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}`);
+  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}${retrySuffix}`);
 
   const lines = [...warnings, status.line, ...unreadable, `Installed: ${sources.installedVersion ?? 'none found'}`];
   if (stateFile !== null && !stateFile.exists) {
@@ -686,6 +723,9 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
   } else if (state !== null) {
     lines.push(`Promoted: ${state.lastSeenPromotedVersion ?? 'not seen yet'}`);
     lines.push(`Last check: ${state.lastNetworkCheckAt === null ? 'never' : time(state.lastNetworkCheckAt)}`);
+    if (status.updaterOn && retryAt !== null && retryAt > sources.now) {
+      lines.push(`Next retry: ${time(retryAt)}`);
+    }
     lines.push(state.lastAttemptOutcome === null ? 'Last update: none yet' : `Last update: ${describeLastAttempt(state.lastAttemptOutcome, time)}`);
     if (state.inFlightAttempt !== null) lines.push(describeAttemptInFlight(state.inFlightAttempt, sources));
   }
@@ -825,27 +865,11 @@ export function claudeCodeVersionCheck(detectedClaudeCodeVersion: string | undef
   };
 }
 
-function isLocalEndpointUrl(rawUrl: string): boolean {
-  let host: string;
-  try {
-    host = new URL(rawUrl).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local')) return true;
-  if (bare === '::1' || bare === '0.0.0.0' || bare === '::') return true;
-  if (/^127\./.test(bare)) return true;
-  if (/^10\./.test(bare)) return true;
-  if (/^192\.168\./.test(bare)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(bare)) return true;
-  return false;
-}
-
 export interface OpenAICompatCheckStatus {
   hasEndpoint: boolean;
   hasModel: boolean;
   hasKey: boolean;
+  keyWithheld?: boolean;
   requiresKey: boolean;
   /** The operator chose `none`; the provider stays selected but sends nothing. */
   defaultDisabled?: boolean;
@@ -853,6 +877,104 @@ export interface OpenAICompatCheckStatus {
   hostServedModel?: string;
   endpointUrl?: string;
   model?: string;
+  /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
+  profileName?: string;
+  /** Aggregated parser or selector warning when the primary profile did not resolve cleanly. */
+  profileWarning?: string;
+}
+
+export interface DoctorOpenRouterCheckState {
+  endpointClass: OpenRouterEndpointClass;
+  hasKey: boolean;
+  keyWithheld: boolean;
+}
+
+export interface DoctorOpenAICompatKeysResult {
+  keys: string[];
+  hasKey: boolean;
+  keyWithheld: boolean;
+}
+
+function trimmedDoctorSetting(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Resolve OpenRouter endpoint class, key availability, and cmem key-lock
+ * withholding using the same rules as `resolveOpenRouterConfig` without disk I/O.
+ */
+export function resolveDoctorOpenRouterCheckState(
+  persistedSettings: Partial<Record<keyof SettingsDefaults, unknown>>,
+  resolvedSettings: Partial<Record<keyof SettingsDefaults, unknown>>,
+  env: NodeJS.ProcessEnv = process.env,
+  getCred: typeof getCredential = getCredential,
+): DoctorOpenRouterCheckState {
+  const persistedBaseUrl = trimmedDoctorSetting(persistedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL);
+  const hasBaseOverride = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_BASE_URL');
+  const lockPersistedCmemTuple = isPersistedCmemTupleLocked(persistedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
+
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persistedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    resolvedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    env,
+  );
+  const endpointClass = configuredOpenRouterEndpointClass(baseUrl);
+  const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
+    && hasBaseOverride
+    && !isCmemGatewayUrl(baseUrl);
+
+  const persistedKey = trimmedDoctorSetting(persistedSettings.CLAUDE_MEM_OPENROUTER_API_KEY);
+  const configuredKey = trimmedDoctorSetting(resolvedSettings.CLAUDE_MEM_OPENROUTER_API_KEY);
+  const explicitKey = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_API_KEY')
+    ? trimmedDoctorSetting(env.CLAUDE_MEM_OPENROUTER_API_KEY)
+    : '';
+  const apiKey = lockPersistedCmemTuple
+    ? persistedKey
+    : detachPersistedCmemTuple
+      ? explicitKey || getCred('OPENROUTER_API_KEY') || ''
+      : configuredKey || getCred('OPENROUTER_API_KEY') || '';
+
+  const apiUrl = resolveOpenRouterChatCompletionsUrl(baseUrl);
+  if (isCmemGatewayUrl(apiUrl)) {
+    const rawKeys = apiKey ? [apiKey] : [];
+    const allowedKeys = keysForEndpoint(apiUrl, rawKeys);
+    return {
+      endpointClass,
+      hasKey: allowedKeys.length > 0,
+      keyWithheld: rawKeys.length > 0 && allowedKeys.length === 0,
+    };
+  }
+
+  if (apiKey && keysForEndpoint(apiUrl, [apiKey]).length === 0) {
+    return { endpointClass, hasKey: false, keyWithheld: true };
+  }
+
+  const extraKeys = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_API_KEYS')
+    ? trimmedDoctorSetting(env.CLAUDE_MEM_OPENROUTER_API_KEYS)
+    : trimmedDoctorSetting(resolvedSettings.CLAUDE_MEM_OPENROUTER_API_KEYS) || getCred('OPENROUTER_API_KEYS') || '';
+  const rawKeys = buildKeyPool(apiKey, extraKeys);
+  const allowedKeys = keysForEndpoint(apiUrl, rawKeys);
+  return {
+    endpointClass,
+    hasKey: allowedKeys.length > 0,
+    keyWithheld: rawKeys.length > 0 && allowedKeys.length === 0,
+  };
+}
+
+/**
+ * Filter configured openai-compatible keys against the cmem key lock so doctor
+ * detects withheld `cm_pro_` keys on third-party endpoints.
+ */
+export function resolveDoctorOpenAICompatKeys(
+  compatApiUrl: string,
+  rawKeys: readonly string[],
+): DoctorOpenAICompatKeysResult {
+  const keys = keysForEndpoint(compatApiUrl, rawKeys);
+  return {
+    keys,
+    hasKey: keys.length > 0,
+    keyWithheld: rawKeys.length > 0 && keys.length === 0,
+  };
 }
 
 export interface ObserverProviderCheckOptions {
@@ -865,6 +987,8 @@ export interface ObserverProviderCheckOptions {
   codexPath?: string | null;
   configuredCodexPath?: string;
   hasOpenRouterKey?: boolean;
+  openrouterEndpointClass?: OpenRouterEndpointClass;
+  openrouterKeyWithheld?: boolean;
   hasGeminiKey?: boolean;
   openaiCompat?: OpenAICompatCheckStatus;
 }
@@ -958,18 +1082,27 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
   }
 
   if (provider === 'openrouter') {
+    const endpointLabel = openRouterEndpointLabel(options.openrouterEndpointClass ?? 'openrouter');
     if (options.hasOpenRouterKey) {
       return {
         name,
         status: 'ok',
-        detail: 'openrouter (API key configured)',
+        detail: `openrouter (API key configured, endpoint: ${endpointLabel})`,
+        required: false,
+      };
+    }
+    if (options.openrouterKeyWithheld) {
+      return {
+        name,
+        status: 'warn',
+        detail: `openrouter configured (endpoint: ${endpointLabel}), but the configured API key was withheld by the cmem.ai key lock (cm_pro_ keys only go to cmem.ai, and cmem.ai only accepts cm_pro_ keys)`,
         required: false,
       };
     }
     return {
       name,
       status: 'warn',
-      detail: 'openrouter configured, but no API key configured (set CLAUDE_MEM_OPENROUTER_API_KEY in settings.json or OPENROUTER_API_KEY in .env)',
+      detail: `openrouter configured (endpoint: ${endpointLabel}), but no API key configured (set CLAUDE_MEM_OPENROUTER_API_KEY in settings.json or OPENROUTER_API_KEY in .env)`,
       required: false,
     };
   }
@@ -993,15 +1126,18 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 
   if (provider === 'openai-compatible') {
     const compat = options.openaiCompat;
+    const profileWarning = compat?.profileWarning ? `\n${compat.profileWarning}` : '';
     if (!compat || !compat.hasEndpoint) {
       return {
         name,
         status: 'warn',
-        detail: 'openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)',
+        detail: `openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)${profileWarning}`,
         required: false,
       };
     }
-    const missingKeyDetail = 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
+    const missingKeyDetail = (compat.keyWithheld
+      ? 'openai-compatible configured, but the configured cm_pro_ key was withheld by the cmem.ai key lock (a cm_pro_ key cannot be sent to a third-party openai-compatible endpoint; set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)'
+      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)') + profileWarning;
     if (!compat.hasModel) {
       // `none` removes only implicit defaults. A usable host id is still sent
       // by the worker, but not without the endpoint's credentials.
@@ -1012,16 +1148,16 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
         return {
           name,
           status: 'ok',
-          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)`,
+          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)${profileWarning}`,
           required: false,
         };
       }
       return {
         name,
         status: 'warn',
-        detail: compat.defaultDisabled
+        detail: (compat.defaultDisabled
           ? 'openai-compatible configured, but CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL=none disables the implicit default; the provider stays selected and stops without sending (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json to capture with this endpoint)'
-          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)',
+          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)') + profileWarning,
         required: false,
       };
     }
@@ -1031,7 +1167,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     return {
       name,
       status: 'ok',
-      detail: `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
+      detail: (compat.profileName
+        ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
+        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
       required: false,
     };
   }
@@ -1240,10 +1378,12 @@ export async function runDoctorCommand(): Promise<void> {
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
+  const persistedDoctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true });
   const doctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
   checks.push(settingsFileCheck(USER_SETTINGS_PATH, doctorSettings));
-  const compatPreset = resolveOpenAICompatPreset(doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
-  const compatConfiguredModel = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
+  const compatEffective = resolveOpenAICompatEffectiveEndpoint(doctorSettings);
+  const compatPreset = compatEffective.preset;
+  const compatConfiguredModel = compatEffective.model;
   // One resolution, shared by the Host model row and the observer provider row:
   // an explicit model wins, `none` removes the implicit default, and anything
   // else replaces it. Never fall back to the raw preset default here.
@@ -1272,7 +1412,7 @@ export async function runDoctorCommand(): Promise<void> {
       ? 'none'
       : undefined,
     hostOptions: { cwd: process.cwd() },
-    apiUrl: (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim() || compatPreset.baseUrl,
+    apiUrl: compatEffective.baseUrl,
   });
   // The worker still sends on a usable host id when the implicit default is
   // disabled; the provider row must report that id, not a stopped capture.
@@ -1362,24 +1502,23 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(...dependencyChecks);
 
   // 5b. Observer provider and CLI reachability (#5359).
-  const openRouterKeys = buildKeyPool(
-    doctorSettings.CLAUDE_MEM_OPENROUTER_API_KEY || getCredential('OPENROUTER_API_KEY') || '',
-    doctorSettings.CLAUDE_MEM_OPENROUTER_API_KEYS || getCredential('OPENROUTER_API_KEYS') || '',
-  );
+  const openRouterState = resolveDoctorOpenRouterCheckState(persistedDoctorSettings, doctorSettings);
   const geminiKeys = buildKeyPool(
     doctorSettings.CLAUDE_MEM_GEMINI_API_KEY || getCredential('GEMINI_API_KEY') || '',
     doctorSettings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',
   );
 
-  const compatConfiguredBaseUrl = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
-  const compatBaseUrl = compatConfiguredBaseUrl || compatPreset.baseUrl;
-  const compatRequiresApiKey = compatConfiguredBaseUrl
-    ? !isLocalEndpointUrl(compatConfiguredBaseUrl)
+  const compatBaseUrl = compatEffective.baseUrl;
+  const compatRequiresApiKey = compatEffective.hasExplicitBaseUrl
+    ? !isLocalEndpointUrl(compatBaseUrl)
     : compatPreset.requiresApiKey;
-  const compatKeys = buildKeyPool(
-    doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY || getCredential('OPENAI_COMPAT_API_KEY') || '',
-    doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
-  );
+  const compatPool = configuredOpenAICompatKeyPool(doctorSettings);
+  // Mirror the provider: a named profile only receives the pool positions it
+  // names, and refuses to rotate unrelated keys when it names none.
+  const rawCompatKeys = compatEffective.fromProfile
+    ? selectProfileKeys(compatPool, compatEffective.keyIndexes).keys
+    : compatPool;
+  const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
   checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
@@ -1390,17 +1529,24 @@ export async function runDoctorCommand(): Promise<void> {
     codexOnPath,
     codexPath,
     configuredCodexPath,
-    hasOpenRouterKey: openRouterKeys.length > 0,
+    hasOpenRouterKey: openRouterState.hasKey,
+    openrouterEndpointClass: openRouterState.endpointClass,
+    openrouterKeyWithheld: openRouterState.keyWithheld,
     hasGeminiKey: geminiKeys.length > 0,
     openaiCompat: {
       hasEndpoint: Boolean(compatBaseUrl),
       hasModel: Boolean(compatModel),
-      hasKey: compatKeys.length > 0,
+      hasKey: compatKeyState.hasKey,
+      keyWithheld: compatKeyState.keyWithheld,
       requiresKey: compatRequiresApiKey,
       defaultDisabled,
       hostServedModel,
       endpointUrl: compatBaseUrl,
       model: compatModel,
+      ...(compatEffective.fromProfile && compatEffective.profileName
+        ? { profileName: compatEffective.profileName }
+        : {}),
+      ...(compatEffective.warning ? { profileWarning: compatEffective.warning } : {}),
     },
   }));
 

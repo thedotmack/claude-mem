@@ -52,6 +52,8 @@ export interface DateRange {
 }
 
 export interface SearchFilters {
+  recordId?: number;
+  viewerSearch?: boolean;
   project?: string;
   /** Every key a checkout reads; when set, it scopes the search instead of `project` (gate P2-5). */
   projects?: string[];
@@ -60,6 +62,7 @@ export interface SearchFilters {
   concepts?: string | string[];
   files?: string | string[];
   dateRange?: DateRange;
+  hasToolError?: boolean;
 }
 
 export interface SearchOptions extends SearchFilters {
@@ -69,12 +72,11 @@ export interface SearchOptions extends SearchFilters {
   isFolder?: boolean;
 }
 
-export type SearchRankRow = Pick<ObservationRow, 'id' | 'created_at_epoch'>;
-export type RankProjection = { projection?: 'rank' };
-
 export interface ObservationSearchResult extends ObservationRow {
   rank?: number; 
   score?: number; 
+  hasToolError?: boolean;
+  validationIssueCount?: number;
 }
 
 export interface SessionSummarySearchResult extends SessionSummaryRow {

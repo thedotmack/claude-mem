@@ -47,7 +47,7 @@ import { readPackageVersion, resolvePluginRoot, resolveWorkerScriptPath, type Wo
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { readOwnedWorkerPidInfo, type PidInfo } from '../../supervisor/process-registry.js';
 import { logger } from '../../utils/logger.js';
-import { daemonWorkingDirectory, getPlatformTimeout, WORKER_BOOT_PROBE_TIMEOUT_MS } from '../infrastructure/ProcessManager.js';
+import { daemonWorkingDirectory, getPlatformTimeout } from '../infrastructure/ProcessManager.js';
 import { getCurrentWorkerPid, verifyWorkerFinishedStarting } from '../restart-verify.js';
 import { LATEST_SCHEMA_VERSION, openReaderDatabase, readSchemaWriterStamp } from '../sqlite/connection.js';
 import { captureEvent, shutdownTelemetry } from '../telemetry/telemetry.js';
@@ -90,16 +90,23 @@ const EXIT_SUCCESS = 0;
 const EXIT_FAILURE = 1;
 
 /**
- * How long the worker waits for the hop to exit. The hop is one Bun process
- * that loads the worker bundle, starts one process and exits: the same work
- * as probeWorkerBootFailure's `status` probe (load the bundle, run one short
- * command, exit), so it gets that probe's budget,
- * getPlatformTimeout(WORKER_BOOT_PROBE_TIMEOUT_MS) in ProcessManager.ts: 5 s,
- * 10 s on Windows. Measured: `bun plugin/scripts/worker-service.cjs --version`
- * took 0.20 s on the owner's Mac (2026-11-08). A hop still running then is
- * killed, and the launch counts as failed.
+ * Base hop exit budget before platform scaling: 15 s (30 s on Windows via
+ * getPlatformTimeout). Decoupled from WORKER_BOOT_PROBE_TIMEOUT_MS (5 s / 10 s):
+ * on Windows, healthy worker-launched hops measured 5.05–5.84 s total (~5.0–5.8 s
+ * in process start + bundle load before the hop's first line, ~2 ms to spawn the
+ * supervisor), and a slower start exceeded the old 10 s limit (#6625). Waiting
+ * longer only delays the worker's background check tick, whereas killing a
+ * healthy hop early loses the attempt until the next due check.
  */
-export const AUTO_UPDATE_HOP_EXIT_BUDGET_MS = getPlatformTimeout(WORKER_BOOT_PROBE_TIMEOUT_MS);
+const AUTO_UPDATE_HOP_EXIT_BASE_BUDGET_MS = 15_000;
+
+/**
+ * How long the worker waits for the hop to exit. The hop is one Bun process
+ * that loads the worker bundle, starts the detached supervisor, and exits. A
+ * hop still running when this budget expires is killed, and the launch counts
+ * as failed.
+ */
+export const AUTO_UPDATE_HOP_EXIT_BUDGET_MS = getPlatformTimeout(AUTO_UPDATE_HOP_EXIT_BASE_BUDGET_MS);
 
 /** Unit conversion, so log lines state budgets in seconds. */
 const MILLISECONDS_PER_SECOND = 1000;

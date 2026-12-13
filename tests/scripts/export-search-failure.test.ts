@@ -51,7 +51,7 @@ describe('keyword memory exports', () => {
     app.use(express.json());
     const manager = new SearchManager(reader, store, vectors, new FormattingService(), new TimelineService());
     new SearchRoutes(manager).setupRoutes(app);
-    new DataRoutes({} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
+    new DataRoutes({} as any, { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
     return app;
   }
@@ -113,16 +113,17 @@ describe('keyword memory exports', () => {
     expect(JSON.parse(readFileSync(output, 'utf8'))).toMatchObject({ totalObservations: 1, totalSessions: 1, totalPrompts: 1 });
   });
 
-  it('preserves the previous export when the worker only supports the older search formats', async () => {
-    const app = express();
-    app.get('/api/search', (req, res) => res.json(req.query.format === 'json'
-      ? { observations: [], sessions: [], prompts: [], totalResults: 0 }
-      : { content: [{ type: 'text', text: 'No results found' }] }));
-    const result = await runExport(app, 'needle');
-    expect(result.code).toBe(1);
-    expect(readFileSync(output).equals(previous)).toBe(true);
-    expect(result.stderr).toContain('Update the worker');
-    const fullHistory = await runExport(app, '');
-    expect(fullHistory.code, fullHistory.stderr).toBe(0);
-  });
+  for (const query of ['needle', '']) {
+    it(`preserves the previous ${query ? 'keyword' : 'full-history'} export with an older worker response`, async () => {
+      const app = express();
+      app.get('/api/search', (req, res) => res.json(req.query.format === 'json'
+        ? { observations: [], sessions: [], prompts: [], totalResults: 0 }
+        : { content: [{ type: 'text', text: 'No results found' }] }));
+      const result = await runExport(app, query);
+      expect(result.code, result.stderr || result.stdout).toBe(1);
+      expect(readFileSync(output).equals(previous)).toBe(true);
+      expect(result.stderr).toContain('Update the worker');
+      expect(result.stdout).not.toContain('Export complete!');
+    });
+  }
 });
