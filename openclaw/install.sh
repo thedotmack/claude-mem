@@ -1180,7 +1180,7 @@ write_settings() {
       CLAUDE_MEM_GEMINI_MODEL: 'gemini-flash-latest',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',
       CLAUDE_MEM_OPENROUTER_API_KEY: '',
-      CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
+      CLAUDE_MEM_OPENROUTER_MODEL: 'meta/muse-ember-1.1:free',
       CLAUDE_MEM_OPENROUTER_SITE_URL: '',
       CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',
       CLAUDE_MEM_DATA_DIR: path.join(homedir, '.claude-mem'),
@@ -1211,7 +1211,7 @@ write_settings() {
       overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-flash-latest';
     } else if (provider === 'openrouter') {
       overrides.CLAUDE_MEM_OPENROUTER_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'cohere/north-mini-code:free';
+      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'meta/muse-ember-1.1:free';
     }
 
     const settings = Object.assign(defaults, overrides);
@@ -1630,7 +1630,7 @@ print_completion_summary() {
   case "$AI_PROVIDER" in
     claude)    provider_display="Claude Max Plan (CLI authentication)" ;;
     gemini)    provider_display="Gemini (gemini-flash-latest)" ;;
-    openrouter) provider_display="OpenRouter (cohere/north-mini-code:free)" ;;
+    openrouter) provider_display="OpenRouter (meta/muse-ember-1.1:free)" ;;
     *)         provider_display="$AI_PROVIDER" ;;
   esac
 

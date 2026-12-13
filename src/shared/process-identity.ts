@@ -391,8 +391,8 @@ export function isSameProcess(pid: number, snapshotToken: string | null): boolea
 }
 
 /**
- * A fail-closed identity check for test cleanup of already snapshotted
- * children. Unlike isSameProcess, an uncapturable current token fails the
+ * A fail-closed identity check, for killProcessTree's requireStartToken and
+ * test cleanup of already snapshotted children. Unlike isSameProcess, an uncapturable current token fails the
  * match (nothing to certify). Every readable token runs through
  * isSameProcessStartToken, so all token comparisons share one rule (#5311).
  */
