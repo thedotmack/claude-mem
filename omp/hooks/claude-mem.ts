@@ -799,6 +799,15 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     lastAssistant = "";
   });
 
+  // /clear resets context in place without changing session id, file, or
+  // history. Drop cached injected context and turn rules so the next turn
+  // fetches fresh memory without rotating contentSessionId. Keep lastAssistant:
+  // the same session is finalized later and its summary needs the last reply.
+  pi.on("session_clear", async () => {
+    ctxCache = null;
+    if (session) session.rules = undefined;
+  });
+
   // before_agent_start fires once per user prompt: record it, every time. The
   // prompt is a direct `event.prompt` string (BeforeAgentStartEvent in both
   // hooks/types.ts:281 and extensions/types.ts:705) — NOT in event.messages.
@@ -821,7 +830,11 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   pi.on("tool_result", async (event, ctx) => {
     const telemetryToolEpochMs = Date.now();
     const nativeToolName = String(event?.toolName ?? "");
-    if (!nativeToolName || nativeToolName.startsWith("memory_")) return; // avoid claude-mem recursion
+    if (
+      !nativeToolName
+      || nativeToolName.startsWith("memory_")
+      || /^mcp__(?:plugin_claude[_-]mem_)?(?:claude[_-]mem|mcp[_-]search)_/i.test(nativeToolName)
+    ) return; // avoid claude-mem recursion
     const toolName = CAPTURE_TOOL_NAMES.get(nativeToolName) ?? nativeToolName;
 
     const target = session ?? newSession();

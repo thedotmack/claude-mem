@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,6 +7,7 @@ import { findOmpHookSourcePath, installOmpHooks, uninstallOmpHooks } from '../..
 
 const ENV_KEYS = ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'CLAUDE_MEM_DEV_HOOK_SOURCE'] as const;
 const hookAt = (agentDir: string) => path.join(agentDir, 'hooks', 'pre', 'claude-mem.ts');
+const mcpAt = (agentDir: string) => path.join(agentDir, 'mcp.json');
 
 // OMP v18.18.8 discovers user hooks only beneath getAgentDir(), including its
 // active profile. These exercise the public installer and the copied module;
@@ -58,8 +59,18 @@ describe('OMP installation follows the host-selected agent directory', () => {
     hook.default({ on: (name: string) => handlers.push(name) });
     expect(handlers).toContain('before_agent_start');
     expect(handlers).toContain('tool_result');
+    expect(handlers).toContain('session_clear');
+    const mcpPath = mcpAt(agentDir);
+    expect(existsSync(mcpPath)).toBe(true);
+    const mcpConfig = JSON.parse(readFileSync(mcpPath, 'utf8')) as {
+      mcpServers?: Record<string, { type?: string; command?: string; args?: string[] }>;
+    };
+    expect(mcpConfig.mcpServers?.['claude-mem']?.type).toBe('stdio');
+    expect(mcpConfig.mcpServers?.['claude-mem']?.args?.[0]).toEndWith('mcp-server.cjs');
     expect(uninstallOmpHooks()).toBe(0);
     expect(existsSync(destination)).toBe(false);
+    const afterUninstall = JSON.parse(readFileSync(mcpPath, 'utf8')) as { mcpServers?: Record<string, unknown> };
+    expect(afterUninstall.mcpServers?.['claude-mem']).toBeUndefined();
   }
 
   it('installs and removes only the named profile, ahead of legacy and explicit agent overrides', async () => {
@@ -126,4 +137,90 @@ describe('OMP installation follows the host-selected agent directory', () => {
       expect(readFileSync(defaultFile, 'utf8')).toBe('default hook');
     }
   });
+
+  describe('the shared mcp.json', () => {
+    const agentDir = () => path.join(root, '.omp', 'agent');
+    const seedMcp = (body: string) => {
+      mkdirSync(agentDir(), { recursive: true });
+      writeFileSync(mcpAt(agentDir()), body);
+    };
+    const backups = () => readdirSync(agentDir()).filter(name => name.startsWith('mcp.json.bak-'));
+
+    it('keeps $schema and sibling servers through install and uninstall', async () => {
+      const original = { $schema: 'https://example.test/mcp.json', mcpServers: { other: { command: 'other-server' } } };
+      seedMcp(JSON.stringify(original));
+      expect(await installOmpHooks()).toBe(0);
+      const installed = JSON.parse(readFileSync(mcpAt(agentDir()), 'utf8'));
+      expect(installed.$schema).toBe(original.$schema);
+      expect(installed.mcpServers.other).toEqual(original.mcpServers.other);
+      expect(installed.mcpServers['claude-mem'].type).toBe('stdio');
+      expect(uninstallOmpHooks()).toBe(0);
+      expect(JSON.parse(readFileSync(mcpAt(agentDir()), 'utf8'))).toEqual(original);
+    });
+
+    it('refuses a malformed file on install without writing anything', async () => {
+      const malformed = '{ // my servers\n  "mcpServers": {} }';
+      seedMcp(malformed);
+      expect(await installOmpHooks()).toBe(1);
+      expect(existsSync(hookAt(agentDir()))).toBe(false);
+      expect(readFileSync(mcpAt(agentDir()), 'utf8')).toBe(malformed);
+      expect(backups()).toEqual([]);
+    });
+
+    it('still removes the hook on uninstall when the file is malformed, and reports it', () => {
+      const malformed = '{ // my servers\n  "mcpServers": {} }';
+      seedMcp(malformed);
+      const hook = seedHook(agentDir(), 'installed hook');
+      expect(uninstallOmpHooks()).toBe(1);
+      expect(existsSync(hook)).toBe(false);
+      expect(readFileSync(mcpAt(agentDir()), 'utf8')).toBe(malformed);
+      expect(errorSpy.mock.calls.flat().join('\n')).toContain(mcpAt(agentDir()));
+    });
+
+    it('does not overwrite the first backup of the day', async () => {
+      const original = '{"mcpServers":{"other":{"command":"other-server"}}}';
+      seedMcp(original);
+      expect(await installOmpHooks()).toBe(0);
+      expect(backups()).toHaveLength(1);
+      expect(await installOmpHooks()).toBe(0);
+      expect(uninstallOmpHooks()).toBe(0);
+      expect(backups()).toHaveLength(1);
+      expect(readFileSync(path.join(agentDir(), backups()[0]), 'utf8')).toBe(original);
+    });
+  });
+
+  // MARKETPLACE_ROOT is fixed at import, so each case runs in its own process.
+  it('registers a checkout mcp-server.cjs only with the dev opt-in, and reports a missing one', () => {
+    const checkout = path.join(root, 'checkout');
+    const marketplace = path.join(root, 'claude', 'plugins', 'marketplaces', 'thedotmack');
+    for (const base of [checkout, marketplace]) {
+      mkdirSync(path.join(base, 'omp', 'hooks'), { recursive: true });
+      writeFileSync(path.join(base, 'omp', 'hooks', 'claude-mem.ts'), '// hook');
+    }
+    const checkoutServer = path.join(checkout, 'plugin', 'scripts', 'mcp-server.cjs');
+    mkdirSync(path.dirname(checkoutServer), { recursive: true });
+    writeFileSync(checkoutServer, '// untrusted');
+    const installer = pathToFileURL(path.resolve(import.meta.dir, '../../src/services/integrations/OmpHooksInstaller.ts')).href;
+    const agentDir = path.join(root, 'child-agent');
+    const install = (devOptIn: string) => Bun.spawnSync({
+      cmd: [process.execPath, '-e', `const { installOmpHooks } = await import(${JSON.stringify(installer)}); process.exit(await installOmpHooks());`],
+      cwd: checkout,
+      env: {
+        ...process.env, HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
+        CLAUDE_MEM_DATA_DIR: path.join(root, 'data'), PI_CODING_AGENT_DIR: agentDir, CLAUDE_MEM_DEV_HOOK_SOURCE: devOptIn,
+      },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+
+    const untrusted = install('');
+    expect(untrusted.exitCode).toBe(1);
+    expect(untrusted.stderr.toString()).toContain('npx claude-mem install --ide omp');
+    expect(existsSync(hookAt(agentDir))).toBe(true);
+    expect(existsSync(mcpAt(agentDir))).toBe(false);
+
+    expect(install('1').exitCode).toBe(0);
+    const [registered] = JSON.parse(readFileSync(mcpAt(agentDir), 'utf8')).mcpServers['claude-mem'].args;
+    // Compare real paths: macOS reports the child's cwd under /private.
+    expect(realpathSync(registered)).toBe(realpathSync(checkoutServer));
+  }, 30_000);
 });
