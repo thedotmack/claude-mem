@@ -141,6 +141,7 @@ const WORKER_DEPENDENCIES = [
   '@anthropic-ai/claude-agent-sdk',
   '@modelcontextprotocol/sdk/client/index.js',
   '@modelcontextprotocol/sdk/client/stdio.js',
+  '@modelcontextprotocol/sdk/types.js',
   'express',
   'posthog-node',
   'zod',

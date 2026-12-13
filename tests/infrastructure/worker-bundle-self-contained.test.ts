@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { createRequire } from 'module';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -74,5 +75,92 @@ describe('Worker bundle is self-contained', () => {
     expect(hook.stderr).toBe('');
     expect(hook.status).toBe(0);
     expect(JSON.parse(hook.stdout)).toEqual({ continue: true });
+  });
+
+  it('shares MCP error types between worker-service.cjs and worker-dependencies.cjs for request timeout checks', async () => {
+    const workerSource = readFileSync(path.join(projectRoot, 'plugin', 'scripts', 'worker-service.cjs'), 'utf-8');
+    expect(workerSource).toContain('require("./worker-dependencies.cjs")["@modelcontextprotocol/sdk/types.js"]');
+
+    interface BundledClient {
+      connect(transport: MockTransport): Promise<void>;
+      callTool(
+        params: { name: string; arguments: Record<string, unknown> },
+        resultSchema?: unknown,
+        options?: { timeout: number },
+      ): Promise<unknown>;
+      close(): Promise<void>;
+    }
+    interface MockTransport {
+      onmessage?: (message: unknown) => void;
+      onclose?: () => void;
+      onerror?: (error: Error) => void;
+      start: () => Promise<void>;
+      close: () => Promise<void>;
+      send: (message: unknown) => Promise<void>;
+    }
+    interface WorkerDepsBundle {
+      '@modelcontextprotocol/sdk/client/index.js': {
+        Client: new (info: { name: string; version: string }) => BundledClient;
+      };
+      '@modelcontextprotocol/sdk/types.js': {
+        McpError: new (...args: unknown[]) => Error & { code: number };
+        ErrorCode: { RequestTimeout: number };
+      };
+    }
+
+    const req = createRequire(import.meta.url);
+    // Loading the built CommonJS bundle dynamically; shape is verified by assertions below.
+    const deps = req(path.join(projectRoot, 'plugin', 'scripts', 'worker-dependencies.cjs')) as WorkerDepsBundle;
+    const { Client } = deps['@modelcontextprotocol/sdk/client/index.js'];
+    const { McpError, ErrorCode } = deps['@modelcontextprotocol/sdk/types.js'];
+
+    const client = new Client({ name: 'bundle-timeout-test', version: '1.0.0' });
+    const transport: MockTransport = {
+      async start() {},
+      async close() {},
+      async send(message: unknown) {
+        if (
+          message && typeof message === 'object'
+          && 'method' in message && message.method === 'initialize'
+          && 'id' in message
+          && 'params' in message && message.params && typeof message.params === 'object'
+          && 'protocolVersion' in message.params
+        ) {
+          const id = message.id;
+          const protocolVersion = message.params.protocolVersion;
+          queueMicrotask(() => {
+            transport.onmessage?.({
+              jsonrpc: '2.0',
+              id,
+              result: {
+                protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: 'mock-chroma', version: '1.0.0' },
+              },
+            });
+          });
+        }
+        // Intentionally never answer tools/call so Client triggers a real RequestTimeout.
+      },
+    };
+
+    await client.connect(transport);
+    try {
+      let caught: unknown;
+      try {
+        await client.callTool(
+          { name: 'chroma_add_documents', arguments: {} },
+          undefined,
+          { timeout: 25 },
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(McpError);
+      const code = caught instanceof McpError ? caught.code : undefined;
+      expect(code).toBe(ErrorCode.RequestTimeout);
+    } finally {
+      await client.close();
+    }
   });
 });
