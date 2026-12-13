@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { createWorkViewReadWorker } from './WorkViewReadWorkerClient.js';
 import { SharedLedgerAdapter } from './shared-ledger-adapter.mjs';
+import { SharedLedgerFileWatch } from './SharedLedgerFileWatch.js';
 import { registerSharedFileWriter } from './shared-file-hooks.mjs';
 import { emitContextInvalidation, onContextInvalidation, type ContextInvalidation } from '../../shared/context-invalidation.js';
 import { MY_RULES_LIST } from './my-rules.mjs';
@@ -70,6 +71,7 @@ export class SharedWorkSync {
   private abort: ((error: Error) => void) | null = null;
   private passTimer: ReturnType<typeof setTimeout> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private fileWatch: SharedLedgerFileWatch | null = null;
   private stopWriter: (() => void) | null = null;
   private stopCommitListener: (() => void) | null = null;
   private commitWake: ReturnType<typeof setTimeout> | null = null;
@@ -105,13 +107,20 @@ export class SharedWorkSync {
     this.stopCommitListener = onContextInvalidation(event => {
       if (affectsSharedWork(event)) this.scheduleCommitWake();
     });
+    this.fileWatch = new SharedLedgerFileWatch(this.options.directory, () => this.scheduleCommitWake());
+    this.fileWatch.refresh();
     const interval = this.options.intervalMs ?? 5_000;
     // Temporary compatibility sweep for external/Python writers with no
     // process-local commit event and for external pending-file recovery. The live path
     // above does not depend on it. Remove only once those producers and
     // failure recovery have durable event delivery.
     // Worker failures have their own one-shot retry, independent of this sweep.
-    this.timer = setInterval(() => { this.reconcile().catch(() => {}); }, interval);
+    this.timer = setInterval(() => {
+      // Until external DB writers and missed filesystem events are covered,
+      // retain the existing catch-up sweep, also repairing failed watches.
+      this.fileWatch?.refresh();
+      this.reconcile().catch(() => {});
+    }, interval);
     this.timer.unref?.();
     this.reconcile().catch(() => {});
   }
@@ -273,6 +282,8 @@ export class SharedWorkSync {
   close(): void {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
+    this.fileWatch?.close();
+    this.fileWatch = null;
     if (this.commitWake) clearTimeout(this.commitWake);
     this.commitWake = null;
     this.cancelRetry();
