@@ -296,6 +296,7 @@ interface WorkViewOptions {
   answerSharedSuggestion?: (conversationKey: string, action: 'join' | 'not-this', expectedHash: string | null) => unknown;
   persistSharedCopy?: (requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => void;
   saveSharedLedgerFile?: (name: string, value: unknown) => void;
+  wakeSharedLedger?: (committed: boolean, rulesChanged: boolean) => void;
   getSharedStatus?: () => Record<string, unknown>;
   getSyncStatus?: () => ViewerSyncStatus;
   updateViewerActivity?: (viewerId: string, visible: boolean, sequence: number) => boolean;
@@ -575,6 +576,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private readonly prepareSharedOwnerAction: WorkViewOptions['prepareSharedOwnerAction'];
   private readonly answerSharedSuggestion: WorkViewOptions['answerSharedSuggestion'];
   private saveSharedLedgerFile: WorkViewOptions['saveSharedLedgerFile'];
+  private readonly wakeSharedLedger: WorkViewOptions['wakeSharedLedger'];
   private readonly getSharedStatus: WorkViewOptions['getSharedStatus'];
   private readonly getSyncStatus: (() => ViewerSyncStatus) | undefined;
   private readonly updateViewerActivity: WorkViewOptions['updateViewerActivity'];
@@ -629,6 +631,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.prepareSharedOwnerAction = options.prepareSharedOwnerAction;
     this.answerSharedSuggestion = options.answerSharedSuggestion;
     this.saveSharedLedgerFile = options.saveSharedLedgerFile;
+    this.wakeSharedLedger = options.wakeSharedLedger;
     this.getSharedStatus = options.getSharedStatus;
     this.getSyncStatus = options.getSyncStatus;
     this.updateViewerActivity = options.updateViewerActivity;
@@ -845,6 +848,15 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.saveSharedLedgerFile(req.body.file, req.body.value);
         res.json({ saved: true });
       })));
+    // No content or file paths cross this boundary: it only wakes the existing
+    // reconciler after a separate local writer's SQLite transaction.
+    app.post('/api/work-view/shared-ledger/wake', workViewLoopbackOnly, requireWorkViewOrigin,
+      validateBody(z.object({ committed: z.boolean(), rulesChanged: z.boolean() }).strict()),
+      this.wrapHandler((req, res) => {
+        if (!this.wakeSharedLedger) { res.status(503).json({ error: 'Shared work persistence is unavailable.' }); return; }
+        this.wakeSharedLedger(req.body.committed, req.body.rulesChanged);
+        res.status(204).end();
+      }));
     app.post('/api/work-view/activity', workViewLoopbackOnly, requireWorkViewOrigin,
       validateBody(z.object({ viewerId: z.string().min(1).max(128), visible: z.boolean(), sequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict()),
       this.wrapHandler((req, res) => {

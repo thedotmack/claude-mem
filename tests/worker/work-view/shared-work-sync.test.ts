@@ -321,3 +321,27 @@ test('the standalone runtime finds its embedded shared worker with no adjacent s
   rmSync(entry);
   await assertPackagedRun(f, [outfile]);
 }, 60_000);
+
+test('a separate SQLite commit wakes cloud listeners and materializes a pending file before the sweep', async () => {
+  const f = fixture();
+  let notifications = 0;
+  f.options.notify = () => { notifications++; };
+  const sync = createSync(f);
+  sync.start(); await sync.reconcile();
+  const before = notifications;
+  const external = new Database(f.databasePath);
+  disposals.push(() => external.close());
+  const adapter = new SharedLedgerAdapter(external, { directory: f.ledger, deviceId: f.options.deviceId });
+  const story = { narrative: 'External SQLite decision', preferences: [] };
+  // Simulate the exact window after a canonical commit but before any file
+  // materialization (or after a crash/failure in finishWrite).
+  expect(adapter.beforeWrite('story.json', story)).toBeDefined();
+  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toMatchObject({ pending_json: expect.any(String) });
+  sync.wakeExternalWriter(true, true);
+  expect(notifications).toBeGreaterThan(before);
+  await waitForCommit(() => {
+    try { return JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).narrative === story.narrative; }
+    catch { return false; }
+  });
+  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toEqual({ pending_json: null });
+}, 15_000);
