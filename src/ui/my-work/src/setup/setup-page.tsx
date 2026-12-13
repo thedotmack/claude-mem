@@ -205,7 +205,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const flowNow: SetupFlowState = { ...flow, installationComplete, installConfirmed }
   const step = guardStep(requested, flowNow)
   useEffect(() => { if (data.scan.phase === 'failed') telemetry.error('scan_failed') }, [data.scan.phase, telemetry])
-  useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed') }, [data.checkout?.state, telemetry])
+  useEffect(() => { if (data.checkout?.state === 'failed') telemetry.error('checkout_failed', data.checkout.failure) }, [data.checkout?.state, data.checkout?.failure, telemetry])
   useEffect(() => { if (data.installer?.stage === 'failed') telemetry.error('installer_failed') }, [data.installer?.stage, telemetry])
   useEffect(() => { if (data.historyImport?.error) telemetry.error('import_failed') }, [data.historyImport?.error, telemetry])
   useEffect(() => {
