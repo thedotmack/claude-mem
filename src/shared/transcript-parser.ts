@@ -1,6 +1,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs';
 import { logger } from '../utils/logger.js';
-import { stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 /**
  * First backward chunk. The last 64 KB of a 2 GB Claude Code transcript already
@@ -392,6 +392,44 @@ function* coalesceKimiAssistantSteps(
   if (isFirstChunkOfFile && state.uuid !== undefined) yield completeStep();
 }
 
+function unwrapAntigravityArg(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed.trim() || undefined;
+    } catch {
+      return trimmed.slice(1, -1).trim() || undefined;
+    }
+  }
+  return trimmed;
+}
+
+function synthesizeAntigravityToolDescription(toolCalls: unknown): string {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return '';
+  const labels = toolCalls
+    .filter((t: any) => t && typeof t === 'object' && typeof t.name === 'string' && t.name)
+    .map((t: any) => {
+      const name: string = t.name;
+      const args = (t.args && typeof t.args === 'object' && !Array.isArray(t.args))
+        ? t.args as Record<string, unknown>
+        : {};
+      const rawFilePath = unwrapAntigravityArg(args.file_path ?? args.Path ?? args.path);
+      const filePath = rawFilePath ? stripMemoryTags(rawFilePath) : '';
+      if (filePath) return `${name}(${filePath})`;
+      const rawCommand = unwrapAntigravityArg(args.command ?? args.CommandLine);
+      // Strip private/memory tags before truncating to 60 chars so a closing
+      // `</private>` tag past the cutoff cannot be sliced off and leak private text.
+      const command = rawCommand ? stripMemoryTags(rawCommand) : '';
+      if (command) return `${name}(${command.slice(0, 60)})`;
+      return name;
+    });
+  if (labels.length === 0) return '';
+  return `[Session ended mid-task. Last tools used: ${labels.join(', ')}]`;
+}
+
 /**
  * Last-resort stand-in for a tool-only assistant turn: names the tools it
  * called, so a session that ended mid-tool-call (every assistant turn is
@@ -488,9 +526,20 @@ function findLastMessageInChunk(
       text = kimiWireText(line, role);
     } else {
       // Antigravity nodes carry text at the top level; Claude/Cursor nest it under
-      // `message.content`.
+      // `message.content`. A tool-only PLANNER_RESPONSE omits `content` and
+      // carries `tool_calls` instead, so synthesize a fallback description when
+      // no text turn exists.
       msgContent = antigravityRole !== undefined ? line.content : line.message?.content;
-      if (msgContent === undefined || msgContent === null) continue;
+      if (msgContent === undefined || msgContent === null) {
+        if (antigravityRole === 'assistant' && lastEmptyText === null && Array.isArray(line.tool_calls)) {
+          const toolSummary = synthesizeAntigravityToolDescription(line.tool_calls);
+          if (toolSummary) {
+            lastEmptyText = toolSummary;
+            lastEmptyKind = 'synthesized';
+          }
+        }
+        continue;
+      }
 
       // Unknown content shape (number, plain object, etc.) — skip rather than
       // throw. A single weird line should not crash the entire summary pipeline;
@@ -537,8 +586,10 @@ function findLastMessageInChunk(
  * Extract the model id the OBSERVED session is running from its transcript.
  *
  * Every assistant entry in a Claude Code / Cursor transcript carries
- * `message.model` (e.g. `"claude-fable-5-1"`). We scan backwards so the value
- * reflects the most recent turn — this covers mid-session `/model` switches.
+ * `message.model` (e.g. `"claude-fable-5-1"`), and Antigravity CLI stamps
+ * top-level `model` on `PLANNER_RESPONSE` entries. We scan backwards so the
+ * value reflects the most recent turn — this covers mid-session `/model`
+ * switches.
  *
  * This is the observed-session model (what the user's IDE is running), NOT the
  * observer model claude-mem uses to write observations.
@@ -559,6 +610,13 @@ export function extractLastAssistantModel(
 
 export function extractLastAssistantModelFromJsonl(content: string): string | undefined {
   for (const line of parseJsonlLinesBackward(content)) {
+    const antigravityRole = typeof line.type === 'string'
+      ? ANTIGRAVITY_TYPE_TO_ROLE[line.type]
+      : undefined;
+    if (antigravityRole === 'assistant') {
+      if (typeof line.model === 'string' && line.model) return line.model;
+      continue;
+    }
     if ((line.type ?? line.role) !== 'assistant') continue;
     const model = line.message?.model;
     if (typeof model === 'string' && model) return model;

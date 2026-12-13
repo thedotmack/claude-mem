@@ -32,6 +32,7 @@ import type {
 } from './types.js';
 import { colors } from './types.js';
 import { previewTruncationNote } from '../../ui/context-preview-note.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { loadContextConfig } from './ContextConfigLoader.js';
 import { fitContextToBudget, CONTEXT_OUTPUT_LIMIT, TERMINAL_BANNER_RESERVE_CHARS } from './ContextBudget.js';
 import { fitRuleSection, type RuleSectionInput } from './RuleSection.js';
@@ -440,7 +441,8 @@ function truncateTerminalPreview(rendered: RenderedContext | string, limit: numb
     if (rendered.length <= limit) return rendered;
     // No row boundaries to cut at: keep the newest end, which ends the preview.
     const notice = truncationNotice(false);
-    return notice + rendered.slice(rendered.length - Math.max(0, limit - notice.length));
+    const { tail } = retainTextHeadTail(rendered, 0, Math.max(0, limit - notice.length));
+    return notice + tail;
   }
   const { text, previousStart, timelineStart, timelineEnd, entries } = rendered;
   if (text.length <= limit) return text;
@@ -465,7 +467,7 @@ function truncateTerminalPreview(rendered: RenderedContext | string, limit: numb
   if (previous.length <= previousRoom) {
     keptPrevious = previous;
   } else if (previousRoom > 24) {
-    keptPrevious = previous.slice(0, previousRoom - 1 - colors.reset.length)
+    keptPrevious = retainTextHeadTail(previous, previousRoom - 1 - colors.reset.length, 0).head
       + '…' + colors.reset;
   }
   return (head + keptPrevious + notice + timeline + keptSummary).trimEnd();

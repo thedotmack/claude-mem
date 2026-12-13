@@ -18,7 +18,7 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qualification.js';
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchCoverage, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
-import { epochMs } from '../../ui/epoch-ms.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { formatDate, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
@@ -385,7 +385,7 @@ export class SearchManager {
     scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean }
   ): Promise<SearchResults> {
     const limit = options.limit || SEARCH_CONSTANTS.DEFAULT_LIMIT;
-    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
+    const readEpoch = epochMs;
     const byDate = (a: { id: number; created_at_epoch: number }, b: { id: number; created_at_epoch: number }) =>
       dateOrder === 'date_desc'
         ? readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id

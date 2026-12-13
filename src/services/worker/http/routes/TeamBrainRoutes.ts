@@ -11,10 +11,13 @@ import {
   formatTeamBrief,
   searchTeamBrain,
   teamBrainConnection,
-  type TeamBrainConnection,
+  TEAM_BRIEF_HEADER,
+  TEAM_BRIEF_SCOPED,
+  TEAM_ID_HEADER,
   type TeamBrainFailure,
   type TeamBrainSettings,
 } from '../../../../shared/teambrain.js';
+import { acknowledgeTeamViewer, sameTeamViewer, TEAM_VIEWER_HEADER } from './teambrain-viewer.js';
 import { workViewLoopbackOnly } from './WorkViewRoutes.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 
@@ -52,6 +55,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   constructor(
     private readSettings: () => Partial<TeamBrainSettings>,
     private upstreamTimeoutMs: number = TEAMBRAIN_PROXY_TIMEOUT_MS,
+    private readDiskSettings?: () => Partial<TeamBrainSettings>,
   ) {
     super();
   }
@@ -60,48 +64,134 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     app.get('/api/teambrain/status', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleStatus.bind(this));
     app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
+    app.get('/api/teambrain/brief/scoped', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleScopedBrief.bind(this));
     app.get('/api/teambrain/brief', requireTeamBrainOrigin, this.handleBrief.bind(this));
     // The origin check runs before validation, so a foreign page gets 403, not 400.
     app.post('/api/teambrain/search', requireTeamBrainOrigin, validateBody(teamSearchSchema), this.handleSearch.bind(this));
   }
 
-  private handleStatus = this.wrapHandler(async (_req: Request, res: Response): Promise<void> => {
+  // Resolve exactly one connection for the upstream call. Re-read only to
+  // decide whether its result may still be returned to the requesting app.
+  private beginRead(req: Request, res: Response, status = false) {
     res.setHeader('Cache-Control', 'no-store');
+    const deny = () => {
+      res.status(403).json({ error: 'TeamBrain account could not be verified.' });
+      return null;
+    };
+    const value = req.get(TEAM_VIEWER_HEADER);
     const connection = teamBrainConnection(this.readSettings());
-    if (!connection) { res.json({ configured: false, teams: [], startUrl: 'https://cmem.ai/teambrain/start' }); return; }
-    const result = await fetchTeamBrainStatus(connection, this.upstreamTimeoutMs);
-    if (!result.ok) { this.sendUpstreamFailure(res, 'status', result); return; }
+    if (!connection) {
+      if (value !== undefined) return deny();
+      if (status) res.json({ configured: false, teams: [], startUrl: 'https://cmem.ai/teambrain/start' });
+      else this.notConfigured(res);
+      return null;
+    }
+    const reply = value === undefined ? null : acknowledgeTeamViewer(value, connection);
+    if (value !== undefined && !reply) return deny();
+    const requested = reply ? req.get(TEAM_BRIEF_HEADER) : undefined;
+    if (requested !== undefined && requested !== TEAM_BRIEF_SCOPED) return deny();
+    // Older app versions send no proof. A configured on-disk account
+    // must agree with the worker before returning any of its private data.
+    // An env-only CLI installation still has no persisted viewer.
+    const diskViewer = () => {
+      if (reply || !this.readDiskSettings) return null;
+      const saved = teamBrainConnection(this.readDiskSettings());
+      // An installation may keep its URL on disk and its credentials
+      // entirely in the service environment (e.g. an MCP-only install).
+      if (saved && !saved.syncUserId && !saved.syncToken) return null;
+      return saved;
+    };
+    const disk = diskViewer();
+    if (disk && !sameTeamViewer(connection, disk)) return deny();
+    return {
+      connection,
+      bound: reply !== null,
+      scoped: requested === TEAM_BRIEF_SCOPED,
+      finish: (success: boolean) => {
+        const current = teamBrainConnection(this.readSettings());
+        const latest = diskViewer();
+        if (!sameTeamViewer(connection, current) || connection.teamId !== current?.teamId ||
+            (disk ? !sameTeamViewer(disk, latest) : latest !== null)) {
+          deny();
+          return false;
+        }
+        if (success && reply) res.setHeader(TEAM_VIEWER_HEADER, reply);
+        return true;
+      },
+    };
+  }
+
+  private handleStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const read = this.beginRead(req, res, true);
+    if (!read) return;
+    const { connection } = read;
+    const result = await fetchTeamBrainStatus(connection, this.upstreamTimeoutMs, read.bound);
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) { this.sendUpstreamFailure(res, 'status', result, read.bound); return; }
     const appUrl = new URL('/teambrain/app', connection.teambrainUrl).href;
-    res.json({ configured: true, selectedTeamId: connection.teamId, teams: result.value, appUrl });
+    if (result.scopedBrief) res.setHeader(TEAM_BRIEF_HEADER, TEAM_BRIEF_SCOPED);
+    res.json({ configured: true, selectedTeamId: connection.teamId, teams: result.value, appUrl,
+      scopedBrief: !read.bound || result.scopedBrief === true });
   });
 
   private handleBoard = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    res.setHeader('Cache-Control', 'no-store');
-    const teamId = BaseRouteHandler.firstString(req.query.team_id)?.trim();
+    const teamId = typeof req.query.team_id === 'string' ? req.query.team_id.trim() : undefined;
     if (!teamId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(teamId)) {
       this.badRequest(res, 'A valid team_id is required.'); return;
     }
-    const connection = this.connectionOrRefuse(res);
-    if (!connection) return;
-    const result = await fetchTeamBrainBoard(connection, teamId, this.upstreamTimeoutMs);
-    if (!result.ok) { this.sendUpstreamFailure(res, 'board', result); return; }
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    // The host echoes its own lowercase ID and the reply is matched against it, so
+    // ask in lowercase (Swift's UUID.uuidString is uppercase). Echo it as requested.
+    const result = await fetchTeamBrainBoard(read.connection, teamId.toLowerCase(), this.upstreamTimeoutMs, read.scoped);
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) { this.sendUpstreamFailure(res, 'board', result, read.bound); return; }
+    if (read.scoped) res.setHeader(TEAM_ID_HEADER, teamId);
     res.json({ teamId, ...result.value });
   });
 
   private handleMemories = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    res.setHeader('Cache-Control', 'no-store');
     const query = new URLSearchParams();
     for (const key of ['team_id', 'author', 'project', 'query', 'id', 'before']) {
-      const value = BaseRouteHandler.firstString(req.query[key]);
+      const value = req.query[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'string') {
+        this.badRequest(res, 'Expected one value per memory filter.'); return;
+      }
       if (value) query.set(key, value);
     }
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.get('team_id') ?? '')) {
+    const teamId = query.get('team_id');
+    if (!teamId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(teamId)) {
       this.badRequest(res, 'A valid team_id is required.'); return;
     }
-    const connection = this.connectionOrRefuse(res);
-    if (!connection) return;
-    const result = await fetchTeamBrainMemories(connection, query, this.upstreamTimeoutMs);
-    if (!result.ok) { this.sendUpstreamFailure(res, 'memories', result); return; }
+    query.set('team_id', teamId.toLowerCase()); // as in handleBoard
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const result = await fetchTeamBrainMemories(read.connection, query, this.upstreamTimeoutMs, read.scoped);
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) {
+      // A previously visible source can be withdrawn. Preserve the denial so
+      // the client clears its cached detail, without relaying any upstream text.
+      if (query.has('id') && result.status === 404) {
+        res.status(404).json({ error: 'Shared memory not found.' }); return;
+      }
+      this.sendUpstreamFailure(res, 'memories', result, read.bound); return;
+    }
+    if (read.scoped) res.setHeader(TEAM_ID_HEADER, teamId);
+    res.json(result.value);
+  });
+
+  private handleScopedBrief = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const { team_id: rawTeamId, project } = req.query;
+    if (typeof rawTeamId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawTeamId)
+        || typeof project !== 'string' || !project.trim() || project.trim().length > 200) {
+      this.badRequest(res, 'One valid team_id and one project are required.'); return;
+    }
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const result = await fetchTeamBrief(read.connection, project.trim(), this.upstreamTimeoutMs, rawTeamId.toLowerCase(), read.bound);
+    if (!read.finish(result.ok)) return;
+    if (!result.ok) { this.sendUpstreamFailure(res, 'scoped brief', result, read.bound); return; }
     res.json(result.value);
   });
 
@@ -111,12 +201,12 @@ export class TeamBrainRoutes extends BaseRouteHandler {
       this.badRequest(res, 'project is required');
       return;
     }
-    const connection = this.connectionOrRefuse(res);
-    if (!connection) return;
-
-    const result = await fetchTeamBrief(connection, project, this.upstreamTimeoutMs);
+    const read = this.beginRead(req, res);
+    if (!read) return;
+    const result = await fetchTeamBrief(read.connection, project, this.upstreamTimeoutMs);
+    if (!read.finish(result.ok)) return;
     if (!result.ok) {
-      this.sendUpstreamFailure(res, 'brief', result);
+      this.sendUpstreamFailure(res, 'brief', result, read.bound);
       return;
     }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -125,8 +215,8 @@ export class TeamBrainRoutes extends BaseRouteHandler {
 
   private handleSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const { query, limit } = req.body as z.infer<typeof teamSearchSchema>;
-    const connection = this.connectionOrRefuse(res);
-    if (!connection) return;
+    const connection = teamBrainConnection(this.readSettings());
+    if (!connection) { this.notConfigured(res); return; }
 
     const result = await searchTeamBrain(connection, query, limit, this.upstreamTimeoutMs);
     if (!result.ok) {
@@ -137,24 +227,26 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     res.send(result.value.text || `TeamBrain found nothing your team shared for "${query}".`);
   });
 
-  private connectionOrRefuse(res: Response): TeamBrainConnection | null {
-    const connection = teamBrainConnection(this.readSettings());
-    if (!connection) {
-      res.status(409).json({
-        error: 'TeamBrain is not set up on this install.',
-        fix: 'Join a team: npx claude-mem teambrain join <invite-link> (or start one: npx claude-mem teambrain start)',
-      });
-    }
-    return connection;
+  private notConfigured(res: Response): void {
+    res.status(409).json({
+      error: 'TeamBrain is not set up on this install.',
+      fix: 'Join a team: npx claude-mem teambrain join <invite-link> (or start one: npx claude-mem teambrain start)',
+    });
   }
 
-  /** 504 for a timeout, 404 for no team, 502 for anything else the upstream did. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'search' | 'status' | 'board' | 'memories', failure: TeamBrainFailure): void {
+  /** Native readers must see denials, even on a single-team brief. Preserve headerless tool behavior. */
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'scoped brief' | 'search' | 'status' | 'board' | 'memories', failure: TeamBrainFailure, bound = false): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
+    if (failure.kind === 'scope_mismatch') {
+      res.status(bound ? 403 : 502).json({ error: failure.reason });
+      return;
+    }
+    const preserveDenial = ['status', 'board', 'memories', 'scoped brief'].includes(what)
+      || (what === 'brief' && bound);
     const status = failure.kind === 'timeout' ? 504 : failure.kind === 'not_a_member' ? 404
-      : failure.kind === 'refused' && ['status', 'board', 'memories'].includes(what) ? (failure.status ?? 403) : 502;
+      : failure.kind === 'refused' && preserveDenial ? (failure.status ?? 403) : 502;
     res.status(status).json({
-      error: `TeamBrain ${what} unavailable: ${failure.reason}`,
+      error: bound ? `TeamBrain ${what} unavailable.` : `TeamBrain ${what} unavailable: ${failure.reason}`,
       ...(failure.kind === 'not_a_member' || failure.kind === 'no_credentials'
         ? { fix: 'Join a team: npx claude-mem teambrain join <invite-link>' }
         : {}),

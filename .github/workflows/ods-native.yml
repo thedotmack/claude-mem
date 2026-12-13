@@ -2,10 +2,10 @@ name: Native ODS integration
 
 on:
   pull_request:
-    paths: ['ods/**', 'plugin/scripts/worker-service.cjs', '.github/workflows/ods-native.yml']
+    paths: ['ods/**', 'plugin/scripts/worker-service.cjs', 'plugin/scripts/worker-dependencies.cjs', '.github/workflows/ods-native.yml']
   push:
     branches: [main]
-    paths: ['ods/**', 'plugin/scripts/worker-service.cjs', '.github/workflows/ods-native.yml']
+    paths: ['ods/**', 'plugin/scripts/worker-service.cjs', 'plugin/scripts/worker-dependencies.cjs', '.github/workflows/ods-native.yml']
 
 permissions:
   contents: read

@@ -659,7 +659,7 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallAtomCode } = await import('../../services/integrations/AtomCodeHooksInstaller.js');
       return uninstallAtomCode();
     }},
-    { label: 'OMP hooks', fn: async () => {
+    { label: 'OMP hooks + MCP', fn: async () => {
       const { uninstallOmpHooks } = await import('../../services/integrations/OmpHooksInstaller.js');
       return uninstallOmpHooks();
     }},

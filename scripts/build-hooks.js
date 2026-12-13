@@ -141,6 +141,47 @@ const EMBEDDING_HOST = {
 
 const VECTOR_RUNTIME_EXTERNALS = ['@huggingface/transformers', 'onnxruntime-node'];
 
+// Keep these large dependencies in a sibling bundle so cached plugins can
+// load the worker before the host has installed plugin/node_modules, while
+// shrinking worker-service.cjs rebuild diffs.
+const WORKER_DEPENDENCIES = [
+  '@anthropic-ai/claude-agent-sdk',
+  '@modelcontextprotocol/sdk/client/index.js',
+  '@modelcontextprotocol/sdk/client/stdio.js',
+  'express',
+  'posthog-node',
+  'zod',
+];
+
+function workerDependenciesPlugin() {
+  return {
+    name: 'worker-dependencies',
+    setup(builder) {
+      builder.onResolve({ filter: /^[^./]/ }, ({ path: name }) => (
+        WORKER_DEPENDENCIES.includes(name) ? { path: name, namespace: 'worker-dependencies' } : undefined
+      ));
+      builder.onResolve({ filter: /^\.\/worker-dependencies\.cjs$/, namespace: 'worker-dependencies' }, ({ path }) => ({
+        path,
+        external: true,
+      }));
+      builder.onLoad({ filter: /.*/, namespace: 'worker-dependencies' }, ({ path: name }) => ({
+        contents: `module.exports = require("./worker-dependencies.cjs")[${JSON.stringify(name)}];`,
+      }));
+    },
+  };
+}
+
+function workerDependenciesEntry() {
+  const imports = WORKER_DEPENDENCIES.map((name, i) => {
+    // Express exports its callable function as module.exports. Keep that
+    // shape when the worker imports its default export or Router.
+    const binding = name === 'express' ? `dep${i}` : `* as dep${i}`;
+    return `import ${binding} from ${JSON.stringify(name)};`;
+  });
+  const entries = WORKER_DEPENDENCIES.map((name, i) => `${JSON.stringify(name)}: dep${i}`);
+  return `${imports.join('\n')}\nmodule.exports = { ${entries.join(', ')} };`;
+}
+
 const TRANSCRIPT_WATCHER = {
   name: 'transcript-watcher',
   source: 'src/services/transcripts/transcript-watcher-entry.ts'
@@ -676,17 +717,44 @@ async function buildHooks() {
     const workerLocationOptions = {
       define: { ...DIRNAME_DEFINE, 'import.meta.url': '__IMPORT_META_URL__' },
       banner: {
-        js: [...DIRNAME_BANNER, 'var __IMPORT_META_URL__ = require("node:url").pathToFileURL(__CM_FILENAME__).href;'].join('\n'),
+        js: [
+          ...DIRNAME_BANNER,
+          'var __IMPORT_META_URL__ = require("node:url").pathToFileURL(__CM_FILENAME__).href;',
+        ].join('\n'),
       },
     };
     await build({
+      stdin: { contents: workerDependenciesEntry(), resolveDir: process.cwd(), sourcefile: 'worker-dependencies.js' },
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: `${hooksDir}/worker-dependencies.cjs`,
+      // `zod/v4` (imported by @modelcontextprotocol/sdk) is a pure `export *`
+      // re-export of Zod's code. When Zod is wrapped in lazy initializers,
+      // esbuild emits no initializer call through that re-export, so the SDK's
+      // top-level `z.custom()` ran before Zod's classes existed and the worker
+      // crashed on load. One Zod entry point gets initialized correctly, and the
+      // SDK shares it with the worker's schemas. The self-contained bundle test
+      // (tests/infrastructure/worker-bundle-self-contained.test.ts) guards this.
+      alias: { 'zod/v4': 'zod' },
+      external: POSTHOG_OPTIONAL_IMPORTS,
+      minify: true,
+      ...SOURCEMAP_OPTS,
+      ...workerLocationOptions,
+    });
+    assertBundleIntegrity(`${hooksDir}/worker-dependencies.cjs`);
+
+    await build({
       entryPoints: [WORKER_SERVICE.source],
-      plugins: [deepSearchBuildPlugin()],
+      plugins: [deepSearchBuildPlugin(), workerDependenciesPlugin()],
       bundle: true,
       platform: 'node',
       target: 'node18',
       format: 'cjs',
       outfile: `${hooksDir}/${WORKER_SERVICE.name}.cjs`,
+      // Same alias as worker-dependencies.cjs above, so a `zod/v4` import here
+      // resolves to the shared copy too.
       alias: { 'zod/v4': 'zod' },
       minify: true,
       ...SOURCEMAP_OPTS,
@@ -1389,6 +1457,8 @@ async function buildHooks() {
       'plugin/scripts/work-view-read-worker.cjs.map',
       'plugin/scripts/embedding-host.cjs',
       'plugin/scripts/embedding-host.cjs.map',
+      'plugin/scripts/worker-dependencies.cjs',
+      'plugin/scripts/worker-dependencies.cjs.map',
       'plugin/sqlite/SessionStore.js',
       'plugin/sqlite/observations/files.js',
       'plugin/.claude-plugin/plugin.json',

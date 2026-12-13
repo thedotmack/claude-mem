@@ -71,7 +71,7 @@ describe('SearchRoutes platform-source headers', () => {
     const searchObservations = mock(async () => ({ route: 'observations' }));
     const getRecentContext = mock(async () => ({ route: 'recent-context' }));
     const getTimelineByQuery = mock(async () => ({ route: 'timeline-by-query' }));
-    const findByFile = mock(async () => ({ observations: [], sessions: [], usedChroma: false }));
+    const findByFile = mock(async () => ({ observations: [], sessions: [], usedVector: false }));
 
     const routes = new SearchRoutes({
       search,

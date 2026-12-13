@@ -71,14 +71,26 @@ function unwrapAgyMcpCall(toolName: string | undefined, toolInput: unknown): { t
   return { toolName: `mcp__${server.trim()}__${tool.trim()}`, toolInput: args ?? {} };
 }
 
-// agy sends no tool-call id. Its stepIdx is shared by a step's PreToolUse and
+// agy 1.4.9 sends no tool-call id; stepIdx is shared by a step's PreToolUse and
 // PostToolUse and keeps counting across the turns of a conversation, so
 // conversation + step names one tool call: a replayed hook updates the same
-// tool_uses row instead of being skipped for lack of an id.
-function agyToolUseId(conversationId: unknown, stepIdx: unknown): string | undefined {
+// tool_uses row instead of being skipped for lack of an id. agy 1.5+ also sends
+// `toolCall.id`, used as a fallback when stepIdx is absent.
+function agyToolUseId(conversationId: unknown, stepIdx: unknown, toolCallId?: unknown): string | undefined {
   if (typeof conversationId !== 'string' || !conversationId) return undefined;
-  if (typeof stepIdx !== 'number' || !Number.isInteger(stepIdx) || stepIdx < 0) return undefined;
-  return `${conversationId}-step-${stepIdx}`;
+  if (typeof stepIdx === 'number' && Number.isInteger(stepIdx) && stepIdx >= 0) {
+    return `${conversationId}-step-${stepIdx}`;
+  }
+  if (typeof toolCallId === 'string' && toolCallId.trim()) {
+    return `${conversationId}-${toolCallId.trim()}`;
+  }
+  return undefined;
+}
+
+function hasNonEmptyToolResult(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim().length > 0;
+  return true;
 }
 
 // Files named by the tool calls of an agy transcript PLANNER_RESPONSE that
@@ -187,7 +199,7 @@ export function resolveAntigravityPreInvocation(
 // apart:
 //   - SessionStart   : { conversationId, workspacePaths, transcriptPath,
 //                        artifactDirectoryPath, modelName }
-//   - PostToolUse    : { ..., toolCall, error? }            (error only on failure)
+//   - PostToolUse    : { ..., toolCall, error?, result? }   (agy 1.5+ adds result & toolCall.id)
 //   - Pre/PostInvocation : { ..., invocationNum, initialNumSteps } (no toolCall)
 //   - Stop           : { ..., terminationReason }
 // PreToolUse is never registered (#5078), so a toolCall payload is a PostToolUse.
@@ -224,7 +236,7 @@ export const antigravityCliAdapter: PlatformAdapter = {
     if (mcpCall) ({ toolName, toolInput } = mcpCall);
     toolInput = normalizeAgyToolInput(toolName, toolInput, cwd);
     let toolResponse: unknown = r.tool_response;
-    const toolUseId = hasToolCall ? agyToolUseId(r.conversationId, r.stepIdx) : undefined;
+    const toolUseId = hasToolCall ? agyToolUseId(r.conversationId, r.stepIdx, r.toolCall?.id) : undefined;
 
     // Antigravity puts the user's prompt in the transcript's USER_INPUT node
     // (and may also include `lastUserInput` on stdin). Pull it (unwrapped) for
@@ -249,12 +261,23 @@ export const antigravityCliAdapter: PlatformAdapter = {
       toolResponse = response ? { response } : undefined;
     }
 
-    if (hasToolCall && toolName && !toolResponse) {
-      // PostToolUse, the only tool event claude-mem registers (#5078). agy
-      // sends `error` only when the tool failed.
-      toolResponse = typeof r.error === 'string' && r.error
-        ? { is_error: true, error: r.error }
-        : { status: 'completed' };
+    if (hasToolCall && toolName && toolResponse === undefined) {
+      // PostToolUse, the only tool event claude-mem registers (#5078).
+      // agy 1.4.9 omits `result` and only populates `error` on tool failures;
+      // agy 1.5+ sends `result` (including non-zero shell exits where `error`
+      // is empty). Preserve `result` when non-empty and fall back to
+      // `{ status: 'completed' }` when neither error nor output is present.
+      const hasError = typeof r.error === 'string' && r.error.length > 0;
+      const hasResult = hasNonEmptyToolResult(r.result);
+      if (hasError) {
+        toolResponse = hasResult
+          ? { is_error: true, error: r.error, result: r.result }
+          : { is_error: true, error: r.error };
+      } else if (hasResult) {
+        toolResponse = r.result;
+      } else {
+        toolResponse = { status: 'completed' };
+      }
     }
 
     return {

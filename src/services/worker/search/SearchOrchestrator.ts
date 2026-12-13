@@ -179,7 +179,7 @@ export class SearchOrchestrator {
 
     // Cloud Sync may change a row while the query is being embedded, so the
     // current row has to pass the same filters again.
-    const readEpoch = viewerSearch ? epochMs : (epoch: number) => epoch;
+    const readEpoch = epochMs;
     const { start, end } = dateRange ?? {};
     const startEpoch = start != null && start !== '' ? resolveDateBound(start, 'start') : undefined;
     const endEpoch = end != null && end !== '' ? resolveDateBound(end, 'end') : undefined;
@@ -370,7 +370,7 @@ export class SearchOrchestrator {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
+    const readEpoch = epochMs;
     const emptyCategories = requestedCategories
       .filter(category => vectorResult.results[category].length === 0);
     const refillCategories = requestedCategories.filter(category =>

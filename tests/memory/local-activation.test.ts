@@ -15,6 +15,7 @@ function fixture() {
   const write = (file: string, content: string) => { mkdirSync(path.dirname(file), {recursive: true}); writeFileSync(file, content); };
   for (const folder of [source, ...targets]) {
     write(path.join(folder, '.claude-plugin/plugin.json'), JSON.stringify({name: 'claude-mem', version: '13.34.2'}));
+    write(path.join(folder, 'scripts/worker-dependencies.cjs'), folder === source ? 'new worker-dependencies' : 'old worker-dependencies');
     write(path.join(folder, 'scripts/worker-service.cjs'), folder === source ? 'claude-mem-retrieved-data sourceFingerprint' : 'old worker');
     write(path.join(folder, 'scripts/mcp-server.cjs'), folder === source ? 'dumb_search save_memory' : 'old mcp');
     for (const file of ['hooks/hooks.json','hooks/codex-hooks.json','skills/mem-search/SKILL.md']) write(path.join(folder, file), folder === source ? 'new instructions' : 'old instructions');
@@ -38,13 +39,15 @@ describe('reversible local activation', () => {
   it('boots the worker from an older cache and removes the new bundles on rollback', () => {
     const f = fixture();
     const [marketplace, cache] = f.targets;
-    const siblings = ['embedding-host.cjs'];
+    const siblings = ['worker-dependencies.cjs', 'embedding-host.cjs'];
     const shipped = path.resolve(import.meta.dir, '../../plugin/scripts');
     for (const name of ['worker-service.cjs', ...siblings]) {
       copyFileSync(path.join(shipped, name), path.join(f.source, 'scripts', name));
     }
     const existingHost = path.join(marketplace, 'scripts/embedding-host.cjs');
     writeFileSync(existingHost, 'previous embedding host');
+    // A cache from before the split has no worker-dependencies bundle.
+    rmSync(path.join(cache, 'scripts/worker-dependencies.cjs'));
     for (const name of siblings) expect(existsSync(path.join(cache, 'scripts', name))).toBe(false);
 
     const apply = f.run('--apply');

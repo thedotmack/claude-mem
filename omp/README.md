@@ -18,6 +18,7 @@ OMP-side plugin or modification is required.
 | `tool_result` | `POST /api/sessions/observations` | `POST /v1/events` | Record each tool call after its prompt (fire-and-forget; never posts an init) |
 | `context` | `GET /api/context/inject` | `POST /v1/context` | Inject memory from past sessions into the prompt (60s cache) |
 | `session_switch` / `session_branch` | `POST /api/sessions/summarize` | `POST /v1/events` + `POST /v1/sessions/:id/end` | Finalize the previous session after its prompts and observations, then mint a new id |
+| `session_clear` | — | — | Drop cached injected context and active turn rules in place after `/clear` (keeps session id) |
 | `session_shutdown` | `POST /api/sessions/summarize` | `POST /v1/events` + `POST /v1/sessions/:id/end` | Finalize the session summary |
 
 Behavioral notes (matching the OpenClaw adapter's conventions):
@@ -28,7 +29,7 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   that is already open keeps it.
 - All POSTs are fire-and-forget detached chains; the hook never blocks tool
   dispatch (the extension runner's 30s handler cap is never approached).
-- `memory_*` tool results are skipped to avoid recursion.
+- `memory_*` and claude-mem MCP tool results (`mcp__claude-mem_*`, `mcp__mcp-search_*`) are skipped to avoid recursion.
 - `tool_response` is capped at 1000 characters; `tool_input` is passed raw.
 - Every worker request times out after 5s, so a hung worker cannot stall the
   `context` handler that OMP awaits before each model call.
@@ -91,17 +92,18 @@ Requires a running claude-mem worker (installed via `npx claude-mem install`).
 npx claude-mem install --ide omp
 ```
 
-This copies `omp/hooks/claude-mem.ts` to `~/.omp/agent/hooks/pre/claude-mem.ts`,
-where OMP auto-discovers it for every session. No restart of OMP is needed —
-the hook loads at the next session start.
+This copies `omp/hooks/claude-mem.ts` to `~/.omp/agent/hooks/pre/claude-mem.ts`
+and registers the `claude-mem` stdio MCP server in `~/.omp/agent/mcp.json`
+(for `search`, `timeline`, `get_observations`, `smart_outline`, etc.), where OMP
+auto-discovers both at the next session start.
 
 Install and uninstall follow OMP's active profile: `OMP_PROFILE` takes precedence
 over the legacy `PI_PROFILE`, and a named profile uses
-`~/.omp/profiles/<name>/agent/hooks/pre/claude-mem.ts`. `PI_CONFIG_DIR` changes the
-`.omp` config directory name. In the default profile, `PI_CODING_AGENT_DIR` can
-override the agent directory. Run install and uninstall with the same profile
-environment used to start OMP; an explicitly empty or `default` `OMP_PROFILE`
-selects the default profile.
+`~/.omp/profiles/<name>/agent/{hooks/pre/claude-mem.ts,mcp.json}`. `PI_CONFIG_DIR`
+changes the `.omp` config directory name. In the default profile,
+`PI_CODING_AGENT_DIR` can override the agent directory. Run install and uninstall
+with the same profile environment used to start OMP; an explicitly empty or
+`default` `OMP_PROFILE` selects the default profile.
 
 Manual install (no claude-mem CLI):
 

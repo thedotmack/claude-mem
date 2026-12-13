@@ -189,7 +189,8 @@ describe('file search paginates across semantic ranking before metadata fallback
 
     const page1 = await orchestrator.findByFile('src/file.ts', {
       project: 'project',
-      dateRange: { start: 1200, end: 5000 },
+      // The fixture stores legacy seconds; API date bounds are milliseconds.
+      dateRange: { start: 1_200_000, end: 5_000_000 },
       hasToolError: true,
       limit: 2,
       offset: 0,

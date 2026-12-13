@@ -21,6 +21,7 @@ import {
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
 import { asMs } from '../telemetry/common.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import {
   applySqliteConnectionPragmas,
   assertSchemaWriterCompatible,
@@ -429,7 +430,8 @@ export class SessionSearch {
 
     if (filters.dateRange) {
       const { start, end } = filters.dateRange;
-      const epoch = filters.viewerSearch ? asMs(`${tableAlias}.created_at_epoch`) : `${tableAlias}.created_at_epoch`;
+      // Imported seconds rows must use the same date window as their millisecond peers.
+      const epoch = asMs(`${tableAlias}.created_at_epoch`);
       if (start != null && start !== '') {
         conditions.push(`${epoch} >= ?`);
         params.push(resolveDateBound(start, 'start'));
@@ -772,7 +774,7 @@ export class SessionSearch {
   private buildOrderClause(
     orderBy: SearchOptions['orderBy'] = 'relevance', hasFTS = true, ftsTable = 'observations_fts', viewerEpoch?: string,
   ): string {
-    const epoch = viewerEpoch ?? 'o.created_at_epoch';
+    const epoch = viewerEpoch ?? asMs('o.created_at_epoch');
     const tieBreaker = viewerEpoch ? ', o.id DESC' : '';
     switch (orderBy) {
       case 'relevance':
@@ -842,7 +844,7 @@ export class SessionSearch {
       `${weight} * COALESCE(${alias}.${column} LIKE term.value ESCAPE '\\', 0)`,
     ).join(' + ');
     return {
-      sql: `ORDER BY (SELECT SUM(${score}) FROM json_each(?) term) DESC, ${alias}.created_at_epoch DESC, ${alias}.id DESC`,
+      sql: `ORDER BY (SELECT SUM(${score}) FROM json_each(?) term) DESC, ${asMs(`${alias}.created_at_epoch`)} DESC, ${alias}.id DESC`,
       params: [JSON.stringify(terms)],
     };
   }
@@ -886,7 +888,7 @@ export class SessionSearch {
     delete filterOptions.concepts;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filterOptions, filterParams, 's');
-    const epoch = filters.viewerSearch ? asMs('s.created_at_epoch') : 's.created_at_epoch';
+    const epoch = asMs('s.created_at_epoch');
     const orderClause = orderBy === 'date_asc'
       ? `ORDER BY ${epoch} ASC, s.id ASC`
       : `ORDER BY ${epoch} DESC, s.id DESC`;
@@ -995,7 +997,7 @@ export class SessionSearch {
     const params: any[] = [];
     const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
     const { viewerSearch = false } = filters;
-    const epoch = viewerSearch ? asMs('s.created_at_epoch') : 's.created_at_epoch';
+    const epoch = asMs('s.created_at_epoch');
 
     if (!query) {
       const filterOptions = { ...filters };
@@ -1348,11 +1350,11 @@ export class SessionSearch {
     if (options.dateRange) {
       const { start, end } = options.dateRange;
       if (start != null && start !== '') {
-        baseConditions.push('s.created_at_epoch >= ?');
+        baseConditions.push(`${asMs('s.created_at_epoch')} >= ?`);
         sessionParams.push(resolveDateBound(start, 'start'));
       }
       if (end != null && end !== '') {
-        baseConditions.push('s.created_at_epoch <= ?');
+        baseConditions.push(`${asMs('s.created_at_epoch')} <= ?`);
         sessionParams.push(resolveDateBound(end, 'end'));
       }
     }
@@ -1364,7 +1366,7 @@ export class SessionSearch {
       SELECT s.*, s.discovery_tokens
       FROM session_summaries s
       WHERE ${baseConditions.join(' AND ')}
-      ORDER BY s.created_at_epoch ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
+      ORDER BY ${asMs('s.created_at_epoch')} ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}, s.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
       ${paginationSql}
     `;
 
@@ -1407,7 +1409,7 @@ export class SessionSearch {
   }
 
   private promptFilterConditions(filters: VectorScopeFilters, params: any[]): string[] {
-    const epoch = filters.viewerSearch ? asMs('up.created_at_epoch') : 'up.created_at_epoch';
+    const epoch = asMs('up.created_at_epoch');
     const conditions: string[] = [];
     if (filters.recordId !== undefined) {
       conditions.push('up.id = ?');
@@ -1444,7 +1446,7 @@ export class SessionSearch {
     const params: any[] = [];
     const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
     const { viewerSearch = false } = filters;
-    const epoch = viewerSearch ? asMs('up.created_at_epoch') : 'up.created_at_epoch';
+    const epoch = asMs('up.created_at_epoch');
     const orderClause = orderBy === 'date_asc'
       ? `ORDER BY ${epoch} ASC, up.id ASC`
       : `ORDER BY ${epoch} DESC, up.id DESC`;
@@ -1553,7 +1555,7 @@ export class SessionSearch {
           const tf = row[`c${i}`] / termLengths[i];
           return sum + idf![i] * tf * (k1 + 1) / (tf + norm);
         }, 0);
-        ranked.push({ id: row.id, createdAt: row.created_at_epoch, score });
+        ranked.push({ id: row.id, createdAt: epochMs(row.created_at_epoch), score });
         if (ranked.length >= keep * 2) {
           ranked.sort(compare);
           ranked.length = keep;
