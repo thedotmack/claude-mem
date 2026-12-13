@@ -93,6 +93,148 @@ describe('local TeamBrain workspace reads', () => {
   const routes = ['status', 'board?team_id=' + teamId, 'memories?team_id=' + teamId,
     'memories?team_id=' + teamId + '&id=17', 'brief?project=pilot', 'brief/scoped?team_id=' + teamId + '&project=pilot'];
 
+  const scoped = { 'X-CMEM-Team-Brief': 'scoped-v1' };
+  const echo = { 'X-CMEM-Team-Id': teamId };
+  const otherId = '22222222-2222-4222-8222-222222222222';
+  const detail = { id: '17', author: 'A', project: 'Pilot', title: 'Private update', observedAt: '2026-12-10T21:54:48Z' };
+  const reads = [
+    ['board', 'board?team_id=' + teamId, board],
+    ['memories', 'memories?team_id=' + teamId, { scopes: [], memories: [detail], next: null }],
+    ['memories', 'memories?team_id=' + teamId + '&id=17', detail],
+  ] as const;
+
+  async function expectUnverified(response: Response, status = 403) {
+    expect(response.status).toBe(status);
+    expect(response.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+    expect(response.headers.has('X-CMEM-Team-Id')).toBe(false);
+    expect(response.headers.has('X-CMEM-Team-Brief')).toBe(false);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ error: 'TeamBrain workspace could not be verified.' });
+  }
+
+  it('advertises only the exact hosted capability to the bound viewer and never caches it', async () => {
+    const url = workerUrl + '/api/teambrain/status';
+    const { headers, ack } = proof();
+    for (const value of ['scoped-v1', undefined, 'scoped-v2', 'scoped-v1, scoped-v1']) {
+      upstream.state.status = { body: { teams: upstream.state.teams, scopedBrief: true },
+        headers: value ? { 'X-CMEM-Team-Brief': value } : {} };
+      const response = await fetch(url, { headers });
+      if (value !== undefined && value !== 'scoped-v1') {
+        await expectUnverified(response);
+      } else {
+        expect(response.headers.get(TEAM_VIEWER_HEADER)).toBe(ack);
+        expect(response.headers.get('X-CMEM-Team-Brief')).toBe(value ?? null);
+        expect((await response.json()).scopedBrief).toBe(value === 'scoped-v1');
+      }
+      const legacy = await fetch(url);
+      expect(legacy.headers.has('X-CMEM-Team-Brief')).toBe(false);
+      expect((await legacy.json()).scopedBrief).toBe(true);
+    }
+  });
+
+  it('never widens malformed project scope or infers a sharing preference on a bound read', async () => {
+    const { headers } = proof();
+    const url = workerUrl + '/api/teambrain/status';
+    const team = upstream.state.teams[0];
+    for (const change of [{ projects: undefined }, { projects: 'all' }, { projects: ['ok', 9] },
+      { projects: [' '] }, { broadcasting: undefined }, { broadcasting: 0 }]) {
+      upstream.state.status = { body: { teams: [{ ...team, ...change }] } };
+      await expectUnverified(await fetch(url, { headers }));
+    }
+    for (const projects of [null, [], ['one']]) {
+      upstream.state.status = { body: { teams: [{ ...team, projects }] } };
+      const response = await fetch(url, { headers });
+      expect(response.status).toBe(200);
+      expect((await response.json()).teams[0].projects).toEqual(projects);
+    }
+  });
+
+  it('requires a hosted team header on scoped bound reads, never trusting a body or a previous success', async () => {
+    const { headers, ack } = proof();
+    for (const [route, path, body] of reads) {
+      const url = workerUrl + '/api/teambrain/' + path;
+      upstream.state[route] = { body, headers: echo };
+      const good = await fetch(url, { headers: { ...headers, ...scoped } });
+      expect(good.status).toBe(200);
+      expect(good.headers.get(TEAM_VIEWER_HEADER)).toBe(ack);
+      expect(good.headers.get('X-CMEM-Team-Id')).toBe(teamId);
+      expect(await good.json()).toEqual(route === 'board' ? { teamId, ...body } : body);
+      upstream.state[route] = { body: { ...body, teamId } };
+      await expectUnverified(await fetch(url, { headers: { ...headers, ...scoped } }));
+      for (const legacy of [headers, scoped, {}]) {
+        const response = await fetch(url, { headers: legacy });
+        expect(response.status).toBe(200);
+        expect(response.headers.has('X-CMEM-Team-Id')).toBe(false);
+      }
+    }
+  });
+
+  it('rejects contradictory or malformed team echoes even on legacy reads', async () => {
+    const { headers } = proof();
+    for (const [route, path, body] of reads) {
+      const url = workerUrl + '/api/teambrain/' + path;
+      for (const reply of [
+        { body: { ...body, teamId }, headers: { 'X-CMEM-Team-Id': otherId } },
+        { body, headers: { 'X-CMEM-Team-Id': teamId + ', ' + teamId } },
+        { body: { ...body, teamId: otherId }, headers: echo },
+        { body: { ...body, team: { id: otherId } }, headers: echo },
+        { body: { ...body, teamId: null } },
+      ]) {
+        upstream.state[route] = reply;
+        await expectUnverified(await fetch(url, { headers: { ...headers, ...scoped } }));
+        await expectUnverified(await fetch(url, { headers }));
+        await expectUnverified(await fetch(url), 502);
+      }
+    }
+  });
+
+  it('rejects a single conflicting row even when the page and host agree', async () => {
+    const headers = { ...proof().headers, ...scoped };
+    const list = board.lists[0];
+    upstream.state.board = { headers: echo, body: { ...board, teamId,
+      lists: [{ ...list, tasks: [{ ...list.tasks[0], team_id: otherId }] }] } };
+    await expectUnverified(await fetch(workerUrl + '/api/teambrain/board?team_id=' + teamId, { headers }));
+    upstream.state.memories = { headers: echo, body: { teamId, scopes: [], next: null,
+      memories: [detail, { ...detail, id: '16', teamId: otherId }] } };
+    await expectUnverified(await fetch(workerUrl + '/api/teambrain/memories?team_id=' + teamId, { headers }));
+  });
+
+  it('fails closed on ambiguous local scope and preserves real hosted denials without private diagnostics', async () => {
+    const { headers } = proof();
+    for (const [route, path] of reads) {
+      const url = workerUrl + '/api/teambrain/' + path;
+      const before = upstream.requests.length;
+      const ambiguous = await fetch(url, { headers: { ...headers, 'X-CMEM-Team-Brief': 'scoped-v1, scoped-v1' } });
+      expect(ambiguous.status).toBe(403);
+      expect(upstream.requests).toHaveLength(before);
+      for (const status of [401, 403, 404]) {
+        upstream.state[route] = { status, body: { error: 'not_a_member', message: 'Private diagnostic' } };
+        const response = await fetch(url, { headers: { ...headers, ...scoped } });
+        expect(response.status).toBe(status);
+        expect(response.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+        expect(response.headers.has('X-CMEM-Team-Id')).toBe(false);
+        expect(await response.text()).not.toContain('Private diagnostic');
+      }
+    }
+  });
+
+  it('requires the exact hosted project key and team on every bound scoped brief', async () => {
+    const { headers } = proof();
+    const url = workerUrl + '/api/teambrain/brief/scoped?team_id=' + teamId + '&project=';
+    const team = { id: teamId, name: 'Same name' };
+    for (const [project, projectKey] of [['Pilot/feature', 'pilot'], ['TheDotMack/Claude-Mem/main', 'claude-mem'],
+      ['thedotmack/claude-mem-extra', 'thedotmack'], ['A'.repeat(200), 'a'.repeat(200)]]) {
+      const body = { team, text: 'Private update', projectKey };
+      upstream.state.brief = { body };
+      expect(await (await fetch(url + project, { headers })).json()).toEqual(body);
+      for (const change of [{ projectKey: undefined }, { projectKey: null }, { projectKey: project },
+        { projectKey: 'other' }, { team: { ...team, id: otherId } }, { team: null }, { teamId: otherId }]) {
+        upstream.state.brief = { body: { ...body, ...change } };
+        await expectUnverified(await fetch(url + project, { headers }));
+      }
+    }
+  });
+
   it('agrees with the native request and response vectors including settings normalization', () => {
     const pair = proof({ CLAUDE_MEM_TEAMBRAIN_URL: ' https://fixture.invalid// ',
       CLAUDE_MEM_CLOUD_SYNC_USER_ID: ' first ', CLAUDE_MEM_CLOUD_SYNC_TOKEN: ' fixture ' });
@@ -145,14 +287,19 @@ describe('local TeamBrain workspace reads', () => {
 
   it('discards an already dispatched response when the viewer changes before publication', async () => {
     // The settings reader changes only once the loopback mock has recorded the request.
-    const { headers } = proof();
+    const headers = { ...proof().headers, ...scoped };
+    upstream.state.status = { headers: scoped, body: { teams: upstream.state.teams } };
+    upstream.state.board = { headers: echo, body: board };
     for (const path of routes) {
+      upstream.state.memories = { headers: echo, body: path.includes('&id=') ? detail : { scopes: [], memories: [detail] } };
       upstream.requests.length = 0;
       afterRequest = { ...settings, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'second' };
       const response = await fetch(workerUrl + '/api/teambrain/' + path, { headers });
       expect(upstream.requests).toHaveLength(1);
       expect(response.status).toBe(403);
       expect(response.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+      expect(response.headers.has('X-CMEM-Team-Brief')).toBe(false);
+      expect(response.headers.has('X-CMEM-Team-Id')).toBe(false);
       expect(await response.json()).toEqual({ error: 'TeamBrain account could not be verified.' });
     }
   });
