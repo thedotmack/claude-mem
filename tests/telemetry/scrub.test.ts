@@ -106,3 +106,11 @@ describe('scrubProperties', () => {
     expect(scrubProperties(hostile)).toEqual({});
   });
 });
+
+it('only accepts a bounded worker failure reason, never free text or numbers', () => {
+  const reason = { worker_failure_reason: 'port_occupied_unknown' };
+  expect(scrubProperties(reason)).toEqual(reason);
+  for (const value of ['unbounded phrase', '/private/example', 1, true, {}]) {
+    expect(scrubProperties({ worker_failure_reason: value })).toEqual({});
+  }
+});

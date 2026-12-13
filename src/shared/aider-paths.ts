@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
+import { GIT_PROBE_TIMEOUT_MS } from './git-probe-timeout.js';
 
 /**
  * Aider path resolution (mirror src/shared/kimi-paths.ts).
@@ -31,6 +32,8 @@ export function findAiderGitRoot(dir: string): string | null {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
+      timeout: GIT_PROBE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
     }).replace(/\n$/, '');
     return root || null;
   } catch {
