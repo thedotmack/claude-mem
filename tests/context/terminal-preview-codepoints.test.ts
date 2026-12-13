@@ -1,5 +1,22 @@
 import { describe, expect, test } from 'bun:test';
-import { truncateTerminalPreview } from '../../src/services/context/ContextBuilder.js';
+import { fitContextForDelivery } from '../../src/services/context/ContextBuilder.js';
+import { TERMINAL_BANNER_RESERVE_CHARS } from '../../src/services/context/ContextBudget.js';
+import type { ContextConfig } from '../../src/services/context/types.js';
+
+type Preview = ReturnType<NonNullable<Parameters<typeof fitContextForDelivery>[7]>>;
+
+/** The preview as delivered when it may use `limit` characters. */
+function deliverPreview(rendered: Preview, limit: number): string {
+  const config = { fullObservationCount: 0, sessionCount: 0, showLastSummary: false, showLastMessage: false } as ContextConfig;
+  return fitContextForDelivery([], [], config, '', () => '', limit + TERMINAL_BANNER_RESERVE_CHARS, false, () => rendered).text;
+}
+
+/** The shape production renders: a header, the prior reply, then the timeline (empty here). */
+function withPriorReply(reply: string): Preview {
+  const header = 'header\n';
+  const text = header + reply;
+  return { text, previousStart: header.length, timelineStart: text.length, timelineEnd: text.length, entries: [] };
+}
 
 /** True when the text starts, ends or contains half of a surrogate pair. */
 function hasLoneSurrogate(text: string): boolean {
@@ -18,32 +35,39 @@ function hasLoneSurrogate(text: string): boolean {
   return false;
 }
 
-describe('truncateTerminalPreview keeps whole code points', () => {
-  // The preview keeps the newest end, so the cut index depends on the notice
-  // length. Sweep limits wide enough that the cut lands inside the emoji run:
-  // before the fix at least one limit leaves half of a pair.
-  const text = '\u{1F600}'.repeat(120);
+describe('the terminal preview keeps whole code points', () => {
+  const emoji = '\u{1F600}';
 
-  test('never leaves half of an emoji at the cut', () => {
-    let sawEmojiBody = false;
+  // The cut index depends on the notice length, so sweep limits: before the fix
+  // some of them leave half of a pair.
+  function sweepLimits(rendered: Preview): void {
+    let sawEmoji = false;
     for (let limit = 200; limit <= 420; limit += 1) {
-      const preview = truncateTerminalPreview(text, limit);
+      const preview = deliverPreview(rendered, limit);
       expect(hasLoneSurrogate(preview)).toBe(false);
-      if (preview.includes('\u{1F600}')) sawEmojiBody = true;
+      expect(preview.length).toBeLessThanOrEqual(limit);
+      if (preview.includes(emoji)) sawEmoji = true;
     }
     // Guards against a vacuous pass where every limit only produced the notice.
-    expect(sawEmojiBody).toBe(true);
+    expect(sawEmoji).toBe(true);
+  }
+
+  test('never leaves half of an emoji at the end of a shortened prior reply', () => {
+    sweepLimits(withPriorReply(emoji.repeat(400)));
   });
 
-  test('still keeps the newest end of the preview', () => {
-    const marked = 'a'.repeat(600) + 'TAIL-MARKER';
-    const preview = truncateTerminalPreview(marked, 400);
-    expect(preview.endsWith('TAIL-MARKER')).toBe(true);
-    expect(preview.length).toBeLessThanOrEqual(400);
+  test('never leaves half of an emoji at the start of shortened plain text', () => {
+    sweepLimits(emoji.repeat(400));
+  });
+
+  test('keeps the start of the prior reply, and the newest end of plain text', () => {
+    expect(deliverPreview(withPriorReply('START-MARKER' + 'a'.repeat(600)), 400)).toStartWith('header\nSTART-MARKER');
+    expect(deliverPreview('a'.repeat(600) + 'TAIL-MARKER', 400)).toEndWith('TAIL-MARKER');
   });
 
   test('returns the text unchanged when it already fits', () => {
-    const short = '\u{1F600} short preview';
-    expect(truncateTerminalPreview(short, 200)).toBe(short);
+    const short = `${emoji} short preview`;
+    expect(deliverPreview(short, 200)).toBe(short);
+    expect(deliverPreview(withPriorReply(short), 200)).toBe(`header\n${short}`);
   });
 });

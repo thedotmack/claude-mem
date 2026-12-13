@@ -433,7 +433,7 @@ function prependObserverHealthWarning(warning: string, text: string): string {
  * much of the prior reply (above the timeline) as still fits. The notice sits
  * where the cut is, just above the oldest entry still shown.
  */
-export function truncateTerminalPreview(rendered: RenderedContext | string, limit: number): string {
+function truncateTerminalPreview(rendered: RenderedContext | string, limit: number): string {
   // The note's words are shared with the classic viewer's Settings preview, which reads them (context-preview-note.ts).
   const truncationNotice = (omitted: boolean) =>
     `${colors.reset}\n\n${previewTruncationNote(omitted ? 'observations' : 'text')}\n`;
@@ -441,8 +441,6 @@ export function truncateTerminalPreview(rendered: RenderedContext | string, limi
     if (rendered.length <= limit) return rendered;
     // No row boundaries to cut at: keep the newest end, which ends the preview.
     const notice = truncationNotice(false);
-    // Keep the newest end without cutting a surrogate pair: a plain slice can
-    // land between the halves of an emoji and render a replacement character.
     const { tail } = retainTextHeadTail(rendered, 0, Math.max(0, limit - notice.length));
     return notice + tail;
   }
@@ -469,7 +467,7 @@ export function truncateTerminalPreview(rendered: RenderedContext | string, limi
   if (previous.length <= previousRoom) {
     keptPrevious = previous;
   } else if (previousRoom > 24) {
-    keptPrevious = previous.slice(0, previousRoom - 1 - colors.reset.length)
+    keptPrevious = retainTextHeadTail(previous, previousRoom - 1 - colors.reset.length, 0).head
       + '…' + colors.reset;
   }
   return (head + keptPrevious + notice + timeline + keptSummary).trimEnd();
