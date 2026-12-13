@@ -374,11 +374,11 @@ interface WedgedOverrides {
 
 function wedgedDeps(overrides: WedgedOverrides = {}): {
   deps: GhostPortReclaimDeps;
-  killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null }>;
+  killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null; requireStartToken?: true }>;
   healthProbes: () => number;
   sleeps: number[];
 } {
-  const killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null }> = [];
+  const killed: Array<{ pid: number; signalMode: string; expectedStartToken?: string | null; requireStartToken?: true }> = [];
   const sleeps: number[] = [];
   const healthAnswers = [...(overrides.healthAnswers ?? [false, false])];
   let healthProbes = 0;
@@ -426,7 +426,7 @@ function wedgedDeps(overrides: WedgedOverrides = {}): {
       },
       killTree: async (pid, options) => {
         if (overrides.killFails) throw new Error('kill failed');
-        killed.push({ pid, signalMode: options.signalMode, expectedStartToken: options.expectedStartToken });
+        killed.push({ pid, signalMode: options.signalMode, expectedStartToken: options.expectedStartToken, ...(options.requireStartToken ? { requireStartToken: true as const } : {}) });
       },
     },
   };
@@ -814,7 +814,7 @@ describe('loss of worker.pid after bind', () => {
     const { deps, killed, healthProbes } = wedgedDeps({ owned: null, readHeartbeat: () => record });
     expect((await reclaimGhostListeningPort(37777, deps)).reclaimed).toBe(true);
     expect(healthProbes()).toBe(2);
-    expect(killed).toEqual([{ pid: record.pid, signalMode: 'graceful', expectedStartToken: record.startToken }]);
+    expect(killed).toEqual([{ pid: record.pid, signalMode: 'graceful', expectedStartToken: record.startToken, requireStartToken: true }]);
   });
 
   it('refuses a successor that replaces the heartbeat during identity validation', async () => {

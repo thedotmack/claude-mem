@@ -3,6 +3,7 @@ import { existsSync, realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { expandHome } from '../shared/expand-home.js';
+import { GIT_PROBE_TIMEOUT_MS } from '../shared/git-probe-timeout.js';
 import { CLAUDE_CONFIG_DIR, USER_SETTINGS_PATH } from '../shared/paths.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { logger } from './logger.js';
@@ -34,7 +35,13 @@ export function resolveHookProjectPath(cwd: string | null | undefined): string |
 // Git can block in getcwd before it even looks at a repository. These probes
 // also run on the worker's HTTP thread. Bound each child and avoid paying
 // the timeout again for every row of a batch from the same directory.
-const GIT_PROBE_TIMEOUT_MS = 500;
+// 30 s: one stuck directory holds the thread for at most 5 s in every 35, and
+// its real name is back within 30 s of git recovering.
+const GIT_TIMEOUT_FALLBACK_MS = 30_000;
+// Each entry costs a 5 s synchronous timeout, so at most 7 can be unexpired at
+// once. The cap only drops expired entries of directories never asked about
+// again, so a long-lived worker's map stays small.
+const MAX_GIT_TIMEOUT_ENTRIES = 128;
 const gitTimeouts = new Map<string, number>();
 function projectGit(dir: string, args: string[]): string | null {
   const retryAt = gitTimeouts.get(dir);
@@ -47,8 +54,8 @@ function projectGit(dir: string, args: string[]): string | null {
     });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT') {
-      if (gitTimeouts.size >= 128) gitTimeouts.delete(gitTimeouts.keys().next().value!);
-      gitTimeouts.set(dir, Date.now() + 30_000);
+      if (gitTimeouts.size >= MAX_GIT_TIMEOUT_ENTRIES) gitTimeouts.delete(gitTimeouts.keys().next().value!);
+      gitTimeouts.set(dir, Date.now() + GIT_TIMEOUT_FALLBACK_MS);
       logger.warn('PROJECT_NAME', 'Git project lookup timed out. Using the path fallback for 30 seconds.');
       return null;
     }
