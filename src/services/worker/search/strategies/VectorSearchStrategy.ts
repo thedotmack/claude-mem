@@ -31,6 +31,8 @@ export interface VectorSearchSource {
   /** Return up to k ranked hits for each requested kind. `deadlineMs` (epoch) can only shorten the wait for the model. */
   searchByMeaning(query: string, scope: VectorSearchScope, k: number, deadlineMs?: number): Promise<VectorSearchHit[]>;
   status(): MeaningSearchStatus;
+  /** Which of these records the index holds. */
+  indexedIds(kind: DocKind, ids: number[]): Set<number>;
   startBackfill?(): void;
 }
 
@@ -53,6 +55,10 @@ export class VectorSearchStrategy implements VectorSearchSource {
 
   startBackfill(): void {
     this.options.indexer.start?.();
+  }
+
+  indexedIds(kind: DocKind, ids: number[]): Set<number> {
+    return this.readIndex(() => this.options.cache.indexedIds(kind, ids));
   }
 
   status(): MeaningSearchStatus {

@@ -116,6 +116,30 @@ describe('worker relevance search fuses the vector leg with keyword matches', ()
     expect(result.content[0].text).toContain('No observations found matching');
   });
 
+  it('keeps the best keyword match first while the index does not hold it yet', async () => {
+    setup(2);
+    // Every row matches the keywords, and the target, saved as the only one
+    // about the identifier itself, is the best keyword match.
+    const query = `${IDENTIFIER} worker ranks search results`;
+    const keywordOnly = await new SearchManager(search, store, null, {} as any, {} as any).search({ ...args, query });
+    const partial = (indexed: number[]) => new SearchManager(search, store, {
+      ...fixedVectorSearch(rankedHits('observation', indexed)),
+      status: () => ({ state: 'loading', model: 'm', indexed: indexed.length, total: 31 }),
+      indexedIds: (_kind, ids) => new Set(ids.filter(id => indexed.includes(id))),
+    }, {} as any, {} as any).search({ ...args, query });
+    expect(keywordOnly.observations[0].id).toBe(targetId);
+
+    const waiting = await partial(decoyIds);
+    expect(waiting.observations[0].id).toBe(targetId);
+    expect(waiting.observations).toHaveLength(10);
+    expect(new Set(waiting.observations.map((row: { id: number }) => row.id)).size).toBe(10);
+
+    // The closest match by meaning keeps a place next to the waiting keyword matches.
+    const newest = decoyIds[29];
+    const mixed = await partial([newest]);
+    expect(mixed.observations.slice(0, 2).map((row: { id: number }) => row.id)).toEqual([targetId, newest]);
+  });
+
   it('ranks a row both legs find above rows only the vector leg finds', async () => {
     setup(2);
     // The keyword leg finds only the target; the vector leg ranks it second.

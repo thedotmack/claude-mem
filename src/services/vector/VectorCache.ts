@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
+import type { DocKind } from './doc-kind.js';
 import {
-  loadVectorMatrix, refreshSearchIndexPages, searchIndexRevisions, type SearchIndexPages, type VectorMatrix,
+  listIndexedIds, loadVectorMatrix, refreshSearchIndexPages, searchIndexRevisions, type SearchIndexPages, type VectorMatrix,
 } from '../sqlite/search-vectors.js';
 
 export class VectorCache {
@@ -21,6 +22,10 @@ export class VectorCache {
       }
       return this.matrices;
     })();
+  }
+
+  indexedIds(kind: DocKind, ids: number[]): Set<number> {
+    return listIndexedIds(this.db, this.model, kind, ids);
   }
 
   drop(): void {

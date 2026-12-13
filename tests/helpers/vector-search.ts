@@ -45,5 +45,6 @@ export function fixedVectorSearch(hits: VectorSearchHit[] = []): VectorSearchSou
       });
     },
     status: () => ({ state: 'ready', model, indexed: 0, total: 0 }),
+    indexedIds: (_kind, ids) => new Set(ids),
   };
 }

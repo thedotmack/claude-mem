@@ -218,24 +218,49 @@ export function readSearchDocument(db: Database, kind: DocKind, id: number): Sea
   return text ? { kind, id, text, textHash: textHash(text) } : null;
 }
 
+/** The IDs of each kind one backfill pass has already read, as one unbroken range. */
+export type ReadDocumentRanges = Record<DocKind, { oldest: number; newest: number }>;
+
+/** Empty ranges that start at the newest saved ID, so a pass can tell new records from its backlog. */
+export function startDocumentRanges(db: Database): ReadDocumentRanges {
+  return Object.fromEntries(DOC_KINDS.map(kind => {
+    const newest = db.query<{ id: number | null }, []>(`SELECT MAX(id) AS id FROM ${SEARCH_DOCUMENTS[kind].table}`).get()?.id ?? 0;
+    return [kind, { oldest: newest + 1, newest }];
+  })) as ReadDocumentRanges;
+}
+
+/**
+ * Newest first, because a large backlog takes hours and people mostly search for
+ * recent work. Records of any kind saved since the pass began come before the
+ * backlog. They are read upwards, which keeps each range unbroken.
+ */
 export function listDocumentsMissingVectors(
-  db: Database, model: string, limit: number, after?: Pick<SearchDocument, 'kind' | 'id'>,
+  db: Database, model: string, limit: number, read: ReadDocumentRanges = startDocumentRanges(db),
 ): SearchDocument[] {
   const missing: SearchDocument[] = [];
-  const start = after ? DOC_KINDS.indexOf(after.kind) : 0;
-  for (const kind of DOC_KINDS.slice(start)) {
-    if (missing.length >= limit) break;
+  const collect = (kind: DocKind, range: 'newer' | 'older', bound: number) => {
+    if (missing.length >= limit) return;
     const { table, render } = SEARCH_DOCUMENTS[kind];
     const rows = db.query<DocumentRow, [number, DocKind, string, DocKind, string, number]>(`
       SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} d
-      WHERE id > ? AND NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND (${hasSearchText(kind)}) ORDER BY id LIMIT ?
-    `).all(after?.kind === kind ? after.id : Number.MIN_SAFE_INTEGER, kind, model, kind, model, limit - missing.length);
+      WHERE id ${range === 'newer' ? '>' : '<'} ? AND NOT ${HAS_VECTOR} AND NOT ${HAS_FAILURE} AND (${hasSearchText(kind)})
+      ORDER BY id ${range === 'newer' ? 'ASC' : 'DESC'} LIMIT ?
+    `).all(bound, kind, model, kind, model, limit - missing.length);
     for (const row of rows) {
       const text = render(row);
       missing.push({ kind, id: row.id, text, textHash: textHash(text) });
     }
-  }
+  };
+  for (const kind of DOC_KINDS) collect(kind, 'newer', read[kind].newest);
+  for (const kind of DOC_KINDS) collect(kind, 'older', read[kind].oldest);
   return missing;
+}
+
+export function listIndexedIds(db: Database, model: string, kind: DocKind, ids: number[]): Set<number> {
+  return new Set(db.query<{ doc_id: number }, [DocKind, string, string]>(`
+    SELECT DISTINCT doc_id FROM search_vectors
+    WHERE doc_kind = ? AND model = ? AND doc_id IN (SELECT value FROM json_each(?))
+  `).all(kind, model, JSON.stringify(ids)).map(row => row.doc_id));
 }
 
 export function countIndexed(

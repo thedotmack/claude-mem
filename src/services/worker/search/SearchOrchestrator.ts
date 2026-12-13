@@ -81,6 +81,11 @@ export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
   }
 }
 
+function takeTurns<T>(first: T[], second: T[]): T[] {
+  return Array.from({ length: Math.max(first.length, second.length) },
+    (_, index) => [...first.slice(index, index + 1), ...second.slice(index, index + 1)]).flat();
+}
+
 export class SearchOrchestrator {
   private sqliteStrategy: SQLiteSearchStrategy;
   private hybridStrategy: HybridSearchStrategy | null = null;
@@ -310,7 +315,15 @@ export class SearchOrchestrator {
       // Freeze the ranks that vote in the fusion. Additional keyword rows can
       // extend the result without promoting any previous result across a page boundary.
       const window = SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES;
-      const ranked = fuseByReciprocalRank([semanticRows, keywordRows.slice(0, window)]);
+      const voters = keywordRows.slice(0, window);
+      // While the index is being built, a record it does not hold yet cannot get
+      // a vote by meaning and would fall behind every record that can. Until
+      // then the two groups take turns, the one with the best keyword match first.
+      const indexed = vectorResult.semanticIncomplete && semanticRows.length > 0
+        ? this.vectorSearch?.indexedIds(SEARCH_CATEGORY_KIND[category], voters.map(row => row.id)) : undefined;
+      const waiting = indexed ? voters.filter(row => !indexed.has(row.id)) : [];
+      const fused = fuseByReciprocalRank([semanticRows, indexed ? voters.filter(row => indexed.has(row.id)) : voters]);
+      const ranked = waiting[0] && waiting[0] === voters[0] ? takeTurns(waiting, fused) : takeTurns(fused, waiting);
       const seen = new Set<number>();
       // Read at least `end` keyword rows above. Until that leg is exhausted,
       // its union with the ranked prefix already fills the page, so semantic

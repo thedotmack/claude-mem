@@ -3,6 +3,7 @@ import {
   countIndexed,
   deleteVectorsForOtherModels,
   listDocumentsMissingVectors,
+  startDocumentRanges,
   quarantineSearchDocument,
   readSearchDocument,
   refreshSearchIndexPages,
@@ -142,17 +143,19 @@ export class VectorIndexer {
   }
 
   private async backfill(): Promise<void> {
-    let after: Pick<SearchDocument, 'kind' | 'id'> | undefined;
+    let read = startDocumentRanges(this.db);
+    let foundAny = false;
     while (!this.stopped) {
       const { batch, revisions } = this.db.transaction(() => ({
         revisions: searchIndexRevisions(this.db),
-        batch: listDocumentsMissingVectors(this.db, this.model, this.batchSize, after),
+        batch: listDocumentsMissingVectors(this.db, this.model, this.batchSize, read),
       }))();
       if (batch.length === 0) {
-        // Recheck earlier IDs once at the end of the pass. A write could have
-        // changed a document while the host was embedding later rows.
-        if (after) {
-          after = undefined;
+        // Recheck every ID once at the end of the pass. A write could have
+        // changed a document while the host was embedding other rows.
+        if (foundAny) {
+          foundAny = false;
+          read = startDocumentRanges(this.db);
           continue;
         }
         deleteVectorsForOtherModels(this.db, this.model);
@@ -186,7 +189,11 @@ export class VectorIndexer {
           writeDocumentVectors(this.db, doc.kind, doc.id, this.model, doc.textHash, outcome.vectors);
         });
       }).immediate();
-      after = batch[batch.length - 1];
+      foundAny = true;
+      for (const { kind, id } of batch) {
+        read[kind].oldest = Math.min(read[kind].oldest, id);
+        read[kind].newest = Math.max(read[kind].newest, id);
+      }
       const pauseMs = this.pauseRatio > 0
         ? Math.min(MAX_BACKFILL_PAUSE_MS, Math.round(embedElapsedMs * this.pauseRatio))
         : 0;

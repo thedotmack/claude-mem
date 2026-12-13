@@ -108,6 +108,27 @@ it('resumes indexing on demand when the embedding host failure expires', async (
   expect(attempts).toBe(2);
 });
 
+it('indexes newest first, and records of any kind saved meanwhile before the backlog', async () => {
+  store.db.run("UPDATE sdk_sessions SET user_prompt = '' WHERE id = ?", [session]);
+  for (const title of ['1', '2', '3', '4', '5']) seedObservation(title, '');
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, {
+    async embedDocuments(texts) {
+      const vectors = await embeddings.embedDocuments(texts);
+      if (embeddings.seen.length === 2) {
+        seedObservation('new A', '');
+        seedObservation('new B', '');
+        seedObservation('new C', '');
+        store.saveUserPrompt('content', 1, 'new prompt', session);
+      }
+      return vectors;
+    },
+  }, model, { batchSize: 2, pauseRatio: 0 });
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 9 && !indexer!.progress().running);
+  expect(embeddings.seen).toEqual(['5', '4', 'new A', 'new B', 'new C', 'new prompt', '3', '2', '1']);
+});
+
 /** A real child process that stops on any text matching `fatal`, as a native crash does. */
 function crashingHost(fatal: string): { embeddings: EmbeddingService; starts: () => number } {
   let starts = 0;
@@ -301,7 +322,7 @@ it('does not write stale or orphaned chunks when a document changes during embed
   indexer.start();
 
   await waitFor(() => indexer!.progress().indexed === 1);
-  expect(embeddings.seen).toEqual(['Title\nBody', 'Delete me\nBody', 'Title\nupdated']);
+  expect(embeddings.seen).toEqual(['Delete me\nBody', 'Title\nBody', 'Title\nupdated']);
   expect(store.db.query('SELECT doc_id, text_hash FROM search_vectors').all())
     .toEqual([{ doc_id: id, text_hash: textHash('Title\nupdated') }]);
 });
