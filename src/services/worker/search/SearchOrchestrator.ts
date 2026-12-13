@@ -257,7 +257,7 @@ export class SearchOrchestrator {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
+    const readEpoch = epochMs;
     const emptyCategories = requestedCategories
       .filter(category => chromaResult.results[category].length === 0);
     const refillCategories = requestedCategories.filter(category =>

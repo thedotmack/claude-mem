@@ -21,7 +21,7 @@ import { SessionStore } from '../../../sqlite/SessionStore.js';
 import { logger } from '../../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
-import { epochMs } from '../../../../ui/epoch-ms.js';
+import { epochMs } from '../../../../shared/epoch-ms.js';
 import { buildProjectWhereFilter, projectReadKeysFor, requestedSearchProjects } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
 
@@ -139,7 +139,7 @@ export class ChromaSearchStrategy {
     const observationCache = new Map<number, ObservationSearchResult | undefined>();
     const sessionCache = new Map<number, SessionSummarySearchResult | undefined>();
     const promptCache = new Map<number, UserPromptSearchResult | undefined>();
-    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
+    const readEpoch = epochMs;
     const acceptsDate = this.recencyFilter(options.dateRange, options.ignoreDefaultRecencyWindow, readEpoch);
     let results: SearchResults = { observations: [], sessions: [], prompts: [] };
     let semanticContinuation: SearchResults | undefined;
@@ -266,7 +266,7 @@ export class ChromaSearchStrategy {
   private recencyFilter(
     dateRange: DateRange | undefined,
     ignoreDefaultRecencyWindow: boolean,
-    readEpoch: (epoch: number) => number = epoch => epoch,
+    readEpoch: (epoch: number) => number = epochMs,
   ): (row: { created_at_epoch: number }) => boolean {
     let startEpoch: number | undefined;
     let endEpoch: number | undefined;

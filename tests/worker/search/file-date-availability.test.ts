@@ -55,7 +55,8 @@ describe('date-ordered file lookup does not depend on semantic search availabili
   it('preserves the offset and date window of the selected SQLite page', async () => {
     const result = await search.findByFile('src/file.ts', {
       project: 'project', platformSource: 'claude', limit: 1, offset: 1,
-      orderBy: 'date_asc', dateRange: { start: 150, end: 350 },
+      // The fixture stores legacy seconds; API date bounds are milliseconds.
+      orderBy: 'date_asc', dateRange: { start: 150_000, end: 350_000 },
     });
     expect(result.observations.map(row => row.created_at_epoch)).toEqual([300]);
     expect(result.sessions.map(row => row.created_at_epoch)).toEqual([300]);
