@@ -106,6 +106,40 @@ test.each(['ENOSPC', 'EDQUOT', 'EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE'])(
   expect(attempts).toBe(2);
 });
 
+test.each([
+  ['win32', 'EPERM', 'rename', true],
+  ['win32', 'EACCES', 'rename', true],
+  ['win32', 'EPERM', 'unlink', true],
+  ['win32', 'EACCES', 'unlink', true],
+  ['linux', 'EPERM', 'rename', false],
+  ['linux', 'EACCES', 'unlink', false],
+  ['win32', 'EACCES', 'open', false],
+] as const)('pending file permission error on %s: %s %s', (platform, code, syscall, retry) => {
+  const f = fixture();
+  f.adapter.beforeWrite('request-groups.json', groups('a'));
+  const before = count(f);
+  const finish = f.adapter.finishPendingFile.bind(f.adapter);
+  let attempts = 0;
+  f.adapter.finishPendingFile = name => {
+    if (++attempts === 1) throw Object.assign(new Error('File access denied'), { code, syscall });
+    return finish(name);
+  };
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  try {
+    Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+    const first = f.adapter.reconcile({ captureActivity: false });
+    expect(first.retryNeeded).toBe(retry ? true : undefined);
+    expect(f.adapter.pendingMaterialization()).toBe(1);
+    expect(first.files).toContainEqual(expect.objectContaining({ file: 'request-groups.json' }));
+    expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBeUndefined();
+    expect(f.adapter.pendingMaterialization()).toBe(retry ? 0 : 1);
+    expect(attempts).toBe(retry ? 2 : 1);
+    expect(count(f)).toBe(before);
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor);
+  }
+});
+
 test.each(['conflict', 'invalid JSON'])('pending file recovery does not keep retrying %s', kind => {
   const f = fixture();
   f.adapter.beforeWrite('request-groups.json', groups('a'));
