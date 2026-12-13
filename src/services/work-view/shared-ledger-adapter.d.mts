@@ -11,7 +11,7 @@ type StageOptions = {
   readHash?: string;
 };
 export class SharedLedgerAdapter {
-  constructor(db: Database, options: { directory: string; deviceId: string; project?: string; notify?: (change?: { rules?: boolean }) => void });
+  constructor(db: Database, options: { directory: string; deviceId: string; project?: string; notify?: (change?: { rules?: boolean }) => void; onPendingMaterialization?: () => void });
   /** Commits the shared records; the returned finish writes the file under the write lock (finishWrite). */
   beforeWrite(name: string, value: unknown, options?: StageOptions): (((options?: { writeFile?: boolean }) => SharedFileMaterialization) & { value?: unknown }) | null;
   /** Never throws: the decision is already saved when it runs. */
@@ -23,5 +23,5 @@ export class SharedLedgerAdapter {
   publish(updates: Array<{ kind: string; key: string; value?: unknown; deleted?: boolean }>): number;
   /** Whether this database holds a row the activity capture could publish for (a local tool call, deliverable, observation or prompt). */
   ownsActivity(): boolean;
-  reconcile(options?: { captureActivity?: boolean }): { pending: number; invalid: number; unsupported: number; conflicts: unknown[]; files: Array<{ file: string; message: string }> };
+  reconcile(options?: { captureActivity?: boolean }): { pending: number; invalid: number; unsupported: number; conflicts: unknown[]; retryNeeded?: true; files: Array<{ file: string; message: string }> };
 }

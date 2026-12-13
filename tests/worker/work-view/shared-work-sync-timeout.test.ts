@@ -24,14 +24,14 @@ class ScriptedWorker {
   exit(): void { for (const listener of this.exitListeners) listener(); }
 
   constructor(
-    private readonly behavior: 'silent' | 'reply' | 'reply-sync' | 'diagnostic-error',
+    private readonly behavior: 'silent' | 'reply' | 'reply-sync' | 'diagnostic-error' | 'partial-retry',
     private readonly terminateSettles: boolean,
   ) {}
 
   postMessage(message: string): void {
     this.requests.push(message);
     if (this.behavior === 'silent') return;
-    const answer = () => { for (const listener of this.messageListeners) listener({ changed: false, rulesChanged: false, diagnostic: this.behavior === 'diagnostic-error' && this.requests.length === 1 ? { error: 'failed' } : null }); };
+    const answer = () => { for (const listener of this.messageListeners) listener({ changed: false, rulesChanged: false, diagnostic: this.behavior === 'diagnostic-error' && this.requests.length === 1 ? { error: 'failed' } : this.behavior === 'partial-retry' && this.requests.length <= 2 ? { retryNeeded: true, files: [{ file: 'activity', message: 'database is locked' }] } : null }); };
     if (this.behavior === 'reply-sync') answer();
     else queueMicrotask(answer);
   }
@@ -273,6 +273,35 @@ describe('shared work sync failure-triggered wake', () => {
       expect(attempts).toBe(9);
       expect(sync.status().error).toBeUndefined();
       expect(workers[1].requests).toEqual(['reconcile']);
+    } finally {
+      sync.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('recoverable partial passes settle callers and retry with backoff without a sweep', async () => {
+    const f = fixture();
+    const worker = new ScriptedWorker('partial-retry', true);
+    const sync = new SharedWorkSync(f.store.db, f.options, { createWorker: () => worker });
+    jest.useFakeTimers();
+    try {
+      sync.start();
+      await Promise.resolve();
+      expect(sync.status()).toMatchObject({ retryNeeded: true, files: [{ file: 'activity' }] });
+      jest.advanceTimersByTime(249);
+      expect(worker.requests).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      await Promise.resolve();
+      expect(worker.requests).toHaveLength(2);
+      jest.advanceTimersByTime(499);
+      expect(worker.requests).toHaveLength(2);
+      jest.advanceTimersByTime(1);
+      await Promise.resolve();
+      expect(worker.requests).toHaveLength(3);
+      expect(sync.status().retryNeeded).toBeUndefined();
+      jest.advanceTimersByTime(5_000);
+      expect(worker.requests).toHaveLength(3);
+      expect(worker.terminateCalls).toBe(0);
     } finally {
       sync.close();
       jest.useRealTimers();

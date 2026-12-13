@@ -87,7 +87,8 @@ export class SharedWorkSync {
     workerOptions: { passTimeoutMs?: number; terminateTimeoutMs?: number; createWorker?: () => SharedWorkSyncWorkerHandle } = {},
   ) {
     this.adapter = options.enabled === true
-      ? new SharedLedgerAdapter(db, { directory: options.directory, deviceId: options.deviceId, notify: change => this.changed(change?.rules) }) : null;
+      ? new SharedLedgerAdapter(db, { directory: options.directory, deviceId: options.deviceId, notify: change => this.changed(change?.rules),
+        onPendingMaterialization: () => this.scheduleRetry() }) : null;
     this.passTimeoutMs = workerOptions.passTimeoutMs ?? SHARED_WORK_SYNC_PASS_TIMEOUT_MS;
     this.terminateTimeoutMs = workerOptions.terminateTimeoutMs ?? SHARED_WORK_SYNC_TERMINATE_TIMEOUT_MS;
     this.openWorker = workerOptions.createWorker ?? (() => createWorkViewReadWorker({ kind: 'shared-work-sync', databasePath: this.options.databasePath,
@@ -106,7 +107,7 @@ export class SharedWorkSync {
     });
     const interval = this.options.intervalMs ?? 5_000;
     // Temporary compatibility sweep for external/Python writers with no
-    // process-local commit event and for pending-file recovery. The live path
+    // process-local commit event and for external pending-file recovery. The live path
     // above does not depend on it. Remove only once those producers and
     // failure recovery have durable event delivery.
     // Worker failures have their own one-shot retry, independent of this sweep.
@@ -242,8 +243,15 @@ export class SharedWorkSync {
           if (reply.diagnostic && typeof reply.diagnostic === 'object' && 'error' in reply.diagnostic) {
             this.rejectPass(new Error('Shared work could not be refreshed; retrying.'));
           } else {
-            this.retryDelay = RETRY_MIN_MS;
+            // A partial pass may have preserved a durable write or lost a
+            // projection race. The adapter explicitly identifies recoverable
+            // work; keep owner-action diagnostics intact and retry without
+            // waiting for the compatibility sweep.
+            const retryNeeded = reply.diagnostic && typeof reply.diagnostic === 'object'
+              && 'retryNeeded' in reply.diagnostic && reply.diagnostic.retryNeeded === true;
+            if (!retryNeeded) this.retryDelay = RETRY_MIN_MS;
             this.settle();
+            if (retryNeeded) this.scheduleRetry();
           }
         });
         worker.on('error', () => this.retireWorker(worker, new Error('Shared work sync worker failed; reopening the worker.')));
