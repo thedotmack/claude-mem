@@ -499,7 +499,7 @@ If an Anthropic-compatible gateway rejects the `thinking` parameter with a 400, 
 
 ### Search by meaning
 
-**Settings → Search → Search by meaning** controls the local multilingual index. The worker installs the runtime and downloads the pinned model on first use, then indexes saved observations, session summaries, and prompts. The runtime and model files live under the worker data directory.
+**Settings → Search → Search by meaning** controls the local multilingual index. The worker installs the runtime and downloads the pinned model on first use, then indexes saved observations, session summaries, and prompts. The runtime and model files live under the worker data directory. Each model file is checked against a pinned SHA-256, and once they are there the worker needs no network for search.
 
 The model runs in a child process that exits after five minutes without embedding calls. A query or indexing job starts it again as needed. Search waits up to 2.5 seconds for a query embedding. If the model is still loading at the deadline, the response contains keyword results and the current search state. Use `GET /api/search/status` to check the state and index progress.
 

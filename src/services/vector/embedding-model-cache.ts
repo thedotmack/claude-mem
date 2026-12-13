@@ -47,9 +47,11 @@ async function downloadFile(
   download: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<void> {
   const headers = new AbortController();
-  const timeout = setTimeout(() => headers.abort(new Error(`No answer from huggingface.co for ${url}`)), DOWNLOAD_HEADERS_TIMEOUT_MS);
+  const timeout = setTimeout(() => headers.abort(new Error('no answer in time')), DOWNLOAD_HEADERS_TIMEOUT_MS);
   timeout.unref();
-  const response = await download(url, { signal: headers.signal }).finally(() => clearTimeout(timeout));
+  const response = await download(url, { signal: headers.signal }).catch((error: unknown) => {
+    throw new Error(`Could not download the search model from ${url}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }).finally(() => clearTimeout(timeout));
   if (!response.ok || !response.body) throw new Error(`Could not download the search model: HTTP ${response.status} for ${url}`);
 
   const dir = dirname(path);

@@ -21,7 +21,9 @@ Claude-mem uses an **MCP-based search architecture** that provides intelligent m
 
 The worker indexes stored observations, summaries, and prompts in the background. The Granite multilingual model uses q8 weights. A record is split into chunks of up to 512 tokens, and each chunk gets one int8 vector in SQLite, so a long record has as many vectors as its text needs. A record ranks by the cosine similarity of its best chunk. SQLite applies project and other filters to the current records, and the worker combines vector and keyword ranks with reciprocal rank fusion.
 
-Triggers remove vectors when searchable text changes or a record is deleted. The indexer reads the current text again before saving a vector. The worker starts `embedding-host.cjs` on the first embedding call and supervises it as a child process. The host exits after five minutes without embedding calls and starts again when needed.
+The worker indexes the newest records first, because a large history can take hours. Until the index is complete, keyword matches that still wait for a vector take turns in the ranking with the records that have one, so a partly built index does not push them down.
+
+Triggers remove vectors when searchable text changes or a record is deleted. The indexer reads the current text again before saving a vector. The worker starts `embedding-host.cjs` on the first embedding call and supervises it as a child process. The host exits after five minutes without embedding calls and starts again when needed. If it stops unexpectedly, the next call starts another one. A second stop within five minutes pauses search by meaning for five minutes, and keyword search answers meanwhile.
 
 Search waits up to 2.5 seconds for a query embedding. If the host is still loading, the worker returns keyword results with a state line and lets the load finish. `GET /api/search/status` reports the current state and the indexed record count. Switch off **Settings → Search → Search by meaning** for keyword search without model downloads or indexing. [Search configuration](/configuration#search-by-meaning) covers the setting and removing the old vector cache with `cleanup --chroma`.
 

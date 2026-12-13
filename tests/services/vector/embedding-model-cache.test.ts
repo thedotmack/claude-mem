@@ -88,6 +88,11 @@ it('keeps nothing from a wrong or failed download, and clears a partial file lef
   }
 });
 
+it('names the download when the network fails', async () => {
+  await expect(prepareEmbeddingModel(newEnv(), dir, model, undefined, async () => { throw new Error('ECONNRESET'); }))
+    .rejects.toThrow('Could not download the search model from https://huggingface.co/test/model/resolve/fixed/tokenizer_config.json: ECONNRESET');
+});
+
 it('clears the deadline for an answer once the headers arrive', async () => {
   const schedule = spyOn(globalThis, 'setTimeout');
   const cancel = spyOn(globalThis, 'clearTimeout');
