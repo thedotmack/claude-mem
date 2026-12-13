@@ -2,6 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import express from 'express';
 import type { Server } from 'http';
 import { TeamBrainRoutes } from '../../../../src/services/worker/http/routes/TeamBrainRoutes.js';
+import { teamViewerProof, TEAM_VIEWER_HEADER } from '../../../../src/services/worker/http/routes/teambrain-viewer.js';
+import { teamBrainConnection } from '../../../../src/shared/teambrain.js';
 import type { TeamBrainSettings } from '../../../../src/shared/teambrain.js';
 import {
   MOCK_SEAT_SETUP_TOKEN,
@@ -15,12 +17,16 @@ let upstream: TeamBrainMock;
 let worker: Server;
 let workerUrl: string;
 let settings: Partial<TeamBrainSettings>;
+let disk: Partial<TeamBrainSettings> | undefined;
+let afterRequest: Partial<TeamBrainSettings> | undefined;
+let dropDiskAfterRead = false;
 
 beforeAll(async () => {
   upstream = await startTeamBrainMock();
   const app = express();
   app.use(express.json());
-  new TeamBrainRoutes(() => settings, 300).setupRoutes(app);
+  new TeamBrainRoutes(() => afterRequest && upstream.requests.length > 0 ? afterRequest : settings,
+    300, () => dropDiskAfterRead && upstream.requests.length > 0 ? {} : disk ?? settings).setupRoutes(app);
   worker = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => worker.once('listening', () => resolve()));
   const address = worker.address();
@@ -35,6 +41,9 @@ afterAll(async () => {
 
 beforeEach(() => {
   upstream.requests.length = 0;
+  disk = undefined;
+  dropDiskAfterRead = false;
+  afterRequest = undefined;
   upstream.state.brief = {};
   upstream.state.search = {};
   upstream.state.board = {};
@@ -71,6 +80,106 @@ describe('local TeamBrain workspace reads', () => {
     expect(body.teams[0].broadcasting).toBe(false);
     expect(JSON.stringify(body)).not.toContain(MOCK_SEAT_SETUP_TOKEN);
     expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
+  });
+
+  const nonce = '0123456789abcdef0123456789abcdef';
+  const proof = (options: Partial<TeamBrainSettings> = settings) => {
+    const connection = teamBrainConnection(options)!;
+    return {
+      headers: { [TEAM_VIEWER_HEADER]: 'v1.' + nonce + '.' + teamViewerProof(connection, nonce, 'req') },
+      ack: 'v1.' + teamViewerProof(connection, nonce, 'ack'),
+    };
+  };
+  const routes = ['status', 'board?team_id=' + teamId, 'memories?team_id=' + teamId,
+    'memories?team_id=' + teamId + '&id=17', 'brief?project=pilot', 'brief/scoped?team_id=' + teamId + '&project=pilot'];
+
+  it('agrees with the native request and response vectors including settings normalization', () => {
+    const pair = proof({ CLAUDE_MEM_TEAMBRAIN_URL: ' https://fixture.invalid// ',
+      CLAUDE_MEM_CLOUD_SYNC_USER_ID: ' first ', CLAUDE_MEM_CLOUD_SYNC_TOKEN: ' fixture ' });
+    expect(pair.headers[TEAM_VIEWER_HEADER]).toBe('v1.' + nonce + '.21e8f69afe883779a0b9e62e7c6913d1845ae9539ee6a7ed54194be24104ed31');
+    expect(pair.ack).toBe('v1.5177f81b491b1de8a8be73461a3a8af05bc138745a635521505717e9c4170bf8');
+  });
+
+  it('binds one effective viewer per local read and never forwards its proof', async () => {
+    const { headers, ack } = proof();
+    upstream.state.brief = { body: { team: { id: teamId, name: 'Workspace' }, text: 'Pilot', projectKey: 'pilot' } };
+    for (const path of routes) {
+      upstream.state.memories = path.includes('&id=') ? { body: { id: '17', author: 'A', project: 'Pilot',
+        title: 'Update', observedAt: '2026-12-10T21:54:48Z' } } : {};
+      const response = await fetch(workerUrl + '/api/teambrain/' + path, { headers });
+      expect(response.status).toBe(200);
+      expect(response.headers.get(TEAM_VIEWER_HEADER)).toBe(ack);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.text()).not.toContain(ack);
+    }
+    expect(upstream.requests).toHaveLength(routes.length);
+    expect(upstream.requests.every(request => !request.teamViewer)).toBe(true);
+    const legacy = await fetch(workerUrl + '/api/teambrain/status');
+    expect(legacy.status).toBe(200);
+    expect(legacy.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+  });
+
+  it('rejects inconsistent or malformed viewer proofs before any upstream read, even with a shared team', async () => {
+    const ok = proof();
+    const mismatched = [
+      { ...settings, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'other' },
+      { ...settings, CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'rotated' },
+      { ...settings, CLAUDE_MEM_TEAMBRAIN_URL: 'https://other.invalid' },
+    ];
+    for (const value of [...mismatched.map(other => proof(other).headers[TEAM_VIEWER_HEADER]),
+                            '', 'v2', ok.ack, ok.headers[TEAM_VIEWER_HEADER] + ', duplicate']) {
+      for (const path of routes) {
+        const response = await fetch(workerUrl + '/api/teambrain/' + path, { headers: { [TEAM_VIEWER_HEADER]: value } });
+        expect(response.status).toBe(403);
+        expect(response.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+        expect(await response.json()).toEqual({ error: 'TeamBrain account could not be verified.' });
+      }
+    }
+    for (const other of mismatched) {
+      disk = other;
+      const response = await fetch(workerUrl + '/api/teambrain/status');
+      expect(response.status).toBe(403);
+    }
+    expect(upstream.requests).toHaveLength(0);
+  });
+
+  it('discards an already dispatched response when the viewer changes before publication', async () => {
+    // The settings reader changes only once the loopback mock has recorded the request.
+    const { headers } = proof();
+    for (const path of routes) {
+      upstream.requests.length = 0;
+      afterRequest = { ...settings, CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'second' };
+      const response = await fetch(workerUrl + '/api/teambrain/' + path, { headers });
+      expect(upstream.requests).toHaveLength(1);
+      expect(response.status).toBe(403);
+      expect(response.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+      expect(await response.json()).toEqual({ error: 'TeamBrain account could not be verified.' });
+    }
+  });
+
+  it('does not confuse a signed-out headerless caller with a stable env-only install', async () => {
+    dropDiskAfterRead = true;
+    const response = await fetch(workerUrl + '/api/teambrain/status');
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain(MOCK_TEAM.name);
+    expect(upstream.requests).toHaveLength(1);
+    dropDiskAfterRead = false;
+    disk = { CLAUDE_MEM_TEAMBRAIN_URL: upstream.origin };
+    const stable = await fetch(workerUrl + '/api/teambrain/status');
+    expect(stable.status).toBe(200);
+    expect(stable.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+  });
+
+  it('propagates account loss on a bound single-workspace brief without changing headerless tools', async () => {
+    const { headers } = proof();
+    for (const status of [401, 403]) {
+      upstream.state.brief = { status, body: { error: 'refused' } };
+      const url = workerUrl + '/api/teambrain/brief?project=pilot';
+      const denied = await fetch(url, { headers });
+      expect(denied.status).toBe(status);
+      expect(denied.headers.has(TEAM_VIEWER_HEADER)).toBe(false);
+      expect((await fetch(url)).status).toBe(502);
+    }
   });
 
   it('never advertises ambiguous memberships or unsupported roles to the workspace picker', async () => {

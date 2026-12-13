@@ -1646,7 +1646,11 @@ export class WorkerService implements WorkerRef {
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
       // signs with the same credentials. Settings are read per request, so a
       // join or leave applies without a restart.
-      this.server.registerRoutes(new TeamBrainRoutes(() => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)));
+      this.server.registerRoutes(new TeamBrainRoutes(
+        () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),
+        undefined,
+        () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true }),
+      ));
       logger.info('WORKER', 'TeamBrainRoutes registered');
       this.initPhaseTracker.setInitPhase('routes_ready');
 

@@ -23,6 +23,7 @@ export interface RecordedRequest {
   authorization: string | null;
   /** The local API token header (#5141) the request carried. */
   localApiToken: string | null;
+  teamViewer?: boolean;
   userId: string | null;
   body: unknown;
 }
@@ -124,6 +125,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
         query: url.searchParams,
         authorization: request.headers.get('authorization'),
         localApiToken: request.headers.get('x-claude-mem-token'),
+        ...(request.headers.has('x-cmem-team-viewer') ? { teamViewer: true } : {}),
         userId: request.headers.get('x-user-id'),
         body,
       };
