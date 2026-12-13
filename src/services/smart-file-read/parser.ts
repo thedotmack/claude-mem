@@ -1,5 +1,6 @@
 
 import { execFileSync } from "node:child_process";
+import { pathsFileContents, pathsFileSafeFiles } from './paths-file.js';
 import { writeFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, statSync, openSync, closeSync, readFileSync } from "node:fs";
 import { join, dirname, extname } from "node:path";
 import { tmpdir } from "node:os";
@@ -642,7 +643,16 @@ function execQuery(execArgs: string[], sourceFiles: string[]): string | null {
     // A byte-bounded source batch can still contain thousands of tiny files.
     // Keep their owned snapshot paths out of argv (notably limited on Windows).
     const pathsFile = join(outputDir, "paths.txt");
-    writeFileSync(pathsFile, sourceFiles.join("\n") + "\n");
+    const manifest = pathsFileContents(sourceFiles);
+    if (manifest === null) return null;
+    const listed = pathsFileSafeFiles(sourceFiles).length;
+    if (listed < sourceFiles.length) {
+      // The manifest is one path per line and tree-sitter has no escape syntax, so a
+      // name containing a newline cannot be listed. Say so instead of returning a
+      // batch that silently lost a file.
+      logger.warn('WORKER', 'Skipped source files whose names cannot be listed in the tree-sitter paths manifest', { skipped: sourceFiles.length - listed, batch: sourceFiles.length });
+    }
+    writeFileSync(pathsFile, manifest);
     outputFd = openSync(outputPath, "w");
     execFileSync(resolveTreeSitterBinPath(), [...execArgs, "--paths", pathsFile], { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
     return readFileSync(outputPath, "utf-8");
