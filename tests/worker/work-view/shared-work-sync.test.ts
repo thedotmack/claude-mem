@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { SharedLedgerAdapter } from '../../../src/services/work-view/shared-ledger-adapter.mjs';
 import { build } from 'esbuild';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -80,6 +82,49 @@ test('a native prompt commit wakes shared capture without a viewer or compatibil
       && (record.value as any)?.session?.content_session_id === 'commit-wake-session'));
 }, 15_000);
 
+// Legacy processes bypass registerSharedFileWriter and atomically replace the
+// compatibility file. A real filesystem event must wake the background worker.
+function externalReplace(path: string, value: unknown) {
+  const temp = path + '.external.tmp';
+  writeFileSync(temp, JSON.stringify(value));
+  renameSync(temp, path);
+}
+
+test('external atomic ledger writes wake shared capture before the compatibility tick', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start(); await sync.reconcile();
+  const path = join(f.ledger, 'story.json');
+  for (const narrative of ['External story', 'Replacement story']) {
+    externalReplace(path, { narrative, preferences: [] });
+    await waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+      .some(record => record.kind === 'story' && (record.value as any)?.narrative === narrative));
+  }
+}, 15_000);
+
+test('new and replaced progress directories wake external writes before the compatibility tick', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start(); await sync.reconcile();
+  const id = Object.keys(f.group.groups)[0];
+  const progress = join(f.ledger, 'progress');
+  const path = join(progress, id + '.json');
+  externalReplace(join(f.ledger, 'request-groups.json'), f.group);
+  await waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+    .some(record => record.kind === 'group' && record.key === id));
+  mkdirSync(progress);
+  const check = (percent: number) => waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+    .some(record => record.kind === 'progress' && record.key === id && (record.value as any)?.percent === percent));
+  externalReplace(path, { groupId: id, state: 'in-progress', percent: 20 });
+  await check(20);
+  // Replace the directory inode, not just the file. A second write after
+  // catch-up must still reach the new directory's watcher.
+  renameSync(progress, join(f.ledger, 'old-progress'));
+  mkdirSync(progress);
+  externalReplace(path, { groupId: id, state: 'in-progress', percent: 40 });
+  await check(40);
+  externalReplace(path, { groupId: id, state: 'in-progress', percent: 60 });
+  await check(60);
+}, 20_000);
+
 test('a committed remote batch wakes local file materialization without a viewer or compatibility tick', async () => {
   const local = fixture(), remote = fixture();
   const sync = createSync(local);
@@ -104,6 +149,42 @@ test('a committed remote batch wakes local file materialization without a viewer
     try { return readFileSync(story, 'utf8').includes('A remote edit'); } catch { return false; }
   });
 }, 15_000);
+
+for (const direct of ['registered writer', 'staged materialization'] as const) {
+  test(`a pending ${direct} wakes recovery before the compatibility tick`, async () => {
+    const f = fixture();
+    const holder = new Database(f.databasePath);
+    disposals.push(() => holder.close());
+    let lockOnNotify = false;
+    f.options.notify = () => {
+      if (lockOnNotify) { lockOnNotify = false; holder.exec('BEGIN IMMEDIATE'); }
+    };
+    const sync = createSync(f);
+    sync.start(); await sync.reconcile();
+    f.store.db.exec('PRAGMA busy_timeout = 30');
+    const path = join(f.ledger, 'story.json');
+    const value = { narrative: 'Durable direct decision', preferences: [] };
+    lockOnNotify = true;
+    try {
+      if (direct === 'registered writer') writeJsonAtomic(path, value);
+      else {
+        const adapter = (sync as unknown as { adapter: SharedLedgerAdapter }).adapter;
+        const stage = adapter.stageFile('story.json', value);
+        expect(adapter.materializeFile(stage)).toMatchObject({ materialization: 'pending' });
+      }
+      expect(sync.status()).toMatchObject({ pendingLocalMaterialization: true });
+    } finally { holder.exec('ROLLBACK'); }
+    const count = () => (f.store.db.query('SELECT COUNT(*) AS count FROM work_state_entries').get() as { count: number }).count;
+    const committed = count();
+    await waitForCommit(() => !sync.status().pendingLocalMaterialization);
+    expect(readFileSync(path, 'utf8')).toContain('Durable direct decision');
+    expect(count()).toBe(committed);
+    const runtime = sync as unknown as { retryWake: ReturnType<typeof setTimeout> | null };
+    expect(runtime.retryWake).toBeNull();
+    sync.saveFile('story.json', { narrative: 'Successful direct decision', preferences: [] });
+    expect(runtime.retryWake).toBeNull();
+  }, 15_000);
+}
 
 test('shared work ignores its own notification and cancels a queued commit wake on close', async () => {
   const f = fixture(), sync = createSync(f);

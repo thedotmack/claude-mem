@@ -18,7 +18,7 @@ import { execFile } from 'child_process';
 import { readdirSync, readFileSync } from 'fs';
 import { promisify } from 'util';
 import { logger } from '../utils/logger.js';
-import { captureProcessStartToken, isSameProcess, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
+import { captureProcessStartToken, hasMatchingProcessStartToken, isSameProcess, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -143,6 +143,8 @@ export interface KillProcessTreeOptions {
    * root's identity is not.
    */
   expectedStartToken?: string | null;
+  /** Secondary ownership evidence needs a positive birth-token check before each signal. */
+  requireStartToken?: boolean;
 }
 
 /**
@@ -213,7 +215,10 @@ export async function killProcessTree(
     : captureProcessStartToken(pid);
 
   /** Re-read before every signal: each await below reopens the reuse window. */
-  const rootIsIntact = (): boolean => isSameProcess(pid, rootStartToken);
+  const matches = (target: number, token: string | null): boolean => options.requireStartToken
+    ? !!token && hasMatchingProcessStartToken(target, token)
+    : isSameProcess(target, token);
+  const rootIsIntact = (): boolean => matches(pid, rootStartToken);
 
   if (!rootIsIntact()) {
     logger.warn('PROCESS', 'Skipping tree-kill: root PID was reused since it was captured', { pid });
@@ -243,6 +248,7 @@ export async function killProcessTree(
   try {
     const firstSignal: NodeJS.Signals = immediate ? 'SIGKILL' : 'SIGTERM';
     const descendantsBeforeTerm = await collectDescendantIdentities(pid);
+    if (options.requireStartToken && !rootIsIntact()) return;
     // Signal leaves first, then the root.
     //
     // Revalidated even though the tokens were captured moments ago: capturing
@@ -252,7 +258,7 @@ export async function killProcessTree(
     // for that PID to exit and be reissued — after which this loop would
     // SIGTERM, or in immediate mode SIGKILL, an unrelated process.
     for (const child of descendantsBeforeTerm) {
-      if (!isSameProcess(child.pid, child.startToken)) {
+      if (!matches(child.pid, child.startToken)) {
         logger.debug('PROCESS', `Skipping ${firstSignal}: descendant PID was reused since enumeration`, {
           pid: child.pid,
           rootPid: pid,
@@ -324,7 +330,7 @@ export async function killProcessTree(
     for (const child of descendantsBeforeKill) killTargets.set(child.pid, child.startToken);
 
     for (const [childPid, startToken] of killTargets) {
-      if (!isSameProcess(childPid, startToken)) {
+      if (!matches(childPid, startToken)) {
         logger.debug('PROCESS', 'Skipping SIGKILL: descendant PID was reused since the scan', {
           pid: childPid,
           rootPid: pid,
