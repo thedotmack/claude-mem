@@ -118,6 +118,32 @@ describe.skipIf(process.platform === 'win32')('SessionStart dependency recovery 
     expect(calls()).toBe(1);
   });
 
+  it('reclaims an over-age lock even when its PID belongs to a live process', () => {
+    fakeBun(install);
+    const lock = join(root, '.dependency-repair.lock');
+    const owner = join(lock, process.pid + '-12345678-1234-1234-1234-123456789abc');
+    mkdirSync(lock);
+    writeFileSync(owner, '');
+    age(owner, 9);
+    expect(run().stdout).toContain('in progress');
+    expect(existsSync(join(root, 'calls'))).toBe(false);
+    age(owner, 11);
+    expect(run().stdout).toBe('');
+    expect(existsSync(lock)).toBe(false);
+    expect(calls()).toBe(1);
+  });
+
+  it('Setup reports a repair in progress instead of sending the user to a second installer', () => {
+    fakeBun(install);
+    const lock = join(root, '.dependency-repair.lock');
+    mkdirSync(lock);
+    writeFileSync(join(lock, process.pid + '-12345678-1234-1234-1234-123456789abc'), '');
+    const { stderr } = run(setup);
+    expect(stderr).toContain('repair is already in progress (missing: shell-quote)');
+    expect(stderr).not.toContain('npx claude-mem');
+    expect(existsSync(join(root, 'calls'))).toBe(false);
+  });
+
   it('does not trust exit zero with a broken JS tree, or record installation success', () => {
     fakeBun(install.split('\n').slice(0, 2).join('\n'));
     expect(run().stdout).toContain('plugin dependencies are missing (shell-quote)');

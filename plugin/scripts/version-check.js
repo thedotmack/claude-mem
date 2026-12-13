@@ -345,7 +345,22 @@ function resolveRoot() {
 // A previous release wrote this file once before installation and never
 // cleared it. Its mtime now limits automatic attempts, including interrupted
 // ones. Explicit Setup may retry immediately once the installer has exited.
+// Five minutes is the 300 s timeout of the Setup and SessionStart hooks that run
+// this script (plugin/hooks/hooks.json): an attempt younger than that may still
+// be installing, and a failing install costs a session start at most one wait
+// per window.
 const RETRY_MS = 5 * 60_000;
+// Past this age a lock is abandoned whatever its PID says. The OS reuses PIDs
+// (soon, in a container that keeps ~/.claude across restarts), so a live PID
+// alone would block every later repair. No real owner gets here: its install is
+// killed at BUN_INSTALL_TIMEOUT_MS and the hook around it at 300 s. Twice that
+// leaves room for a slow exit.
+const LOCK_MAX_AGE_MS = 2 * RETRY_MS;
+// The probe starts one Node process that reads package manifests (well under a
+// second when measured). Five seconds covers a cold disk or an antivirus scan;
+// on timeout the packages are reported as still missing and the next attempt
+// checks again.
+const VERIFY_TIMEOUT_MS = 5_000;
 
 function releaseClaim(dir, token) {
   // A concurrent stale-lock cleanup can only unlink the exact owner it saw.
@@ -367,6 +382,10 @@ function clearAbandonedClaim(dir) {
   // Give a child Bun process time to finish if its parent was interrupted.
   const age = Date.now() - lstatSync(join(dir, token)).mtimeMs;
   if (age >= 0 && age < RETRY_MS) return;
+  if (age >= LOCK_MAX_AGE_MS) {
+    releaseClaim(dir, token);
+    return;
+  }
   try { process.kill(Number(token.split('-')[0]), 0); } catch (err) {
     if (err.code === 'ESRCH') releaseClaim(dir, token);
   }
@@ -422,7 +441,7 @@ function repairDependencies(root, automatic) {
 // map. Verify in a fresh resolver only after an install, never on healthy hooks.
 function verifyInstall(root, missingBefore) {
   const check = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--verify-dependencies'], {
-    cwd: root, encoding: 'utf8', timeout: 5_000, windowsHide: true,
+    cwd: root, encoding: 'utf8', timeout: VERIFY_TIMEOUT_MS, windowsHide: true,
   });
   if (check.status === 0) {
     try {
@@ -480,7 +499,11 @@ function readInstallMarkerVersion(markerPath) {
 try {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'));
   const markerPath = join(ROOT, '.install-version');
-  if (missingDependencies.length > 0) {
+  if (status === 'busy') {
+    // The npx installer does not take the repair lock, so sending the user to it
+    // now would run two installs in one folder.
+    emitUpgradeHint(`claude-mem: plugin dependency repair is already in progress (missing: ${formatMissing(missingDependencies)}) - start a new session after it finishes`);
+  } else if (missingDependencies.length > 0) {
     // The only state worth a hint: modules are still missing after the install
     // attempt, so the worker would crash. Name them (#3092).
     emitUpgradeHint(`claude-mem: plugin dependencies missing (${formatMissing(missingDependencies)}) - run: npx claude-mem@latest install`);
