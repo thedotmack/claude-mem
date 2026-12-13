@@ -13,6 +13,10 @@ import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
 
 const digest = value => createHash('sha256').update(canonicalJson(value ?? null)).digest('hex');
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+// Resource exhaustion and interrupted/busy filesystem operations can clear
+// without changing the ledger signature. Conflicts, invalid JSON and permanent
+// path/permission errors must remain diagnostics rather than continuous retries.
+const transientFileCodes = new Set(['ENOSPC', 'EDQUOT', 'EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE']);
 const fixedFiles = ['request-groups.json', 'story.json', 'refresh.json', 'agent-written-prompts.json'];
 const fileKinds = name => name === 'request-groups.json' ? ['group', 'ignored']
   : name === 'story.json' ? ['story'] : name === 'refresh.json' ? ['refresh']
@@ -525,7 +529,7 @@ export class SharedLedgerAdapter {
           }
         }
       } catch (error) {
-        transientFileFailure ||= isTransientSqliteBusy(error);
+        transientFileFailure ||= isTransientSqliteBusy(error) || transientFileCodes.has(error?.code);
         this.errors.push({ file: name, message: String(error.message) });
       }
     }
