@@ -78,6 +78,7 @@ import {
   isLengthTruncatedEmptyReply,
   isReasoningDisabledRejection,
   isUnknownReasoningParameter,
+  namesReasoning,
   OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT,
   openAICompatReasoningBody,
   isDirectMiniMaxM4,
@@ -99,7 +100,7 @@ import { isContextOverflowBody } from './OpenRouterProvider.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
 import { namesPeriodRateLimit } from '../../shared/period-rate-limit.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
-import { DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS, estimateCondenseTokens, resolveObserverMaxOutputTokens } from './context-window.js';
+import { DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS, DENSE_CHARS_PER_TOKEN, resolveObserverMaxOutputTokens } from './context-window.js';
 import {
   STREAMED_REQUEST_FIELDS,
   resolveStreamIdleTimeoutMs,
@@ -1122,13 +1123,26 @@ function resolveCompatExtraBody(raw: unknown): Record<string, unknown> | undefin
   return extraBody;
 }
 
-/** Approximate per-message chat-template overhead when reserving prompt headroom inside the model window. */
+/**
+ * What a chat template adds around the text. Reason: ChatML, as OpenAI's
+ * token-counting recipe counts it, wraps each message in
+ * `<|im_start|>{role}\n…<|im_end|>\n` (4 tokens) and opens the reply with
+ * `<|im_start|>assistant` (2 tokens).
+ */
 const CHAT_MESSAGE_OVERHEAD_TOKENS = 4;
+const CHAT_REPLY_PRIMER_TOKENS = 2;
 
+/**
+ * Prompt size for the window bound below, meant to err high. The reasoning
+ * budget fills whatever the prompt leaves, so a low guess overflows the window
+ * and retires the conversation, while a high one only shortens reasoning. So
+ * every byte counts at the dense-text rate. Bytes, not characters: a CJK
+ * character is 3 bytes and about one token, not a quarter of one.
+ */
 function estimateChatMessagesTokens(messages: OpenAIChatMessage[]): number {
   return messages.reduce(
-    (sum, msg) => sum + estimateCondenseTokens(msg.content) + CHAT_MESSAGE_OVERHEAD_TOKENS,
-    2,
+    (sum, msg) => sum + Math.ceil(Buffer.byteLength(msg.content) / DENSE_CHARS_PER_TOKEN) + CHAT_MESSAGE_OVERHEAD_TOKENS,
+    CHAT_REPLY_PRIMER_TOKENS,
   );
 }
 
@@ -1953,7 +1967,12 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
             omitReasoning = true;
             continue;
           }
-          if (!forceReasoningOff && error.paidSendOutcome !== 'output_failure' && isReasoningDisabledRejection(text)
+          // An answer-only turn asks for no reasoning on its own, whatever effort
+          // the user set, so any refusal that names reasoning is answered by
+          // leaving the field out. Not remembered against the URL: that would
+          // also drop the user's effort from observation turns.
+          if (!forceReasoningOff && error.paidSendOutcome !== 'output_failure'
+            && (isReasoningDisabledRejection(text) || (answerOnly && namesReasoning(text)))
             && requestDisablesReasoning(buildBody(omitReasoning, omitTemperature))) {
             logger.warn('SDK', `${label} refused to disable reasoning; resending once without the reasoning field`, { url: config.apiUrl });
             omitReasoning = true;
