@@ -80,6 +80,7 @@ const COLLECTED_FIELDS = [
   'process_rss_mb / heap_used_mb   worker memory, integer megabytes',
   'hook_type        context / session-init / observation / summarize / session-end / file-context',
   'error_mode       worker_unavailable / blocking_error (never a message)',
+  'worker_failure_reason   observed port, ownership, budget, readiness or spawn outcome (closed list)',
   'consecutive_failures   hook failures in a row (the fail-loud counter)',
   'threshold_tripped      whether the fail-loud threshold was reached',
   'pre_latch_state        the counter was last written by a version older than the fail-loud latch',

@@ -144,7 +144,7 @@ See [claude-mem: command not found in hooks](/troubleshooting#claude-mem-command
 **What it does:**
 1. Checks that every dependency declared in the plugin's `package.json` (plus the `zod` subpaths the worker loads) is present in its `node_modules`, not just that the folder exists.
 2. If any are missing, runs `bun install --production` in the plugin root (up to 120s), then checks again. A partial tree is kept, never deleted.
-3. If dependencies are still missing, prints `claude-mem: plugin dependencies missing (…) - run: npx claude-mem@latest install`, naming the modules (stderr; Codex receives it as SessionStart context).
+3. If dependencies are still missing, prints `claude-mem: plugin dependencies missing (…) - run: npx claude-mem@latest install`, naming the modules (stderr; Codex receives it as SessionStart context). If another session is already repairing them, it says so instead.
 4. If the closure is complete and `.install-version` is missing, unreadable or from another version, writes the marker itself (`{version, installedAt, bun}`) instead of sending a working install to the installer.
 5. Always exits 0 — never blocks a session.
 

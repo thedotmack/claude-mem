@@ -7,6 +7,12 @@ import { redactText } from './error-scrub.js';
  * project names, prompts, queries, emails, IPs, env values — is dropped
  * silently, regardless of what a call site passes in.
  */
+export const WORKER_FAILURE_REASONS = [
+  'port_occupied_unknown', 'port_unbindable', 'worker_ownership_unverified',
+  'recovery_budget_exhausted', 'worker_not_ready', 'worker_spawn_failed',
+] as const;
+export type WorkerFailureReason = typeof WORKER_FAILURE_REASONS[number];
+
 export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'version',
   'os',
@@ -132,6 +138,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // error message.
   'hook_type',
   'error_mode',
+  'worker_failure_reason',
   'consecutive_failures',
   'threshold_tripped',
   'pre_latch_state',
@@ -317,6 +324,8 @@ function copyAllowedProperties(
   for (const key of Object.keys(props)) {
     if (!ALLOWED_PROPERTY_KEYS.has(key)) continue;
     const value = props[key];
+    if (key === 'worker_failure_reason'
+      && !(WORKER_FAILURE_REASONS as readonly unknown[]).includes(value)) continue;
     if (key === 'hostname' && typeof value === 'string' && /^[a-z0-9.-]{1,253}$/i.test(value)) {
       // The viewer host is the field. The error redactor would turn a loopback
       // address into [REDACTED], which is the opposite of what this field is for.

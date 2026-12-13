@@ -1428,7 +1428,7 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     expect(existsSync(path.join(fixtureRoot, 'node_modules', 'left-pad', 'package.json'))).toBe(true);
   });
 
-  it('attempts the dependency self-heal once per version folder, so a failing install never blocks every session', () => {
+  it('skips repeat dependency installs during the cooldown after a failed attempt', () => {
     const scratchHome = makeScratchHome();
     const binDirectory = path.join(scratchHome, '.local', 'bin');
     writeFakeLauncher(path.join(binDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
@@ -1444,8 +1444,9 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     const secondRun = runEnsureLauncherScript(scratchHome, hookEnvironment);
     expect(firstRun.status).toBe(0);
     expect(secondRun.status).toBe(0);
-    expectOneSystemMessage(firstRun.stdout, 'plugin dependencies are missing (left-pad)');
-    expectOneSystemMessage(secondRun.stdout, 'plugin dependencies are missing (left-pad)');
+    const retryHint = 'Automatic repair can retry on SessionStart after five minutes. ' + REINSTALL_FIX;
+    expectOneSystemMessage(firstRun.stdout, 'plugin dependencies are missing (left-pad)', retryHint);
+    expectOneSystemMessage(secondRun.stdout, 'plugin dependencies are missing (left-pad)', retryHint);
     expect(readFileSync(installCounterPath, 'utf-8').trim().split('\n')).toEqual(['attempt']);
   });
 
