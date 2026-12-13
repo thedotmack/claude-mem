@@ -25,7 +25,9 @@ const ENV_KEYS = [
   'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
   'CLAUDE_MEM_OPENAI_COMPAT_REASONING',
   'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT',
+  'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
   'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
+  'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW',
 ] as const;
 
 const HISTORY: ConversationMessage[] = [{ role: 'user', content: 'Observe this tool call.' }];
@@ -68,6 +70,32 @@ describe('openAICompatReasoningBudgetTokens', () => {
     expect(openAICompatReasoningBudgetTokens({ alwaysThinking: true, plainText: true })).toBe(
       OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low,
     );
+  });
+
+  it('bounds the added reasoning allowance to the remaining model context window', () => {
+    // 16,384 window with 4,096 answer cap and 500 prompt tokens leaves 11,788 for reasoning.
+    expect(openAICompatReasoningBudgetTokens({
+      effort: 'high',
+      maxOutputTokens: 4096,
+      contextWindowTokens: 16384,
+      promptTokens: 500,
+    })).toBe(11788);
+
+    // Lowering maxOutputTokens still keeps combined output inside window - prompt.
+    expect(openAICompatReasoningBudgetTokens({
+      effort: 'high',
+      maxOutputTokens: 1024,
+      contextWindowTokens: 16384,
+      promptTokens: 500,
+    })).toBe(14860);
+
+    // When the prompt already fills the remaining headroom, no reasoning budget is added.
+    expect(openAICompatReasoningBudgetTokens({
+      effort: 'high',
+      maxOutputTokens: 4096,
+      contextWindowTokens: 16384,
+      promptTokens: 13000,
+    })).toBe(0);
   });
 });
 
@@ -200,5 +228,63 @@ describe('OpenAICompatProvider reasoning budget and answer-only behavior', () =>
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('bounds combined max_tokens to the configured model context window minus prompt tokens', async () => {
+    process.env.CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW = '16384';
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'http://127.0.0.1:8080/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'local-key',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'local-16k-model',
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING: 'on',
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: 'high',
+    }));
+    const config = resolveOpenAICompatConfig(settingsPath);
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return sseReply('<observation><title>Fits 16k window</title></observation>', 'stop');
+    }) as typeof globalThis.fetch;
+
+    const provider = new OpenAICompatProvider();
+    await (provider as any).query(HISTORY, config);
+
+    expect(bodies).toHaveLength(1);
+    const maxTokens = bodies[0]?.max_tokens as number;
+    expect(maxTokens).toBeGreaterThan(DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS);
+    expect(maxTokens).toBeLessThan(16384);
+    expect(maxTokens).toBeLessThan(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high,
+    );
+  });
+
+  it('prevents extraBody reasoning from re-enabling thinking during field_compression when effort is unset', async () => {
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://compat.example/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'test-key',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'reasoning-model',
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING: 'on',
+      CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: JSON.stringify({
+        reasoning: { enabled: true },
+        top_p: 0.9,
+      }),
+    }));
+    const config = resolveOpenAICompatConfig(settingsPath);
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return sseReply('condensed summary', 'stop');
+    }) as typeof globalThis.fetch;
+
+    const provider = new OpenAICompatProvider();
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'field_compression',
+      sessionId: 'session-extra-body',
+    });
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.reasoning).toEqual({ enabled: false });
+    expect(bodies[0]?.top_p).toBe(0.9);
+    expect(bodies[0]?.max_tokens).toBe(DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS);
   });
 });

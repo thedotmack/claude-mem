@@ -99,7 +99,7 @@ import { isContextOverflowBody } from './OpenRouterProvider.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
 import { namesPeriodRateLimit } from '../../shared/period-rate-limit.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
-import { resolveObserverMaxOutputTokens } from './context-window.js';
+import { DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS, estimateCondenseTokens, resolveObserverMaxOutputTokens } from './context-window.js';
 import {
   STREAMED_REQUEST_FIELDS,
   resolveStreamIdleTimeoutMs,
@@ -1122,6 +1122,16 @@ function resolveCompatExtraBody(raw: unknown): Record<string, unknown> | undefin
   return extraBody;
 }
 
+/** Approximate per-message chat-template overhead when reserving prompt headroom inside the model window. */
+const CHAT_MESSAGE_OVERHEAD_TOKENS = 4;
+
+function estimateChatMessagesTokens(messages: OpenAIChatMessage[]): number {
+  return messages.reduce(
+    (sum, msg) => sum + estimateCondenseTokens(msg.content) + CHAT_MESSAGE_OVERHEAD_TOKENS,
+    2,
+  );
+}
+
 /**
  * Reasoning's own token budget added on top of CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS
  * when a request asks an OpenAI-compatible endpoint to reason (parity with
@@ -1130,6 +1140,11 @@ function resolveCompatExtraBody(raw: unknown): Record<string, unknown> | undefin
  * cap lets thinking consume the whole budget and triggers empty length retries.
  * Plain-text wrap-ups, field compression, forced-off retries, and omitted
  * reasoning fields add no reasoning budget.
+ *
+ * When `contextWindowTokens` is provided, the added allowance is bounded so
+ * `promptTokens + maxOutputTokens + budget <= contextWindowTokens`, keeping
+ * small-window local endpoints from rejecting requests whose reasoning cap
+ * would exceed their context window.
  */
 export function openAICompatReasoningBudgetTokens(input: {
   effort?: OpenAICompatReasoningEffort;
@@ -1138,6 +1153,9 @@ export function openAICompatReasoningBudgetTokens(input: {
   forceReasoningOff?: boolean;
   omitReasoning?: boolean;
   alwaysThinking?: boolean;
+  maxOutputTokens?: number;
+  contextWindowTokens?: number;
+  promptTokens?: number;
 }): number {
   if (input.omitReasoning === true || input.forceReasoningOff === true) return 0;
   const answerOnly = Boolean(input.plainText || input.label?.kind === 'field_compression');
@@ -1146,9 +1164,22 @@ export function openAICompatReasoningBudgetTokens(input: {
     ? 'low'
     : input.effort;
   if (!effectiveEffort || effectiveEffort === 'none') return 0;
-  if (effectiveEffort === 'low') return OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low;
-  if (effectiveEffort === 'medium') return OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.medium;
-  return OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high;
+  const rawBudget = effectiveEffort === 'low'
+    ? OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low
+    : effectiveEffort === 'medium'
+      ? OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.medium
+      : OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high;
+  if (
+    typeof input.contextWindowTokens === 'number'
+    && Number.isFinite(input.contextWindowTokens)
+    && input.contextWindowTokens > 0
+  ) {
+    const answerCap = Math.max(0, Math.floor(input.maxOutputTokens ?? DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS));
+    const promptCap = Math.max(0, Math.ceil(input.promptTokens ?? 0));
+    const headroom = Math.max(0, Math.floor(input.contextWindowTokens) - promptCap - answerCap);
+    return Math.min(rawBudget, headroom);
+  }
+  return rawBudget;
 }
 
 export function buildOpenAICompatRequestBody(input: {
@@ -1160,12 +1191,15 @@ export function buildOpenAICompatRequestBody(input: {
   extraBody?: Record<string, unknown>;
   reasoningEffort?: OpenAICompatReasoningEffort;
   plainText?: boolean;
+  /** Short answer-only turns (plainText wrap-ups and field_compression) strip reasoning keys from extraBody. */
+  answerOnly?: boolean;
   forceReasoningOff?: boolean;
   omitReasoning?: boolean;
   /** The endpoint and model rejected `temperature` (fixed-temperature models such as claude-haiku-5-5). */
   omitTemperature?: boolean;
 }): Record<string, unknown> {
-  const stripReasoning = Boolean(input.reasoningEffort || input.forceReasoningOff || input.omitReasoning || input.plainText);
+  const answerOnly = Boolean(input.plainText || input.answerOnly);
+  const stripReasoning = Boolean(input.reasoningEffort || input.forceReasoningOff || input.omitReasoning || answerOnly);
   const effectiveExtraBody = stripReasoning ? withoutReasoningExtraBody(input.extraBody) : input.extraBody;
   const baseBody: Record<string, unknown> = {
     model: input.model,
@@ -1178,7 +1212,7 @@ export function buildOpenAICompatRequestBody(input: {
     baseBody,
     effectiveExtraBody,
     input.apiUrl,
-    Boolean(input.plainText || input.forceReasoningOff),
+    Boolean(answerOnly || input.forceReasoningOff),
   );
 }
 
@@ -1844,6 +1878,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     reasoning: CompatReasoningBody | undefined,
     onUsage: ObserverRequestLabel['onUsage'],
     forceReasoningOff: boolean = false,
+    answerOnly: boolean = false,
   ): Promise<ChatCompletionExchange> {
     const label = config.preset.label;
     const sessionHeader = config.preset.sessionHeader;
@@ -1858,6 +1893,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       extraBody: config.extraBody,
       reasoningEffort: config.reasoningEffort,
       plainText: config.plainText,
+      answerOnly,
       forceReasoningOff,
       omitReasoning,
       omitTemperature,
@@ -1950,6 +1986,8 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const label = config.preset.label;
     const clientAttemptId = paidSendBudget?.clientAttemptId ?? randomUUID();
     const maxOutputTokens = resolveObserverMaxOutputTokens();
+    const contextWindowTokens = await this.resolveContextWindow(config);
+    const promptTokens = estimateChatMessagesTokens(messages);
     const hasConfigReasoning = config.reasoningMode !== undefined || config.reasoningEffort !== undefined;
     const fallbackSettings = hasConfigReasoning ? undefined : SettingsDefaultsManager.loadFromFile(paths.settings());
     const effort = config.reasoningEffort
@@ -1978,6 +2016,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         forceReasoningOff,
         omitReasoning,
         alwaysThinking,
+        maxOutputTokens,
+        contextWindowTokens,
+        promptTokens,
       });
     };
 
@@ -1995,7 +2036,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       : null;
     let data = await withRetry<ChatCompletionResponse>(async (attemptSignal) => {
       const exchange = await this.requestChatCompletion(
-        config, apiKey, messages, maxOutputTokens, reasoningBudgetTokens(false), clientAttemptId, attemptSignal, liveness, sessionId, reasoning, requestLabel?.onUsage,
+        config, apiKey, messages, maxOutputTokens, reasoningBudgetTokens(false), clientAttemptId, attemptSignal, liveness, sessionId, reasoning, requestLabel?.onUsage, false, answerOnly,
       );
       const responseData = exchange.body as ChatCompletionResponse;
 
@@ -2061,6 +2102,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       extraBody: config.extraBody,
       reasoningEffort: effort,
       plainText: config.plainText,
+      answerOnly,
       omitReasoning: reasoning !== undefined && endpointRejectsReasoningField(config.apiUrl, reasoning),
     });
     const canDisableReasoning = !alwaysThinking && !requestDisablesReasoning(firstBody)
@@ -2083,7 +2125,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         try {
           const retrySignal = deadline?.signal ?? signal ?? new AbortController().signal;
           const exchange = await this.requestChatCompletion(
-            config, apiKey, messages, maxOutputTokens, 0, clientAttemptId, retrySignal, liveness, sessionId, reasoningOff, requestLabel?.onUsage, true,
+            config, apiKey, messages, maxOutputTokens, 0, clientAttemptId, retrySignal, liveness, sessionId, reasoningOff, requestLabel?.onUsage, true, answerOnly,
           );
           const retryData = exchange.body as ChatCompletionResponse;
           if (retryData.error) {
@@ -2130,7 +2172,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     } else if (isLengthTruncatedEmptyReply(content, finishReason)) {
       logger.error('SDK', reasoningBudgetGiveUpMessage(label, finishReason), {
         model: config.model,
-        maxTokens: maxOutputTokens,
+        maxTokens: maxOutputTokens + reasoningBudgetTokens(false),
       });
     } else if (!content) {
       logger.error('SDK', `Empty response from ${label}`, { model: config.model, finishReason });
