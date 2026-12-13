@@ -17,7 +17,7 @@ import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { mergeProjectInto } from '../../../infrastructure/ProjectMerge.js';
-import { REJECTED_PARENT_REASON, rejectedParentContentKey, rejectedParentSessions } from '../../../../shared/import-session-rejections.js';
+import { REJECTED_PARENT_REASON, promptHasRejectedParent, rejectedParentSessions } from '../../../../shared/import-session-rejections.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { getObservationsByFilePath } from '../../../sqlite/observations/get.js';
 import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recent.js';
@@ -992,7 +992,10 @@ export class DataRoutes extends BaseRouteHandler {
 
     const rejectedParents = rejectedParentSessions(sessions, rejected.sessions, memorySessionId =>
       store.db.query('SELECT content_session_id FROM sdk_sessions WHERE memory_session_id = ?')
-        .get(memorySessionId) as { content_session_id: string } | null);
+        .get(memorySessionId) as { content_session_id: string } | null,
+      (contentSessionId, platformSource) => platformSource === undefined
+        ? store.db.query('SELECT 1 FROM sdk_sessions WHERE content_session_id = ? LIMIT 1').get(contentSessionId) !== null
+        : store.findSessionDbIdByContentSessionId(contentSessionId, platformSource) !== null);
     const remapImportedMemorySession = <T extends { memory_session_id: string }>(row: T): T => {
       if (rejectedParents.memorySessionIds.has(row.memory_session_id)) throw new Error(REJECTED_PARENT_REASON);
       const memorySessionId = importedMemorySessionIds.get(row.memory_session_id);
@@ -1086,6 +1089,7 @@ export class DataRoutes extends BaseRouteHandler {
     }
 
     importEachRow('prompts', prompts, (prompt) => {
+      if (promptHasRejectedParent(prompt, rejectedParents.contentSessionPlatforms)) throw new Error(REJECTED_PARENT_REASON);
       let promptToImport = prompt;
       if (prompt && typeof prompt === 'object' && !Array.isArray(prompt)) {
         const promptRecord = prompt as Record<string, unknown>;
@@ -1097,13 +1101,6 @@ export class DataRoutes extends BaseRouteHandler {
           : undefined;
 
         if (contentSessionId) {
-          // A prompt names only its content session, and importing one resolves
-          // that locally: under a rejected parent it resolves to another session.
-          const rejectedParent = explicitPlatformSource === undefined
-            ? rejectedParents.contentSessionIds.has(contentSessionId)
-              || rejectedParents.contentSessionKeys.has(rejectedParentContentKey(promptRecord.platform_source, contentSessionId))
-            : rejectedParents.contentSessionKeys.has(rejectedParentContentKey(explicitPlatformSource, contentSessionId));
-          if (rejectedParent) throw new Error(REJECTED_PARENT_REASON);
           let sessionContext: { id: number; platformSource: string } | undefined;
           if (explicitPlatformSource) {
             sessionContext = sessionContextByKey.get(sessionContextKey(explicitPlatformSource, contentSessionId));
@@ -1217,11 +1214,8 @@ export class DataRoutes extends BaseRouteHandler {
         memorySessionIds: [...importedMemorySessionIds],
         contentSessionIds: [...sessionContextsByContentId],
         rejectedMemorySessionIds: [...rejectedParents.memorySessionIds],
-        rejectedContentSessionIds: [...rejectedParents.contentSessionKeys]
-          .map(key => {
-            const separator = key.indexOf('\0');
-            return { platformSource: key.slice(0, separator), contentSessionId: key.slice(separator + 1) };
-          }),
+        rejectedContentSessionIds: [...rejectedParents.contentSessionPlatforms]
+          .map(([contentSessionId, platforms]) => [contentSessionId, [...platforms]]),
       },
     });
   });
