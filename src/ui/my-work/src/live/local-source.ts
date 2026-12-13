@@ -757,12 +757,13 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
       }
       visibility?.addEventListener('visibilitychange', followVisibility)
 
-      // A silent open transport is broken even if EventSource has not raised an error.
-      // Reconnect for its initial snapshot; never periodically GET the overview.
-      // Native EventSource handles ordinary disconnects; a live heartbeat with stale
-      // source data is not a transport failure.
+      // A silent transport can hang before opening or during native EventSource retry.
+      // Bound both connecting and connected attempts by the time since opening or
+      // receiving a valid frame. Reconnect for the initial snapshot, never poll.
+      // A live heartbeat with stale source data is not a transport failure.
       const connectionTimer = setInterval(() => {
-        if (stream && connectionEvidence.transportConnected && !pageHidden()
+        if (generation !== streamGeneration) return
+        if (stream && !pageHidden()
           && performance.now() - lastFrameAt > LOCAL_FEED_STALE_AFTER_MS) {
           scheduleReconnect(stream)
         } else reportConnection()

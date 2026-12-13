@@ -696,19 +696,66 @@ describe('compact local source', () => {
     const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
     try {
       streams[0].emit('work-view-overview', overview())
+      streams[0].readyState = 0 // EventSource's native reconnect is in progress.
       streams[0].onerror?.()
-      for (let minute = 0; minute < 10; minute++) {
-        t.mock.timers.tick(60_000)
-        await settle()
-      }
+      t.mock.timers.tick(30_000)
+      await settle()
       assert.equal(gets, 0)
+      assert.equal(streams.length, 1)
       assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+      streams[0].readyState = 1
       streams[0].onopen?.()
       streams[0].emit('work-view-overview', overview(SECOND))
       assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
       assert.equal(shown.at(-1)?.connection.isLive, true)
     } finally { stop(); performance.now = originalNow }
   })
+
+  for (const sharedOwner of [undefined, 'alice']) {
+    for (const afterDisconnect of [false, true]) {
+      it(`recovers a hung ${afterDisconnect ? 'native reconnect' : 'initial connection'} for ${sharedOwner ? 'owner-pinned' : 'local'} work without polling`, async (t) => {
+        t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+        const originalNow = performance.now
+        performance.now = () => Date.now()
+        let gets = 0
+        let response = overview()
+        const { local, streams } = harness(async () => { gets++; return json(response) }, 100, { sharedOwner })
+        const shown: WorkModel[] = []
+        const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+        const deliver = (stream: FakeStream, value: WorkViewOverview) => {
+          response = value
+          stream.emit(sharedOwner ? 'work-view-changed' : 'work-view-overview', sharedOwner ? {} : value)
+        }
+        try {
+          const original = streams[0]
+          if (afterDisconnect) {
+            deliver(original, overview())
+            await settle()
+            original.readyState = 0
+            original.onerror?.()
+          } else {
+            original.readyState = 0 // Connection never reaches onopen or onerror.
+          }
+          const initialReads = gets
+          t.mock.timers.tick(35_000)
+          assert.equal(original.closed, false)
+          t.mock.timers.tick(1000)
+          assert.equal(original.closed, true)
+          t.mock.timers.tick(1000)
+          assert.equal(streams.length, 2)
+          assert.equal(gets, initialReads)
+          if (afterDisconnect) assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+          deliver(original, overview(THIRD))
+          await settle()
+          assert.equal(gets, initialReads)
+          deliver(streams[1], overview(SECOND))
+          await settle()
+          assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+          assert.equal(gets, initialReads + (sharedOwner ? 1 : 0))
+        } finally { stop(); performance.now = originalNow }
+      })
+    }
+  }
 
   it('reopens a silent connected transport for a fresh snapshot instead of polling', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
@@ -847,13 +894,22 @@ describe('a hidden cloud tab', () => {
     const stop = local.subscribeToLiveUpdates(() => {}, () => {})
     try {
       streams[0].emit('work-view-overview', overview())
+      streams[0].readyState = 0
       streams[0].onerror?.()
       page.show('hidden')
       assert.equal(page.listeners, 0)
       assert.equal(streams[0].closed, false)
-      await clock.minutes(10)
-      assert.equal(streams.length, 1)
-      assert.equal(streams[0].closed, false)
+      clock.tick(36_000)
+      assert.equal(streams[0].closed, true)
+      clock.tick(1000)
+      assert.equal(streams.length, 2, 'local streams recover even when the tab is hidden')
+      streams[1].emit('work-view-overview', overview(SECOND))
+      for (let i = 0; i < 20; i++) {
+        clock.tick(30_000)
+        streams[1].emit('heartbeat', { source, at: new Date().toISOString() })
+      }
+      assert.equal(streams.length, 2)
+      assert.equal(streams[1].closed, false)
       assert.equal(fetched.length, 0)
     } finally { stop(); clock.restore() }
   })
