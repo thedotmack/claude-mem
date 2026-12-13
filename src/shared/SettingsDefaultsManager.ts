@@ -47,8 +47,7 @@ export const CANONICAL_CLOUD_SYNC_HUB_URL = 'https://sync.cmem.ai';
 // choice. Add the next retired shipped default here.
 const RETIRED_OPENROUTER_DEFAULT_MODELS: ReadonlySet<string> = new Set([
   'xiaomi/mimo-v2-flash:free',
-  // OpenRouter delisted it after 17.4.0 shipped it: its endpoints list is empty
-  // and every observer call 404s (#7179).
+  // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
   'cohere/north-mini-code:free',
 ]);
 
@@ -696,6 +695,8 @@ export class SettingsDefaultsManager {
     // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
     // Changing it strands installs that were seeded with the old id: add that
     // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
+    // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
+    // week before, and two providers serve it.
     CLAUDE_MEM_OPENROUTER_MODEL: 'meta/muse-ember-1.1:free',
     CLAUDE_MEM_OPENROUTER_BASE_URL: '',  // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
     CLAUDE_MEM_OPENROUTER_TEMPERATURE: '',

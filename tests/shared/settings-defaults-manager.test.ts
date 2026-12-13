@@ -724,7 +724,7 @@ describe('SettingsDefaultsManager', () => {
         expect(migrationWarnings(second.warnings)).toEqual([]);
       });
 
-      it('moves the cohere/north-mini-code:free default retired after 17.4.0 (#7179)', () => {
+      it('moves a saved cohere/north-mini-code:free default once and keeps the key (#7179)', () => {
         writeFileSync(settingsPath, JSON.stringify({
           CLAUDE_MEM_PROVIDER: 'openrouter',
           CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
@@ -739,6 +739,11 @@ describe('SettingsDefaultsManager', () => {
         expect(extra).toEqual([]);
         expect(logLine).toContain('cohere/north-mini-code:free to meta/muse-ember-1.1:free');
         expect(logLine).toContain(settingsPath);
+
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-personal');
+        const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+        expect(second.value.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        expect(migrationWarnings(second.warnings)).toEqual([]);
       });
 
       it('never touches a cmem gateway tuple', () => {
