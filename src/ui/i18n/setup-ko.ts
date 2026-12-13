@@ -424,4 +424,9 @@ export const setupKo: Record<string, string> = {
   "Work & evidence": "작업 및 근거",
   "Find a focus area…": "집중 영역 찾기…",
   "No focus areas match your search.": "검색과 일치하는 집중 영역이 없습니다.",
+  "Keep Cloud Sync on?": "클라우드 동기화를 켜 둘까요?",
+  "Your memory runs on this computer either way. Cloud Sync copies it to your other machines.": "어느 쪽이든 메모리는 이 컴퓨터에서 실행됩니다. 클라우드 동기화는 이를 다른 컴퓨터로 복사합니다.",
+  "Keep syncing": "계속 동기화",
+  "Turn off Cloud Sync": "클라우드 동기화 끄기",
+  "Memory runs on this computer": "메모리는 이 컴퓨터에서 실행됩니다",
 };

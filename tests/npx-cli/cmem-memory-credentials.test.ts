@@ -164,7 +164,7 @@ describe('cmem memory credential retention', () => {
   });
 
   describe('buildAnthropicMaxLocalSettings', () => {
-    it('turns off old cloud sync and removes CMEM credentials on a local switch', () => {
+    it('keeps cloud sync and removes the hosted CMEM observer credentials on a local switch', () => {
       expect(buildAnthropicMaxLocalSettings({
         ...configuredCmemSettings,
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-secret',
@@ -178,11 +178,6 @@ describe('cmem memory credential retention', () => {
       })).toEqual({
         CLAUDE_MEM_PROVIDER: 'claude',
         CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',
-        CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
-        CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
-        CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
-        CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
-        CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: '',
         CLAUDE_MEM_PRO_MEMORY_KEY: '',
         CLAUDE_MEM_PRO_MEMORY_BASE_URL: '',
         CLAUDE_MEM_PRO_MEMORY_MODEL: '',
@@ -202,7 +197,21 @@ describe('cmem memory credential retention', () => {
       expect(updates).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_API_KEY');
       expect(updates).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_BASE_URL');
       expect(updates).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_MODEL');
-      expect(updates.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('');
+    });
+
+    it('never touches any cloud sync setting (memory provider and sync are independent)', () => {
+      const updates = buildAnthropicMaxLocalSettings({
+        ...configuredCmemSettings,
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-secret',
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-id',
+        CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
+        CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'device-id',
+        CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'laptop',
+      });
+      expect(Object.keys(updates).filter(key => key.startsWith('CLAUDE_MEM_CLOUD_SYNC_'))).toEqual([]);
+      // The hosted observer key itself still goes: it must not stay active under the Claude plan.
+      expect(updates.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('');
+      expect(updates.CLAUDE_MEM_PRO_MEMORY_KEY).toBe('');
     });
   });
 

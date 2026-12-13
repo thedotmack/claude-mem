@@ -447,4 +447,9 @@ export const setupZh: Record<string, string> = {
   "Work & evidence": "工作与依据",
   "Find a focus area…": "查找焦点区域…",
   "No focus areas match your search.": "没有与搜索匹配的焦点区域。",
+  "Keep Cloud Sync on?": "保持 Cloud Sync 开启？",
+  "Your memory runs on this computer either way. Cloud Sync copies it to your other machines.": "无论如何，您的记忆都在这台电脑上运行。Cloud Sync 会把它复制到您的其他设备。",
+  "Keep syncing": "继续同步",
+  "Turn off Cloud Sync": "关闭 Cloud Sync",
+  "Memory runs on this computer": "记忆在这台电脑上运行",
 };

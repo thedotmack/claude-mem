@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:tes
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
+import { cloudSyncKeptNote, type CloudSyncKeepDecision } from '../../src/shared/setup-funnel.js';
 
 // The installer's TTY flag and settings paths are read at import, so the cases run in a fresh Bun process
 // (the same pattern as combined-installer-boundaries.test.ts). The child drives the public install command through
@@ -459,7 +460,9 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     await install;
 
     // useSubscriptionAuth(): local, logged-in Claude SDK account; no claude-mem login at all.
-    expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription', CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' });
+    expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription' });
+    // A fresh install has no sync connection; At Home neither adds nor removes one.
+    expect(readSettings().CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '').toBe('');
     expect(pairingStarts).toEqual([]);
     // Enter skips signup and goes on to the browser, where the person chooses how to use memory.
     expect(questionsAtOpen).toEqual([[emailPrompt]]);
@@ -471,6 +474,58 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(existsSync(sessionPath)).toBe(false);
     expect(ranTasks).toContain('Claude Code: registering plugin');
     expect(unexpected).toEqual([]);
+  });
+
+  describe('At Home with Cloud Sync on asks "Keep Cloud Sync on?" on the page', () => {
+    const sync = { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'keep-user',
+      CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.example.test', CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'keep-device',
+      CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'keep-laptop' };
+    const runAtHome = async (cloudSync?: CloudSyncKeepDecision) => {
+      writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, ...sync }, null, 2));
+      const install = runInstallCommand({});
+      const waiting = await waitForStage('waiting-for-choice');
+      // The page learns sync is on, so it shows the question under At Home.
+      expect(waiting.cloudSyncOn).toBe(true);
+      // Only At Home carries the answer.
+      expect((await browserPost('/api/setup/choice', { branch: 'go', memoryBilling: 'existing', cloudSync: 'keep' })).status).toBe(400);
+      expect((await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing', ...(cloudSync ? { cloudSync } : {}) })).status).toBe(200);
+      await waitForStage('home-ready');
+      expect((await browserPost('/api/setup/complete', {})).status).toBe(200);
+      await install;
+      expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription' });
+      return lines.join('\n');
+    };
+
+    it('keep: still syncing', async () => {
+      const output = await runAtHome('keep');
+      expect(readSettings()).toMatchObject(sync);
+      expect(output).toContain('Cloud Sync stays on.');
+      expect(JSON.parse(readFileSync(statePath, 'utf8')).choice).toMatchObject({ branch: 'home', cloudSync: 'keep' });
+    });
+
+    it('turn off: the sync connection is blanked (CLOUD_SYNC_OFF_SETTINGS)', async () => {
+      const output = await runAtHome('turn-off');
+      for (const key of Object.keys(sync)) expect(readSettings()[key]).toBe('');
+      expect(output).toContain('Cloud Sync is off.');
+    });
+
+    it('a page that did not ask (an older page): sync stays on and the run says how to turn it off', async () => {
+      const output = await runAtHome();
+      expect(readSettings()).toMatchObject(sync);
+      // The note names the settings file this install really uses (CLAUDE_MEM_DATA_DIR moved it), not ~/.claude-mem.
+      expect(output).toContain(cloudSyncKeptNote(settingsPath));
+      expect(output).not.toContain('~/.claude-mem/settings.json');
+    });
+
+    it('sync off: the page is told there is nothing to ask', async () => {
+      const install = runInstallCommand({});
+      expect((await waitForStage('waiting-for-choice')).cloudSyncOn).toBe(false);
+      expect((await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' })).status).toBe(200);
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+      expect(lines.join('\n')).not.toMatch(/Cloud Sync (stays on|is off)/);
+    });
   });
 
   it('clears an interrupted GUI hand-off before the worker starts', async () => {

@@ -2,7 +2,7 @@
 // Cloud Sync, setup goes straight on to Finish Setup. The optional hosted offer no longer
 // interrupts setup: Work View shows it once the first memory has synced (live/work-view-offers.ts).
 
-import { DEFAULT_CLOUD_SYNC_OFFER, SETUP_STEPS, type SetupBranch, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling, type SetupScanPhase, type SetupStep } from '../../../../shared/setup-funnel.ts'
+import { type CloudSyncKeepDecision, DEFAULT_CLOUD_SYNC_OFFER, SETUP_STEPS, type SetupBranch, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling, type SetupScanPhase, type SetupStep } from '../../../../shared/setup-funnel.ts'
 export { SETUP_STEPS, type SetupStep }
 
 /**
@@ -69,6 +69,16 @@ function needsCheckout(state: PlanState): boolean {
 
 export function nextAfterChoice(state: PlanState): 'checkout' | 'finish-setup' {
   return needsCheckout(state) && !state.checkoutReviewed ? 'checkout' : 'finish-setup'
+}
+
+/**
+ * The "Keep Cloud Sync on?" answer the choice sends. Asked (and sent) for At Home while sync is on. Once the installer
+ * has turned sync off, a page that comes Back and picks At Home again resends the saved answer: the worker holds the
+ * choice for this run and refuses one that differs from it (409).
+ */
+export function choiceCloudSync(selected: MemoryBranch, cloudSyncOn: boolean, decision: CloudSyncKeepDecision, saved?: CloudSyncKeepDecision): CloudSyncKeepDecision | undefined {
+  if (selected !== 'home') return undefined
+  return cloudSyncOn ? decision : saved
 }
 
 /** The installer's report on the choice. */

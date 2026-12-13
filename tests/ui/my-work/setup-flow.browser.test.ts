@@ -376,6 +376,28 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   }, worker);
 }, 30_000);
 
+(chromeExecutablePath ? it : it.skip)('At Home with Cloud Sync on asks "Keep Cloud Sync on?" and sends the answer with the choice', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: true, cloudSyncOn: true });
+  await withSetupPage('', { width: 1440, height: 900, phone: false }, async page => {
+    await page.atStep('reveal');
+    await page.press('.setup-actions .primary', 'Continue');
+    await page.atStep('choice');
+    // Cloud Sync (pre-selected for an existing connection) asks nothing; At Home asks, keeping sync by default.
+    expect(await page.browser.evaluate(`!!document.querySelector('.cloud-sync-keep')`)).toBe(false);
+    await page.press('input[name="memory-option"][value="home"]');
+    await page.until(`!!document.querySelector('.cloud-sync-keep')`, 'the keep-sync question');
+    expect(await page.browser.evaluate(`document.querySelector('.cloud-sync-keep legend').textContent`)).toBe('Keep Cloud Sync on?');
+    expect(await page.browser.evaluate(`document.querySelector('.cloud-sync-keep p').textContent`)).toBe('Your memory runs on this computer either way. Cloud Sync copies it to your other machines.');
+    expect(await page.browser.evaluate(`[...document.querySelectorAll('.cloud-sync-keep label')].map(label => label.textContent)`)).toEqual(['Keep syncing', 'Turn off Cloud Sync']);
+    expect(await page.browser.evaluate(`document.querySelector('input[name="cloud-sync-keep"]:checked').value`)).toBe('keep');
+    expect(await page.browser.evaluate(`[...document.querySelectorAll('.cloud-sync-keep label')].every(label => label.getBoundingClientRect().height >= 44)`)).toBe(true);
+    await page.press('input[name="cloud-sync-keep"][value="turn-off"]');
+    await page.press('.setup-actions .primary', 'Use this computer');
+    await page.atStep('finish-setup');
+    expect(worker.choices()).toEqual([{ branch: 'home', memoryBilling: 'existing', cloudSync: 'turn-off' }]);
+  }, worker);
+}, 30_000);
+
 // A reload resumes the original plan without dispatching a choice or opening another browser tab.
 for (const plan of [
   { name: 'annual Cloud Sync', choice: { branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_annual' }, stage: 'go-awaiting-checkout', alreadyPro: false, next: 'checkout' },

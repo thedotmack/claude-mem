@@ -417,4 +417,9 @@ export const setupPtBr: Record<string, string> = {
   "Work & evidence": "Trabalho e evidências",
   "Find a focus area…": "Buscar uma área de foco…",
   "No focus areas match your search.": "Nenhuma área de foco corresponde à busca.",
+  "Keep Cloud Sync on?": "Manter o Cloud Sync ativado?",
+  "Your memory runs on this computer either way. Cloud Sync copies it to your other machines.": "Sua memória roda neste computador de qualquer forma. O Cloud Sync a copia para suas outras máquinas.",
+  "Keep syncing": "Continuar sincronizando",
+  "Turn off Cloud Sync": "Desativar o Cloud Sync",
+  "Memory runs on this computer": "A memória roda neste computador",
 };

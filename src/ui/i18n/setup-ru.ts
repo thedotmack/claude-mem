@@ -443,4 +443,9 @@ export const setupRu: Record<string, string> = {
   "Work & evidence": "Работа и доказательства",
   "Find a focus area…": "Найти фокусную область…",
   "No focus areas match your search.": "Фокусных областей по запросу нет.",
+  "Keep Cloud Sync on?": "Оставить Cloud Sync включённым?",
+  "Your memory runs on this computer either way. Cloud Sync copies it to your other machines.": "Память в любом случае работает на этом компьютере. Cloud Sync копирует её на другие ваши устройства.",
+  "Keep syncing": "Продолжить синхронизацию",
+  "Turn off Cloud Sync": "Отключить Cloud Sync",
+  "Memory runs on this computer": "Память работает на этом компьютере",
 };

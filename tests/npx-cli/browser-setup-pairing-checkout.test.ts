@@ -85,6 +85,25 @@ describe('pairing checkout', () => {
     expect(await run).toBe(true);
   });
 
+  it('shows and notes no device code for a pre-approved (install --token) pairing, first or fresh', async () => {
+    const tokenPairing: CheckoutPairing = { ...pairing('TOKN-0001', 2_000), preApproved: true };
+    const freshToken: CheckoutPairing = { ...pairing('TOKN-0002', 5_000), preApproved: true };
+    const h = harness([freshToken]);
+    h.checkout.hold(tokenPairing);
+    const run = h.checkout.run(h.showCode);
+    await until(() => h.waits.length === 1);
+    expect(h.shown).toEqual([]);
+    h.at(2_000);
+    await h.checkout.reopen(h.showCode);
+    expect(h.noted).toEqual([]);
+    expect(h.shown).toEqual([]);
+    expect(h.opened.at(-1)).toBe(freshToken.checkoutUrl);
+    h.waits[0].settle(false);
+    await until(() => h.waits.length === 2);
+    h.waits[1].settle(true);
+    expect(await run).toBe(true);
+  });
+
   it('starts a fresh pairing for the first ask when the one the choice started has expired', async () => {
     const h = harness([pairing('CCCC-DDDD', 9_000)]);
     h.checkout.hold(pairing('AAAA-BBBB', 1_500));
