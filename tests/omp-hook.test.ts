@@ -1334,4 +1334,89 @@ describe('OMP Claude Mem hook', () => {
       expect(JSON.stringify(requests.map(r => r.body))).not.toContain('secret ask');
     });
   });
+
+  it('session_clear invalidates cached context without rotating contentSessionId', async () => {
+    let contextFetches = 0;
+    const requests: CapturedRequest[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/context/inject') {
+        contextFetches += 1;
+        return new Response(`# memory v${contextFetches}`, { status: 200 });
+      }
+      requests.push({
+        url,
+        path: url.pathname,
+        method: init?.method ?? 'GET',
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      });
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const handlers = registerHook();
+    const cwd = '/work/acme';
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'first ask' }, { cwd });
+    await handlers.context?.({ messages: [] }, { cwd });
+    await handlers.context?.({ messages: [] }, { cwd });
+    expect(contextFetches).toBe(1);
+
+    await handlers.session_clear?.();
+
+    const refreshed = await handlers.context?.({ messages: [] }, { cwd }) as {
+      messages: Array<{ content: string }>;
+    };
+    expect(contextFetches).toBe(2);
+    expect(refreshed.messages[0].content).toContain('# memory v2');
+
+    await handlers.before_agent_start?.({ prompt: 'after clear' }, { cwd });
+    await drainMicrotasks();
+
+    const initIds = requests
+      .filter(r => r.path === '/api/sessions/init')
+      .map(r => r.body.contentSessionId);
+    expect(initIds).toHaveLength(2);
+    expect(initIds[0]).toBe(initIds[1]);
+    expect(requests.some(r => r.path === '/api/sessions/summarize')).toBe(false);
+  });
+
+  it('keeps the last reply for the summary when /clear is followed by shutdown', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'first ask' }, { cwd: '/work/acme' });
+    await handlers.agent_end?.({ messages: [{ role: 'assistant', content: 'final answer' }] });
+    await handlers.session_clear?.();
+    await handlers.session_shutdown?.();
+    await drainMicrotasks();
+
+    const summaries = requests.filter(r => r.path === '/api/sessions/summarize');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0].body.last_assistant_message).toBe('final answer');
+  });
+
+  it('skips claude-mem MCP recall tools in tool_result to avoid recursive capture', async () => {
+    const requests: CapturedRequest[] = [];
+    installFetchCapture(requests);
+    const handlers = registerHook();
+    const cwd = '/work/acme';
+
+    await handlers.session_start?.();
+    await handlers.before_agent_start?.({ prompt: 'search prior work' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__claude-mem_search', content: 'hits' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__claude_mem_get_observations', content: 'obs' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__mcp-search_timeline', content: 'tl' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'mcp__plugin_claude-mem_mcp-search__search', content: 'hits' }, { cwd });
+    await handlers.tool_result?.({ toolName: 'read', input: { path: 'a.ts' }, content: 'ok' }, { cwd });
+    await drainMicrotasks();
+
+    const obsTools = requests
+      .filter(r => r.path === '/api/sessions/observations')
+      .map(r => r.body.tool_name);
+    expect(obsTools).toEqual(['Read']);
+  });
 });

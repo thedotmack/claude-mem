@@ -14,8 +14,8 @@ export const HINDSIGHT_DEFAULT_BASE_URL = 'http://localhost:8888';
  * `async: true` the server accepts the document and extracts facts in the
  * background, so a healthy server answers quickly. The timeout only keeps
  * one hung socket from stalling the queue forever. A timeout is retried like
- * a network error, and because every write carries a stable `document_id`,
- * a slow-but-landed retain replaces its earlier copy instead of duplicating.
+ * a network error. A stable `operation_id` across retain attempts prevents
+ * a slow-but-landed request from queuing another extraction operation.
  */
 export const HINDSIGHT_REQUEST_TIMEOUT_MS = 15_000;
 /**
@@ -186,8 +186,7 @@ export function buildHindsightItem(record: HindsightObservationRecord, sourceId:
 }
 
 function isRetryableStatus(status: number): boolean {
-  // Retries are safe because every write carries a stable document_id:
-  // Hindsight replaces the earlier copy on re-retain instead of duplicating.
+  // Each retain retry keeps the original async operation identity.
   return status === 409 || status === 429 || status >= 500;
 }
 
@@ -208,10 +207,10 @@ export function hindsightFailureReason(error: unknown): string {
  * the pi coding agent's memory extension, reads). `enqueue` never blocks and
  * never throws; a single drain loop works the queue in order, retrying
  * 409/429/5xx/network failures with exponential backoff (a 429's Retry-After
- * wins over the backoff). Each observation is retained with a stable
- * `document_id`, so a retried or replayed write replaces its earlier copy
- * instead of duplicating memories. A missing bank is created once with the
- * default profile; a 404 after that skips the item, and a 401/403 disables
+ * wins over the backoff). Each observation keeps one `operation_id` through
+ * retries, and its stable `document_id` replaces an earlier document copy.
+ * A missing bank is created once with the default profile; a 404 after that
+ * skips the item, and a 401/403 disables
  * the export until settings change. Failures are logged and the item dropped;
  * capture never waits on Hindsight.
  */
@@ -331,8 +330,8 @@ export class HindsightExporter {
 
   /**
    * Retain one observation as its own document, retrying 409/429/5xx/network
-   * failures with backoff. Retries are safe: the same document_id makes
-   * Hindsight replace the earlier copy instead of duplicating memories.
+   * failures with backoff. Hindsight reuses the original async operation
+   * when a retry carries the same operation_id, without repeating extraction.
    *
    * On the first 404, creates the bank (`PUT /v1/default/banks/{bank_id}`,
    * the SDK's createOrUpdateBank route — some servers don't auto-create) and
@@ -343,17 +342,18 @@ export class HindsightExporter {
    * path with a logged reason.
    */
   private async retainWithRetry(record: HindsightObservationRecord): Promise<void> {
+    const operationId = randomUUID();
     let bankCreated = false;
     for (let attempt = 0; ; attempt++) {
       try {
         try {
-          await this.retainOnce(record);
+          await this.retainOnce(record, operationId);
         } catch (error) {
           if (!(error instanceof HindsightHttpError && error.status === 404 && !bankCreated)) throw error;
           // Bank creation shares the observation's bounded retry budget.
           await this.request('PUT', `/v1/default/banks/${encodeURIComponent(this.bankId)}`, {});
           bankCreated = true;
-          await this.retainOnce(record);
+          await this.retainOnce(record, operationId);
         }
         return;
       } catch (error) {
@@ -366,9 +366,9 @@ export class HindsightExporter {
     }
   }
 
-  private async retainOnce(record: HindsightObservationRecord): Promise<void> {
+  private async retainOnce(record: HindsightObservationRecord, operationId: string): Promise<void> {
     const item = buildHindsightItem(record, this.resolveSourceId(), this.maxContentChars);
-    await this.request('POST', this.retainPath(), { items: [item], async: true });
+    await this.request('POST', this.retainPath(), { items: [item], async: true, operation_id: operationId });
   }
 
   /** One API call. Returns the parsed JSON body; throws HindsightHttpError on a non-2xx. */

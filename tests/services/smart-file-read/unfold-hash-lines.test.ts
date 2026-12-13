@@ -40,3 +40,54 @@ describe('smart unfold takes only comment `#` lines above a symbol', () => {
       .toBe('// 📍 b.js L3-5\n# more\n */\nfunction b() { return 2; }');
   }, 120000);
 });
+
+for (const { language, file, symbol, source, range, body } of [
+  {
+    language: 'Ruby',
+    file: 'inflector.rb',
+    symbol: 'Inflector.camelize',
+    source: 'module Inflector\n  @overrides = {}\n  @@fallback = "default"\n  # Use configured overrides.\n  def self.camelize(name)\n    @overrides.fetch(name, @@fallback)\n  end\nend',
+    range: 'L4-7',
+    body: '  # Use configured overrides.\n  def self.camelize(name)\n    @overrides.fetch(name, @@fallback)\n  end',
+  },
+  {
+    language: 'CSS',
+    file: 'style.css',
+    symbol: '.notice',
+    source: '@charset "UTF-8";\n@import "theme.css";\n.notice { color: red; }',
+    range: 'L3-3',
+    body: '.notice { color: red; }',
+  },
+  {
+    language: 'PHP',
+    file: 'session.php',
+    symbol: 'greeting',
+    source: '<?php\n@session_start();\nfunction greeting() { return "hello"; }',
+    range: 'L3-3',
+    body: 'function greeting() { return "hello"; }',
+  },
+]) {
+  test(`${language} @ code stays out of the unfolded symbol range`, () => {
+    expect(unfoldSymbol(source, file, symbol)).toBe(`// 📍 ${file} ${range}\n${body}`);
+  }, 120000);
+}
+
+test('Ruby comments mentioning instance variables still unfold with the method', () => {
+  const method = '  # @return the current value\n  def read\n    @value\n  end';
+  const source = `class Settings\n${method}\nend`;
+  expect(unfoldSymbol(source, 'settings.RB', 'Settings#read')).toBe(
+    '// 📍 settings.RB L2-5\n' + method,
+  );
+}, 120000);
+
+test('TypeScript decorators and Kotlin annotations still unfold with their declaration', () => {
+  const method = '  @tracked\n  read() { return 1; }';
+  expect(unfoldSymbol(`class Box {\n${method}\n}`, 'box.ts', 'Box.read')).toBe(
+    '// 📍 box.ts L2-3\n' + method,
+  );
+  // The Kotlin grammar can leave these annotations outside the function range.
+  const fn = '@OptIn(ExperimentalContracts::class)\n@JvmName("runBlockingK")\npublic fun runBlocking() {}';
+  expect(unfoldSymbol(`${fn}\n\n/** Next declaration. */`, 'runner.kt', 'runBlocking')).toBe(
+    '// 📍 runner.kt L1-3\n' + fn,
+  );
+}, 120000);

@@ -423,11 +423,18 @@ export class SharedLedgerAdapter {
    * Replace the file and clear the receipt only if `value` is still the pending
    * intent. The write lock is held throughout, so a writer on another connection
    * commits fully before this check or after this commit, never in between.
+   * `staged` (a projection's stageProjection result) also refuses to replace an external edit this pass has not read.
+   * External writers do not take the write lock, so the file is checked here, right before it is replaced.
    */
-  completePending(name, value, updates, shared) {
+  completePending(name, value, updates, shared, staged) {
     return this.db.transaction(() => {
       // A later writer replaced this intent. Never overwrite it with older bytes.
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest(null))) {
+        // Withdraw the intent and its bases, so the next pass imports the edit against the records it was based on.
+        this.restoreState(name, staged.captured);
+        return false;
+      }
       if (value === null) { try { unlinkSync(join(this.directory, name)); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
       else rawWrite(join(this.directory, name), value);
       this.remember(name, value, updates, shared ?? this.shared(), false);
@@ -435,10 +442,23 @@ export class SharedLedgerAdapter {
     }).immediate();
   }
 
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash) {
+    try { return observedFileHash(join(this.directory, name)) === hash; }
+    catch { return false; }
+  }
+
+  restoreState(name, row) {
+    if (!row) { this.db.prepare('DELETE FROM my_work_file_state WHERE name = ?').run(name); return; }
+    this.db.prepare('UPDATE my_work_file_state SET observed_hash = ?, bases = ?, keys_json = ?, pending_json = ?, pending_delete = ? WHERE name = ?')
+      .run(row.observed_hash, row.bases, row.keys_json, row.pending_json, row.pending_delete, name);
+  }
+
   /**
-   * Record the intent to materialize a projection. Skips when a writer on another
+   * Record the intent to materialize a projection. Returns null when a writer on another
    * connection owns the file or has changed its records since `shared` was read;
    * that writer's newer value wins and the next reconcile projects from it.
+   * Otherwise returns the file's state from before the intent, for completePending.
    */
   stageProjection(name, value, updates, shared, pendingDelete = false) {
     const recordHashes = source => {
@@ -446,15 +466,17 @@ export class SharedLedgerAdapter {
       return JSON.stringify([...source.records].filter(([, record]) => kinds.includes(record.kind)).map(([key, record]) => [key, record.hash]).sort());
     };
     return this.db.transaction(() => {
-      const prior = this.state(name);
-      if (prior.pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
-      // An external file writer can replace the file after the import scan,
-      // without changing SQLite. Do not stage an older projection over bytes
-      // we have not imported yet; the existing retry will capture them.
-      if (observedFileHash(join(this.directory, name)) !== (prior.observed_hash ?? digest(null))) return false;
+      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return null;
+      const captured = this.db.prepare('SELECT * FROM my_work_file_state WHERE name = ?').get(name) ?? null;
       this.remember(name, value, updates, shared, true, pendingDelete);
-      return true;
+      return { captured };
     }).immediate();
+  }
+
+  /** Write a projection to its file. False when a newer record, another writer or an external edit came first. */
+  materializeProjection(name, value, updates, shared, pendingDelete = false) {
+    const staged = this.stageProjection(name, value, updates, shared, pendingDelete);
+    return staged !== null && this.completePending(name, value, updates, shared, staged);
   }
 
   /** Finish an interrupted write. Runs under the write lock so it always finishes the newest intent. */
@@ -583,7 +605,7 @@ export class SharedLedgerAdapter {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (!this.stageProjection(name, value, updates, shared) || !this.completePending(name, value, updates, shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record of shared.records.values()) {
       if (!record.deleted) continue;
@@ -594,7 +616,7 @@ export class SharedLedgerAdapter {
         if (this.state(name).bases[sharedRecordKey(record.kind, record.key)] !== record.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (!this.stageProjection(name, null, [], shared, true) || !this.completePending(name, null, [], shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, null, [], shared, true)) projectionSuperseded = true;
     }
     // Never materialize a remote refresh's PID/ownership into refresh.json.
     const activity = captureActivity ? activitySignature(this.db) : null;
@@ -647,7 +669,7 @@ export class SharedLedgerAdapter {
     // connection or file writer may have committed after our snapshot. A
     // post-pass stat would incorrectly mark that unread file as captured.
     // Our own materializations can cause one extra pass, not another write.
-    // A skipped projection also has newer records left to materialize, and a pending finish a receipt to finish.
+    // A skipped projection also has newer records or an external edit left to handle, and a pending finish a receipt to finish.
     const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
     this.lastSignature = retryNeeded ? null : signature;
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;

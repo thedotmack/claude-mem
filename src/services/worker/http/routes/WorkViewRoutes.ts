@@ -60,7 +60,7 @@ import { readHistoryCounts, type HistoryImport } from '../../../setup/history-im
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
 import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
-import { historyImportRunning, SETUP_BRANCHES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
+import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
   CONTINUABLE_PLATFORMS, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
@@ -427,8 +427,12 @@ const setupInstallerBody = z.object({
     // The installer sends Date#toISOString(); nothing else is a time this field takes.
     expiresAt: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value).nullable(),
   }).strict().optional(),
+  /** Why a failed checkout failed, for setup telemetry. */
+  checkoutFailure: z.enum(SETUP_CHECKOUT_FAILURES).optional(),
 }).strict().refine(body => !body.deviceCode || body.checkout === 'waiting', {
   message: 'A device code is reported only while checkout waits.',
+}).refine(body => !body.checkoutFailure || body.checkout === 'failed', {
+  message: 'A checkout failure is reported only with a failed checkout.',
 });
 const setupCheckoutBody = z.object({}).strict();
 const setupResumeBody = z.object({ retry: z.boolean().optional() }).strict();
@@ -1227,7 +1231,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   };
 
   private saveInstallerStage = (req: Request, res: Response): void => {
-    const { stage, error, checkout, deviceCode } = req.body as z.infer<typeof setupInstallerBody>;
+    const { stage, error, checkout, deviceCode, checkoutFailure } = req.body as z.infer<typeof setupInstallerBody>;
     const state = readSetupState(this.setupStatePath);
     const now = new Date().toISOString();
     // A new installer run starts a fresh hand-off: a choice or checkout left by an earlier, interrupted run is not applied.
@@ -1235,7 +1239,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const choice = fresh ? null : state.choice;
     const checkoutState = fresh ? null : checkout
       // Each report replaces the code: only a waiting checkout carries one (the body check), so paid and failed clear it.
-      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now, ...(deviceCode ? { deviceCode } : {}) }
+      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now, ...(deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { failure: checkoutFailure } : {}) }
       : state.checkout;
     this.saveSetupState({ ...state, choice, checkout: checkoutState, installer: { stage, error: checkout ? state.installer?.error ?? null : error ?? null, updatedAt: now } }, res);
   };

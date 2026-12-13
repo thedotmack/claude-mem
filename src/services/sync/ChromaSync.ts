@@ -469,14 +469,11 @@ export class ChromaSync {
   private collectionName: string;
   private collectionEnsuredGeneration = -1;
   /**
-   * Where-clauses observed to be selective, keyed by clause signature.
-   *
-   * The over-fetch fast path is a net loss for a selective filter: it pays the
-   * unfiltered fetch AND the filtered query it was trying to avoid. One miss is
-   * enough to learn that, after which we go straight to chroma -- which is cheap
-   * for exactly these filters. Bounded so it cannot grow without limit.
+   * Unfiltered result windows that held too few matching rows. A miss is
+   * evidence about this query's ranking and window size, not about the filter
+   * as a whole: a different query may rank the same project's rows first.
    */
-  private selectiveFilters = new Map<string, number>();
+  private thinUnfilteredWindows = new Map<string, { size: number; matches: number }>();
   private static readonly SELECTIVE_FILTER_MEMO_CAP = 256;
   /**
    * Matches found in full doc_type-free windows that held too few, keyed by
@@ -2469,13 +2466,10 @@ export class ChromaSync {
       // Fast path: keep a non-selective filter out of chroma by over-fetching
       // unfiltered and applying the clause here (see CHROMA_OVERFETCH_FACTOR).
       const predicate = whereFilter && limit > 0 ? buildClientSidePredicate(whereFilter) : null;
-      const filterKey = whereFilter ? JSON.stringify(whereFilter) : '';
-      const knownSurvivors = this.selectiveFilters.get(filterKey);
-      if (predicate && (knownSurvivors === undefined || knownSurvivors >= limit)) {
-        const overfetch = Math.min(
-          Math.max(limit * CHROMA_OVERFETCH_FACTOR, limit),
-          CHROMA_OVERFETCH_CAP
-        );
+      const overfetch = Math.min(limit * CHROMA_OVERFETCH_FACTOR, CHROMA_OVERFETCH_CAP);
+      const memoKey = predicate ? JSON.stringify([query, whereFilter]) : '';
+      const previousWindow = this.thinUnfilteredWindows.get(memoKey);
+      if (predicate && (previousWindow?.size !== overfetch || previousWindow.matches >= limit)) {
         // Only ids, metadatas and distances are read below, so the (up to
         // CHROMA_OVERFETCH_CAP) document texts are not worth shipping over MCP.
         const raw: any = await runQuery(overfetch, undefined, ['metadatas', 'distances']);
@@ -2497,12 +2491,10 @@ export class ChromaSync {
           ids: [keptIds], metadatas: [keptMetadatas], distances: [keptDistances]
         });
 
-        // Enough survivors means the filter was not selective and the fast path
-        // is sound. Too few means it WAS selective -- the case SearchManager
-        // pushes into chroma so small projects are not crowded out of the top-N
-        // -- and chroma handles a selective filter cheaply. So fall through.
+        // If this window cannot fill the request, let Chroma search beyond
+        // it with the filter so a small project's results are not crowded out.
         if (filtered.ids.length >= limit) {
-          this.selectiveFilters.delete(filterKey);
+          this.thinUnfilteredWindows.delete(memoKey);
           // A full unique-row window can still hide later rows, even when the
           // over-fetch reached the end of the raw document list.
           if (progress) progress.exhausted = rawIds.length < overfetch && filtered.ids.length <= limit;
@@ -2513,10 +2505,10 @@ export class ChromaSync {
           };
         }
 
-        if (this.selectiveFilters.size >= ChromaSync.SELECTIVE_FILTER_MEMO_CAP) {
-          this.selectiveFilters.clear();
+        if (this.thinUnfilteredWindows.size >= ChromaSync.SELECTIVE_FILTER_MEMO_CAP) {
+          this.thinUnfilteredWindows.clear();
         }
-        this.selectiveFilters.set(filterKey, filtered.ids.length);
+        this.thinUnfilteredWindows.set(memoKey, { size: overfetch, matches: filtered.ids.length });
       }
 
       // A selective filter can still be slow in chroma; try it narrowed to the

@@ -18,6 +18,14 @@ const BASE_EXCLUDES = [
   '/services/sync-hub',
 ];
 
+// Lifecycle scripts stay off, as in every other install path. Bun already runs
+// them only for the packages in trustedDependencies; here that means building
+// native tree-sitter grammars nobody loads, and tree-sitter-cli downloading its
+// own executable. The worker downloads that executable instead, checked against
+// a pinned checksum, so it is missing from a new cache folder until the next
+// worker start (src/services/worker/tree-sitter-cli-provisioning.ts).
+const BUN_INSTALL_COMMAND = 'bun install --ignore-scripts';
+
 function getCurrentBranch() {
   try {
     if (!existsSync(path.join(INSTALLED_PATH, '.git'))) {
@@ -104,7 +112,7 @@ function main() {
     console.log(`Marketplace: ${marketplace.copied} copied, ${marketplace.metadata} metadata reconciled, ${marketplace.deleted} stale removed`);
 
     console.log('Running bun install in marketplace...');
-    execSync('bun install', { cwd: INSTALLED_PATH, stdio: 'inherit' });
+    execSync(BUN_INSTALL_COMMAND, { cwd: INSTALLED_PATH, stdio: 'inherit' });
 
     const version = getPluginVersion();
     const CACHE_VERSION_PATH = path.join(CACHE_BASE_PATH, version);
@@ -118,7 +126,7 @@ function main() {
     console.log(`Cache: ${cache.copied} copied, ${cache.metadata} metadata reconciled, ${cache.deleted} stale removed`);
 
     console.log(`Running bun install in cache folder (version ${version})...`);
-    execSync(`bun install`, { cwd: CACHE_VERSION_PATH, stdio: 'inherit' });
+    execSync(BUN_INSTALL_COMMAND, { cwd: CACHE_VERSION_PATH, stdio: 'inherit' });
 
     console.log('\x1b[32m%s\x1b[0m', 'Sync complete!');
 

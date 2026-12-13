@@ -64,7 +64,7 @@ import {
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
 import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
-import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
+import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCheckoutFailure, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
@@ -2035,6 +2035,12 @@ export function lastOAuthStartErrorMessage(): string | null {
   return lastStartErrorMessage;
 }
 
+// Why the most recent On The Go pairing ended without connecting. A closed enum for setup telemetry, never a message.
+let lastCheckoutFailure: SetupCheckoutFailure | null = null;
+export function lastCheckoutFailureReason(): SetupCheckoutFailure | null {
+  return lastCheckoutFailure;
+}
+
 export type InstallState = 'fresh' | 'update';
 
 /**
@@ -2390,6 +2396,12 @@ export async function waitForInstallerPairing(
   let stage: InstallerPollStage = phase === 'enrollment' ? 'awaiting_checkout' : 'awaiting_login';
   log.info(stageMessages[stage]);
 
+  const ended = (reason: SetupCheckoutFailure): null => {
+    if (phase === 'enrollment') lastCheckoutFailure = reason;
+    return null;
+  };
+  if (phase === 'enrollment') lastCheckoutFailure = null;
+
   let cancelled = false;
   const onStdinData = (chunk: Buffer | string): void => {
     if (typeof chunk === 'string' ? chunk.includes('\x03') : chunk.includes(0x03)) cancelled = true;
@@ -2416,9 +2428,9 @@ export async function waitForInstallerPairing(
     // share one pairing, so both poll until the server's own expiry.
     const deadline = pairing.expiresAt ?? (startedAt + OAUTH_POLL_BUDGET_MS);
     while (Date.now() < deadline) {
-      if (cancelled) return null;
+      if (cancelled) return ended('cancelled');
       const result = await pollInstallerPairingOnce(pairing);
-      if (cancelled) return null;
+      if (cancelled) return ended('cancelled');
 
       if (result.kind === 'authenticated' && phase === 'login') return result;
       if (result.kind === 'ready') return result;
@@ -2428,13 +2440,13 @@ export async function waitForInstallerPairing(
       }
       if (result.kind === 'gone') {
         log.error(`This browser authorization expired. ${rerun}.`);
-        return null;
+        return ended('pairing_expired');
       }
       if (result.kind === 'unreachable') {
         consecutiveFailures += 1;
         if (consecutiveFailures >= 3) {
           log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
-          return null;
+          return ended('cmem_unreachable');
         }
       } else {
         consecutiveFailures = 0;
@@ -2457,7 +2469,7 @@ export async function waitForInstallerPairing(
       });
     }
     log.error(`Browser authorization timed out. ${rerun}.`);
-    return null;
+    return ended('timed_out');
   } finally {
     process.off('SIGINT', onSigint);
     if (useRawInput) {
@@ -2640,10 +2652,11 @@ export async function completeCmemTrialPairing(
   const result = await waitForInstallerPairing(pairing, 'enrollment', version, { superseded });
   if (!result || result.kind !== 'ready') return null;
   const accepted = readyForPairing(pairing, result);
-  if (!accepted) return null;
+  if (!accepted) { lastCheckoutFailure = 'connection_refused'; return null; }
 
   const wrote = saveReadyPairing(pairing, accepted);
   if (!wrote) {
+    lastCheckoutFailure = 'settings_not_saved';
     log.error(`Could not save the one-time ${pairing.cloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro'} credentials.`);
     return null;
   }
@@ -3366,6 +3379,7 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
   const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
   const pairing = await startInstallerOAuthPairing({ setupFlowId, cloudSyncOffer });
   if (!pairing) {
+    lastCheckoutFailure = 'start_failed';
     const failureTelemetry = captureCliEvent('installer_oauth_start_failed', {
       version,
       outcome: lastOAuthStartFailure() ?? 'network',
@@ -3807,6 +3821,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     },
     noteCode: pairing => noteDeviceCode(pairing),
     openBrowser,
+    failureReason: lastCheckoutFailureReason,
     log,
   });
   let browserOutcome: BrowserSetupOutcome | null = null;

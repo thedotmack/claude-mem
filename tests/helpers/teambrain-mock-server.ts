@@ -23,12 +23,14 @@ export interface RecordedRequest {
   authorization: string | null;
   /** The local API token header (#5141) the request carried. */
   localApiToken: string | null;
+  teamViewer?: boolean;
   userId: string | null;
   body: unknown;
 }
 
 export interface MockReply {
   status?: number;
+  headers?: Record<string, string>;
   body?: unknown;
   /** Send this text as the body instead of JSON. */
   raw?: string;
@@ -98,8 +100,10 @@ function json(body: unknown, status = 200): Response {
 
 async function reply(answer: MockReply, fallback: unknown): Promise<Response> {
   if (answer.delayMs) await new Promise(resolve => setTimeout(resolve, answer.delayMs));
-  if (answer.raw !== undefined) return new Response(answer.raw, { status: answer.status ?? 200 });
-  return json(answer.body ?? fallback, answer.status ?? 200);
+  const response = answer.raw !== undefined ? new Response(answer.raw, { status: answer.status ?? 200 })
+    : json(answer.body ?? fallback, answer.status ?? 200);
+  for (const [key, value] of Object.entries(answer.headers ?? {})) response.headers.set(key, value);
+  return response;
 }
 
 export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> = {}): Promise<TeamBrainMock> {
@@ -124,6 +128,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
         query: url.searchParams,
         authorization: request.headers.get('authorization'),
         localApiToken: request.headers.get('x-claude-mem-token'),
+        ...(request.headers.has('x-cmem-team-viewer') ? { teamViewer: true } : {}),
         userId: request.headers.get('x-user-id'),
         body,
       };

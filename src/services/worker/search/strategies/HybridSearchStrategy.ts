@@ -10,6 +10,7 @@ import { SessionStore } from '../../../sqlite/SessionStore.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
 import { logger } from '../../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
+import { epochMs } from '../../../../shared/epoch-ms.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
 
 export class HybridSearchStrategy {
@@ -173,7 +174,7 @@ export class HybridSearchStrategy {
     orderBy: StrategySearchOptions['orderBy'] = 'date_desc'
   ): ObservationSearchResult[] {
     const sorted = [...observations].sort((a, b) => {
-      const epochDelta = a.created_at_epoch - b.created_at_epoch;
+      const epochDelta = epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch);
       if (epochDelta !== 0) {
         return orderBy === 'date_asc' ? epochDelta : -epochDelta;
       }

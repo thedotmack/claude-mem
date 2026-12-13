@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join, posix, win32 } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -534,6 +534,71 @@ test('external story replacement after the import scan survives an older project
   expect(f.adapter.pendingMaterialization()).toBe(0);
   f.adapter.reconcile({ captureActivity: false });
   expect(state(f).records.get(sharedRecordKey('story', 'current'))?.value).toMatchObject({ narrative: 'External replacement' });
+});
+
+// External writers take no lock. Each case saves a file after the pass read it and before the pass writes its own
+// projection, which used to overwrite the edit and record it as already seen.
+function editDuringProjection(f: ReturnType<typeof fixture>, name: string, edit: () => void) {
+  const completePending = f.adapter.completePending.bind(f.adapter);
+  let edited = false;
+  f.adapter.completePending = (...args: Parameters<typeof completePending>) => {
+    if (!edited && args[0] === name) { edited = true; edit(); }
+    return completePending(...args);
+  };
+  return () => edited;
+}
+
+test('an external edit saved while a pass projects a newer record is kept and diagnosed, not overwritten', () => {
+  const f = fixture(); const id = groupIdFor(key('a')); const name = `progress/${id}.json`; const path = join(f.directory, name);
+  f.adapter.saveFile('request-groups.json', groups('a'));
+  f.adapter.saveFile(name, { groupId: id, state: 'in-progress', percent: 20 });
+  const recordKey = sharedRecordKey('progress', id);
+  const value = { ...(state(f).records.get(recordKey)!.value as object), percent: 30 };
+  publishSharedRecords(f.store.db, { deviceId: f.deviceId, project: 'shared', validateValue: isSharedProjectionValue,
+    updates: [{ kind: 'progress', key: id, value, expectedHash: state(f).records.get(recordKey)!.hash }] });
+  const edited = editDuringProjection(f, name, () => writeFileSync(path, JSON.stringify({ groupId: id, state: 'in-progress', percent: 40 })));
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBe(true);
+  expect(edited()).toBe(true);
+  expect(JSON.parse(readFileSync(path, 'utf8')).percent).toBe(40);
+  expect(f.adapter.pendingMaterialization()).toBe(0);
+  // Both sides changed the same record, so the edit is kept and diagnosed like any concurrent change.
+  expect(f.adapter.reconcile({ captureActivity: false }).files.some((error: { file: string }) => error.file === name)).toBe(true);
+  expect(JSON.parse(readFileSync(path, 'utf8')).percent).toBe(40);
+});
+
+test('a file replaced between capture and projection is imported by the next pass', () => {
+  const f = fixture(); const id = groupIdFor(key('a')); const name = `progress/${id}.json`; const path = join(f.directory, name);
+  f.adapter.saveFile('request-groups.json', groups('a'));
+  f.adapter.saveFile(name, { groupId: id, state: 'in-progress', percent: 20 });
+  // The first shared read of a pass over unchanged files comes right after it read them: the file goes away here, so
+  // the pass wants to restore 20, and the writer saves 40 before it does.
+  const shared = f.adapter.shared.bind(f.adapter);
+  let removed = false;
+  f.adapter.shared = () => { if (!removed) { removed = true; unlinkSync(path); } return shared(); };
+  const edited = editDuringProjection(f, name, () => writeFileSync(path, JSON.stringify({ groupId: id, state: 'in-progress', percent: 40 })));
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBe(true);
+  expect(edited()).toBe(true);
+  expect(f.adapter.reconcile({ captureActivity: false })).toMatchObject({ files: [] });
+  expect(JSON.parse(readFileSync(path, 'utf8')).percent).toBe(40);
+  expect(state(f).records.get(sharedRecordKey('progress', id))?.value).toMatchObject({ percent: 40 });
+  expect(f.adapter.pendingMaterialization()).toBe(0);
+});
+
+test('a file that cannot be read when a projection replaces it leaves no pending write behind', () => {
+  const f = fixture(); const id = groupIdFor(key('a')); const name = `progress/${id}.json`; const path = join(f.directory, name);
+  f.adapter.saveFile('request-groups.json', groups('a'));
+  f.adapter.saveFile(name, { groupId: id, state: 'in-progress', percent: 20 });
+  const shared = f.adapter.shared.bind(f.adapter);
+  let removed = false;
+  f.adapter.shared = () => { if (!removed) { removed = true; unlinkSync(path); } return shared(); };
+  const edited = editDuringProjection(f, name, () => writeFileSync(path, ' '.repeat(8 * 1024 * 1024 + 1)));
+  expect(f.adapter.reconcile({ captureActivity: false }).retryNeeded).toBe(true);
+  expect(edited()).toBe(true);
+  expect(f.adapter.pendingMaterialization()).toBe(0);
+  // The writer corrects its file: a write left pending would refuse this edit on every later pass.
+  writeFileSync(path, JSON.stringify({ groupId: id, state: 'in-progress', percent: 40 }));
+  expect(f.adapter.reconcile({ captureActivity: false })).toMatchObject({ files: [] });
+  expect(state(f).records.get(sharedRecordKey('progress', id))?.value).toMatchObject({ percent: 40 });
 });
 
 test('ledger file names use forward slashes on every platform and stop at the ledger root', () => {
