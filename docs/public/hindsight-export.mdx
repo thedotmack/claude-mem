@@ -46,6 +46,7 @@ Each setting can also be supplied as an environment variable of the same name. T
 One text document per observation: title, subtitle, narrative, the facts as bullets, and the file/concept lists. Retained with:
 
 - **`document_id`** `claude-mem-<source id>-obs-<observation id>` — stable across retries, so a re-retain **replaces** the earlier copy instead of duplicating memories (Hindsight's documented upsert). The source id is a random id per install, kept in `~/.claude-mem/hindsight-export-source-id`, so two computers exporting into one bank keep their documents apart.
+- **`operation_id`** — one UUID per queued observation, reused through its retain retries. If Hindsight accepts a request but its acknowledgement is lost, the retry refers to that same async operation and does not queue another extraction job.
 - **`tags`** `source:claude-mem` and `project:<project>` — Hindsight visibility tags. An Epimetheus recall without tag filters sees everything in the bank; with tag filters these keep Claude Code memories separable by origin and project. Project/session/account isolation rules: each observation carries its own project tag and session id; memories of different projects are never merged.
 - **`metadata`** `source`, `project`, `session_id`, `observation_id`, `type` (strings, returned on every recalled memory for client-side filtering).
 - **`timestamp`** when the observation was stored, and a short `context` naming the project.
@@ -54,7 +55,7 @@ Nothing else is sent: no prompts, no transcripts, no settings, no credentials. E
 
 ## How it behaves
 
-- **Written once.** Every write carries the stable `document_id`, so a retried or replayed observation never accumulates duplicate memories; Hindsight replaces the earlier copy.
+- **Retry identity.** Retain retries share the same `operation_id`, preventing duplicate async extraction jobs after a lost acknowledgement. The stable `document_id` separately prevents duplicate final documents; a new queued export gets a fresh operation UUID.
 - **Non-blocking.** Observations go onto an in-memory queue (up to 1,000; past that the oldest is dropped and each drop is logged as an error) and are sent in order by one background loop. Items still waiting when the worker stops are not sent.
 - **Async retention.** The retain request uses Hindsight's async mode, like Epimetheus does: the server accepts the document and extracts facts in the background.
 - **Retries.** Rate limits (429), conflicts (409), server errors (5xx), timeouts and network failures are retried up to 5 times with exponential backoff (1s, 2s, 4s, ... capped at 60s). A 429's `Retry-After` header is honored. Other errors (such as a 400 validation error) skip that observation.

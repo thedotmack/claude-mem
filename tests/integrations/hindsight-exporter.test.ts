@@ -246,6 +246,48 @@ describe('hindsight exporter', () => {
     expect(sleeps).toEqual([1000, 7000]);
   });
 
+  for (const scenario of ['lost acknowledgement', 'new bank', 'exhausted acknowledgements'] as const) {
+    it(`queues one Hindsight operation per observation through ${scenario}`, async () => {
+      let bankExists = scenario !== 'new bank';
+      let generatedIds = 0;
+      let firstObservationAttempts = 0;
+      const operations = new Map<string, string>();
+      const lostAnswers = scenario === 'exhausted acknowledgements' ? 3 : 1;
+      const { exporter, calls, sleeps } = harness(call => {
+        if (call.method === 'PUT') {
+          bankExists = true;
+          return json({});
+        }
+        if (!bankExists) return json({}, 404);
+        // Hindsight creates a new async operation whenever the caller omits its UUID.
+        const operationId = call.body.operation_id ?? `server-generated-${++generatedIds}`;
+        const documentId = call.body.items[0].document_id;
+        if (!operations.has(operationId)) operations.set(operationId, documentId);
+        if (documentId.endsWith('-obs-42') && ++firstObservationAttempts <= lostAnswers) {
+          throw new TypeError('Acknowledgement lost after acceptance');
+        }
+        return json({ operation_id: operationId, async: true });
+      }, { maxRetries: 2 });
+      exporter.enqueue(record());
+      exporter.enqueue(record({ observationId: 43 }));
+      await exporter.idle();
+
+      expect([...operations.values()]).toEqual([
+        hindsightDocumentId(SOURCE_ID, 42), hindsightDocumentId(SOURCE_ID, 43),
+      ]);
+      for (const operationId of operations.keys()) {
+        expect(operationId).toMatch(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
+      }
+      const firstRetains = calls.filter(call => call.method === 'POST'
+        && call.body.items[0].document_id === hindsightDocumentId(SOURCE_ID, 42));
+      expect(new Set(firstRetains.map(call => call.body.operation_id)).size).toBe(1);
+      expect(calls.filter(call => call.method === 'PUT')).toHaveLength(scenario === 'new bank' ? 1 : 0);
+      expect(sleeps).toEqual(scenario === 'exhausted acknowledgements' ? [1000, 2000] : [1000]);
+      expect(errorSpy).toHaveBeenCalledTimes(scenario === 'exhausted acknowledgements' ? 1 : 0);
+      expect(exporter.pending).toBe(0);
+    });
+  }
+
   it('drops an observation after the retries are spent', async () => {
     const { exporter, calls } = harness(() => json({}, 500));
     exporter.enqueue(record());
