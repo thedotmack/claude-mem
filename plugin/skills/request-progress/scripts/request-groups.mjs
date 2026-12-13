@@ -1059,7 +1059,9 @@ var init_SettingsDefaultsManager = __esm({
     DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST = "ziczmqtpmaxbornfghye.supabase.co";
     CANONICAL_CLOUD_SYNC_HUB_URL = "https://sync.cmem.ai";
     RETIRED_OPENROUTER_DEFAULT_MODELS = /* @__PURE__ */ new Set([
-      "xiaomi/mimo-v2-flash:free"
+      "xiaomi/mimo-v2-flash:free",
+      // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
+      "cohere/north-mini-code:free"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -1189,13 +1191,16 @@ var init_SettingsDefaultsManager = __esm({
         // Empty by default, can be set via UI or env
         CLAUDE_MEM_OPENROUTER_API_KEYS: "",
         // Optional extra keys (newline/comma separated). Rotates on rate_limit/quota_exhausted/auth_invalid — see src/shared/api-key-pool.ts.
-        // Default OpenRouter model (free tier). The same id is hard-coded in
-        // src/ui/viewer/constants/settings.ts (DEFAULT_SETTINGS) and three times in
-        // openclaw/install.sh (settings defaults, openrouter override, completion
-        // summary); tests/shared/settings-defaults-manager.test.ts keeps them equal.
+        // Default OpenRouter model (free tier). The same id is hard-coded three
+        // times in openclaw/install.sh (settings defaults, openrouter override,
+        // completion summary); tests/shared/settings-defaults-manager.test.ts keeps
+        // them equal, and the hosted server runtime falls back to it through
+        // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
         // Changing it strands installs that were seeded with the old id: add that
         // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-        CLAUDE_MEM_OPENROUTER_MODEL: "cohere/north-mini-code:free",
+        // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
+        // week before, and two providers serve it.
+        CLAUDE_MEM_OPENROUTER_MODEL: "meta/muse-ember-1.1:free",
         CLAUDE_MEM_OPENROUTER_BASE_URL: "",
         // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
         CLAUDE_MEM_OPENROUTER_TEMPERATURE: "",
@@ -3142,6 +3147,15 @@ var init_work_product = __esm({
   }
 });
 
+// src/shared/git-probe-timeout.ts
+var GIT_PROBE_TIMEOUT_MS;
+var init_git_probe_timeout = __esm({
+  "src/shared/git-probe-timeout.ts"() {
+    "use strict";
+    GIT_PROBE_TIMEOUT_MS = 5e3;
+  }
+});
+
 // src/utils/worktree.ts
 import { existsSync as existsSync9, statSync as statSync4, readFileSync as readFileSync7 } from "fs";
 import path from "path";
@@ -3344,14 +3358,32 @@ import path2 from "path";
 import { existsSync as existsSync10, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
 import { homedir as homedir7, tmpdir } from "os";
 import { execFileSync } from "child_process";
-function findGitRepoRoot(dir) {
+function projectGit(dir, args) {
+  const retryAt = gitTimeouts.get(dir);
+  if (retryAt !== void 0 && retryAt > Date.now()) return null;
+  gitTimeouts.delete(dir);
   try {
-    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    return execFileSync("git", args, {
       cwd: dir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true
-    }).replace(/\n$/, "");
+      windowsHide: true,
+      timeout: GIT_PROBE_TIMEOUT_MS,
+      killSignal: "SIGKILL"
+    });
+  } catch (error62) {
+    if (error62.code === "ETIMEDOUT") {
+      if (gitTimeouts.size >= MAX_GIT_TIMEOUT_ENTRIES) gitTimeouts.delete(gitTimeouts.keys().next().value);
+      gitTimeouts.set(dir, Date.now() + GIT_TIMEOUT_FALLBACK_MS);
+      logger.warn("PROJECT_NAME", "Git project lookup timed out. Using the path fallback for 30 seconds.");
+      return null;
+    }
+    throw error62;
+  }
+}
+function findGitRepoRoot(dir) {
+  try {
+    const root = projectGit(dir, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
     return root || null;
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
@@ -3463,12 +3495,7 @@ function parseOriginUrlToSlug(url3) {
 }
 function deriveSlugFromRemote(repoRoot) {
   try {
-    const url3 = execFileSync("git", ["remote", "get-url", "origin"], {
-      cwd: repoRoot,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true
-    }).trim();
+    const url3 = projectGit(repoRoot, ["remote", "get-url", "origin"])?.trim() ?? "";
     return parseOriginUrlToSlug(url3);
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
@@ -3479,7 +3506,8 @@ function deriveSlugFromRemote(repoRoot) {
 function gitRemoteProjectSlug(repoRoot) {
   if (!useGitRemoteProjectNames()) return null;
   if (!remoteSlugByRepoRoot.has(repoRoot)) {
-    remoteSlugByRepoRoot.set(repoRoot, deriveSlugFromRemote(repoRoot));
+    const slug = deriveSlugFromRemote(repoRoot);
+    if (!gitTimeouts.has(repoRoot)) remoteSlugByRepoRoot.set(repoRoot, slug);
   }
   return remoteSlugByRepoRoot.get(repoRoot) ?? null;
 }
@@ -3579,17 +3607,21 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   }
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects: [cwdProjectName], keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteSlugByRepoRoot;
+var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteSlugByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
     init_expand_home();
+    init_git_probe_timeout();
     init_paths();
     init_SettingsDefaultsManager();
     init_logger();
     init_worktree();
     init_project_environments();
     UNKNOWN_PROJECT_NAME = "unknown-project";
+    GIT_TIMEOUT_FALLBACK_MS = 3e4;
+    MAX_GIT_TIMEOUT_ENTRIES = 128;
+    gitTimeouts = /* @__PURE__ */ new Map();
     PROJECT_ROOT_MARKERS = [".claude-mem-project", ".claude-mem.json"];
     MAX_MARKER_WALK_DEPTH = 64;
     PROJECT_NAME_SOURCE_SETTING = "CLAUDE_MEM_PROJECT_NAME_SOURCE";
@@ -5528,7 +5560,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.4.0";
+  if (true) return "17.4.1";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -29194,6 +29226,11 @@ function isTransientSqliteBusy(error62) {
 // src/services/work-view/shared-ledger-adapter.mjs
 var digest2 = (value) => createHash9("sha256").update(canonicalJson(value ?? null)).digest("hex");
 var MAX_FILE_BYTES = 8 * 1024 * 1024;
+var transientFileCodes = /* @__PURE__ */ new Set(["ENOSPC", "EDQUOT", "EBUSY", "EAGAIN", "EINTR", "EMFILE", "ENFILE"]);
+function isTransientFileFailure(error62) {
+  if (transientFileCodes.has(error62?.code)) return true;
+  return process.platform === "win32" && (error62?.code === "EPERM" || error62?.code === "EACCES") && (error62?.syscall === "rename" || error62?.syscall === "unlink");
+}
 var fixedFiles = ["request-groups.json", "story.json", "refresh.json", "agent-written-prompts.json"];
 var fileKinds = (name) => name === "request-groups.json" ? ["group", "ignored"] : name === "story.json" ? ["story"] : name === "refresh.json" ? ["refresh"] : name === "agent-written-prompts.json" ? ["exclusion"] : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ["progress"] : [];
 function load(path4) {
@@ -29308,8 +29345,9 @@ function membershipSafeBatches(changes, shared, size) {
 }
 var SharedLedgerAdapter = class {
   constructor(db, { directory, deviceId, project = "__my_work__", notify = () => {
+  }, onPendingMaterialization = () => {
   } }) {
-    Object.assign(this, { db, directory, deviceId, project, notify });
+    Object.assign(this, { db, directory, deviceId, project, notify, onPendingMaterialization });
     this.errors = [];
     this.activity = null;
     this.copyHash = null;
@@ -29550,6 +29588,7 @@ var SharedLedgerAdapter = class {
       }).immediate();
       return { materialization: "complete" };
     } catch (error62) {
+      this.wakePendingMaterialization();
       return { materialization: "pending", reason: isTransientSqliteBusy(error62) ? `another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms` : String(error62?.message ?? error62) };
     } finally {
       if (temporary) removeTemporary(temporary);
@@ -29566,16 +29605,26 @@ var SharedLedgerAdapter = class {
       this.lastDiagnostic = null;
     }
   }
+  /** A durable decision needs a recovery pass, even if no file or DB event follows it.
+   * The callback only wakes the existing reconciler; it must never turn a saved
+   * decision into a failed action. The reconciler classifies subsequent failures. */
+  wakePendingMaterialization() {
+    try {
+      this.onPendingMaterialization();
+    } catch {
+    }
+  }
   /** After the owning transaction commits, materialize its durable recovery intent. */
   materializeFile(stage) {
     this.notifyCommitted(stage);
     if (!stage) return { materialization: "complete" };
     const { name, value, updates } = stage;
     try {
-      return { materialization: this.completePending(name, value, updates) ? "complete" : "pending" };
+      if (this.completePending(name, value, updates)) return { materialization: "complete" };
     } catch {
-      return { materialization: "pending" };
     }
+    this.wakePendingMaterialization();
+    return { materialization: "pending" };
   }
   /**
    * Replace the file and clear the receipt only if `value` is still the pending
@@ -29695,6 +29744,7 @@ var SharedLedgerAdapter = class {
     if (signature === this.lastSignature && this.lastDiagnostic) return this.lastDiagnostic;
     this.errors = [];
     let finishPending = false;
+    let transientFileFailure = false;
     const names = [.../* @__PURE__ */ new Set([...fixedFiles, ...this.db.prepare("SELECT name FROM my_work_file_state").all().map((row) => row.name)])];
     try {
       names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
@@ -29713,6 +29763,7 @@ var SharedLedgerAdapter = class {
           }
         }
       } catch (error62) {
+        transientFileFailure ||= isTransientSqliteBusy(error62) || isTransientFileFailure(error62);
         this.errors.push({ file: name, message: String(error62.message) });
       }
     }
@@ -29740,8 +29791,7 @@ var SharedLedgerAdapter = class {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (this.stageProjection(name, value, updates, shared)) this.completePending(name, value, updates, shared);
-      else projectionSuperseded = true;
+      if (!this.stageProjection(name, value, updates, shared) || !this.completePending(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record2 of shared.records.values()) {
       if (!record2.deleted) continue;
@@ -29751,8 +29801,7 @@ var SharedLedgerAdapter = class {
         if (this.state(name).bases[sharedRecordKey(record2.kind, record2.key)] !== record2.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (this.stageProjection(name, null, [], shared, true)) this.completePending(name, null, [], shared);
-      else projectionSuperseded = true;
+      if (!this.stageProjection(name, null, [], shared, true) || !this.completePending(name, null, [], shared)) projectionSuperseded = true;
     }
     const activity = captureActivity ? activitySignature(this.db) : null;
     let copies = {}, copyHash = null;
@@ -29793,9 +29842,10 @@ var SharedLedgerAdapter = class {
       this.storyHash = storyHash;
       this.sharedRevision = final.revision;
     }
-    this.lastSignature = projectionSuperseded || activityPublishFailed || finishPending ? null : this.signature(captureActivity, dataVersion);
+    const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
+    this.lastSignature = retryNeeded ? null : signature;
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
-    this.lastDiagnostic = { ...diagnostics, files: this.errors };
+    this.lastDiagnostic = { ...diagnostics, files: this.errors, ...retryNeeded ? { retryNeeded: true } : {} };
     return this.lastDiagnostic;
   }
 };
