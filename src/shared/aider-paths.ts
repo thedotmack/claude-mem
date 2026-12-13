@@ -31,6 +31,8 @@ export function findAiderGitRoot(dir: string): string | null {
       encoding: 'utf-8',
       stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
+      timeout: 500,
+      killSignal: 'SIGKILL',
     }).replace(/\n$/, '');
     return root || null;
   } catch {

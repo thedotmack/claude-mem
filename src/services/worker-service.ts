@@ -1296,7 +1296,7 @@ export class WorkerService implements WorkerRef {
     // that has not finished or failed (buildAutoUpdateCheckDeps).
     this.startAutoUpdateTimer();
 
-    writePidFile({
+    const owner = writePidFile({
       pid: process.pid,
       port,
       startedAt: new Date().toISOString()
@@ -1304,7 +1304,12 @@ export class WorkerService implements WorkerRef {
     // Liveness heartbeat: a fresh beat with a recently finished response means
     // a silent worker is slow, not dead, so the hooks' wedged-worker reclaim spares it.
     const server = this.server;
-    startWorkerHeartbeat({ readLastResponseAtMs: () => server.getLastResponseFinishedAt() });
+    startWorkerHeartbeat({
+      owner,
+      pidFilePath: paths.workerPid(),
+      isShuttingDown: () => this.isShuttingDown,
+      readLastResponseAtMs: () => server.getLastResponseFinishedAt(),
+    });
 
     getSupervisor().registerProcess('worker', {
       pid: process.pid,
