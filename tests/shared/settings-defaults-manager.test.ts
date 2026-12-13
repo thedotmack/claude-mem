@@ -676,8 +676,36 @@ describe('SettingsDefaultsManager', () => {
       }
 
       it('ships a default that is not itself retired', () => {
-        expect(CURRENT).toBe('cohere/north-mini-code:free');
+        expect(CURRENT).toBe('nvidia/nemotron-3-ultra-550b-a55b:free');
         expect(CURRENT).not.toBe(RETIRED);
+        expect(CURRENT).not.toBe('cohere/north-mini-code:free');
+      });
+
+      // 17.4.0 seeded cohere/north-mini-code:free, which OpenRouter has since
+      // retired; every observer call 404s until the stored default is moved.
+      it('moves a saved cohere default to the served default once', () => {
+        const PREVIOUS_DEFAULT = 'cohere/north-mini-code:free';
+        expect(CURRENT).not.toBe(PREVIOUS_DEFAULT);
+        writeFileSync(settingsPath, JSON.stringify({
+          CLAUDE_MEM_PROVIDER: 'openrouter',
+          CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+          CLAUDE_MEM_OPENROUTER_MODEL: PREVIOUS_DEFAULT,
+          CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        }));
+
+        const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+
+        expect(first.value.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+        expect(parsed.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        expect(parsed.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-personal');
+        const [logLine, ...extra] = migrationWarnings(first.warnings);
+        expect(extra).toEqual([]);
+        expect(logLine).toContain(`${PREVIOUS_DEFAULT} to ${CURRENT}`);
+
+        const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+        expect(second.value.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        expect(migrationWarnings(second.warnings)).toEqual([]);
       });
 
       // The retired id shipped in all three copies at once; a default changed in

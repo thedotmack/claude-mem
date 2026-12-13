@@ -47,6 +47,7 @@ export const CANONICAL_CLOUD_SYNC_HUB_URL = 'https://sync.cmem.ai';
 // choice. Add the next retired shipped default here.
 const RETIRED_OPENROUTER_DEFAULT_MODELS: ReadonlySet<string> = new Set([
   'xiaomi/mimo-v2-flash:free',
+  'cohere/north-mini-code:free',
 ]);
 
 /**
@@ -692,7 +693,7 @@ export class SettingsDefaultsManager {
     // summary); tests/shared/settings-defaults-manager.test.ts keeps them equal.
     // Changing it strands installs that were seeded with the old id: add that
     // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-    CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
+    CLAUDE_MEM_OPENROUTER_MODEL: 'nvidia/nemotron-3-ultra-550b-a55b:free',
     CLAUDE_MEM_OPENROUTER_BASE_URL: '',  // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
     CLAUDE_MEM_OPENROUTER_TEMPERATURE: '',
     CLAUDE_MEM_OPENROUTER_SITE_URL: '',  // Optional: for OpenRouter analytics

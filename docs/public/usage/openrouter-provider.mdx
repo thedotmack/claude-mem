@@ -32,12 +32,12 @@ OpenRouter actively supports democratizing AI access by offering free models. Th
 
 | Model | ID | Parameters | Context | Best For |
 |-------|------|------------|---------|----------|
-| **Cohere North Mini Code** | `cohere/north-mini-code:free` | 30B (3B active, MoE) | 256K | Default; agentic coding |
+| **NVIDIA Nemotron 3 Ultra** | `nvidia/nemotron-3-ultra-550b-a55b:free` | 550B (55B active, MoE) | 1M | Default; reasoning, orchestration |
+| **Google Gemma 4 31B** | `google/gemma-4-31b-it:free` | 30.7B dense | 256K | Multimodal, fast |
 | **Poolside Laguna XS 2.1** | `poolside/laguna-xs-2.1:free` | 33B (3B active, MoE) | 256K | Coding agents |
-| **NVIDIA Nemotron 3 Ultra** | `nvidia/nemotron-3-ultra-550b-a55b:free` | 550B (55B active, MoE) | 1M | Reasoning, orchestration |
 
 <Note>
-**Default Model**: Claude-mem uses `cohere/north-mini-code:free` by default, a sparse mixture-of-experts coding model with a 256K context window.
+**Default Model**: Claude-mem uses `nvidia/nemotron-3-ultra-550b-a55b:free` by default, a reasoning model with a 1M context window.
 </Note>
 
 ### Free Model Considerations
@@ -74,7 +74,7 @@ All free models support:
 |---------|--------|---------|-------------|
 | `CLAUDE_MEM_PROVIDER` | `claude`, `codex`, `gemini`, `openrouter`, `openai-compatible` | `claude` | AI provider for observation extraction |
 | `CLAUDE_MEM_OPENROUTER_API_KEY` | string | — | Your OpenRouter API key |
-| `CLAUDE_MEM_OPENROUTER_MODEL` | string or array | `cohere/north-mini-code:free` | Model identifier, or a list to fall back through (see [Model fallbacks](#model-fallbacks)) |
+| `CLAUDE_MEM_OPENROUTER_MODEL` | string or array | `nvidia/nemotron-3-ultra-550b-a55b:free` | Model identifier, or a list to fall back through (see [Model fallbacks](#model-fallbacks)) |
 | `CLAUDE_MEM_OPENROUTER_BASE_URL` | string | — | Optional: custom OpenAI-compatible base URL, set in the settings file or environment only (see [Custom OpenAI-compatible gateways](#custom-openai-compatible-gateways)) |
 | `CLAUDE_MEM_OPENROUTER_SITE_URL` | string | — | Optional: URL for analytics attribution |
 | `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT` | `none`, `minimal`, `low`, `medium`, `high` | — | Optional: reasoning effort for openrouter.ai models. `none` turns reasoning off, the fix for a model that spends the output budget thinking and answers with nothing. Every other value is sent as a reasoning token cap (`reasoning.max_tokens`: 455, 1,024, 4,096 or 16,384 tokens, matching OpenRouter's effort shares at the default 4,096-token answer cap) and added to `max_tokens`, so thinking cannot use the answer's budget. Unset sends nothing. Never sent to custom base URLs or the claude-mem observer |
@@ -106,7 +106,7 @@ Edit `~/.claude-mem/settings.json`:
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
   "CLAUDE_MEM_OPENROUTER_API_KEY": "sk-or-v1-your-key-here",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "cohere/north-mini-code:free"
+  "CLAUDE_MEM_OPENROUTER_MODEL": "nvidia/nemotron-3-ultra-550b-a55b:free"
 }
 ```
 
@@ -201,14 +201,13 @@ This applies to every endpoint the provider serves: openrouter.ai, the claude-me
 
 ### Free Models
 
-**Recommended**: `cohere/north-mini-code:free` (the default)
-- 256K context window handles large observations
-- 64K max completion tokens
-- Sparse mixture-of-experts architecture (3B active parameters)
+**Recommended**: `nvidia/nemotron-3-ultra-550b-a55b:free` (the default)
+- 1M context window handles the largest observations
+- Strong reasoning and orchestration for observation extraction
 
 **Alternatives**:
+- `google/gemma-4-31b-it:free` - 256K context, multimodal input
 - `poolside/laguna-xs-2.1:free` - Coding-agent model, 256K context
-- `nvidia/nemotron-3-ultra-550b-a55b:free` - 1M context, strong reasoning
 
 ### Premium Models (Higher Quality/Speed)
 
@@ -233,7 +232,7 @@ Logs include detailed usage information:
 
 ```
 OpenRouter API usage: {
-  model: "cohere/north-mini-code:free",
+  model: "nvidia/nemotron-3-ultra-550b-a55b:free",
   inputTokens: 2500,
   outputTokens: 1200,
   totalTokens: 3700,
@@ -321,7 +320,7 @@ The observer reports `OpenRouter model unavailable` when OpenRouter says the con
 - Use the `:free` suffix for free model variants
 - Model IDs are case-sensitive
 
-If you were still on the retired `xiaomi/mimo-v2-flash:free` default, claude-mem already moved you to `cohere/north-mini-code:free` the first time it loaded your settings.
+If you were still on a retired `xiaomi/mimo-v2-flash:free` or `cohere/north-mini-code:free` default, claude-mem already moved you to `nvidia/nemotron-3-ultra-550b-a55b:free` the first time it loaded your settings.
 
 ### High Token Usage
 
@@ -354,7 +353,7 @@ Content-Type: application/json
 **Request Format**:
 ```json
 {
-  "model": "cohere/north-mini-code:free",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
   "messages": [
     {"role": "system", "content": "..."},
     {"role": "user", "content": "..."}
@@ -376,7 +375,7 @@ Content-Type: application/json
 | **Setup** | Automatic | API key required | API key required |
 
 <Tip>
-**Recommendation**: The claude-mem observer (chosen at install) is the easiest way to run memory off-plan. Bringing your own key? Start with the free `cohere/north-mini-code:free` model. If you need higher quality or encounter rate limits, switch to a premium model or the Claude provider.
+**Recommendation**: The claude-mem observer (chosen at install) is the easiest way to run memory off-plan. Bringing your own key? Start with the free `nvidia/nemotron-3-ultra-550b-a55b:free` model. If you need higher quality or encounter rate limits, switch to a premium model or the Claude provider.
 </Tip>
 
 ## Next Steps
