@@ -385,3 +385,35 @@ it('lets other requests run while it scores a large index', async () => {
     now.mockRestore();
   }
 });
+
+it('loads the vectors in slices after the model has started, not in one go', async () => {
+  save('Needle', [aligned]);
+  const steps: string[] = [];
+  const warm = cache.warm.bind(cache);
+  const load = spyOn(cache, 'warm').mockImplementation(async () => { steps.push('load'); await warm(); });
+  const listeners: Array<(state: MeaningSearchState) => void> = [];
+  const strategy = new VectorSearchStrategy({
+    model, cache,
+    indexer: { observeChanges: () => {}, unavailableReason: () => undefined, progress: () => ({ indexed: 1, total: 1, running: false }) },
+    embeddings: {
+      state: () => 'standby', unavailableReason: () => undefined,
+      onStateChange: listener => { listeners.push(listener); return () => {}; },
+      async embedQuery() {
+        await Bun.sleep(1);
+        for (const state of ['loading', 'ready'] as const) listeners.forEach(listener => listener(state));
+        steps.push('embedded');
+        return aligned;
+      },
+    },
+  });
+  try {
+    const read = spyOn(store.db, 'query');
+    expect(await strategy.searchByMeaning('query', { kinds: ['observation'] }, 1)).toHaveLength(1);
+    // The whole-index read after the slices finds every page loaded.
+    expect(read.mock.calls.filter(([sql]) => /COALESCE\(MAX\(dims\)/.test(sql))).toHaveLength(1);
+    read.mockRestore();
+    expect(steps).toEqual(['embedded', 'load']);
+  } finally {
+    load.mockRestore();
+  }
+});

@@ -134,9 +134,9 @@ export class VectorSearchStrategy implements VectorSearchSource {
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
     this.readIndex(() => this.options.indexer.observeChanges());
     this.assertIndexAvailable();
-    const [vector] = await Promise.all([
-      this.embedWithinBudget(query, deadlineMs), this.warmIndex(),
-    ]);
+    const vector = await this.embedWithinBudget(query, deadlineMs);
+    // Not before the embedding: a model that starts to load drops the cached vectors.
+    await this.warmIndex();
     this.assertIndexAvailable();
     const matrices = this.readIndex(() => this.options.cache.snapshot());
 
