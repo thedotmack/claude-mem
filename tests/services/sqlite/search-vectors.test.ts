@@ -99,7 +99,7 @@ it('invalidates vectors on text edits and preserves them on project adoption', (
   const id = observation('Title', 'Before');
   writeDocumentVectors(store.db, 'observation', id, 'm', textHash('Title\nBefore'), [unitX, unitY]);
   store.db.run("UPDATE observations SET merged_into_project = 'other' WHERE id = ?", [id]);
-  expect(countIndexed(store.db, 'm')).toEqual({ indexed: 1, total: 1 });
+  expect(countIndexed(store.db, 'm')).toEqual({ indexed: 1, quarantined: 0, total: 1 });
 
   store.db.run("UPDATE observations SET narrative = 'After' WHERE id = ?", [id]);
   expect(loadVectorMatrix(store.db, 'm').ids).toHaveLength(0);
@@ -124,7 +124,8 @@ it('lists and counts only nonempty documents that need the requested model', () 
   expect(listDocumentsMissingVectors(store.db, 'm', 10)).toContainEqual(
     { kind: 'prompt', id: promptId, text: 'Prompt', textHash: textHash('Prompt') },
   );
-  expect(countIndexed(store.db, 'm')).toEqual({ indexed: 1, total: 4 });
+  expect(countIndexed(store.db, 'm')).toEqual({ indexed: 1, quarantined: 0, total: 4 });
+
 });
 
 it('round-trips document kinds, IDs, chunk indices and signed vector values', () => {

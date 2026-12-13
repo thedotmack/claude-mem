@@ -25,6 +25,7 @@ export interface MeaningSearchProgress {
 
 export interface MeaningSearchStatus extends MeaningSearchProgress {
   model: string | null;
+  quarantined?: number;
   reason?: string;
 }
 

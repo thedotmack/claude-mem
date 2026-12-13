@@ -1767,4 +1767,18 @@ describe('legacy vector search settings carry-over', () => {
     expect(loaded.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO).toBe('2');
     expect(loaded.CLAUDE_MEM_EMBEDDING_MAX_THREADS).toBe('3');
   });
+
+  it('preserves numeric legacy CLAUDE_MEM_CHROMA_MAX_THREADS caps during migration', () => {
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_CHROMA_MAX_THREADS: 2,
+    }));
+    const loaded = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+    expect(loaded.CLAUDE_MEM_EMBEDDING_MAX_THREADS).toBe('2');
+
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_CHROMA_MAX_THREADS: 0,
+    }));
+    const uncapped = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+    expect(uncapped.CLAUDE_MEM_EMBEDDING_MAX_THREADS).toBe('');
+  });
 });

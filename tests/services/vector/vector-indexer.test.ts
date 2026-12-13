@@ -8,7 +8,6 @@ import { countQuarantinedDocuments, loadVectorMatrix } from '../../../src/servic
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
 import { EmbeddingHostError, EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
-import { LOAD_RETRY_MS } from '../../../src/services/vector/models.js';
 
 const model = 'multilingual-e5-small';
 const nextModel = 'granite-embedding-97m-multilingual-r2';
@@ -66,7 +65,7 @@ it('backfills nonempty observations, summaries and prompts in bounded batches', 
   indexer.start();
 
   await waitFor(() => indexer!.progress().indexed === 3 && !indexer!.progress().running);
-  expect(indexer.progress()).toEqual({ indexed: 3, total: 3, running: false });
+  expect(indexer.progress()).toEqual({ indexed: 3, quarantined: 0, total: 3, running: false });
   expect(embeddings.seen).toEqual(['Title\nBody', 'Request', 'Prompt']);
 });
 
@@ -128,7 +127,7 @@ function crashingHost(fatal: string): { embeddings: EmbeddingService; starts: ()
   return { embeddings, starts: () => starts };
 }
 
-it('quarantines only the document that stops the host, and reports the index complete', async () => {
+it('quarantines only the document that stops the host', async () => {
   for (const title of ['First', 'Poison', 'Last']) seedObservation(title, 'Body');
   const { embeddings } = crashingHost('Poison');
   try {
@@ -137,8 +136,7 @@ it('quarantines only the document that stops the host, and reports the index com
     await waitFor(() => countQuarantinedDocuments(store.db, model) === 1 && !indexer!.progress().running, 10_000);
     expect(store.db.query('SELECT o.title, f.error FROM search_vector_failures f JOIN observations o ON o.id = f.doc_id').all())
       .toEqual([{ title: 'Poison', error: 'The search model host stopped on this document: Embedding host exited with code 139' }]);
-    const { indexed, total } = indexer.progress();
-    expect(indexed).toBe(total);
+    expect(indexer.progress()).toMatchObject({ indexed: 2, quarantined: 1, total: 3 });
     expect(embeddings.state()).toBe('ready');
   } finally {
     await indexer?.stop();
@@ -163,25 +161,6 @@ it('quarantines nothing when the host stops on every text', async () => {
     await embeddings.dispose();
   }
 }, 15_000);
-
-it('tries again on demand after an indexing error has had LOAD_RETRY_MS to clear', async () => {
-  seedObservation('Title', 'Body');
-  indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1 });
-  store.db.run("CREATE TRIGGER disk_full BEFORE INSERT ON search_vectors BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
-  indexer.start();
-  await waitFor(() => Boolean(indexer!.unavailableReason()));
-  store.db.run('DROP TRIGGER disk_full');
-  await Bun.sleep(20);
-  expect(indexer.progress().indexed).toBe(0);
-  const now = Date.now();
-  const clock = spyOn(Date, 'now').mockImplementation(() => now + LOAD_RETRY_MS);
-  try {
-    expect(indexer.unavailableReason()).toBeUndefined();
-    await waitFor(() => indexer!.progress().indexed === 1);
-  } finally {
-    clock.mockRestore();
-  }
-});
 
 it('resumes on the next demand after a competing SQLite writer releases its lock', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vector-indexer-busy-'));
@@ -334,4 +313,59 @@ it('does not construct an embedding service when search by meaning is disabled',
   });
   expect(search).toBeNull();
   expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
+});
+
+it('recovers from non-busy storage failures after retryMs or on explicit start()', async () => {
+  seedObservation('Recoverable', 'Body');
+  let failWrite = true;
+  let now = 1_000_000;
+  const nowSpy = spyOn(Date, 'now').mockImplementation(() => now);
+  const originalTransaction = store.db.transaction.bind(store.db);
+  // Wrap immediate transactions to simulate a transient disk-full write failure.
+  const txSpy = spyOn(store.db, 'transaction').mockImplementation(((fn: (...args: unknown[]) => unknown) => {
+    const wrapped = originalTransaction(fn);
+    const proxy = ((...args: unknown[]) => wrapped(...args)) as typeof wrapped;
+    proxy.immediate = ((...args: unknown[]) => {
+      if (failWrite) throw new Error('SQLITE_FULL: database or disk is full');
+      return wrapped.immediate(...args);
+    }) as typeof wrapped.immediate;
+    return proxy;
+  }) as typeof store.db.transaction);
+
+  try {
+    // 1. Explicit start() clears a non-busy failure immediately even with a long retryMs.
+    indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1, retryMs: 60_000 });
+    indexer.start();
+    await waitFor(() => Boolean(indexer!.unavailableReason()));
+    expect(indexer.unavailableReason()).toContain('SQLITE_FULL');
+
+    // Demand before retryMs stays paused.
+    indexer.observeChanges();
+    expect(indexer.progress().running).toBe(false);
+    expect(indexer.progress().indexed).toBe(0);
+
+    // Freeing disk space and calling start() (e.g. POST /api/search/backfill) recovers immediately.
+    failWrite = false;
+    indexer.start();
+    await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+    expect(indexer.unavailableReason()).toBeUndefined();
+
+    // 2. A subsequent non-busy failure also expires automatically once retryMs elapses.
+    await indexer.stop();
+    seedObservation('Second', 'Body');
+    failWrite = true;
+    indexer = new VectorIndexer(store.db, fakeEmbeddings(), model, { debounceMs: 1, retryMs: 60_000 });
+    indexer.start();
+    await waitFor(() => Boolean(indexer!.unavailableReason()));
+    expect(indexer.unavailableReason()).toContain('SQLITE_FULL');
+
+    failWrite = false;
+    now += 60_000;
+    expect(indexer.unavailableReason()).toBeUndefined();
+    indexer.observeChanges();
+    await waitFor(() => indexer!.progress().indexed === 2 && !indexer!.progress().running);
+  } finally {
+    txSpy.mockRestore();
+    nowSpy.mockRestore();
+  }
 });

@@ -192,10 +192,11 @@ export class SearchOrchestrator {
       prompts: hydrateInBatches(ids.prompt.slice(from, to), batch => this.sessionStore
         .getUserPromptsByIds(batch, rowOptions)).filter(acceptsDate),
     });
-    const { indexed, total } = this.vectorSearch.status();
+    const { indexed, total, quarantined = 0 } = this.vectorSearch.status();
     const base = {
       usedVector: true, strategy: 'vector' as const,
-      ...(indexed < total && { semanticIncomplete: true }),
+      // A quarantined record stays out until its text is edited, so it does not keep the index "still being built".
+      ...(indexed + quarantined < total && { semanticIncomplete: true }),
     };
     if (orderBy === 'relevance') {
       return {

@@ -34,26 +34,32 @@ export class VectorIndexer {
   private activated = false;
   private stopped = false;
   private failure: { error: Error; busy: boolean; at: number } | undefined;
-  private counts: { documents: number; vectors: number; indexed: number; total: number } | undefined;
-  private countPages: SearchIndexPages<{ indexed: number; total: number }> = new Map();
+  private counts: { documents: number; vectors: number; indexed: number; quarantined: number; total: number } | undefined;
+  private countPages: SearchIndexPages<{ indexed: number; quarantined: number; total: number }> = new Map();
   private completed: ReturnType<typeof searchIndexRevisions> | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
   private readonly pauseRatio: number;
+  private readonly retryMs: number;
 
   constructor(
     private readonly db: Database,
     private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'> & Partial<Pick<EmbeddingService, 'embedDocumentBatch' | 'unavailableReason' | 'retryAfterInferenceFailure'>>,
     private readonly model: EmbeddingModelName,
-    options: { batchSize?: number; debounceMs?: number; pauseRatio?: number } = {},
+    options: { batchSize?: number; debounceMs?: number; pauseRatio?: number; retryMs?: number } = {},
   ) {
     this.batchSize = options.batchSize ?? 32;
     this.debounceMs = options.debounceMs ?? 1_000;
     this.pauseRatio = options.pauseRatio ?? DEFAULT_EMBEDDING_BACKFILL_PAUSE_RATIO;
+    this.retryMs = options.retryMs ?? LOAD_RETRY_MS;
   }
 
   start(): void {
     this.activated = true;
+    // An explicit backfill request clears a prior transient storage failure
+    // immediately so recovery (e.g. after freeing disk space) does not wait
+    // for retryMs or a worker restart.
+    this.failure = undefined;
     this.schedule(0);
   }
 
@@ -63,23 +69,24 @@ export class VectorIndexer {
     this.schedule(this.debounceMs);
   }
 
-  progress(): { indexed: number; total: number; running: boolean } {
-    const { indexed, total } = this.db.transaction(() => {
+  progress(): { indexed: number; quarantined: number; total: number; running: boolean } {
+    const { indexed, quarantined, total } = this.db.transaction(() => {
       const revisions = searchIndexRevisions(this.db);
       if (this.counts?.documents === revisions.documents && this.counts.vectors === revisions.vectors) return this.counts;
       this.countPages = refreshSearchIndexPages(this.db, this.countPages, page => page.documents + page.vectors,
         page => countIndexed(this.db, this.model, page));
-      const counts = { ...revisions, indexed: 0, total: 0 };
+      const counts = { ...revisions, indexed: 0, quarantined: 0, total: 0 };
       for (const { value } of this.countPages.values()) {
         counts.indexed += value.indexed;
+        counts.quarantined += value.quarantined;
         counts.total += value.total;
       }
       return this.counts = counts;
     })();
     // CLI imports commit through a different connection. Observe their
     // committed text on demand once search by meaning has been activated.
-    if (this.activated && indexed < total) this.noteDocumentsChanged();
-    return { indexed, total, running: this.active !== undefined };
+    if (this.activated && indexed + quarantined < total) this.noteDocumentsChanged();
+    return { indexed, quarantined, total, running: this.active !== undefined };
   }
 
   /** Search observes externally committed writes without counting records. */
@@ -98,7 +105,9 @@ export class VectorIndexer {
 
   /** A full disk or another write error can clear without a restart, so let the next demand try again, as EmbeddingService does. */
   private expireFailure(): void {
-    if (this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) this.failure = undefined;
+    if (this.failure && !this.failure.busy && Date.now() - this.failure.at >= this.retryMs) {
+      this.failure = undefined;
+    }
   }
 
   async stop(): Promise<void> {
@@ -119,7 +128,9 @@ export class VectorIndexer {
         if (this.stopped) return;
         const failure = error instanceof Error ? error : new Error(String(error));
         // EmbeddingService owns the host failure and its on-demand expiry.
-        if (!(failure instanceof EmbeddingHostError)) this.failure = { error: failure, busy: isTransientSqliteBusy(error), at: Date.now() };
+        if (!(failure instanceof EmbeddingHostError)) {
+          this.failure = { error: failure, busy: isTransientSqliteBusy(error), at: Date.now() };
+        }
         logger.warn('SEARCH', 'Local search indexing stopped', {}, failure);
       }).finally(() => { this.active = undefined; });
     }, delay);

@@ -4,7 +4,7 @@ import { formatWorkerMcpResponse } from '../../../src/servers/mcp-text-format.js
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { writeDocumentVectors } from '../../../src/services/sqlite/search-vectors.js';
+import { quarantineSearchDocument, writeDocumentVectors } from '../../../src/services/sqlite/search-vectors.js';
 import { VectorCache } from '../../../src/services/vector/VectorCache.js';
 import type { MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
@@ -322,4 +322,39 @@ it('announces a request timeout in HTTP and MCP while the model remains ready', 
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
+});
+
+it('reports ready with quarantined count instead of endless loading when only quarantined records remain', () => {
+  save('indexed observation', [aligned]);
+  const content = `content-${++time}`;
+  const session = store.createSDKSession(content, 'project', 'prompt');
+  store.ensureMemorySessionIdRegistered(session, content);
+  const poisonId = store.storeObservation(content, 'project', {
+    title: 'poison observation', type: 'discovery', narrative: null, subtitle: null,
+    facts: [], concepts: [], files_read: [], files_modified: [],
+  }, 1, 0, time).id;
+  quarantineSearchDocument(store.db, 'observation', poisonId, model, textHash('poison observation'), 'embed failed');
+
+  const indexer = new VectorIndexer(store.db, { embedDocuments: async () => [] }, model);
+  const strategy = new VectorSearchStrategy({
+    cache,
+    model,
+    embeddings: {
+      embedQuery: async () => aligned,
+      state: () => 'ready',
+      onStateChange: () => () => {},
+      unavailableReason: () => undefined,
+    },
+    indexer,
+  });
+
+  expect(indexer.progress()).toEqual({ indexed: 1, quarantined: 1, total: 2, running: false });
+  expect(strategy.status()).toEqual({
+    state: 'ready',
+    indexed: 1,
+    total: 2,
+    model,
+    quarantined: 1,
+    reason: '1 record could not be indexed',
+  });
 });

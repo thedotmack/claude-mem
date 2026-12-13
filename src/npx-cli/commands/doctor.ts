@@ -1330,7 +1330,8 @@ function meaningSearchChecks(status: Partial<MeaningSearchStatus> | undefined): 
   return [{
     name: 'Search by meaning',
     status: state === 'unavailable' ? 'warn' : 'ok',
-    detail: state === 'unavailable' && typeof reason === 'string' && reason ? `${notice} ${reason}` : notice,
+    // The failure, or how many records could not be indexed.
+    detail: typeof reason === 'string' && reason ? `${notice} ${reason}` : notice,
     required: false,
   }];
 }
