@@ -80,19 +80,28 @@ export function serverPaidSendOutcomeOf(error: ServerClassifiedProviderError): S
   return 'rejected';
 }
 
+// The three HTTP-date forms (RFC 9110 5.6.7): IMF-fixdate, RFC 850 and asctime.
+// A partial value such as "Mon, 01" must not reach Date.parse, which reads it as a 2001 date.
+const IMF_FIXDATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+const RFC850_DATE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2}(?:\d{2})? \d{2}:\d{2}:\d{2} GMT$/;
+const ASCTIME_DATE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/;
+
 /**
  * Parse Retry-After header (seconds or HTTP-date). Returns ms or undefined.
  * Behavior intentionally mirrors the worker providers' helper so server
  * retries match worker retry policy.
  */
 export function parseRetryAfterMs(value: string | null): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value);
-  const milliseconds = seconds * 1000;
-  if (Number.isFinite(milliseconds) && seconds >= 0) {
-    return Math.floor(milliseconds);
+  const text = value?.trim();
+  if (!text) return undefined;
+  // Delay-seconds is plain digits. Number() alone also reads "", "0x10" and "1e3",
+  // and Date.parse() reads "-1" as a date in 2001, which became a 0 ms (immediate) retry.
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const milliseconds = Number(text) * 1000;
+    return Number.isFinite(milliseconds) ? Math.floor(milliseconds) : undefined;
   }
-  const dateMs = Date.parse(value);
+  if (![IMF_FIXDATE, RFC850_DATE, ASCTIME_DATE].some((form) => form.test(text))) return undefined;
+  const dateMs = Date.parse(text);
   if (!Number.isNaN(dateMs)) {
     const delta = dateMs - Date.now();
     return delta > 0 ? delta : 0;
