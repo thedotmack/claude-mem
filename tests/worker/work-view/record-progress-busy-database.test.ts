@@ -72,10 +72,12 @@ function fixture() {
   return { dir, ledger, store, review, holdLock, progressFile, shared, sharedProgress, fileState };
 }
 
-function runCli(f: ReturnType<typeof fixture>, args: string[], env: Record<string, string> = {}) {
+function runCli(f: ReturnType<typeof fixture>, args: string[], env: Record<string, string | undefined> = {}) {
   const started = performance.now();
+  const childEnv = { ...process.env, CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'true', ...env };
+  for (const key of Object.keys(childEnv)) if (childEnv[key] === undefined) delete childEnv[key];
   const child = Bun.spawn([process.execPath, resolve('src/services/work-view/request-groups-cli.mjs'), ...args], {
-    env: { ...process.env, CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'true', ...env }, stdout: 'pipe', stderr: 'pipe',
+    env: childEnv, stdout: 'pipe', stderr: 'pipe',
   });
   let exited = false;
   const done = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
@@ -305,7 +307,7 @@ test('a wildcard IPv4 worker receives the committed CLI wake with its local toke
   expect(calls).toEqual([{ token: 'wildcard-token', body: { committed: true, rulesChanged: false } }]);
 });
 
-test('a settings-only relocated database wakes its own worker, never the default home worker', async () => {
+test('a settings-only relocated database uses the worker bind settings and active database token', async () => {
   const f = fixture(), home = scratchDir('record-progress-relocated-home');
   disposals.push(() => removeTempDir(home));
   const calls: unknown[] = [], wrong: unknown[] = [];
@@ -321,13 +323,13 @@ test('a settings-only relocated database wakes its own worker, never the default
   disposals.push(() => other.stop(true));
   mkdirSync(join(home, '.claude-mem'));
   writeFileSync(join(home, '.claude-mem', 'settings.json'), JSON.stringify({
-    CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORKER_PORT: String(other.port), CLAUDE_MEM_LOCAL_API_TOKEN: 'wrong-token',
+    CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORKER_PORT: String(worker.port), CLAUDE_MEM_LOCAL_API_TOKEN: 'wrong-token',
   }));
   const settingsPath = join(f.dir, 'settings.json');
   writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')),
-    CLAUDE_MEM_WORKER_PORT: String(worker.port), CLAUDE_MEM_LOCAL_API_TOKEN: 'active-token' }));
+    CLAUDE_MEM_WORKER_PORT: String(other.port), CLAUDE_MEM_LOCAL_API_TOKEN: 'active-token' }));
   const result = await runCli(f, ['record-progress', f.review], {
-    HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: '', CLAUDE_MEM_WORKER_HOST: '', CLAUDE_MEM_WORKER_PORT: '',
+    HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: undefined, CLAUDE_MEM_WORKER_HOST: undefined, CLAUDE_MEM_WORKER_PORT: undefined,
   }).done;
   expect(result.exitCode, result.stderr).toBe(0);
   expect(wrong).toEqual([]);

@@ -6,7 +6,8 @@ import { isConnectionRefusedError } from '../shared/connection-errors.js';
 import { resolveDataDir } from '../shared/data-dir.js';
 import { expandHome } from '../shared/expand-home.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../shared/hook-constants.js';
-import { getDefaultWorkerPort } from '../shared/install-port.js';
+import { getDefaultWorkerPort, parseWorkerPortValue } from '../shared/install-port.js';
+import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { localApiTokenHeadersFor, normalizeLocalApiToken } from '../shared/local-api-token.js';
 import { isLoopbackHostname, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
@@ -51,7 +52,8 @@ export function readHarnessBooleanSetting(key: string, fallback = false): boolea
 }
 
 /** This machine's worker by CLAUDE_MEM_WORKER_HOST and _PORT, as the worker binds it. */
-function resolveHarnessHostPortOrigin(dataDir = dataDirectory()): string {
+function resolveHarnessHostPortOrigin(): string {
+  const dataDir = dataDirectory();
   const setting = harnessSetting(dataDir);
   const configuredHost = setting('CLAUDE_MEM_WORKER_HOST', '127.0.0.1');
   const host = configuredHost === 'localhost' ? '127.0.0.1' : configuredHost;
@@ -61,11 +63,20 @@ function resolveHarnessHostPortOrigin(dataDir = dataDirectory()): string {
 
 /**
  * A writer of the local database must wake only the worker for that data
- * directory. Unlike the general harness client, never use the remote URL or
- * the default home's settings when the database has been relocated.
+ * directory. The worker binds from the environment/default-home settings
+ * path, but reads its token from the active database directory. Never use
+ * a remote worker URL or the relocated directory's potentially stale port.
  */
 export function resolveHarnessLocalWriterConnection(dataDir: string): { baseUrl: string; auth: Record<string, string> } | null {
-  const target = new URL(resolveHarnessHostPortOrigin(dataDir));
+  // Match getWorkerSettingsPath/getWorkerHost/getWorkerPort in worker-utils
+  // without importing the worker lifecycle machinery into the harness.
+  const bindSettings = SettingsDefaultsManager.loadFromFile(
+    join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json'), true, { readOnly: true },
+  );
+  const port = parseWorkerPortValue(bindSettings.CLAUDE_MEM_WORKER_PORT);
+  if (port === null) return null;
+  const host = bindSettings.CLAUDE_MEM_WORKER_HOST;
+  const target = new URL('http://' + (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port);
   // Wildcard bind addresses listen on loopback but are not request destinations.
   if (target.hostname === '0.0.0.0') target.hostname = '127.0.0.1';
   if (target.hostname === '[::]') target.hostname = '[::1]';
