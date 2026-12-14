@@ -6,11 +6,13 @@ const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 
 // A title made from a prompt keeps a markdown link's words and drops its target (request-projection.mjs
 // humanRequestTitle). A cut can leave the last target unclosed.
-const withoutLinkTargets = (text: string) => text.replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, '$1')
+const withoutLinkTargets = (text: string) => text.replace(/\[([^\]]+)\]\((?:[^)]*\)|[^)\s]*$)/g, '$1')
+
+/** The text as typed and with its link targets left out, since either side may have kept or dropped them. */
+const comparedForms = (text: string) => [plain(text), plain(withoutLinkTargets(text))].filter(Boolean)
 
 /** True when `text`, cut marks, case, punctuation and markdown aside, appears inside any of `words`. */
 export function repeatsOwnerWords(text: string, words: readonly string[]): boolean {
-  const wanted = plain(withoutLinkTargets(text.replace(/…$/, '')))
-  // As typed too, so text that copies a link's target still counts.
-  return !!wanted && words.some((said) => plain(withoutLinkTargets(said)).includes(wanted) || plain(said).includes(wanted))
+  const wanted = comparedForms(text.replace(/…$/, ''))
+  return words.some((said) => comparedForms(said).some((form) => wanted.some((part) => form.includes(part))))
 }

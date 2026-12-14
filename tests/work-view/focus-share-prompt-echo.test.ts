@@ -134,5 +134,9 @@ test('link targets are left out of the comparison without hiding written text', 
   expect(repeatsOwnerWords('Compare the plan with the budget', [said])).toBe(true);
   expect(repeatsOwnerWords('Compare [the plan](https://example.com/plan) with [the budget](https://exam…', [said])).toBe(true);
   expect(repeatsOwnerWords('https://example.com/budget', [said])).toBe(true);
+  // The two sides close the link differently, so only the text as typed matches.
+  expect(repeatsOwnerWords('Compare [the plan](https://example.com/plan) today', ['Compare [the plan](https://example.com/plan today'])).toBe(true);
   expect(repeatsOwnerWords('Budget comparison finished', [said])).toBe(false);
+  // Words after an unclosed bracket are text, not a link target, so they still count as a difference.
+  expect(repeatsOwnerWords('Compare [the plan](now approved by finance', [said])).toBe(false);
 });
