@@ -767,7 +767,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       for (const [directory, names] of namesByDirectory) {
         const watcher = new SharedLedgerFileWatch(directory, () => this.focusSharePublisher?.wake(),
           name => names.has(normalize(name)), false,
-          process.platform === 'darwin' ? [...names] : []);
+          [...names]);
         this.focusShareInputWatches.push(watcher);
         watcher.refresh();
       }

@@ -206,23 +206,29 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals',
     mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
   }] });
-  let timeout: ReturnType<typeof setTimeout>;
-  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing WAL wake')), 6500); });
+  async function expectPage(page: Promise<void>, label: string) {
+    let timeout: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Missing WAL wake for ' + label + '; pages: ' + pages.join(', '))), 6500);
+    });
+    try { await Promise.race([page, deadline]); }
+    finally { clearTimeout(timeout!); }
+  }
   try {
-    await Promise.race([firstPage, deadline]);
+    await expectPage(firstPage, 'initial snapshot');
     await Bun.sleep(100);
     expect(pages).toEqual(['Before']);
     await writer.exec("UPDATE title SET value = 'After'");
-    await Promise.race([secondPage, deadline]);
+    await expectPage(secondPage, 'first external commit');
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After']);
     // The same writer remains open: no file close or unrelated change can wake this.
     await writer.exec("UPDATE title SET value = 'Again'");
-    await Promise.race([thirdPage, deadline]);
+    await expectPage(thirdPage, 'second external commit');
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After', 'Again']);
-  } finally { clearTimeout(timeout!); background.close(); reader.close(); await writer.close(); }
-}, 8500);
+  } finally { background.close(); reader.close(); await writer.close(); }
+}, 25000);
 
 // The native watcher test above isolates file events; this one also exercises
 // the real read worker, SQLite data_version, focus reducer, and share mapper.

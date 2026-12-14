@@ -69,7 +69,13 @@ export class SharedLedgerFileWatch {
       const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
       if (this.subscriptions.get(scope)?.identity === identity) return;
       this.drop(scope);
-      const watcher = watch(path, { persistent: false }, (event, filename) => {
+      // Use the same native recursive directory event backend as LogFileWatch on
+      // macOS/Windows for exact-name input watches. Nonrecursive directory
+      // subscriptions can miss child writes while an SQLite WAL stays open.
+      // Keep the stable parent nonrecursive: never watch the entire home tree.
+      const recursive = scope === 'ledger' && this.directFiles.length > 0 &&
+        (process.platform === 'darwin' || process.platform === 'win32');
+      const watcher = watch(path, { persistent: false, recursive }, (event, filename) => {
         if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;
         this.recovering.delete(scope);
         const name = filename?.toString();
