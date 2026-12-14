@@ -5,6 +5,7 @@ import { platformModeId, resolveSessionMode } from '../../src/services/worker/se
 import { parseAgentXml } from '../../src/sdk/parser.js';
 import { buildInitPrompt, buildObserverSystemPrompt } from '../../src/sdk/prompts.js';
 import { sessionContextMode } from '../../src/services/worker/session/recycle-conversation.js';
+import { contextModeOptions } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 
 /**
@@ -83,5 +84,14 @@ describe('group-chat mode for iMessage sessions', () => {
       expect.arrayContaining(['decision', 'commitment', 'request', 'plan', 'idea', 'update', 'shared']),
     );
     expect(sessionContextMode({ platformSource: 'claude' } as ActiveSession)).toEqual({});
+  });
+
+  it('includes an iMessage project's chat notes in its session-start context, and earlier code-mode notes too', () => {
+    const chat = contextModeOptions(undefined, 'imessage');
+    expect(chat.mode?.id).toBe('group-chat');
+    const types = [...chat.config.observationTypes];
+    expect(types).toEqual(expect.arrayContaining(['decision', 'commitment', 'shared', 'bugfix']));
+    expect(contextModeOptions(undefined, 'claude').mode).toBeUndefined();
+    expect(contextModeOptions('code--chill', 'imessage').mode?.id).toBe('code--chill');
   });
 });

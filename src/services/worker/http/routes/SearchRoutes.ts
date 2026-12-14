@@ -27,6 +27,7 @@ import {
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
+import { platformModeId } from '../../session/session-mode.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
 import {
@@ -244,15 +245,26 @@ export function projectModeLoads(modeId: string): boolean {
 
 /**
  * The mode session-start context uses: the project's own mode when it picked
- * one. Without one, the global mode; a code-family global mode is widened by
- * the GStack mode's types, because any session here may have switched to
- * GStack and recorded them. The global mode itself never changes.
+ * one. Without one, the platform's mode when it has one (iMessage chats are
+ * recorded in group-chat), also reading what the global mode recorded before.
+ * Otherwise the global mode; a code-family global mode is widened by the
+ * GStack mode's types, because any session here may have switched to GStack
+ * and recorded them. The global mode itself never changes.
  */
-function contextModeOptions(projectModeId: string | undefined): { mode?: ModeConfig; config: ContextConfig } {
+export function contextModeOptions(
+  projectModeId: string | undefined,
+  platformSource?: string,
+): { mode?: ModeConfig; config: ContextConfig } {
   const modes = ModeManager.getInstance();
   if (projectModeId) {
     const mode = modes.resolveMode(projectModeId);
     return { mode, config: loadContextConfig(mode) };
+  }
+  const platformMode = platformModeId(platformSource);
+  if (platformMode) {
+    const global = modes.getActiveMode();
+    const mode = modes.resolveMode(platformMode);
+    if (mode !== global) return { mode, config: loadContextConfig(mode, [global]) };
   }
   const globalId = modes.getActiveModeId();
   const switchesToGstack = (globalId === 'code' || globalId.startsWith('code--')) && !isGstackModeId(globalId);
@@ -884,7 +896,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }, forHuman, {
       execution: this.contextReader ? 'worker' : 'inline',
       reader: this.contextReader ?? undefined,
-      ...contextModeOptions(request.projectMode),
+      ...contextModeOptions(request.projectMode, platformSource),
     });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
