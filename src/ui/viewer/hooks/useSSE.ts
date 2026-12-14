@@ -138,15 +138,15 @@ export function useSSE(handlers: StreamHandlers) {
     const host = window.location.hostname;
     const stopActivity = startViewerActivity({ enabled: host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' });
 
-    // A quiet or disconnected stream can leave an old queue count on screen.
-    // Reconcile with the worker, but never overwrite a newer stream event.
+    // Recover on connection/lifecycle events. Queue mutations push status
+    // through SSE; a quiet connected stream does not need periodic reads.
+    // Never overwrite a newer stream event.
     const refreshProcessingStatus = async () => {
       if (closed || document.visibilityState === 'hidden' || statusRequest) return;
       const controller = new AbortController();
       statusRequest = controller;
       const version = processingVersion;
-      // 10 s bounds a hung request below the 15 s reconcile interval, so one
-      // stuck fetch cannot hold the single in-flight slot past the next tick.
+      // Bound a hung catch-up request so a future lifecycle event can recover.
       const timeout = setTimeout(() => controller.abort(), 10000);
       try {
         const response = await fetch('/api/processing-status', { cache: 'no-store', signal: controller.signal });
@@ -285,10 +285,7 @@ export function useSSE(handlers: StreamHandlers) {
 
     connect();
     void refreshProcessingStatus();
-    // 15 s matches the heartbeat cadence of the worker's other event stream
-    // (WorkViewRoutes sends one every 15 s): one cheap status read per beat
-    // while visible; hidden tabs skip it (see refreshProcessingStatus).
-    const statusInterval = setInterval(refreshProcessingStatus, 15000);
+    // This clock ages already-received sync evidence locally; no network read.
     const syncClock = setInterval(refreshSync, 1000);
     window.addEventListener('focus', refreshProcessingStatus);
     document.addEventListener('visibilitychange', refreshProcessingStatus);
@@ -297,7 +294,6 @@ export function useSSE(handlers: StreamHandlers) {
       closed = true;
       mountedRef.current = false;
       projectRequestRef.current?.abort();
-      clearInterval(statusInterval);
       clearInterval(syncClock);
       stopActivity();
       statusRequest?.abort();
