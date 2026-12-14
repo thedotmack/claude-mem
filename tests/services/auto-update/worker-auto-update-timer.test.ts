@@ -96,6 +96,7 @@ function buildWorkerFixture() {
     inFlightRequests: 0,
     viewerStreams: 0,
     myWorkStreams: 0,
+    logStreams: 0,
     myWorkBackgroundWork: [] as string[],
     cardWordingRequests: 0,
     corpusBuilds: 0,
@@ -119,6 +120,7 @@ function buildWorkerFixture() {
       getLastRequestAt: () => { throw new Error('the auto-updater must not read the last-request time'); },
     },
     sseBroadcaster: { getClientCount: () => signals.viewerStreams },
+    logsRoutes: { getClientCount: () => signals.logStreams },
     workViewRoutes: {
       getClientCount: () => signals.myWorkStreams,
       backgroundWorkRunning: () => signals.myWorkBackgroundWork,
@@ -705,8 +707,13 @@ describe('WorkerService.buildAutoUpdateCheckDeps', () => {
     expect(deps.isWorkerQuiet()).toBe(true);
     expect(workerFixture.worker.viewerEventStreamClientCount()).toBe(2);
 
+    // A live log tab is another idle stream, not a unit of worker activity.
+    Object.assign(workerFixture.signals, { inFlightRequests: 3, logStreams: 1 });
+    expect(workerFixture.worker.viewerEventStreamClientCount()).toBe(3);
+    expect(deps.isWorkerQuiet()).toBe(true);
+
     // One more open request is work.
-    workerFixture.signals.inFlightRequests = 3;
+    workerFixture.signals.inFlightRequests = 4;
     expect(deps.isWorkerQuiet()).toBe(false);
   });
 

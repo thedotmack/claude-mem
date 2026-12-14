@@ -57,6 +57,7 @@ interface Worker {
   server: ReturnType<typeof Bun.serve>;
   setLogs: (body: object) => void;
   clears: () => number;
+  liveReady: Promise<void>;
 }
 
 // The Fly host's own gate (services/viewer-host/src/gate.ts), in front of the fake worker for `refuse`: the owner's
@@ -79,6 +80,8 @@ function readThroughGate(request: Request, workerOrigin: string): Promise<Respon
 function startWorker(script: string, holdFirstRead: boolean, initialBody: object, refuse = false): { worker: Worker; ready: Promise<void> } {
   let markReady!: () => void;
   const ready = new Promise<void>(resolve => { markReady = resolve; });
+  let markLiveReady!: () => void;
+  const liveReady = new Promise<void>(resolve => { markLiveReady = resolve; });
   let release!: () => void;
   const held = holdFirstRead ? new Promise<void>(resolve => { release = resolve; }) : Promise.resolve();
   if (!holdFirstRead) release = () => {};
@@ -97,6 +100,16 @@ function startWorker(script: string, holdFirstRead: boolean, initialBody: object
       if (refuse) return readThroughGate(request, server.url.origin);
       return Response.json(body);
     }
+    if (url.pathname === '/api/logs/events') {
+      // Match LogsRoutes: a native EventSource receives an initial invalidation
+      // and remains connected until the browser closes it.
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: changed\n\n'));
+          markLiveReady();
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' } });
+    }
     if (url.pathname === '/api/logs/clear' && request.method === 'POST') {
       clears += 1;
       body = { logs: '', path: FILE_PATH, exists: true, totalLines: 0, returnedLines: 0 };
@@ -104,7 +117,7 @@ function startWorker(script: string, holdFirstRead: boolean, initialBody: object
     }
     return Response.json({});
   } });
-  return { worker: { server, setLogs: next => { body = next; }, clears: () => clears }, ready };
+  return { worker: { server, setLogs: next => { body = next; }, clears: () => clears, liveReady }, ready };
 }
 
 const bundle = () => compileBrowserFixture(`
@@ -308,6 +321,7 @@ const shownMessages = `[...document.querySelectorAll('.mem-log-message')].map(me
     });
     // Auto-refresh is a tick box in the menu: the menu stays open and the lead line says it is on.
     await page.evaluate(`${action('Auto-refresh')}.click()`);
+    await withTimeout(worker.liveReady, PAGE_CHANGE_TIMEOUT_MS, 'Log auto-refresh did not open its live stream');
     await page.settle();
     expect(await page.evaluate(`({ checked: ${action('Auto-refresh')}.getAttribute('aria-checked'), open: ${actionsButton}.getAttribute('aria-expanded'),
       lead: document.querySelector('.mem-logs-pagehead .mem-leadtext').textContent.endsWith('Auto-refresh is on.') })`))
