@@ -91,6 +91,20 @@ function identity(row:ManifestRow):HistoryIdentity {
     revision:row.revision,payloadHash:row.payload_hash,operationHash:row.operation_hash};
 }
 
+export function* nativeHistoryPages(source: Database, kind: ContentKind) {
+  // Keep row IDs lossless on the wire, but page on the integer column. An
+  // unqualified ORDER BY id resolves to the text alias and can skip or repeat rows.
+  const page = source.prepare(`SELECT CAST(t.id AS TEXT) AS id, t.synced_at FROM ${TABLES[kind]} t
+    WHERE t.origin_device_id IS NULL AND t.id > CAST(? AS INTEGER) ORDER BY t.id LIMIT 1000`);
+  let cursor = '0';
+  for (;;) {
+    const rows = page.all(cursor) as { id: string; synced_at: number | null }[];
+    if (!rows.length) return;
+    cursor = rows[rows.length - 1].id;
+    yield rows;
+  }
+}
+
 function snapshot(db:Database,device:string,account:string,kinds:ContentKind[],sharedWork:boolean) {
   const source=new Database(DB_PATH,{readonly:true});
   source.run('PRAGMA busy_timeout=5000');
@@ -105,14 +119,8 @@ function snapshot(db:Database,device:string,account:string,kinds:ContentKind[],s
         for (const kind of kinds) {
           const table=TABLES[kind];
           replicas[kind]=(source.prepare(`SELECT count(*) n FROM ${table} WHERE origin_device_id IS NOT NULL`).get() as {n:number}).n;
-          const page=source.prepare(`SELECT CAST(id AS TEXT) id,synced_at FROM ${table}
-            WHERE origin_device_id IS NULL AND id>CAST(? AS INTEGER) ORDER BY id LIMIT 1000`);
-          let cursor='0';
-          for (;;) {
-            const rows=page.all(cursor) as {id:string;synced_at:number|null}[];
-            if (!rows.length) break;
+          for (const rows of nativeHistoryPages(source, kind)) {
             for (const row of rows) {
-              cursor=row.id;
               let state:LocalState=row.synced_at===null?'live_queue':row.synced_at>0?'historical':'quarantine';
               let cloudState='pending_check';
               let data:HistoryIdentity|null=null; let project:string|null=null;
