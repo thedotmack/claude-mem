@@ -1324,8 +1324,11 @@ export class SessionRoutes extends BaseRouteHandler {
         // Same pair rule as the OpenCode branch: an unchanged model keeps its
         // provider, a new model carries its own provider or none.
         applyObserverSelection(session, observerModel, observerProvider);
-        this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
       }
+      // With or without a live session: before one exists the manager
+      // remembers (or forgets) the project's mode for when Cursor's first
+      // observation creates it.
+      this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
       logger.debug('HTTP', 'session-init: Skipping SDK agent init for Cursor platform', { sessionDbId, promptNumber });
     }
 

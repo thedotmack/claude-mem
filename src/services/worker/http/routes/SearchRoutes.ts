@@ -237,6 +237,11 @@ export function requestProjectModeId(cwd: string | undefined, sentProjectMode: s
   return isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
 }
 
+/** Whether a project's mode builds; resolveMode falls back to the global mode when it doesn't. */
+export function projectModeLoads(modeId: string): boolean {
+  return ModeManager.getInstance().resolveMode(modeId).id === modeId;
+}
+
 /**
  * The mode session-start context uses: the project's own mode when it picked
  * one. Without one, the global mode; a code-family global mode is widened by
@@ -803,7 +808,10 @@ export class SearchRoutes extends BaseRouteHandler {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
     // session that asked: a block that may carry either is served live only.
-    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === '';
+    // A project mode that can't load renders the global mode; that body must
+    // never be kept under the project mode's cache key.
+    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === ''
+      && (!request.projectMode || projectModeLoads(request.projectMode));
 
     // The agent's open to-do lists and working state go in every answer this
     // route gives a session, the welcome hint included: in the memory block

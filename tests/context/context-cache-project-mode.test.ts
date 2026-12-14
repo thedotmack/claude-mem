@@ -3,8 +3,9 @@ import { createHash } from 'crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { contextCacheKeys, contextCacheVariantId } from '../../src/shared/context-cache.js';
-import { requestProjectModeId } from '../../src/services/worker/http/routes/SearchRoutes.js';
+import { projectModeLoads, requestProjectModeId } from '../../src/services/worker/http/routes/SearchRoutes.js';
 
 /**
  * A session-start block rendered in a project's own mode lists that mode's
@@ -51,5 +52,14 @@ describe('requestProjectModeId', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('projectModeLoads', () => {
+  it('is false for a mode that falls back to the global one, so its body is never cached under that mode', () => {
+    ModeManager.getInstance().loadMode('code');
+    expect(projectModeLoads('code--gstack')).toBe(true);
+    expect(projectModeLoads('code')).toBe(true);
+    expect(projectModeLoads('no-such-mode-here')).toBe(false);
   });
 });

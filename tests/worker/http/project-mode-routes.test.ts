@@ -108,6 +108,55 @@ describe('session-init hook', () => {
 });
 
 describe('POST /api/sessions/init', () => {
+  async function initWith(platformSource: string, projectMode: string | null): Promise<unknown[][]> {
+    const { Database } = await import('bun:sqlite');
+    const { SessionStore } = await import('../../../src/services/sqlite/SessionStore.js');
+    const store = new SessionStore(new Database(':memory:'));
+    const modeCalls: unknown[][] = [];
+    const routes = new SessionRoutes(
+      {
+        getSession: () => undefined,
+        initializeSession: () => ({ project: 'project-mode-route' }),
+        setSessionMode: (...args: unknown[]) => { modeCalls.push(args); return false; },
+      } as any,
+      { getSessionStore: () => store, getCloudSync: () => null } as any,
+      {} as any, {} as any, {} as any,
+      { broadcastNewPrompt: () => {}, broadcastSessionStarted: () => {} } as any,
+      {} as any, {} as any,
+    );
+    (routes as any).ensureGeneratorRunning = async () => {};
+    const app = express();
+    app.use(express.json());
+    routes.setupRoutes(app);
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    try {
+      const { port } = server.address() as { port: number };
+      const response = await fetch(`http://127.0.0.1:${port}/api/sessions/init`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contentSessionId: `route-mode-${platformSource}`, project: 'project-mode-route', prompt: 'hi', platformSource, projectMode }),
+      });
+      expect(response.status).toBe(200);
+      return modeCalls;
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      store.close();
+    }
+  }
+
+  it("hands Cursor's project mode to the manager before its observer exists", async () => {
+    const calls = await initWith('cursor', 'gstack');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(1)).toEqual(['gstack', 'project']);
+  });
+
+  it('tells the manager when a Cursor project dropped its mode, so an old one is not restored', async () => {
+    const calls = await initWith('cursor', null);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].slice(1)).toEqual([undefined, 'project']);
+  });
+
   it('applies the project mode to the session', async () => {
     const { Database } = await import('bun:sqlite');
     const { SessionStore } = await import('../../../src/services/sqlite/SessionStore.js');
