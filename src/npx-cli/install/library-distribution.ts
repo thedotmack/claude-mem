@@ -30,7 +30,7 @@ class BoundedBytes extends Transform {
   }
 }
 
-async function unpackVerifiedArchive(archive: string, scratch: string, signal: AbortSignal): Promise<void> {
+export async function unpackVerifiedArchive(archive: string, scratch: string, signal: AbortSignal): Promise<void> {
   // npm and platform releases have the same package/ prefix. The trusted
   // publisher materializes every runtime symlink before computing the digest.
   const systemTar = process.platform === 'win32'
@@ -43,11 +43,22 @@ async function unpackVerifiedArchive(archive: string, scratch: string, signal: A
     child.once('error', reject);
     child.once('close', code => code === 0 ? resolve() : reject(new Error('Native distribution extraction failed')));
   });
+  // tar can exit successfully at the end-of-archive marker while gunzip is
+  // still emitting record padding. Drain and validate the full gzip stream.
+  const expanded = new BoundedBytes(MAX_EXPANDED);
+  expanded.pipe(child.stdin);
+  child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+    // Windows libuv can report EOF on a pending write to the closed pipe.
+    if (error.code !== 'EPIPE' && error.code !== 'EOF') expanded.destroy(error);
+  });
+  child.stdin.once('close', () => expanded.resume());
+  const decoded = pipeline(createReadStream(archive), createGunzip(), expanded, { signal });
   try {
-    await Promise.all([closed, pipeline(createReadStream(archive), createGunzip(), new BoundedBytes(MAX_EXPANDED), child.stdin, { signal })]);
+    await Promise.all([closed, decoded]);
   } finally {
+    expanded.destroy();
     if (child.exitCode === null) child.kill('SIGKILL');
-    await closed.catch(() => {});
+    await Promise.allSettled([closed, decoded]);
   }
 }
 

@@ -158,7 +158,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
   };
   const routine: FeedEntry = {...baseline, id: workFeedEntryId(device, 'cleanup', 'general'), cause: 'cleanup',
     headline: 'Archived superseded notes', body: 'The older catalog notes were archived.', createdAt: at + 1000};
-  const workbook = makeAsset('rates', 'April pricing workbook');
+  const workbook = makeAsset('rates', 'April pricing workbook', {scopes: {...scopes, personIds: ['jules', 'sam']}});
   const assets = [workbook, makeAsset('notes', 'April pricing notes', {assetType:'document'}),
     makeAsset('other', 'April support workbook', {scopes: {...scopes, agentIds:['support']}}),
     makeAsset('march', 'March pricing workbook', {eventAt: Date.parse('2026-03-20T12:00:00Z')})];
@@ -240,6 +240,13 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
         await shows(page, 'main h1', 'Feed');
         await shows(page, 'main', 'Waiting for your first update');
         await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=true]').length === 2");
+        const {dot, label} = await page.evaluate(`(() => {
+          const status = document.querySelector('.wf-heading .wf-status');
+          return {dot: getComputedStyle(status, '::before').backgroundColor, label: getComputedStyle(status).color};
+        })()`);
+        const [red, green, blue] = dot.match(/\d+/g).map(Number);
+        expect(green).toBeGreaterThan(Math.max(red, blue));
+        expect(dot).not.toBe(label);
         await shows(page, '[data-slot=app-bar]', url === hostedUrl ? owner : 'This computer');
         const nav = name === 'mobile' ? '[data-slot=bottom-bar]' : '[data-slot=app-bar] nav';
         expect(await page.evaluate(`Array.from(document.querySelectorAll('${nav} a')).filter(el => el.getClientRects().length).slice(0,4).map(el => el.textContent.trim())`))
@@ -393,6 +400,15 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     await shows(phone,'.wf-row',workbook.title);
     expect(await phone.evaluate("document.querySelectorAll('.wf-row').length")).toBe(1);
     await phone.evaluate("document.querySelector('.wf-row').click()");
+    await shows(phone,'h1',workbook.title);
+    const beforeAssetScope = reads.length;
+    await clickText(phone,'.wf-metadata a','sam');
+    await shows(phone,'h1','Library');
+    await shows(phone,'.wf-row',workbook.title);
+    expect(reads.slice(beforeAssetScope).filter(url => url.startsWith(base+'assets?'))
+      .map(url => Object.fromEntries(new URL(url, origin).searchParams)))
+      .toEqual([{...Object.fromEntries(query), person:'sam'}]);
+    await phone.evaluate("document.querySelector('.wf-row').click()");
     await clickText(phone,'#sources a','Observation');
     await shows(phone,'.wf-evidence-content',observationTitle);
     expect(providerCalls).toBe(0);
@@ -481,6 +497,28 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     expect(selectedReads.map(url => url.searchParams.get('instruction'))).toEqual([instruction]);
     const selectedStreams = subscriptions.slice(beforeSelectionStreams).filter(q => q.get('collection') === 'entries');
     expect(selectedStreams.map(q => q.get('instruction'))).toEqual([instruction]);
+    const finding: FeedEntry = {...baseline, cause:'pricing-finding', purpose:instruction,
+      id:workFeedEntryId(device, 'pricing-finding', instruction), headline:'New enterprise price confirmed',
+      body:'The enterprise tier is ready for review.', createdAt:at, scopes:{...scopes, projectIds:['pricing', project], instructionIds:[instruction]}};
+    publish([putEntry(finding)]);
+    await shows(phone, '.wf-row', finding.headline);
+    await phone.evaluate(`const fields = document.querySelector('.wf-filters form').elements;
+      fields.namedItem('project').value = 'pricing'; fields.namedItem('person').value = 'jules';`);
+    await clickText(phone, 'button', 'Apply filters');
+    await waitFor(phone, "new URL(location.href).searchParams.get('wfProject') === 'pricing'");
+    await clickText(phone, '.wf-row strong', finding.headline);
+    await shows(phone, 'h1', finding.headline);
+    const beforeFindingScope = reads.length, beforeFindingStreams = subscriptions.length;
+    await clickText(phone, '.wf-metadata a', project);
+    await shows(phone, 'h2', 'Findings');
+    await shows(phone, '.wf-row', finding.headline);
+    await waitFor(phone, "document.querySelector('.wf-heading [data-live=true]') !== null");
+    expect(await phone.evaluate("document.querySelector('.wf-tabs [aria-current=page]').textContent")).toBe('Custom');
+    const scopedFinding = {project, person:'jules', instruction};
+    expect(reads.slice(beforeFindingScope).filter(url => url.startsWith(base+'entries?'))
+      .map(url => Object.fromEntries(new URL(url, origin).searchParams))).toEqual([scopedFinding]);
+    expect(subscriptions.slice(beforeFindingStreams).filter(q => q.get('collection') === 'entries')
+      .map(q => Object.fromEntries(q))).toEqual([expect.objectContaining(scopedFinding)]);
     await clickText(phone, 'button', 'Edit instruction');
     await saveInstruction('Track confirmed pricing decisions.');
     expect(await phone.evaluate("new URL(location.href).searchParams.get('wfInstruction')")).toBe(instruction);

@@ -8,7 +8,7 @@
 .wf-status,.wf-byline,.wf-row small,.wf-row time,.wf-quote figcaption,.wf-metadata dt { color: var(--muted-foreground); font-size: .77rem; }
 .wf-status { display: flex; gap: .45rem; align-items: center; }
 .wf-status::before { content: ''; width: .44rem; height: .44rem; border-radius: 50%; background: var(--muted-foreground); }
-.wf-status[data-live=true]::before { background: var(--shipped-foreground); box-shadow: 0 0 0 3px var(--shipped); }
+.wf-status[data-live=true]::before { background: var(--place-active-foreground); box-shadow: 0 0 0 3px var(--place-active); }
 .wf-tabs { overflow-x: auto; gap: 1.4rem; border-bottom: 1px solid var(--border); margin: 0 0 1rem; }
 .wf-tabs a { padding: .55rem 0; flex: none; border-bottom: 2px solid transparent; font-size: .9rem; font-weight: 550; }
 .wf-tabs a[aria-current=page] { border-color: var(--primary); color: var(--primary); }

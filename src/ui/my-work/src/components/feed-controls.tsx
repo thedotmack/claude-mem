@@ -3,7 +3,7 @@ import { useId, type FormEvent, type ReactNode } from 'react'
 import { SlidersHorizontalIcon } from 'lucide-react'
 import { FEED_ASSET_TYPES, FEED_ASSET_TYPE_LABELS, type FeedScopes } from '../../../../shared/work-feed'
 import type { ReadingFeedPage } from '@/live/use-feed-page'
-import { DIMENSIONS, dimensions, feedHref, filterFields, type Dimension, type FeedFilters, type WorkDestination } from '@/live/work-feed-view'
+import { DIMENSIONS, dimensions, feedHref, filterFields, readFeedPlace, type Dimension, type FeedFilters, type WorkDestination } from '@/live/work-feed-view'
 import { Button } from './ui/button'
 
 export function FeedConnection({pages}: {pages: ReadingFeedPage[]}) {
@@ -63,8 +63,9 @@ export function scopeOptions(scopes: FeedScopes[], dimension: Dimension) {
 }
 export function ScopeDetails({scopes, destination}: {scopes: FeedScopes; destination: WorkDestination}) {
   const url = new URL(window.location.href)
+  const {filters} = readFeedPlace(url)
   return <dl className="wf-metadata">
     {dimensions.map(d => scopes[DIMENSIONS[d].scope].length > 0 && <div key={d}><dt>{t(DIMENSIONS[d].label)}</dt>
-      <dd>{scopes[DIMENSIONS[d].scope].map(v => <a key={v} href={feedHref(url, destination, {filters: {[d]: v}})}>{v}</a>)}</dd></div>)}
+      <dd>{scopes[DIMENSIONS[d].scope].map(v => <a key={v} href={feedHref(url, destination, {filters: {...filters, [d]: v}})}>{v}</a>)}</dd></div>)}
   </dl>
 }
