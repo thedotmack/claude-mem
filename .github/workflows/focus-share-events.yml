@@ -1,0 +1,55 @@
+name: Focus share events (macOS)
+
+on:
+  pull_request:
+    paths:
+      - 'src/services/work-view/**'
+      - 'src/services/worker/http/routes/WorkViewRoutes.ts'
+      - 'src/services/worker/http/routes/LogFileWatch.ts'
+      - 'src/ui/my-work/src/live/**'
+      - 'src/ui/my-work/test-fixtures/**'
+      - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
+      - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
+      - 'tests/work-view/focus-share-publisher.test.ts'
+      - 'tests/runner-preload.ts'
+      - 'bunfig.toml'
+      - 'package.json'
+      - '.github/workflows/focus-share-events.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/services/work-view/**'
+      - 'src/services/worker/http/routes/WorkViewRoutes.ts'
+      - 'src/services/worker/http/routes/LogFileWatch.ts'
+      - 'src/ui/my-work/src/live/**'
+      - 'src/ui/my-work/test-fixtures/**'
+      - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
+      - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
+      - 'tests/work-view/focus-share-publisher.test.ts'
+      - 'tests/runner-preload.ts'
+      - 'bunfig.toml'
+      - 'package.json'
+      - '.github/workflows/focus-share-events.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-watch:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --no-audit --no-fund
+      # A long-lived SQLite WAL writer must wake the real publisher without closing.
+      - run: bun test tests/worker/work-view/shared-ledger-file-watch.test.ts tests/worker/http/routes/work-view-focus-share-routes.test.ts tests/work-view/focus-share-publisher.test.ts --timeout 30000

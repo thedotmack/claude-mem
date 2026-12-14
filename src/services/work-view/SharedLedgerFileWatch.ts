@@ -2,14 +2,16 @@ import { watch, statSync, type FSWatcher } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isSharedLedgerInputFile } from './shared-ledger-adapter.mjs';
 
-type Scope = 'parent' | 'ledger' | 'progress';
+type Scope = 'parent' | 'ledger' | 'progress' | `file:${string}`;
 type Subscription = { watcher: FSWatcher; identity: string };
 
 /**
  * Directory notifications (not file handles) survive atomic file replacement.
  * Watch the parent and ledger as well so a newly created/replaced ledger or
  * progress directory is subscribed before the catch-up wake. The existing
- * compatibility sweep remains the backstop for unsupported/missed OS events.
+ * compatibility sweep remains the backstop for the ledger's legacy consumers.
+ * Optional direct file subscriptions supplement directory notifications for
+ * long-lived writers on macOS (same pattern as LogFileWatch).
  */
 export class SharedLedgerFileWatch {
   private readonly subscriptions = new Map<Scope, Subscription>();
@@ -18,7 +20,8 @@ export class SharedLedgerFileWatch {
 
   constructor(private readonly directory: string, private readonly wake: () => void,
     private readonly acceptsFile: (name: string) => boolean = isSharedLedgerInputFile,
-    private readonly watchProgress = true) {}
+    private readonly watchProgress = true,
+    private readonly directFiles: readonly string[] = []) {}
 
   refresh(): void {
     this.recovering.clear();
@@ -30,6 +33,11 @@ export class SharedLedgerFileWatch {
     this.ensure('parent', dirname(this.directory));
     this.ensure('ledger', this.directory);
     if (this.watchProgress) this.ensure('progress', join(this.directory, 'progress'));
+    this.refreshDirectFiles();
+  }
+
+  private refreshDirectFiles(): void {
+    for (const name of this.directFiles) this.ensure(`file:${name}`, join(this.directory, name));
   }
 
   close(): void {
@@ -46,7 +54,8 @@ export class SharedLedgerFileWatch {
   private ensure(scope: Scope, path: string): void {
     try {
       const stat = statSync(path);
-      if (!stat.isDirectory()) { this.drop(scope); return; }
+      const direct = scope.startsWith('file:');
+      if (direct ? !stat.isFile() : !stat.isDirectory()) { this.drop(scope); return; }
       const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
       if (this.subscriptions.get(scope)?.identity === identity) return;
       this.drop(scope);
@@ -59,6 +68,7 @@ export class SharedLedgerFileWatch {
           if (!name || event === 'rename') {
             this.drop('ledger');
             this.drop('progress');
+            for (const file of this.directFiles) this.drop(`file:${file}`);
           }
           this.refresh();
         } else if (scope === 'ledger') {
@@ -68,6 +78,14 @@ export class SharedLedgerFileWatch {
               this.refresh();
             }
           } else if (name && !this.acceptsFile(name)) return;
+          // The directory notification supplies creation/replacement; the direct
+          // handle supplies modifications to files kept open by another writer.
+          if (this.directFiles.length) this.refreshDirectFiles();
+        } else if (direct) {
+          if (event === 'rename') {
+            this.drop(scope);
+            this.refreshDirectFiles();
+          }
         } else if (name && !this.acceptsFile(`progress/${name}`)) return;
         this.wake();
       });

@@ -153,8 +153,10 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
   const pages: string[] = [];
   let first!: () => void;
   let second!: () => void;
+  let third!: () => void;
   const firstPage = new Promise<void>(resolve => { first = resolve; });
   const secondPage = new Promise<void>(resolve => { second = resolve; });
+  const thirdPage = new Promise<void>(resolve => { third = resolve; });
   const background = new WorkViewRoutes({
     databasePath, reviewPath: join(directory, 'wal-review.db'), humanCopy: null, ledgerDir: null,
     settingsPath: join(directory, 'settings.json'), setupStatePath: join(directory, 'setup-state.json'),
@@ -163,6 +165,7 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
       writeFileSync(join(directory, 'focus-shares.json'), JSON.stringify({ publication: pages.length }));
       if (page.area.name === 'Before') first();
       if (page.area.name === 'After') second();
+      if (page.area.name === 'Again') third();
       return { entry, sent: true };
     } },
   });
@@ -172,7 +175,7 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
   }] });
   let timeout: ReturnType<typeof setTimeout>;
-  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing WAL wake')), 2500); });
+  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing WAL wake')), 6500); });
   try {
     await Promise.race([firstPage, deadline]);
     await Bun.sleep(100);
@@ -181,8 +184,13 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     await Promise.race([secondPage, deadline]);
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After']);
+    // The same writer remains open: no file close or unrelated change can wake this.
+    writer.exec("UPDATE title SET value = 'Again'");
+    await Promise.race([thirdPage, deadline]);
+    await Bun.sleep(1_100);
+    expect(pages).toEqual(['Before', 'After', 'Again']);
   } finally { clearTimeout(timeout!); background.close(); reader.close(); writer.close(); }
-}, 5000);
+}, 8500);
 
 // The native watcher test above isolates file events; this one also exercises
 // the real read worker, SQLite data_version, focus reducer, and share mapper.

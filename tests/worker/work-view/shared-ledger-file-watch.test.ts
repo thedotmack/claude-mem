@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync, type FSWatcher } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, renameSync, type FSWatcher } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDir } from '../../helpers/temp-dir.js';
@@ -50,4 +50,40 @@ test('repeated watch loss does not spin; a later refresh can recover it', () => 
   expect(subscriptions.has('ledger')).toBe(false);
   watch.refresh();
   expect(subscriptions.has('ledger')).toBe(true);
+});
+
+test('direct file subscriptions re-arm after replacement and close with the directory watcher', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-direct-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  const file = join(directory, 'source.db-wal');
+  writeFileSync(file, 'before');
+  let wakes = 0;
+  const watch = new SharedLedgerFileWatch(directory, () => { wakes++; },
+    name => name === 'source.db-wal', false, ['source.db-wal']);
+  disposals.push(() => watch.close());
+  watch.refresh();
+  const subscriptions = (watch as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  const key = 'file:source.db-wal';
+  const original = subscriptions.get(key)?.watcher;
+  expect(original).toBeDefined();
+  // Exercise a native modification rather than emitting a synthetic Bun event.
+  const baseline = wakes;
+  writeFileSync(file, 'modified');
+  const changed = Date.now() + 3000;
+  while (wakes === baseline && Date.now() < changed) await Bun.sleep(20);
+  expect(wakes).toBeGreaterThan(baseline);
+  writeFileSync(join(directory, 'replacement'), 'after');
+  renameSync(join(directory, 'replacement'), file);
+  const deadline = Date.now() + 3000;
+  while (subscriptions.get(key)?.watcher === original && Date.now() < deadline) await Bun.sleep(20);
+  expect(subscriptions.get(key)?.watcher).toBeDefined();
+  expect(subscriptions.get(key)?.watcher).not.toBe(original);
+  const replacement = subscriptions.get(key)!.watcher;
+  replacement.emit('error', new Error('simulated direct watch loss'));
+  expect(subscriptions.get(key)?.watcher).toBeDefined();
+  expect(subscriptions.get(key)?.watcher).not.toBe(replacement);
+  watch.close();
+  expect(subscriptions.size).toBe(0);
 });
