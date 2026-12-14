@@ -687,10 +687,13 @@ export const contextHandler: EventHandler = {
     // a compaction note, so with any of them on it is read only when the worker
     // cannot answer.
     const cacheNowEpochMs = Date.now();
+    // The mode this project picked in .claude-mem.json, read here so a worker on
+    // another computer gets it too. A block rendered in it is its own cached variant.
+    const projectModeId = readProjectModeId(cwd);
     const cacheSource = platformSourceParam ? normalizedPlatformSource : undefined;
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
       if (serverRuntime || projects.length === 0) return null;
-      const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd), cacheNowEpochMs);
+      const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd, projectModeId), cacheNowEpochMs);
       if (!cached) return null;
       const filled = fillContextPlaceholders(cached.body, cacheNowEpochMs, cached.placeholderNonce);
       // A cached body was rendered for the full budget, without this session's
@@ -741,10 +744,8 @@ export const contextHandler: EventHandler = {
         + (contextRestarted ? '&contextRestarted=true' : '')
       : rulesAreSent ? '&omitSavedRules=true' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
-    // The mode this project picked in .claude-mem.json, read here so a worker on
-    // another computer gets it too. Without one the worker reads `cwd` itself,
-    // which on another computer finds nothing: the global mode, as here.
-    const projectModeId = readProjectModeId(cwd);
+    // Without a project mode the worker reads `cwd` itself, which on another
+    // computer finds nothing: the global mode, as here.
     const projectModeParam = projectModeId ? `&projectMode=${encodeURIComponent(projectModeId)}` : '';
     const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${projectModeParam}${sessionParam}${rulesParam}${noticeBudgetParam}`;
     // The terminal preview is for the person, so only the model's read asks for the note.

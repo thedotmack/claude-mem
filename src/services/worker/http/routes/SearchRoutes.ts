@@ -45,7 +45,7 @@ interface ContextInjectRequest {
   forHuman: boolean;
   full: boolean;
   cwd?: string;
-  /** The project's mode as the hook read it. Absent when the project picked none, or from an older hook. */
+  /** The project's own mode, resolved by requestProjectModeId. Absent means the global mode. */
   projectMode?: string;
   /** The asking host session, excluded when the prior reply is chosen. */
   sessionId?: string;
@@ -227,18 +227,24 @@ interface OfferedStandingRules {
 }
 
 /**
- * The mode session-start context uses for this folder: the project's own mode
- * when `.claude-mem.json` picks one. The hook sends that choice as
- * `projectMode`, so a worker on another computer never needs the folder;
- * without it the worker reads `cwd` itself.
- * Without a project mode, the global mode; a code-family global mode is
- * widened by the GStack mode's types, because any session here may have
- * switched to GStack and recorded them. The global mode itself never changes.
+ * The project's own mode for one context request, when `.claude-mem.json`
+ * picks one. The hook sends that choice as `projectMode`, so a worker on
+ * another computer never needs the folder; without it the worker reads `cwd`
+ * itself. Undefined means the global mode.
  */
-function contextModeOptions(cwd: string | undefined, sentProjectMode: string | undefined): { mode?: ModeConfig; config: ContextConfig } {
+export function requestProjectModeId(cwd: string | undefined, sentProjectMode: string | undefined): string | undefined {
+  if (sentProjectMode === undefined) return readProjectModeId(cwd);
+  return isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
+}
+
+/**
+ * The mode session-start context uses: the project's own mode when it picked
+ * one. Without one, the global mode; a code-family global mode is widened by
+ * the GStack mode's types, because any session here may have switched to
+ * GStack and recorded them. The global mode itself never changes.
+ */
+function contextModeOptions(projectModeId: string | undefined): { mode?: ModeConfig; config: ContextConfig } {
   const modes = ModeManager.getInstance();
-  const projectModeId = sentProjectMode === undefined ? readProjectModeId(cwd)
-    : isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
   if (projectModeId) {
     const mode = modes.resolveMode(projectModeId);
     return { mode, config: loadContextConfig(mode) };
@@ -690,9 +696,10 @@ export class SearchRoutes extends BaseRouteHandler {
       sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
       contextRestarted: req.query.contextRestarted === 'true',
     });
+    // The project's own mode picks the renderer's types and keys the cached variant.
+    const projectMode = requestProjectModeId(hostCwd || undefined, typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined);
     let rendered: ContextInjectRender;
     try {
-      const projectMode = typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined;
       const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
@@ -736,7 +743,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
+        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
@@ -778,6 +785,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const rendered = await this.renderContextInjectBody({
       projects: keys.projects,
       cwd: keys.cwd,
+      projectMode: keys.mode,
       platformSource: keys.platformSource === ALL_PLATFORM_SOURCES_CACHE_KEY ? undefined : keys.platformSource,
       forHuman: keys.colors,
       full: false,
@@ -868,7 +876,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }, forHuman, {
       execution: this.contextReader ? 'worker' : 'inline',
       reader: this.contextReader ?? undefined,
-      ...contextModeOptions(request.cwd, request.projectMode),
+      ...contextModeOptions(request.projectMode),
     });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),

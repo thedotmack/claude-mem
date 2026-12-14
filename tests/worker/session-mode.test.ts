@@ -111,6 +111,32 @@ describe('per-session modes', () => {
     expect(sm.setSessionMode(110, 'gstack', 'project')).toBe(true);
     expect(sm.setSessionMode(110, 'gstack', 'project')).toBe(false);
   });
+
+  it('starts a session created after its first prompt in the project mode (Cursor)', () => {
+    const sm = new SessionManager(makeDbManager());
+    expect(sm.setSessionMode(113, 'code--chill', 'project')).toBe(false);
+    const session = sm.initializeSession(113, 'x', 1);
+    expect(session.modeOverride).toBe('code--chill');
+    expect(session.modeSource).toBe('project');
+    expect(resolveSessionMode(session).id).toBe('code--chill');
+  });
+
+  it('keeps a session mode after the live session is removed and created again', () => {
+    const sm = new SessionManager(makeDbManager());
+    sm.initializeSession(114, 'x', 1);
+    sm.setSessionMode(114, 'code--gstack', 'gstack');
+    sm.removeSessionImmediate(114);
+    const again = sm.initializeSession(114, 'x', 2);
+    expect(again.modeOverride).toBe('code--gstack');
+    expect(again.modeSource).toBe('gstack');
+  });
+
+  it('forgets a project mode whose file was removed before the session started', () => {
+    const sm = new SessionManager(makeDbManager());
+    sm.setSessionMode(115, 'code--chill', 'project');
+    sm.setSessionMode(115, undefined, 'project');
+    expect(sm.initializeSession(115, 'x', 1).modeOverride).toBeUndefined();
+  });
 });
 
 describe('mode change while the observer runs', () => {
@@ -134,6 +160,16 @@ describe('mode change while the observer runs', () => {
     expect(session.abortController.signal.aborted).toBe(true);
     expect(session.claimedMessageIds).toEqual([]);
     expect(sm.getMessageBuffer().getPendingCount(111)).toBe(1);
+  });
+
+  it('adds no more observations to a batch once a mode switch is pending', () => {
+    const sm = new SessionManager(makeDbManager());
+    const session = sm.initializeSession(116, 'x', 1);
+    queue(sm, 116, 'tu-116-a');
+    session.generatorPromise = new Promise(() => {});
+    sm.setSessionMode(116, 'code--gstack', 'gstack');
+    expect(sm.claimNextObservation(116, () => true)).toBeNull();
+    expect(sm.getMessageBuffer().getPendingCount(116)).toBe(1);
   });
 
   it('needs no restart when no generator is running', () => {

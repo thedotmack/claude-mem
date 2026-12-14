@@ -101,6 +101,12 @@ export interface ContextCacheKeys {
    * cwd would split one checkout's cache by every directory a session starts in.
    */
   cwd?: string;
+  /**
+   * The project's own mode (`.claude-mem.json`), when it picked one. A block
+   * rendered in a project mode lists that mode's types, so it is its own
+   * variant; absent means the global mode, as every variant was before.
+   */
+  mode?: string;
 }
 
 export const ALL_PLATFORM_SOURCES_CACHE_KEY = 'all';
@@ -115,12 +121,14 @@ export function contextCacheKeys(
   platformSource: string | undefined,
   colors: boolean,
   cwd?: string,
+  mode?: string,
 ): ContextCacheKeys {
   return {
     projects: projects.filter(project => project.trim().length > 0),
     platformSource: platformSource || ALL_PLATFORM_SOURCES_CACHE_KEY,
     colors,
     ...(colors && cwd ? { cwd } : {}),
+    ...(mode ? { mode } : {}),
   };
 }
 
@@ -183,7 +191,7 @@ export function refreshContextProjectCatalog(touchedProjects: string[] | 'all', 
 
 export function contextCacheVariantId(keys: ContextCacheKeys): string {
   return createHash('sha256')
-    .update(JSON.stringify([keys.projects, keys.platformSource, keys.colors, ...(keys.colors && keys.cwd ? [keys.cwd] : [])]))
+    .update(JSON.stringify([keys.projects, keys.platformSource, keys.colors, ...(keys.colors && keys.cwd ? [keys.cwd] : []), ...(keys.mode ? [{ mode: keys.mode }] : [])]))
     .digest('hex');
 }
 
