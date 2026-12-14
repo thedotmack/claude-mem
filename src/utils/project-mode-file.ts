@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from 'fs';
 import path from 'path';
 import { logger } from './logger.js';
 import { isValidModeId } from '../services/domain/mode-validation.js';
@@ -13,10 +13,39 @@ const MAX_PROJECT_FILE_BYTES = 64 * 1024;
 /** Upper bound on the walk up, as for project-root markers in project-name.ts. */
 const MAX_WALK_DEPTH = 64;
 
+/**
+ * The file's text, or undefined for anything but a small regular file. A
+ * checkout's `.claude-mem.json` can be a link to a device or a pipe; the hooks
+ * read it on their own, so it is checked before it is opened and never read
+ * past the cap.
+ */
+function readSmallRegularFile(file: string): string | undefined {
+  const before = statSync(file);
+  if (!before.isFile() || before.size > MAX_PROJECT_FILE_BYTES) return undefined;
+  const fd = openSync(file, 'r');
+  try {
+    if (!fstatSync(fd).isFile()) return undefined;
+    const buffer = Buffer.alloc(MAX_PROJECT_FILE_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length > MAX_PROJECT_FILE_BYTES) return undefined;
+    return buffer.subarray(0, length).toString('utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readModeFrom(file: string): string | undefined {
   try {
-    if (statSync(file).size > MAX_PROJECT_FILE_BYTES) return undefined;
-    const text = readFileSync(file, 'utf-8');
+    const text = readSmallRegularFile(file);
+    if (text === undefined) {
+      logger.warn('PROJECT_MODE', `Ignoring ${file}: not a small regular file`);
+      return undefined;
+    }
     // An empty file is a project-root marker, not a mode choice (#3194).
     if (!text.trim()) return undefined;
     const parsed: unknown = JSON.parse(text);

@@ -26,6 +26,11 @@ describe('GStack detection only counts commands, not mentions', () => {
     'echo "run gstack-update-check later"',
     'git commit -m "fix gstack-config parsing"',
     'ls ~/.claude/skills/gstack/bin/gstack-config.bak',
+    'echo "example; gstack-config get proactive"',
+    "echo 'a && gstack-update-check'",
+    'cat > notes.md <<EOF\nRun this first:\ngstack-config get proactive\nEOF',
+    "cat <<'DOC' > x.md\n~/.claude/skills/gstack/bin/gstack-update-check\nDOC",
+    'ls # then gstack-config get proactive',
   ]) {
     it(`ignores: ${command}`, () => {
       expect(isGstackCommand('Bash', { command })).toBe(false);
@@ -37,6 +42,8 @@ describe('GStack detection only counts commands, not mentions', () => {
     'cd /repo && ~/.claude/skills/gstack/bin/gstack-update-check',
     '_UPD=$(~/.claude/skills/gstack/bin/gstack-update-check 2>/dev/null || .claude/skills/gstack/bin/gstack-update-check 2>/dev/null || true)',
     'echo start\n~/.claude/skills/gstack/bin/gstack-config get telemetry',
+    'echo "update: $(~/.claude/skills/gstack/bin/gstack-update-check 2>/dev/null)"',
+    'cat <<EOF > x.md\nexample\nEOF\ngstack-config get proactive',
   ]) {
     it(`sees: ${command.slice(0, 60)}`, () => {
       expect(isGstackCommand('Bash', { command })).toBe(true);

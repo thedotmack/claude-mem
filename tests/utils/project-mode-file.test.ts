@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { logger } from '../../src/utils/logger.js';
@@ -116,5 +116,18 @@ describe('readProjectModeId', () => {
     const project = tempDir();
     writeProjectFile(project, JSON.stringify({ mode: 'gstack', pad: 'x'.repeat(70 * 1024) }));
     expect(readProjectModeId(project)).toBeUndefined();
+  });
+
+  it('never opens a project file that is not a regular file', () => {
+    const project = tempDir();
+    mkdirSync(path.join(project, PROJECT_MODE_FILE));
+    expect(readProjectModeId(project)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32' || !existsSync('/dev/zero'))('does not read a link to an endless device', () => {
+    const project = tempDir();
+    symlinkSync('/dev/zero', path.join(project, PROJECT_MODE_FILE));
+    expect(readProjectModeId(project)).toBeUndefined();
+    expect(warn).toHaveBeenCalled();
   });
 });
