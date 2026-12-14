@@ -1,7 +1,8 @@
-import { FEED_COLLECTIONS } from '../../../../shared/work-feed-stream.js';
+import { FEED_COLLECTIONS, type FeedCollection, type FeedRecordDetail } from '../../../../shared/work-feed-stream.js';
 import { installFeedContentJournal } from '../../../sqlite/feed-content-journal.js';
 import { FeedContentStream, feedReplica, feedWatermark, rememberDisclosure } from '../../../work-view/feed-content-stream.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { canonicalJson } from '../../../sync/CanonicalContent.js';
 import type { LibraryOutput } from '../../../../shared/library-outputs.js';
 import { LIBRARY_REPRESENTATION_MAX_BYTES, validateLibraryRepresentation } from '../../../../shared/library-representation.js';
 import type { Database } from 'bun:sqlite';
@@ -10,6 +11,7 @@ import { basename, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { FEED_ASSET_TYPES } from '../../../../shared/work-feed.js';
 import { listFeedRecords, type FeedIndexKind, type FeedIndexRecord } from '../../../work-view/feed-index.js';
+import { feedInstructionFields } from '../../../work-view/work-feed-schema.js';
 import { forYouSignals } from '../../../work-view/live-feed-intent.js';
 import { decodeFeedCursor } from '../../../work-view/feed-index-query.js';
 import { getLegacyLibrarySource, type LibrarySource } from '../../../work-view/legacy-library.js';
@@ -19,7 +21,7 @@ import { readFeedFile, type FeedFile } from '../../../work-view/feed-file.js';
 import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-reviews.js';
 import { isSharedProjectionValue } from '../../../work-view/shared-projection.mjs';
 import { publishSharedRecords } from '../../../work-view/shared-record-store.mjs';
-import { workFeedSeenKey } from '../../../work-view/shared-records.mjs';
+import { SHARED_WORK_MAX_VALUE_BYTES, workFeedDefinitionId, workFeedIdBelongsTo, workFeedSeenKey } from '../../../work-view/shared-records.mjs';
 import { remoteSpoolEnvelopeSchema } from '../../../../shared/hook-spool-remote.js';
 import { isExpiredObserverEvent } from '../../../../shared/observer-work-policy.js';
 import type { SpooledDeliverablesPayload } from '../../../../shared/hook-spool.js';
@@ -39,20 +41,28 @@ const revisionQuery = z.strictObject({revision});
 const identity = z.string().min(1).max(200).regex(/^[\w.:-]+$/);
 const multiple = <T extends z.ZodType<string>>(value:T) => value.or(z.array(value).min(1).max(64)).optional();
 const scopeQuery = z.strictObject({
+  id:z.string().max(80).optional(), asset:z.string().regex(idChecks['feed-asset']).optional(), order:z.literal('for-you').optional(),
   since:decimal.optional(), until:decimal.optional(), type:multiple(z.enum(FEED_ASSET_TYPES)),
   project:multiple(z.string().max(200).regex(/^[\w.-]+(?:\/[\w.-]+)?$/)), agent:multiple(identity),
   focus:multiple(identity), person:multiple(identity), instruction:multiple(z.string().regex(idChecks['feed-definition'])),
 });
 const orderedDates = (q:{since?:number; until?:number}) => q.until === undefined || q.since === undefined || q.since <= q.until;
-const pageQuery = scopeQuery.extend({
-  limit:decimal.pipe(z.number().min(1).max(100)).optional(),
-  before:z.string().max(6000).optional(), order:z.literal('for-you').optional(),
-}).refine(orderedDates).refine(q => {try { decodeFeedCursor(q.before,!!q.order); return true; } catch { return false; }});
+const pagination = {limit:decimal.pipe(z.number().min(1).max(100)).optional(), before:z.string().max(6000).optional()};
+const validCursor = (q:{before?:string;order?:'for-you'}) => {
+  try { decodeFeedCursor(q.before,!!q.order); return true; } catch { return false; }
+};
+const pageQuery = scopeQuery.extend(pagination).refine(orderedDates).refine(validCursor);
+const collectionFilters = (kind:keyof typeof idChecks, q:z.infer<typeof scopeQuery>) =>
+  (q.id === undefined || idChecks[kind].test(q.id)) && (!q.type || kind === 'feed-asset') && (!(q.order || q.asset) || kind === 'feed-entry');
 const streamQuery = scopeQuery.extend({
+  ...pagination,
   collection:z.enum(Object.keys(collections) as [keyof typeof collections,...(keyof typeof collections)[]]),
   after:z.string().max(128).optional(), token:z.string().max(1024).optional(),
-}).refine(orderedDates).refine(q => !q.type || q.collection === 'assets');
+}).refine(orderedDates).refine(validCursor).refine(q => q.order || (!q.limit && !q.before)).refine(q => collectionFilters(collections[q.collection],q));
 const seenBody = z.strictObject({entryId:z.string().regex(idChecks['feed-entry']),revision});
+const definitionVersion = {id:z.string().regex(idChecks['feed-definition']),revision};
+const definitionBody = z.union([feedInstructionFields,feedInstructionFields.extend(definitionVersion),
+  z.strictObject({...definitionVersion,remove:z.literal(true)})]);
 const none = z.strictObject({});
 const unavailable = (res: Response) => res.status(404).json({error:'This work is unavailable.'});
 
@@ -73,7 +83,7 @@ export class WorkFeedRoutes extends BaseRouteHandler {
   private readonly stream:FeedContentStream;
   constructor(private readonly service: WorkFeedService) {
     super();
-    this.stream=new FeedContentStream(service);
+    this.stream=new FeedContentStream(service,(...args) => this.detail(...args));
   }
   close():void { this.stream.close(); }
 
@@ -106,37 +116,35 @@ export class WorkFeedRoutes extends BaseRouteHandler {
       const q=streamQuery.safeParse(req.query);
       if (!q.success) { this.badRequest(res,'Invalid feed subscription.'); return; }
       installFeedContentJournal(this.service.db);
-      const {collection,after,token: _token,...filters} = q.data;
-      this.stream.open(res,collection,req.get('Last-Event-ID') ?? after ?? '',filters);
+      const {collection,after,order,limit,before,token: _token,...filters} = q.data;
+      this.stream.open(res,collection,req.get('Last-Event-ID') ?? after ?? '',filters,order && {limit,before});
     }));
     for (const [collection,kind] of Object.entries(collections)) {
       const path = base + '/' + collection;
       app.get(path,noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
         const q = pageQuery.safeParse(req.query);
-        if (!q.success || (q.data.type && kind !== 'feed-asset') || (q.data.order && kind !== 'feed-entry')) { this.badRequest(res,'Invalid feed filters.'); return; }
+        if (!q.success || !collectionFilters(kind,q.data)) { this.badRequest(res,'Invalid feed filters.'); return; }
         const {before,limit,order,...filters} = q.data;
         const principal = this.service.principal();
         const reader = new WorkFeedReader(this.service.db,principal);
-        const rankSignals = order ? () => forYouSignals(this.service.db,principal,reader,Date.now()) : undefined;
         const {db}=this.service;
         installFeedContentJournal(db);
         const page=db.transaction(() => {
+          const rankSignals = order ? () => forYouSignals(db,principal,reader,Date.now()) : undefined;
           const result=listFeedRecords(db,{...reader.options(kind),before,limit,filters,rankSignals});
-          const replica=feedReplica(db,principal);
-          for (const item of result.items) rememberDisclosure(db,replica,item.key);
-          return {...result,watermark:feedWatermark(db,replica)};
+          const replica=feedReplica(db,principal,filters);
+          for (const item of result.items) {
+            if (filters.id) item.detail=this.detail(collection as FeedCollection,reader,item);
+            rememberDisclosure(db,replica,item.key);
+          }
+          return {...result,watermark:feedWatermark(db,replica,order && result)};
         }).immediate();
         res.json(page);
       }));
       app.get(path+'/:id',noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
         if (!none.safeParse(req.query).success) { this.badRequest(res,'Invalid detail query.'); return; }
         this.open(req,res,kind,(reader,record) => {
-          const url = path + '/' + record.key;
-          const sources = feedSources(record).map((ref,i) => ({ref,href:url+'/sources/'+i+'?revision='+record.revision}));
-          const hasContent = kind === 'feed-asset' && !!this.localContent(reader,record);
-          const origin = kind==='feed-asset' && this.originLocator(reader,record);
-          res.json({record,sources,...(hasContent ? {contentHref:url+'/content?revision='+record.revision} : {}),
-            ...(origin ? {originHref:url+'/origin?revision='+record.revision} : {})});
+          res.json({record,...this.detail(collection as FeedCollection,reader,record)});
         });
       }));
       app.get(path+'/:id/sources/:index',noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
@@ -209,6 +217,56 @@ export class WorkFeedRoutes extends BaseRouteHandler {
         res.type('image/webp').end(bytes);
       } else unavailable(res);
     }));
+    app.post(base+'/definitions',noCache,loopback,writeOrigin,this.wrapHandler((req,res) => {
+      const parsed = definitionBody.safeParse(req.body);
+      if (!parsed.success || !none.safeParse(req.query).success) { this.badRequest(res,'Invalid feed instruction.'); return; }
+      if (!this.service.sharedWritesEnabled()) { res.status(403).json({error:'Feed instructions are read-only on this installation.'}); return; }
+      const {db} = this.service, principal = this.service.principal(), input = parsed.data;
+      const kind = 'feed-definition' as const;
+      const createKey = 'id' in input ? undefined : req.get('Idempotency-Key');
+      if (createKey !== undefined && !z.uuid().safeParse(createKey).success) {
+        this.badRequest(res,'Use a UUID in Idempotency-Key.'); return;
+      }
+      const id = 'id' in input ? input.id : workFeedDefinitionId(principal.readerId,
+        createKey ? 'http-create:'+createKey.toLowerCase() : randomUUID());
+      const value = 'remove' in input ? null : {id,ownerId:principal.readerId,instruction:input.instruction,scopes:input.scopes};
+      const result = db.transaction(() => {
+        const reader = new WorkFeedReader(db,principal);
+        if ('id' in input || createKey) {
+          if (!workFeedIdBelongsTo('definition',id,principal.readerId)) return 'unavailable';
+          const previous = reader.get(kind,id);
+          if (previous) {
+            if ('id' in input) {
+              if (previous.revision !== input.revision) return 'stale';
+            } else {
+              return previous.revision === '1' && canonicalJson(previous.value) === canonicalJson(value)
+                ? {revision:previous.revision,changed:0} : 'stale';
+            }
+          } else {
+            const head = db.query<{deleted:number},[string]>("SELECT deleted FROM work_feed_heads WHERE kind='feed-definition' AND key=?").get(id);
+            if (head?.deleted) return 'stale';
+            if (head || 'id' in input) return 'unavailable';
+          }
+        }
+        if (value && Buffer.byteLength(JSON.stringify(value))>SHARED_WORK_MAX_VALUE_BYTES) return 'oversized';
+        if (value && !reader.options(kind).authorize({kind,key:id,writer:principal.deviceId,revision:'1',value})) return 'unavailable';
+        let write;
+        try {
+          write = publishSharedRecords(db,{deviceId:principal.deviceId,project:'__my_work__',validateValue:isSharedProjectionValue,
+            updates:[{kind,key:id,value,deleted:value===null}]});
+        } catch (error) {
+          if (error instanceof Error && error.message==='Shared My Work: unresolved conflict requires expectedHash') return 'stale';
+          throw error;
+        }
+        const head = db.query<{revision:string},[string]>("SELECT revision FROM work_feed_heads WHERE kind='feed-definition' AND key=?").get(id)!;
+        return {revision:head.revision,changed:write.changed};
+      }).immediate();
+      if (result === 'oversized') { this.badRequest(res,'This instruction has too many scope identifiers.'); return; }
+      if (result === 'unavailable') { unavailable(res); return; }
+      if (result === 'stale') { res.status(409).json({error:'This instruction changed. Open its current version.'}); return; }
+      if (result.changed) this.service.notifySeen();
+      res.json({id,revision:result.revision});
+    }));
     app.post(base+'/seen',noCache,loopback,writeOrigin,this.wrapHandler((req,res) => {
       const parsed = seenBody.safeParse(req.body);
       if (!parsed.success || !none.safeParse(req.query).success) { this.badRequest(res,'Invalid seen entry.'); return; }
@@ -247,14 +305,42 @@ export class WorkFeedRoutes extends BaseRouteHandler {
     })();
   }
 
+  private detail(collection:FeedCollection,reader:WorkFeedReader,record:FeedIndexRecord):FeedRecordDetail {
+    const url = base+'/'+collection+'/'+record.key;
+    const sources = feedSources(record).map((ref,i) => ({ref,href:url+'/sources/'+i+'?revision='+record.revision}));
+    const detail:FeedRecordDetail = {sources};
+    if (record.kind==='feed-asset') {
+      if (this.localContent(reader,record)) detail.contentHref=url+'/content?revision='+record.revision;
+      if (this.originLocator(reader,record)) detail.originHref=url+'/origin?revision='+record.revision;
+    } else if (record.kind==='feed-entry') {
+      const quote=reader.originalAsk(record);
+      if (quote) detail.originalAsk=quote;
+    }
+    let asset = record.kind==='feed-asset' ? record : undefined;
+    if (record.kind==='feed-entry' && record.value.deliveryFacts?.length) {
+      const link=this.service.db.query<{asset:string},[string]>(`SELECT approval_asset AS asset FROM work_feed_requests
+        WHERE key=? AND approval_asset IS NOT NULL`).get(record.key);
+      const delivery=link && reader.get('feed-asset',link.asset);
+      if (delivery?.kind==='feed-asset') asset=delivery;
+    }
+    if (asset?.value.inspection && asset.value.producerId && asset.value.representation) {
+      const review=this.service.db.query<{card:string;reviewer:string|null},[string]>(`SELECT card,reviewer
+        FROM work_feed_delivery_reviews WHERE asset=? AND NOT EXISTS (
+          SELECT 1 FROM work_feed_heads WHERE kind='stack-card' AND key=card)`).get(asset.key);
+      if (review) detail.reviewCardId=review.card;
+      if (review?.reviewer) detail.reviewer=review.reviewer;
+    }
+    return detail;
+  }
+
   /** Producer-local explicit detail. The shared asset and its list expose neither locator. */
   private originLocator(reader:WorkFeedReader,record:FeedIndexRecord) {
-    if (record.kind!=='feed-asset' || !record.value.producerId) return null;
+    if (record.kind!=='feed-asset') return null;
     const db = this.service.db;
     const backing = getLegacyLibrarySource(db,{...reader.options('feed-asset'),key:record.key});
     if (!backing || !('deliverableId' in backing)) return null;
     const row = db.query<{source_path:string|null;published_url:string|null},[number]>(`
-      SELECT d.source_path,o.published_url FROM deliverables d JOIN library_output_details o ON o.deliverable_id=d.id
+      SELECT d.source_path,o.published_url FROM deliverables d LEFT JOIN library_output_details o ON o.deliverable_id=d.id
       WHERE d.id=?`).get(backing.deliverableId);
     if (row?.published_url) {
       try {

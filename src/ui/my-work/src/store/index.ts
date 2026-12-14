@@ -19,7 +19,7 @@ import type { StoreEnvironment, Workspace } from './store-types'
  * this page). Never falls back to sample data.
  */
 const sharedOwner = sharedViewerOwner()
-export const ACTIVE_SOURCE: WorkDataSource = !sharedOwner && new URLSearchParams(window.location.search).get('source') === 'sample' ? sampleSourceAtThisAddress() : localSource
+export const ACTIVE_SOURCE: WorkDataSource = new URLSearchParams(window.location.search).get('source') === 'sample' ? sampleSourceAtThisAddress() : localSource
 
 /**
  * Where the display preferences are saved. persist writes on every state change, live models included, so a value

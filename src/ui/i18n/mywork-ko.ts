@@ -1,4 +1,6 @@
 export const myworkKo: Record<string, string> = {
+  'Feed': '피드',
+  'Library': '라이브러리',
   "Use Cloud Sync": "Cloud Sync 활용하기",
   "What would you like to try?": "무엇을 해 보고 싶으세요?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "실행할 시각을 선택하세요. 사용하는 에이전트 계정에서 작업 예약을 지원하고 Claude-Mem에 접근할 수 있어야 합니다.",

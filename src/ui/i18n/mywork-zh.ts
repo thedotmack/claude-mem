@@ -1,4 +1,6 @@
 export const myworkZh: Record<string, string> = {
+  'Feed': '动态',
+  'Library': '资料库',
   "Use Cloud Sync": "使用 Cloud Sync",
   "What would you like to try?": "您想试试什么？",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "选择运行时间。您使用的智能体账号需要支持定时任务，并能够访问 Claude-Mem。",

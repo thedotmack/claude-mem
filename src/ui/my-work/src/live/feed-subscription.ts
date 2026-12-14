@@ -52,7 +52,7 @@ export function subscribeFeed(
         || !page.items.every(validRecord)) throw new Error('Invalid feed page')
       listener.page(page)
       const params = new URLSearchParams(query)
-      for (const key of ['before', 'limit', 'order']) params.delete(key)
+      if (!params.has('order')) for (const key of ['before', 'limit']) params.delete(key)
       params.set('collection', collection)
       params.set('after', page.watermark)
       if (owner) params.set('session', owner)

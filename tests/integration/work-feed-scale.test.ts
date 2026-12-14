@@ -168,11 +168,42 @@ async function replay(read:Read) {
 }
 
 it('applies 1,000 committed changes within one second through worker SSE', async () => {
+  // Inspect the SQL actually issued during replay. A small wire frame could
+  // otherwise hide a reader materializing thousands of references at once.
+  const queries = spyOn(store.db, 'query');
+  try {
+    await replay(dispatch);
+    const reads = queries.mock.calls.map(([sql]) => sql)
+      .filter(sql => sql.includes('FROM work_feed_content_journal WHERE kind='));
+    expect(reads.length).toBeGreaterThanOrEqual(10);
+    for (const sql of reads) {
+      const limit = /ORDER BY seq LIMIT (\d+)\s*$/i.exec(sql);
+      expect(limit).not.toBeNull();
+      expect(Number(limit![1])).toBeLessThanOrEqual(100);
+    }
+  } finally { queries.mockRestore(); }
   await budget('Worker SSE replay',1000,() => replay(dispatch));
 },65_000);
 
 it('applies 1,000 committed changes within one second over loopback',async () => {
-  const server = createServer(app);
+  // Count frames until the HTTP writable flushes them. Counting packets read
+  // by the client alone would miss an implementation buffering the whole replay.
+  let peakPending = 0;
+  const server = createServer((req, res) => {
+    const write = res.write.bind(res);
+    let pending = 0;
+    res.write = ((chunk: string | Buffer, ...args: unknown[]) => {
+      if (typeof chunk !== 'string' || !chunk.startsWith('event: '+FEED_STREAM_EVENTS.batch+'\n')) {
+        return Reflect.apply(write, res, [chunk, ...args]);
+      }
+      // The stream writes a complete UTF-8 frame without a completion callback.
+      expect(args).toHaveLength(0);
+      pending++;
+      peakPending = Math.max(peakPending, pending);
+      return write(chunk, () => { pending--; });
+    }) as typeof res.write;
+    app(req, res);
+  });
   try {
     await new Promise<void>((resolve,reject) => {
       server.once('error',reject);
@@ -182,6 +213,9 @@ it('applies 1,000 committed changes within one second over loopback',async () =>
     if (!address || typeof address==='string') throw new Error('Expected TCP listener');
     const origin = 'http://127.0.0.1:'+address.port;
     await budget('Loopback SSE replay',1000,() => replay((path,init)=>fetch(origin+path,init)));
+    console.info('Peak pending SSE batches per loopback connection: '+peakPending);
+    expect(peakPending).toBeGreaterThan(0);
+    expect(peakPending).toBeLessThanOrEqual(2);
   } finally {
     server.closeAllConnections();
     server.close();

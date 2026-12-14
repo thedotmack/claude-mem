@@ -103,7 +103,7 @@ const BAR_FACTS = `(() => {
     const facts = await page.evaluate(BAR_FACTS);
     expect(facts.brand).toEqual({ href: '/', words: 'claude-mem' });
     // The places, in the one list's order, each a real link to its My Work address; none is the page shown.
-    expect(facts.places).toEqual(MY_WORK_PLACES.map(place => ({ words: place.label, href: place.address, current: null })));
+    expect(facts.places).toEqual(MY_WORK_PLACES.map(place => ({ words: place.shortLabel, href: place.address, current: null })));
     expect(facts.findWork).toBe(FIND_WORK_PLACE.address);
     expect(facts.memory).toEqual([{ href: MEMORY_PLACE.address, current: 'page', name: MEMORY_PLACE.label }]);
     expect(facts.bottom).toEqual([]);
@@ -168,7 +168,7 @@ const BAR_FACTS = `(() => {
       await page.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await page.settle();
       const narrow = await page.evaluate(BAR_FACTS);
-      expect(narrow.places.map((place: { words: string }) => place.words)).toEqual(MY_WORK_PLACES.map(place => place.label));
+      expect(narrow.places.map((place: { words: string }) => place.words)).toEqual(MY_WORK_PLACES.map(place => place.shortLabel));
       expect(narrow.scrollsSideways).toBe(false);
       expect(narrow.shortControls).toEqual([]);
       expect(await page.evaluate(`document.querySelector('.mem-findwork kbd').getClientRects().length`)).toBe(0);

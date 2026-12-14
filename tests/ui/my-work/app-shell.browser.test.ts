@@ -13,7 +13,7 @@ import { THEME_CHOICE_STORAGE_KEY, THEME_CHOICES } from '../../../src/ui/my-work
 import { FOCUS_AREAS_TABS, PAGE_FRAME } from '../../../src/ui/my-work/src/lib/page-frame';
 import { FIND_RESULT_GROUPS } from '../../../src/ui/my-work/src/live/find-work';
 import { WORK_VIEW_SECTIONS } from '../../../src/shared/work-view-pages';
-import { MEMORY_PLACE, MY_WORK_PLACES } from '../../../src/ui/app-places';
+import { MEMORY_PLACE, MY_WORK_PLACES, SAMPLE_PLACES } from '../../../src/ui/app-places';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Work shell regressions.');
 
@@ -55,6 +55,7 @@ let markReady: () => void = () => {};
 let chrome: OwnedChrome | undefined;
 let page: DevToolsPage | undefined;
 const fixtureErrors: string[] = [];
+const apiReads: string[] = [];
 
 /** `shift`: Shift+Tab (CDP modifier 8). */
 async function press(key: keyof typeof KEYS, { shift = false } = {}) {
@@ -71,9 +72,9 @@ async function press(key: keyof typeof KEYS, { shift = false } = {}) {
  * half-open page (Bun ends a failed test's leftover processes). `query` adds to the fixture's address; `hostname`
  * serves the page under another name (the fixture server answers for it through Chrome's resolver).
  */
-async function openShell({ query = '', hostname = '' } = {}) {
+async function openShell({ query = '', hostname = '', base = fixtureUrl } = {}) {
   const ready = new Promise<void>((resolveReady) => { markReady = resolveReady; });
-  const url = `${hostname ? fixtureUrl.replace('127.0.0.1', hostname) : fixtureUrl}${query}`;
+  const url = `${hostname ? base.replace('127.0.0.1', hostname) : base}${query}`;
   const resolverFlags = hostname ? [`--host-resolver-rules=MAP ${hostname} 127.0.0.1`] : [];
   chrome = launchChrome(url, { profilePrefix: 'claude-mem-app-shell-', remoteDebugging: true, extraFlags: [...UNTHROTTLED_TIMER_FLAGS, ...resolverFlags] });
   // Each test here, Chrome start and the whole App with sample data included, took 1.0–2.0s (2026-11-16); 20s is for a
@@ -263,7 +264,15 @@ beforeAll(async () => {
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     // The page the build makes: the pre-paint theme script in <head> (vite.config.ts), then the app.
-    if (path === '/') return htmlResponse(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><script>${THEME_PRE_PAINT_SCRIPT}</script><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/fixture.js"></script>`);
+    const owner = path === '/work' ? '<meta name="cmem-work-owner" content="owner-fixture">' : '';
+    if (path === '/' || path === '/work') return htmlResponse(`<!doctype html>${owner}<meta name="viewport" content="width=device-width,initial-scale=1"><script>${THEME_PRE_PAINT_SCRIPT}</script><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/fixture.js"></script>`);
+    if (path.startsWith('/api/work-view/')) apiReads.push(path);
+    if (/^\/api\/work-view\/feed\/(entries|assets|definitions)$/.test(path)) {
+      return Response.json({ items: [], watermark: 'test.1', nextCursor: null });
+    }
+    if (path === '/api/work-view/feed/events') return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('event: feed-ready\ndata: {"watermark":"test.1","upstreamLive":true}\n\n')); },
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
     if (path === '/fixture.js') return scriptResponse(bundle);
     if (path === '/app.css') return new Response(styles, { headers: { 'Content-Type': 'text/css' } });
     const font = myWorkFontResponse(path);
@@ -306,8 +315,8 @@ async function tabTo(match: (focus: any) => boolean, what: string, limit = 16) {
 }
 
 /** The bar's places, the words each shows, in order (src/ui/app-places.ts), and the one marked as the page shown. */
-const PLACES = MY_WORK_PLACES.map((place) => place.label);
-const PHONE_PLACES = MY_WORK_PLACES.map((place) => place.shortLabel);
+const PLACES = SAMPLE_PLACES.map((place) => place.label);
+const PHONE_PLACES = SAMPLE_PLACES.map((place) => place.shortLabel);
 const MEMORY = MEMORY_PLACE.label;
 /** The bar after the places: Find work, Memory, and "…", named for the Workspace page it opens. */
 const BAR_END = ['Find work', MEMORY, 'Workspace'];
@@ -318,6 +327,49 @@ async function pressPlace(name: string, { phone = false } = {}) {
   await page!.evaluate(`[...document.querySelectorAll('[data-slot="${phone ? 'bottom-bar' : 'app-bar'}"] a[href]')].find((link) => link.textContent.trim() === ${JSON.stringify(name)}).click()`);
   await page!.settle();
 }
+
+for (const path of ['/', '/work']) {
+  (chromeExecutablePath ? it : it.skip)(`Feed and Library open without starting an overview at ${path}`, async () => {
+    const base = new URL(path, server!.url).href;
+    apiReads.length = 0;
+    await openShell({ base });
+    try {
+      await desktop();
+      await waitFor("document.querySelector('main h1')?.textContent.includes('Feed')", 'the Feed');
+      await waitFor("performance.getEntriesByType('resource').some(r => new URL(r.name).pathname === '/api/work-view/feed/entries')", 'the Feed bootstrap');
+      const primary = MY_WORK_PLACES.map(place => place.shortLabel);
+      const navigation = await page!.evaluate(`[...document.querySelectorAll('[data-slot="app-bar"] nav a')].slice(0, ${primary.length}).map(a => a.textContent.trim())`);
+      expect(navigation).toEqual(primary);
+      expect(await page!.evaluate(`document.querySelector('[data-slot="app-bar"]').getBoundingClientRect().right <= document.querySelector('main').getBoundingClientRect().left`)).toBe(true);
+      if (path === '/work') expect(await page!.evaluate(`document.querySelector('[data-slot="app-bar"]').textContent`)).toContain('owner-fixture');
+      expect(await page!.evaluate("window.store.getState().work.sourceKind")).toBeNull();
+      await page!.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      const tabs = await page!.evaluate("window.bottomBarControls().map(c => c.name)");
+      expect(tabs).toEqual(primary);
+      const href: string = await page!.evaluate(`[...document.querySelectorAll('[data-slot="bottom-bar"] a')].find(a => a.textContent.trim() === 'Library').href`);
+      await page!.send('Page.navigate', { url: href });
+      await waitFor("document.querySelector('main h1')?.textContent.includes('Library')", 'the Library');
+      expect(await page!.evaluate("window.store.getState().work.sourceKind")).toBeNull();
+      await waitFor("document.querySelector('main')?.innerText.includes('No assets')", 'the empty Library');
+      expect(apiReads).toContain('/api/work-view/feed/entries');
+      expect(apiReads).toContain('/api/work-view/feed/assets');
+      expect(apiReads).not.toContain('/api/work-view/overview');
+      expect(apiReads).not.toContain('/api/work-view/events');
+    } finally { await closeShell(); }
+  }, 30_000);
+}
+
+(chromeExecutablePath ? it : it.skip)('sample Feed and Library links on a signed-in host never read real work', async () => {
+  for (const view of ['feed', 'library']) {
+    apiReads.length = 0;
+    await openShell({ base: new URL('/work?source=sample', server!.url).href, query: '&view=' + view });
+    try {
+      await waitFor("document.querySelector('main')?.textContent.includes('Sample data · not your work')", 'the sample boundary');
+      expect(await page!.evaluate("window.store.getState().work.sourceKind")).toBeNull();
+      expect(apiReads).toEqual([]);
+    } finally { await closeShell(); }
+  }
+}, 30_000);
 
 (chromeExecutablePath ? it : it.skip)('the bar holds the brand, the five places in order, Find work, Memory and "…"; the place shown is marked and each press moves there', async () => {
   await openShell();

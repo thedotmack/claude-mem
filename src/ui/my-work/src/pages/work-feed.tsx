@@ -1,0 +1,128 @@
+import { ArrowRightIcon, ChevronRightIcon, FileTextIcon, FilesIcon, MessagesSquareIcon, ShapesIcon } from 'lucide-react'
+import { FEED_ASSET_AVAILABILITY_LABELS, FEED_ASSET_TYPE_LABELS } from '../../../../shared/work-feed'
+import { FeedConnection, FeedHeading, FeedResults, Filters, scopeOptions } from '@/components/feed-controls'
+import { FeedInstructions } from '@/components/feed-instructions'
+import { FeedDetail } from '@/components/feed-detail'
+import { useFeedPage, type ReadingFeedPage } from '@/live/use-feed-page'
+import {
+  collectionQuery, DIMENSIONS, evidenceLabel, feedHref, PERSPECTIVES, PERSPECTIVE_LABELS, perspectiveDimension,
+  readFeedPlace, shortTime, type EntryRecord, type FeedFilters, type Perspective,
+} from '@/live/work-feed-view'
+import './work-feed.css'
+
+export function EntryRows({rows}: {rows: EntryRecord[]}) {
+  const url = new URL(window.location.href)
+  return <ul className="wf-rows">{rows.map(({key, revision, seenRevision, value: e}) => {
+    const author = e.authorId ?? e.scopes.agentIds[0]
+    return <li key={key}><a className="wf-row" href={feedHref(url, 'feed', {id: key})}>
+      <span className="wf-avatar" aria-hidden="true">{author?.slice(0, 1).toUpperCase() || <MessagesSquareIcon size={15}/>}</span>
+      <span className="wf-row-text"><strong>{e.headline}</strong><small>{[author, ...e.scopes.projectIds, seenRevision === revision ? 'Reviewed' : null].filter(Boolean).join(' · ')}</small></span>
+      <time dateTime={new Date(e.createdAt).toISOString()}>{shortTime(e.createdAt)}</time>
+    </a></li>
+  })}</ul>
+}
+
+function Updates({page, rows, title = 'Updates', empty = 'No updates match this view.'}: {
+  page: ReadingFeedPage; rows: EntryRecord[]; title?: string; empty?: string
+}) {
+  return <section className="wf-section"><h2>{title}</h2>
+    <FeedResults page={page} empty={empty}><EntryRows rows={rows}/></FeedResults>
+  </section>
+}
+
+function ForYou({filters, updates, rows}: {filters: FeedFilters; updates: ReadingFeedPage; rows: EntryRecord[]}) {
+  const params = collectionQuery(filters)
+  params.set('order', 'for-you')
+  params.set('limit', '1')
+  const page = useFeedPage('entries', params)
+  const lead = page.items.find(r => r.kind === 'feed-entry')
+  const e = lead?.value
+  const url = new URL(window.location.href)
+  const sources = e ? [e.request, ...e.evidence, ...(e.ownerAction?.evidence ?? []), ...(e.continuation ? [e.continuation] : []),
+    ...e.assetIds.map(key => ({kind: 'asset' as const, key}))] : []
+  const uniqueSources = [...new Map(sources.map(ref => [JSON.stringify(ref), ref])).values()]
+  if (page.loaded && updates.loaded && !lead && !rows.length && !page.previous && !updates.previous && !Object.values(filters).some(Boolean)) {
+    return <section className="wf-section wf-empty"><h2>Waiting for your first update</h2>
+      <p>Your next saved update will appear here.</p>
+      <dl className="wf-metadata" aria-label="Feed connections">
+        <div><dt>For you</dt><dd><FeedConnection page={page}/></dd></div>
+        <div><dt>Chronological updates</dt><dd><FeedConnection page={updates}/></dd></div>
+      </dl>
+    </section>
+  }
+  const chronological = rows.filter(row => row.key !== lead?.key)
+  return <><section className="wf-section" aria-label="For you">
+    <h2>{e?.ownerAction ? 'Needs your review' : 'For you'}</h2>
+    <FeedResults page={page} empty="No updates match these filters." ranked>
+      {e && <div className="wf-feature-grid">
+        <article className="wf-feature"><div className="wf-byline">{[e.authorId, e.scopes.projectIds.join(', '), shortTime(e.createdAt)].filter(Boolean).join(' · ')}</div>
+          <h3><a href={feedHref(url, 'feed', {id: e.id})}>{e.headline}</a></h3><p>{e.body}</p>
+          <a className="wf-text-link" href={feedHref(url, 'feed', {id: e.id, hash: 'source-1'})}>View original request <ChevronRightIcon size={14}/></a>
+          {e.ownerAction && <div className="wf-attention">{e.ownerAction.text}</div>}
+          <div className="wf-card-foot">
+            <a href={feedHref(url, 'feed', {id: e.id, hash: 'sources'})}><FileTextIcon size={15}/>{uniqueSources.length} {uniqueSources.length === 1 ? 'source' : 'sources'}</a>
+            <a className="wf-cta" href={feedHref(url, 'feed', {id: e.id, hash: e.ownerAction ? 'action' : ''})}>{e.ownerAction ? 'Review update' : 'Open update'} <ArrowRightIcon size={16}/></a>
+          </div>
+        </article>
+        <aside className="wf-source-aside"><h3>Sources</h3>
+          {uniqueSources.slice(0, 3).map((ref, i) => <a key={i} href={feedHref(url, 'feed', {id: e.id, hash: 'source-' + (i + 1)})}>
+            <FileTextIcon size={16}/>{evidenceLabel(ref)} <ChevronRightIcon size={14}/></a>)}
+        </aside>
+      </div>}
+    </FeedResults>
+  </section>
+    {(!lead || chronological.length > 0 || updates.previous || updates.next || !updates.loaded) && <Updates page={updates} rows={chronological}/>}
+  </>
+}
+
+function FeedList({perspective, filters}: {perspective: Perspective; filters: FeedFilters}) {
+  const page = useFeedPage('entries', collectionQuery(filters))
+  const rows = page.items.filter(r => r.kind === 'feed-entry')
+  const scopes = rows.map(r => r.value.scopes)
+  const dimension = perspectiveDimension[perspective]
+  const url = new URL(window.location.href)
+  return <>
+    <FeedHeading title="Feed" page={page}/>
+    <nav className="wf-tabs" aria-label="Feed perspectives">{PERSPECTIVES.map(p => <a key={p} aria-current={perspective === p ? 'page' : undefined}
+      href={feedHref(url, 'feed', {perspective: p, filters: {...filters, instruction: p === 'custom' ? filters.instruction : undefined}})}>{PERSPECTIVE_LABELS[p]}</a>)}</nav>
+    {perspective === 'custom' && <FeedInstructions filters={filters}/>}
+    {(perspective !== 'custom' || filters.instruction) && <>
+      <Filters destination="feed" filters={filters} scopes={scopes}/>
+      {dimension && !filters[dimension] && <section className="wf-section"><h2>Choose {dimension === 'agent' ? 'a bot' : 'a ' + DIMENSIONS[dimension].label.toLowerCase()}</h2>
+        <div className="wf-chips">{scopeOptions(scopes, dimension).map(id => <a key={id} href={feedHref(url, 'feed', {filters: {...filters, [dimension]: id}})}>{id}</a>)}</div>
+      </section>}
+      {perspective === 'for-you' ? <ForYou filters={filters} updates={page} rows={rows}/> :
+        <Updates page={page} rows={dimension ? rows.filter(r => r.value.scopes[DIMENSIONS[dimension].scope].length > 0) : rows}
+          title={perspective === 'custom' ? 'Findings' : dimension && filters[dimension] ? 'Updates · ' + filters[dimension] : 'Updates'}
+          empty={perspective === 'custom' ? 'No findings have been saved for this instruction.' : 'No updates match this view.'}/>}
+    </>}
+  </>
+}
+export function FeedPage() {
+  const url = new URL(window.location.href)
+  const id = url.searchParams.get('entry')
+  const {perspective, filters} = readFeedPlace(url)
+  return <div className="wf-page">{id ? <FeedDetail destination="feed" id={id}/> : <FeedList filters={filters} perspective={perspective}/>}</div>
+}
+
+function LibraryList({filters}: {filters: FeedFilters}) {
+  const url = new URL(window.location.href)
+  const page = useFeedPage('assets', collectionQuery(filters, true))
+  const rows = page.items.filter(r => r.kind === 'feed-asset')
+  return <><FeedHeading title="Library" page={page}/>
+    <Filters destination="library" filters={filters} scopes={rows.map(r => r.value.scopes)} expanded/>
+    <section className="wf-section"><h2>Assets</h2>
+      <FeedResults page={page} empty="No assets match this view.">
+        <ul className="wf-rows">{rows.map(({value: a}) => <li key={a.id}><a className="wf-row" href={feedHref(url, 'library', {id: a.id})}>
+          <span className="wf-file" aria-hidden="true">{a.assetType === 'image' ? <ShapesIcon size={19}/> : <FilesIcon size={19}/>}</span>
+          <span className="wf-row-text"><strong>{a.title}</strong><small>{[FEED_ASSET_TYPE_LABELS[a.assetType], ...a.scopes.projectIds, FEED_ASSET_AVAILABILITY_LABELS[a.availability]].join(' · ')}</small></span>
+          <time dateTime={new Date(a.eventAt).toISOString()}>{shortTime(a.eventAt)}</time>
+        </a></li>)}</ul>
+      </FeedResults>
+    </section></>
+}
+export function LibraryPage() {
+  const url = new URL(window.location.href)
+  const id = url.searchParams.get('asset')
+  return <div className="wf-page">{id ? <FeedDetail destination="library" id={id}/> : <LibraryList filters={readFeedPlace(url).filters}/>}</div>
+}

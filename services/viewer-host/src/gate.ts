@@ -72,6 +72,7 @@ const ALLOWED_WRITES = new Set([
   '/api/work-view/suggestions',
   '/api/work-view/usage',
   '/api/work-view/feed/seen',
+  '/api/work-view/feed/definitions',
 ]);
 
 /** Never passed to the worker: hop-by-hop, the browser's own identity, and anything a proxy adds. */

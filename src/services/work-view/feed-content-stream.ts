@@ -3,9 +3,12 @@ import { statSync, watch, type FSWatcher } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import type { Database } from 'bun:sqlite';
 import type { Response } from 'express';
-import { FEED_COLLECTIONS, FEED_STREAM_EVENTS, type FeedCollection, type FeedStreamBatch } from '../../shared/work-feed-stream.js';
+import { FEED_COLLECTIONS, FEED_STREAM_EVENTS, type FeedCollection, type FeedIndexRecord, type FeedRecordDetail, type FeedStreamBatch } from '../../shared/work-feed-stream.js';
 import { matchesFeedFilters } from './legacy-library.js';
-import type { FeedFilters } from './feed-index-query.js';
+import { canonicalJson } from '../sync/CanonicalContent.js';
+import { forYouSignals } from './live-feed-intent.js';
+import { listFeedRecords } from './feed-index.js';
+import { feedSources, type FeedPage, type FeedFilters } from './feed-index-query.js';
 import { indexLibraryReferences } from '../sqlite/library-references.js';
 import { flushFeedIndex } from './feed-index-projector.js';
 import { WorkFeedReader, type FeedPrincipal } from './feed-reader.js';
@@ -13,11 +16,18 @@ import { WorkFeedReader, type FeedPrincipal } from './feed-reader.js';
 const batchLimit = 100;
 const drainDeadlineMs = 5000;
 
-export function feedReplica(db:Database,principal:FeedPrincipal):string {
+export function feedReplica(db:Database,principal:FeedPrincipal,filters:FeedFilters = {}):string {
   const {id} = db.query<{id:string},[]>('SELECT id FROM work_feed_content_epoch').get()!;
   const identity=db.filename && db.filename!==':memory:' ? statSync(db.filename) : undefined;
-  return createHash('sha256').update(JSON.stringify([id,identity?.dev,identity?.ino,principal.deviceId,principal.readerId,
-    principal.workspaceAccount ?? null,principal.excludedProjects ?? ''])).digest('hex');
+  const grant=[id,identity?.dev,identity?.ino,principal.deviceId,principal.readerId,principal.workspaceAccount ?? null,principal.excludedProjects ?? ''];
+  // Keep unfiltered clients' existing cursors. A filtered subscription can
+  // remove only a key disclosed under this same query and principal.
+  if (Object.keys(filters).length) grant.push(canonicalJson(filters));
+  return createHash('sha256').update(JSON.stringify(grant)).digest('hex');
+}
+
+function pageSignature(page:FeedPage):string {
+  return createHash('sha256').update(canonicalJson(page)).digest('base64url');
 }
 
 // Encrypt positions because the journal also contains other readers' writes.
@@ -40,9 +50,9 @@ function decodePosition(replica:string,token:string):number {
   } catch { return NaN; }
 }
 
-export function feedWatermark(db:Database,replica:string):string {
+export function feedWatermark(db:Database,replica:string,page?:FeedPage):string {
   const row = db.query<{seq:number},[]>('SELECT coalesce(max(seq),0) AS seq FROM work_feed_content_journal').get()!;
-  return encodePosition(replica,row.seq);
+  return encodePosition(replica,row.seq)+(page ? '.'+pageSignature(page) : '');
 }
 
 export function rememberDisclosure(db:Database,replica:string,key:string):void {
@@ -65,7 +75,8 @@ export class FeedContentStream {
   private readonly closers = new Set<() => void>();
   private watchers:FSWatcher[] = [];
   private stopUpstream?:() => void;
-  constructor(private readonly service:Service) {}
+  constructor(private readonly service:Service,
+    private readonly detail?:(collection:FeedCollection,reader:WorkFeedReader,record:FeedIndexRecord)=>FeedRecordDetail) {}
 
   close():void {
     for (const close of [...this.closers]) close();
@@ -100,11 +111,13 @@ export class FeedContentStream {
     this.stopUpstream=undefined;
   }
 
-  open(res:Response,collection:FeedCollection,after:string,filters:FeedFilters):void {
+  open(res:Response,collection:FeedCollection,after:string,filters:FeedFilters,ranked?:{before?:string;limit?:number}):void {
     const {db} = this.service;
     const kind = FEED_COLLECTIONS[collection];
-    const replica=feedReplica(db,this.service.principal());
-    let cursor=decodePosition(replica,after);
+    const replica=feedReplica(db,this.service.principal(),filters);
+    const [position,signature] = ranked ? after.split('.') : [after];
+    let cursor=decodePosition(replica,position);
+    let lastPage=signature, lastSignals:string|undefined;
     let queued:NodeJS.Immediate|undefined, drainTimer:NodeJS.Timeout|undefined;
     let closed=false, blocked=false, announced:boolean|undefined;
 
@@ -142,24 +155,55 @@ export class FeedContentStream {
       if (closed || blocked) return;
       try {
         const principal=this.service.principal();
-        if (!replica || !Number.isSafeInteger(cursor) || feedReplica(db,principal)!==replica) { reset(); return; }
+        if (!Number.isSafeInteger(cursor) || feedReplica(db,principal,filters)!==replica) { reset(); return; }
         const result=db.transaction(() => {
           flushFeedIndex(db,principal.deviceId);
           indexLibraryReferences(db,principal.deviceId);
+          const reader=new WorkFeedReader(db,principal);
           const high=db.query<{seq:number},[]>('SELECT coalesce(max(seq),0) AS seq FROM work_feed_content_journal').get()!.seq;
           const oldest=db.query<{seq:number},[]>('SELECT min(seq) AS seq FROM work_feed_content_journal').get()?.seq ?? 0;
           if (cursor>high || cursor<oldest-1) return null;
-          const refs=db.query<{seq:number;key:string;revision:string|null;source_id:number|null;operation:string},[string,number,string]>(`
-            SELECT seq,key,revision,source_id,operation FROM work_feed_content_journal WHERE kind=?1 AND reader='' AND seq>?2
-            UNION ALL SELECT seq,key,revision,source_id,operation FROM work_feed_content_journal WHERE kind=?1 AND reader=?3 AND seq>?2
-            ORDER BY seq LIMIT 100`).all(kind,cursor,principal.readerId);
+          const queryParams:Array<string|number>=[kind,cursor,principal.readerId];
+          let keys='';
+          if (filters.id) { queryParams.push(filters.id); keys+=' AND key=?4'; }
+          if (filters.asset) {
+            const asset=queryParams.push(filters.asset), disclosed=queryParams.push(replica);
+            keys+=` AND key IN (SELECT key FROM work_feed_dependencies WHERE source='feed-asset' AND ref=?${asset}
+              AND kind='feed-entry' AND source_id=0 UNION SELECT key FROM work_feed_disclosures WHERE principal=?${disclosed})`;
+          }
+          const refs=db.query<{seq:number;key:string;revision:string|null;source_id:number|null;operation:string},Array<string|number>>(`
+            SELECT seq,key,revision,source_id,operation FROM work_feed_content_journal WHERE kind=?1 AND reader='' AND seq>?2${keys}
+            UNION ALL SELECT seq,key,revision,source_id,operation FROM work_feed_content_journal WHERE kind=?1 AND reader=?3 AND seq>?2${keys}
+            ORDER BY seq LIMIT 100`).all(...queryParams);
           const packet:FeedStreamBatch={upserts:[],removed:[]};
           const removed=new Set<string>();
-          const reader=new WorkFeedReader(db,principal);
+          if (ranked) {
+            // Reprioritization and approval can move an entry across this page's
+            // boundary. Send its exact authorized replacements and new cursor.
+            const signals=forYouSignals(db,principal,reader,Date.now());
+            const snapshot=canonicalJson(signals);
+            if (lastSignals!==snapshot || refs.length) {
+              const page=listFeedRecords(db,{...reader.options(kind),filters,...ranked,rankSignals:()=>signals});
+              for (const item of page.items) {
+                if (filters.id && this.detail) item.detail=this.detail(collection,reader,item);
+              }
+              const signature=pageSignature(page);
+              if (signature!==lastPage) {
+                packet.page={nextCursor:page.nextCursor};
+                packet.upserts=page.items;
+                for (const item of page.items) rememberDisclosure(db,replica,item.key);
+                lastPage=signature;
+              }
+              lastSignals=snapshot;
+            }
+            return {packet,more:false,position:high};
+          }
           for (const ref of refs) {
             const {key}=ref;
-            const record=reader.replay(kind,ref);
-            if (record && matchesFeedFilters(db,record,filters)) {
+            const record=filters.id ? reader.get(kind,key) : reader.replay(kind,ref);
+            if (record && matchesFeedFilters(db,record,filters) &&
+                (!filters.asset || feedSources(record).some(ref=>ref.kind==='asset' && ref.key===filters.asset))) {
+              if (filters.id && this.detail) record.detail=this.detail(collection,reader,record);
               removed.delete(key);
               packet.upserts.push(record);
               rememberDisclosure(db,replica,key);
@@ -174,8 +218,8 @@ export class FeedContentStream {
         }).immediate();
         if (!result) { reset(); return; }
         cursor=result.position;
-        const watermark=encodePosition(replica,cursor);
-        if (result.packet.upserts.length || result.packet.removed.length) {
+        const watermark=encodePosition(replica,cursor)+(ranked ? '.'+lastPage : '');
+        if (result.packet.page || result.packet.upserts.length || result.packet.removed.length) {
           write(FEED_STREAM_EVENTS.batch,watermark,result.packet);
           if (blocked || closed) return;
         }

@@ -97,6 +97,9 @@ const asset = z.strictObject({
   return v.representation === undefined && (v.availability !== 'failed' || v.failureReason !== undefined);
 }) satisfies z.ZodType<FeedAsset>;
 const definition = z.strictObject({ id: definitionId, ownerId: identity, instruction: wording(2400), scopes }) satisfies z.ZodType<FeedDefinition>;
+export const feedInstructionFields = definition.pick({instruction:true,scopes:true}).extend({
+  instruction:definition.shape.instruction.refine(s => !containsPrivateMarker([s])),
+});
 const seen = z.strictObject({ readerId: identity, entryId, seenRevision: revision }) satisfies z.ZodType<FeedSeen>;
 
 export function isWorkFeedValue(kind: WorkFeedKind, key: string, value: unknown, deleted: boolean, writer?: string): boolean {

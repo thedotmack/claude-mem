@@ -210,6 +210,7 @@ export function listLegacyLibraryRecords(db: Database, options: FeedIndexOptions
   const before = decodeFeedCursor(options.before);
   if (options.kind !== 'feed-asset' || !sourceIndexReady(db,options.deviceId)) return {items,nextCursor:null};
   const where = ['asset_id IS NOT NULL'], params: SQLQueryBindings[] = [];
+  if (options.filters?.id) { where.push('asset_id=?'); params.push(options.filters.id); }
   if (before) { where.push('(event_at,asset_id)<(?,?)'); params.push(before.atEpoch,before.key); }
   if (options.filters?.since !== undefined) { where.push('event_at>=?'); params.push(options.filters.since); }
   if (options.filters?.until !== undefined) { where.push('event_at<=?'); params.push(options.filters.until); }

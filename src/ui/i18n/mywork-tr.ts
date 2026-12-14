@@ -1,4 +1,6 @@
 export const myworkTr: Record<string, string> = {
+  'Feed': 'Akış',
+  'Library': 'Kitaplık',
   "Use Cloud Sync": "Cloud Sync’i kullanın",
   "What would you like to try?": "Ne denemek istersiniz?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "Çalıştırma saatini seçin. Ajan hesabınızın görev zamanlamayı desteklemesi ve Claude-Mem’e erişebilmesi gerekir.",

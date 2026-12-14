@@ -24,7 +24,7 @@ import { conversationKey } from '../live/conversation-continuation.ts'
 import { NOT_SORTED_AREA, requestsAreaChoices } from '../live/requests-areas.ts'
 import { OTHER_FOCUS_AREA_ID } from '../data.ts'
 import type { FocusChangeRecord, StoreEnvironment } from './store-types.ts'
-import { FIND_WORK_PLACE, MY_WORK_PLACES } from '../../../app-places.ts'
+import { FIND_WORK_PLACE, MY_WORK_PLACES, OTHER_WORK_PLACES } from '../../../app-places.ts'
 import { WORK_VIEW_SECTIONS } from '../../../../shared/work-view-pages.ts'
 
 /**
@@ -396,11 +396,11 @@ describe('usage counts', () => {
     store.getState().reportOpen()
     store.getState().setSort('started')
     store.getState().reportOpen()
-    assert.deepEqual(usage, [{ event: 'opened', view: 'work' }])
+    assert.deepEqual(usage, [{ event: 'opened', view: 'feed' }])
     store.getState().goToPage('rules')
     assert.deepEqual(usage, [
-      { event: 'opened', view: 'work' },
-      { event: 'switched', view: 'rules', previousView: 'work' },
+      { event: 'opened', view: 'feed' },
+      { event: 'switched', view: 'rules', previousView: 'feed' },
     ])
     store.getState().showUrl()
     assert.equal(usage.length, 2)
@@ -415,7 +415,7 @@ describe('where the person is', () => {
     assert.equal(new URL(urls.at(-1)!.href).searchParams.get('setup'), '1')
     store.getState().finishSetup()
     assert.equal(store.getState().view.page, 'app')
-    assert.equal(store.getState().view.section, 'work')
+    assert.equal(store.getState().view.section, 'feed')
     assert.equal(new URL(urls.at(-1)!.href).searchParams.has('setup'), false)
   })
   it('reads its place from the URL and writes each move to it', () => {
@@ -438,7 +438,7 @@ describe('where the person is', () => {
   })
 
   it('a request page reopened from the URL follows the request, and leaves for good when it leaves the feed', () => {
-    const { store, urls } = testStore()
+    const { store, urls } = testStore({ href: 'http://localhost/?view=work' })
     const { source, feed } = fakeSource()
     const [first] = LOCAL_MODEL.requests
     store.getState().openRequestPage(first)
@@ -448,7 +448,7 @@ describe('where the person is', () => {
     assert.equal(store.getState().view.openRequest?.fromLiveFeed, true)
     feed.onModel({ ...LOCAL_MODEL, requests: LOCAL_MODEL.requests.slice(1) })
     assert.equal(store.getState().view.openRequest, null)
-    assert.deepEqual(urls.at(-1), { href: 'http://localhost/', replace: true })
+    assert.deepEqual(urls.at(-1), { href: 'http://localhost/?view=work', replace: true })
     feed.onModel(LOCAL_MODEL)
     assert.equal(store.getState().view.openRequest, null, 'it never reopens by itself')
   })
@@ -832,7 +832,7 @@ describe('where the person is', () => {
     // An anchor only ever named a place on the home page: with another page or an area, or any other fragment, it is ignored.
     assert.deepEqual(at('http://localhost/?view=rules#all-requests').section, 'rules')
     assert.deepEqual(at('http://localhost/?focus=fa-sync#all-requests'), { section: 'work', focusChoice: 'fa-sync', request: null, scrollAsk: null })
-    assert.deepEqual(at('http://localhost/#somewhere'), { section: 'work', focusChoice: null, request: null, scrollAsk: null })
+    assert.deepEqual(at('http://localhost/#somewhere'), { section: 'feed', focusChoice: null, request: null, scrollAsk: null })
     // The next move writes the page's own address, without the old anchor.
     const { store, urls } = testStore({ href: 'http://localhost/#focus-areas' })
     store.getState().openRequestPage(LOCAL_MODEL.requests[0])
@@ -840,18 +840,45 @@ describe('where the person is', () => {
   })
 
   it('each place opens the page its address names, and the bar marks the place each page sits under', () => {
-    for (const place of MY_WORK_PLACES) assert.equal(readRoute(new URL(place.address, 'http://localhost/')).section, place.id, place.label)
+    for (const place of [...MY_WORK_PLACES, ...OTHER_WORK_PLACES]) assert.equal(readRoute(new URL(place.address, 'http://localhost/')).section, place.id, place.label)
     // Memory's bar links to Find work by the address app-places gives it (design pass Phase 11): this page's own address.
     assert.equal(readRoute(new URL(FIND_WORK_PLACE.address, 'http://localhost/')).section, 'find')
     assert.equal(writeRoute(new URL('http://localhost/'), { section: 'find', openRequest: null, ...NO_PAGE_DETAILS }).href, new URL(FIND_WORK_PLACE.address, 'http://localhost/').href)
     const marked = (href: string) => { const route = readRoute(new URL(href)); return activePlace({ ...route, openRequest: route.requestId ? { id: route.requestId, fromLiveFeed: null, fallback: null } : null }) }
     // Focus areas' tabs and the Build story page reached from Past focus sit under Focus areas (design pass Phase 7).
     assert.deepEqual(['/', '/?view=focus', '/?view=suggested', '/?view=past-focus', '/?view=build-story', '/?focus=fa-sync', '/?focus=other', '/?view=requests', '/?view=review-stack', '/?view=rules&tab=dismissed']
-      .map((path) => marked(`http://localhost${path}`)), ['work', 'focus', 'focus', 'focus', 'focus', 'focus', 'focus', 'requests', 'review-stack', 'rules'])
+      .map((path) => marked(`http://localhost${path}`)), ['feed', 'focus', 'focus', 'focus', 'focus', 'focus', 'focus', 'requests', 'review-stack', 'rules'])
     // Find work, Workspace and Machine and sync are reached from the bar's own links, which mark themselves: no place.
     assert.deepEqual(['/?view=find', '/?view=workspace', '/?view=machine'].map((path) => marked(`http://localhost${path}`)), [null, null, null])
     // A request's page sits under Requests, whichever page it was opened from (design pass Phase 9, Codex's mockups).
     assert.deepEqual(['/?request=r1', `/?focus=fa-sync&request=r1&part=${RECORDS}`, '/?view=find&q=x&request=r1', '/?view=rules&request=r1'].map((path) => marked(`http://localhost${path}`)), ['requests', 'requests', 'requests', 'requests'])
+  })
+
+  it('opens Feed on either host and preserves old request, area and sample links', () => {
+    for (const base of ['http://localhost/', 'https://cmem.ai/work']) {
+      const at = (search: string) => readRoute(new URL(base + search))
+      assert.equal(at('').section, 'feed')
+      assert.equal(at('?source=sample').section, 'work')
+      assert.equal(at('?view=work').section, 'work')
+      assert.deepEqual([at('?request=r').section, at('?request=r').requestId], ['work', 'r'])
+      assert.deepEqual([at('?focus=f').section, at('?focus=f').focusChoice], ['work', 'f'])
+      assert.deepEqual([at('?view=library&asset=a&request=r').section, at('?view=library&asset=a&request=r').requestId], ['library', null])
+      assert.equal(at('?setup=1').page, 'setup')
+    }
+  })
+
+  it('drops the detail and filter parameters when a reader changes place, retaining the host path and theme', () => {
+    const detail = 'https://cmem.ai/work?view=feed&entry=e&wfProject=p&wfPerson=u&theme=dark'
+    const { store, urls, back } = testStore({ href: detail })
+    store.getState().goToPage('library')
+    assert.deepEqual(urls.at(-1), { href: 'https://cmem.ai/work?view=library&theme=dark', replace: false })
+    back(detail)
+    assert.equal(store.getState().view.section, 'feed')
+    back('https://cmem.ai/work?view=library&asset=a&wfType=pdf')
+    store.getState().goToPage('requests')
+    assert.equal(urls.at(-1)?.href, 'https://cmem.ai/work?view=requests')
+    store.getState().goToPage('work')
+    assert.equal(urls.at(-1)?.href, 'https://cmem.ai/work?view=work')
   })
 
   it('a move scrolls its page once it has drawn: every page from its top, Focus areas included', () => {
@@ -1187,7 +1214,7 @@ describe('display preferences', () => {
     const saved = JSON.parse(storage.items.get('claude-mem:my-work:preferences')!)
     assert.deepEqual(saved.state, { sort: 'progress', focusArtwork: 'off' }, 'the theme is saved apart, for My Work and Memory alike')
     const next = testStore({ storage }).store.getState().view
-    assert.deepEqual([next.sort, next.focusArtwork, next.section], ['progress', 'off', 'work'])
+    assert.deepEqual([next.sort, next.focusArtwork, next.section], ['progress', 'off', 'feed'])
   })
 
   it('leaves unknown saved values at their defaults, drops the old board\'s view and filter, and starts the theme from ?theme=', () => {
@@ -1235,7 +1262,7 @@ describe('display preferences', () => {
     // persist saves the preferences on every state change, so the claim holds only if it survives unrelated ones.
     visit.store.getState().setSort('started')
     visit.store.getState().setShowSpec(true)
-    visit.store.getState().goToPage('work')
+    visit.store.getState().goToPage('feed')
     assert.equal(saved(), 'dark', 'an address theme is never saved, even after other changes are')
     assert.equal(JSON.parse(storage.items.get('claude-mem:my-work:preferences')!).state.sort, 'started', 'the other change was saved')
     assert.equal(themeChoiceInUse(visit.store.getState().view), 'light', 'the address still wins for the rest of this visit')

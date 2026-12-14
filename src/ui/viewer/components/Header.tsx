@@ -19,6 +19,8 @@ import {
 
 /** Each place's mark in the phone's bottom bar: My Work's own (src/ui/my-work/src/components/app-bar.tsx PLACE_ICON). */
 const PLACE_ICON: Record<MyWorkPlaceId, ({ size }: { size?: number }) => React.ReactElement> = {
+  feed: HouseIcon,
+  library: LibraryIcon,
   work: HouseIcon,
   focus: LayersIcon,
   requests: ListChecksIcon,
@@ -101,7 +103,7 @@ export function BarFrame({ more }: { more?: React.ReactNode }) {
           <a className="mem-brand" href="/"><BrandMark /><span>claude-mem</span></a>
           {placesShown && (
             <nav className="mem-places" aria-label={t('Pages')}>
-              {MY_WORK_PLACES.map(place => <a key={place.id} className="mem-place" href={place.address}>{t(place.label)}</a>)}
+              {MY_WORK_PLACES.map(place => <a key={place.id} className="mem-place" href={place.address}>{t(place.shortLabel)}</a>)}
             </nav>
           )}
           <div className="mem-bar-tools">

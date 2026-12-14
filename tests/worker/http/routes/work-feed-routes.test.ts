@@ -6,7 +6,11 @@ import { Socket } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { FeedEntry, FeedEvidenceRef } from '../../../../src/shared/work-feed.js';
+import { randomUUID } from 'node:crypto';
+import { inspectionDigest, requestTextHash } from '../../../../src/services/work-view/delivery-criteria.js';
+import { deliveryReviewCard } from '../../../../src/services/work-view/delivery-review-card.js';
+import { prepareReviewStackWrite } from '../../../../src/services/work-view/review-stack.js';
+import type { FeedAsset, FeedEntry, FeedEvidenceRef } from '../../../../src/shared/work-feed.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { publishSharedRecords } from '../../../../src/services/work-view/shared-record-store.mjs';
@@ -404,4 +408,227 @@ it('resets an expired cursor and refuses a cursor from a different database',asy
   expect(w.db.query('SELECT count(*) n FROM work_feed_content_journal').get()).toEqual({n:65536});
   const expired=w.stream('collection=entries&after='+page.watermark);
   await expired.waitFor(p=>p.event==='feed-reset');
+});
+
+describe('Feed and Library page contracts', () => {
+  it('replays a lost instruction-create response once per owner without rewriting a changed or removed instruction',async () => {
+    const w=worker(), url=base+'/definitions';
+    const create={instruction:'Report completed projects.',scopes};
+    const headers={'idempotency-key':randomUUID()};
+    expect((await w.request(url,create,{'idempotency-key':'invalid'})).status).toBe(400);
+    const first=await w.request(url,create,headers);
+    expect(first.status).toBe(200);
+    const retry=await w.request(url,create,headers);
+    expect(retry.status).toBe(200);
+    expect(retry.data).toEqual(first.data);
+    expect((await w.request(url)).data.items.map((r:any)=>r.key)).toEqual([first.data.id]);
+    expect(w.wakes()).toBe(1);
+    const revised={...create,instruction:'Only report new deliveries.'};
+    expect((await w.request(url,revised,headers)).status).toBe(409);
+    w.owner('another');
+    const other=await w.request(url,create,headers);
+    expect(other.status).toBe(200);
+    expect(other.data.id).not.toBe(first.data.id);
+    w.owner(owner);
+    const edit=await w.request(url,{...revised,...first.data});
+    expect(edit.data.revision).toBe('2');
+    expect((await w.request(url,create,headers)).status).toBe(409);
+    expect((await w.request(url+'?id='+first.data.id)).data.items[0].value.instruction).toBe(revised.instruction);
+    expect((await w.request(url,{...edit.data,remove:true})).status).toBe(200);
+    expect((await w.request(url,create,headers)).status).toBe(409);
+    expect((await w.request(url)).data.items).toEqual([]);
+    expect(w.wakes()).toBe(4);
+  });
+
+  it('saves owner instructions under generated keys, validates grants and rejects stale edits and removals',async () => {
+    const w=worker(),url=base+'/definitions';
+    const create={instruction:'Report completed projects.',scopes};
+    expect((await w.request(url,create,{origin:'https://other.test'})).status).toBe(403);
+    w.writers(false);
+    expect((await w.request(url,create)).status).toBe(403);
+    w.writers(true);
+    expect((await w.request(url,{...create,ownerId:'another'})).status).toBe(400);
+    expect((await w.request(url,{...create,instruction:'Publish /home/private'})).status).toBe(400);
+    expect((await w.request(url,{...create,instruction:'<private>keep private</private>'})).status).toBe(400);
+    expect((await w.request(url,{...create,scopes:{...scopes,projectIds:['..']}})).status).toBe(400);
+    w.exclude('work');
+    expect((await w.request(url,create)).status).toBe(404);
+    w.exclude('');
+    const created=await w.request(url,create);
+    expect(created.status).toBe(200);
+    const {id,revision}=created.data;
+    expect(id).toMatch(/^definition_[a-f0-9]{64}$/);
+    expect(revision).toBe('1');
+    expect((await w.request(url+'?id='+id)).data.items[0].value.ownerId).toBe(owner);
+    const edit={id,revision,...create,instruction:'Report completed deliveries.'};
+    w.owner('another');
+    expect((await w.request(url,edit)).status).toBe(404);
+    expect((await w.request(url,{...create,scopes:{...scopes,instructionIds:[id]}})).status).toBe(404);
+    expect((await w.request(url,{id,revision,remove:true})).status).toBe(404);
+    w.owner(owner);
+    expect((await w.request(url,{...edit,scopes:{...scopes,instructionIds:[id]}})).status).toBe(404);
+    expect((await w.request(url,edit)).data).toEqual({id,revision:'2'});
+    expect((await w.request(url,edit)).status).toBe(409);
+    expect((await w.request(url,{id,revision,remove:true})).status).toBe(409);
+    expect((await w.request(url,{...edit,revision:'2'})).data).toEqual({id,revision:'2'});
+    expect((await w.request(url,{id,revision:'2',remove:true})).data).toEqual({id,revision:'3'});
+    expect((await w.request(url,edit)).status).toBe(409);
+    expect((await w.request(url+'?id='+id)).data.items).toEqual([]);
+    expect(w.wakes()).toBe(3);
+  });
+
+  it('subscribes to one legacy capture and exposes its source path only on the authorized origin link',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const insert=w.db.query(`INSERT INTO deliverables(project,content_session_id,platform_source,title,kind,source_path,
+      bucket_path,created_at_epoch,occurred_at_epoch,created_at) VALUES('work','abc','codex',?,'page',?,?,4,4,'now')`);
+    insert.run('One','/origin/one','/stored/1'); insert.run('Two','/origin/two','/stored/2');
+    const all=(await w.request(base+'/assets')).data.items;
+    const id=all.find((r:any)=>r.value.title==='One').key;
+    const detail=(await w.request(base+'/assets/'+id)).data;
+    expect((await w.request(detail.originHref)).data).toEqual({sourcePath:'/origin/one'});
+    const page=(await w.request(base+'/assets?id='+id)).data;
+    expect(page.items.map((r:any)=>r.key)).toEqual([id]);
+    expect(JSON.stringify(page)).not.toContain('/origin/one');
+    expect(page.items[0].detail.originHref).toBe(detail.originHref);
+    const live=w.stream('collection=assets&id='+id+'&after='+page.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.db.query("INSERT INTO deleted_content_sessions VALUES('codex','abc',5)").run();
+    const revoked=await live.waitFor(p=>p.data.removed?.includes(id));
+    expect(revoked.data.removed).toEqual([id]);
+    expect((await w.request(detail.originHref)).status).toBe(404);
+  });
+
+  it('lists and streams only authorized entries mentioning an asset, including evidence-only mentions',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const id=workFeedAssetId(writer,'file','slot','1');
+    const mentioned=entry('mention',{evidence:[{kind:'asset',key:id}]}), unrelated=entry('unrelated');
+    w.publish([{kind:'feed-asset',key:id,value:{id,originDeviceId:writer,sourceEventId:'file',outputSlot:'slot',version:'1',
+      title:'Report',assetType:'pdf',eventAt:9,availability:'origin-only',provenance:[observation],inspectionRefs:[],scopes}},
+      putEntry(mentioned),putEntry(unrelated)]);
+    expect((await w.request(base+'/entries')).data.items).toHaveLength(2);
+    const statements=spyOn(w.db,'prepare');
+    const page=(await w.request(base+'/entries?asset='+id)).data;
+    const sql=statements.mock.calls.map(([sql])=>sql).find(sql=>sql.includes('d.source_id=0') && sql.includes('ORDER BY h.event_at'))!;
+    statements.mockRestore();
+    const plan=w.db.query<{detail:string},[string,string]>('EXPLAIN QUERY PLAN '+sql).all('feed-entry',id).map(row=>row.detail).join(' ');
+    expect(plan).toContain('SEARCH d USING PRIMARY KEY');
+    expect(plan).toContain('SEARCH h USING PRIMARY KEY (kind=? AND key=?)');
+    expect(page.items.map((r:any)=>r.key)).toEqual([mentioned.id]);
+    const live=w.stream('collection=entries&asset='+id+'&after='+page.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.publish([{kind:'feed-entry',key:unrelated.id,value:null,deleted:true},putEntry({...mentioned,evidence:[observation]})]);
+    expect((await live.waitFor(p=>p.data.removed?.includes(mentioned.id))).data.removed).toEqual([mentioned.id]);
+    expect(JSON.stringify(live.packets)).not.toContain(unrelated.id);
+    w.publish([putEntry({...mentioned,assetIds:[id],evidence:[observation]})]);
+    await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.key===mentioned.id));
+    w.db.query("UPDATE observations SET title='<private>hidden</private>' WHERE id=8").run();
+    expect((await w.request(base+'/entries?asset='+id)).data.items).toEqual([]);
+    expect((await w.request(base+'/entries?id='+id)).status).toBe(400);
+    expect((await w.request(base+'/assets?asset='+id)).status).toBe(400);
+  });
+
+  it('pushes the authorized request quotation and pinned source links for the exact open entry',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const e=entry('quoted'), grouped=entry('grouped',{request:{kind:'group',key:groupId,revision:'1'}});
+    w.publish([{kind:'group',key:groupId,value:{
+      group:{title:'Group',anchor:session.conversation,anchorAsk:{text:'Prepare the group report.'}},members:[session.conversation]}},
+      putEntry(e),putEntry(grouped)]);
+    const list=(await w.request(base+'/entries')).data;
+    expect(list.items.every((r:any)=>r.detail===undefined)).toBe(true);
+    const page=(await w.request(base+'/entries?id='+e.id)).data;
+    expect(page.items[0].detail).toMatchObject({originalAsk:'Prepare report',sources:[{ref:prompt},{ref:observation}]});
+    expect((await w.request(base+'/entries?id='+grouped.id)).data.items[0].detail.originalAsk).toBe('Prepare the group report.');
+    const live=w.stream('collection=entries&id='+e.id+'&after='+page.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.db.query("UPDATE user_prompts SET prompt_text='Prepare the final version.' WHERE id=7").run();
+    await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.detail.originalAsk==='Prepare the final version.'));
+    w.publish([putEntry({...e,body:'Finished.'})]);
+    const change=await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.revision==='2'));
+    const item=change.data.upserts.at(-1);
+    expect(item.detail.sources[0].href).toEndWith('?revision=2');
+    w.db.query("UPDATE user_prompts SET prompt_text='<private>owner words</private>' WHERE id=7").run();
+    expect((await live.waitFor(p=>p.data.removed?.includes(e.id))).data.removed).toEqual([e.id]);
+    expect(JSON.stringify(live.packets)).not.toContain(grouped.id);
+    expect(JSON.stringify(live.packets)).not.toContain('owner words');
+  });
+
+  it('pushes the verified review card and its reviewer on the exact version of both delivery and asset',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const id=workFeedAssetId(writer,'delivery','document','1'), hash='a'.repeat(64);
+    const inspection={request:prompt,requestRevision:'1',requestHash:requestTextHash('Prepare report'),assetVersion:'1',
+      inspectedHash:hash,deliveredToLibrary:true,findings:[{criterion:'Readable PDF',result:'met' as const,evidence:'Parsed one page.'}]};
+    const asset:FeedAsset={id,originDeviceId:writer,sourceEventId:'delivery',outputSlot:'document',version:'1',producerId:'author',
+      title:'Report',assetType:'pdf',eventAt:9,availability:'origin-only',provenance:[prompt],inspectionRefs:[prompt],scopes,inspection,
+      representation:{id:hash,recipe:'library-qpdf-v1'}};
+    const e=entry('delivery',{assetIds:[id],deliveryFacts:[{assetId:id,digest:inspectionDigest(inspection)}],
+      ownerAction:{text:'Approve the delivered report.',approvalBy:owner,evidence:[{kind:'asset',key:id}]}});
+    const focused=entry('focused-project',{createdAt:200,scopes:{...scopes,focusIds:['reports']}});
+    w.db.query("INSERT INTO work_state_entries(project,list_name,fields,created_at,created_at_epoch) VALUES('work','my-focus',?,'now',100)")
+      .run(JSON.stringify({task:'Focus area: reports',focus_area_id:'reports',status:'kept',decided_by:'owner',owner_rank:1,name:'Reports'}));
+    w.publish([{kind:'feed-asset',key:id,value:asset},putEntry(e),putEntry(focused)]);
+    const forYou=base+'/entries?order=for-you&limit=1';
+    const lead=(await w.request(forYou)).data;
+    expect(lead.items.map((r:any)=>r.key)).toEqual([e.id]);
+    const ranked=w.stream('collection=entries&order=for-you&limit=1&after='+lead.watermark);
+    await ranked.waitFor(p=>p.event==='feed-ready');
+    const card=deliveryReviewCard(asset);
+    const streams=[];
+    for (const [collection,key] of [['assets',id],['entries',e.id]]) {
+      const page=(await w.request(base+'/'+collection+'?id='+key)).data;
+      expect(page.items[0].detail.reviewCardId).toBe(card.id);
+      expect(page.items[0].detail.reviewer).toBeUndefined();
+      const live=w.stream('collection='+collection+'&id='+key+'&after='+page.watermark);
+      await live.waitFor(p=>p.event==='feed-ready');
+      streams.push(live);
+    }
+    const updates=prepareReviewStackWrite([], 'action',{action:'approve',cardId:card.id,expectedReviewId:null},randomUUID(),15,
+      {automaticCards:[card],reviewerId:owner}).updates;
+    publishSharedRecords(w.db,{deviceId:writer,project,validateValue:isSharedProjectionValue,updates});
+    for (const live of streams) {
+      const event=await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.detail.reviewer===owner));
+      expect(event.data.upserts[0].detail.reviewCardId).toBe(card.id);
+    }
+    const resolved=await ranked.waitFor(p=>p.data.page && p.data.upserts[0]?.key===focused.id);
+    expect(resolved.data.upserts.map((r:any)=>r.key)).toEqual([focused.id]);
+    expect((await w.request(forYou)).data.items).toEqual(resolved.data.upserts);
+    w.db.query("UPDATE user_prompts SET prompt_text='Change the request.',sync_rev='2' WHERE id=7").run();
+    expect((await w.request(base+'/assets?id='+id)).data.items[0].detail.reviewCardId).toBeUndefined();
+    expect((await w.request(base+'/entries?id='+e.id)).data.items).toEqual([]);
+  });
+
+  it('pushes a bounded replacement with a usable cursor when a focus edit reorders the page',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const first=entry('recent',{createdAt:200}), prioritized=entry('priority',{createdAt:100,scopes:{...scopes,focusIds:['reports']}});
+    w.publish([putEntry(first),putEntry(prioritized)]);
+    const page=(await w.request(base+'/entries?order=for-you&limit=1')).data;
+    expect(page.items.map((r:any)=>r.key)).toEqual([first.id]);
+    const live=w.stream('collection=entries&order=for-you&limit=1&after='+page.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.db.query("INSERT INTO work_state_entries(project,list_name,fields,created_at,created_at_epoch) VALUES('work','my-focus',?,'now',100)")
+      .run(JSON.stringify({task:'Focus area: reports',focus_area_id:'reports',status:'kept',decided_by:'owner',owner_rank:1,name:'Reports'}));
+    const ranked=await live.waitFor(p=>p.data.page && p.data.upserts[0]?.key===prioritized.id);
+    expect(ranked.data.upserts).toHaveLength(1);
+    expect((await w.request(base+'/entries?order=for-you&limit=1&before='+ranked.data.page.nextCursor)).data.items[0].key).toBe(first.id);
+    expect(live.packets.some(p=>p.event==='feed-reset')).toBe(false);
+    const replay=w.stream('collection=entries&order=for-you&limit=1&after='+page.watermark);
+    await replay.waitFor(p=>p.data.page && p.data.upserts[0]?.key===prioritized.id);
+    w.db.query("UPDATE observations SET title='<private>withdrawn</private>' WHERE id=8").run();
+    await live.waitFor(p=>p.data.page?.nextCursor===null && p.data.upserts?.length===0);
+  });
+
+  it('streams the same For You score as a fresh page when owner attention changes',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const e=entry('ranked');
+    w.publish([putEntry(e)]);
+    const url=base+'/entries?order=for-you';
+    const page=(await w.request(url)).data;
+    const rank=page.items[0].rank;
+    expect(typeof rank).toBe('number');
+    const live=w.stream('collection=entries&order=for-you&after='+page.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.publish([putEntry({...e,ownerAction:{text:'Approve the report.',evidence:[observation]}})]);
+    const changed=await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.rank===rank+100));
+    expect(changed.data.upserts[0].rank).toBe((await w.request(url)).data.items[0].rank);
+    expect((await w.request(base+'/entries')).data.items[0].rank).toBeUndefined();
+  });
 });

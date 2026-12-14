@@ -1,4 +1,6 @@
 export const myworkJa: Record<string, string> = {
+  'Feed': 'フィード',
+  'Library': 'ライブラリ',
   'Use Cloud Sync': 'Cloud Sync を使う',
   'What would you like to try?': '何を試しますか？',
   'Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.': '実行する時刻を選んでください。予約実行には、スケジュール機能があり claude-mem にアクセスできるサービスのアカウントが必要です。',

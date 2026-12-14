@@ -1,4 +1,6 @@
 export const myworkRu: Record<string, string> = {
+  'Feed': 'Лента',
+  'Library': 'Библиотека',
   "Use Cloud Sync": "Использовать Cloud Sync",
   "What would you like to try?": "Что хотите попробовать?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "Выберите, когда запускать. Запланированным задачам нужен аккаунт-хост с планировщиком и доступом к Claude-Mem.",

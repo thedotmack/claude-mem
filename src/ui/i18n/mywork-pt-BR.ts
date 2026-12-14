@@ -1,4 +1,6 @@
 export const myworkPtBr: Record<string, string> = {
+  'Feed': 'Feed',
+  'Library': 'Biblioteca',
   "Use Cloud Sync": "Usar o Cloud Sync",
   "What would you like to try?": "O que você gostaria de experimentar?",
   "Choose when to run it. Scheduled tasks need a host account with scheduling and access to Claude-Mem.": "Escolha o horário de execução. A conta do agente precisa oferecer agendamento de tarefas e ter acesso ao Claude-Mem.",

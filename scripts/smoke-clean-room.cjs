@@ -50,7 +50,7 @@ const ZOD_SPECIFIERS = ['zod', 'zod/v3', 'zod/v4', 'zod/v4-mini'];
 const MODULE_NOT_FOUND_RE = /Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED/;
 
 // Track everything we create so `finally` can clean up unconditionally.
-const cleanup = { tmpPlugin: null, tmpPkg: null, tarball: null };
+const cleanup = { tmpPlugin: null, tmpPkg: null };
 
 function log(msg) {
   console.log(msg);
@@ -242,35 +242,35 @@ function checkPluginClosure(failures) {
 function checkPackageCompleteness(failures) {
   log('\nPART 2 — npm-package completeness');
 
-  // `npm pack --silent` prints just the tarball filename. Pack from repo root.
-  let tarballName;
+  const tmpPkg = fs.mkdtempSync(path.join(os.tmpdir(), 'cmem-smoke-pkg-'));
+  cleanup.tmpPkg = tmpPkg;
+  // Inspect the archive npm produced. A launcher that redirects stdout must
+  // never turn this check into an install of the checkout directory.
   try {
-    tarballName = execSync('npm pack --silent', {
+    execSync('npm pack --silent', {
       cwd: REPO_ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-      .trim()
-      .split('\n')
-      .pop()
-      .trim();
+      env: { ...process.env, npm_config_pack_destination: tmpPkg },
+      stdio: 'inherit',
+    });
   } catch (error) {
     failures.push(`npm pack failed: ${error.stderr || error.message}`);
     return;
   }
-  const tarball = path.join(REPO_ROOT, tarballName);
-  cleanup.tarball = tarball;
+  const archives = fs.readdirSync(tmpPkg).filter(name => name.endsWith('.tgz'));
+  if (archives.length !== 1) {
+    failures.push(`Expected one npm tarball, found ${archives.length}`);
+    return;
+  }
+  const [tarballName] = archives;
   log(`  Packed tarball: ${tarballName}`);
-
-  const tmpPkg = fs.mkdtempSync(path.join(os.tmpdir(), 'cmem-smoke-pkg-'));
-  cleanup.tmpPkg = tmpPkg;
+  fs.renameSync(path.join(tmpPkg, tarballName), path.join(tmpPkg, 'package-under-test.tgz'));
   log(`  Temp install prefix: ${tmpPkg}`);
 
   log('  Installing tarball: npm install <tarball> --ignore-scripts --no-audit --no-fund');
   try {
     execSync(
-      `npm install "${tarball}" --prefix "${tmpPkg}" --ignore-scripts --no-audit --no-fund`,
-      { cwd: tmpPkg, stdio: 'pipe', timeout: 180000 }
+      'npm install ./package-under-test.tgz --prefix . --ignore-scripts --no-audit --no-fund',
+      { cwd: tmpPkg, stdio: 'inherit', timeout: 180000 }
     );
   } catch (error) {
     const out = `${error.stdout || ''}${error.stderr || ''}`.trim();
@@ -427,13 +427,6 @@ function main() {
   } finally {
     rmrf(cleanup.tmpPlugin);
     rmrf(cleanup.tmpPkg);
-    if (cleanup.tarball) {
-      try {
-        fs.unlinkSync(cleanup.tarball);
-      } catch {
-        // already gone
-      }
-    }
   }
 
   const seconds = ((Date.now() - started) / 1000).toFixed(1);

@@ -86,7 +86,7 @@ browserTest('private Work View supports a full trial handoff and card setup on a
     const file = Bun.file(join(bundle, path === '/' ? 'index.html' : path.replace(/^\/work-view\//, '')));
     return await file.exists() ? new Response(file) : new Response(null, { status: 404 });
   }});
-  const url = 'http://owner.localhost:' + server.port + '/';
+  const url = 'http://owner.localhost:' + server.port + '/?view=work';
   const chrome = launchChrome(url, { remoteDebugging: true, extraFlags: ['--no-proxy-server', '--disable-dev-shm-usage'] });
   let page: DevToolsPage | undefined;
   const banner = 'section[aria-label="Cloud Sync trial"]';
@@ -247,7 +247,7 @@ browserTest('private Work View supports a full trial handoff and card setup on a
       await clickGuideAction(page, action);
       await waitFor(page, `new URLSearchParams(location.search).get('view') === '${view}' && !!document.querySelector('${landed}')`);
       await page.evaluate('history.back()');
-      await waitFor(page, `!new URLSearchParams(location.search).get('view') && !!document.querySelector('${guide} select')`);
+      await waitFor(page, `new URLSearchParams(location.search).get('view') === 'work' && !!document.querySelector('${guide} select')`);
     }
 
     await chooseUseCase(page, 14);
@@ -273,10 +273,10 @@ browserTest('private Work View supports a full trial handoff and card setup on a
 browserTest('a restored shared Work View covers cards and portal drawers until its owner is revalidated', async () => {
   const bundle = join(REPOSITORY_ROOT, 'plugin/ui/work-view');
   const html = await Bun.file(join(bundle, 'index.html')).text();
-  const snapshot = await Bun.file(join(REPOSITORY_ROOT, 'src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json')).json();
+  const pageRead = '/api/work-view/feed/entries';
   let owner: string | null = 'owner-a';
   const eventStreams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
-  let signedOutOverviewReads = 0;
+  let signedOutFeedReads = 0;
   let resume: (() => void) | null = null;
   let delay = false;
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
@@ -292,12 +292,12 @@ browserTest('a restored shared Work View covers cards and portal drawers until i
         await new Promise<void>(resolve => { resume = resolve; });
       }
       if (!owner) {
-        if (url.pathname.endsWith('/overview')) signedOutOverviewReads++;
+        if (url.pathname === pageRead) signedOutFeedReads++;
         return Response.json({ error: 'Sign in' }, { status: 401 });
       }
       if (owner !== pinned) return Response.json({ code: 'owner_changed' }, { status: 409 });
       if (url.pathname.endsWith('/session')) return Response.json({ ok: true });
-      if (url.pathname.endsWith('/overview')) return Response.json(snapshot);
+      if (url.pathname === pageRead) return Response.json({ items: [], nextCursor: null, watermark: 'replica.1' });
       if (url.pathname.endsWith('/events')) return new Response(new ReadableStream({ start(controller) {
         eventStreams.set(pinned!, controller);
         controller.enqueue(new TextEncoder().encode(': connected\n\n'));
@@ -333,10 +333,10 @@ browserTest('a restored shared Work View covers cards and portal drawers until i
     expect(eventStreams.has('owner-b')).toBe(true);
     owner = null;
     // Sign out in a different tab while this tab keeps its original EventSource open.
-    eventStreams.get('owner-b')!.enqueue(new TextEncoder().encode('event: work-view-changed\ndata: {}\n\n'));
+    eventStreams.get('owner-b')!.enqueue(new TextEncoder().encode('event: feed-reset\ndata: {}\n\n'));
     await waitFor(page, "document.querySelector('h1')?.textContent === 'Sign in' && !document.querySelector('#root')",
       { afterNavigation: true });
-    expect(signedOutOverviewReads).toBeGreaterThan(0);
+    expect(signedOutFeedReads).toBeGreaterThan(0);
   } finally {
     if (resume) (resume as () => void)();
     page?.close();

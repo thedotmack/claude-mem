@@ -1,14 +1,27 @@
+import { encodeFeedCursor } from '../../shared/work-feed-cursor.js';
 import type { FeedIndexRecord, FeedIndexKind } from '../../shared/work-feed-stream.js';
 export type { FeedIndexRecord, FeedIndexKind } from '../../shared/work-feed-stream.js';
 import type { FeedEvidenceRef, FeedScopes } from '../../shared/work-feed.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
+
+export function feedSources(record: FeedIndexRecord): FeedEvidenceRef[] {
+  let refs: FeedEvidenceRef[] = [];
+  if (record.kind === 'feed-entry') {
+    const e = record.value;
+    refs = [e.request, ...e.evidence, ...(e.ownerAction?.evidence ?? []),
+      ...(e.continuation ? [e.continuation] : []), ...e.assetIds.map(key => ({kind:'asset' as const,key}))];
+  } else if (record.kind === 'feed-asset') {
+    refs = [...record.value.provenance, ...record.value.inspectionRefs];
+  }
+  return [...new Map(refs.map(r => [canonicalJson(r),r])).values()];
+}
 
 export function feedRequestKey(ref: FeedEvidenceRef): string {
   return canonicalJson(ref.kind === 'group' ? {kind:ref.kind,key:ref.key} : ref);
 }
 
 export type ScopeFilter = 'project' | 'agent' | 'person' | 'focus' | 'instruction';
-export type FeedFilters = Partial<Record<ScopeFilter | 'type', string | string[]>> & { since?: number; until?: number };
+export type FeedFilters = Partial<Record<ScopeFilter | 'type', string | string[]>> & { since?: number; until?: number; id?: string; asset?: string };
 export interface FeedIndexOptions {
   deviceId: string;
   kind: FeedIndexKind;
@@ -34,9 +47,7 @@ export interface FeedPage { items: FeedIndexRecord[]; nextCursor: string | null 
 
 // Cursors contain only the last item the principal was allowed to see. They
 // carry no access rights; every query repeats the current authorization.
-export function encodeFeedCursor(atEpoch: number, key: string, rank?: number): string {
-  return Buffer.from(JSON.stringify(rank === undefined ? [atEpoch,key] : [rank,atEpoch,key])).toString('base64url');
-}
+export { encodeFeedCursor } from '../../shared/work-feed-cursor.js';
 export function decodeFeedCursor(before?: string | null, ranked = false): {atEpoch:number; key:string; rank?:number} | null {
   if (before == null) return null;
   if (before.length <= 6000 && /^[A-Za-z0-9_-]+$/.test(before)) {

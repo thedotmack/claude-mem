@@ -5,6 +5,8 @@ import { useI18n } from '@/lib/i18n'
 import { useAppliedTheme } from '@/lib/use-applied-theme'
 import { useAppearance } from '@/lib/use-appearance'
 import { crumbOf, PAGE_FRAME, type PageColumn } from '@/lib/page-frame'
+import type { FeedPageId } from '../../app-places'
+import { isFeedPage } from '../../../shared/work-view-pages'
 import { areaShown } from '@/live/area-page'
 import { requestsHeading } from '@/lib/requests-heading'
 import { runScrollAsk } from '@/lib/scroll-ask'
@@ -43,6 +45,8 @@ import { SAMPLE_MEDIA_SOURCE } from '@/components/observation-media/sample-media
 import { workerMediaSource } from '@/components/observation-media/worker-media-source'
 
 const SetupPage = lazy(() => import('@/setup/setup-page'))
+const FeedPage = lazy(() => import('@/pages/work-feed').then(module => ({ default: module.FeedPage })))
+const LibraryPage = lazy(() => import('@/pages/work-feed').then(module => ({ default: module.LibraryPage })))
 const MyRules = lazy(() => import('@/pages/my-rules').then(module => ({ default: module.MyRules })))
 const ReviewStack = lazy(() => import('@/pages/review-stack'))
 const BuildStory = lazy(() => import('@/pages/build-story').then(module => ({ default: module.BuildStory })))
@@ -113,6 +117,7 @@ export default function App() {
   // An agent may leave setup for the person's first visit. Only a persisted
   // install handoff opens it automatically; old installations and cloud readers keep My Work.
   const page = useStore((state) => state.view.page)
+  const section = useStore((state) => state.view.section)
   // A `?theme=` address for this visit, else the person's saved choice (G8); the address one is never saved.
   const theme = useStore((state) => themeChoiceInUse(state.view))
   const finishSetup = useStore.use.finishSetup()
@@ -132,24 +137,42 @@ export default function App() {
     }).catch(() => { /* No confirmed handoff: keep the existing workspace usable. */ })
     return () => { active = false }
   }, [page])
-  if (page !== 'setup') return <WorkApp />
+  if (page !== 'setup') return isFeedPage(section) ? <SavedWorkPage section={section} /> : <WorkApp section={section} />
   return <MotionConfig reducedMotion="user"><Suspense fallback={null}><SetupPage onComplete={finishSetup} /></Suspense></MotionConfig>
 }
 
-/**
- * Reads the active source once and follows its live feed, then renders the app. While the first read is open the
- * page shows its own shape; a failed read says so plainly instead of showing anything made up (page-06).
- */
-function WorkApp() {
+function SavedWorkPage({ section }: { section: FeedPageId }) {
+  const { t } = useI18n()
+  const heading = pageHeading(section, t)
+  const sample = ACTIVE_SOURCE.sourceKind === 'sample'
+  const scrollAsk = useStore((state) => state.view.scrollAsk)
+  useLayoutEffect(() => scrollAsk ? runScrollAsk(scrollAsk.target) : undefined, [scrollAsk])
+  return (
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider delayDuration={150}>
+        <ShellFrame heading={heading} headingInPage={!sample}>
+          {sample ? <section className="space-y-3">
+            <p>{t('Sample data · not your work')}</p>
+            <Button asChild variant="outline"><a href={ownDataHref()}>{t('Use my data')}</a></Button>
+          </section> : <Suspense fallback={<PageLoading label={heading} />}>
+            {section === 'feed' ? <FeedPage /> : <LibraryPage />}
+          </Suspense>}
+        </ShellFrame>
+      </TooltipProvider>
+    </MotionConfig>
+  )
+}
+
+/** Only the legacy pages start the overview reader and its live subscription. */
+function WorkApp({ section }: { section: Exclude<Section, FeedPageId> }) {
   const load = useStore((state) => state.work.load)
-  const section = useStore((state) => state.view.section)
   const startWorkSource = useStore.use.startWorkSource()
   const retryWorkRead = useStore.use.retryWorkRead()
   // "Try again" leaves the page with the failed screen, so the screen that answers the retry takes focus: the next
   // failed screen's Try again, or the loaded page's main content. Without it focus fell to the page body (WCAG 2.4.3).
   const [retried, setRetried] = useState(false)
   useEffect(() => startWorkSource(ACTIVE_SOURCE), [startWorkSource])
-  if (load.state === 'loaded') return <LoadedApp focusMainOnMount={retried} />
+  if (load.state === 'loaded') return <LoadedApp view={section} focusMainOnMount={retried} />
   if (section === 'workspace') return <WorkspaceBeforeLoad />
   if (load.state === 'loading') return <ShellLoading />
   return <ShellReadError cause={load.error} focusRetry={retried} onRetry={() => { setRetried(true); void retryWorkRead() }} />
@@ -178,7 +201,7 @@ function ownDataHref(): string {
 }
 
 /** `focusMainOnMount`: the page loaded after the person pressed Try again, so focus starts at its main content. */
-function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean }) {
+function LoadedApp({ view, focusMainOnMount = false }: { view: Exclude<Section, FeedPageId>; focusMainOnMount?: boolean }) {
   const { t } = useI18n()
   const mainRef = useRef<HTMLElement>(null)
   useEffect(() => { if (focusMainOnMount) mainRef.current?.focus({ preventScroll: true }) }, [focusMainOnMount])
@@ -193,7 +216,6 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   // Whether Cloud Sync runs comes from the live feed the page already reads, so the offer asks the worker no more for it.
   const cloudSyncConfigured = useStore((state) => cloudSyncConfiguredIn(state.work.connection?.sync))
   const workViewOffer = useWorkViewOffer(sourceKind === 'local' && !isServedFromCloud(window.location.hostname), cloudSyncConfigured)
-  const view = useStore((state) => state.view.section)
   const focusChoice = useStore((state) => state.view.focusChoice)
   const openRequest = useStore((state) => state.view.openRequest)
   const scrollAsk = useStore((state) => state.view.scrollAsk)
@@ -234,7 +256,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const column: PageColumn = liveOpenRequest ? (requestSession !== null ? 'reading' : 'compact') : onAreaPage ? areaColumn : frame.column ?? 'page'
   // What each page shows. Focus areas' three tabs are one page (pages/focus-areas.tsx), drawn at the same place for each,
   // so moving between its tabs keeps the page and its tabs.
-  const page: Record<Section, () => ReactNode> = {
+  const page: Record<typeof view, () => ReactNode> = {
     // Keyed by its area, so a list's words and filter, and an opened "About this area", start fresh on each area.
     work: () => focusAreaId ? <FocusAreaPage key={focusAreaId} focusAreaId={focusAreaId} /> : <MyWork />,
     focus: () => <FocusAreas tab="focus" />,

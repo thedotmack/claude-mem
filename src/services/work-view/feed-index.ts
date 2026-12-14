@@ -1,7 +1,7 @@
 import type { Database, SQLQueryBindings } from 'bun:sqlite';
 import { indexLibraryReferences } from '../sqlite/library-references.js';
 import { WORK_FEED_SCOPE_KEYS, isWorkFeedKind } from '../../shared/work-feed.js';
-import { decodeFeedCursor, encodeFeedCursor, feedRecordTime, type FeedIndexOptions, type FeedIndexRecord,
+import { decodeFeedCursor, encodeFeedCursor, feedSources, feedRecordTime, type FeedIndexOptions, type FeedIndexRecord,
   type FeedPage, type ScopeFilter } from './feed-index-query.js';
 import { flushFeedIndex } from './feed-index-projector.js';
 import { listLegacyLibraryRecords, getLegacyLibraryRecord } from './legacy-library.js';
@@ -54,7 +54,7 @@ function seenRevision(db: Database, options: FeedIndexOptions, record: FeedIndex
   if (seen) record.seenRevision = seen.revision;
 }
 
-function selected(db: Database, options: FeedIndexOptions, limit: number, ranks:Map<string,number>): FeedIndexRecord[] {
+function selected(db: Database, options: FeedIndexOptions, limit: number): FeedIndexRecord[] {
   if (ownerScoped(options.kind) && !options.readerId) return [];
   const checks = ['h.kind=?','h.deleted=0'];
   const params: SQLQueryBindings[] = [options.kind];
@@ -63,6 +63,14 @@ function selected(db: Database, options: FeedIndexOptions, limit: number, ranks:
   const before = decodeFeedCursor(options.before,!!signals);
   if (before && !signals) { checks.push('(h.event_at,h.key)<(?,?)'); params.push(before.atEpoch,before.key); }
   const filters = options.filters ?? {};
+  // For a Library item, start from its reverse links and look up each head by
+  // key. Walking the ordinary timeline can scan the whole ledger for one link.
+  const heads = filters.asset ? 'work_feed_dependencies d CROSS JOIN work_feed_heads h ON h.kind=d.kind AND h.key=d.key' : 'work_feed_heads h';
+  if (filters.id) { checks.push('h.key=?'); params.push(filters.id); }
+  if (filters.asset) {
+    checks.push("d.source='feed-asset' AND d.ref=? AND d.kind='feed-entry' AND d.source_id=0");
+    params.push(filters.asset);
+  }
   if (filters.since !== undefined) { checks.push('h.event_at>=?'); params.push(filters.since); }
   if (filters.until !== undefined) { checks.push('h.event_at<=?'); params.push(filters.until); }
   const types = [filters.type ?? []].flat();
@@ -86,21 +94,24 @@ function selected(db: Database, options: FeedIndexOptions, limit: number, ranks:
       params.push(dimension,dimension,JSON.stringify(options.matchingScopes[dimension]));
     }
   }
-  let query = `SELECT ${columns}${attentionColumn(options.kind)} FROM ${from} WHERE ${checks.join(' AND ')} ORDER BY h.event_at DESC,h.key DESC`;
+  let query = `SELECT ${columns}${attentionColumn(options.kind)} FROM ${heads} JOIN work_state_entries e ON e.id=h.source_id WHERE ${checks.join(' AND ')} ORDER BY h.event_at DESC,h.key DESC`;
   if (signals) {
     // Sort accepted head metadata. Only materialize and authorize entries
     // as the reader reaches them in this snapshot's effective order.
+    // Pending owner decisions lead the page. Keep the same intent ordering
+    // within that group and within the remaining entries after approval.
+    const attentionBoost = 100 + Math.max(0,...Object.values(signals.requests),...Object.values(signals.focus));
     const rank = `max(coalesce(q.weight,0),coalesce((SELECT max(f.weight) FROM work_feed_scopes s
-      JOIN focus f ON s.scope=f.id WHERE s.kind=h.kind AND s.key=h.key AND s.dimension='focusIds'),0)) + r.attention*100`;
+      JOIN focus f ON s.scope=f.id WHERE s.kind=h.kind AND s.key=h.key AND s.dimension='focusIds'),0)) + r.attention*?`;
     query = `WITH requests(id,weight) AS MATERIALIZED (SELECT key,value FROM json_each(?)),
       focus(id,weight) AS MATERIALIZED (SELECT key,value FROM json_each(?)),
-      eligible AS (SELECT h.kind,h.key,h.writer,h.revision,h.source_id,h.event_at,r.attention,${rank} AS rank FROM work_feed_heads h
+      eligible AS (SELECT h.kind,h.key,h.writer,h.revision,h.source_id,h.event_at,r.attention,${rank} AS rank FROM ${heads}
       JOIN work_feed_attention r ON r.key=h.key LEFT JOIN requests q ON q.id=r.request
       WHERE ${checks.join(' AND ')})
       SELECT * FROM eligible v
       ${before ? 'WHERE (v.rank,v.event_at,v.key)<(?,?,?)' : ''}
       ORDER BY v.rank DESC,v.event_at DESC,v.key DESC`;
-    params.unshift(JSON.stringify(signals.requests),JSON.stringify(signals.focus));
+    params.unshift(JSON.stringify(signals.requests),JSON.stringify(signals.focus),attentionBoost);
     if (before) params.push(before.rank!,before.atEpoch,before.key);
   }
   if (options.candidateLimit !== undefined) {
@@ -117,7 +128,8 @@ function selected(db: Database, options: FeedIndexOptions, limit: number, ranks:
       options.visitCandidate?.(row.key);
       const record = materialize('rank' in row ? {...row,...payload!.get(row.source_id)!} : row);
       if (!authorizeSelection(options,record,row.attention)) continue;
-      if ('rank' in row) ranks.set(row.key,row.rank);
+      if (filters.asset && !feedSources(record).some(ref => ref.kind==='asset' && ref.key===filters.asset)) continue;
+      if ('rank' in row) record.rank = row.rank;
       seenRevision(db,options,record);
       page.push(record);
       if (page.length === limit) break;
@@ -133,8 +145,7 @@ export function listFeedRecords(db: Database, options: FeedIndexOptions): FeedPa
   if (options.rankSignals && options.kind !== 'feed-entry') throw new TypeError('Only entries can be ranked');
   decodeFeedCursor(options.before,!!options.rankSignals);
   return readSnapshot(db, options.deviceId, () => {
-    const ranks = new Map<string,number>();
-    const items = selected(db,options,limit+1,ranks);
+    const items = selected(db,options,limit+1);
     let more = items.length > limit;
     if (options.kind === 'feed-asset') {
       const sharedExists = db.query("SELECT 1 FROM work_feed_heads WHERE kind='feed-asset' AND key=?");
@@ -148,7 +159,7 @@ export function listFeedRecords(db: Database, options: FeedIndexOptions): FeedPa
     }
     const page = items.slice(0,limit);
     const last = page.at(-1);
-    return { items:page,nextCursor:more && last ? encodeFeedCursor(feedRecordTime(last),last.key,ranks.get(last.key)) : null };
+    return { items:page,nextCursor:more && last ? encodeFeedCursor(feedRecordTime(last),last.key,last.rank) : null };
   }, options.kind === 'feed-asset');
 }
 

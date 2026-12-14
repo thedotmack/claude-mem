@@ -28490,6 +28490,9 @@ var asset2 = external_exports.strictObject({
   return v.representation === void 0 && (v.availability !== "failed" || v.failureReason !== void 0);
 });
 var definition = external_exports.strictObject({ id: definitionId, ownerId: identity, instruction: wording(2400), scopes });
+var feedInstructionFields = definition.pick({ instruction: true, scopes: true }).extend({
+  instruction: definition.shape.instruction.refine((s) => !containsPrivateMarker([s]))
+});
 var seen = external_exports.strictObject({ readerId: identity, entryId, seenRevision: revision });
 function isWorkFeedValue(kind, key, value, deleted, writer) {
   if (deleted && value !== null) return false;

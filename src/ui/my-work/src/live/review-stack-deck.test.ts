@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ReviewStackSnapshot } from '../../../../shared/review-stack.ts'
 import { readReviewStack, originalHttps, privateReviewThumbnail, localReviewOriginal } from './review-stack-client.ts'
-import { reviewAreaOptions, reviewDeck, horizontalTravel, milestoneCrossed } from './review-stack-deck.ts'
+import { linkedReviewCard, reviewAreaOptions, reviewDeck, horizontalTravel, milestoneCrossed } from './review-stack-deck.ts'
 import { readReviewManifest, importReviewManifest } from './review-stack-import.ts'
 
 test('only the active card’s exact relative thumbnail path and image revision use the session', () => {
@@ -85,4 +85,12 @@ test('an interrupted manifest keeps receipts and retries the uncertain batch wit
   await importReviewManifest(job, () => {}, noImages, send)
   assert.deepEqual(calls.map(call => call.size), [12, 2, 2]); assert.equal(calls[1].key, calls[2].key); assert.equal(job.added, 14)
   await assert.rejects(readReviewManifest([new File([JSON.stringify({ cards: [{ ...cards[0], imageFile: 'missing.png' }] })], 'cards.json')]), /Select the image missing/)
+})
+
+test('an approval link selects its exact version; a missing or withdrawn card never selects another', () => {
+  const current = card('version-2')
+  const other = card('different')
+  assert.equal(linkedReviewCard([other, current], current.id), current)
+  assert.equal(linkedReviewCard([other], current.id), undefined)
+  assert.equal(linkedReviewCard([{...current, historical: true}, other], current.id), undefined)
 })

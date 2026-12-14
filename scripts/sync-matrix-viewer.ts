@@ -7,6 +7,9 @@ import type { CloudSync } from '../src/services/sync/CloudSync.js';
 import type { SyncClient } from '../src/services/sync/SyncClient.js';
 import { ViewerSyncService } from '../src/services/sync/ViewerSyncService.js';
 import { WorkViewRoutes } from '../src/services/worker/http/routes/WorkViewRoutes.js';
+import { WorkStateRoutes } from '../src/services/worker/http/routes/WorkStateRoutes.js';
+import { LiveFeedOrigin } from '../src/services/work-view/live-feed-origin.js';
+import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { DataRoutes } from '../src/services/worker/http/routes/DataRoutes.js';
 import { PaginationHelper } from '../src/services/worker/PaginationHelper.js';
 import { SSEBroadcaster } from '../src/services/worker/SSEBroadcaster.js';
@@ -106,6 +109,9 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     deviceId: device.deviceId, enabled: true, notify: () => device.cloudSync.notify(), intervalMs: 60_000 });
   const broadcaster = new SSEBroadcaster();
   const invalidation = new MemoryFeedInvalidation(broadcaster); invalidation.start();
+  const settingsPath = join(device.dir, 'settings.json');
+  const principal = () => ({ deviceId: device.deviceId, readerId: owner, workspaceAccount: owner,
+    excludedProjects: SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_EXCLUDED_PROJECTS });
   let routes!: WorkViewRoutes;
   const sync = new ViewerSyncService({ cloud: () => device.cloudSync, pull: () => device.client,
     hasViewers: () => true, refreshMs: 100, onChange: value => {
@@ -113,7 +119,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     } });
   routes = new WorkViewRoutes({ databasePath: device.dbPath, ledgerDir: ledger, reviewPath: join(device.dir, 'reviews.db'),
     settingsPath: join(device.dir, 'settings.json'), setupStatePath: join(device.dir, 'setup.json'),
-    workFeed: {db:device.store.db, principal:() => ({deviceId:device.deviceId,readerId:owner,workspaceAccount:owner}),
+    workFeed: {db:device.store.db, principal, settingsPath,
       notifySeen:() => device.cloudSync.notify(), sharedWritesEnabled:() => true,
       isUpstreamLive:() => !hosted || device.client.isRealtimeCaughtUp()},
     humanCopy: null, autoRefresh: null, focusShares: null, hostedIntent: null, homeProject: 'matrix-view', pollIntervalMs: 1000, getLocalDeviceId: () => device.deviceId,
@@ -140,7 +146,10 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
   });
   routes.setupRoutes(app);
   // Use the production pagination/data route implementations over this exact replica.
-  const manager = { getSessionStore: () => device.store, getCloudSync: () => device.cloudSync };
+  const manager = { getSessionStore: () => device.store, getCloudSync: () => device.cloudSync,
+    liveFeed: hosted ? undefined : new LiveFeedOrigin(device.store.db, principal, () => device.cloudSync.notify()) };
+  if (!hosted) new WorkStateRoutes(manager as ConstructorParameters<typeof WorkStateRoutes>[0],
+    join(device.dir, 'work-state-write-guard.json')).setupRoutes(app);
   const sessions = { getActiveSessionCount: () => 0 };
   new DataRoutes(new PaginationHelper(manager as any), manager as any, sessions as any, broadcaster, {} as any, Date.now()).setupRoutes(app);
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));

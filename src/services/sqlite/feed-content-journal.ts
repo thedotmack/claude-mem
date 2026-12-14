@@ -4,6 +4,15 @@ import type { Database } from 'bun:sqlite';
 // Replay materializes the current authorized head. No payload, path,
 // filename, evidence text or bytes are copied into the replay journal.
 export function installFeedContentJournal(db: Database): void {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_content_asset_reviewer'").get()) return;
+  installContentTables(db);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS work_feed_content_asset_reviewer AFTER UPDATE OF reviewer ON work_feed_delivery_reviews
+    BEGIN
+      INSERT INTO work_feed_content_journal(kind,key) VALUES('feed-asset',NEW.asset);
+    END;`);
+}
+
+function installContentTables(db: Database): void {
   if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_content_epoch'").get()) return;
   db.transaction(() => {
     if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_content_epoch'").get()) return;

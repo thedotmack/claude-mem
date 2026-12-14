@@ -12,10 +12,11 @@
  * retain their legacy HTTP fallback. A separate Feed scenario exercises authenticated hub sockets.
  */
 
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { SessionStore } from '../src/services/sqlite/SessionStore.js';
+import { writeJsonFileAtomic } from '../src/shared/atomic-json.js';
 import { CloudSync } from '../src/services/sync/CloudSync.js';
 import {
   assertCanonicalDecimal,
@@ -30,8 +31,7 @@ import { SyncClient } from '../src/services/sync/SyncClient.js';
 import { emitRemapProject } from '../src/services/sync/remap-outbox.js';
 import { openMatrixViewer, runViewerBrowsers, type MatrixViewer } from './sync-matrix-viewer.js';
 import { workFeedEntryId } from '../src/services/work-view/shared-records.mjs';
-import { publishSharedRecords } from '../src/services/work-view/shared-record-store.mjs';
-import { isSharedProjectionValue } from '../src/services/work-view/shared-projection.mjs';
+import { SharedLedgerAdapter } from '../src/services/work-view/shared-ledger-adapter.mjs';
 import { groupIdFor } from '../src/services/work-view/request-groups.mjs';
 import { focusAreaRowFields, placementRowFields } from '../src/services/work-view/my-focus.mjs';
 import { upsertToolUse } from '../src/services/sqlite/tool-uses.js';
@@ -726,8 +726,8 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
     check(second.id !== feedObservation.id, 'browser update uses a distinct memory entity');
 
     // Exercise the Feed transport separately from the polling-only compatibility
-    // scenario. The origin publishes fixture rows; both browsers observe their
-    // own worker. No overview refresh, subscriber notification or replica pull.
+    // scenario. An ordinary agent write authors the first entry. Both browsers
+    // observe it before the fixture writes any subsequent revision.
     for (const device of [a, c]) {
       device.client.stop();
       device.client = createClient(device, true, true);
@@ -742,26 +742,35 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
       await browserWait(page, 'window.matrixFeedLive === true', 'content subscription ready');
     }
     const project = 'matrix-feed';
+    const cwd = join(a.dir, project);
+    mkdirSync(cwd, { recursive: true });
+    const workState = await local.request('/api/work-state/entries', {cwd, list:'tasks',
+      fields:{task:'Review the launch report', status:'blocked'}});
+    check(workState.ok && (await workState.text()).includes('Saved to'), 'origin agent saved its work list');
+    for (const [, page] of pairs) {
+      await browserWait(page, 'document.body.textContent.includes("The recorded status is blocked.")',
+        'ordinary origin commit pushed authored content without a test flush');
+    }
+
+    // A known stable ID lets the oracle compare enrichment and per-reader
+    // position on both replicas across a native EventSource reconnect.
     const task = a.store.appendWorkStateEntry({ project, listName: 'tasks', fields: { task: 'Review this report' } });
     const request = { kind: 'work-state', device: a.deviceId, row: String(task) };
     const cause = 'matrix.commit';
     const id = workFeedEntryId(a.deviceId, cause, 'general');
-    const publish = (body: string) => publishSharedRecords(a.store.db, {
-      deviceId: a.deviceId, project, validateValue: isSharedProjectionValue,
-      updates: [{ kind: 'feed-entry', key: id, value: {
+    const author = new SharedLedgerAdapter(a.store.db, {directory:join(a.dir,'work-view'), deviceId:a.deviceId,
+      project, notify:() => a.cloudSync.notify()});
+    const publish = (body: string) => author.publish([{ kind: 'feed-entry', key: id, value: {
         id, originDeviceId: a.deviceId, cause, purpose: 'general', createdAt: 100, headline: 'Report ready', body,
         request, evidence: [request], assetIds: [],
         scopes: { projectIds: [project], agentIds: [], personIds: [], focusIds: [], instructionIds: [] },
-      } }],
-    });
+      } }]);
     publish('The first report passed inspection.');
-    await drainDevice(a);
     for (const [, page] of pairs) {
       await browserWait(page, 'document.body.textContent.includes("The first report passed inspection.")', 'committed content arrived');
     }
     for (const [viewer] of pairs) viewer.disconnectFeed();
     publish('The revised report passed inspection.');
-    await drainDevice(a);
     for (const [viewer, page] of pairs) {
       await browserWait(page, 'document.body.textContent.includes("The revised report passed inspection.")', 'browser recovered committed revision');
       check(viewer.feedReads.some(read => read.path === '/events' && read.after), 'native EventSource reconnected with Last-Event-ID');
@@ -780,7 +789,28 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
         'native stream reopened with its original owner binding');
     }
     const trace = pairs.map(([viewer]) => viewer.feedReads.map(read => ({ path: read.path, replay: !!read.after })));
-    console.log('  FEED_PUSH_TRACE', JSON.stringify(trace));
+    const reads = () => pairs.map(([viewer]) => viewer.feedReads.length);
+    const pulls = () => [a.gate.pullRequests, c.gate.pullRequests];
+    const idleReads = reads(), idlePulls = pulls();
+    const browserReads = () => Promise.all(pairs.map(([, page]) => page.evaluate('window.matrixFeedReads')));
+    const idleBrowserReads = await browserReads();
+    await Bun.sleep(61_000);
+    check(JSON.stringify(reads()) === JSON.stringify(idleReads), 'zero idle viewer work reads over two former poll periods');
+    check(JSON.stringify(await browserReads()) === JSON.stringify(idleBrowserReads), 'neither browser fetched work through another path while idle');
+    check(JSON.stringify(pulls()) === JSON.stringify(idlePulls), 'zero idle pull requests on the socket-bound replicas');
+
+    // A settings-file replacement is how the worker learns a project has
+    // become private. The changed grant invalidates the authorized page.
+    for (const [viewer, page] of pairs) {
+      const settings = join(viewer.device.dir, 'settings.json');
+      const saved = JSON.parse(readFileSync(settings, 'utf8'));
+      writeJsonFileAtomic(settings, {...saved, CLAUDE_MEM_EXCLUDED_PROJECTS:project}, {mode:0o600});
+      await browserWait(page, 'document.getElementById("root").textContent === "[]" && window.matrixFeedLive',
+        'the reauthorized page purged both previous disclosures');
+      const denied = await viewer.request('/api/work-view/feed/entries/'+id);
+      check(denied.status===404 && !(await denied.text()).includes('report passed inspection'), 'revoked detail withholds content');
+    }
+    console.log('  FEED_PUSH_TRACE', JSON.stringify({trace,idleMs:61000,idleWorkReads:0,idleReplicaPulls:0}));
   });
 
   console.log('\nScenario: selected historical recovery and conditional conflict repair');

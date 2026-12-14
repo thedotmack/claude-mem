@@ -1,0 +1,274 @@
+import { expect, it } from 'bun:test';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
+import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
+import { workFeedAssetId, workFeedEntryId } from '../../../src/services/work-view/shared-records.mjs';
+import type { FeedAsset, FeedEntry } from '../../../src/shared/work-feed.js';
+import { createGate, SESSION_COOKIE } from '../../../services/viewer-host/src/gate.js';
+import { signToken } from '../../../services/viewer-host/src/token.js';
+import {
+  chromeExecutablePath, connectToPage, FITS_THE_WINDOW, launchChrome, PAGE_WIDTHS,
+  pageFitsTheWindow, REPOSITORY_ROOT, type DevToolsPage, type OwnedChrome,
+} from '../../helpers/chrome-devtools.ts';
+
+const requested = Boolean(process.env.CI) || process.env.CLAUDE_MEM_BROWSER_TESTS === '1';
+if (requested && !chromeExecutablePath) throw new Error('The installed Feed browser test requires Chromium.');
+const browserTest = requested ? it : it.skip;
+const owner = 'review-owner';
+const device = 'review-laptop';
+const project = 'sales';
+const scopes = {projectIds: [project], personIds: ['jules'], agentIds: ['codex'], focusIds: ['launch'], instructionIds: []};
+const originalAsk = 'Compare the April price tiers before launch.';
+const observationTitle = 'Three pricing changes were verified.';
+const observed = {kind: 'observation', device, row: '8'} as const;
+const ask = {kind: 'prompt', device, row: '7'} as const;
+const at = Date.parse('2026-04-17T12:00:00Z');
+const base = '/api/work-view/feed/';
+
+function seedEvidence(store: SessionStore) {
+  store.db.query(`INSERT INTO sdk_sessions(id,platform_source,content_session_id,memory_session_id,project,
+    cwd,user_prompt,started_at,started_at_epoch) VALUES(1,'codex','sales-session','sales-memory',?,'/work/sales',?,'now',1)`).run(project, originalAsk);
+  store.db.query(`INSERT INTO user_prompts(id,session_db_id,content_session_id,prompt_number,prompt_text,created_at,created_at_epoch)
+    VALUES(7,1,'sales-session',1,?,'now',2)`).run(originalAsk);
+  store.db.query(`INSERT INTO observations(id,memory_session_id,project,type,title,prompt_number,created_at,created_at_epoch)
+    VALUES(8,'sales-memory',?,'feature',?,1,'now',3)`).run(project, observationTitle);
+}
+
+function makeAsset(slot: string, title: string, overrides: Partial<FeedAsset> = {}): FeedAsset {
+  return {id: workFeedAssetId(device, 'pricing-event', slot, '1'), originDeviceId: device, sourceEventId: 'pricing-event',
+    outputSlot: slot, version: '1', title, assetType: 'spreadsheet', eventAt: at, availability: 'origin-only',
+    provenance: [observed], inspectionRefs: [], scopes, ...overrides};
+}
+
+async function waitFor(page: DevToolsPage, condition: string) {
+  const end = Date.now() + 8000;
+  do {
+    if (await page.evaluate(condition)) return;
+    await Bun.sleep(30);
+  } while (Date.now() < end);
+  throw new Error('Feed browser condition timed out: ' + condition + '\n' + await page.evaluate('document.body.innerText'));
+}
+
+function shows(page: DevToolsPage, selector: string, text: string) {
+  return waitFor(page, `[...document.querySelectorAll(${JSON.stringify(selector)})].some(el => el.innerText.includes(${JSON.stringify(text)}))`);
+}
+
+async function clickText(page: DevToolsPage, selector: string, text: string) {
+  const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el => el.getClientRects().length && el.textContent.trim() === ${JSON.stringify(text)})`;
+  await waitFor(page, 'Boolean(' + target + ')');
+  await page.evaluate(target + '.click()');
+}
+
+async function capture(page: DevToolsPage, name: string) {
+  const directory = process.env.CMEM_FEED_SCREENSHOTS;
+  if (!directory) return;
+  mkdirSync(directory, {recursive: true});
+  const screenshot = await page.send('Page.captureScreenshot', {format: 'png'});
+  writeFileSync(join(directory, name + '.png'), Buffer.from(screenshot.data, 'base64'));
+}
+
+browserTest('the installed Feed shows the decision, updates open versions and finds an unmentioned workbook through the hosted viewer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'installed-feed-'));
+  const databasePath = join(dir, 'memory.sqlite');
+  const store = new SessionStore(databasePath);
+  seedEvidence(store);
+  const baseline = {
+    originDeviceId: device, purpose: 'general' as const, request: ask, evidence: [observed], assetIds: [], scopes,
+    authorId: 'codex',
+  };
+  const decision: FeedEntry = {
+    ...baseline,
+    id: workFeedEntryId(device, 'approval', 'general'), cause: 'approval',
+    headline: 'Price tiers ready for sign-off', body: 'Three price tiers changed in the April release.',
+    ownerAction: {approvalBy: 'jules', text: 'Approve the revised enterprise tier.', evidence: [observed]}, createdAt: at,
+  };
+  const routine: FeedEntry = {...baseline, id: workFeedEntryId(device, 'cleanup', 'general'), cause: 'cleanup',
+    headline: 'Archived superseded notes', body: 'The older catalog notes were archived.', createdAt: at + 1000};
+  const workbook = makeAsset('rates', 'April pricing workbook');
+  const assets = [workbook, makeAsset('notes', 'April pricing notes', {assetType:'document'}),
+    makeAsset('other', 'April support workbook', {scopes: {...scopes, agentIds:['support']}}),
+    makeAsset('march', 'March pricing workbook', {eventAt: Date.parse('2026-03-20T12:00:00Z')})];
+  const putEntry = (value: FeedEntry) => ({kind: 'feed-entry', key: value.id, value});
+  const publish = (updates: Array<{kind: string; key: string; value: unknown}>) =>
+    publishSharedRecords(store.db, {deviceId: device, project, validateValue: isSharedProjectionValue, updates});
+  let upstreamLive = true;
+  const signalListeners = new Set<() => void>();
+  const routes = new WorkViewRoutes({databasePath, reviewPath: join(dir,'review.json'), setupStatePath: join(dir,'setup.json'),
+    ledgerDir: null, humanCopy: null, autoRefresh: null, focusShares: null, workFeed: {
+      db: store.db, principal: () => ({deviceId: device, readerId: owner, workspaceAccount: owner, excludedProjects: ''}),
+      sharedWritesEnabled: () => true, notifySeen() {}, isUpstreamLive: () => upstreamLive,
+      onUpstreamLiveChange(listener) { signalListeners.add(listener); return () => signalListeners.delete(listener); },
+    }});
+  const app = express();
+  const reads: string[] = [], seen: unknown[] = [], overview: string[] = [];
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    if (req.method === 'GET' && req.path.startsWith(base) && req.path !== base + 'events') reads.push(req.originalUrl);
+    if (req.method === 'POST' && req.path === base + 'seen') seen.push(req.body);
+    if (['/api/work-view', '/api/work-view/overview', '/api/work-view/events'].includes(req.path)) overview.push(req.path);
+    next();
+  });
+  app.get('/api/work-view/session', (req, res) => res.json({ok: req.get('X-Work-Session') === owner}));
+  const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
+  const html = await Bun.file(join(bundle,'index.html')).text();
+  app.use('/work-view', express.static(bundle));
+  app.get('/', (_req, res) => res.type('html').send(html));
+  app.get('/work', (_req, res) => res.type('html').send(html.replace('<head>', '<head><meta name="cmem-work-owner" content="' + owner + '">')));
+  routes.setupRoutes(app);
+  let server: ReturnType<typeof app.listen> | undefined;
+  let hosted: ReturnType<typeof Bun.serve> | undefined;
+  const browsers: OwnedChrome[] = [];
+  const pages: DevToolsPage[] = [];
+  try {
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+    const secret = 'installed-viewer-fixture-secret-0123456789';
+    const hostedRequests: Request[] = [];
+    const bridge = Bun.serve({hostname:'127.0.0.1', port:0, idleTimeout:0, fetch(request) {
+      if (new URL(request.url).pathname.startsWith(base)) hostedRequests.push(request);
+      return gate(request);
+    }});
+    hosted = bridge;
+    const gate = createGate({secret, ownerUserId:owner, publicOrigin:bridge.url.origin, upstreamOrigin:origin,
+      signInUrl:bridge.url.origin+'/login', posthogFetch:(async () => new Response('{}')) as typeof fetch});
+    const views: Array<{page: DevToolsPage; width: number; name: string}> = [];
+    for (const [name, width, url] of [['desktop', 1366, origin + '/'], ['mobile', 390, bridge.url.origin + '/work']] as const) {
+      const browser = launchChrome('about:blank', {remoteDebugging:true, extraFlags:['--no-proxy-server', '--disable-dev-shm-usage']});
+      browsers.push(browser);
+      const page = await connectToPage(browser, 'about:blank');
+      pages.push(page);
+      await page.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor:1, mobile: name === 'mobile'});
+      if (name === 'mobile') {
+        await page.send('Network.setCookie', {url, name:SESSION_COOKIE, value:signToken(secret, {sub:owner, aud:'session', exp:Math.floor(Date.now()/1000)+300})});
+      }
+      await page.send('Page.navigate', {url});
+      await shows(page, 'main h1', 'Feed');
+      await shows(page, 'main', 'Waiting for your first update');
+      await shows(page, '[role=status][data-live=true]', 'Live');
+      await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=true]').length === 2");
+      expect(await page.evaluate("Array.from(document.querySelectorAll('[aria-label=\"Feed perspectives\"] a'), e => e.textContent.trim())"))
+        .toEqual(['For you','Projects','People','Bots','Focus','Custom']);
+      expect(await page.evaluate("Boolean(document.querySelector('[data-slot=bottom-bar]').getClientRects().length)")).toBe(name === 'mobile');
+      views.push({page, width, name});
+    }
+    const emptyReads = reads.length;
+    upstreamLive = false;
+    signalListeners.forEach(listener => listener());
+    for (const {page} of views) {
+      await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=false]').length === 2");
+      await shows(page, 'main [role=status]', 'disconnected');
+    }
+    upstreamLive = true;
+    signalListeners.forEach(listener => listener());
+    publish([putEntry(routine), putEntry(decision), ...assets.map(value => ({kind:'feed-asset', key:value.id, value}))]);
+    for (const {page, width, name} of views) {
+      await shows(page, '.wf-feature', decision.ownerAction!.text);
+      await shows(page, '.wf-feature', '2 sources');
+      await shows(page, '.wf-row', routine.headline);
+      expect(await page.evaluate("Array.from(document.querySelectorAll('.wf-row strong'), el => el.textContent)")).toEqual([routine.headline]);
+      expect(await page.evaluate("getComputedStyle(document.querySelector('main h1')).fontFamily")).toContain('Geist');
+      await page.evaluate('document.fonts.ready.then(() => true)');
+      expect(pageFitsTheWindow(await page.evaluate(PAGE_WIDTHS), width)).toMatchObject(FITS_THE_WINDOW);
+      await capture(page, name + '-feed');
+    }
+    expect(reads).toHaveLength(emptyReads);
+    for (const {page,name} of views) {
+      await clickText(page,'.wf-feature a','Review update');
+      await shows(page,'blockquote',originalAsk);
+      await shows(page,'dt','Approval requested from');
+      await waitFor(page, "[...document.querySelectorAll('dt')].some(term => term.textContent === 'Reviewed by' && term.nextElementSibling.textContent === 'No reviewer recorded')");
+      await clickText(page,'#sources a','Observation');
+      await shows(page,'.wf-evidence-content',observationTitle);
+      await capture(page,name + '-entry');
+    }
+    const [desktop, phone] = pages;
+    expect(seen).toHaveLength(0);
+    const beforeReview = reads.length;
+    await clickText(desktop,'button','Mark reviewed');
+    await shows(phone,'button[disabled]','Reviewed');
+    expect(seen).toEqual([{entryId:decision.id, revision:'1'}]);
+    publish([putEntry({...decision, body:'A fourth price tier needs approval.'})]);
+    for (const page of pages) {
+      await shows(page, 'main', 'A fourth price tier needs approval.');
+      await shows(page, 'button:enabled', 'Mark reviewed');
+      expect(await page.evaluate("document.querySelector('.wf-evidence-content')")).toBeNull();
+    }
+    expect(reads).toHaveLength(beforeReview);
+    await clickText(phone,'button','Mark reviewed');
+    await shows(desktop,'button[disabled]','Reviewed');
+    expect(seen).toEqual([{entryId:decision.id,revision:'1'},{entryId:decision.id,revision:'2'}]);
+    await clickText(desktop,'#sources a','Observation');
+    await shows(desktop,'.wf-evidence-content',observationTitle);
+    await clickText(phone,'[data-slot=bottom-bar] a','Library');
+    await shows(phone,'.wf-rows',workbook.title);
+    await phone.evaluate(`(() => {
+      const fields = document.querySelector('.wf-filters form').elements;
+      for (const [key,value] of Object.entries({project:'sales',person:'jules',agent:'codex',focus:'launch',type:'spreadsheet',since:'2026-04-01',until:'2026-04-30'})) fields.namedItem(key).value = value;
+    })()`);
+    await clickText(phone,'button','Apply filters');
+    await waitFor(phone, "location.search.includes('wfType=spreadsheet') && document.querySelectorAll('.wf-row').length === 1");
+    await shows(phone,'.wf-row',workbook.title);
+    const query = new URL(reads.findLast(url => url.startsWith(base+'assets?') && url.includes('type=spreadsheet'))!, origin).searchParams;
+    expect(Object.fromEntries(query)).toMatchObject({project:'sales',person:'jules',agent:'codex',focus:'launch',type:'spreadsheet',
+      since:expect.any(String),until:expect.any(String)});
+    await capture(phone, 'mobile-library');
+    await phone.evaluate("document.querySelector('.wf-row').click()");
+    await shows(phone,'h1',workbook.title);
+    await shows(phone,'main','No saved updates mention this asset.');
+    await clickText(phone,'#sources a','Observation');
+    await shows(phone,'.wf-evidence-content',observationTitle);
+    const beforeRevocation = reads.length;
+    store.db.query("UPDATE observations SET title='<private>withdrawn</private>' WHERE id=8").run();
+    for (const page of pages) {
+      await shows(page,'main','This item is unavailable.');
+      expect(await page.evaluate('document.querySelector("main").innerText')).not.toContain(observationTitle);
+      expect(await page.evaluate('document.querySelector("main").innerText')).not.toContain(originalAsk);
+    }
+    expect(reads).toHaveLength(beforeRevocation);
+    await clickText(phone, '[data-slot=bottom-bar] a', 'Feed');
+    await clickText(phone, '[aria-label="Feed perspectives"] a', 'Custom');
+    await clickText(phone, 'button', 'New instruction');
+    const editor = 'textarea[name=instruction]';
+    const saveInstruction = async (words: string) => {
+      await waitFor(phone, 'Boolean(document.querySelector(' + JSON.stringify(editor) + '))');
+      const opened = await phone.evaluate('performance.timeOrigin');
+      await phone.evaluate(`document.querySelector(${JSON.stringify(editor)}).value = ${JSON.stringify(words)}`);
+      await clickText(phone, 'button', 'Save instruction');
+      await waitFor(phone, 'performance.timeOrigin !== ' + opened);
+      await shows(phone, '.wf-definition a', words);
+    };
+    await saveInstruction('Track new pricing decisions.');
+    const instruction = await phone.evaluate("new URL(location.href).searchParams.get('wfInstruction')");
+    expect(instruction).toMatch(/^definition_[a-f0-9]{64}$/);
+    await clickText(phone, 'button', 'Edit instruction');
+    await saveInstruction('Track confirmed pricing decisions.');
+    expect(await phone.evaluate("new URL(location.href).searchParams.get('wfInstruction')")).toBe(instruction);
+    await clickText(phone, 'button', 'Edit instruction');
+    await clickText(phone, 'button', 'Delete instruction');
+    await clickText(phone, 'button', 'Confirm delete');
+    await shows(phone, 'main', 'No ongoing instructions yet.');
+    expect(overview).toEqual([]);
+    const hostedSeen = hostedRequests.find(r => new URL(r.url).pathname === base + 'seen');
+    expect(hostedSeen?.headers.get('x-work-session')).toBe(owner);
+    expect(hostedRequests.some(r => new URL(r.url).searchParams.get('session') === owner)).toBe(true);
+  } finally {
+    pages.forEach(page => page.close());
+    await Promise.all(browsers.map(browser => browser.close()));
+    await hosted?.stop(true);
+    routes.close();
+    if (server?.listening) {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server!.close(() => resolve()));
+    }
+    store.close();
+    rmSync(dir, {recursive:true, force:true});
+  }
+}, 90_000);

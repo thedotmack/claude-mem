@@ -27,6 +27,12 @@ export function reviewAreaOptions(cards: ReviewStackCard[]) {
   return options
 }
 
+/** A Feed approval link identifies one current immutable card. Historical cards
+ * remain in review history and cannot turn a replacement file into the target. */
+export function linkedReviewCard(cards: ReviewStackCard[], id: string) {
+  return cards.find(card => card.id === id && !card.historical)
+}
+
 /** Browse includes the whole area. A Work pass may revisit the skips that existed when the pass began. */
 export function reviewDeck(snapshot: ReviewStackSnapshot, focus: string, revisit: ReadonlySet<string>) {
   const areaKey = reviewStackFocusKey(focus)

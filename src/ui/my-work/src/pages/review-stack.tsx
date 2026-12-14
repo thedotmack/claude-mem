@@ -6,13 +6,15 @@ import { ReviewCard } from '@/components/review-stack-card'
 import { ReviewHistory } from '@/components/review-stack-history'
 import { ImportReviewCards } from '@/components/review-stack-import'
 import { useI18n, interpolate } from '@/lib/i18n'
-import { milestoneCrossed, reviewAreaOptions, reviewDeck, XP_PER_SEEN } from '@/live/review-stack-deck'
+import { linkedReviewCard, milestoneCrossed, reviewAreaOptions, reviewDeck, XP_PER_SEEN } from '@/live/review-stack-deck'
 import { useReviewStack } from '@/live/use-review-stack'
 import { REVIEW_STACK_MODES, REVIEW_STACK_MODE_LABELS, type ReviewStackAction, type ReviewStackCard, type ReviewStackVerdict, type ReviewStackMode } from '../../../../shared/review-stack.ts'
 import './review-stack.css'
 
 export default function ReviewStack() {
   const { t } = useI18n()
+  const url = new URL(window.location.href)
+  const linkedId = url.searchParams.get('card')
   const [mode, setMode] = useState<ReviewStackMode>('work')
   const [focus, setFocus] = useState('')
   const [browseId, setBrowseId] = useState('')
@@ -27,7 +29,7 @@ export default function ReviewStack() {
   const [noteCard, setNoteCard] = useState<ReviewStackCard | null>(null)
   const [note, setNote] = useState('')
   const [cardBusy, setCardBusy] = useState(false)
-  const { snapshot, saving, stale, error, refresh, write } = useReviewStack(cardBusy || showImport || !!noteCard)
+  const { snapshot, saving, stale, error, refresh, write } = useReviewStack(!linkedId && (cardBusy || showImport || !!noteCard))
   useEffect(() => () => clearTimeout(guideTimer.current), [])
 
   if (!snapshot) return <section className="rounded-xl border bg-card p-5" aria-busy={!error}>
@@ -39,7 +41,7 @@ export default function ReviewStack() {
   const area = areas.has(focus) ? focus : ''
   const deck = reviewDeck(snapshot, area, revisit)
   const browseIndex = Math.max(0, deck.cards.findIndex(card => card.id === browseId))
-  const current = mode === 'work' ? deck.pending[0] : deck.cards[browseIndex]
+  const current = linkedId !== null ? linkedReviewCard(snapshot.cards, linkedId) : mode === 'work' ? deck.pending[0] : deck.cards[browseIndex]
   const bookmark = current && deck.bookmarks.get(current.id)
   const totalSeen = snapshot.reviews.filter(review => review.action === 'seen').length
   const disabled = saving || stale
@@ -94,6 +96,20 @@ export default function ReviewStack() {
     if (current) void apply({ action: 'bookmark', cardId: current.id, saved: !bookmark?.saved, revision: bookmark?.revision ?? 0 })
   }
 
+  if (linkedId !== null) {
+    url.searchParams.delete('card')
+    return <section className="review-stack space-y-4" aria-label={t('Review Stack')}>
+      <a className="text-sm font-medium text-primary underline" href={url.href}>{t('Browse all cards')}</a>
+      {current ? <>
+        <ReviewCard key={current.id} card={current} mode="browse" disabled={disabled} onInteraction={setCardBusy}
+          onSeen={() => {}} onGroup={() => {}} onBrowse={() => {}}>
+          {current.canApprove && deck.reviews.get(current.id)?.action !== 'approve' &&
+            <Button disabled={disabled} onClick={() => advance('approve')}>{t('Approve this version')}</Button>}
+        </ReviewCard>
+        <p role="status">{error || notice || (deck.reviews.get(current.id)?.action === 'approve' ? t('Approved this version.') : '')}</p>
+      </> : <p role="status">This review card is unavailable.</p>}
+    </section>
+  }
   return <section className="review-stack space-y-4" aria-label={t('Review Stack')}>
     <div className="stack-toolbar">
       <div className="stack-modes" role="group" aria-label={t('Review mode')}>

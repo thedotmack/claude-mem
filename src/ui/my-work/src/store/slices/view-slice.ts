@@ -12,7 +12,7 @@ import { isThemeChoice, savedThemeChoice, saveThemeChoice, type ThemeChoice } fr
 import { requestsAreaChoices, type RequestsArea } from '../../live/requests-areas.ts'
 import { resolveFocusAreaId } from '../../live/to-focus-model.ts'
 import { usageReport } from '../../live/usage.ts'
-import { WORK_VIEW_SECTIONS } from '../../../../../shared/work-view-pages.ts'
+import { isFeedPage, WORK_VIEW_SECTIONS } from '../../../../../shared/work-view-pages.ts'
 import type { MyWorkPlaceId } from '../../../../app-places.ts'
 import type { SliceCreator } from '../create-store.ts'
 import type { OpenRequest, Page, ScrollTarget, Section, StoreEnvironment, ViewSlice, ViewState } from '../store-types.ts'
@@ -184,7 +184,8 @@ const PAGE_TOP: ScrollTarget = { to: 'top' }
 export function readRoute(url: URL): Route {
   const view = url.searchParams.get('view') as Section | null
   const oldAnchorPage = !view && !url.searchParams.get('focus') ? OLD_HOME_ANCHOR_PAGES[url.hash] ?? null : null
-  const section = view && WORK_VIEW_SECTIONS.includes(view) ? view : oldAnchorPage ?? 'work'
+  const legacyHome = url.searchParams.get('source') === 'sample' || url.searchParams.has('request') || url.searchParams.has('focus')
+  const section = view && WORK_VIEW_SECTIONS.includes(view) ? view : oldAnchorPage ?? (legacyHome ? 'work' : 'feed')
   const focusChoice = section === 'work' ? url.searchParams.get('focus') || null : null
   const theme = url.searchParams.get('theme')
   const by = url.searchParams.get('by')
@@ -193,7 +194,7 @@ export function readRoute(url: URL): Route {
   const tab = url.searchParams.get('tab')
   const part = url.searchParams.get('part')
   const session = url.searchParams.get('session')
-  const requestId = url.searchParams.get('request') || null
+  const requestId = isFeedPage(section) ? null : url.searchParams.get('request') || null
   return {
     page: url.searchParams.get('setup') === '1' ? 'setup' : 'app',
     section,
@@ -222,7 +223,12 @@ export function readRoute(url: URL): Route {
 export function writeRoute(url: URL, view: RoutePlace): URL {
   const next = new URL(url)
   const set = (name: string, value: string | null) => { if (value) next.searchParams.set(name, value); else next.searchParams.delete(name) }
-  set('view', view.section === 'work' ? null : view.section)
+  const sample = url.searchParams.get('source') === 'sample'
+  const implicitWork = view.section === 'work' && (sample || view.focusChoice !== null || view.openRequest !== null)
+  set('view', implicitWork || (view.section === 'feed' && !sample) ? null : view.section)
+  for (const key of [...next.searchParams.keys()]) {
+    if (key === 'entry' || key === 'asset' || key.startsWith('wf')) next.searchParams.delete(key)
+  }
   set('focus', view.section === 'work' ? view.focusChoice : null)
   const requests = requestsDetailsShown(view.section, view.focusChoice, view)
   set('status', requests.requestsStatus)
@@ -249,6 +255,8 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
  * there. Suggested and Past focus are Focus areas' tabs, and Build story is reached from Past focus (design pass Phase 7).
  */
 const PLACE_OF_SECTION: Record<Section, MyWorkPlaceId | null> = {
+  feed: 'feed',
+  library: 'library',
   work: 'work',
   focus: 'focus',
   suggested: 'focus',
@@ -491,10 +499,11 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
     finishSetup: () => {
       const url = new URL(environment.href())
       url.searchParams.delete('setup')
-      environment.writeUrl(url, true)
+      const section = url.searchParams.get('source') === 'sample' ? 'work' : 'feed'
+      environment.writeUrl(writeRoute(url, { section, ...NO_PAGE_DETAILS, ...NO_OPEN_REQUEST }), true)
       environment.scrollToTop()
-      if (environment.reportsUsage) environment.sendUsage(usageReport('work', 'setup'))
-      set((state) => { state.view.page = 'app'; state.view.section = 'work' })
+      if (environment.reportsUsage) environment.sendUsage(usageReport(section, 'setup'))
+      set((state) => { Object.assign(state.view, { page: 'app', section, ...NO_PAGE_DETAILS, ...NO_OPEN_REQUEST }) })
     },
 
     // One count for the page the viewer opened on. StrictMode runs effects twice in development; the flag keeps

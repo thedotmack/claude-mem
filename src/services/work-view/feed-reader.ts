@@ -1,3 +1,5 @@
+import { feedSources } from './feed-index-query.js';
+export { feedSources } from './feed-index-query.js';
 import { libraryPromptCoversEvent } from './library-prompt-grant.js';
 import type { Database } from 'bun:sqlite';
 import { FEED_ROW_EVIDENCE_KINDS, type FeedEvidenceRef } from '../../shared/work-feed.js';
@@ -13,25 +15,14 @@ import { getLegacyLibraryRecord, canReadLegacyLibrarySource, type LibrarySource 
 import { MY_RULES_LIST } from './my-rules.mjs';
 import { resolveEvidenceRef, stableEvidenceRef } from './shared-projection.mjs';
 import { isSharedWorkList, sharedValueHash } from './shared-records.mjs';
-import { isFeedEvidenceRef } from './work-feed-schema.js';
+import { containsPrivateMarker } from './inspection-privacy.js';
+import { isFeedEvidenceRef, safeDisclosure } from './work-feed-schema.js';
 
 export interface FeedPrincipal {
   deviceId: string;
   readerId: string;
   workspaceAccount?: string;
   excludedProjects?: string;
-}
-
-export function feedSources(record: FeedIndexRecord): FeedEvidenceRef[] {
-  let refs: FeedEvidenceRef[] = [];
-  if (record.kind === 'feed-entry') {
-    const e = record.value;
-    refs = [e.request, ...e.evidence, ...(e.ownerAction?.evidence ?? []),
-      ...(e.continuation ? [e.continuation] : []), ...e.assetIds.map(key => ({kind:'asset' as const,key}))];
-  } else if (record.kind === 'feed-asset') {
-    refs = [...record.value.provenance, ...record.value.inspectionRefs];
-  }
-  return [...new Map(refs.map(r => [canonicalJson(r),r])).values()];
 }
 
 const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -86,6 +77,21 @@ export class WorkFeedReader {
     if (previous.kind==='feed-entry' && previous.value.ownerAction) return current;
     if (previous.kind==='feed-asset' && previous.value.inspection) return current;
     return previous;
+  }
+
+  originalAsk(record:FeedIndexRecord):string|undefined {
+    if (record.kind!=='feed-entry') return;
+    const request=record.value.request;
+    if (request.kind!=='prompt' && request.kind!=='session' && request.kind!=='group') return;
+    const value=this.evidence(request);
+    if (!object(value)) return;
+    const group=object(value.group) ? value.group : undefined;
+    const ask=group && object(group.anchorAsk) ? group.anchorAsk : undefined;
+    if (request.kind==='group' && ask?.source==='session-summary-request') return;
+    const words=request.kind==='prompt' ? value.prompt_text : request.kind==='session' ? value.user_prompt : ask?.text;
+    if (typeof words!=='string' || !words.trim() || !safeDisclosure(words) || containsPrivateMarker([words])) return;
+    const text=words.trim();
+    return text.length>600 ? text.slice(0,599)+'…' : text;
   }
 
   /** Older evidence links carry a replica-local row ID. Resolve it under the same
