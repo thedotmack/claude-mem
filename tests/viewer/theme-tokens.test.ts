@@ -31,4 +31,18 @@ describe('viewer theme tokens', () => {
     const missing = [...read].filter(token => !(token in lightTheme) || !(token in darkTheme));
     expect(missing).toEqual([]);
   });
+
+  it('declares color-scheme for light, dark, and system-dark fallback and styles native selects consistently', () => {
+    const ruleBody = (opener: string) => {
+      const start = viewerTemplate.indexOf(opener);
+      expect(start).toBeGreaterThan(-1);
+      return viewerTemplate.slice(start + opener.length, viewerTemplate.indexOf('}', start));
+    };
+    expect(ruleBody('[data-theme="light"] {')).toContain('color-scheme: light;');
+    expect(ruleBody('[data-theme="dark"] {')).toContain('color-scheme: dark;');
+    expect(ruleBody(':root:not([data-theme]) {')).toContain('color-scheme: dark;');
+    expect(viewerTemplate).toContain('.mem-select {');
+    expect(viewerTemplate).toContain('appearance: none;');
+    expect(viewerTemplate).toContain('background-image: var(--select-chevron);');
+  });
 });
