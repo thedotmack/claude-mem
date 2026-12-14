@@ -153,8 +153,8 @@ describe('worker-logs', () => {
     try {
       expect(await waitFor(() => output.includes('old line 1'), 5000)).toBe(true);
 
-      // Same tick, so no poll can land between the rename and the recreate:
-      // the follower's next stat sees a new file of exactly the old offset's
+      // Same tick, so the directory event may arrive after both operations:
+      // the follower's next read sees a new file of exactly the old offset's
       // size. 'new line A\n' is byte-for-byte as long as 'old line 1\n'.
       renameSync(logPath, `${logPath}.1`);
       writeFileSync(logPath, 'new line A\n');
