@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { externalWorkCommitSignalPath } from '../../src/services/work-view/external-commit-signal.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import {
   buildRecoverySourceKey,
+  createWorkStateRecoverySchema,
   computePayloadDigest,
   WorkStateRecoveryStore,
 } from '../../src/services/recovery/recovery-store.js';
@@ -78,6 +80,29 @@ describe('WorkStateRecoveryStore', () => {
     } finally {
       store.close();
     }
+  });
+
+  test('signals only committed new recoveries, never a rejected or duplicate receipt', () => {
+    const store = createTestStore();
+    const signal = externalWorkCommitSignalPath(store.db.filename);
+    const recovery = new WorkStateRecoveryStore(store);
+    const fields = { task: 'recover-me', status: 'todo' };
+    const input = { sourceKey: 'wake-1', source: 'opencode', sessionId: 'session',
+      messageId: 'message', payloadDigest: computePayloadDigest('demo', 'sprint', fields),
+      project: 'demo', projects: ['demo'], listName: 'sprint', fields, createdAtEpoch: 1700000000000 };
+    try {
+      createWorkStateRecoverySchema(store.db);
+      store.db.run(`CREATE TRIGGER fail_recovery BEFORE INSERT ON work_state_recovery_receipts
+        BEGIN SELECT RAISE(ABORT, 'rejected'); END`);
+      expect(() => recovery.commitRecoveredEntry(input)).toThrow('rejected');
+      expect(existsSync(signal)).toBe(false);
+      store.db.run('DROP TRIGGER fail_recovery');
+      expect(recovery.commitRecoveredEntry(input).status).toBe('applied');
+      const first = readFileSync(signal, 'utf8');
+      expect(first).toMatch(/^[0-9a-f-]{36}$/);
+      expect(recovery.commitRecoveredEntry(input).status).toBe('already_recovered');
+      expect(readFileSync(signal, 'utf8')).toBe(first);
+    } finally { store.close(); }
   });
 
   test('refuses_digest_mismatch_without_overwriting', () => {

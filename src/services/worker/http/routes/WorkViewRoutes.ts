@@ -39,6 +39,7 @@ import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
 import { FocusSharePublisher } from '../../../work-view/focus-share-publisher.js';
+import { externalWorkCommitSignalPath } from '../../../work-view/external-commit-signal.js';
 import { SharedLedgerFileWatch } from '../../../work-view/SharedLedgerFileWatch.js';
 import { isSharedLedgerInputFile } from '../../../work-view/shared-ledger-adapter.mjs';
 import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
@@ -757,7 +758,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       // A device-local human review also changes the published status. Older
       // writers may update the separate sidecar without emitting a context event.
       const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal'];
-      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', ...reviewFiles]) {
+      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', externalWorkCommitSignalPath(this.databasePath), ...reviewFiles]) {
         const absolute = resolve(path);
         const directory = dirname(absolute);
         const names = namesByDirectory.get(directory) ?? new Set<string>();

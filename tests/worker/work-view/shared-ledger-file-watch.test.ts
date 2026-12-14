@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync, renameSync, type FSWatcher } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, renameSync, readFileSync, existsSync, type FSWatcher } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDir } from '../../helpers/temp-dir.js';
+import { externalWorkCommitSignalPath } from '../../../src/services/work-view/external-commit-signal.js';
 import { SharedLedgerFileWatch } from '../../../src/services/work-view/SharedLedgerFileWatch.js';
 
 const disposals: Array<() => void | Promise<void>> = [];
@@ -111,3 +112,55 @@ test('a parent directory metadata change does not wake unchanged ledger inputs',
   expect(parentChanged('work-view')).toBe(true);
   expect(subscriptions.get('ledger')!.watcher).not.toBe(original);
 });
+
+
+test('receives two external commit signals while the writer keeps SQLite open, independently of WAL events', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'external-commit-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const dbPath = join(root, 'source.db');
+  const markerName = 'source.db.work-view-commit';
+  expect(externalWorkCommitSignalPath(dbPath)).toBe(join(root, markerName));
+  let wake: (() => void) | undefined;
+  const markerPath = join(root, markerName);
+  let lastMarker: string | undefined;
+  const watcher = new SharedLedgerFileWatch(root, () => {
+    if (!existsSync(markerPath)) return;
+    const current = readFileSync(markerPath, 'utf8');
+    if (current === lastMarker) return;
+    lastMarker = current;
+    wake?.();
+  }, name => name === markerName, false, [markerName]);
+  disposals.push(() => watcher.close());
+  watcher.refresh();
+  const child = Bun.spawn([process.execPath, '-e', `
+    import { Database } from 'bun:sqlite';
+    import { signalExternalWorkCommit } from './src/services/work-view/external-commit-signal.ts';
+    import { createInterface } from 'node:readline';
+    const db = new Database(process.argv[1]);
+    db.exec('PRAGMA journal_mode=WAL; CREATE TABLE work (value INTEGER)');
+    for await (const line of createInterface({input: process.stdin})) {
+      db.query('INSERT INTO work VALUES (?)').run(Number(line));
+      signalExternalWorkCommit(db);
+      console.log('committed');
+    }
+    db.close();
+  `, dbPath], { stdin: 'pipe', stdout: 'ignore', stderr: 'inherit' });
+  try {
+    // The watcher accepts the marker only; writes to DB, WAL, or SHM cannot
+    // satisfy these promises. Both commits occur before the child exits.
+    for (const value of [1, 2]) {
+      let timeout: ReturnType<typeof setTimeout>;
+      const seen = new Promise<void>(resolve => { wake = resolve; });
+      const deadline = new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Missing explicit commit wake: ' + value)), 6500);
+      });
+      try {
+        child.stdin.write(String(value) + '\n');
+        child.stdin.flush();
+        await Promise.race([seen, deadline]);
+      } finally { clearTimeout(timeout!); wake = undefined; }
+      expect(lastMarker).toMatch(/^[0-9a-f-]{36}$/);
+      await Bun.sleep(250);
+    }
+  } finally { child.stdin.end(); await child.exited; }
+}, 20000);

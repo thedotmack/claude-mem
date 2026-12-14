@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { externalWorkCommitSignalPath } from '../../../src/services/work-view/external-commit-signal.js';
 import { HistoryReplayStore } from '../../../src/services/history-import/store.js';
 import { VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 
@@ -75,6 +76,32 @@ describe('historical observation storage', () => {
       expect(seen).toEqual(first.ids);
     } finally {
       local.close();
+    }
+  });
+
+  it('signals only a new durable observation commit to other processes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'history-wake-'));
+    const path = join(dir, 'history.db');
+    const writer = new SessionStore(path);
+    const history = new HistoryReplayStore(writer);
+    const signal = externalWorkCommitSignalPath(path);
+    try {
+      writer.db.run(`CREATE TRIGGER fail_receipt BEFORE INSERT ON history_replay_receipts
+        BEGIN SELECT RAISE(ABORT, 'rejected'); END`);
+      expect(() => history.commit(source(1000), [result], 'local-model')).toThrow('rejected');
+      expect(existsSync(signal)).toBe(false);
+      writer.db.run('DROP TRIGGER fail_receipt');
+      history.commit(source(1000), [result], 'local-model');
+      const first = readFileSync(signal, 'utf8');
+      expect(first).toMatch(/^[0-9a-f-]{36}$/);
+      history.commit(source(1000), [result], 'local-model');
+      history.commit(source(2000), [], 'local-model');
+      expect(readFileSync(signal, 'utf8')).toBe(first);
+      history.commit(source(3000), [result], 'local-model');
+      expect(readFileSync(signal, 'utf8')).not.toBe(first);
+    } finally {
+      writer.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

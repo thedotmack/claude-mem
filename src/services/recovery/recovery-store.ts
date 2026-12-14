@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
+import { signalExternalWorkCommit } from '../work-view/external-commit-signal.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import type { WorkStateFields } from '../sqlite/work-state.js';
 
@@ -127,7 +128,7 @@ export class WorkStateRecoveryStore {
     entryId: number | null;
   } {
     this.ensureSchema();
-    return this.store.db.transaction(() => {
+    const result = this.store.db.transaction(() => {
       const existing = this.checkExisting(
         input.sourceKey,
         input.payloadDigest,
@@ -173,5 +174,7 @@ export class WorkStateRecoveryStore {
 
       return { status: 'applied' as const, entryId };
     }).immediate();
+    if (result.status === 'applied') signalExternalWorkCommit(this.store.db);
+    return result;
   }
 }
