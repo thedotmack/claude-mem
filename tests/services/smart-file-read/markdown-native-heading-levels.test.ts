@@ -1,4 +1,4 @@
-import { describe, expect } from 'bun:test';
+import { describe, expect, test as bunTest } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,7 +52,7 @@ describe('native Markdown heading markers', () => {
     }
   }, 120000);
 
-  test('formatFoldedView keeps heading-level parity for pre-heading, same-line, and unsorted symbols', () => {
+  bunTest('formatFoldedView keeps heading-level parity for pre-heading, same-line, and unsorted symbols', () => {
     const sorted = formatFoldedView({
       filePath: 'guide.md',
       language: 'markdown',
