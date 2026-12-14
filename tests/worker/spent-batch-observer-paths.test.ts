@@ -3,7 +3,6 @@ import { rmSync } from 'fs';
 import { join } from 'path';
 import { installScriptedClaudeSdk, type FakeSdk } from '../fixtures/worker/scripted-claude-sdk.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
-import type { ActiveSession } from '../../src/services/worker-types.js';
 
 // What happens after a batch has used both of its paid sends, through the real
 // routes, runner, providers and buffer. Only the Claude SDK and fetch are faked.
@@ -31,7 +30,7 @@ const ENV_KEYS = ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAU
   'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER', 'CLAUDE_MEM_TIER_ROUTING_ENABLED', 'CLAUDE_MEM_OBSERVE_BARE_PROMPTS'] as const;
 
 let savedEnv: Record<string, string | undefined>;
-let liveSessions: ActiveSession[];
+let endLiveSessions: Array<() => Promise<void>>;
 let nextSessionId = 8100;
 const realFetch = globalThis.fetch;
 
@@ -41,14 +40,17 @@ beforeEach(() => {
   process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
   process.env.CLAUDE_MEM_TIER_ROUTING_ENABLED = 'false';
   sdkFixture.currentSdk = null;
-  liveSessions = [];
+  endLiveSessions = [];
   resetQuotaCooldownsForTesting();
   resetDependencyStatusesForTesting();
   resetQuotaFallbackStateForTesting();
 });
 
-afterEach(() => {
-  for (const session of liveSessions) session.abortController.abort();
+afterEach(async () => {
+  // Delete, not just abort: a session between two generations has nothing to
+  // abort, and its resume timer would start a query inside the next test and
+  // take over sdkFixture.currentSdk.
+  for (const endSession of endLiveSessions) await endSession();
   globalThis.fetch = realFetch;
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -81,7 +83,7 @@ function build() {
   } as never;
   const sessionManager = new SessionManager(dbManager);
   const session = sessionManager.initializeSession(sessionDbId, 'go', 1);
-  liveSessions.push(session);
+  endLiveSessions.push(() => sessionManager.deleteSession(sessionDbId));
   const routes = new SessionRoutes(
     sessionManager, dbManager,
     new ClaudeProvider(dbManager, sessionManager) as never,
@@ -104,11 +106,15 @@ function build() {
       });
       await routes.ensureGeneratorRunning(sessionDbId, 'observation');
     },
+    /** The start a transport resume asks for: buffered work only, no new event. */
+    resume: () => routes.ensureGeneratorRunning(sessionDbId, 'transport-resume'),
   };
 }
 
 async function until(predicate: () => boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 5_000;
+  // Under bun's 5 s test limit, so a stuck wait names itself and the test's
+  // finally stops its responder before the next test starts.
+  const deadline = Date.now() + 4_000;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for: ${label}`);
     await new Promise(resolve => setTimeout(resolve, 5));
@@ -204,7 +210,9 @@ describe('a batch whose paid sends are spent', () => {
       const h = build();
       await h.capture();
       await until(() => h.session.generatorPromise === null && claude.prompts.length === 1, 'the first generation ended');
-      await h.capture();
+      // No second event: its batch would fail too, and the count could pass 1
+      // between two polls.
+      await h.resume();
       await until(() => readObserverHealth(healthPath)?.consecutiveFailures === 1, 'the failure recorded');
       expect(claude.prompts.filter(prompt => prompt.includes('step 0 end'))).toHaveLength(2);
     } finally {
