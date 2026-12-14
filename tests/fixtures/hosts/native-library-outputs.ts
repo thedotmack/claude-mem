@@ -4,13 +4,14 @@
 // are exercised by https://github.com/getagentseal/codeburn/blob/78a3af10cf5dcff362caabe51037a85e9f6d8d19/tests/providers/kiro.test.ts
 // The IDE tool argument/result shapes are documented from the on-disk format at
 // https://github.com/voidcraft-dev/memory-forge-rs/blob/c159f68abb54c0f3bf85725cb35345e8e3c96c70/docs/kiro-ide-adapter-plan.md
-export function kiroTurn(prompt:string,path:string,at:number,executionId='exec-a',rewriteAt?:number) {
+export function kiroTurn(prompt:string,path:string,at:number,
+  {executionId='exec-a',writeText='contents',rewriteAt}: {executionId?:string; writeText?:string; rewriteAt?:number} = {}) {
   const row=(i:number,payload:object)=>({id:executionId+'-'+i,timestamp:new Date(at+i).toISOString(),payload});
   const rewriteOffset = rewriteAt === undefined ? 0 : rewriteAt - at;
   return [
     row(0,{type:'user',content:prompt,images:[],documents:[]}),
     row(1,{type:'turn_start',executionId}),
-    row(2,{type:'tool_call',executionId,toolCallId:'call-a',toolName:'fsWrite',args:{path,text:'contents'}}),
+    row(2,{type:'tool_call',executionId,toolCallId:'call-a',toolName:'fsWrite',args:{path,text:writeText}}),
     row(3,{type:'tool_result',executionId,toolCallId:'call-a',success:true,content:'Created the file.'}),
     ...(rewriteAt === undefined ? [] : [
       row(rewriteOffset-1,{type:'tool_call',executionId,toolCallId:'call-b',toolName:'fsWrite',args:{path,text:'finished'}}),

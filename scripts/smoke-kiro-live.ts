@@ -100,6 +100,10 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   const stopReceiptClosed = events.some(event => event.closed === true);
 
   const source = readContainedFile(cwd, path, 4096);
+  const writeText = writes[0].payload.args.text;
+  if (typeof writeText !== 'string' || !source.equals(Buffer.from(writeText, 'utf8'))) {
+    throw Error('Workspace file differs from the successful native write text');
+  }
   if (!source.includes(Buffer.from(text))) throw Error('Workspace file is missing the requested text');
   const version = hash(source);
   const originDeviceId = readContainedFile(dataDir, join(dataDir, 'library-producer-id'), 160).toString('utf8');

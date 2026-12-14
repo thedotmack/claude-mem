@@ -84,9 +84,9 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
   const summarize=()=>hook('observation',windsurfHook('post_cascade_response',sid,execution,Date.now(),{response:'*Read [Secret](/tmp/secret.pdf)*'}));
   const rows=()=>store.db.query('SELECT * FROM library_output_details').all();
   const snapshot=(text:string,at:number,duplicate=false,large=false,rewriteAt?:number)=>{
-    const turn=platform==='kiro'?kiroTurn(text,path,at,undefined,rewriteAt):atomTurn(text,path,at,1,rewriteAt);
+    const turn=platform==='kiro'?kiroTurn(text,path,at,{writeText:'Test report\n',rewriteAt}):atomTurn(text,path,at,1,rewriteAt);
     const previousAt = duplicate ? at-2 : at-1000;
-    const previous=platform==='kiro'?kiroTurn(text,path,previousAt,'other-exec'):atomTurn(text,path,previousAt,0);
+    const previous=platform==='kiro'?kiroTurn(text,path,previousAt,{executionId:'other-exec'}):atomTurn(text,path,previousAt,0);
     const header=platform==='kiro'?[{id:'start',timestamp:new Date(at-1000).toISOString(),payload:{type:'session_start'}}]:[{header:{version:15,id:sid,cwd,created_at:at-100,inherited:0}}];
     writeFileSync(join(runDir,'session.json'),JSON.stringify({id:sid,workspacePaths:[cwd]}));
     // A prior, large assistant event pushes the current turn beyond 8 MiB.
@@ -187,10 +187,11 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       const user = kiroTurn(probe.prompt,path,Date.now()-1000)[0];
       writeFileSync(log,JSON.stringify(user)+'\n');
       await submit(probe.prompt);
-      writeFileSync(path,`Report\n${probe.text}\n`);
+      const writeText = `Report\n${probe.text}\n`;
+      writeFileSync(path,writeText);
       await Bun.sleep(8);
       const start = Date.now();
-      const records = kiroTurn(probe.prompt,path,start).filter(row => row.payload.type !== 'assistant');
+      const records = kiroTurn(probe.prompt,path,start,{writeText}).filter(row => row.payload.type !== 'assistant');
       records[0] = user;
       const saveLog = (rows = records) => writeFileSync(log,rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
       saveLog(records.slice(0,-1));
@@ -200,6 +201,11 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       await expect(check()).rejects.toThrow('completed native turn');
       saveLog();
       expect(await check()).toMatchObject({stopReceiptClosed:false});
+      for (const args of [{path, text:writeText.trimEnd()}, {path}]) {
+        saveLog(records.map(row => row.payload.type === 'tool_call'
+          ? {...row, payload:{...row.payload, args}} : row));
+        await expect(check()).rejects.toThrow('native write text');
+      }
       const end = records.at(-1)!;
       for (const timestamp of ['invalid', new Date(start+2).toISOString(), new Date(Date.now()+60_000).toISOString()]) {
         saveLog([...records.slice(0,-1), {...end,timestamp}]);
