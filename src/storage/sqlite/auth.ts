@@ -15,7 +15,7 @@ import {
   type CreateAuditLog
 } from '../../core/schemas/auth.js';
 import { ensureServerStorageSchema } from './schema.js';
-import { parseJsonArray, parseJsonObject, stringifyJson } from './serde.js';
+import { parseJsonArrayStrict, parseJsonObject, stringifyJson } from './serde.js';
 
 interface ApiKeyRow {
   id: string;
@@ -54,7 +54,7 @@ function mapApiKeyRow(row: ApiKeyRow): ApiKey {
     name: row.name,
     keyHash: row.key_hash,
     prefix: row.prefix,
-    scopes: parseJsonArray(row.scopes),
+    scopes: parseJsonArrayStrict(row.scopes),
     status: row.status,
     lastUsedAtEpoch: row.last_used_at_epoch,
     expiresAtEpoch: row.expires_at_epoch,
