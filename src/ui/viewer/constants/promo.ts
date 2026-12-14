@@ -1,5 +1,5 @@
 /**
- * cmem Pro trial promo for the viewer header.
+ * Cloud Sync trial promo for the viewer header.
  *
  * Mirrors `src/shared/pro-promo.ts` — the viewer's tsconfig pins rootDir to
  * this directory, so it cannot import the Node-side module. Change both
@@ -12,18 +12,12 @@
 export const PRO_TRIAL_MAX_DAYS = 30;
 
 /** Public offer label, mirrored from the Node-side shared module. */
-export const PRO_TRIAL_LABEL = `${PRO_TRIAL_MAX_DAYS} Day Free Trial`;
+export const PRO_TRIAL_LABEL = `Try Cloud Sync free for ${PRO_TRIAL_MAX_DAYS} days`;
 
 /** Trial landing URL, tagged so cmem.ai can attribute viewer-sourced signups. */
-export const PRO_TRIAL_URL = 'https://cmem.ai/pro?from=viewer';
+export const PRO_TRIAL_URL = 'https://cmem.ai/cloud-sync?from=viewer';
 
-/**
- * How much more plan usage running memory off-plan buys, as a "% more" figure.
- * Shared so every surface quotes the same number.
- */
-export const PLAN_USAGE_GAIN_PERCENT = 100;
-
-export const PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL} — memory runs off-plan. Get up to ${PLAN_USAGE_GAIN_PERCENT}% more usage from your plan`;
+export const PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL}. No card required. $12/month if you choose to continue.`;
 
 /** Header CTA label. The full pitch rides in the title/aria attributes. */
 export const PRO_TRIAL_SHORT = PRO_TRIAL_LABEL;

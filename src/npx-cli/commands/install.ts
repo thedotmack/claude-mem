@@ -51,7 +51,6 @@ import {
 } from '../cmem-pro-costs.js';
 import { clearProFallback, isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import { isPersistedCmemTupleLocked } from '../../shared/openrouter-endpoint.js';
-import { PRO_TRIAL_LABEL, proTrialUrl } from '../../shared/pro-promo.js';
 import {
   buildAnthropicMaxLocalSettings,
   buildCmemActivationSettings,
@@ -1617,7 +1616,7 @@ export async function promptProvider(
       if (enrollment.plan === 'cloud_sync') {
         log.info(`Cloud Sync is connected. Memory keeps its current provider (${initialProvider}). Hosted tokens are available separately at https://cmem.ai/hosted-tokens.`);
       } else {
-        log.warn(`This account syncs through a TeamBrain seat, which does not include CMEM Pro's observer. Memory keeps its current provider (${initialProvider}). CMEM Pro: ${proTrialUrl('installer')}`);
+        log.warn(`This account syncs through a TeamBrain seat, which does not include CMEM Pro's observer. Memory keeps its current provider (${initialProvider}). Hosted tokens: https://cmem.ai/hosted-tokens.`);
       }
       return initialProvider;
     }
@@ -2666,7 +2665,7 @@ export async function completeCmemTrialPairing(
   // no gateway key whose fallback a fresh delivery would clear.
   if (accepted.memory) {
     clearProFallback();
-    log.success(`CMEM Pro ${PRO_TRIAL_LABEL} active.`);
+    log.success(`CMEM Pro connected.`);
     await captureCliEvent('trial_activated', { version });
   } else if (accepted.plan === 'cloud_sync') {
     log.success('Cloud Sync connected. Memory keeps your existing provider.');
@@ -4066,7 +4065,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // persisted claude/host provider holds no claude-mem account at all, so it
   // reports "not required" rather than a kept account.
   const browserAccountStatus = browserOutcome?.checkoutPaid
-    ? browserCloudSyncOffer ? 'Cloud Sync connected' : `CMEM Pro ${PRO_TRIAL_LABEL} active`
+    ? browserCloudSyncOffer ? 'Cloud Sync connected' : `CMEM Pro connected`
     : browserOutcome?.stage === 'go-awaiting-checkout'
     ? `${browserCloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro'} sign-in started (device setup incomplete)`
     : browserOutcome?.stage === 'go-kept-existing-pro'
