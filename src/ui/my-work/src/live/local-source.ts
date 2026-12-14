@@ -353,8 +353,8 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     loadConversationContinuation: (platform, conversationSessionId) => callConversationRoute(
       `${WORK_VIEW_CONVERSATION_CONTINUATION_URL}?${new URLSearchParams({ platform, conversationSessionId })}`,
       { cache: 'no-store' }, 'read this conversation', readConversationContinuationAnswer),
-    continueConversation: (platform, conversationSessionId, ownerMessage) => callConversationRoute(WORK_VIEW_CONTINUE_CONVERSATION_URL,
-      postToConversationRoute({ platform, conversationSessionId, ownerMessage }), 'send your message', readConversationExchangeAnswer),
+    continueConversation: (platform, conversationSessionId, ownerMessage, send) => callConversationRoute(WORK_VIEW_CONTINUE_CONVERSATION_URL,
+      postToConversationRoute({ platform, conversationSessionId, ownerMessage, send }), 'send your message', readConversationExchangeAnswer),
     stopConversationContinuation: (platform, conversationSessionId) => callConversationRoute(WORK_VIEW_STOP_CONVERSATION_CONTINUATION_URL,
       postToConversationRoute({ platform, conversationSessionId }), 'stop this turn', readConversationExchangeAnswer),
     subscribeToConversationContinuations(listener) {

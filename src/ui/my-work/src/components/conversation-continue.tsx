@@ -30,7 +30,7 @@ import { conversationToolWords } from '@/live/to-work-model'
 import type { ConversationContinuationRead, ConversationContinuationSource } from '@/live/work-data-source'
 import { Req } from '@/spec/req'
 import { useStore } from '@/store'
-import type { ContinuablePlatform } from '../../../../shared/conversation-continuation.ts'
+import type { ContinuablePlatform, ConversationSend } from '../../../../shared/conversation-continuation.ts'
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 
@@ -522,6 +522,17 @@ function ConversationComposer({ source, conversation, naming }: {
   const [typedMessage, setTypedMessage] = useState('')
   /** Why the last Send or Stop did not happen: which call, and the worker's or the browser's words for Details (M1). */
   const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string } | null>(null)
+  // Keep the same click through an uncertain acknowledgement. A guarded read (including one triggered by SSE)
+  // can confirm delivery before the POST answers. A late failure must not resurrect a delivered draft.
+  const pendingSend = useRef<ConversationSend | undefined>(undefined)
+  useEffect(() => {
+    const pending = pendingSend.current
+    if (!pending || !read?.exchanges.some((exchange) => exchange.sendId === pending.id)) return
+    pendingSend.current = undefined
+    setTypedMessage('')
+    setSending(false)
+    setActionFailure((failure) => failure?.call === 'send' ? null : failure)
+  }, [read])
   /** Where focus goes after Send or Stop (focusAfterSendOrStop): the message box, or this whole box when there is none. */
   const messageBox = useRef<HTMLTextAreaElement>(null)
   const conversationBox = useRef<HTMLDivElement>(null)
@@ -568,19 +579,22 @@ function ConversationComposer({ source, conversation, naming }: {
   const send = async (pressedButton?: HTMLButtonElement) => {
     if (!view.sendIsEnabled || sending) return
     if (pressedButton) keepFocusInConversation(pressedButton)
+    const click = pendingSend.current ?? (read.sendScope ? { scope: read.sendScope, id: crypto.randomUUID() } : undefined)
+    pendingSend.current = click
     setSending(true)
     setActionFailure(null)
     try {
-      await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage)
+      await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage, click)
+      if (pendingSend.current !== click) return
+      pendingSend.current = undefined
       setTypedMessage('')
-      // The list shown is always the worker's: read it now rather than wait for the notice.
-      readAgain()
     } catch (error) {
-      // What was typed stays in the box, so it can be sent again.
+      if (pendingSend.current !== click) return
       setActionFailure({ call: 'send', cause: messageOf(error) })
-    } finally {
-      setSending(false)
     }
+    setSending(false)
+    // A missing response does not mean a missing turn. Only read here, never send on reconnect.
+    readAgain()
   }
 
   const stopTurn = async (exchange: ConversationExchangeView, pressedButton: HTMLButtonElement) => {
@@ -628,7 +642,7 @@ function ConversationComposer({ source, conversation, naming }: {
               // Read-only while Send is in flight, since a successful Send clears the box, which would lose words typed
               // meanwhile; and while a turn runs, dimmed, because Send waits for that turn to end.
               readOnly={sending || turnIsRunning}
-              onChange={(event) => setTypedMessage(event.target.value)}
+              onChange={(event) => { pendingSend.current = undefined; setTypedMessage(event.target.value) }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -684,7 +698,7 @@ export function ConversationContinue({ platform, conversationSessionId, toolName
   }
   return (
     <Req ids={['R2.8']}>
-      <ConversationComposer source={source} conversation={{ platform, conversationSessionId, tool: toolName }} naming={naming} />
+      <ConversationComposer key={conversationKey({ platform, conversationSessionId })} source={source} conversation={{ platform, conversationSessionId, tool: toolName }} naming={naming} />
     </Req>
   )
 }

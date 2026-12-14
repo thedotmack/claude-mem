@@ -959,6 +959,19 @@ describe('continuing a conversation from this computer', () => {
     assert.equal(calls[0].init?.cache, 'no-store')
   })
 
+  it('passes the protected read scope and click id through Send and returns its exchange', async () => {
+    const send = { scope: 'a'.repeat(64), id: crypto.randomUUID() }
+    const exchange = { ...running, sendId: send.id }
+    const { local } = harness(async (_, init) => {
+      if (init?.method !== 'POST') return json({ target, exchanges: [], sendScope: send.scope })
+      assert.deepEqual(JSON.parse(String(init.body)), { platform: 'claude', conversationSessionId: SESSION, ownerMessage, send })
+      return json({ exchange }, 202)
+    })
+    const read = await local.loadConversationContinuation!('claude', SESSION)
+    assert.equal(read.sendScope, send.scope)
+    assert.deepEqual(await local.continueConversation!('claude', SESSION, ownerMessage, send), exchange)
+  })
+
   it('opens a conversation in its app through the open-in-app route, naming each click by an id of its own, and resolves with what the CLI printed as it opened it', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = []
     const printedText = `Opening session ${SESSION} in Claude Desktop`

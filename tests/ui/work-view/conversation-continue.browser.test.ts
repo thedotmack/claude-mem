@@ -11,7 +11,7 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
 // brings the conversation back. A failed read says so in plain words, with the raw reason folded under Details (G17,
 // fix round M1); the reason is read there, Details open. Once the box shows, Send stays outlined until words are typed
 // (L1: this export mounts one box under each row, so a list of them is not a column of orange).
-(chromeExecutablePath ? it : it.skip)('keeps a failed read\'s reason and "Try again" on screen while it reads again, until a read answers', async () => {
+(chromeExecutablePath ? it : it.skip)('keeps a failed read\'s reason and "Try again" until a read answers and recovers a lost Send acknowledgement', async () => {
   const bundle = compileBrowserFixture(`
     import React from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
@@ -42,9 +42,14 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
     (async () => {
       try {
         const reads = [];
+        const sends = [];
+        const sendScope = 'a'.repeat(64);
         const source = { ...sampleSource, sourceKind: 'local',
           loadConversationContinuation: () => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }),
-          continueConversation: () => Promise.reject(new Error('No message is sent here.')),
+          continueConversation: async (platform, conversationSessionId, ownerMessage, send) => {
+            sends.push({ platform, conversationSessionId, ownerMessage, send });
+            throw new Error('ACKNOWLEDGEMENT_LOST');
+          },
           stopConversationContinuation: () => Promise.reject(new Error('No turn runs here.')),
           subscribeToConversationContinuations: () => () => {},
         };
@@ -86,10 +91,11 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         tryAgainButton().click();
         phase = 'answered';
         await until(() => reads.length === 4);
-        reads[3].resolve({
+        const snapshot = {
           target: { canContinue: true, recordedFolder: '/work/example', runsInFolder: '/work/example', recordedFolderIsGone: false, opensInAppNamed: null },
-          exchanges: [],
-        });
+          exchanges: [], sendScope,
+        };
+        reads[3].resolve(snapshot);
         await until(() => document.querySelector('textarea') !== null);
         const afterTheAnswer = { reasonGone: !text().includes('SECOND_READ_FAILED'), tryAgainGone: tryAgainButton() === undefined };
         // Send: outlined while the box is empty, solid once it has words (HEAD's rule for this export).
@@ -101,8 +107,34 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         phase = 'typed';
         await until(() => send().getAttribute('aria-disabled') === null);
         const sendWithWords = send().dataset.variant;
+
+        // Neither the POST nor the first recovery read gets an answer. No automatic retry. An explicit retry
+        // uses the same id, and a guarded read confirms the turn even if its acknowledgement is lost again.
+        phase = 'uncertain-send';
+        send().click();
+        await until(() => reads.length === 5);
+        const draftKept = box.value === 'Carry on' && sends.length === 1;
+        send().click();
+        phase = 'manual-retry';
+        await until(() => reads.length === 6);
+        const { platform, conversationSessionId, ownerMessage, send: click } = sends[0];
+        const reused = Boolean(click?.id) && click.scope === sendScope && sends[1].send.id === click.id;
+        const delivered = { ...snapshot, exchanges: [{
+          platform, conversationSessionId, ownerMessage, sendId: click.id, exchangeId: 1, state: 'replied',
+          startedAtEpochMs: 1000, endedAtEpochMs: 2000, ranInFolder: '/work/example', replyText: 'Delivery confirmed',
+        }] };
+        reads[5].resolve(delivered);
+        phase = 'confirmed';
+        await until(() => box.value === '' && text().includes('Delivery confirmed') && !document.querySelector('[role="alert"]'));
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'Carry on');
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        await until(() => send().getAttribute('aria-disabled') === null);
+        send().click();
+        await until(() => reads.length === 7);
+        const newClick = sends.length === 3 && sends[2].send.id !== click.id;
+        reads[6].resolve(delivered);
         stop();
-        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, reads: reads.length }) });
+        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, reads: reads.length }) });
       } catch (error) {
         await fetch('/result', { method: 'POST', body: JSON.stringify({ error: String(error) }) });
       }
@@ -128,7 +160,8 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       afterTheAnswer: { reasonGone: true, tryAgainGone: true },
       sendWhileEmpty: 'outline',
       sendWithWords: 'default',
-      reads: 4,
+      draftKept: true, reused: true, newClick: true,
+      reads: 7,
     });
   } finally {
     await chrome?.close();
