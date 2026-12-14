@@ -371,4 +371,12 @@ export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Если поставщик обобщает длинные результаты инструментов, отключение этой настройки убирает дополнительный вызов и обрезает результаты с потерей части деталей.",
   "Tools excluded from recording": "Инструменты, исключённые из записи",
   "Enter tool names separated by commas.": "Введите имена инструментов через запятую.",
+  "Context size and sources": "Объём контекста и источники",
+  "Detail and token display": "Отображение деталей и токенов",
+  "Agent behavior and startup": "Поведение агента и запуск",
+  "Capture and AI provider": "Запись и поставщик ИИ",
+  "Quota fallback": "Резерв при лимите квоты",
+  "Budget and capture filters": "Лимиты и фильтры записи",
+  "My Work AI models": "Модели ИИ для My Work",
+  "Worker and paths": "Процесс и пути",
 };
