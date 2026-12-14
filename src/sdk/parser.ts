@@ -198,7 +198,15 @@ export interface ParseAgentXmlOptions {
   mode?: ModeConfig;
 }
 
-export function parseAgentXml(raw: string, correlationId?: string | number, options: ParseAgentXmlOptions = {}): ParseResult {
+export function parseAgentXml(
+  raw: string,
+  correlationId?: string | number,
+  optionsOrMode: ParseAgentXmlOptions | ModeConfig = {},
+): ParseResult {
+  // A ModeConfig alone is the session's mode (the earlier argument form).
+  const options: ParseAgentXmlOptions = 'observation_types' in optionsOrMode
+    ? { mode: optionsOrMode }
+    : optionsOrMode;
   if (typeof raw !== 'string' || !raw.trim()) {
     return { valid: false };
   }

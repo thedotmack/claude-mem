@@ -43,6 +43,12 @@ describe('parseAgentXml with a session mode', () => {
     expect(invalidTypeErrors()).toHaveLength(0);
   });
 
+  it('still takes the mode itself as the third argument (the earlier form)', () => {
+    const gstack = ModeManager.getInstance().resolveMode('code--gstack');
+    expect(firstType(parseAgentXml(xml, 'gstack-session', gstack))).toBe('shipped');
+    expect(invalidTypeErrors()).toHaveLength(0);
+  });
+
   it('flags the same type as invalid under the global code mode', () => {
     parseAgentXml(xml, 'code-session');
     expect(invalidTypeErrors()).toHaveLength(1);

@@ -235,6 +235,7 @@ interface OfferedStandingRules {
  */
 export function requestProjectModeId(cwd: string | undefined, sentProjectMode: string | undefined): string | undefined {
   if (sentProjectMode === undefined) return readProjectModeId(cwd);
+  // An empty value is the hook saying its checkout picked no mode.
   return isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
 }
 

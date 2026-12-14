@@ -49,6 +49,9 @@ describe('requestProjectModeId', () => {
       writeFileSync(path.join(project, '.claude-mem.json'), JSON.stringify({ mode: 'gstack' }));
       expect(requestProjectModeId(project, undefined)).toBe('gstack');
       expect(requestProjectModeId(undefined, undefined)).toBeUndefined();
+      // An empty value is the hook's own checkout picking no mode: a folder
+      // at the same path on the worker's computer must not override it.
+      expect(requestProjectModeId(project, '')).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
