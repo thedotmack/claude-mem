@@ -51,12 +51,13 @@ export function filterToActiveModeIds(settingKey: string, raw: string | undefine
 }
 
 /**
- * `filterToActiveModeIds` for several modes at once: each mode keeps the
- * configured ids it has, or its full list when the setting names none of
- * them. A mode whose ids all belong to another mode in the list (`code` beside
- * `code--gstack`) is narrowed by that wider mode instead, so a filter naming
- * only the wider mode's extra ids still excludes the rest. With one mode this
- * is exactly `filterToActiveModeIds`.
+ * `filterToActiveModeIds` for several modes at once. A mode whose ids all
+ * belong to another mode in the list (`code` beside `code--gstack`) is
+ * narrowed with that wider mode. Each remaining mode keeps the configured ids
+ * it has when the filter names one of its own ids (ids no other mode has);
+ * otherwise it keeps its full list. When every named id is shared, every mode
+ * keeps the named ids it has. With one mode this is exactly
+ * `filterToActiveModeIds`.
  */
 export function filterEachModeToItsIds(settingKey: string, raw: string | undefined, idsByMode: string[][]): Set<string> {
   const sets = idsByMode.map(ids => new Set(ids));
@@ -74,11 +75,20 @@ export function filterEachModeToItsIds(settingKey: string, raw: string | undefin
       discardedIds: unknown.join(','),
     });
   }
+  // An id only one mode has says which mode the filter was written for. A mode
+  // the filter names none of its own ids for keeps its full list, even when the
+  // filter shares an id with it (`decision` is both a coding and a chat type).
+  // When every named id is shared, the filter narrows every mode.
+  const ownIds = idsByMode.map((ids, i) =>
+    ids.filter(id => !idsByMode.some((other, j) => j !== i && other.includes(id))),
+  );
+  const claimed = ownIds.map(own => own.some(id => configuredIds.includes(id)));
+  const anyClaimed = claimed.some(Boolean);
   const kept = new Set<string>();
-  for (const ids of idsByMode) {
-    const valid = configuredIds.filter(id => ids.includes(id));
+  idsByMode.forEach((ids, i) => {
+    const valid = anyClaimed && !claimed[i] ? [] : configuredIds.filter(id => ids.includes(id));
     for (const id of valid.length > 0 ? valid : ids) kept.add(id);
-  }
+  });
   return kept;
 }
 

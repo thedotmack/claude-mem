@@ -102,7 +102,11 @@ describe('group-chat mode for iMessage sessions', () => {
     // Narrowed for the coding mode: the chat mode keeps its full list.
     expect([...filterEachModeToItsIds('TYPES', 'bugfix', [chat, code])].sort())
       .toEqual(['bugfix', 'commitment', 'decision', 'shared']);
-    // An id both modes have narrows both.
+    // The documented coding filter shares `decision` with the chat mode; the
+    // chat mode still keeps every chat type.
+    expect([...filterEachModeToItsIds('TYPES', 'bugfix,decision', [chat, code])].sort())
+      .toEqual(['bugfix', 'commitment', 'decision', 'shared']);
+    // An id both modes have, and nothing else, narrows both.
     expect([...filterEachModeToItsIds('TYPES', 'decision', [chat, code])]).toEqual(['decision']);
     // Nothing configured: every id.
     expect(filterEachModeToItsIds('TYPES', '', [chat, code]).size).toBe(5);
