@@ -7,6 +7,7 @@ import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
 import { withObservationMedia } from '../media/feed.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
 import { projectScopeSql } from '../sqlite/project-read-keys.js';
+import { asMs } from '../telemetry/common.js';
 import { VISIBLE_USER_PROMPT_SQL } from '../sqlite/user-prompt-visibility.js';
 import type { PaginatedResult, Observation, Summary, UserPrompt } from '../worker-types.js';
 import { projectReadKeysFor } from './search/project-where-filter.js';
@@ -176,7 +177,10 @@ export class PaginationHelper {
       query += ` WHERE ${conditions.join(' AND ')}`;
     }
 
-    query += ' ORDER BY o.created_at_epoch DESC, o.id DESC LIMIT ? OFFSET ?';
+    // Mixed units: a legacy row stores seconds, an imported one milliseconds, and
+    // the feed pages by the instant both name. `ensureViewerDateIndexes` keeps the
+    // matching (asMs(created_at_epoch) DESC, id DESC) index for this order.
+    query += ` ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC LIMIT ? OFFSET ?`;
     params.push(limit + 1, offset);
 
     const results = db.prepare<Observation & { metadata?: unknown }, SQLQueryBindings[]>(query).all(...params);
@@ -218,7 +222,7 @@ export class PaginationHelper {
       query += ` WHERE ${conditions.join(' AND ')}`;
     }
 
-    query += ' ORDER BY ss.created_at_epoch DESC, ss.id DESC LIMIT ? OFFSET ?';
+    query += ` ORDER BY ${asMs('ss.created_at_epoch')} DESC, ss.id DESC LIMIT ? OFFSET ?`;
     params.push(limit + 1, offset);
 
     const stmt = db.prepare(query);
@@ -266,7 +270,7 @@ export class PaginationHelper {
       query += ` WHERE ${conditions.join(' AND ')}`;
     }
 
-    query += ' ORDER BY up.created_at_epoch DESC, up.id DESC LIMIT ? OFFSET ?';
+    query += ` ORDER BY ${asMs('up.created_at_epoch')} DESC, up.id DESC LIMIT ? OFFSET ?`;
     params.push(limit + 1, offset);
 
     const stmt = db.prepare(query);
