@@ -266,41 +266,50 @@ it('disconnects a paused TCP reader and resumes exactly after its consumed batch
     const origin = await listen(server);
     const path = base+'events?collection=entries&after='+initialWatermark;
     const fixture = fileURLToPath(new URL('./fixtures/paused-feed-reader.cjs',import.meta.url));
-    const slow = Bun.spawn(['node',fixture,origin+path],{stdout:'pipe',stderr:'inherit'});
+    const slow = Bun.spawn(['node',fixture,origin+path],{stdin:'pipe',stdout:'pipe',stderr:'inherit'});
     client = slow;
-    // Read the child's output concurrently. It stays connected to the server
-    // until the real drain deadline expires or our test times out.
-    const received = new Response(slow.stdout).text();
+    const frames = readSseEvents(slow.stdout);
     const timeout = new Promise<never>((_,reject) => {
       deadline = setTimeout(() => reject(new Error('Paused socket remained connected')),15_000);
     });
-    const {stats,blockedMs,destroyed} = await Promise.race([closed.promise,timeout]);
+    const earlyExit = slow.exited.then(code => { throw new Error(`Paused reader exited before server disconnect (code ${code})`); });
+    const first = await Promise.race([frames.next(),earlyExit,timeout]);
+    if (first.done) throw new Error('Paused reader closed stdout before the first feed batch');
+    expect(first.value.event).toBe(FEED_STREAM_EVENTS.batch);
+    expect(first.value.id).toBeString();
+    const firstBatch = JSON.parse(first.value.data);
+    expect(firstBatch.upserts).toHaveLength(100);
+    expect(firstBatch.removed).toHaveLength(0);
+    const {stats,blockedMs,destroyed} = await Promise.race([closed.promise,earlyExit,timeout]);
     slow.kill();
+    expect((await frames.next()).done).toBe(true);
     expect(destroyed).toBe(true);
     expect(blockedMs).toBeGreaterThanOrEqual(4900);
     checkBuffer(stats);
 
     const outstanding = new Map(expected.map(row => [row.id,row.body]));
+    // Entries published together share a transaction. Their replay order is
+    // the committed journal sequence, which can differ from fixture order.
+    const committed = store.db.query<{key:string},[]>(
+      "SELECT key FROM work_feed_content_journal WHERE kind='feed-entry' ORDER BY seq"
+    ).all();
+    expect(committed).toHaveLength(20_000);
+    let applied = 0;
     function apply(records: FeedIndexRecord[]) {
       for (const row of records) {
-        if (row.kind!=='feed-entry' || outstanding.get(row.key)!==row.value.body) {
-          throw new Error('Unexpected or duplicate feed entry '+row.key);
+        if (row.key!==committed[applied]?.key || row.kind!=='feed-entry' || outstanding.get(row.key)!==row.value.body) {
+          throw new Error(`Unexpected feed entry at position ${applied + 1}: expected ${committed[applied]?.key}, got ${row.key}`);
         }
         outstanding.delete(row.key);
+        applied++;
       }
     }
-    const first = readSseEvents(new Response(await received).body!);
-    const frames = [];
-    for await (const frame of first) frames.push(frame);
-    expect(frames).toHaveLength(1);
-    expect(frames[0].event).toBe(FEED_STREAM_EVENTS.batch);
-    const firstBatch = JSON.parse(frames[0].data);
-    expect(firstBatch.upserts).toHaveLength(100);
     apply(firstBatch.upserts);
-    expect(frames[0].id).toBeString();
-    for await (const batch of replayBatches((url,init)=>fetch(origin+url,init),frames[0].id!,15_000)) apply(batch);
+    for await (const batch of replayBatches((url,init)=>fetch(origin+url,init),first.value.id!,15_000)) apply(batch);
+    const resumed = applied - firstBatch.upserts.length;
+    expect(resumed).toBe(19_900);
     expect(outstanding.size).toBe(0);
-    console.info(`Paused reader disconnected after ${Math.round(blockedMs)} ms blocked with ${stats.peakPendingBatches} peak pending batches; resumed ${expected.length - firstBatch.upserts.length} entries`);
+    console.info(`Paused reader disconnected after ${Math.round(blockedMs)} ms blocked with ${stats.peakPendingBatches} peak pending batches; resumed ${resumed} entries in journal order`);
   } finally {
     clearTimeout(deadline);
     client?.kill();

@@ -5,7 +5,11 @@ import type { LibraryOutput, LibraryOutputsPayload } from './library-outputs.js'
 
 /** A remote producer's event ID is scoped to its installation and conversation.
  * The portable record belongs to the authenticated writer of its envelope. */
-export function libraryOutputIdentity(payload: LibraryOutputsPayload, file: LibraryOutput, originDeviceId = payload.originDeviceId) {
+export function libraryOutputIdentity(
+  payload: Pick<LibraryOutputsPayload, 'originDeviceId' | 'platformSource' | 'contentSessionId'>,
+  file: Pick<LibraryOutput, 'sourceEventId' | 'outputSlot' | 'version'>,
+  originDeviceId = payload.originDeviceId,
+) {
   const sourceEventId = createHash('sha256').update(JSON.stringify([payload.originDeviceId,
     normalizePlatformSource(payload.platformSource),payload.contentSessionId,file.sourceEventId])).digest('hex');
   const { outputSlot, version } = file;

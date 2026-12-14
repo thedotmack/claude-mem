@@ -21,6 +21,7 @@ import { useTempHookSpoolDataDir, spooledEntries } from '../helpers/temp-hook-sp
 import { resetHookSettingsCacheForTesting } from '../../src/shared/hook-settings.js';
 import kiro from '../fixtures/hosts/kiro-hooks.json';
 import { atomTurn,kiroTurn,windsurfHook } from '../fixtures/hosts/native-library-outputs.js';
+import { verifyKiroTurn } from '../../scripts/smoke-kiro-live.js';
 
 function send(app:express.Application,path:string,method:string,body:Buffer,headers:Record<string,string>) {
   return new Promise<Response>((resolve,reject)=>{
@@ -122,6 +123,11 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
     expect(asset.value.inspection?.requestHash).toBe(createHash('sha256').update(prompt).digest('hex'));
     expect(asset.value.inspection?.deliveredToLibrary).toBe(platform!=='windsurf');
     expect(store.db.query('SELECT live_owner_input FROM user_prompts').get()).toEqual({live_owner_input:0});
+    if (platform === 'kiro') {
+      // An offered link was captured independently of the write result.
+      await expect(verifyKiroTurn(store.db, {dataDir:spool.dataDir, cwd, prompt, file:name, text:'Test report\n'}))
+        .rejects.toThrow('request-bound native write');
+    }
     const count=(await spooledEntries('library_outputs')).length;
     writeFileSync(path,'private replacement\n');
     if (platform==='windsurf') await write(execution,at);
@@ -172,6 +178,51 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       expect(finished).toMatchObject({signal:'write',contentHash:createHash('sha256').update('Finished report').digest('hex')});
       const detail = store.db.query('SELECT o.stored_hash FROM library_output_details o JOIN deliverables d ON d.id=o.deliverable_id WHERE d.occurred_at_epoch=?').get(finishedAt);
       expect(detail).toMatchObject({stored_hash:expect.stringMatching(/^[a-f0-9]{64}$/)});
+    }
+    if (platform === 'kiro') {
+      const probe = {dataDir:spool.dataDir, cwd, prompt:'Write the acceptance report once.', file:name, text:'Probe bytes'};
+      const user = kiroTurn(probe.prompt,path,Date.now()-1000)[0];
+      writeFileSync(log,JSON.stringify(user)+'\n');
+      await submit(probe.prompt);
+      writeFileSync(path,probe.text);
+      await Bun.sleep(8);
+      const start = Date.now();
+      const records = kiroTurn(probe.prompt,path,start).filter(row => row.payload.type !== 'assistant');
+      records[0] = user;
+      const saveLog = (rows = records) => writeFileSync(log,rows.map(r=>JSON.stringify(r)).join('\n')+'\n');
+      saveLog(records.slice(0,-1));
+      await Bun.sleep(8);
+      await stop();
+      const check = () => verifyKiroTurn(store.db, probe);
+      await expect(check()).rejects.toThrow('completed native turn');
+      saveLog();
+      expect(await check()).toMatchObject({stopReceiptClosed:false});
+      const end = records.at(-1)!;
+      for (const timestamp of ['invalid', new Date(start+2).toISOString(), new Date(Date.now()+60_000).toISOString()]) {
+        saveLog([...records.slice(0,-1), {...end,timestamp}]);
+        await expect(check()).rejects.toThrow('native event timestamps');
+      }
+      saveLog([...records,end]);
+      await expect(check()).rejects.toThrow('completed native turn');
+      saveLog([...records,{...end,payload:{type:'assistant',executionId:'exec-a'}}]);
+      await expect(check()).rejects.toThrow('completed native turn');
+      saveLog();
+      await stop();
+      const evidence = await check();
+      expect(evidence.timing.nativeUserAt).toBeLessThan(evidence.timing.acknowledgedSubmitStartedAt);
+      expect(evidence).toMatchObject({session:sid, stopReceiptClosed:true, timing:{nativeWriteResultAt:start+3, nativeTurnEndAt:start+5}});
+      await expect(verifyKiroTurn(store.db, {...probe, prompt:'A different request'})).rejects.toThrow('public Kiro submit');
+      await expect(verifyKiroTurn(store.db, {...probe, text:'Other bytes'})).rejects.toThrow('requested bytes');
+      store.db.query('UPDATE deliverables SET asset_version=? WHERE id=?').run('other-version', evidence.deliverableId);
+      await expect(check()).rejects.toThrow('request-bound native write');
+      store.db.query('UPDATE deliverables SET asset_version=? WHERE id=?').run(evidence.sourceSha256, evidence.deliverableId);
+      const writeAndResult = records.filter(row => ['tool_call','tool_result'].includes(row.payload.type));
+      for (const row of writeAndResult) Object.assign(row.payload, {toolCallId:'another-write'});
+      saveLog();
+      await expect(check()).rejects.toThrow('request-bound native write');
+      records.splice(records.findIndex(r => r.payload.type === 'tool_result'), 1);
+      saveLog();
+      await expect(check()).rejects.toThrow('native write result');
     }
   } finally {
     incoming.mockRestore();dispatch.mockRestore();setSessionInitDependenciesForTesting();

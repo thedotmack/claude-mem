@@ -69,6 +69,28 @@ async function clickText(page: DevToolsPage, selector: string, text: string) {
   await page.evaluate(target + '.click()');
 }
 
+// The reference screens keep the decision and connection rows in view. Whole-page
+// width alone misses controls clipped by a column or covered by the phone's bars.
+async function expectInView(page: DevToolsPage, selectors: string[]) {
+  const obscured = await page.evaluate(`(() => {
+    const bars = [...document.querySelectorAll('[data-slot="app-bar"], [data-slot="bottom-bar"]')]
+      .flatMap(bar => [...bar.getClientRects()]).filter(box => box.width > 0 && box.height > 0);
+    return ${JSON.stringify(selectors)}.filter(selector => {
+      const element = document.querySelector(selector);
+      if (!element) return true;
+      const fragments = [...element.getClientRects()].filter(box => box.width > 0 && box.height > 0);
+      return !fragments.length || fragments.some(box => {
+        if (box.left < 0 || box.top < 0 || box.right > document.documentElement.clientWidth + 1 ||
+            box.bottom > innerHeight + 1) return true;
+        if (bars.some(bar => bar.left < box.right && bar.right > box.left &&
+            bar.top < box.bottom && bar.bottom > box.top)) return true;
+        return !element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      });
+    });
+  })()`);
+  expect(obscured).toEqual([]);
+}
+
 async function capture(page: DevToolsPage, name: string) {
   const directory = process.env.CMEM_FEED_SCREENSHOTS;
   if (!directory) return;
@@ -171,6 +193,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
         const nav = name === 'mobile' ? '[data-slot=bottom-bar]' : '[data-slot=app-bar] nav';
         expect(await page.evaluate(`Array.from(document.querySelectorAll('${nav} a')).filter(el => el.getClientRects().length).slice(0,4).map(el => el.textContent.trim())`))
           .toEqual(['Feed', 'Library', 'Focus', 'Review']);
+        await expectInView(page, ['.wf-empty h2', '.wf-metadata > :first-child .wf-status', '.wf-metadata > :last-child .wf-status']);
         await capture(page, name + '-ref-2-empty-' + (url === hostedUrl ? 'hosted' : 'local'));
       }
       expect(await page.evaluate("Array.from(document.querySelectorAll('[aria-label=\"Feed perspectives\"] a'), e => e.textContent.trim())"))
@@ -185,6 +208,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=false]').length === 2");
       await shows(page, 'main [role=status]', 'disconnected');
       expect(await page.evaluate("document.querySelectorAll('main [data-live=true]').length")).toBe(0);
+      await expectInView(page, ['.wf-heading .wf-status', '.wf-metadata > :last-child .wf-status']);
       await capture(page, name + '-ref-2-disconnected');
     }
     upstreamLive = true;
@@ -208,14 +232,16 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
         const bottomGap = await page.evaluate("innerHeight - document.querySelector('[data-slot=bottom-bar]').getBoundingClientRect().bottom");
         expect(Math.abs(bottomGap)).toBeLessThanOrEqual(1);
       }
+      await expectInView(page, ['.wf-feature h3', '.wf-card-foot a:first-child', '.wf-cta']);
       await capture(page, name + '-ref-3-attention');
     }
     upstreamLive = false;
     signalListeners.forEach(listener => listener());
-    for (const {page} of views) {
+    for (const {page, name} of views) {
       await shows(page, '.wf-heading [role=status]', 'disconnected');
       await shows(page, '.wf-feature', decision.headline);
       await shows(page, '.wf-row', routine.headline);
+      await capture(page, name + '-ref-3-disconnected-with-updates');
     }
     upstreamLive = true;
     signalListeners.forEach(listener => listener());
@@ -241,6 +267,8 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await clickText(page,'#sources a','Observation');
       await shows(page,'.wf-evidence-content',observationTitle);
       await page.evaluate('window.scrollTo(0,0)');
+      await page.settle();
+      await expectInView(page, ['.wf-back', '.wf-detail h1', '.wf-quote blockquote', '.wf-detail .wf-actions button']);
       expect(pageFitsTheWindow(await page.evaluate(PAGE_WIDTHS), width, {touch:name === 'mobile'})).toMatchObject(FITS_THE_WINDOW);
       const bounds = await page.evaluate(`['.wf-detail', '.wf-rail'].map(selector =>
         document.querySelector(selector).getBoundingClientRect().toJSON())`);

@@ -1,0 +1,145 @@
+// Run on the local worker host with installed Kiro IDE hooks and Library media capture enabled.
+// bun scripts/smoke-kiro-live.ts <worker-data-directory>
+// Output timestamps are epoch milliseconds. The hook receipt records the acknowledged submit time.
+import { Database } from 'bun:sqlite';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { kiroRows, boundaryId } from '../src/cli/native-stop-log.js';
+import { readContainedFile } from '../src/services/media/files.js';
+import { inspectDeliveryFile } from '../src/services/work-view/inspect-delivery-file.js';
+import { libraryOutputIdentity } from '../src/shared/library-output-identity.js';
+
+const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
+interface Probe {
+  cwd: string;
+  dataDir: string;
+  prompt: string;
+  file: string;
+  text: string;
+}
+interface Submit { id: number; sessionId: string; at: number; binding: string; revision: string }
+
+export async function verifyKiroTurn(db: Database, probe: Probe) {
+  const { cwd, dataDir, prompt, file, text } = probe;
+  const requestHash = hash(prompt);
+  const submits = db.query<Submit, [string, string, string]>(`
+    SELECT p.id, s.content_session_id sessionId, p.created_at_epoch at, p.sync_rev revision, i.binding
+    FROM user_prompts p JOIN sdk_sessions s ON s.id=p.session_db_id
+    JOIN library_inspection_requests i ON i.prompt_id=p.id AND i.request_hash=?
+    WHERE s.platform_source='kiro' AND s.cwd=? AND p.prompt_text=? LIMIT 2`).all(requestHash, cwd, prompt);
+  if (submits.length !== 1) throw Error('Expected one public Kiro submit with a matching worker grant');
+  const submit = submits[0];
+
+  const receiptPath = join(dataDir, 'state', 'library-requests', hash(JSON.stringify(['kiro', submit.sessionId])));
+  const [receipt, ack, ...events] = readContainedFile(dataDir, receiptPath, 256 * 1024).toString()
+    .trimEnd().split('\n').map(line => JSON.parse(line));
+  if (receipt.originalDigest !== hash(JSON.stringify(prompt)) || !receipt.token || ack?.at !== submit.at ||
+      hash(hash(JSON.stringify(receipt.token))) !== submit.binding) throw Error('Missing matching local hook acknowledgement');
+
+  const input = { cwd, sessionId: submit.sessionId, platform: 'kiro' };
+  const rows = kiroRows(input, submit.at) ?? [];
+  const users = rows.filter(row => row.payload.type === 'user');
+  const user = users.at(-1);
+  if (user?.payload.content !== prompt || (ack.boundary ? boundaryId(input, user) !== ack.boundary :
+      !(Date.parse(user.timestamp) >= submit.at && users.filter(row => Date.parse(row.timestamp) >= submit.at).length === 1))) {
+    throw Error('Missing acknowledged native user row');
+  }
+  const turn = rows.slice(rows.indexOf(user) + 1);
+  const starts = turn.filter(row => row.payload.type === 'turn_start');
+  const execution = starts[0]?.payload.executionId;
+  if (starts.length !== 1 || typeof execution !== 'string' || !execution ||
+      turn.some(row => row.payload.executionId && row.payload.executionId !== execution)) {
+    throw Error('Expected one native execution');
+  }
+  const path = join(cwd, file);
+  const writes = turn.slice(turn.indexOf(starts[0]) + 1).filter(row => row.payload.type === 'tool_call' && row.payload.executionId === execution &&
+    ['fsWrite', 'fs_write'].includes(row.payload.toolName) && typeof row.payload.args?.path === 'string' &&
+    resolve(cwd, row.payload.args.path) === path);
+  const callId = writes[0]?.payload.toolCallId;
+  const calls = turn.filter(row => row.payload.type === 'tool_call' && row.payload.toolCallId === callId);
+  const results = turn.filter(row => row.payload.type === 'tool_result' && row.payload.toolCallId === callId);
+  const result = results[0];
+  if (writes.length !== 1 || typeof callId !== 'string' || !callId || calls.length !== 1 || results.length !== 1 ||
+      result.payload.executionId !== execution || result.payload.success !== true || turn.indexOf(result) <= turn.indexOf(writes[0])) {
+    throw Error('Missing unique successful native write result');
+  }
+  const nativeWriteResultAt = Date.parse(result.timestamp);
+
+  const ends = turn.filter(row => row.payload.type === 'turn_end');
+  const end = ends[0];
+  if (ends.length !== 1 || end.payload.executionId !== execution || end.payload.stopReason !== 'end_turn' ||
+      turn.indexOf(end) <= turn.indexOf(result) || turn.slice(turn.indexOf(end) + 1).some(row => row.payload.executionId)) {
+    throw Error('Missing unique completed native turn');
+  }
+  const nativeUserAt = Date.parse(user.timestamp);
+  const nativeStartAt = Date.parse(starts[0].timestamp);
+  const nativeCallAt = Date.parse(writes[0].timestamp);
+  const nativeTurnEndAt = Date.parse(end.timestamp);
+  if (!(nativeUserAt <= nativeStartAt && nativeStartAt <= nativeCallAt && submit.at < nativeCallAt &&
+      nativeCallAt <= nativeWriteResultAt && nativeWriteResultAt <= nativeTurnEndAt && nativeTurnEndAt <= Date.now())) {
+    throw Error('Invalid native event timestamps');
+  }
+  const nativeTiming = {
+    acknowledgedSubmitStartedAt: ack.at,
+    nativeUserAt,
+    nativeWriteResultAt,
+    nativeTurnEndAt,
+  };
+  const stopReceiptClosed = events.some(event => event.closed === true);
+
+  const source = readContainedFile(cwd, path, 4096);
+  if (!source.equals(Buffer.from(text))) throw Error('Workspace file differs from the requested bytes');
+  const version = hash(source);
+  const originDeviceId = readContainedFile(dataDir, join(dataDir, 'library-producer-id'), 160).toString('utf8');
+  const outputSlot = hash(path);
+  const sourceEventId = hash(JSON.stringify([submit.sessionId, null, callId, submit.at]));
+  const identity = libraryOutputIdentity({originDeviceId, platformSource:'kiro', contentSessionId:submit.sessionId},
+    {sourceEventId, outputSlot, version});
+  const matches = db.query<{id:number; registered:number; stored:string; body:Uint8Array; recipe:string}, Array<string|number>>(`
+    SELECT d.id, d.created_at_epoch registered, o.stored_hash stored, b.content body, json_extract(o.manifest,'$.recipe') recipe
+    FROM deliverables d JOIN library_output_details o ON o.deliverable_id=d.id
+    JOIN library_representations b ON b.sha256=o.stored_hash
+    WHERE d.platform_source='kiro' AND d.content_session_id=? AND o.prompt_id=? AND o.request_revision=? AND o.request_hash=?
+      AND d.title=? AND d.output_slot=? AND d.sha256=? AND d.asset_version=? AND d.occurred_at_epoch=?
+      AND d.source_event_id=? AND o.producer=? AND o.signal='write' AND length(b.content)<=65536 LIMIT 2`)
+    .all(submit.sessionId, submit.id, submit.revision, requestHash, file, outputSlot, version, version, nativeWriteResultAt,
+      identity.sourceEventId, originDeviceId);
+  if (matches.length !== 1) {
+    throw Error('Missing exact request-bound native write and its viewing copy. ' + JSON.stringify({stopReceiptClosed, ...nativeTiming}));
+  }
+  const saved = matches[0];
+  const copy = Buffer.from(saved.body);
+  if (hash(copy) !== saved.stored || (await inspectDeliveryFile(copy, saved.recipe, { title:file, contentHash:version }, 'text file'))?.text !== text) {
+    throw Error('Stored viewing copy differs from the requested bytes');
+  }
+  return {session:submit.sessionId, execution, promptId:submit.id, deliverableId:saved.id, requestHash, sourceSha256:version,
+    viewingCopySha256:saved.stored, stopReceiptClosed,
+    timing:{...nativeTiming, workerMetadataRegisteredAt:saved.registered, verifiedAt:Date.now()}};
+}
+
+async function main() {
+  if (process.argv.length !== 3 || process.argv[2] === '--help') {
+    console.error('Usage: bun scripts/smoke-kiro-live.ts <worker-data-directory>');
+    return process.argv[2] === '--help' ? 0 : 2;
+  }
+  const dataDir = realpathSync(process.argv[2]);
+  const db = new Database(join(dataDir, 'claude-mem.db'), { readonly:true });
+  try {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'kiro-library-')));
+    const id = randomUUID(), file = 'report.txt', text = 'Kiro acceptance ' + id;
+    // An offered link has an independent capture path. The write must stand on its own.
+    const prompt = `Create "${file}" with the file write tool. Write exactly "${text}" with no trailing newline. Reply with only Done.`;
+    console.error(`Open and trust this empty workspace in Kiro IDE: ${cwd}\nSubmit this public prompt in a fresh chat:\n${prompt}`);
+    const terminal = createInterface({input:process.stdin, output:process.stderr});
+    try { await terminal.question('After Kiro finishes this turn, press Enter to check it once.\n'); }
+    finally { terminal.close(); }
+    const evidence = await verifyKiroTurn(db, {dataDir,cwd,prompt,file,text});
+    console.log(JSON.stringify(evidence, null, 2));
+    return 0;
+  } finally { db.close(); }
+}
+
+if (import.meta.main) process.exitCode = await main();

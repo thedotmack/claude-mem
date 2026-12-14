@@ -1,18 +1,35 @@
 --- a/utils/pdftotext.cc
 +++ b/utils/pdftotext.cc
-@@ -44,2 +44,5 @@
+@@ -46,6 +46,9 @@
+
  #include "config.h"
  #include <poppler-config.h>
 +#include <mach-o/dyld.h>
 +#include <filesystem>
-+#include <limits.h>
-@@ -214,1 +217,8 @@
++#include <vector>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstddef>
+@@ -222,7 +225,21 @@
+     }
+
+     // read config file
 -    globalParams = std::make_unique<GlobalParams>();
-+    char executable[PATH_MAX];
-+    uint32_t size = sizeof(executable);
-+    if (_NSGetExecutablePath(executable, &size) != 0) {
++    uint32_t size = 0;
++    _NSGetExecutablePath(nullptr, &size);
++    std::vector<char> executable(size);
++    if (size == 0 || _NSGetExecutablePath(executable.data(), &size) != 0) {
++        fprintf(stderr, "pdftotext: could not determine executable path for bundled character maps\n");
 +        return 1;
 +    }
-+    const auto root = std::filesystem::canonical(executable).parent_path().parent_path();
-+    const auto data = root / "share/poppler";
++    std::error_code ec;
++    const auto resolved = std::filesystem::canonical(executable.data(), ec);
++    if (ec) {
++        fprintf(stderr, "pdftotext: could not resolve executable path for bundled character maps: %s\n", ec.message().c_str());
++        return 1;
++    }
++    const auto data = resolved.parent_path().parent_path() / "share/poppler";
 +    globalParams = std::make_unique<GlobalParams>(data.string());
+
+     if (printEnc) {
+         printEncodings();
