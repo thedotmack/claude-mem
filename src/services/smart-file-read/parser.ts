@@ -897,10 +897,6 @@ function rangeContains(outer: RawCapture, inner: RawCapture): boolean {
 
 type SymbolContainer = { sym: CodeSymbol; range: RawCapture };
 
-/** Search containers in their existing priority order without rescanning every
- * sibling for each symbol. Starts are descending; each tree node records the
- * latest end in its interval, so intervals that cannot enclose a range are
- * skipped together. Equal starts keep the existing stable capture order. */
 type IndexedExportRange = { range: RawCapture; order: number };
 
 /** Index export ranges by ascending start with a segment tree of latest end,
@@ -981,6 +977,10 @@ function indexExportRanges(exportRanges: RawCapture[]): {
   return { hasContaining, containing };
 }
 
+/** Search containers in their existing priority order without rescanning every
+ * sibling for each symbol. Starts are descending; each tree node records the
+ * latest end in its interval, so intervals that cannot enclose a range are
+ * skipped together. Equal starts keep the existing stable capture order. */
 function indexContainers(containers: SymbolContainer[]): (range: RawCapture, exclude?: CodeSymbol) => SymbolContainer | undefined {
   let size = 1;
   while (size < containers.length) size *= 2;
