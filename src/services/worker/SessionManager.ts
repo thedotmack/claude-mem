@@ -7,6 +7,7 @@ import { getSdkProcessForSession, ensureSdkProcessExit, getParkedSlotWaiterCount
 import { getSupervisor } from '../../supervisor/index.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
 import { deliverSessionWrapup, type TelegramWrapupFormatter } from '../integrations/TelegramWrapupNotifier.js';
+import type { ConversationObserverCall } from './conversation-observation.js';
 import { MAX_LLM_TIMEOUT_MS, resolveLlmTimeoutMs } from './retry.js';
 import { canCmemGatewayServe } from '../../shared/cmem-gateway.js';
 import { planUnattendedGatewayResume, unattendedGatewayResumesSpent } from './session/response-pacer.js';
@@ -63,6 +64,7 @@ export class SessionManager {
   private sessions: Map<number, ActiveSession> = new Map();
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
+  private conversationObserver: ConversationObserverCall | null = null;
   private readonly buffer = new SessionMessageBuffer(() => {
     this.reportInputLoss();
     this.onPendingMutate?.();
@@ -345,6 +347,15 @@ export class SessionManager {
 
   setTelegramWrapupFormatter(formatter: TelegramWrapupFormatter): void {
     this.telegramWrapupFormatter = formatter;
+  }
+
+  /** The TITANS request sender, registered by SessionRoutes (it holds the providers). */
+  setConversationObserver(observer: ConversationObserverCall): void {
+    this.conversationObserver = observer;
+  }
+
+  getConversationObserver(): ConversationObserverCall | null {
+    return this.conversationObserver;
   }
 
   /**

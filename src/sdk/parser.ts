@@ -184,7 +184,15 @@ export function summaryFieldsHaveText(
   });
 }
 
-export function parseAgentXml(raw: string, correlationId?: string | number): ParseResult {
+export interface ParseAgentXmlOptions {
+  /**
+   * The observation types this reply may use, in place of the active mode's.
+   * The conversation observer answers with its own types (conversation-observer.ts).
+   */
+  observationTypes?: readonly string[];
+}
+
+export function parseAgentXml(raw: string, correlationId?: string | number, options: ParseAgentXmlOptions = {}): ParseResult {
   if (typeof raw !== 'string' || !raw.trim()) {
     return { valid: false };
   }
@@ -220,7 +228,7 @@ export function parseAgentXml(raw: string, correlationId?: string | number): Par
   const rootName = firstRoot[1].toLowerCase();
   if (rootName === 'observation') {
     const schemaDrift = new Set<string>();
-    const observations = parseObservationBlocks(raw, correlationId, schemaDrift);
+    const observations = parseObservationBlocks(raw, correlationId, schemaDrift, options.observationTypes);
     if (observations.length === 0) {
       return { valid: false };
     }
@@ -243,6 +251,7 @@ function parseObservationBlocks(
   text: string,
   correlationId?: string | number,
   schemaDrift?: Set<string>,
+  observationTypes?: readonly string[],
 ): ParsedObservation[] {
   const observations: ParsedObservation[] = [];
 
@@ -263,8 +272,9 @@ function parseObservationBlocks(
     const files_modified = extractArrayElements(obsContent, 'files_modified', 'file');
     const attachments = extractAttachmentLabels(obsContent);
 
-    const mode = ModeManager.getInstance().getActiveMode();
-    const validTypes = mode.observation_types.map(t => t.id);
+    const validTypes = observationTypes
+      ? [...observationTypes]
+      : ModeManager.getInstance().getActiveMode().observation_types.map(t => t.id);
     const fallbackType = validTypes[0];
     let finalType = fallbackType;
     if (type) {

@@ -105,6 +105,7 @@ import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
 import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
+import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../../../shared/conversation-observation-types.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
 
@@ -939,6 +940,8 @@ export class SearchRoutes extends BaseRouteHandler {
       const raw = process.env[key] ?? settings[key];
       if (!raw?.split(',').some(value => value.trim())) return undefined;
       const modeIds = ModeManager.getInstance().getActiveMode()[kind].map(value => value.id);
+      // TITANS rows (conversation types) belong to no mode but may be named here too.
+      if (kind === 'observation_types') modeIds.push(...CONVERSATION_OBSERVATION_TYPE_IDS);
       return [...filterToActiveModeIds(key, raw, modeIds)];
     };
     const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
