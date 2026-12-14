@@ -573,6 +573,16 @@ Optional. Copies each new observation into a Notion database as it is stored. Se
 | `CLAUDE_MEM_NOTION_DATABASE_ID` | — | Target database id or URL |
 | `CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES` | `true` | Add missing database properties on first run |
 
+### GBrain Export
+
+Optional. Writes each new observation into a [gbrain](https://github.com/garrytan/gbrain) brain as its own page. See [GBrain Export](/gbrain-export) for setup. File/env only.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_GBRAIN_ENABLED` | `false` | Turn the export on |
+| `CLAUDE_MEM_GBRAIN_BIN` | `gbrain` | `gbrain` on `PATH`, or an absolute path to the binary |
+| `CLAUDE_MEM_GBRAIN_SLUG_PREFIX` | `claude-mem` | Slug prefix for exported pages |
+
 ### Near-Duplicate Deduplication
 
 Opt-in (off by default) dedup of observations whose titles describe the same recurring

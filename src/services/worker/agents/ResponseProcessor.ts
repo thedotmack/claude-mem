@@ -18,6 +18,7 @@ import { updateGrokContextForProject } from '../../integrations/GrokBuildRules.j
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
+import { notifyGbrain } from '../../integrations/GbrainExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
@@ -1427,6 +1428,27 @@ export async function processAgentResponse(
   notifyHindsight({
     observations: fresh.observations,
     observationIds: fresh.observationIds,
+    project: context.project,
+    memorySessionId: registeredMemorySessionId,
+    createdAtEpoch: result.createdAtEpoch,
+  });
+
+  // Optional gbrain export (off unless CLAUDE_MEM_GBRAIN_ENABLED). Only rows
+  // this turn inserted: an exact duplicate reuses an earlier id and is not a
+  // new observation. Queues and returns; page writes never fail capture.
+  const insertedObservationIds = new Set(result.insertedObservationIds ?? []);
+  const gbrainObservations: typeof fresh.observations = [];
+  const gbrainObservationIds: number[] = [];
+  fresh.observations.forEach((observation, index) => {
+    const observationId = fresh.observationIds[index];
+    if (observationId === undefined) return;
+    if (result.insertedObservationIds && !insertedObservationIds.has(observationId)) return;
+    gbrainObservations.push(observation);
+    gbrainObservationIds.push(observationId);
+  });
+  notifyGbrain({
+    observations: gbrainObservations,
+    observationIds: gbrainObservationIds,
     project: context.project,
     memorySessionId: registeredMemorySessionId,
     createdAtEpoch: result.createdAtEpoch,
