@@ -524,15 +524,22 @@ function ConversationComposer({ source, conversation, naming }: {
   const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string } | null>(null)
   // Keep the same click through an uncertain acknowledgement. A guarded read (including one triggered by SSE)
   // can confirm delivery before the POST answers. A late failure must not resurrect a delivered draft.
-  const pendingSend = useRef<ConversationSend | undefined>(undefined)
+  // The route trims the message. Editing then undoing, or adding a space, must not mint another id.
+  const [pendingSend, setPendingSend] = useState<{ click: ConversationSend; message: string }>()
+  const activePost = useRef<ConversationSend | undefined>(undefined)
   useEffect(() => {
-    const pending = pendingSend.current
-    if (!pending || !read?.exchanges.some((exchange) => exchange.sendId === pending.id)) return
-    pendingSend.current = undefined
-    setTypedMessage('')
+    if (!pendingSend || !read) return
+    const { click, message } = pendingSend
+    const sameWorker = click.scope === read.sendScope
+    if (sameWorker && !read.exchanges.some((exchange) => exchange.sendId === click.id)) return
+    activePost.current = undefined
     setSending(false)
     setActionFailure((failure) => failure?.call === 'send' ? null : failure)
-  }, [read])
+    // A replacement cannot confirm the old turn. Keep the draft even if the old POST answers late.
+    if (!sameWorker) return
+    setPendingSend(undefined)
+    setTypedMessage((draft) => draft.trim() === message ? '' : draft)
+  }, [read, pendingSend])
   /** Where focus goes after Send or Stop (focusAfterSendOrStop): the message box, or this whole box when there is none. */
   const messageBox = useRef<HTMLTextAreaElement>(null)
   const conversationBox = useRef<HTMLDivElement>(null)
@@ -553,6 +560,9 @@ function ConversationComposer({ source, conversation, naming }: {
     read.target, source.openConversationInApp !== undefined)
   const turnIsRunning = state === 'turn-running'
   const cannotSend = !view.sendIsEnabled || sending
+  const retry = pendingSend?.message === typedMessage.trim() ? pendingSend.click : undefined
+  const workerChanged = retry !== undefined && retry.scope !== read.sendScope
+  const unconfirmedSend = pendingSend && actionFailure?.call === 'send'
   const sendIsSolid = view.sendIsEnabled || sending
   // What Send waits for (G16), or what it is doing: only while the box is empty, sending, or a turn runs.
   const stateLine = state === 'idle' ? (typedMessage.trim() === '' ? CONTINUATION_STATE_WORDS.idle : null)
@@ -576,22 +586,25 @@ function ConversationComposer({ source, conversation, naming }: {
   }
 
   /** `pressedButton` is Send when it was pressed. Cmd/Ctrl+Enter sends from the box, which keeps focus. */
-  const send = async (pressedButton?: HTMLButtonElement) => {
-    if (!view.sendIsEnabled || sending) return
+  const send = async (pressedButton?: HTMLButtonElement, asNewTurn = false) => {
+    // A shortcut is an ordinary Send. Only the separate button can cross a worker boundary.
+    if (cannotSend || workerChanged !== asNewTurn || (asNewTurn && !read.sendScope)) return
     if (pressedButton) keepFocusInConversation(pressedButton)
-    const click = pendingSend.current ?? (read.sendScope ? { scope: read.sendScope, id: crypto.randomUUID() } : undefined)
-    pendingSend.current = click
+    const click = retry && !asNewTurn ? retry : read.sendScope ? { scope: read.sendScope, id: crypto.randomUUID() } : undefined
+    setPendingSend(click && { click, message: typedMessage.trim() })
+    activePost.current = click
     setSending(true)
     setActionFailure(null)
     try {
       await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage, click)
-      if (pendingSend.current !== click) return
-      pendingSend.current = undefined
+      if (activePost.current !== click) return
+      setPendingSend(undefined)
       setTypedMessage('')
     } catch (error) {
-      if (pendingSend.current !== click) return
+      if (activePost.current !== click) return
       setActionFailure({ call: 'send', cause: messageOf(error) })
     }
+    activePost.current = undefined
     setSending(false)
     // A missing response does not mean a missing turn. Only read here, never send on reconnect.
     readAgain()
@@ -604,7 +617,7 @@ function ConversationComposer({ source, conversation, naming }: {
     if (failure) setActionFailure({ call: 'stop', cause: failure })
   }
 
-  const sendButton = (
+  const sendButton = workerChanged ? null : (
     <Button variant={sendIsSolid ? 'default' : 'outline'} size="sm" aria-label={inPageLanguage(names.sendButton)} aria-keyshortcuts="Meta+Enter Control+Enter"
       aria-disabled={cannotSend || undefined} onClick={(event) => void send(event.currentTarget)}>
       <LabelsInOnePlace labels={buttonLabelsKeepingTheirWidth(t('Send'), t('Sending…'), sending)} />
@@ -642,7 +655,7 @@ function ConversationComposer({ source, conversation, naming }: {
               // Read-only while Send is in flight, since a successful Send clears the box, which would lose words typed
               // meanwhile; and while a turn runs, dimmed, because Send waits for that turn to end.
               readOnly={sending || turnIsRunning}
-              onChange={(event) => { pendingSend.current = undefined; setTypedMessage(event.target.value) }}
+              onChange={(event) => setTypedMessage(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -656,9 +669,18 @@ function ConversationComposer({ source, conversation, naming }: {
             ? <ConversationWaysIn source={source} platform={continuable.platform} conversationSessionId={continuable.conversationSessionId} appActions={appActions} trailing={sendButton} />
             : <div className="flex justify-end">{sendButton}</div>}
           {stateLine && <p id={stateLineId} role="status" className="text-sm text-muted-foreground">{t(stateLine)}</p>}
+          {(workerChanged || unconfirmedSend) && (
+            <div className="space-y-2">
+              <p role="alert" className="text-sm">{t('Your reply may already have been sent. Check the conversation before sending it again.')}</p>
+              {unconfirmedSend && <FailureDetails cause={actionFailure.cause} />}
+              {workerChanged && read.sendScope && <Button size="sm" aria-disabled={cannotSend || undefined} onClick={(event) => void send(event.currentTarget, true)}>
+                {t('Send as a new turn')}
+              </Button>}
+            </div>
+          )}
         </>
       )}
-      {actionFailure && <CallFailure call={actionFailure.call} cause={actionFailure.cause} />}
+      {actionFailure && !unconfirmedSend && <CallFailure call={actionFailure.call} cause={actionFailure.cause} />}
       {readFailureView && <ReadFailure view={readFailureView} onTryAgain={tryReadingAgain} />}
     </div>
   )

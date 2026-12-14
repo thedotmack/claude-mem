@@ -103,10 +103,13 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         const send = () => document.querySelector('button[aria-keyshortcuts]');
         const sendWhileEmpty = send().dataset.variant;
         const box = document.querySelector('textarea');
-        const typeDraft = async (words) => {
+        const edit = (words) => {
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, words);
           box.dispatchEvent(new Event('input', { bubbles: true }));
-          await until(() => send().getAttribute('aria-disabled') === null);
+        };
+        const typeDraft = async (words) => {
+          edit(words);
+          await until(() => send() && send().getAttribute('aria-disabled') === null);
         };
         phase = 'typed';
         await typeDraft('Carry on');
@@ -116,8 +119,8 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         // uses the same id, and a guarded read confirms the turn even if its acknowledgement is lost again.
         phase = 'uncertain-send';
         send().click();
-        await until(() => reads.length === 5);
-        const draftKept = box.value === 'Carry on' && sends.length === 1;
+        await until(() => reads.length === 5 && !box.readOnly);
+        const draftKept = box.value === 'Carry on' && sends.length === 1 && text().includes('Your reply may already have been sent.');
         send().click();
         phase = 'manual-retry';
         await until(() => reads.length === 6);
@@ -162,8 +165,53 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         const newerSendPreserved = box.value === 'Keep this draft' && box.readOnly &&
           document.querySelector('[data-reply-state="sending"]') !== null &&
           !document.querySelector('[role="alert"]') && sends.length === 5;
+
+        // The old worker may have run this message. Reconnecting and the normal Send shortcut must not
+        // start it again. Only the separate choice can send these same words under the new worker's scope.
+        phase = 'worker-replaced';
+        const uncertain = sends.at(-1);
+        uncertain.reject(new Error('ACKNOWLEDGEMENT_LOST'));
+        await until(() => reads.length === 9 && !box.readOnly);
+        const replacement = { ...snapshot, sendScope: 'b'.repeat(64) };
+        reads.at(-1).resolve(replacement);
+        const newTurn = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Send as a new turn');
+        await until(() => newTurn() && text().includes('Your reply may already have been sent.'));
+        notify('live-updates-reconnected');
+        reads.at(-1).resolve(replacement);
+        // Editing then undoing, or changing only whitespace, restores the same message the worker accepts.
+        await typeDraft('A different draft');
+        edit(uncertain.ownerMessage + ' ');
+        phase = 'restored-message';
+        await until(() => newTurn());
+        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+        edit(uncertain.ownerMessage);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const noRepeat = sends.length === 5 && box.value === uncertain.ownerMessage &&
+          !send() && !text().includes('Your reply was not sent.');
+        newTurn().click();
+        await until(() => sends.length === 6 && box.readOnly);
+        const repeat = sends.at(-1);
+        const deliberateRepeat = repeat.ownerMessage === uncertain.ownerMessage && repeat.platform === platform &&
+          repeat.conversationSessionId === conversationSessionId && repeat.send.scope === replacement.sendScope &&
+          Boolean(repeat.send.id) && repeat.send.id !== uncertain.send.id;
+        // Losing the replacement's answer again does not grant a third id.
+        repeat.reject(new Error('ACKNOWLEDGEMENT_LOST'));
+        await until(() => reads.length === 11 && !box.readOnly);
+        send().click();
+        await until(() => sends.length === 7);
+        const repeatReused = sends.at(-1).send.id === repeat.send.id && sends.at(-1).send.scope === replacement.sendScope;
+
+        // A delayed receipt for that retry must not clear different words typed after the response was lost.
+        phase = 'different-draft';
+        sends.at(-1).reject(new Error('ACKNOWLEDGEMENT_LOST'));
+        await until(() => reads.length === 12 && !box.readOnly);
+        await typeDraft('A different draft');
+        reads.at(-1).resolve({ ...replacement, exchanges: [{ ...earlier.exchange, sendId: repeat.send.id,
+          ownerMessage: repeat.ownerMessage, replyText: 'Replacement confirmed' }] });
+        await until(() => text().includes('Replacement confirmed') && !document.querySelector('[role="alert"]'));
+        const editedDraftKept = box.value === 'A different draft' && sends.length === 7;
         stop();
-        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, reads: reads.length }) });
+        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, reads: reads.length }) });
       } catch (error) {
         await fetch('/result', { method: 'POST', body: JSON.stringify({ error: String(error) }) });
       }
@@ -191,7 +239,9 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       sendWithWords: 'default',
       draftKept: true, reused: true, newClick: true,
       newerSendPreserved: true,
-      reads: 8,
+      noRepeat: true, deliberateRepeat: true, repeatReused: true,
+      editedDraftKept: true,
+      reads: 12,
     });
   } finally {
     await chrome?.close();

@@ -889,6 +889,8 @@ export const myworkZh: Record<string, string> = {
   // Request drawer fix round: plain failures, names that say which conversation, earlier exchanges (Phase 5, fix agent 1)
   'Could not read this conversation.': '无法读取这个对话。',
   'Your reply was not sent.': '您的回复未发送。',
+  'Your reply may already have been sent. Check the conversation before sending it again.': '您的回复可能已发送。请先查看对话，再决定是否重新发送。',
+  'Send as a new turn': '作为新一轮对话发送',
   'Could not stop this turn.': '无法停止这一轮。',
   'Could not open this conversation in its app.': '无法在其应用中打开这个对话。',
   'Your reply to {conversation}': '您的回复：{conversation}',
