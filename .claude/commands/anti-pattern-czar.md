@@ -14,11 +14,11 @@ Help the user systematically fix error handling anti-patterns detected by the au
    ```
 
 2. **Analyze the results:**
-   - Count CRITICAL, HIGH, MEDIUM, and APPROVED_OVERRIDE issues
-   - Prioritize CRITICAL issues on critical paths first
+   - Count ISSUE and APPROVED_OVERRIDE findings
+   - Prioritize ISSUE findings on critical paths first
    - Group similar patterns together
 
-3. **For each CRITICAL issue:**
+3. **For each ISSUE:**
 
    a. **Read the problematic code** using the Read tool
 
@@ -66,7 +66,7 @@ Only approve overrides when ALL of these are true:
 
 ## Critical Path Rules
 
-For files in the CRITICAL_PATHS list (SDKAgent.ts, GeminiAgent.ts, OpenRouterAgent.ts, SessionStore.ts, worker-service.ts):
+For files in the CRITICAL_PATHS list (ClaudeProvider.ts, GeminiProvider.ts, OpenRouterProvider.ts, SessionStore.ts, worker-service.ts):
 
 - **NEVER** approve overrides on critical paths without exceptional justification
 - Errors on critical paths MUST be visible (logged) or fatal (thrown)
@@ -105,17 +105,13 @@ Report final statistics:
 🎉 Anti-pattern cleanup complete!
 
 Before:
-  🔴 CRITICAL: 28
-  🟠 HIGH: 47
-  🟡 MEDIUM: 76
+  🔴 ISSUE: 151
 
 After:
-  🔴 CRITICAL: 0
-  🟠 HIGH: 47
-  🟡 MEDIUM: 76
+  🔴 ISSUE: 0
   ⚪ APPROVED OVERRIDES: 15
 
-All critical anti-patterns resolved!
+All anti-patterns resolved!
 ```
 
 Now, ask the user: "Ready to fix error handling anti-patterns? I'll start with the critical issues."
