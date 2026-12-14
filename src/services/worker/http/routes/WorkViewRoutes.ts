@@ -39,6 +39,8 @@ import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
 import { FocusSharePublisher } from '../../../work-view/focus-share-publisher.js';
+import { SharedLedgerFileWatch } from '../../../work-view/SharedLedgerFileWatch.js';
+import { isSharedLedgerInputFile } from '../../../work-view/shared-ledger-adapter.mjs';
 import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl } from '../../../../shared/openrouter-base-url.js';
 import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/focus-change-version.js';
@@ -46,7 +48,7 @@ import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reas
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
 import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
-import { labelOpenWorkState } from '../../../work-view/work-state-labels.mjs';
+import { labelOpenWorkState, WORK_STATE_LABELS_FILE } from '../../../work-view/work-state-labels.mjs';
 import { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 import { configuredFocusJudge } from '../../../work-view/focus-judge.mjs';
@@ -332,8 +334,8 @@ interface WorkViewOptions {
   hostedIntent?: Pick<HostedIntent, 'run' | 'state'> | null;
   /** Shared focus pages on cmem.ai. Defaults to the cloud sync credential and focus-shares.json beside settings.json. */
   focusShares?: Pick<FocusShares, 'connected' | 'list' | 'publish' | 'stop' | 'comments' | 'comment'> | null;
-  /** How often shared focus pages are republished from this worker; 0 stops the timer (tests). */
-  focusSharePublishEveryMs?: number;
+  /** Disable background focus publication in isolated tests. */
+  backgroundFocusShares?: boolean;
   /**
    * Sends the owner's message from My Work to a Claude Code or Codex conversation as one turn. Without it the
    * conversation routes answer 503. Its onChange should be publishConversationContinuation, as the worker's is.
@@ -622,6 +624,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private hostedIntent: Pick<HostedIntent, 'run' | 'state'> | null;
   private focusShares: NonNullable<WorkViewOptions['focusShares']> | null;
   private focusSharePublisher: FocusSharePublisher | null;
+  private focusShareLedgerWatch: SharedLedgerFileWatch | null = null;
   private resumeSetup: (retry?: boolean) => Promise<void>;
   private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
 
@@ -697,11 +700,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
         },
       })
       : options.focusShares;
-    // Shared pages keep updating with My Work closed (R17.3): the worker publishes them on its own timer.
+    // Shared pages keep updating with My Work closed (R17.3): the worker publishes them after committed changes.
     this.focusSharePublisher = this.focusShares
-      ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), everyMs: options.focusSharePublishEveryMs })
+      ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), background: options.backgroundFocusShares })
       : null;
-    this.focusSharePublisher?.start();
     if (this.autoRefresh) this.setupScan?.setLocalExtractor(async () => {
       const result = await this.autoRefresh!.runNow({ reason: 'setup-scan' });
       if (result === 'ok' || result === 'idle') return true;
@@ -721,8 +723,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
         || ['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary'].includes(reason)) {
         this.sourceReader.invalidateActivity(kind === 'removal' || (!changes && reason.startsWith('SyncApply.'))
           || Boolean(changes?.kinds.some(kind => kind === 'work_state' || kind === 'mutation')));
+        this.focusSharePublisher?.wake();
         if (!this.ownerEditActive) this.publish();
       }
+      if (reason === 'settings') this.focusSharePublisher?.wake();
       if (!reason.startsWith('SyncApply.')) return;
       // A remote commit can complete an earlier page of reserved rows. Announce it after SQLite commits.
       if (!changes || changes.kinds.includes('mutation') ||
@@ -736,6 +740,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.scheduleRulesFileRebuild();
       }
     });
+    if (this.focusSharePublisher && ledgerDir && options.backgroundFocusShares !== false) {
+      this.focusShareLedgerWatch = new SharedLedgerFileWatch(ledgerDir, () => this.focusSharePublisher?.wake(),
+        name => isSharedLedgerInputFile(name) || name === WORK_STATE_LABELS_FILE);
+      this.focusShareLedgerWatch.refresh();
+    }
+    this.focusSharePublisher?.start();
     // A MY-RULES.md written by an older version lacks the RULES-AND-TOOLS.md import; bring it up to date
     // once. Never creates the file: only someone who loaded My Rules in Claude Code has one. A file that
     // already has the import costs no read of the saved rules.
@@ -1899,6 +1909,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     try { outcome = decideSuggestion({ dir: this.ledgerDir, database, conversationKey, action, now: Date.now() }); }
     finally { database.close(); }
     if (!outcome) { this.notFound(res, 'That suggestion is not waiting for an answer.'); return; }
+    this.focusSharePublisher?.wake();
     logger.debug('HTTP', 'Request suggestion answered', { action, status: outcome.status });
     const updated = { ...await this.snapshot(), save: { scope: 'local', state: 'saved' } };
     res.setHeader('Cache-Control', 'no-store');
@@ -2063,6 +2074,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       this.reviews.set(requestId, request.legacyContentFingerprint ?? expectedFingerprint, checked);
       save = { scope: 'local', state: 'saved' };
     }
+    this.focusSharePublisher?.wake();
     logger.debug('HTTP', 'Work review updated', { checked, scope: save.scope });
     const updated = { ...await this.snapshot(), save };
     res.setHeader('Cache-Control', 'no-store');
@@ -2192,6 +2204,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   getClientCount(): number { return this.clients.size; }
 
+  /** A cloud reconnect has caught up the local replica; recover pending shared pages. */
+  wakeFocusShares(): void { this.focusSharePublisher?.wake(); }
+
   publishSyncStatus(sync: ViewerSyncStatus): void {
     this.broadcast('sync_status', { sync });
   }
@@ -2220,6 +2235,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.unsubscribeHistoryImport?.();
     this.stopRulesSync();
     this.stopTimers();
+    this.focusShareLedgerWatch?.close();
     this.focusSharePublisher?.close();
     for (const client of this.clients) client.end();
     this.clients.clear();

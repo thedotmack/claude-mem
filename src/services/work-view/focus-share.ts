@@ -71,7 +71,7 @@ export class FocusShares {
 
   /**
    * Shares the area, or publishes its page to the link it already has. Starting a share always reaches cmem.ai;
-   * a publish of the same page as last time does not. With `create: false` (the timed updates) an area that is not
+   * a publish of the same page as last time does not. With `create: false` (background updates) an area that is not
    * shared, or was stopped meanwhile, is refused with 410 instead of getting a new link.
    */
   publish(focusAreaId: string, page: unknown, { create = true }: { create?: boolean } = {}): Promise<{ entry: FocusShareEntry; sent: boolean }> {

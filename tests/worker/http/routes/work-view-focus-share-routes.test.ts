@@ -31,7 +31,7 @@ beforeEach(async () => {
   source.close();
   routes = new WorkViewRoutes({
     databasePath, reviewPath: join(directory, 'review.db'), humanCopy: null, ledgerDir: null,
-    setupStatePath: join(directory, 'setup-state.json'), focusShares: fakeShares, focusSharePublishEveryMs: 0,
+    setupStatePath: join(directory, 'setup-state.json'), focusShares: fakeShares, backgroundFocusShares: false,
   });
   const app = express();
   app.use(express.json());

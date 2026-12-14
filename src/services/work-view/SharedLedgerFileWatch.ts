@@ -16,7 +16,8 @@ export class SharedLedgerFileWatch {
   private readonly recovering = new Set<Scope>();
   private closed = false;
 
-  constructor(private readonly directory: string, private readonly wake: () => void) {}
+  constructor(private readonly directory: string, private readonly wake: () => void,
+    private readonly acceptsFile: (name: string) => boolean = isSharedLedgerInputFile) {}
 
   refresh(): void {
     this.recovering.clear();
@@ -65,8 +66,8 @@ export class SharedLedgerFileWatch {
               this.drop('progress');
               this.refresh();
             }
-          } else if (!isSharedLedgerInputFile(name)) return;
-        } else if (name && !isSharedLedgerInputFile(`progress/${name}`)) return;
+          } else if (!this.acceptsFile(name)) return;
+        } else if (name && !this.acceptsFile(`progress/${name}`)) return;
         this.wake();
       });
       this.subscriptions.set(scope, { watcher, identity });

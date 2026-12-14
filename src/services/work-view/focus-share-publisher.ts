@@ -11,8 +11,8 @@ import type { WorkViewSnapshot } from './data-source.mjs';
 import { FocusShareError, type FocusShareEntry, type FocusShares } from './focus-share.js';
 import { logger } from '../../utils/logger.js';
 
-/** How often the worker republishes shared pages. */
-export const FOCUS_SHARE_PUBLISH_EVERY_MS = 30_000;
+const RETRY_MIN_MS = 1_000;
+const RETRY_MAX_MS = 60_000;
 export const NOT_SHAREABLE = 'This area can’t be shared: share a kept or done focus area.';
 const LOCAL_WORK_UNAVAILABLE = 'Your local work couldn’t be read, so the page wasn’t updated.';
 
@@ -27,12 +27,16 @@ export interface FocusSharePublisherOptions {
   shares: Pick<FocusShares, 'connected' | 'list' | 'publish' | 'stop'>;
   /** The work view as My Work would read it. */
   snapshot: () => WorkViewSnapshot | Promise<WorkViewSnapshot>;
-  everyMs?: number;
+  background?: boolean;
   now?: () => number;
 }
 
 export class FocusSharePublisher {
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private started = false;
+  private dirty = false;
+  private scheduled: ReturnType<typeof setImmediate> | null = null;
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private retryDelay = RETRY_MIN_MS;
   private round: Promise<void> | null = null;
   /** Why the last publish of an area failed, by area id. */
   private readonly errors = new Map<string, string>();
@@ -46,17 +50,45 @@ export class FocusSharePublisher {
   }
 
   start(): void {
-    const everyMs = this.options.everyMs ?? FOCUS_SHARE_PUBLISH_EVERY_MS;
-    if (this.timer || everyMs <= 0) return;
-    this.timer = setInterval(() => {
+    if (this.started || this.options.background === false) return;
+    this.started = true;
+    this.wake(); // Catch up on changes committed while the worker was stopped.
+  }
+
+  /** A committed change, not a clock tick. A change during a read needs a fresh round. */
+  wake(): void {
+    if (!this.started) return;
+    this.dirty = true;
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (!this.started || !this.dirty || this.round || this.scheduled || this.retry) return;
+    this.scheduled = setImmediate(() => {
+      this.scheduled = null;
+      if (!this.started || !this.dirty) return;
+      this.dirty = false;
       void this.publishAll().catch(error => logger.error('WORKER', 'Shared focus pages could not be published', {}, error));
-    }, everyMs);
-    this.timer.unref?.();
+    });
+    this.scheduled.unref?.();
+  }
+
+  /** Retry only an actual failed delivery/read; never probe a quiet successful share. */
+  private retryFailedRound(): void {
+    if (!this.started || this.retry) return;
+    this.dirty = true;
+    this.retry = setTimeout(() => { this.retry = null; this.schedule(); }, this.retryDelay);
+    this.retry.unref?.();
+    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
   }
 
   close(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    this.started = false;
+    this.dirty = false;
+    if (this.scheduled) clearImmediate(this.scheduled);
+    if (this.retry) clearTimeout(this.retry);
+    this.scheduled = null;
+    this.retry = null;
   }
 
   errorFor(focusAreaId: string): string | null {
@@ -93,7 +125,11 @@ export class FocusSharePublisher {
     this.ownerActionsDuringRound?.add(focusAreaId);
     const result = (this.ownerRequestsDone.get(focusAreaId) ?? Promise.resolve()).then(request);
     const settled = result.catch(() => undefined).finally(() => {
-      if (this.ownerRequestsDone.get(focusAreaId) === settled) this.ownerRequestsDone.delete(focusAreaId);
+      if (this.ownerRequestsDone.get(focusAreaId) === settled) {
+        this.ownerRequestsDone.delete(focusAreaId);
+        // A round may have skipped this area while the owner action was in flight.
+        this.wake();
+      }
     });
     this.ownerRequestsDone.set(focusAreaId, settled);
     return result;
@@ -104,23 +140,28 @@ export class FocusSharePublisher {
     if (this.round) return this.round;
     const ownerActions = new Set(this.ownerRequestsDone.keys());
     this.ownerActionsDuringRound = ownerActions;
-    this.round = this.runRound(ownerActions).finally(() => {
+    this.round = this.runRound(ownerActions).then(failed => {
+      if (failed) this.retryFailedRound();
+      else this.retryDelay = RETRY_MIN_MS;
+    }).finally(() => {
       this.round = null;
       this.ownerActionsDuringRound = null;
+      this.schedule();
     });
     return this.round;
   }
 
-  private async runRound(ownerActions: ReadonlySet<string>): Promise<void> {
+  private async runRound(ownerActions: ReadonlySet<string>): Promise<boolean> {
     const { shares } = this.options;
     const ids = Object.keys(shares.list());
-    if (!ids.length || !shares.connected()) return;
+    if (!ids.length || !shares.connected()) return false;
+    let failed = false;
     let snapshot: WorkViewSnapshot;
     try {
       snapshot = await this.readSnapshot();
     } catch {
       for (const id of ids) this.errors.set(id, LOCAL_WORK_UNAVAILABLE);
-      return;
+      return true;
     }
     const now = this.now();
     let model: ReturnType<typeof toWorkModel>;
@@ -128,7 +169,7 @@ export class FocusSharePublisher {
       model = toWorkModel(snapshot as unknown as ViewerSnapshot, now);
     } catch {
       for (const id of ids) this.errors.set(id, LOCAL_WORK_UNAVAILABLE);
-      return;
+      return true;
     }
     const areas = Array.isArray(snapshot.focusAreas) ? snapshot.focusAreas as Array<{ focusAreaId?: unknown }> : [];
     for (const id of ids) {
@@ -141,8 +182,14 @@ export class FocusSharePublisher {
         // Earlier areas' updates may have taken a while, so the owner could have undone a merge meanwhile: decide
         // again on a fresh read before ending the link for everyone.
         if (areas.some(area => area.focusAreaId === id)) {
-          if (!(await this.stillUnshareable(id)) || ownerActions.has(id)) continue;
-          try { await shares.stop(id); this.errors.delete(id); } catch (error) { this.remember(id, error); }
+          try {
+            if (!(await this.stillUnshareable(id)) || ownerActions.has(id)) continue;
+          } catch {
+            this.errors.set(id, LOCAL_WORK_UNAVAILABLE);
+            failed = true;
+            continue;
+          }
+          try { await shares.stop(id); this.errors.delete(id); } catch (error) { this.remember(id, error); failed ||= retryable(error); }
         } else {
           this.errors.set(id, `${NOT_SHAREABLE} The page shows what it had before.`);
         }
@@ -154,19 +201,17 @@ export class FocusSharePublisher {
         this.errors.delete(id);
       } catch (error) {
         this.remember(id, error);
+        failed ||= retryable(error);
       }
     }
+    return failed;
   }
 
   /** True only when a fresh read still lists the area and it still cannot be shared. */
   private async stillUnshareable(focusAreaId: string): Promise<boolean> {
-    try {
-      const snapshot = await this.readSnapshot();
-      const listed = Array.isArray(snapshot.focusAreas) && (snapshot.focusAreas as Array<{ focusAreaId?: unknown }>).some(area => area.focusAreaId === focusAreaId);
-      return listed && sharedFocusPageFrom(snapshot, focusAreaId, this.now()) === null;
-    } catch {
-      return false;
-    }
+    const snapshot = await this.readSnapshot();
+    const listed = Array.isArray(snapshot.focusAreas) && (snapshot.focusAreas as Array<{ focusAreaId?: unknown }>).some(area => area.focusAreaId === focusAreaId);
+    return listed && sharedFocusPageFrom(snapshot, focusAreaId, this.now()) === null;
   }
 
   private async readSnapshot(): Promise<WorkViewSnapshot> {
@@ -180,4 +225,8 @@ export class FocusSharePublisher {
     if (error instanceof FocusShareError && error.status === 410) this.errors.delete(focusAreaId);
     else this.errors.set(focusAreaId, error instanceof Error ? error.message : String(error));
   }
+}
+
+function retryable(error: unknown): boolean {
+  return !(error instanceof FocusShareError) || error.status >= 500 || error.status === 429;
 }
