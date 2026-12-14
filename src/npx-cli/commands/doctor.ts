@@ -148,7 +148,7 @@ export function bunRuntimeCheck(bunVersion: string | null, platform: NodeJS.Plat
     return {
       name,
       status: 'warn',
-      detail: `v${version}. On Windows the worker's memory grows with uptime on this Bun (#7121); Bun ${MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS} or newer keeps it steady. Run \`bun upgrade\`, then \`npx claude-mem restart\`.`,
+      detail: `v${version}. On Windows the worker's memory can keep growing on Bun older than ${MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS} (#7121). Run \`bun upgrade\`, then \`npx claude-mem restart\`.`,
       required: true,
     };
   }

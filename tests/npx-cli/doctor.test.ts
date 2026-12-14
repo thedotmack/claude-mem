@@ -141,10 +141,10 @@ describe('npx doctor Bun runtime', () => {
     expect(bunRuntimeCheck(null, 'darwin').status).toBe('fail');
   });
 
-  it('warns on Windows when the Bun is one the worker grows its memory on (#7121)', () => {
+  it('warns on Windows when the Bun is older than the one measured steady (#7121)', () => {
     const result = bunRuntimeCheck('1.3.14', 'win32');
     expect(result).toMatchObject({ status: 'warn', required: true });
-    expect(result.detail).toContain('1.4.5');
+    expect(result.detail).toContain('can keep growing on Bun older than 1.4.5');
     expect(result.detail).toContain('bun upgrade');
     expect(result.detail).toContain('npx claude-mem restart');
   });
