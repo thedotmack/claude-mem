@@ -303,6 +303,7 @@ interface WorkViewOptions {
   databasePath?: string;
   reviewPath?: string;
   pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
   getLocalDeviceId?: () => string;
   humanCopy?: HumanCopyWorker | null;
   /** Runs owner-goals and request-progress when something is due. Omitted: on for the default ledger only. */
@@ -597,10 +598,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private lastSnapshotSource: { source: WorkViewSnapshot['source']; at: number } | null = null;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
+  private heartbeatIntervalMs: number;
   private getLocalDeviceId: () => string;
   private humanCopy: HumanCopyWorker | null;
   private autoRefresh: AutoRefreshWorker | null;
@@ -637,6 +640,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.updateViewerActivity = options.updateViewerActivity;
     this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
@@ -2103,6 +2107,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     if (!this.clients.has(res) || res.destroyed || res.writableEnded) return;
+    this.lastSnapshotSource = { source: initial.source, at: Date.now() };
     this.send(res, overview ? 'work-view-overview' : 'work-view', overview ? workViewOverview(initial) : initial);
     const scan: SetupScanState | undefined = this.setupScan?.state();
     if (scan && scan.phase !== 'idle') this.send(res, 'setup-scan', scan);
@@ -2121,10 +2126,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
         .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
+      const cached = this.lastSnapshotSource;
+      // The poll refreshes this every tick. Two missed ticks mean it has stalled and the source may be gone, so read
+      // again: a heartbeat must never call a source connected on an old read.
+      const maxSourceAgeMs = this.pollIntervalMs * 2;
+      if (cached && Date.now() - cached.at <= maxSourceAgeMs) {
+        const payload = { at: new Date().toISOString(), source: cached.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
+        return;
+      }
       void this.backgroundSnapshot().then(snapshot => {
-        for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
+        this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
+        const payload = { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
       }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
-    }, 15000);
+    }, this.heartbeatIntervalMs);
     this.poll?.unref(); this.heartbeat?.unref();
   };
 
@@ -2146,6 +2162,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
+    this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
     const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
     if (signature !== this.signature) {
@@ -2188,6 +2205,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.poll = null; this.heartbeat = null;
+    this.lastSnapshotSource = null;
   }
 
   getClientCount(): number { return this.clients.size; }
