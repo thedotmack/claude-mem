@@ -19,7 +19,7 @@
  */
 import { spawn } from 'child_process';
 import type { Database } from 'bun:sqlite';
-import { readGitHead } from '../../utils/git-head.js';
+import { readBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { logger } from '../../utils/logger.js';
 
 export interface BranchScope {
@@ -135,6 +135,12 @@ export interface ResolveBranchScopeOptions {
   setting?: string;
   /** Stamped commits in the store; when given, the hidden list keeps only these. */
   stamped?: () => Set<string>;
+  /**
+   * The checkout's head, as the asking hook read it. Given (even null), it is
+   * used instead of reading HEAD from `cwd`, so a cached block re-rendered
+   * later is scoped to the head it is keyed on.
+   */
+  head?: BranchHead | null;
   now?: number;
 }
 
@@ -146,16 +152,17 @@ export async function resolveBranchScope(
   cwd: string | null | undefined,
   options: ResolveBranchScopeOptions = {},
 ): Promise<BranchScope | null> {
-  if (options.setting === 'false' || !cwd) return null;
+  if (options.setting === 'false') return null;
+  if (options.head === undefined && !cwd) return null;
   try {
-    const head = readGitHead(cwd);
-    if (!head || head.branch === null) return null;
-    const hidden = await cachedHiddenCommits(head.repoRoot, head.branch, head.commitSha, options.now ?? Date.now());
+    const head = options.head !== undefined ? options.head : readBranchHead(cwd);
+    if (!head) return null;
+    const hidden = await cachedHiddenCommits(head.repoRoot, head.branch, head.headSha, options.now ?? Date.now());
     if (!hidden || hidden.length === 0) return null;
     const stamped = options.stamped?.();
     const relevant = stamped ? hidden.filter(sha => stamped.has(sha)) : hidden;
     if (relevant.length === 0) return null;
-    return { repoRoot: head.repoRoot, branch: head.branch, headSha: head.commitSha, hiddenCommitShas: relevant };
+    return { repoRoot: head.repoRoot, branch: head.branch, headSha: head.headSha, hiddenCommitShas: relevant };
   } catch (error) {
     logger.debug('GIT', 'Branch scope unavailable; showing all memories', {
       error: error instanceof Error ? error.message : String(error),
@@ -174,6 +181,14 @@ export function branchScopeSql(column: string, scope: BranchScope | null | undef
     sql: `(${column} IS NULL OR ${column} NOT IN (SELECT value FROM json_each(?)))`,
     params: [JSON.stringify(scope.hiddenCommitShas)],
   };
+}
+
+/** Keep only hidden commits that some stored row was made on; null when none is left. */
+export function cutBranchScopeToStamped(scope: BranchScope | null | undefined, stamped: () => Set<string>): BranchScope | null {
+  if (!scope || scope.hiddenCommitShas.length === 0) return null;
+  const known = stamped();
+  const relevant = scope.hiddenCommitShas.filter(sha => known.has(sha));
+  return relevant.length > 0 ? { ...scope, hiddenCommitShas: relevant } : null;
 }
 
 /** Test seam: forget cached git results. */

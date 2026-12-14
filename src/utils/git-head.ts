@@ -146,3 +146,34 @@ export function sanitizeGitHeadFields(branch: unknown, commitSha: unknown): { br
     : null;
   return { branch: cleanBranch, commitSha };
 }
+
+/** The checkout a branch-scoped read is made from: a branch tip, never a detached HEAD. */
+export interface BranchHead {
+  repoRoot: string;
+  branch: string;
+  headSha: string;
+}
+
+const MAX_REPO_ROOT_LENGTH = 4096;
+
+/** This cwd's branch head, or null when there is none to scope by (not a checkout, or detached). */
+export function readBranchHead(cwd: string | undefined | null): BranchHead | null {
+  const head = readGitHead(cwd);
+  if (!head || head.branch === null) return null;
+  return parseBranchHead(head.repoRoot, head.branch, head.commitSha);
+}
+
+/** Validate a branch head that arrived over HTTP or from a cache file; null when any part is off. */
+export function parseBranchHead(repoRoot: unknown, branch: unknown, headSha: unknown): BranchHead | null {
+  const fields = sanitizeGitHeadFields(branch, headSha);
+  if (!fields || fields.branch === null) return null;
+  if (typeof repoRoot !== 'string' || repoRoot.length === 0 || repoRoot.length > MAX_REPO_ROOT_LENGTH
+    || /[\u0000-\u001f\u007f]/.test(repoRoot)) return null;
+  return { repoRoot, branch: fields.branch, headSha: fields.commitSha };
+}
+
+/** Query parameters that carry a branch head to the worker's context route; '' for none. */
+export function branchHeadQuery(head: BranchHead | null | undefined): string {
+  if (!head) return '';
+  return `&headRepo=${encodeURIComponent(head.repoRoot)}&headBranch=${encodeURIComponent(head.branch)}&headSha=${head.headSha}`;
+}

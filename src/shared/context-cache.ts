@@ -21,6 +21,7 @@ import { readJsonFileWithBom, writeJsonFileAtomic } from './atomic-json.js';
 import { formatHeaderDateTime } from './timeline-formatting.js';
 import { describeDuration } from './observer-health.js';
 import { logger } from '../utils/logger.js';
+import { parseBranchHead, type BranchHead } from '../utils/git-head.js';
 import { workerData } from 'node:worker_threads';
 
 /**
@@ -101,6 +102,12 @@ export interface ContextCacheKeys {
    * cwd would split one checkout's cache by every directory a session starts in.
    */
   cwd?: string;
+  /**
+   * The branch the block was read from (CLAUDE_MEM_BRANCH_SCOPED_MEMORY), so
+   * one branch is never served a block that shows another branch's unmerged
+   * work. Absent when the checkout has no branch or the setting is off.
+   */
+  branchHead?: BranchHead;
 }
 
 export const ALL_PLATFORM_SOURCES_CACHE_KEY = 'all';
@@ -115,13 +122,23 @@ export function contextCacheKeys(
   platformSource: string | undefined,
   colors: boolean,
   cwd?: string,
+  branchHead?: BranchHead | null,
 ): ContextCacheKeys {
   return {
     projects: projects.filter(project => project.trim().length > 0),
     platformSource: platformSource || ALL_PLATFORM_SOURCES_CACHE_KEY,
     colors,
     ...(colors && cwd ? { cwd } : {}),
+    ...(branchHead ? { branchHead: { repoRoot: branchHead.repoRoot, branch: branchHead.branch, headSha: branchHead.headSha } } : {}),
   };
+}
+
+/** A persisted branch head is valid, or absent; anything else makes the entry unusable. */
+export function isValidCachedBranchHead(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object') return false;
+  const head = value as Record<string, unknown>;
+  return parseBranchHead(head.repoRoot, head.branch, head.headSha) !== null;
 }
 
 export function contextCacheDir(): string {
@@ -183,7 +200,12 @@ export function refreshContextProjectCatalog(touchedProjects: string[] | 'all', 
 
 export function contextCacheVariantId(keys: ContextCacheKeys): string {
   return createHash('sha256')
-    .update(JSON.stringify([keys.projects, keys.platformSource, keys.colors, ...(keys.colors && keys.cwd ? [keys.cwd] : [])]))
+    .update(JSON.stringify([
+      keys.projects, keys.platformSource, keys.colors,
+      ...(keys.colors && keys.cwd ? [keys.cwd] : []),
+      // Appended only when present, so blocks cached without a branch keep their ids.
+      ...(keys.branchHead ? [['branchHead', keys.branchHead.repoRoot, keys.branchHead.branch, keys.branchHead.headSha]] : []),
+    ]))
     .digest('hex');
 }
 

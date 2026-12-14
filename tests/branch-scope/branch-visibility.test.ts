@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { Database } from 'bun:sqlite';
-import { resolveBranchScope, branchScopeSql, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
+import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
+import { readBranchHead } from '../../src/utils/git-head.js';
 
 let root: string;
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
@@ -117,5 +118,32 @@ describe('branchScopeSql', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe('resolveBranchScope with a head from the asking hook', () => {
+  it('scopes to the given head, not to what the checkout has now', async () => {
+    const r = repo();
+    const mainHead = readBranchHead(r.dir)!;
+    expect(mainHead).toEqual({ repoRoot: r.dir, branch: 'main', headSha: r.mainOnly });
+    git(r.dir, 'checkout', '-q', 'feature');
+    const scope = await resolveBranchScope(null, { head: mainHead });
+    expect(scope?.branch).toBe('main');
+    expect(scope?.hiddenCommitShas).toEqual([r.feature]);
+  });
+
+  it('shows everything for a null head or an unreadable repository', async () => {
+    const r = repo();
+    expect(await resolveBranchScope(r.dir, { head: null })).toBeNull();
+    expect(await resolveBranchScope(null, {
+      head: { repoRoot: path.join(root, 'elsewhere'), branch: 'main', headSha: r.mainOnly },
+    })).toBeNull();
+  });
+
+  it('cuts the hidden list to stamped commits', () => {
+    const scope = { repoRoot: '/r', branch: 'main', headSha: 'c'.repeat(40), hiddenCommitShas: ['a'.repeat(40), 'b'.repeat(40)] };
+    expect(cutBranchScopeToStamped(scope, () => new Set(['b'.repeat(40)]))?.hiddenCommitShas).toEqual(['b'.repeat(40)]);
+    expect(cutBranchScopeToStamped(scope, () => new Set())).toBeNull();
+    expect(cutBranchScopeToStamped(null, () => new Set(['a'.repeat(40)]))).toBeNull();
   });
 });

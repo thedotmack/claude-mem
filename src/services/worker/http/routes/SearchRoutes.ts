@@ -54,6 +54,8 @@ interface ContextInjectRequest {
   standingRules?: RuleSectionInput;
   /** A compaction note in place of the open work-state lists, and the length the whole block may have with it. */
   compactionNote?: { text: string; maxBodyChars: number };
+  /** The asking checkout's branch, as its hook read it; null shows every branch's memory. */
+  branchHead: BranchHead | null;
 }
 
 interface ContextInjectRender {
@@ -102,6 +104,7 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
+import { parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
 
@@ -582,6 +585,10 @@ export class SearchRoutes extends BaseRouteHandler {
     // Repeated `project=` values arrive as an array; each one is an exact key.
     let projectsParam: unknown = req.query.projects || (req.query.project ? [req.query.project].flat() : undefined);
     const hostCwd = typeof req.query.cwd === 'string' ? req.query.cwd : '';
+    // Branch-scoped memory follows the head the hook read, never this worker's
+    // view of the cwd: the worker may be on another machine, and the cache key
+    // must match what the hook looks up.
+    const branchHead = parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha);
     // "Include last message" picks the prior session's reply by excluding the
     // session that asks, so only then is its id used, and that answer stays live.
     const showLastMessage = this.showLastMessageEnabled();
@@ -663,7 +670,7 @@ export class SearchRoutes extends BaseRouteHandler {
     });
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -706,7 +713,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
+        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
@@ -752,6 +759,7 @@ export class SearchRoutes extends BaseRouteHandler {
       forHuman: keys.colors,
       full: false,
       includePriorMessage: false,
+      branchHead: keys.branchHead ?? null,
     });
     return { body: rendered.body, cacheable: rendered.cacheable, ...(rendered.readKeys ? { readKeys: rendered.readKeys } : {}) };
   }
@@ -835,6 +843,7 @@ export class SearchRoutes extends BaseRouteHandler {
       reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
+      branchHead: request.branchHead,
     }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
