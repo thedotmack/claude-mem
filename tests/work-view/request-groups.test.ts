@@ -1629,16 +1629,18 @@ it('persists only fingerprints of current, valid semantic pairs, without changin
 
 it('keeps group membership index in sync when conversations move across groups in applyGroupDecisions', () => {
   const c1 = key('s1'), c2 = key('s2'), c3 = key('s3');
-  const projectOf = new Map([[c1, 'org/app'], [c2, 'org/app'], [c3, 'org/app']]);
 
+  // Start First before projects were known (NO_PROJECT) with c1 and c2, and Second in beta/other.
   const initial = applyGroupDecisions(null, {
     groups: [
       { title: 'First', conversations: [c1, c2], links: [{ kind: 'agent-judgment', conversations: [c1, c2], evidence: 'paired' }] },
       { title: 'Second', conversations: [c3], links: [] },
     ],
-  }, NOW, { projectOf });
+  }, NOW, { projectOf: new Map([[c3, 'beta/other']]) });
 
-  // Move c2 from First into Second, then update First in the same batch: First must no longer treat c2 as a member.
+  // Once projects are known (c1 in alpha/app, c2 in beta/other), move c2 into Second and then update First in the same
+  // batch. A stale membership index would keep c2 on First and throw a cross-project error when updating First.
+  const projectOf = new Map([[c1, 'alpha/app'], [c2, 'beta/other'], [c3, 'beta/other']]);
   const moved = applyGroupDecisions(initial, {
     groups: [
       { title: 'Second expanded', conversations: [c3, c2], links: [{ kind: 'agent-judgment', conversations: [c3, c2], evidence: 'reassigned' }] },
@@ -1649,6 +1651,8 @@ it('keeps group membership index in sync when conversations move across groups i
   const firstId = moved.conversations[c1];
   const secondId = moved.conversations[c3];
   expect(moved.conversations[c2]).toBe(secondId);
+  expect(moved.groups[firstId].projectRoot).toBe('alpha');
+  expect(moved.groups[secondId].projectRoot).toBe('beta');
   expect(moved.groups[firstId].links).toEqual([]);
   expect(moved.groups[secondId].links).toHaveLength(1);
 });
