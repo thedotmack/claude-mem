@@ -41,7 +41,6 @@ Kiro runs hooks only in a trusted workspace, and this includes the global hooks 
 | `SessionStart` | `context` | Kiro adds your memory to the model context. The handler starts the worker if it is not running. |
 | `UserPromptSubmit` | `session-init` | Records the prompt. It prints nothing unless `CLAUDE_MEM_SEMANTIC_INJECT` is on or `CLAUDE_MEM_RULES_INJECT_MODE` is `smart`, and then Kiro adds the related memories or matching rules to your prompt. It never blocks a prompt. |
 | `PostToolUse` | `observation` | Sends each tool call to the worker. Kiro does not show this output to the model. |
-| `Stop` | `library-output` | Checks the IDE session log for completed writes and final file links belonging to the acknowledged public request. |
 
 The hooks have no `matcher`, so every tool is sent. Use `CLAUDE_MEM_SKIP_TOOLS` to skip tools. On the first prompt of a chat, Kiro fires `UserPromptSubmit` just before `SessionStart`.
 
@@ -51,6 +50,7 @@ Kiro's [hook documentation](https://kiro.dev/docs/hooks/types/) describes MCP to
 
 ### Not wired
 
+- **`Stop`**: Kiro sends no assistant text and no transcript, so there is nothing to summarize.
 - **`SessionEnd`**: it did not fire when we closed the chat tab or quit Kiro.
 - **`PreToolUse`**: its output can block or change tool calls, so Claude-Mem does not register it.
 - **`PostFileSave` and the other file triggers**: edits made by the agent already arrive through `PostToolUse`.
@@ -119,10 +119,6 @@ NODE_BIN=/absolute/path/to/node BUN_BIN=/absolute/path/to/bun \
 ```
 
 The fixture reads the entry from this page and runs it over stdio, with a space in its paths and a temporary database. It checks save receipts, stored text, scoped search and details, a foreign-project ID being withheld, auto-start of a stopped worker, and a tool error when auto-start is off (`CLAUDE_MEM_WORKER_AUTOSTART=false` or `CLAUDE_MEM_WORKER_URL`). It uses synthetic records only. It does not drive Kiro itself. Windows and Linux were not tested.
-
-To check when the installed Stop hook can capture a real write, use a signed-in Kiro IDE with the current hooks. Enable Library media capture on the local worker and configure a My Work writer to publish delivery inspections. From the source checkout, run `bun scripts/smoke-kiro-live.ts ~/.claude-mem` (substitute your worker data directory). Open the printed temporary workspace in Kiro, trust it, and submit the printed prompt in a new chat. Press Enter in the terminal once Kiro finishes.
-
-The probe matches the acknowledged request to the successful native write and compares the write's text byte for byte with the workspace file. If the final answer links that file, the Stop hook can register it as an attachment. The probe then matches the link's native event ID and timestamp as well as the written bytes. Both paths require a viewing copy, a persisted worker inspection and a matching delivery fact for the same request and file version. The JSON identifies the capture signal and reports native event times, worker registration and inspection times, and the time the probe verified the evidence, all in epoch milliseconds. The regression test uses a synthetic transcript. Signed-in Kiro timing remains unmeasured.
 
 If nothing happens after you save `mcp.json`, run **Developer: Reload Window**. If the chat still cannot use the tools, set `"kiroAgent.configureMCP": "Enabled"` in Kiro settings and reload again. If a tool fails, check the "Kiro - MCP Logs" output.
 

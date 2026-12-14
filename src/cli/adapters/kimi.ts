@@ -58,19 +58,15 @@ export function deriveKimiTranscriptPath(sessionId: string): string | undefined 
     transcriptPathCache.set(cacheKey, undefined);
     return undefined;
   }
-  let found: string | undefined;
   for (const workDir of workDirs) {
     const candidate = path.join(sessionsRoot, workDir, sessionId, 'agents', 'main', 'wire.jsonl');
     if (existsSync(candidate)) {
-      if (found) {
-        transcriptPathCache.set(cacheKey, undefined);
-        return;
-      }
-      found = candidate;
+      transcriptPathCache.set(cacheKey, candidate);
+      return candidate;
     }
   }
-  transcriptPathCache.set(cacheKey, found);
-  return found;
+  transcriptPathCache.set(cacheKey, undefined);
+  return undefined;
 }
 
 /**

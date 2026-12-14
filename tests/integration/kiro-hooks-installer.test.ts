@@ -68,7 +68,7 @@ describe('Kiro paths', () => {
 });
 
 describe('buildKiroHooksFile', () => {
-  test('wires SessionStart, UserPromptSubmit, PostToolUse and Stop, in the Kiro v1 schema, with no matcher', () => {
+  test('wires SessionStart, UserPromptSubmit and PostToolUse only, in the Kiro v1 schema, with no matcher', () => {
     const file = buildKiroHooksFile(BUN, WORKER);
     expect(file).toEqual({
       version: 'v1',
@@ -76,7 +76,6 @@ describe('buildKiroHooksFile', () => {
         { name: 'claude-mem context', description: 'Managed by claude-mem', trigger: 'SessionStart', action: { type: 'command', command: `"${BUN}" "${WORKER}" hook kiro context` }, timeout: 60 },
         { name: 'claude-mem session-init', description: 'Managed by claude-mem', trigger: 'UserPromptSubmit', action: { type: 'command', command: `"${BUN}" "${WORKER}" hook kiro session-init` }, timeout: 15 },
         { name: 'claude-mem observation', description: 'Managed by claude-mem', trigger: 'PostToolUse', action: { type: 'command', command: `"${BUN}" "${WORKER}" hook kiro observation` }, timeout: 120 },
-        { name: 'claude-mem library-output', description: 'Managed by claude-mem', trigger: 'Stop', action: { type: 'command', command: `"${BUN}" "${WORKER}" hook kiro library-output` }, timeout: 15 },
       ],
     });
   });
@@ -118,7 +117,7 @@ describe('installKiroHooks', () => {
     expect(installKiroHooks(hooksPath, mcpPath)).toBe(0);
     const file = readJson(hooksPath);
     expect(isClaudeMemKiroHooksFile(file)).toBe(true);
-    expect(file.hooks.map((hook: { trigger: string }) => hook.trigger)).toEqual(['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop']);
+    expect(file.hooks.map((hook: { trigger: string }) => hook.trigger)).toEqual(['SessionStart', 'UserPromptSubmit', 'PostToolUse']);
     const mcp = readJson(mcpPath);
     expect(Object.keys(mcp.mcpServers)).toEqual(['claude-mem']);
     expect(String(mcp.mcpServers['claude-mem'].args[0])).toContain('mcp-server.cjs');

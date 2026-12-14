@@ -4,36 +4,6 @@ import { HOOK_TIMEOUTS } from '../../../src/shared/hook-constants.js';
 const SESSION_INIT_TIMEOUT_MS = HOOK_TIMEOUTS.SESSION_INIT_REQUEST;
 
 describe('sessionInitHandler server semantic injection', () => {
-  it('confirms the submitted turn only when the server acknowledges that exact timestamp', async () => {
-    const {recordSessionPrompt,setSessionInitDependenciesForTesting} = await import('../../../src/cli/handlers/session-init.ts');
-    const {ServerClient} = await import('../../../src/services/hooks/server-client.ts');
-    const client = new ServerClient({serverBaseUrl:'http://server.test',apiKey:'test'});
-    const at = Date.now();
-    let scenario:string;
-    const confirmed: number[] = [];
-    client.startSession = async input => {
-      expect(input.bindLibraryRequest).toBe(true);
-      expect(input.inspectionRequest).toBeUndefined();
-      return {session:{id:'s',projectId:'p',teamId:'t',platformSource:'codex',externalSessionId:'s',contentSessionId:'s'},
-        submittedAtEpoch:at,requestStartedAtEpoch:scenario==='wrong-time'?at-1:at,
-        nativePromptId:scenario==='wrong-native'?'hook-turn:'+'f'.repeat(64):input.nativePromptId,
-        serverRequestProof:scenario==='no-proof'?undefined:'a'.repeat(64)};
-    };
-    setSessionInitDependenciesForTesting({
-      resolveRuntimeContext:() => ({runtime:'server',serverBaseUrl:'http://server.test',projectId:'p',client}),
-      shouldTrackProject:() => true,
-    });
-    try {
-      for (scenario of ['wrong-time','wrong-native','no-proof','exact']) {
-        await recordSessionPrompt({cwd:process.cwd(),sessionId:'s',platform:'codex',prompt:'Check.',eventOccurredAtEpochMs:at},
-          (value,_native,grant) => {
-            expect(grant?.proof).toBe('a'.repeat(64));
-            confirmed.push(value);
-          });
-      }
-      expect(confirmed).toEqual([at]);
-    } finally { setSessionInitDependenciesForTesting(); }
-  });
   it('starts the server session and injects the server\'s semantic context, never the worker\'s', async () => {
     const env = { ...process.env };
     delete env.CLAUDE_MEM_INTERNAL;

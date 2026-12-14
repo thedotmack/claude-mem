@@ -26,7 +26,7 @@ export function libraryDeviceId(store: SessionStore): string {
     'SELECT device_id FROM library_local_identity WHERE singleton=1').get()!.device_id;
 }
 
-function admitted(store: SessionStore, payload: LibraryOutputsPayload, file: LibraryOutput, policy: LibraryPolicy, live = false) {
+function admitted(store: SessionStore, payload: LibraryOutputsPayload, file: LibraryOutput, policy: LibraryPolicy) {
   const session = payload.contentSessionId;
   const platform = normalizePlatformSource(payload.platformSource);
   if (!policy.capture || store.isBeforeSessionDeletion(platform,session,file.occurredAtEpoch)) return null;
@@ -53,7 +53,7 @@ function admitted(store: SessionStore, payload: LibraryOutputsPayload, file: Lib
   }
   if (payload.requestNativeId && (!prompt || !store.db.query('SELECT 1 FROM user_prompts WHERE id=? AND native_prompt_id=?').get(prompt.id,payload.requestNativeId))) return null;
   if (!prompt) return null; // A recorded private turn has no user_prompts row.
-  if (live && payload.inspectionBinding && !inspectionPrompt(store.db,prompt.id,payload.inspectionBinding)) return null;
+
   const reader = new WorkFeedReader(store.db,policy.principal);
   const ref = stableEvidenceRef(store.db,'prompt',prompt.id,policy.principal.deviceId);
   return isFeedEvidenceRef(ref) && reader.evidence(ref,false) ? {platform,sessionId,prompt,reader} : null;
@@ -86,7 +86,7 @@ export function registerLibraryOutputs(store: SessionStore, payload: LibraryOutp
   return db.transaction(() => {
     let focusGrant: string | null | undefined;
     for (const file of payload.files) {
-      const grant = admitted(store,payload,file,policy,live);
+      const grant = admitted(store,payload,file,policy);
       if (grant === 'awaiting') { result.awaiting=true; continue; }
       if (!grant) continue;
       const identity = libraryOutputIdentity(payload,file,policy.principal.deviceId);
@@ -102,9 +102,10 @@ export function registerLibraryOutputs(store: SessionStore, payload: LibraryOutp
         SELECT id,sha256,occurred_at_epoch,title FROM deliverables WHERE platform_source=? AND content_session_id=?
         AND source_event_id=? AND output_slot=? AND asset_version=?`).get(grant.platform,payload.contentSessionId,
           identity.sourceEventId,identity.outputSlot,identity.version)!;
+      if (live && !acceptsLiveInspectionProof(store,existing.id,payload.inspectionBinding)) continue;
       if (existing.sha256 && file.contentHash && existing.sha256 !== file.contentHash) continue;
-      const owner = (payload.requestNativeId || payload.requestStartedAtEpoch) && (trustedLiveOwnerPrompt(db,grant.prompt.id)
-        ?? (payload.inspectionBinding && inspectionPrompt(db,grant.prompt.id,payload.inspectionBinding)));
+      const owner = (payload.requestNativeId || payload.requestStartedAtEpoch) && (payload.inspectionBinding
+        ? inspectionPrompt(db,grant.prompt.id,payload.inspectionBinding) : trustedLiveOwnerPrompt(db,grant.prompt.id));
       const pin = owner && db.query<{sync_rev:string;native_prompt_hash:string|null},[number]>(
         'SELECT sync_rev,native_prompt_hash FROM user_prompts WHERE id=?').get(owner.id);
       const digest = owner ? requestTextHash(owner.text) : null;
@@ -156,7 +157,7 @@ export function acceptsLiveInspectionProof(store: SessionStore, id: number, bind
 export function libraryUploadTarget(store: SessionStore,payload: LibraryOutputsPayload,policy: LibraryPolicy) {
   const file = payload.files[0];
   if (!policy.media || payload.files.length !== 1 || !file.representation || file.representation.sha256===file.contentHash) return null;
-  const grant = admitted(store,payload,file,policy,true);
+  const grant = admitted(store,payload,file,policy);
   if (!grant || grant === 'awaiting') return null;
   const identity = libraryOutputIdentity(payload,file,policy.principal.deviceId);
   const row = store.db.query<{id:number;asset_id:string;stored_hash:string|null;manifest:string},[string,string,string,string,string,number,string]>(`

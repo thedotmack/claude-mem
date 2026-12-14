@@ -139,8 +139,6 @@ class ProviderTest(unittest.TestCase):
         timestamp = init.pop("telemetryPromptEpochMs")
         self.assertIsInstance(timestamp, int)
         self.assertGreater(timestamp, 0)
-        self.assertEqual(init.pop("eventOccurredAtEpochMs"), timestamp)
-        self.assertIs(init.pop("bindLibraryRequest"), True)
         self.assertEqual(init, {"contentSessionId": "sess-1", "prompt": "Fix the failing login test",
                                 "platformSource": "hermes", "cwd": self.cwd})
         self.assertEqual(observation["tool_name"], "terminal")
@@ -159,8 +157,7 @@ class ProviderTest(unittest.TestCase):
         self.drain()
         # The public first turn is recorded; the private last turn's reply never
         # leaves Hermes, so no summarize request carries it.
-        self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/init"])
-        self.assertEqual(self.fake.requests[1]["body"]["prompt"], "<private></private>")
+        self.assertEqual(self.fake.paths(), ["/api/sessions/init"])
         self.assertNotIn("sk-live-123", json.dumps([r["body"] for r in self.fake.requests]))
 
     def test_a_long_tool_result_is_capped(self):
@@ -308,8 +305,7 @@ class ProviderTest(unittest.TestCase):
         self.provider.on_turn_start(2, "<memory-context>only recalled notes</memory-context>")
         self.provider.on_memory_write("add", "memory", "<private>secret</private>")
         self.drain()
-        self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/init"])
-        self.assertEqual(self.fake.requests[1]["body"]["prompt"], "<private></private>")
+        self.assertEqual(self.fake.paths(), ["/api/sessions/init"])
         self.assertEqual(self.fake.requests[0]["body"]["prompt"], "Rename the module")
 
     def test_nested_and_unclosed_private_sections_are_removed_whole(self):
@@ -326,8 +322,7 @@ class ProviderTest(unittest.TestCase):
         self.provider.on_turn_start(2, "<private>all of it</private>")
         self.provider.record_tool_call("terminal", {}, "r", "sess-1")
         self.drain()
-        self.assertEqual(self.fake.paths(), ["/api/sessions/init", "/api/sessions/init"])
-        self.assertEqual(self.fake.requests[1]["body"]["prompt"], "<private></private>")
+        self.assertEqual(self.fake.paths(), ["/api/sessions/init"])
 
     def test_an_excluded_checkout_never_leaves_hermes(self):
         config = client_module.Config(self.fake.base, excluded_projects="other, " + os.path.basename(self.cwd))
@@ -860,105 +855,9 @@ class ServerModeTest(unittest.TestCase):
         self.assertTrue(client.flush(5.0))
         # The private turn's assistant message is dropped, but the session the
         # public turn opened is still ended on the server.
-        self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events", "/v1/sessions/start",
+        self.assertEqual(fake.paths(), ["/v1/sessions/start", "/v1/events",
                                         "/v1/sessions/srv-2/end"])
-        self.assertEqual(fake.requests[2]["body"]["metadata"], {})
-        self.assertGreater(fake.requests[2]["body"]["turnStartedAtEpoch"], fake.requests[0]["body"]["turnStartedAtEpoch"])
         self.assertNotIn("hunter2", json.dumps([r["body"] for r in fake.requests]))
-
-
-
-class LibraryTurnTest(unittest.TestCase):
-    def test_hosted_final_answer_waits_for_its_turn_and_keeps_its_recipient(self):
-        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": root}):
-            scripts = os.path.join(root, "plugins", "marketplaces", "thedotmack", "plugin", "scripts")
-            os.makedirs(scripts)
-            open(os.path.join(scripts, "hook-service.cjs"), "wb").close()
-            config = client_module.Config("http://127.0.0.1:37777", "https://alpha.invalid", "fixture-alpha-key", "alpha")
-            send_start = threading.Event()
-            starts = []
-
-            class Transport:
-                def server(self, method, path, body):
-                    if path == "/v1/sessions/start":
-                        self.assert_start(body)
-                        starts.append(body)
-                        if len(starts) == 1:
-                            send_start.set()
-                            time.sleep(0.35)
-                        return json.dumps({"session": {"id":"accepted","projectId":"alpha","contentSessionId":"s","platformSource":"hermes"},
-                                           "nativePromptId":body.get("nativePromptId") if len(starts)<3 else "wrong",
-                                           "submittedAtEpoch":body["turnStartedAtEpoch"],"serverRequestProof":"a"*64,
-                                           "requestStartedAtEpoch":body["turnStartedAtEpoch"] if body["bindLibraryRequest"] else None}).encode()
-                    return b'{"session":{"id":"accepted"}}'
-
-                @staticmethod
-                def assert_start(body):
-                    assert body["contentSessionId"] == "s" and body["platformSource"] == "hermes"
-
-            client = client_module.ClaudeMemClient(config, Transport())
-            provider = claude_mem.ClaudeMemMemoryProvider(client)
-            provider.initialize("s", cwd=root)
-            self.addCleanup(provider.shutdown)
-            with mock.patch.object(claude_mem.subprocess, "run") as run, mock.patch.dict(os.environ, {
-                    "CLAUDE_MEM_SERVER_URL": "https://beta.invalid", "CLAUDE_MEM_SERVER_API_KEY": "fixture-beta-key",
-                    "CLAUDE_MEM_SERVER_PROJECT_ID": "beta", "CLAUDE_MEM_WORKER_URL": "http://127.0.0.1:1"}):
-                provider.on_turn_start(1, "Prepare a table")
-                self.assertTrue(send_start.wait(1))
-                provider.sync_turn("Prepare a table", "[Table](/tmp/table.csv)", session_id="s")
-                dispatches = lambda: [call for call in run.call_args_list if call.args[0][-3:] == ["hook", "hermes", "library-output"]]
-                self.assertEqual(len(dispatches()), 1)
-                env = dispatches()[0].kwargs["env"]
-                self.assertEqual((env["CLAUDE_MEM_RUNTIME"], env["CLAUDE_MEM_SERVER_URL"], env["CLAUDE_MEM_SERVER_PROJECT_ID"],
-                                  env["CLAUDE_MEM_SERVER_API_KEY"]), ("server", "https://alpha.invalid", "alpha", "fixture-alpha-key"))
-                answer = json.loads(dispatches()[0].kwargs["input"])
-                self.assertEqual(answer["turnId"], "1")
-                self.assertEqual(answer["requestStartedAtEpoch"], starts[0]["turnStartedAtEpoch"])
-                self.assertEqual(answer["serverLibraryGrant"]["proof"], "a"*64)
-                self.assertEqual(answer["serverLibraryGrant"]["at"], starts[0]["turnStartedAtEpoch"])
-                self.assertRegex(answer["serverLibraryGrant"]["receiver"], r"^native-server:[a-f0-9]{64}$")
-                self.assertGreaterEqual(answer["eventOccurredAtEpochMs"], starts[0]["turnStartedAtEpoch"])
-                provider.on_turn_start(2, "<private>do not send this</private>")
-                provider.sync_turn("Prepare a table", "[Late](/tmp/secret.csv)", session_id="s")
-                self.assertTrue(client.flush(1))
-                self.assertEqual(starts[1]["metadata"], {})
-                self.assertGreater(starts[1]["turnStartedAtEpoch"], starts[0]["turnStartedAtEpoch"])
-                self.assertNotIn("do not send", str(starts))
-                provider.on_turn_start(3, "A different table")
-                provider.sync_turn("A different table", "[Wrong receipt](/tmp/wrong.csv)", session_id="s")
-                self.assertTrue(client.flush(1))
-                self.assertEqual(len(dispatches()), 1)
-
-    def test_worker_without_a_matching_receipt_still_records_tools(self):
-        for reply in ({}, {"requestStartedAtEpoch": 123}, {"requestStartedAtEpoch": True}):
-            transport = mock.Mock()
-            transport.worker.return_value = json.dumps(reply).encode()
-            client = client_module.ClaudeMemClient(client_module.Config("http://localhost:37777"), transport)
-            provider = claude_mem.ClaudeMemMemoryProvider(client)
-            provider.initialize("s", cwd="/work")
-            with mock.patch.object(claude_mem, "_send_library_answer") as capture:
-                provider.on_turn_start(1, "Export a table")
-                provider.record_tool_call("terminal", {}, "ok", "s", "id")
-                provider.sync_turn("Export a table", "[Table](/tmp/table.csv)", session_id="s")
-                self.assertTrue(client.flush(1))
-                capture.assert_not_called()
-                self.assertEqual([call.args[1] for call in transport.worker.call_args_list],
-                                 ["/api/sessions/init", "/api/sessions/observations"])
-            provider.shutdown()
-
-    def test_failed_or_excluded_turn_cannot_run_library_producer(self):
-        for exclude in ("", "excluded-folder"):
-            config = client_module.Config("http://127.0.0.1:37777", excluded_projects=exclude)
-            transport = mock.Mock()
-            transport.worker.side_effect = client_module.RequestFailed("refused")
-            client = client_module.ClaudeMemClient(config, transport)
-            provider = claude_mem.ClaudeMemMemoryProvider(client)
-            provider.initialize("denied", cwd="/work/excluded-folder")
-            with mock.patch.object(claude_mem, "_send_library_answer") as capture:
-                provider.on_turn_start(1, "Export a table")
-                provider.sync_turn("Export a table", "[Table](/tmp/table.csv)", session_id="denied")
-                capture.assert_not_called()
-            provider.shutdown()
 
 
 if __name__ == "__main__":

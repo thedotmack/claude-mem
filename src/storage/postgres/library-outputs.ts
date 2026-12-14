@@ -29,13 +29,16 @@ type CatalogRow = QueryResultRow & {
   event_at: string; request_started_at: string | null; agent_id: string | null; metadata: LibraryOutput; representation_hash: string | null;
 };
 type LibraryTurn = {starts_at:string; permitted:boolean; requires_binding:boolean; prompt_digest:string | null; request_key_id:string | null; request_text:string | null; request_proof:string | null};
-function canRegisterTurn(turn:Pick<LibraryTurn,'requires_binding'|'request_key_id'|'request_proof'>, at:number,
+function matchesTurnProof(turn:Pick<LibraryTurn,'requires_binding'|'request_key_id'|'request_proof'>, at:number,
   scope:LibraryScope, payload:LibraryOutputsPayload):boolean {
-  if (!turn.requires_binding) return !payload.serverRequestProof;
+  if (!turn.requires_binding) return false;
   const proof=payload.serverRequestProof;
   return !!proof && !!turn.request_proof && scope.apiKeyId === turn.request_key_id && payload.requestStartedAtEpoch === at &&
     proof.length === 64 && turn.request_proof.length === 64 && /^[a-f0-9]{64}$/.test(proof) &&
     timingSafeEqual(Buffer.from(proof),Buffer.from(turn.request_proof));
+}
+function canWriteTurn(turn:Pick<LibraryTurn,'requires_binding'|'request_key_id'>, scope:LibraryScope):boolean {
+  return !turn.requires_binding || (!!turn.request_key_id && turn.request_key_id === scope.apiKeyId);
 }
 const sessionColumns = `s.id, COALESCE(NULLIF(s.metadata->>'project',''),s.project_id) AS label,
     s.agent_id AS session_agent_id,s.agent_type AS session_agent_type`;
@@ -181,9 +184,9 @@ export class PostgresLibraryOutputs {
         const binding = turn.rows[0];
         if (!binding?.permitted || (payload.requestStartedAtEpoch !== undefined &&
           payload.requestStartedAtEpoch !== Number(binding.starts_at))) continue;
-        if (!canRegisterTurn(binding,Number(binding.starts_at),scope,payload)) continue;
-        const boundDigest = payload.requestStartedAtEpoch !== undefined && binding.request_text &&
-          scope.apiKeyId === binding.request_key_id ? binding.prompt_digest : null;
+        if (!canWriteTurn(binding,scope)) continue;
+        const verified = matchesTurnProof(binding,Number(binding.starts_at),scope,payload);
+        const boundDigest = verified && binding.request_text ? binding.prompt_digest : null;
         const key = libraryOutputIdentity(payload, file).id;
         const erased = await client.query('SELECT 1 FROM library_erased_outputs WHERE project_id=$1 AND asset_id=$2',
           [scope.projectId,key]);
@@ -191,7 +194,11 @@ export class PostgresLibraryOutputs {
         const row = await client.query<{representation_hash:string | null}>(`
           INSERT INTO library_outputs AS o (project_id,asset_id,server_session_id,producer_id,agent_id,event_at,metadata,request_started_at,bound_request_digest,explicit_request)
           VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)
-          ON CONFLICT(project_id,asset_id) DO UPDATE SET metadata=CASE
+          ON CONFLICT(project_id,asset_id) DO UPDATE SET
+            bound_request_digest=CASE WHEN o.representation_hash IS NULL
+              THEN coalesce(o.bound_request_digest,EXCLUDED.bound_request_digest) ELSE o.bound_request_digest END,
+            explicit_request=o.explicit_request OR EXCLUDED.explicit_request,
+            metadata=CASE
             WHEN o.representation_hash IS NOT NULL THEN o.metadata
             WHEN EXCLUDED.metadata->>'failureCode' IS NULL AND EXCLUDED.metadata->'representation' IS NULL
               AND (o.metadata ? 'failureCode' OR o.metadata ? 'representation') THEN o.metadata
@@ -200,6 +207,9 @@ export class PostgresLibraryOutputs {
                 'contentHash',o.metadata->'contentHash','occurredAtEpoch',o.event_at)) END
           WHERE o.server_session_id=EXCLUDED.server_session_id AND o.producer_id=EXCLUDED.producer_id
             AND o.request_started_at=EXCLUDED.request_started_at
+            AND (EXCLUDED.bound_request_digest IS NULL OR (o.event_at=EXCLUDED.event_at
+              AND o.metadata->>'name'=EXCLUDED.metadata->>'name'
+              AND o.metadata->>'signal' IS NOT DISTINCT FROM EXCLUDED.metadata->>'signal'))
             AND (o.bound_request_digest IS NULL OR (o.bound_request_digest=EXCLUDED.bound_request_digest
               AND o.metadata->>'name'=EXCLUDED.metadata->>'name'
               AND o.metadata->>'signal' IS NOT DISTINCT FROM EXCLUDED.metadata->>'signal'))
@@ -209,7 +219,7 @@ export class PostgresLibraryOutputs {
               OR o.metadata->'representation'=EXCLUDED.metadata->'representation')
           RETURNING representation_hash`, [scope.projectId, key, id, payload.originDeviceId,
           payload.agentId ?? session.session_agent_id, file.occurredAtEpoch, JSON.stringify(file),binding.starts_at,boundDigest,
-          payload.requestStartedAtEpoch !== undefined]);
+          verified]);
         if (!row.rowCount) throw new LibraryVersionConflict('Inconsistent Library output version');
         results.push({id:key, stored:row.rows[0].representation_hash !== null});
       }
@@ -271,7 +281,8 @@ export class PostgresLibraryOutputs {
     if (payload.requestNativeId) return false; // This catalog authenticates timestamp-bound turns.
     const file = payload.files[0];
     const row = await this.visible(scope, libraryOutputIdentity(payload, file).id);
-    return !!row && this.matchesUpload(row, file, payload.requestStartedAtEpoch) && canRegisterTurn(row,Number(row.request_started_at),scope,payload);
+    return !!row && this.matchesUpload(row, file, payload.requestStartedAtEpoch) && canWriteTurn(row,scope)
+      && (!row.bound_request_digest || matchesTurnProof(row,Number(row.request_started_at),scope,payload));
   }
 
   private matchesUpload(row: CatalogRow, file: LibraryOutput, requestStartedAt?: number): boolean {
@@ -299,7 +310,7 @@ export class PostgresLibraryOutputs {
         WHERE o.project_id=$1 AND o.asset_id=$2 AND s.team_id=$3 AND o.request_started_at IS NOT NULL FOR UPDATE OF o FOR SHARE OF s`,
         [scope.projectId,key,scope.teamId])).rows[0];
       if (!row || !readableSession(scope,row) || !this.matchesUpload(row,file,payload.requestStartedAtEpoch)) return false;
-      if (!canRegisterTurn(row,Number(row.request_started_at),scope,payload)) return false;
+      if (!canWriteTurn(row,scope) || (row.bound_request_digest && !matchesTurnProof(row,Number(row.request_started_at),scope,payload))) return false;
       if (row.bound_request_digest && (!row.request_text || row.prompt_digest !== row.bound_request_digest ||
         createHash('sha256').update(row.request_text).digest('hex') !== row.bound_request_digest)) return false;
       if (!row.representation_hash) {

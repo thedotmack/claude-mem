@@ -1,8 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createFeedIndexSchema } from '../../../src/services/sqlite/feed-index-schema.js';
 import { feedRequestKey } from '../../../src/services/work-view/feed-index-query.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -14,7 +11,6 @@ import { listFeedRecords } from '../../../src/services/work-view/feed-index.js';
 import { workFeedEntryId, workFeedDefinitionId } from '../../../src/services/work-view/shared-records.mjs';
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
-import { nativeClaudeOwnerTurn } from '../../../src/cli/live-owner-submit.js';
 import type { FeedEvidenceRef, FeedScopes } from '../../../src/shared/work-feed.js';
 
 const principal = {deviceId:'deviceA',readerId:'ownerA'};
@@ -192,24 +188,6 @@ test('custom comparison loads authorized work of a second agent with original re
   publish('feed-definition',id,{...def,instruction:'Only follow missing deliverables'});
   expect(context().definitions[0]).toMatchObject({revision:'2',instruction:'Only follow missing deliverables'});
   expect(selectLiveFeedContext(db,{...principal,readerId:'different'},{request:prompt(first),evidence:[prompt(first)],scopes})?.definitions).toEqual([]);
-});
-
-test('Claude hook confirms the native human record, filters agent first text and refuses stale or scheduled turns',()=>{
-  const root=mkdtempSync(join(tmpdir(),'live-origin-'));
-  cleanups.push(()=>rmSync(root,{recursive:true,force:true}));
-  mkdirSync(join(root,'projects','checkout'),{recursive:true});
-  const path = join(root,'projects','checkout','real.jsonl');
-  const text = 'Please review the checkout and receipt totals for the latest billing changes. '.repeat(4);
-  const row = {type:'user',sessionId:'real',entrypoint:'cli',origin:{kind:'human'},uuid:'native1',timestamp:new Date(at).toISOString(),message:{content:text}};
-  const save = (...rows:unknown[])=>writeFileSync(path,rows.map(r=>JSON.stringify(r)).join('\n'));
-  const read = ()=>nativeClaudeOwnerTurn(path,'real',text,at+10,root);
-  save(row);
-  expect(read()).toBe('live-claude:native1');
-  expect(nativeClaudeOwnerTurn(path,'real',text,at+30_001,root)).toBeUndefined();
-  save(row,{...row,isMeta:true,uuid:'scheduled'});
-  expect(read()).toBeUndefined();
-  save({type:'assistant',timestamp:new Date(at-5000).toISOString(),message:{content:text}},row);
-  expect(read()).toBeUndefined();
 });
 
 test('published owner direction retains its order on another replica, with different row IDs and no live marker',()=>{

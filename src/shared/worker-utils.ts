@@ -2519,8 +2519,6 @@ export function isWorkerFallback<T>(result: WorkerCallResult<T>): result is Work
 }
 
 export interface WorkerFallbackOptions {
-  /** Bound to the live Library submit and never forwarded on a redirect. */
-  librarySubmit?: { baseUrl: string; token?: string };
   /**
    * With workerStartupTimeoutMs: the request timeout alone. Without it: ONE
    * budget for the whole call, spent by the worker check first and then by
@@ -2555,15 +2553,10 @@ export async function executeWithWorkerFallback<T = unknown>(
     return { continue: true, reason: 'worker_unreachable', [WORKER_FALLBACK_BRAND]: true };
   }
 
-  const init: NonNullable<Parameters<typeof workerHttpRequest>[1]> = { method };
+  const init: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = { method };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
-  }
-  if (options.librarySubmit) {
-    if (url !== '/api/sessions/init' || method !== 'POST') throw new Error('Invalid Library submit endpoint');
-    init.expectedBaseUrl = options.librarySubmit.baseUrl;
-    if (options.librarySubmit.token) init.headers = {...init.headers, Authorization:'Bearer ' + options.librarySubmit.token};
   }
   if (options.timeoutMs !== undefined) {
     const requestTimeoutMs = boundedStartup
@@ -2594,7 +2587,7 @@ export async function executeWithWorkerFallback<T = unknown>(
     await resetWorkerFailureCounter();
     if (response.status === 429 || response.status >= 500) {
       logger.warn('SYSTEM', `Worker API ${method} ${url} returned ${response.status}; skipping hook API call`, {
-        ...(!options.librarySubmit && {body: text.substring(0, 200)}),
+        body: text.substring(0, 200),
       });
       return {
         continue: true,

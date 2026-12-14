@@ -2,10 +2,6 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
-import { randomBytes } from 'node:crypto';
-import { libraryWorkerTransport, serverScope } from '../spool-hook-event.js';
-import { serverRequestProof } from '../../shared/library-outputs.js';
-import { inspectionBinding, beginLibraryTurn, isInspectionSubmit, libraryNativePromptId, type ConfirmLibraryTurn } from '../library-request.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
   executeWithWorkerFallback as defaultExecuteWithWorkerFallback,
@@ -25,7 +21,6 @@ import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.
 import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
 import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
 import { hostLoadsSavedRules, isQwenCodeHookEvent } from '../claude-code-host.js';
-import { nativeClaudeOwnerTurn } from '../live-owner-submit.js';
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
 import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../utils/tag-stripping.js';
 import {
@@ -40,9 +35,6 @@ interface SessionInitResponse {
   promptNumber: number;
   skipped?: boolean;
   reason?: string;
-  requestStartedAtEpoch?: number;
-  nativePromptId?: string;
-  nativePromptCurrent?: boolean;
   contextInjected?: boolean;
 }
 
@@ -113,8 +105,8 @@ export const sessionInitHandler: EventHandler = {
  * prompt. Deliberate skips (excluded project, internal or private prompt)
  * still return normally.
  */
-export function recordSessionPrompt(input: NormalizedHookInput, onPublicRequest?: ConfirmLibraryTurn): Promise<HookResult> {
-  return sessionInit.run(input, true, onPublicRequest);
+export function recordSessionPrompt(input: NormalizedHookInput): Promise<HookResult> {
+  return sessionInit.run(input, true);
 }
 
 const PRIVATE_TAG = /<private\b/i;
@@ -191,7 +183,7 @@ export async function savedRulesForFiles(input: NormalizedHookInput, filePaths: 
 }
 
 const sessionInit = {
-  async run(input: NormalizedHookInput, requireRecordedPrompt: boolean, onPublicRequest?: ConfirmLibraryTurn): Promise<HookResult> {
+  async run(input: NormalizedHookInput, requireRecordedPrompt: boolean): Promise<HookResult> {
     // Count recent Grok Bot lines using their original timestamps. Imports
     // and older transcript replays are not evidence of a live connection.
     const now = Date.now();
@@ -203,10 +195,6 @@ const sessionInit = {
     // timestamp, so a deleted session takes only prompts made after deletion.
     const eventOccurredAtEpochMs = input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs;
     const { sessionId, prompt: rawPrompt, submittedPrompt } = input;
-    const nativeSubmit = input.hookEventName === 'UserPromptSubmit' || input.hookEventName === 'beforeSubmitPrompt'
-      || (input.platform === 'gemini' && input.hookEventName === 'BeforeAgent')
-      || (input.platform === 'windsurf' && input.hookEventName === 'pre_user_prompt');
-    const confirmLibraryRequest = nativeSubmit ? beginLibraryTurn(input) : onPublicRequest;
     const cwd = input.cwd ?? process.cwd();  
 
     if (!sessionId) {
@@ -299,42 +287,23 @@ const sessionInit = {
     const sessionInitStartedAt = Date.now();
     const sessionInitTimeoutMs = dependencies.getSessionInitRequestTimeoutMs();
     const liveMainThread = !requireRecordedPrompt && !input.agentId && !input.agentType;
-    const nativeOwner = liveMainThread && platformSource === 'claude' && !submittedPrompt
-      ? nativeClaudeOwnerTurn(input.transcriptPath, sessionId, prompt, now) : undefined;
-    const confirmedSubmit = liveMainThread && typeof submittedPrompt === 'string'
-      && (platformSource === 'antigravity-cli' || isQwenCodeHookEvent(input.transcriptPath, dependencies.readHookEnvironment()));
-    const libraryPromptId = nativeSubmit ? libraryNativePromptId(input) : undefined;
+    const confirmedSubmit = liveMainThread && typeof submittedPrompt === 'string' && submittedPrompt.trim() === prompt.trim();
     // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
     if (runtime.runtime === 'server') {
       try {
-        const submitToken = !nativeOwner && !libraryPromptId && confirmLibraryRequest ? inspectionBinding(input) : undefined;
-        const nativePromptId = nativeOwner ?? libraryPromptId ?? (confirmLibraryRequest ? 'hook-turn:'+(submitToken ?? randomBytes(32).toString('hex')) : undefined);
-        const receipt = await startServerSession(
+        await startServerSession(
           runtime,
-          {...input, eventOccurredAtEpochMs},
+          input,
           sessionId,
           platformSource,
           project,
           prompt,
-          nativePromptId,
-          !!confirmLibraryRequest,
-          !!confirmLibraryRequest && (!!nativeOwner || confirmedSubmit || isInspectionSubmit(input)),
           Math.max(
             SESSION_INIT_MIN_REMAINING_TIMEOUT_MS,
             Math.floor(sessionInitTimeoutMs / SESSION_INIT_SERVER_TIMEOUT_DIVISOR),
           ),
         );
-        const acknowledged = receipt?.requestStartedAtEpoch;
-        const proof = serverRequestProof.safeParse(receipt?.serverRequestProof);
-        if (confirmLibraryRequest && Number.isSafeInteger(acknowledged) && acknowledged && acknowledged > 0 && proof.success &&
-            receipt.nativePromptId === nativePromptId && receipt.submittedAtEpoch === eventOccurredAtEpochMs &&
-            (acknowledged === eventOccurredAtEpochMs || (nativePromptId && receipt.nativeRetry === true)) &&
-            receipt.session?.projectId === runtime.projectId && receipt.session.contentSessionId === sessionId &&
-            receipt.session.externalSessionId === sessionId && receipt.session.platformSource === platformSource &&
-            effectivePrompt?.trim() && stripMemoryTags(effectivePrompt).trim()) {
-          confirmLibraryRequest(acknowledged,nativeOwner,{at:acknowledged,receiver:'server:'+serverScope(runtime),proof:proof.data});
-        }
         if (semanticInject && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
           const additionalContext = await fetchServerSemanticContext(
             runtime,
@@ -386,12 +355,6 @@ const sessionInit = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
-    const binding = runtime.runtime !== 'server' && confirmLibraryRequest && isInspectionSubmit(input)
-      && stripMemoryTags(prompt) === prompt.trim() ? inspectionBinding(input) : undefined;
-    const destination = binding ? libraryWorkerTransport(settings) : undefined;
-    const authorizeInspection = destination?.inspectionAllowed && (!destination.remote || (destination.token &&
-      settings.CLAUDE_MEM_LIBRARY_REMOTE_UPLOAD_ENABLED === 'true' && settings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' &&
-      settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false'));
     const initResult = await dependencies.executeWithWorkerFallback<SessionInitResponse>(
       '/api/sessions/init',
       'POST',
@@ -402,11 +365,8 @@ const sessionInit = {
         platformSource,
         telemetryPlatformSource: workStatePlatform(input.platform),
         telemetryPromptEpochMs,
-        ...(nativeOwner ? { nativePromptId:nativeOwner, interactiveHumanOrigin:true }
-          : confirmedSubmit ? { interactiveHumanOrigin:true } : libraryPromptId ? {nativePromptId:libraryPromptId} : {}),
+        ...(confirmedSubmit && {interactiveHumanOrigin:true}),
         eventOccurredAtEpochMs,
-        ...(confirmLibraryRequest ? {bindLibraryRequest:true} : {}),
-        ...(authorizeInspection && {inspectionRequest:true,inspectionBinding:binding}),
         agentId: input.agentId,
         agentType: input.agentType,
         // Where `project` was resolved from and how, so the worker can record
@@ -416,8 +376,7 @@ const sessionInit = {
         // #6996: the account this session's observations will bill.
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
-      {...workerSessionInitOptions(platformSource, initTimeoutMs),
-        ...(authorizeInspection && {librarySubmit:{baseUrl:destination.baseUrl, token:destination.remote ? destination.token : undefined}})},
+      workerSessionInitOptions(platformSource, initTimeoutMs),
     );
 
     if (dependencies.isWorkerFallback(initResult)) {
@@ -464,14 +423,6 @@ const sessionInit = {
         sessionId: sessionDbId
       });
       return { continue: true, suppressOutput: true };
-    }
-
-    const acknowledged = initResult.requestStartedAtEpoch;
-    const retryOfCurrentTurn = !!libraryPromptId && initResult.reason === 'duplicate'
-      && initResult.nativePromptId === libraryPromptId && initResult.nativePromptCurrent === true;
-    if (acknowledged && ((!initResult.skipped && acknowledged === eventOccurredAtEpochMs) || retryOfCurrentTurn)
-        && effectivePrompt?.trim() && stripMemoryTags(effectivePrompt).trim() && runtime.runtime === 'worker') {
-      confirmLibraryRequest?.(acknowledged);
     }
 
     let additionalContext = '';
@@ -544,13 +495,9 @@ async function startServerSession(
   platformSource: string,
   project: string,
   prompt: string,
-  nativePromptId: string | undefined,
-  bindLibraryRequest: boolean,
-  inspectionRequest: boolean,
   timeoutMs: number,
-) {
-  const receipt = await runtime.client.startSession({
-    turnStartedAtEpoch: input.eventOccurredAtEpochMs ?? Date.now(),
+): Promise<void> {
+  await runtime.client.startSession({
     projectId: runtime.projectId,
     externalSessionId: sessionId,
     contentSessionId: sessionId,
@@ -558,15 +505,11 @@ async function startServerSession(
     agentType: input.agentType ?? null,
     platformSource,
     metadata: { project, prompt },
-    ...(bindLibraryRequest && {bindLibraryRequest: true}),
-    ...(bindLibraryRequest && nativePromptId && {nativePromptId}),
-    ...(bindLibraryRequest && inspectionRequest && stripMemoryTags(prompt) === prompt.trim() && {inspectionRequest: true}),
   }, { timeoutMs });
   logger.info('HOOK', 'session-init: server session started', {
     contentSessionId: sessionId,
     project,
   });
-  return receipt;
 }
 
 /**

@@ -31,7 +31,6 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   dispatch (the extension runner's 30s handler cap is never approached).
 - `memory_*` and claude-mem MCP tool results (`mcp__claude-mem_*`, `mcp__mcp-search_*`) are skipped to avoid recursion.
 - `tool_response` is capped at 1000 characters; `tool_input` is passed raw.
-- For Library registration, the installed hook pairs `tool_call` and successful `tool_result` by native call ID and tool name in the same public prompt and checkout. Switching prompts or sessions, clearing context, and ending a prompt discard outstanding call IDs. The installed producer applies the shared file, project and media-consent checks.
 - Every worker request times out after 5s, so a hung worker cannot stall the
   `context` handler that OMP awaits before each model call.
 - A circuit breaker opens for 30s after 3 consecutive worker failures

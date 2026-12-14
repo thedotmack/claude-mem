@@ -64,7 +64,7 @@ Start a new AtomCode session so AtomCode reads the new hooks.
 | `PreToolUse` | `file-context` | only for `read_file` (matcher `read_file`); adds the file's [memory timeline](/file-read-gate) as context and never blocks the read |
 | `PostToolUse` | `observation` | AtomCode tool names are mapped, see below |
 | `PostToolUseFailure` | `observation` | recorded as a failed tool call |
-| `Stop` | `summarize` | registers Library outputs from the native session event log when the current request can be verified |
+| `Stop` | `summarize` | no summary is written yet, see [Limits](#limits) |
 | `SessionEnd` | `session-end` | |
 
 Each hook is an entry in AtomCode's flat `hooks` map, named `claude-mem-…`. Its command is the Bun runtime plus the worker script, both quoted. Each has its own `timeout_ms`: 60000 for the worker start and context, 15000 for `session-init` and `file-context`, 120000 for `observation` and `summarize`, and 30000 for `session-end`. AtomCode matchers are `|`-separated globs, not regular expressions, so the `PreToolUse` entry uses the plain name `read_file`.
@@ -89,7 +89,7 @@ Every other tool keeps its AtomCode name. This includes the MCP tools (`mcp__<se
 ## Limits
 
 - **Results without arguments**: AtomCode's `PostToolUse` and `PostToolUseFailure` hooks send the tool's result and its call id, but not the tool's arguments. Observations from AtomCode therefore don't carry the command that ran or the file path that was edited, only what the tool returned.
-- **No session summaries yet**: AtomCode's `Stop` hook sends no last assistant message, and its `transcript_path` points to AtomCode's own session log, which the Library reads for completed writes and final file links. The `summarize` hook therefore writes no summary for AtomCode sessions. Observations and context are not affected.
+- **No session summaries yet**: AtomCode's `Stop` hook sends no last assistant message, and its `transcript_path` points to AtomCode's own session log, which Claude-Mem can't read yet. The `summarize` hook therefore writes no summary for AtomCode sessions. Observations and context are not affected.
 - **Global hooks only**: the hooks go into `$ATOMCODE_HOME/hooks.json` so they run in every project. Claude-Mem does not write a project `.hooks.json`. AtomCode runs a project file only after you trust the project, and one next to the global hooks would run every hook twice.
 - **Read context only, never blocks**: before a `read_file`, the `PreToolUse` hook adds the file's memory timeline as context. It never blocks or rewrites the read. The [File Read Gate](/file-read-gate) block text names Claude Code's tools, so a block could send the model to tools AtomCode does not have.
 - **Files written at the same moment**: if AtomCode writes `hooks.json` or `mcp.json` while the installer does, the last writer wins.

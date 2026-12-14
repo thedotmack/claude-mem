@@ -59,8 +59,6 @@ export const kiroAdapter: PlatformAdapter = {
     return {
       sessionId,
       cwd,
-      agentId: stringOrUndefined(r.agent_id),
-      agentType: stringOrUndefined(r.agent_type),
       prompt: stringOrUndefined(r.prompt),
       toolName,
       nativeToolName: toolName !== rawToolName ? rawToolName : undefined,

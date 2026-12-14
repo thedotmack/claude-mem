@@ -1,9 +1,4 @@
-import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+
 
 interface PluginLogger {
   debug?: (message: string) => void;
@@ -82,30 +77,6 @@ const CAPTURE_TOOL_NAMES = new Map([
   ["write", "Write"],
   ["edit", "Edit"],
 ]);
-
-function messageText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content) || content.some(part => part?.type !== 'text' || typeof part.text !== 'string')) return '';
-  return content.map(part => part.text).join('\n');
-}
-
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
-
-/** Source packages keep openclaw/dist alongside plugin/scripts. Standalone extensions use
- * their installed plugin/scripts or the installer-owned claude-mem marketplace. */
-function installedLibraryProducer() {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const marketplace = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(),'.claude'),'plugins','marketplaces','thedotmack');
-  const extension = dirname(here);
-  const roots = basename(extension) === 'openclaw' ? [extension,dirname(extension),marketplace] : [extension,marketplace];
-  for (const root of roots) {
-    const path = join(root,'plugin','scripts','library-producer.cjs');
-    if (existsSync(path)) {
-      const hookScript = join(dirname(path),'hook-service.cjs');
-      return {module:createRequire(import.meta.url)(path),hookScript};
-    }
-  }
-}
 
 interface AgentEndEvent {
   messages?: Array<{
@@ -761,7 +732,6 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   }
 
   const sessionIds = new Map<string, string>();
-  const answerTurns = new Map<string,{id:string;ordinal:number;prompt:string;cwd:string;sessionKey:string;workerUrl:string;requestStartedAtEpoch?:number;target?:Record<string,unknown>}>();
   const canonicalSessionKeys = new Map<string, string>();
   const sessionAliasesByCanonicalKey = new Map<string, Set<string>>();
   const recentPromptInits = new Map<string, number>();
@@ -885,27 +855,19 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
     const { contentSessionId } = rememberSessionContext(ctx);
     const projectName = getProjectName(ctx);
 
-    const sameText = shouldSkipDuplicatePromptInit(contentSessionId, projectName, promptText);
-    if (nativePromptId ? shouldSkipDuplicatePromptInit(contentSessionId, projectName, 'native:'+nativePromptId) : sameText) {
+    if (shouldSkipDuplicatePromptInit(contentSessionId, projectName, promptText)) {
       api.logger.info(`[claude-mem] Skipping duplicate prompt init: contentSessionId=${contentSessionId} project=${projectName} via=${via}`);
       return;
     }
 
-    const reply = await workerPost(workerPort, "/api/sessions/init", {
+    await workerPost(workerPort, "/api/sessions/init", {
       contentSessionId,
       project: projectName,
-      prompt: stripPrivateSpans(promptText).trim() || "<private></private>",
-      eventOccurredAtEpochMs: Date.now(),
+      prompt: promptText,
       platformSource: PLATFORM_SOURCE,
-      ...(nativePromptId ? { nativePromptId, bindLibraryRequest: true } : {}),
+      ...(nativePromptId ? { nativePromptId } : {}),
     }, api.logger);
 
-    const scope = answerTurns.get(contentSessionId);
-    if (scope && nativePromptId === scope.id && ctx.sessionKey === scope.sessionKey) {
-      const stamp = reply?.requestStartedAtEpoch;
-      scope.requestStartedAtEpoch = reply?.nativePromptId === nativePromptId && reply?.nativePromptCurrent === true &&
-        typeof stamp === 'number' && Number.isSafeInteger(stamp) && stamp > 0 ? stamp : undefined;
-    }
     api.logger.info(`[claude-mem] Session initialized via ${via}: contentSessionId=${contentSessionId} project=${projectName}`);
   }
 
@@ -952,27 +914,6 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       ? event.currentUserMessageId
       : undefined;
 
-    if (ctx.sessionKey) {
-      const {contentSessionId} = rememberSessionContext(ctx);
-      const prior = answerTurns.get(contentSessionId);
-      if (!nativePromptId || !explicitRequestText || !ctx.workspaceDir) {
-        if (prior) prior.prompt = '';
-      } else if (prior && prior.sessionKey !== ctx.sessionKey) {
-        prior.prompt = '';
-        prior.sessionKey = ''; // A shared alias cannot authorize either native session.
-      } else if (prior?.id === nativePromptId && prior.prompt !== digest(explicitRequestText)) {
-        prior.prompt = '';
-      } else if (prior?.id !== nativePromptId) {
-        if (answerTurns.size >= 1000 && !prior) answerTurns.delete(answerTurns.keys().next().value!);
-        let target: Record<string,unknown> | undefined;
-        try {
-          const producer = installedLibraryProducer();
-          target = producer?.module.openClawLibraryTarget(_workerHost,workerPort,workerBaseUrl(workerPort),producer.hookScript);
-        } catch { /* An older producer cannot establish local ownership. */ }
-        answerTurns.set(contentSessionId,{id:nativePromptId,target,ordinal:(prior?.ordinal ?? 0)+1,
-          prompt:stripPrivateSpans(explicitRequestText).trim() ? digest(explicitRequestText) : '',cwd:ctx.workspaceDir,sessionKey:ctx.sessionKey,workerUrl:workerBaseUrl(workerPort)});
-      }
-    }
     const [, contextText] = await Promise.all([
       recordPrompt ? initSessionOnce(ctx, promptText, "before_prompt_build", nativePromptId) : Promise.resolve(),
       shouldInjectContext(ctx) ? getContextForPrompt(ctx) : Promise.resolve(null),
@@ -1064,24 +1005,6 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
       }
     }
 
-    const scope = answerTurns.get(contentSessionId);
-    const messages = event.messages ?? [];
-    if (scope?.requestStartedAtEpoch && scope.target && scope.prompt && ctx.sessionKey === scope.sessionKey && scope.workerUrl === workerBaseUrl(workerPort) && ctx.workspaceDir === scope.cwd && messages.at(-1)?.role === 'assistant') {
-      const users = messages.filter(message => message?.role === 'user');
-      const request = messageText(users.at(-1)?.content).trim();
-      const answer = messageText(messages.at(-1)?.content);
-      if (users.length === scope.ordinal && digest(request) === scope.prompt && answer.includes('](')) {
-        // Consume before awaiting: a late end for another turn cannot claim this answer.
-        scope.prompt = '';
-        try {
-          const producer = installedLibraryProducer();
-          await producer?.module.captureNativeLibraryOutput({platform:'openclaw',sessionId:contentSessionId,cwd:scope.cwd,
-            turnId:scope.id,requestStartedAtEpoch:scope.requestStartedAtEpoch,lastAssistantMessage:answer,prompt:request,eventOccurredAtEpochMs:Date.now()},
-            scope.target);
-        } catch { /* An unavailable local producer cannot interrupt session completion. */ }
-      }
-    }
-
     await workerPost(workerPort, "/api/sessions/summarize", {
       contentSessionId,
       last_assistant_message: lastAssistantMessage,
@@ -1090,14 +1013,12 @@ export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   });
 
   api.on("session_end", async (_event, ctx) => {
-    answerTurns.delete(rememberSessionContext(ctx).contentSessionId);
     clearSessionContext(ctx);
     api.logger.info(`[claude-mem] Session tracking cleaned up`);
   });
 
   api.on("gateway_start", async () => {
     circuitReset();
-    answerTurns.clear();
     sessionIds.clear();
     contextCache.clear();
     recentPromptInits.clear();

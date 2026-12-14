@@ -1,4 +1,4 @@
-/** Receiver-issued turn proof retained by the hook or its standalone native parent. */
+/** A producer may use this turn proof only at the server that issued it. */
 export interface ServerLibraryGrant { at:number; receiver:string; proof:string }
 
 export interface NormalizedHookInput {
@@ -28,8 +28,7 @@ export interface NormalizedHookInput {
   /** Confirmed source-time boundary of the public prompt that owns a Library output. */
   requestStartedAtEpoch?: number;
   serverLibraryGrant?: ServerLibraryGrant;
-  /** Pinned on the descriptor that proved this native transcript turn. */
-  nativeStopReceipt?: { receiver:string; inspectionBinding:string; serverGrant?:ServerLibraryGrant };
+  inspectionBinding?: string;
   requestNativeId?: string;
   /** Codex only; the Claude Code adapter deliberately leaves it unset (see claude-code.ts). */
   stopHookActive?: boolean;

@@ -151,7 +151,7 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       const ask = 'Deliver "budget.csv" in My Work.\nInclude the exact text "Ops,25".\nInclude the exact text "Absent".';
       const start = (time:number, prompt:string, nativePromptId='live-claude:turn-'+time) => authedFetch('/v1/sessions/start', {
         method:'POST',body:JSON.stringify({projectId,contentSessionId,externalSessionId:contentSessionId,
-          platformSource:'claude',bindLibraryRequest:true,inspectionRequest:true,nativePromptId,turnStartedAtEpoch:time,metadata:{prompt}}),
+          platformSource:'custom-ledger',bindLibraryRequest:true,inspectionRequest:true,nativePromptId,turnStartedAtEpoch:time,metadata:{prompt}}),
       });
       const receipt = await (await start(at,ask)).json();
       expect(receipt.requestStartedAtEpoch).toBe(at);
@@ -166,7 +166,7 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
         availability:'origin-only',representation:{sha256:converted.sha256,bytes:converted.bytes.length,
           extension:converted.extension,mimeType:converted.mimeType,recipe:converted.recipe}};
       const base = '/v1/library/outputs';
-      const payload = {originDeviceId:'producer',platformSource:'claude',contentSessionId,requestStartedAtEpoch:at,serverRequestProof:receipt.serverRequestProof,files:[file]};
+      const payload = {originDeviceId:'producer',platformSource:'custom-ledger',contentSessionId,requestStartedAtEpoch:at,serverRequestProof:receipt.serverRequestProof,files:[file]};
       const send = (path:string, data:unknown, key=apiKeyRaw) =>
         authedFetch(base+path,{method:'POST',body:JSON.stringify({projectId,payload:data})},key);
       const put = (data:unknown, key=apiKeyRaw) => fetch(`http://127.0.0.1:${port}${base}/content/${converted.sha256}?projectId=${projectId}`, {
@@ -174,9 +174,17 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
           'x-library-registration':Buffer.from(JSON.stringify(data)).toString('base64url')},body:new Uint8Array(converted.bytes),
       });
       const detail = (id:string) => authedFetch(`${base}/${id}?projectId=${projectId}`);
+      const unboundIds:string[] = [];
       for (const proof of [undefined,'0'.repeat(64)]) {
-        expect((await send('',{...payload,serverRequestProof:proof})).status).toBe(404);
-        expect((await send('/prepare',{...payload,serverRequestProof:proof})).status).toBe(404);
+        const unbound = {...payload,serverRequestProof:proof,files:[{...file,sourceEventId:proof ? 'wrong-proof' : 'no-proof'}]};
+        const registration = await send('',unbound);
+        expect(registration.status).toBe(200);
+        const key = (await registration.json()).items[0].id;
+        unboundIds.push(key);
+        expect((await put(unbound)).status).toBe(204);
+        const item = await (await detail(key)).json();
+        expect(item.requestBindingReason).toBe(REQUEST_BINDING_REASONS.missing);
+        expect(item).not.toHaveProperty('inspection');
       }
       const id = (await (await send('',payload)).json()).items[0].id;
       const pending = await (await detail(id)).json();
@@ -196,8 +204,9 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       expect((await authedFetch(inspection.request.href,{},await scopedKey(['memories:write']))).status).toBe(403);
       expect((await send('',{...payload,files:[{...file,inspection}]})).status).toBe(400);
       expect(inspection.findings.map((finding:{result:string}) => finding.result)).toEqual(['met','met','unmet']);
-      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items[0].inspection).toEqual(inspection);
-      for (const [suffix,requestStartedAtEpoch,key] of [['legacy',undefined,apiKeyRaw],['unrelated',at,otherKey]] as const) {
+      const catalog = await (await authedFetch(base+'?projectId='+projectId)).json();
+      expect(catalog.items.find((item:{id:string})=>item.id===id)?.inspection).toEqual(inspection);
+      for (const [suffix,requestStartedAtEpoch,key] of [['unrelated',at,otherKey]] as const) {
         const unbound = {...payload,requestStartedAtEpoch,files:[{...file,sourceEventId:suffix}]};
         const rejectedId = libraryOutputIdentity(unbound,unbound.files[0]).id;
         expect((await send('',unbound,key)).status).toBe(404);
@@ -210,13 +219,13 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       const late = {...payload,requestStartedAtEpoch:stale,files:[{...file,sourceEventId:'stale',occurredAtEpoch:stale+1}]};
       expect((await send('',late)).status).toBe(404);
       expect((await put(late)).status).toBe(404);
-      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items.map((item:{id:string})=>item.id)).toEqual([id]);
-      expect((await client.query('SELECT asset_id FROM library_outputs')).rows).toEqual([{asset_id:id}]);
+      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items.map((item:{id:string})=>item.id).sort()).toEqual([id,...unboundIds].sort());
+      expect((await client.query('SELECT asset_id FROM library_outputs')).rows.map(row=>row.asset_id).sort()).toEqual([id,...unboundIds].sort());
       const nextReceipt=await (await start(at+2,'A later request')).json();
       expect(nextReceipt.serverRequestProof).not.toBe(receipt.serverRequestProof);
       const adjacent = {...payload,requestStartedAtEpoch:at+2,files:[{...file,sourceEventId:'adjacent',occurredAtEpoch:at+3}]};
-      expect((await send('',adjacent)).status).toBe(404);
-      expect((await send('/prepare',adjacent)).status).toBe(404);
+      expect((await send('',adjacent)).status).toBe(200);
+      expect((await send('/prepare',adjacent)).status).toBe(200);
       expect((await send('/prepare',{...adjacent,serverRequestProof:nextReceipt.serverRequestProof})).status).toBe(200);
       expect((await put(adjacent)).status).toBe(404);
       expect((await put({...payload,serverRequestProof:nextReceipt.serverRequestProof})).status).toBe(404);
@@ -240,7 +249,7 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       // can still retain its original file, without associating it to a request.
       const legacySession = 'legacy-delivery';
       await authedFetch('/v1/sessions/start',{method:'POST',body:JSON.stringify({projectId,contentSessionId:legacySession,
-        externalSessionId:legacySession,platformSource:'claude',turnStartedAtEpoch:at,metadata:{prompt:'Public work'}})});
+        externalSessionId:legacySession,platformSource:'custom-ledger',turnStartedAtEpoch:at,metadata:{prompt:'Public work'}})});
       const legacy = {...payload,contentSessionId:legacySession,requestStartedAtEpoch:undefined,serverRequestProof:undefined};
       const legacyId = (await (await send('',legacy)).json()).items[0].id;
       expect((await put(legacy)).status).toBe(204);

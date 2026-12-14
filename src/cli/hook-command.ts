@@ -6,7 +6,6 @@
  * and the result goes back in the form that agent expects. A hook must never
  * stall or break the agent's session, so every failure path exits gracefully.
  */
-import { closeLibraryTurn, captureCompletedToolOutput, hasLibraryHookScope, hasNativeLibraryHook } from './deliverables-capture.js';
 import { readJsonFromStdin } from './stdin-reader.js';
 import { getPlatformAdapter } from './adapters/index.js';
 import { AdapterRejectedInput } from './adapters/errors.js';
@@ -92,26 +91,12 @@ async function executeHookPipeline(
   adapter: ReturnType<typeof getPlatformAdapter>,
   handler: ReturnType<typeof getEventHandler>,
   platform: string,
-  event: string,
   options: HookCommandOptions
 ): Promise<number> {
   const rawInput = await readJsonFromStdin({ safetyTimeoutMs: options.stdinSafetyTimeoutMs });
   const input = adapter.normalizeInput(rawInput);
   input.platform = hookHostPlatform(platform);
-  const libraryTool = (event === 'observation' || event === 'file-edit') && hasNativeLibraryHook(input.platform);
-  const result = libraryTool && !isObserverCaptureEnabled(loadFromFileOnce())
-    ? buildNoOpResult(event) : await handler.execute(input);
-  if (libraryTool) {
-    try {
-      if (input.platform === 'windsurf' && input.hookEventName === 'post_cascade_response') {
-        // This markdown includes tool reads and planner text. It closes the
-        // execution but cannot identify a final offered attachment.
-        closeLibraryTurn(input);
-      } else if (hasLibraryHookScope(input)) await captureCompletedToolOutput(event === 'file-edit' && input.filePath ? {
-        ...input, toolName:'Write',toolInput:{file_path:input.filePath},toolResponse:{success:true},
-      } : input);
-    } catch { logger.warn('HOOK', 'Library registration was unavailable'); }
-  }
+  const result = await handler.execute(input);
 
   // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
   emitModelContext(adapter, result);
@@ -149,7 +134,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
       || (platform === 'codex' && isPluginDisabledInCodexConfig())
       // Codex still needs the pipeline with capture off: its PostToolUse is how a
       // compacted thread gets its memory timeline back. The handler skips the write.
-      || (event === 'observation' && platform !== 'codex' && !hasNativeLibraryHook(platform) && !isObserverCaptureEnabled(loadFromFileOnce()));
+      || (event === 'observation' && platform !== 'codex' && !isObserverCaptureEnabled(loadFromFileOnce()));
   } catch (error) {
     stderrBuffer.restore();
     throw error;
@@ -176,7 +161,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   const handler = getEventHandler(event);
 
   try {
-    return await executeHookPipeline(adapter, handler, platform, event, options);
+    return await executeHookPipeline(adapter, handler, platform, options);
   } catch (error) {
     // A closed or failed stdout pipe cannot accept a replacement envelope.
     // Preserve the delivery failure instead of reporting success or double-emitting.

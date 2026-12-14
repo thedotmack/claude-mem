@@ -20,7 +20,6 @@ import { LOCAL_MAX_SOURCE_BYTES as LIBRARY_SOURCE_MAX_BYTES } from '../services/
 import { isServerClientError } from '../services/hooks/server-client.js';
 import { libraryWorkerTransport, retainServerLibraryOutputs, serverScope, spoolWorkerLibraryOutputs } from './spool-hook-event.js';
 import type { NormalizedHookInput } from './types.js';
-import { acknowledgedNativeServerGrant, inspectionBinding, libraryReceiverScope } from './library-request.js';
 
 export interface LibraryCandidate {
   path: string;
@@ -29,7 +28,6 @@ export interface LibraryCandidate {
   toolUseId: string | null;
   signal: NonNullable<LibraryOutput['signal']>;
   inline?: ReturnedImage;
-  sourceBeforeEpoch?: number;
 }
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -88,17 +86,7 @@ function readSource(candidate: LibraryCandidate, roots: string[], maxBytes = LIB
   if (protectedLibraryPath(candidate.path) || protectedLibraryPath(real)) throw new MediaError('unauthorized_owner');
   const root = roots.find(dir => real.startsWith(dir.endsWith(sep) ? dir : dir + sep));
   if (!root || !statSync(real).isFile()) throw new MediaError('unauthorized_owner');
-  // A delayed hook must never read a later version from the same path.
-  // ctime also catches a replacement that preserved the modification time.
-  const unchanged = () => {
-    if (candidate.sourceBeforeEpoch === undefined) return;
-    if (resolve(candidate.path) !== real) throw new MediaError('unsupported_source');
-    const stat = statSync(real);
-    if (Math.max(stat.mtimeMs,stat.ctimeMs) >= candidate.sourceBeforeEpoch) throw new MediaError('checksum_mismatch');
-  };
-  unchanged();
   const bytes = readContainedFile(root, real, maxBytes);
-  unchanged();
   if (realpathSync(candidate.path) !== real) throw new MediaError('unsupported_source');
   return bytes;
 }
@@ -233,16 +221,12 @@ export async function registerLibraryCandidates(input: NormalizedHookInput, cand
   const runtime = resolveRuntimeContext();
   const destination = runtime.runtime === 'server' ? undefined : libraryWorkerTransport(settings);
   const remote = !destination || destination.remote;
-  if (input.nativeStopReceipt && input.nativeStopReceipt.receiver !== libraryReceiverScope()) return;
-  const grant = runtime.runtime === 'server' && input.requestNativeId
-    ? acknowledgedNativeServerGrant(input,input.requestNativeId) : input.serverLibraryGrant;
-  if (grant && (runtime.runtime !== 'server' || (grant.receiver !== 'server:'+serverScope(runtime) &&
-      grant.receiver !== 'native-server:'+runtime.client.libraryRegistrationScope(runtime.projectId,'native')) ||
+  const grant = input.serverLibraryGrant;
+  if (grant && (runtime.runtime !== 'server' || grant.receiver !== 'server:'+serverScope(runtime) ||
       (input.requestStartedAtEpoch !== undefined && grant.at !== input.requestStartedAtEpoch))) return;
-  if (runtime.runtime === 'server' && input.requestNativeId && !grant) return;
   const requestStartedAtEpoch = grant?.at ?? input.requestStartedAtEpoch;
   const workerBinding = destination?.inspectionAllowed && requestStartedAtEpoch
-    ? (input.nativeStopReceipt?.inspectionBinding ?? inspectionBinding(input,requestStartedAtEpoch)) : undefined;
+    ? input.inspectionBinding : undefined;
   const base = {contentSessionId:input.sessionId, platformSource:normalizePlatformSource(input.platform),
     ...(grant && {serverRequestProof:grant.proof}),
     ...(runtime.runtime!=='server' && input.requestNativeId ? {requestNativeId:input.requestNativeId} : {}),

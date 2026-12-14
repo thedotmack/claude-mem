@@ -841,8 +841,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
             await new PostgresLibraryOutputs(this.options.pool).recordTurn({
               teamId, projectId:body.projectId, apiKeyId:req.authContext?.apiKeyId,
             }, session.id, body.turnStartedAtEpoch, body.metadata?.prompt, body.bindLibraryRequest,
-            body.inspectionRequest === true && !body.agentId && !body.agentType &&
-              ['claude','antigravity-cli','kiro','windsurf','atomcode'].includes(platformSource ?? ''),body.nativePromptId);
+            body.inspectionRequest === true && !body.agentId && !body.agentType,body.nativePromptId);
           if (grant) res.setHeader('Cache-Control','private, no-store');
           return { session: serializeSessionWriteReceipt(req, session), ...(grant &&
             {...grant,submittedAtEpoch:body.turnStartedAtEpoch,nativeRetry:!!grant.nativePromptId && grant.requestStartedAtEpoch !== body.turnStartedAtEpoch}) };

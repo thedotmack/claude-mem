@@ -22,7 +22,6 @@ import { PaidSendBudget } from '../../../src/services/worker/paid-send-budget.js
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { attachLibraryRepresentation, registerLibraryOutputs } from '../../../src/services/work-view/library-registration.js';
 import { inspectCriteria, requestedFiles } from '../../../src/services/work-view/delivery-criteria.js';
-import { extractTranscriptFileActivityFromJsonl } from '../../../src/shared/deliverables-transcript.js';
 
 const ask='Deliver a PDF in My Work.\n- Include a section titled "Survey coverage".\n- Include the exact text "The median change was 17 cubic metres."';
 const digest=(v:Buffer|string)=>createHash('sha256').update(v).digest('hex');
@@ -279,17 +278,10 @@ describe('A completed deliverable inspected against its exact owner turn',()=>{
     expect(called).toBe(1);
   });
 
-  it('binds a Claude final attachment to the original authenticated host turn and refuses a stale UUID',async()=>{
+  it('binds an attachment to the stored request and refuses a stale request ID',async()=>{
     submit();
-    const answer='Here is your report: [PDF](./Report.pdf)';
-    const stamp=new Date(22).toISOString();
-    const lines=[{type:'user',sessionId:'turn',timestamp:new Date(10).toISOString(),uuid:'original',entrypoint:'cli',
-      origin:{kind:'human'},message:{content:ask}}, {type:'assistant',sessionId:'turn',uuid:'answer',timestamp:stamp,message:{content:answer}}];
-    const activity=extractTranscriptFileActivityFromJsonl(lines.map(row=>JSON.stringify(row)).join('\n'),{
-      claudeFinalAnswer:{sessionId:'turn',text:answer}});
-    expect(activity.nativeOwnerPromptId).toBe('live-claude:original');
     const p=toPayload(fixture('research'),22);
-    p.requestNativeId=activity.nativeOwnerPromptId;
+    p.requestNativeId='live-claude:original';
     expect((await prepare({...p,requestNativeId:'live-claude:other'})).json()).toMatchObject({registered:false});
     expect((await prepare(p)).json()).toMatchObject({registered:true});
   });

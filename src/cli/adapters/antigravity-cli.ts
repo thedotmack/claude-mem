@@ -284,11 +284,6 @@ export const antigravityCliAdapter: PlatformAdapter = {
       sessionId,
       cwd,
       prompt,
-      // Only the prompt carried by this particular completed tool event
-      // can authorize reading its output. A transcript tail may already
-      // describe another request by the time a delayed hook runs.
-      ...(hasToolCall ? {submittedPrompt: hasNonEmptyToolResult(r.result ?? r.tool_response)
-        ? lastUserInputPrompt || (typeof r.prompt === 'string' ? r.prompt : null) : null} : {}),
       toolName,
       toolInput,
       toolResponse,

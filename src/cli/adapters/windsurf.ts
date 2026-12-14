@@ -16,15 +16,6 @@ export const windsurfAdapter: PlatformAdapter = {
       sessionId: r.trajectory_id ?? r.execution_id,
       cwd,
       platform: 'windsurf',
-      agentId: typeof r.agent_id === 'string' ? r.agent_id : undefined,
-      agentType: typeof r.agent_type === 'string' ? r.agent_type : undefined,
-      hookEventName: actionName,
-      // A trajectory spans prompts. Only the documented execution id identifies
-      // one Cascade turn. Both must be present to bind a Library request.
-      turnId: typeof r.trajectory_id === 'string' && r.trajectory_id && typeof r.execution_id === 'string'
-        && r.execution_id !== r.trajectory_id ? r.execution_id : undefined,
-      eventOccurredAtEpochMs: typeof r.timestamp === 'string' && Number.isFinite(Date.parse(r.timestamp))
-        ? Date.parse(r.timestamp) : undefined,
     };
 
     switch (actionName) {

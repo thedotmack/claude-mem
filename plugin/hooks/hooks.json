@@ -147,22 +147,6 @@
         ]
       }
     ],
-    "SubagentStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "claude-mem",
-            "args": [
-              "hook",
-              "claude-code",
-              "subagent-start"
-            ],
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "SubagentStop": [
       {
         "hooks": [

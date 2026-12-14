@@ -1142,7 +1142,6 @@ export class SessionRoutes extends BaseRouteHandler {
     const sdkPrompt = nativePromptId ? normalizedSdkPrompt || cleanedPrompt : normalizedSdkPrompt;
     const liveOwnerInput = req.body.interactiveHumanOrigin === true && (!nativePromptId || /^live-claude:[a-zA-Z0-9_-]{1,128}$/.test(nativePromptId))
       && !telemetryAttribution.agentId && !telemetryAttribution.agentType
-      && (platformSource === 'claude' || platformSource === 'antigravity-cli')
       && isLocalhost(req) && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req) && !req.header('origin')
       && typeof telemetryAttribution.enqueuedAtEpochMs === 'number' && Math.abs(Date.now()-telemetryAttribution.enqueuedAtEpochMs)<60_000
       && plausibleLiveOwnerPrompt(cleanedPrompt);
@@ -1263,8 +1262,7 @@ export class SessionRoutes extends BaseRouteHandler {
     // This receipt carries no owner-direction or reader privileges.
     if (req.body.inspectionRequest === true && typeof req.body.inspectionBinding === 'string' &&
         /^[a-f0-9]{64}$/.test(req.body.inspectionBinding) && requestStartedAtEpoch &&
-        Math.abs(Date.now()-requestStartedAtEpoch) < 60_000 && ['windsurf','kiro','atomcode'].includes(platformSource) &&
-        (platformSource !== 'windsurf' || /^hook-turn:[a-f0-9]{64}$/.test(nativePromptId ?? '')) &&
+        Math.abs(Date.now()-requestStartedAtEpoch) < 60_000 &&
         !telemetryAttribution.agentId && !telemetryAttribution.agentType &&
         workerSettings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && workerSettings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' &&
         plausibleLiveOwnerPrompt(cleanedPrompt) && typeof rawPrompt === 'string' && rawPrompt.trim() === cleanedPrompt

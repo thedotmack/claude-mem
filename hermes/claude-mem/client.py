@@ -16,15 +16,12 @@ Hermes turn nothing.
 from __future__ import annotations
 
 import copy
-from concurrent.futures import Future
 import hashlib
-import hmac
 import http.client
 import json
 import ntpath
 import os
 import re
-import secrets
 import threading
 import time
 import urllib.error
@@ -256,11 +253,6 @@ class Config:
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
                  project_id: str = "", excluded_projects: str = "", skip_tools: str = "") -> None:
-        self.data_directory = data_dir()
-        self.claude_config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-        self.library_worker_url = ""
-        self.library_transport = "auto"
-        self.library_ingest_token = ""
         self.worker_base = worker_base
         self.server_url = server_url.rstrip("/")
         self.api_key = api_key
@@ -284,11 +276,7 @@ class Config:
         excluded = setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", "", environ)
         runtime = setting(settings, "CLAUDE_MEM_RUNTIME", "worker", environ).lower()
         if runtime not in ("server", "server-beta"):
-            config = cls(worker_base, excluded_projects=excluded)
-            config.library_worker_url = setting(settings, "CLAUDE_MEM_WORKER_URL", "", environ).rstrip("/")
-            config.library_transport = setting(settings, "CLAUDE_MEM_HOOK_SPOOL_TRANSPORT", "auto", environ)
-            config.library_ingest_token = setting(settings, "CLAUDE_MEM_WORKER_INGEST_TOKEN", "", environ)
-            return config
+            return cls(worker_base, excluded_projects=excluded)
 
         def pick(key: str) -> str:
             return setting(settings, key, "", environ) or setting(
@@ -329,11 +317,6 @@ class RequestFailed(Exception):
     pass
 
 
-class _UseOriginalServer(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 class Transport:
     """One bounded HTTP request at a time; a failure counts toward the breaker."""
 
@@ -351,10 +334,7 @@ class Transport:
             request.add_header("content-type", "application/json")
             for name, value in headers.items():
                 request.add_header(name, value)
-            open_request = urllib.request.urlopen
-            if headers and url.endswith("/v1/sessions/start"):
-                open_request = urllib.request.build_opener(_UseOriginalServer()).open
-            with open_request(request, timeout=timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 payload = response.read()
         except urllib.error.HTTPError as error:
             # A 4xx is a permanent client error: the same request fails the same
@@ -441,8 +421,6 @@ class ClaudeMemClient:
         self._queue_full = queue.Full
         self._queue_empty = queue.Empty
         self._enqueue_lock = threading.Lock()
-        self._prompt_clock = threading.Lock()
-        self._last_prompt_epoch = 0
         self._closed = False
         self._sessions: Dict[str, Session] = {}
         self._thread = threading.Thread(target=self._run, name="claude-mem-sender", daemon=True)
@@ -462,15 +440,14 @@ class ClaudeMemClient:
             finally:
                 self._queue.task_done()
 
-    def _enqueue(self, job: Callable[[], None]) -> bool:
+    def _enqueue(self, job: Callable[[], None]) -> None:
         with self._enqueue_lock:
             if self._closed:
-                return False
+                return
             try:
                 self._queue.put_nowait(job)
-                return True
             except self._queue_full:
-                return False  # A full sender discards the newest write.
+                pass  # a worker that is that far behind loses the newest writes, never the turn
 
     def flush(self, timeout: float = 4.0) -> bool:
         """Wait up to ``timeout`` seconds for queued writes. True when drained."""
@@ -510,23 +487,9 @@ class ClaudeMemClient:
 
     # -- writes -------------------------------------------------------------
 
-    def record_prompt(self, session_id: str, cwd: str, prompt: str) -> Tuple[int, Future]:
-        with self._prompt_clock:
-            occurred_at = max(int(time.time() * 1000), self._last_prompt_epoch + 1)
-            self._last_prompt_epoch = occurred_at
-        recorded = Future()
-
-        def submit() -> None:
-            session = self._session(session_id)
-            try:
-                recorded.set_result(self._record_prompt(session, cwd, prompt, occurred_at))
-            finally:
-                if not recorded.done():
-                    recorded.set_result(None)
-
-        if not self._enqueue(submit):
-            recorded.set_result(None)
-        return occurred_at, recorded
+    def record_prompt(self, session_id: str, cwd: str, prompt: str) -> None:
+        occurred_at = int(time.time() * 1000)
+        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt, occurred_at))
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
@@ -551,7 +514,7 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> Optional[int | Dict[str, Any]]:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
@@ -560,25 +523,21 @@ class ClaudeMemClient:
         prompt = strip_tags(prompt).strip()
         session.prompts_sent += 1
         session.last_prompt_recorded = False
+        if not prompt:
+            # A wholly private prompt is not recorded, and neither are its tools.
+            return
         try:
             if self.config.server:
-                submit_id = "hook-turn:" + secrets.token_hex(32)
                 reply = as_json(self.transport.server("POST", "/v1/sessions/start", {
                     "projectId": self.config.project_id,
                     "externalSessionId": session.id,
                     "contentSessionId": session.id,
                     "platformSource": PLATFORM_SOURCE,
-                    "turnStartedAtEpoch": occurred_at,
-                    "bindLibraryRequest": bool(prompt),
-                    **({"nativePromptId": submit_id} if prompt else {}),
-                    "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)} if prompt else {},
-
+                    "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)},
                 }))
                 started = reply.get("session")
                 if isinstance(started, dict) and isinstance(started.get("id"), str):
                     session.server_session_id = started["id"]
-                if not prompt:
-                    return  # The receipt above stores the closed turn boundary without text.
                 # Starting a session is idempotent and keeps only the first
                 # prompt, so every prompt is also its own event.
                 self.transport.server("POST", "/v1/events?generate=false", {
@@ -587,21 +546,17 @@ class ClaudeMemClient:
                     "platformSource": PLATFORM_SOURCE,
                     "sourceType": "hook",
                     "eventType": "user_prompt",
-                    "occurredAtEpoch": occurred_at,
+                    "occurredAtEpoch": int(time.time() * 1000),
                     "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
                 })
             else:
                 reply = as_json(self.transport.worker("POST", "/api/sessions/init", {
                     "contentSessionId": session.id,
-                    "prompt": prompt or "<private></private>",
+                    "prompt": prompt,
                     "platformSource": PLATFORM_SOURCE,
-                    "eventOccurredAtEpochMs": occurred_at,
                     "telemetryPromptEpochMs": occurred_at,
-                    "bindLibraryRequest": bool(prompt),
                     "cwd": cwd,
                 }))
-                if not prompt:
-                    return
                 if reply.get("reason") == "project_excluded":
                     session.excluded = True
                     return
@@ -611,20 +566,6 @@ class ClaudeMemClient:
             return
         session.anchored = True
         session.last_prompt_recorded = True
-        stamp = reply.get("requestStartedAtEpoch")
-        if (type(stamp) is int and stamp == occurred_at and not reply.get("skipped") and not reply.get("reason")
-                and (not self.config.server or (isinstance(started, dict) and started.get("id")))):
-            if self.config.server:
-                proof = reply.get("serverRequestProof")
-                if (reply.get("submittedAtEpoch") != occurred_at or reply.get("nativePromptId") != submit_id
-                        or started.get("projectId") != self.config.project_id or started.get("contentSessionId") != session.id
-                        or started.get("platformSource") != PLATFORM_SOURCE or not isinstance(proof, str) or not re.fullmatch("[a-f0-9]{64}", proof)):
-                    return None
-                scope = json.dumps([self.config.server_url, self.config.project_id, "native"], ensure_ascii=False, separators=(",", ":"))
-                receiver = "native-server:" + hmac.new(self.config.api_key.encode(), scope.encode(), hashlib.sha256).hexdigest()
-                return {"at": stamp, "receiver": receiver, "proof": proof}
-            return stamp
-        return None
 
     def _record_tool(self, session: Session, cwd: str, tool_name: str, tool_input: Any,
                      tool_response: str, tool_use_id: str) -> None:

@@ -36,10 +36,6 @@ export function applyMemoryHooks(ctx: Context, worker: WorkerClient, config: Hoo
     await seedSessionContext(worker, agent, config)
   })
 
-  // Native post-execute here is a memory-ingest callback. The supported host contract does
-  // not bind this result to a call begun under the current public user message. Library capture
-  // uses the installed DSH transcript watcher, whose user/message and paired tool/call + tool/result
-  // records supply that binding. Do not infer it from the latest message in an agent session.
   if (config.ingest) {
     ctx.on('tools/post-execute', (exec: ToolExecution, result: Readonly<ToolExecutionResult>, next: () => Promise<PostToolDecision>) => {
       void observeToolResult(worker, exec, result, config)

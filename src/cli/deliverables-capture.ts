@@ -1,11 +1,8 @@
-import { nativeStopOutputs } from './native-stop-outputs.js';
-import { finalAnswerPaths } from '../shared/codex-deliverables-transcript.js';
 // IO discipline (see src/shared/hook-io.ts): runs inside the Stop and
 // SubagentStop handlers, so it is PURE toward stdout/stderr: logger.* only,
 // never process.stdout.write / console.* / process.exit. Errors are caught by
 // the caller and never fail the hook.
 import { isProjectExcluded } from '../utils/project-filter.js';
-import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'child_process';
 import { realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
@@ -13,19 +10,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'pat
 import { logger } from '../utils/logger.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { libraryAssetType, protectedLibraryPath, registerLibraryCandidates, type LibraryCandidate } from './library-output-capture.js';
-import { extractTranscriptFileActivity, isDeliverablesCaptureEnabled, isPrivatePrompt, returnedImages, type TranscriptWorkStateWrite, type TranscriptFileActivity } from '../shared/deliverables-transcript.js';
+import { extractTranscriptFileActivity, isDeliverablesCaptureEnabled, type TranscriptWorkStateWrite, type TranscriptFileActivity } from '../shared/deliverables-transcript.js';
 export { isDeliverablesCaptureEnabled } from '../shared/deliverables-transcript.js';
 import { DELIVERABLE_ERRORS_PER_EVENT } from '../shared/hook-spool.js';
-import { fileKind, isWorkProductField, isPublicationTool, productsFromToolUse } from '../services/work-view/work-product.mjs';
-import { extractToolErrorQualificationFromToolResponse } from '../shared/tool-error-qualification.js';
-import { WORK_STATE_WRITE_TOOL } from '../shared/work-state-tool.js';
-import { currentLibraryRequest, hasIdentifiedLibraryTurn, subagentRequest, transcriptLibraryRequest } from './library-request.js';
-export { closeLibraryTurn, noteLibraryTurn } from './library-request.js';
-import { readTranscriptTail } from '../shared/advisor-transcript.js';
-import { contentToText } from '../shared/transcript-parser.js';
-import { geminiTypedText, readGeminiMessageLog } from '../shared/gemini-chat.js';
-import { geminiAdapter } from './adapters/gemini.js';
-import { readContainedFile } from '../services/media/files.js';
+import { fileKind, isWorkProductField } from '../services/work-view/work-product.mjs';
 import { isToolSkipped } from '../shared/is-tool-skipped.js';
 import type { NormalizedHookInput } from './types.js';
 
@@ -241,25 +229,10 @@ export async function captureDeliverables(input: NormalizedHookInput, options: C
   if (!isDeliverablesCaptureEnabled(process.env.CLAUDE_MEM_DELIVERABLES_ENABLED ?? settings.CLAUDE_MEM_DELIVERABLES_ENABLED)) return;
   if (isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
 
-  if (input.platform === 'kiro' || input.platform === 'atomcode') {
-    const evidence = nativeStopOutputs(input, settings.CLAUDE_MEM_SKIP_TOOLS);
-    if (evidence) await captureActivity({...input,requestStartedAtEpoch:evidence.started,
-      nativeStopReceipt:evidence.receipt,serverLibraryGrant:evidence.receipt.serverGrant},evidence.activity);
-    return;
-  }
-  if (!(options.subagentTranscriptPath ?? transcriptPath)) return;
-
-  if (input.platform === 'gemini' && transcriptPath && !options.subagentTranscriptPath) {
-    await captureGeminiOutputs(input, transcriptPath);
-    return;
-  }
-
   // The prompt that started the session's current turn decides its privacy, for a subagent's files too: they belong to
   // that turn. A prompt that cannot be read (no session transcript, none in it) decides nothing, and nothing is copied.
   const turn = transcriptPath ? extractTranscriptFileActivity(transcriptPath, {
     skipTools: settings.CLAUDE_MEM_SKIP_TOOLS, currentTurnOnly: true, codexTurnId: input.turnId,
-    claudeFinalAnswer: input.platform === 'claude-code' && !options.subagentTranscriptPath && input.lastAssistantMessage
-      ? {sessionId, text:input.lastAssistantMessage} : undefined,
     codexFinalAnswer: input.platform === 'codex' && input.lastAssistantMessage
       ? { text: input.lastAssistantMessage, at: Date.now() } : undefined,
   }) : null;
@@ -272,18 +245,13 @@ export async function captureDeliverables(input: NormalizedHookInput, options: C
     return;
   }
   if (options.subagentTranscriptPath) {
-    const grant = subagentRequest(input);
-    if (!grant || !input.agentId) return;
     const activity = extractTranscriptFileActivity(options.subagentTranscriptPath, {
       currentTurnOnly:false, includeSidechain:true, skipTools:settings.CLAUDE_MEM_SKIP_TOOLS,
-      childLaunch:{sessionId, agentId:input.agentId, at:grant.launchedAt},
     });
-    if (activity.promptSeen && !activity.privateTurn) {
-      await captureActivity({...input, requestStartedAtEpoch:grant.at,serverLibraryGrant:grant.serverGrant}, activity);
-    }
+    await captureActivity(input, activity);
     return;
   }
-  await captureActivity({...input, requestNativeId:turn.nativeOwnerPromptId}, turn);
+  await captureActivity(input, turn);
 }
 
 // Generated documents and media are routinely committed. Ordinary source
@@ -304,7 +272,7 @@ function isInferredLibraryOutput(path: string, cwd: string, cache: Map<string, R
   return (kind === 'text' || kind === 'web') && !/(^|\/)(?:src|lib|test|tests|fixtures|config|scripts|\.[^/]+)\//i.test(location);
 }
 
-async function captureActivity(input: NormalizedHookInput, activity: TranscriptFileActivity, budgetMs?: number) {
+async function captureActivity(input: NormalizedHookInput, activity: TranscriptFileActivity) {
   const {cwd} = input;
   const roots = deliverableRoots(cwd);
   const candidates = new Map<string, LibraryCandidate>();
@@ -326,158 +294,5 @@ async function captureActivity(input: NormalizedHookInput, activity: TranscriptF
     if (!prior && !offered && !isInferredLibraryOutput(path, cwd, repositoryCache)) continue;
     candidates.set(path, { path, signal: offered ? 'attachment' : 'write', occurredAtEpoch: write.occurredAtEpoch, toolUseId: write.toolUseId });
   }
-  for (const product of activity.publications ?? []) {
-    candidates.set(product.url, { path: product.url, signal: 'publish', occurredAtEpoch: product.occurredAtEpoch,
-      toolUseId: product.toolUseId, title: product.title });
-  }
-  for (const attachment of activity.attachments ?? []) {
-    const { media, toolUseId, occurredAtEpoch } = attachment;
-    const key = JSON.stringify([toolUseId, media.pointer]);
-    const extension = media.mimeType === 'image/jpeg' ? 'jpg' : media.mimeType === 'image/webp' ? 'webp' : 'png';
-    candidates.set(key, { path: key, title: `Image.${extension}`, signal: 'attachment', toolUseId, occurredAtEpoch, inline: media });
-  }
-  if (['kiro','atomcode','windsurf'].includes(input.platform ?? '')) {
-    for (const candidate of candidates.values()) candidate.sourceBeforeEpoch = candidate.occurredAtEpoch;
-  }
-  if (candidates.size) await registerLibraryCandidates(input, candidates, roots, budgetMs);
-}
-
-
-// These hosts identify the same turn at submit and tool completion. Only the
-// marker for that exact public turn can authorize a subsequent hook.
-export const hasNativeLibraryHook = (platform?: string) => hasIdentifiedLibraryTurn(platform)
-  || platform === 'antigravity-cli' || platform === 'antigravity' || platform === 'kimi';
-
-function kimiToolRequest(input: NormalizedHookInput) {
-  if (!input.transcriptPath || !input.toolUseId) return;
-  const {text} = readTranscriptTail(input.transcriptPath, 2*1024*1024);
-  let request: ReturnType<typeof transcriptLibraryRequest>;
-  let matched = false;
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let record;
-    try { record = JSON.parse(line); } catch { return; }
-    if (record.type === 'context.append_message' && record.message?.role === 'user') {
-      const prompt = contentToText(record.message.content);
-      request = prompt ? transcriptLibraryRequest(input, prompt) : undefined;
-      matched = false;
-    } else if (record.type === 'context.append_loop_event' && record.event?.type === 'tool.call'
-        && record.event.callId === input.toolUseId) {
-      if (matched) return;
-      matched = !!request && Number.isSafeInteger(record.time) && record.time > request.requestStartedAtEpoch
-        && record.event.toolName === input.toolName && isDeepStrictEqual(record.event.input, input.toolInput);
-    }
-  }
-  return matched ? request : undefined;
-}
-
-export function hasLibraryHookScope(input: NormalizedHookInput): boolean {
-  if (hasIdentifiedLibraryTurn(input.platform)) return currentLibraryRequest(input) !== undefined;
-  if (input.platform === 'kimi') return kimiToolRequest(input) !== undefined;
-  return (input.platform === 'antigravity-cli' || input.platform === 'antigravity') && !!input.submittedPrompt?.trim() && !isPrivatePrompt(input.submittedPrompt);
-}
-
-/** The caller verified the current prompt in the original transcript or matched the host's turn identity. */
-export async function captureOfferedLibraryFiles(input: NormalizedHookInput): Promise<void> {
-  const settings = loadFromFileOnce();
-  if (!input.sessionId || !input.cwd || !input.turnId || !input.lastAssistantMessage
-      || !isDeliverablesCaptureEnabled(settings.CLAUDE_MEM_DELIVERABLES_ENABLED)
-      || isProjectExcluded(input.cwd,settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
-  const paths = [...new Set(finalAnswerPaths(input.lastAssistantMessage))];
-  if (!paths.length) return;
-  const at = input.eventOccurredAtEpochMs ?? Date.now();
-  await captureActivity(input,{promptSeen:true,privateTurn:false,workStateWrites:[],
-    writes:paths.map(path => ({path,toolName:'final_answer',toolUseId:input.turnId!,occurredAtEpoch:at}))});
-}
-
-export async function captureCompletedToolOutput(input: NormalizedHookInput): Promise<void> {
-  if (input.platform === 'kiro' || input.platform === 'atomcode') return; // Their Stop log binds the result.
-  const settings = loadFromFileOnce();
-  if (!input.cwd || !input.sessionId || !isDeliverablesCaptureEnabled(settings.CLAUDE_MEM_DELIVERABLES_ENABLED)
-      || isProjectExcluded(input.cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
-  if (hasIdentifiedLibraryTurn(input.platform) || input.platform === 'kimi') {
-    const binding = input.platform === 'kimi' ? kimiToolRequest(input) : currentLibraryRequest(input);
-    if (!binding) return;
-    const at = binding.requestStartedAtEpoch;
-    if (input.platform === 'windsurf') {
-      const timestamp = input.eventOccurredAtEpochMs;
-      if (!timestamp || timestamp <= at || timestamp > Date.now() || !input.turnId) return;
-      // Each execution can write several versions of a file. The source time
-      // belongs to the native event and stays the same on redelivery.
-      input = {...input, toolUseId:JSON.stringify([input.turnId,input.hookEventName,timestamp])};
-    }
-    input = {...input,...binding};
-  }
-  const activity = completedToolActivity(input);
-  if (activity) await captureActivity(input,activity,1200);
-}
-
-function completedToolActivity(input: NormalizedHookInput): TranscriptFileActivity | undefined {
-  const settings = loadFromFileOnce();
-  const { toolName, toolInput, toolResponse } = input;
-  if (!toolName || toolResponse == null || isToolSkipped(toolName, settings.CLAUDE_MEM_SKIP_TOOLS,input.nativeToolName)
-      || extractToolErrorQualificationFromToolResponse(toolResponse).hasToolError) return;
-  const reply = toolResponse as Record<string,unknown>;
-  if (reply.success === false || reply.error || reply.ok === false) return;
-  const args = toolInput && typeof toolInput === 'object' ? toolInput as Record<string,unknown> : {};
-  const occurredAtEpoch = input.eventOccurredAtEpochMs ?? Date.now();
-  const toolUseId = input.toolUseId ?? null;
-  const activity: TranscriptFileActivity = {writes:[],workStateWrites:[],promptSeen:true,privateTurn:false};
-  if (['Write','Edit','MultiEdit','NotebookEdit','write_file','edit_file','write','edit'].includes(toolName)) {
-    const path = args.file_path ?? args.filePath ?? args.notebook_path ?? args.path;
-    if (typeof path === 'string') activity.writes.push({path,toolName,toolUseId,occurredAtEpoch});
-  }
-  if (WORK_STATE_WRITE_TOOL.test(toolName) && args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields)) {
-    activity.workStateWrites.push({list:typeof args.list === 'string' ? args.list : null,fields:args.fields as Record<string,unknown>,
-      toolUseId: toolUseId ?? '',occurredAtEpoch});
-  }
-  if (isPublicationTool(toolName)) {
-    activity.publications = productsFromToolUse({tool_name:toolName,tool_input:toolInput,tool_response:toolResponse})
-      .flatMap(p => p.url ? [{url:p.url,title:p.title,toolUseId:toolUseId ?? '',occurredAtEpoch}] : []);
-  }
-  if (toolUseId) {
-    activity.attachments = returnedImages(toolName, toolResponse).map(media => ({media,toolUseId,occurredAtEpoch}));
-  }
-  return activity;
-}
-
-async function captureGeminiOutputs(input: NormalizedHookInput, path: string) {
-  const real = realpathSync(path);
-  const snapshot = readContainedFile(dirname(real), real, 32 * 1024 * 1024).toString('utf8');
-  const history = path.endsWith('.jsonl') ? await readGeminiMessageLog(snapshot.split('\n')) : undefined;
-  const document = history?.header ?? JSON.parse(snapshot);
-  const messages = history?.messages ?? document.messages;
-  if (document.sessionId !== input.sessionId || !Array.isArray(messages)) return;
-  let publicTurn = false;
-  let currentPrompt: string | null = null;
-  let binding:ReturnType<typeof transcriptLibraryRequest>;
-  let activity: TranscriptFileActivity = {writes:[], workStateWrites:[], promptSeen:false, privateTurn:false};
-  for (const message of messages) {
-    if (message.type === 'user') {
-      const prompt = geminiTypedText(message);
-      currentPrompt = prompt;
-      // Automatic continuations have no typed text. They cannot authorize more reads.
-      binding = prompt ? transcriptLibraryRequest(input, prompt) : undefined;
-      publicTurn = !!binding;
-      activity = {writes:[], workStateWrites:[], promptSeen:!!prompt, privateTurn:!publicTurn};
-    } else if (message.type === 'gemini' && publicTurn && Array.isArray(message.toolCalls)) {
-      const at = Date.parse(message.timestamp);
-      if (!binding || !Number.isFinite(at) || at <= binding.requestStartedAtEpoch) continue;
-      for (const call of message.toolCalls) {
-        if (!call || typeof call.id !== 'string' || typeof call.name !== 'string' || !Array.isArray(call.result)) continue;
-        const result = call.result.find((part: any) => part?.functionResponse?.name === call.name)?.functionResponse;
-        if (!result || (result.id && result.id !== call.id) || !result.response || result.response.error ||
-            (call.status !== undefined && call.status !== 'success')) continue;
-        const normalized = geminiAdapter.normalizeInput({cwd:input.cwd, session_id:input.sessionId, tool_name:call.name,
-          tool_input:call.args, tool_response:result.response});
-        const native = completedToolActivity({...normalized, nativeToolName:call.name, toolUseId:call.id, eventOccurredAtEpochMs:at});
-        if (!native) continue;
-        activity.writes.push(...native.writes);
-        activity.workStateWrites.push(...native.workStateWrites);
-        if (native.publications?.length) (activity.publications ??= []).push(...native.publications);
-        if (native.attachments?.length) (activity.attachments ??= []).push(...native.attachments);
-      }
-    }
-  }
-  if (publicTurn && (!input.prompt || input.prompt.trim() === currentPrompt)) await captureActivity({...input,...binding}, activity);
+  if (candidates.size) await registerLibraryCandidates(input, candidates, roots);
 }

@@ -11,7 +11,6 @@
  */
 
 import { join } from "node:path";
-import type { NativeWorkerTarget } from "../native-library-output.js";
 import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
@@ -19,7 +18,7 @@ import { parseSearchResponse } from "./contract.js";
 import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
-import { formatHostForUrl, isLoopbackHostname, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
+import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
 import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
@@ -75,7 +74,7 @@ export interface CoreContext {
   client?: OpenCodeClient;
 }
 
-function resolveWorker(): {baseUrl: string; libraryTarget?: NativeWorkerTarget} {
+function resolveWorkerBaseUrl(): string {
   const settingsPath = join(
     SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
     "settings.json",
@@ -84,19 +83,11 @@ function resolveWorker(): {baseUrl: string; libraryTarget?: NativeWorkerTarget} 
   // An explicit URL wins, as it does for every other client: a remote worker is reached at
   // its https address, and deriving host and port would silently downgrade that to http
   // and send the local API token in the clear (#6390).
-  const url = normalizeWorkerBaseUrl(settings.CLAUDE_MEM_WORKER_URL);
-  const host = settings.CLAUDE_MEM_WORKER_HOST;
-  const port = Number(settings.CLAUDE_MEM_WORKER_PORT);
-  const baseUrl = url || `http://${formatHostForUrl(host)}:${port}`;
-  const remote = !!url || settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT === 'http' || !isLoopbackHostname(host);
-  const ingestToken = settings.CLAUDE_MEM_WORKER_INGEST_TOKEN;
-  if (remote && (!ingestToken || (!url && !isLoopbackHostname(host)))) return {baseUrl};
-  return {baseUrl, libraryTarget: {host, port, url, dataDir: SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
-    transport: remote ? 'http' : 'filesystem', ingestToken: remote ? ingestToken : ''}};
+  return normalizeWorkerBaseUrl(settings.CLAUDE_MEM_WORKER_URL)
+    || `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`;
 }
 
-const {baseUrl: WORKER_BASE_URL, libraryTarget} = resolveWorker();
-export { libraryTarget };
+const WORKER_BASE_URL = resolveWorkerBaseUrl();
 const MAX_TOOL_RESPONSE_LENGTH = 1000;
 
 // SessionStart context is source-scoped by default: the worker filters
@@ -169,7 +160,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** One POST attempt, with no replay after a refused connection. */
-async function postToWorker(fetchImpl: typeof fetch, path: string, payload: string, library?: LibraryPrompt): Promise<void> {
+async function postToWorker(fetchImpl: typeof fetch, path: string, payload: string): Promise<void> {
   try {
     const response = await fetchImpl(`${WORKER_BASE_URL}${path}`, {
       method: "POST",
@@ -181,16 +172,7 @@ async function postToWorker(fetchImpl: typeof fetch, path: string, payload: stri
     if (!response.ok) {
       console.warn(`[claude-mem] Worker POST ${path} returned ${response.status}`);
     }
-    if (response.ok && library?.confirm) {
-      const reply = await response.json() as {requestStartedAtEpoch?: number; skipped?: boolean; reason?: string;
-        nativePromptId?: string; nativePromptCurrent?: boolean} | null;
-      if (reply?.requestStartedAtEpoch === library.at && !reply.skipped && !reply.reason
-          && (!library.nativeId || (reply.nativePromptId === library.nativeId && reply.nativePromptCurrent === true))) {
-        library.confirm(library.at);
-      }
-    } else {
-      await response.body?.cancel();
-    }
+    await response.body?.cancel();
   } catch (error: unknown) {
     if (!isConnectionRefusedError(error)) {
       console.warn(`[claude-mem] Worker POST ${path} failed: ${errorMessage(error)}`);
@@ -198,13 +180,7 @@ async function postToWorker(fetchImpl: typeof fetch, path: string, payload: stri
   }
 }
 
-export function openCodePromptId(value: unknown): string | undefined {
-  return typeof value === 'string' && /^[^\s\x00-\x1f\x7f]{1,256}$/.test(value) ? value : undefined;
-}
-
-type LibraryPrompt = {at: number; confirm?: (at: number) => void; nativeId?: string};
-
-async function workerPost(path: string, body: Record<string, unknown>, library?: LibraryPrompt): Promise<void> {
+async function workerPost(path: string, body: Record<string, unknown>): Promise<void> {
   const payload = JSON.stringify({
     ...body,
     platformSource: normalizePlatformSource(PLATFORM_SOURCE),
@@ -225,7 +201,7 @@ async function workerPost(path: string, body: Record<string, unknown>, library?:
     }
     return;
   }
-  await postToWorker(fetchImpl, path, payload, library);
+  await postToWorker(fetchImpl, path, payload);
 }
 
 async function workerGetText(path: string, timeoutMs = WORKER_REQUEST_TIMEOUT_MS): Promise<string | null> {
@@ -339,10 +315,9 @@ async function initializeSessionForUserPrompt(
   prompt: string,
   observerModel?: string,
   observerProvider?: string,
-  library?: LibraryPrompt,
 ): Promise<void> {
   // This helper is entered only from live v1/v2 user-prompt hooks.
-  const telemetryPromptEpochMs = library?.at ?? Date.now();
+  const telemetryPromptEpochMs = Date.now();
   const contentSessionId = resolveContentSessionId(openCodeSessionId);
   await workerPost("/api/sessions/init", {
     contentSessionId,
@@ -350,15 +325,13 @@ async function initializeSessionForUserPrompt(
     cwd,
     platform_source: PLATFORM_SOURCE,
     telemetryPromptEpochMs,
-    eventOccurredAtEpochMs: telemetryPromptEpochMs,
-    ...(library?.confirm && {bindLibraryRequest: true, nativePromptId:library.nativeId}),
     // The host's chosen observer model rides with this live prompt only. It is
     // not persisted, cached, or replayed: the worker reads it for this session.
     ...(observerModel ? { observerModel } : {}),
     // The provider id rides with the prompt only; no key, no persistence. It
     // selects a map entry in the session's endpoints, never a model name.
     ...(observerProvider ? { observerProvider } : {}),
-  }, library);
+  });
 }
 
 function truncate(text: string): string {
@@ -421,7 +394,7 @@ export interface ClaudeMemCore {
     failed?: boolean;
   }): Promise<void>;
   /** Capture a real user prompt with session init. */
-  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string, library?: LibraryPrompt): Promise<void>;
+  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string): Promise<void>;
   /** Capture an assistant message as an observation. */
   captureAssistantMessage(sessionID: string, messageText: string): Promise<void>;
   /**
@@ -530,8 +503,8 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       });
     },
 
-    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider, library) {
-      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider, library);
+    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider) {
+      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider);
     },
 
     async captureAssistantMessage(sessionID, messageText) {
