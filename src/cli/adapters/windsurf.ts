@@ -13,10 +13,9 @@ export const windsurfAdapter: PlatformAdapter = {
     }
 
     // A hook payload names its session in `trajectory_id`, or in `execution_id`
-    // before the first trajectory exists. Neither one is not a session: every
-    // other host adapter rejects that payload, and without the rejection the
-    // empty id reaches the worker as a missing `contentSessionId`, which its
-    // ingest schema refuses with a 400 instead of a logged skip.
+    // before the first trajectory exists. With neither, there is no session to
+    // record: the worker would refuse the event with a 400 for its missing
+    // `contentSessionId`, so it becomes a logged skip here instead.
     const sessionId = typeof r.trajectory_id === 'string' && r.trajectory_id.length > 0
       ? r.trajectory_id
       : typeof r.execution_id === 'string' && r.execution_id.length > 0 ? r.execution_id : undefined;

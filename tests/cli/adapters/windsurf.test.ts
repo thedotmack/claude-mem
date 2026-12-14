@@ -3,9 +3,8 @@ import { windsurfAdapter } from '../../../src/cli/adapters/windsurf.js';
 import { AdapterRejectedInput } from '../../../src/cli/adapters/errors.js';
 
 // Windsurf names a session in `trajectory_id`, or in `execution_id` before the
-// first trajectory exists. A payload with neither is rejected like every other
-// host adapter's, so the empty id never reaches the worker as a missing
-// `contentSessionId` (its ingest schema answers 400) instead of a logged skip.
+// first trajectory exists. A payload with neither is a logged skip, so it never
+// reaches the worker without a `contentSessionId` (its ingest schema answers 400).
 describe('Windsurf session identity', () => {
   const toolInfo = { cwd: process.cwd(), command_line: 'ls' };
 
@@ -41,5 +40,19 @@ describe('Windsurf session identity', () => {
     });
     expect(input.sessionId).toBe('windsurf-execution');
     expect(input.prompt).toBe('Investigate this issue.');
+  });
+
+  it('prefers the trajectory id when both are present', () => {
+    expect(windsurfAdapter.normalizeInput({
+      trajectory_id: 'windsurf-trajectory', execution_id: 'windsurf-execution',
+      agent_action_name: 'post_run_command', tool_info: toolInfo,
+    }).sessionId).toBe('windsurf-trajectory');
+  });
+
+  it('uses the execution id when the trajectory id is empty', () => {
+    expect(windsurfAdapter.normalizeInput({
+      trajectory_id: '', execution_id: 'windsurf-execution',
+      agent_action_name: 'post_run_command', tool_info: toolInfo,
+    }).sessionId).toBe('windsurf-execution');
   });
 });
