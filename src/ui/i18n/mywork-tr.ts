@@ -1,4 +1,7 @@
 export const myworkTr: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "Yakalama kaydının bir kullanıcı isteğiyle bağlantısı doğrulanamadığı için bu dosya sürümünde gereksinim denetimi atlandı.",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "Yakalamadan sonra kullanıcı isteği değiştiği için bu dosya sürümünün güncel gereksinimleri karşılayıp karşılamadığı doğrulanamıyor.",
+  "The shared record contains no request verification result for this file version.": "Paylaşılan kayıtta bu dosya sürümüne ait istek doğrulama sonucu yok.",
   'Feed': 'Akış',
   'Library': 'Kitaplık',
   "Accessible to your account": "Hesabınızdan erişilebilir",

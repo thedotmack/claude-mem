@@ -1146,10 +1146,13 @@ export class SessionRoutes extends BaseRouteHandler {
       && isLocalhost(req) && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req) && !req.header('origin')
       && typeof telemetryAttribution.enqueuedAtEpochMs === 'number' && Math.abs(Date.now()-telemetryAttribution.enqueuedAtEpochMs)<60_000
       && plausibleLiveOwnerPrompt(cleanedPrompt);
+    // Bind the human to the signed-in account at submit. Delayed receipts and
+    // later readers may run under a different account on the same device.
+    const liveOwnerId = liveOwnerInput ? this.dbManager.getCloudSync()?.authenticatedUserId(workerSettings) : undefined;
     let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
     if (nativePromptId) {
       try {
-        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, {liveOwnerInput, createdAtEpoch:requestStartedAtEpoch});
+        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, {liveOwnerInput, liveOwnerId, createdAtEpoch:requestStartedAtEpoch});
       } catch (error) {
         if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
           res.status(409).json({ error: error.message });
@@ -1252,7 +1255,7 @@ export class SessionRoutes extends BaseRouteHandler {
       store.reopenCompletedSession(sessionDbId);
       savedUserPromptId = store.saveUserPrompt(
         contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, requestStartedAtEpoch,
-        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID, liveOwnerInput,
+        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID, liveOwnerInput, liveOwnerId,
       );
     }
 

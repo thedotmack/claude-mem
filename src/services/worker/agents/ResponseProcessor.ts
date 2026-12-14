@@ -1194,6 +1194,7 @@ export async function processAgentResponse(
       originalTimestamp ?? undefined,
       modelId,
       {
+        ...(context.selectFeedComposer && !session.isTransientRecovery ? {includePriorObservationId:true} : {}),
         // A cut-off reply is terminal too: the lost tail is logged above, and
         // replaying its tool uses after a restart would be unrequested spend.
         committedToolUses: claimedToolUseIds.length > 0

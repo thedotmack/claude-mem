@@ -8,6 +8,7 @@ import { buildContentOperation } from '../../../src/services/sync/CanonicalConte
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import { libraryOutputIdentity } from '../../../src/shared/library-output-identity.js';
+import { REQUEST_BINDING_REASONS } from '../../../src/shared/delivery-inspection.js';
 import type { LibraryOutputsPayload } from '../../../src/shared/library-outputs.js';
 import { attachLibraryRepresentation, registerLibraryOutputs } from '../../../src/services/work-view/library-registration.js';
 import { LiveFeedOrigin } from '../../../src/services/work-view/live-feed-origin.js';
@@ -93,6 +94,83 @@ function syncRecords(from: Replica, to: Replica) {
       created_at: row.created_at, created_at_epoch: String(row.created_at_epoch) },
   }));
 }
+
+it('explains old registrations only from the request evidence held on that device', () => {
+  const origin = openReplica('office'), replica = openReplica('laptop');
+  try {
+    const {store, principal} = origin;
+    const session = store.createSDKSession('lake', 'survey', originalAsk);
+    store.saveNativeUserPrompt('lake', session, 'live-claude:turn', originalAsk, originalAsk,
+      {createdAtEpoch:10, liveOwnerInput:true, liveOwnerId:principal.readerId});
+    for (const pinned of [true, false]) {
+      const payload: LibraryOutputsPayload = {platformSource:'claude', contentSessionId:'lake', originDeviceId:'producer',
+        ...(pinned && {requestNativeId:'live-claude:turn'}), files:[{name:'storage.pdf', assetType:'pdf',
+          signal:'attachment', declared:true, sourceEventId:'capture', outputSlot:'out', version:pinned ? 'one' : 'two',
+          availability:'origin-only', occurredAtEpoch:20}]};
+      expect(registerLibraryOutputs(store,payload,{principal,share:true,media:true,capture:true}).registered).toBe(1);
+      const key = libraryOutputIdentity(payload,payload.files[0],principal.deviceId).id;
+      const {requestBindingReason, requestBinding, ...oldValue} = origin.asset(key)!;
+      expect(requestBindingReason).toBe(pinned ? undefined : REQUEST_BINDING_REASONS.missing);
+      expect(!!requestBinding).toBe(pinned);
+      syncRecords(origin,replica);
+      expect(replica.asset(key)?.requestBindingReason).toBe(requestBindingReason);
+      expect(replica.asset(key)?.scopes.personIds).toEqual(pinned ? [principal.readerId] : []);
+      // A pre-upgrade registration never attested the prompt's author.
+      oldValue.scopes = {...oldValue.scopes,personIds:[]};
+      publishSharedRecords(store.db,{deviceId:principal.deviceId, project:'__my_work__', validateValue:isSharedProjectionValue,
+        updates:[{kind:'feed-asset',key,value:oldValue}]});
+      syncRecords(origin,replica);
+      expect(origin.asset(key)?.requestBindingReason).toBe(requestBindingReason);
+      expect(replica.asset(key)?.requestBindingReason).toBe(REQUEST_BINDING_REASONS.unavailable);
+      expect(replica.asset(key)?.inspection).toBeUndefined();
+      if (pinned) {
+        // Earlier verified-deliverable writers used session provenance without a producer ID.
+        const {producerId, ...historic} = oldValue;
+        expect(producerId).toBeDefined();
+        publishSharedRecords(store.db,{deviceId:principal.deviceId, project:'__my_work__', validateValue:isSharedProjectionValue,
+          updates:[{kind:'feed-asset',key,value:{...historic,provenance:[{kind:'session',
+            conversation:JSON.stringify(['conversation','claude','lake'])},...historic.provenance]}}]});
+        syncRecords(origin,replica);
+        expect(replica.asset(key)?.requestBindingReason).toBe(REQUEST_BINDING_REASONS.unavailable);
+      }
+    }
+    expect(replica.feed()).toEqual([]);
+  } finally { origin.store.close(); replica.store.close(); }
+});
+
+it('rechecks person filters against the captured request on the origin and replica', () => {
+  const origin = openReplica('office'), replica = openReplica('laptop');
+  try {
+    const {store, principal} = origin;
+    const session = store.createSDKSession('lake','survey',originalAsk);
+    const {id:prompt} = store.saveNativeUserPrompt('lake',session,'live-claude:turn',originalAsk,originalAsk,
+      {createdAtEpoch:10, liveOwnerInput:true, liveOwnerId:principal.readerId});
+    const receipt:LibraryOutputsPayload = {originDeviceId:'producer', platformSource:'claude', contentSessionId:'lake',
+      requestNativeId:'live-claude:turn',files:[{name:'Notes',assetType:'text',signal:'write',declared:false,
+        sourceEventId:'capture',outputSlot:'one',version:'1',availability:'origin-only',occurredAtEpoch:20}]};
+    expect(registerLibraryOutputs(store,receipt,{principal,share:true,media:true,capture:true}).registered).toBe(1);
+    const key = libraryOutputIdentity(receipt,receipt.files[0],principal.deviceId).id;
+    const check = (readerId:string,visible:boolean) => {
+      for (const host of [origin,replica]) {
+        const reader = new WorkFeedReader(host.store.db,{...host.principal,readerId});
+        expect(reader.get('feed-asset',key)?.value.scopes.personIds).toEqual(visible ? [principal.readerId] : []);
+        const page = listFeedRecords(host.store.db,{...reader.options('feed-asset'),filters:{person:principal.readerId}});
+        expect(page.items.map(record=>record.key)).toEqual(visible ? [key] : []);
+      }
+    };
+    syncRecords(origin,replica);
+    check(principal.readerId,true);
+    check('different-reader',false);
+    expect(registerLibraryOutputs(store,receipt,{principal:{...principal, readerId:'different-reader'},
+      share:true, media:true, capture:true}).registered).toBe(1);
+    syncRecords(origin,replica);
+    check(principal.readerId,true);
+    store.db.query("UPDATE user_prompts SET prompt_text=?,sync_rev='2' WHERE id=?").run(revisedAsk,prompt);
+    syncRecords(origin,replica);
+    check(principal.readerId,false);
+    expect(replica.asset(key)?.requestBindingReason).toBe(REQUEST_BINDING_REASONS.changed);
+  } finally { origin.store.close(); replica.store.close(); }
+});
 
 it('keeps approval and findings attached to their actual request and output across replicas and paths', async () => {
   const writer = openReplica('office');
@@ -219,6 +297,8 @@ it('keeps approval and findings attached to their actual request and output acro
     syncRecords(writer, replica);
     for (const host of [writer, replica]) {
       expect(host.asset(next)?.inspection).toBeUndefined();
+      expect(host.asset(next)?.requestBindingReason).toBe(REQUEST_BINDING_REASONS.changed);
+      expect(host.asset(firstFile)?.requestBindingReason).toBeUndefined();
       expect(host.feed().some(entry => entry.assetIds.includes(next))).toBe(false);
       expect(host.asset(firstFile)?.inspection?.requestHash).toBe(digest(originalAsk));
     }

@@ -15,7 +15,7 @@ import { privateInspectionText } from '../../services/work-view/inspection-priva
 import { inspectDeliveryPdf } from '../../services/work-view/inspect-delivery-pdf.js';
 import { inspectDeliveryFile } from '../../services/work-view/inspect-delivery-file.js';
 import { isFeedWording } from '../../services/work-view/work-feed-schema.js';
-import type { DeliveryInspection } from '../../shared/delivery-inspection.js';
+import { REQUEST_BINDING_REASONS, type DeliveryInspection } from '../../shared/delivery-inspection.js';
 
 export interface LibraryScope { teamId: string; projectId: string; apiKeyId?: string | null }
 type Session = { id: string; label: string; session_agent_id: string | null; session_agent_type:string | null };
@@ -41,8 +41,9 @@ const sessionColumns = `s.id, COALESCE(NULLIF(s.metadata->>'project',''),s.proje
     s.agent_id AS session_agent_id,s.agent_type AS session_agent_type`;
 const publicTurnJoin = `JOIN library_turn_permissions t ON t.server_session_id=o.server_session_id
   AND t.starts_at=o.request_started_at AND t.permitted`;
-const currentInspection = `CASE WHEN o.inspection IS NOT NULL AND t.prompt_digest=o.bound_request_digest
-  AND encode(sha256(convert_to(t.request_text,'UTF8')),'hex')=o.bound_request_digest
+const matchesRequest = `t.prompt_digest=o.bound_request_digest
+  AND encode(sha256(convert_to(t.request_text,'UTF8')),'hex')=o.bound_request_digest`;
+const currentInspection = `CASE WHEN o.inspection IS NOT NULL AND ${matchesRequest}
   AND o.inspection->>'requestHash'=o.bound_request_digest AND o.inspection->>'sourceHash'=o.metadata->>'contentHash'
   AND o.inspection->>'assetVersion'=o.metadata->>'version' AND o.inspection->>'inspectedHash'=o.representation_hash
   THEN o.inspection END AS inspection`;
@@ -217,7 +218,8 @@ export class PostgresLibraryOutputs {
   }
 
   private async visible(scope: LibraryScope, id: string) {
-    const row = (await this.pool.query<CatalogRow & Session & LibraryTurn>(`SELECT o.*, ${sessionColumns}, t.request_key_id,t.requires_binding,t.request_proof, ${currentInspection} FROM library_outputs o
+    const row = (await this.pool.query<CatalogRow & Session & LibraryTurn & {matches_request:boolean|null}>(`SELECT o.*, ${sessionColumns}, t.request_key_id,t.requires_binding,t.request_proof,
+      ${matchesRequest} AS matches_request, ${currentInspection} FROM library_outputs o
       JOIN server_sessions s ON s.id=o.server_session_id AND s.project_id=o.project_id
       ${publicTurnJoin}
       WHERE s.team_id=$1 AND o.project_id=$2 AND o.asset_id=$3 AND o.request_started_at IS NOT NULL`, [scope.teamId, scope.projectId, id])).rows[0];
@@ -226,7 +228,10 @@ export class PostgresLibraryOutputs {
 
   async detail(scope: LibraryScope, id: string) {
     const row = await this.visible(scope, id);
-    return row && catalogItem(row);
+    if (!row) return null;
+    const item = catalogItem(row);
+    if (row.matches_request) return item;
+    return {...item, requestBindingReason:row.bound_request_digest ? REQUEST_BINDING_REASONS.changed : REQUEST_BINDING_REASONS.missing};
   }
 
   async request(scope: LibraryScope, id: string) {

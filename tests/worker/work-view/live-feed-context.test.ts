@@ -7,7 +7,7 @@ import { createFeedIndexSchema } from '../../../src/services/sqlite/feed-index-s
 import { feedRequestKey } from '../../../src/services/work-view/feed-index-query.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { selectLiveFeedContext } from '../../../src/services/work-view/live-feed-context.js';
-import { authorRecordedFeedChange } from '../../../src/services/work-view/live-feed-author.js';
+import { authorRecordedFeedChange, prepareLiveFeedTurn } from '../../../src/services/work-view/live-feed-author.js';
 import { forYouSignals } from '../../../src/services/work-view/live-feed-intent.js';
 import { WorkFeedReader } from '../../../src/services/work-view/feed-reader.js';
 import { listFeedRecords } from '../../../src/services/work-view/feed-index.js';
@@ -46,6 +46,43 @@ function fixture() {
   };
   return {db,store,turn,state,publish,entry};
 }
+
+test('request history uses a bounded window, exact prompt ownership or unambiguous group membership',()=>{
+  const {db,turn,publish} = fixture();
+  const original = prompt(turn(1,'Fix checkout'));
+  const later = prompt(turn(1,'Rewrite the catalogue'));
+  turn(2,'Review the payment terminal');
+  const save = (session:number,number:number,title:string,agent='coder') => {
+    const row = db.query(`INSERT INTO observations(memory_session_id,project,type,title,prompt_number,agent_id,created_at,created_at_epoch)
+      VALUES(?,'checkout','discovery',?,?,?,'now',?)`).run('memory'+session,title,number,agent,at+100);
+    return {kind:'observation' as const,device:principal.deviceId,row:String(row.lastInsertRowid)};
+  };
+  save(1,1,'Older release condition outside the candidate window');
+  for (let i=0;i<24;i++) save(1,2,'Unrelated catalogue finding '+i);
+  save(1,1,'Excluded reviewer observation','another-agent');
+  save(1,1,'Payment approval is required.');
+  save(2,1,'Terminal verification is required.');
+  const fresh = save(1,1,'Payment tests passed.');
+  const items = (request:FeedEvidenceRef,cause=fresh) => {
+    const writer = prepareLiveFeedTurn(db,principal,{request,scopes,evidence:[request],fresh:[cause],
+      observationHistory:{throughId:Number(cause.row)-1,currentRows:[Number(cause.row)]}})!;
+    return (JSON.parse(writer.prompt.split('\n').at(-1)!).items as Array<{role:string;text:string}>)
+      .filter(i=>i.role==='Earlier saved observation').map(i=>i.text);
+  };
+  expect(items(original)).toEqual(['Payment approval is required.']);
+  // A later checkpoint under another ask cannot borrow the original prompt's observations.
+  expect(items(original,save(1,2,'Catalogue tests passed.'))).toEqual([]);
+  expect(items(later)).toEqual([]);
+
+  const key='g_0123456789ab';
+  const group=(members:string[])=>({group:{anchor:members[0],title:'Payment release'},members});
+  publish('group',key,group([conversation(1),conversation(2)]));
+  const groupRequest = {kind:'group' as const,key,revision:'1'};
+  expect(items(groupRequest)).toHaveLength(4);
+  expect(items(groupRequest)).toContain('Terminal verification is required.');
+  publish('group','g_012345abcdef',group([conversation(2)]));
+  expect(items(groupRequest)).not.toContain('Terminal verification is required.');
+});
 
 test('verified submissions, edited focus and scoped rules select only grounded owner context',()=>{
   const {db,turn,state} = fixture();

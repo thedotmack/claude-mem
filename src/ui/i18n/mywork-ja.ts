@@ -1,4 +1,7 @@
 export const myworkJa: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "取得記録にはユーザーの依頼との対応を確認できる情報がないため、このファイルのバージョンでは要件の確認をスキップしました。",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "取得後にユーザーの依頼が変更されたため、このファイルのバージョンでは現在の要件を確認できません。",
+  "The shared record contains no request verification result for this file version.": "共有記録には、このファイルのバージョンと依頼の対応を確認した結果が含まれていません。",
   'Feed': 'フィード',
   'Library': 'ライブラリ',
   "Accessible to your account": "このアカウントで閲覧可能",

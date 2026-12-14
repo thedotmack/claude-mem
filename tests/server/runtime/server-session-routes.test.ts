@@ -18,6 +18,7 @@ import { quoteIdentifier, newApiKey } from '../../sdk/pg-isolation.js';
 import { ServerClient } from '../../../src/services/hooks/server-client.js';
 import { convertLibraryOutput } from '../../../src/services/media/library-converter.js';
 import { libraryOutputIdentity } from '../../../src/shared/library-output-identity.js';
+import { REQUEST_BINDING_REASONS } from '../../../src/shared/delivery-inspection.js';
 import type { LibraryOutput } from '../../../src/shared/library-outputs.js';
 
 const testDatabaseUrl = process.env.CLAUDE_MEM_TEST_POSTGRES_URL;
@@ -178,7 +179,9 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
         expect((await send('/prepare',{...payload,serverRequestProof:proof})).status).toBe(404);
       }
       const id = (await (await send('',payload)).json()).items[0].id;
-      expect(await (await detail(id)).json()).not.toHaveProperty('inspection');
+      const pending = await (await detail(id)).json();
+      expect(pending).not.toHaveProperty('inspection');
+      expect(pending).not.toHaveProperty('requestBindingReason');
       const otherKey = await scopedKey(['memories:read','memories:write']);
       expect((await send('/prepare',payload,otherKey)).status).toBe(404);
       expect((await put(payload,otherKey)).ok).toBe(false);
@@ -226,7 +229,9 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       await client.query('UPDATE library_turn_permissions SET request_text=$1 WHERE server_session_id=$2 AND starts_at=$3',
         ['Changed content',receipt.session.id,at]);
       expect((await authedFetch(inspection.request.href)).status).toBe(404);
-      expect(await (await detail(id)).json()).not.toHaveProperty('inspection');
+      const changed = await (await detail(id)).json();
+      expect(changed).not.toHaveProperty('inspection');
+      expect(changed.requestBindingReason).toBe(REQUEST_BINDING_REASONS.changed);
       await start(at,'<private>Withdrawn</private>');
       expect((await authedFetch(inspection.request.href)).status).toBe(404);
       expect((await detail(id)).status).toBe(404);
@@ -241,6 +246,7 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       expect((await put(legacy)).status).toBe(204);
       const oldItem = await (await detail(legacyId)).json();
       expect(oldItem).not.toHaveProperty('inspection');
+      expect(oldItem).toMatchObject({version:file.version, requestBindingReason:REQUEST_BINDING_REASONS.missing});
       expect(oldItem).not.toHaveProperty('requestStartedAtEpoch');
       expect((await authedFetch(`${base}/${legacyId}/request?projectId=${projectId}`)).status).toBe(404);
       // Two different native submits can carry identical words in a millisecond.

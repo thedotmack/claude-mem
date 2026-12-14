@@ -10,6 +10,7 @@ import { readEvidence } from './agent-view.mjs';
 import { getFeedRecord, getIndexedEvidenceHead, getPinnedEvidence, materializeFeedRecord, type FeedIndexKind, type FeedIndexOptions, type FeedIndexRecord } from './feed-index.js';
 import { hasNewerDelivery } from '../sqlite/feed-index-schema.js';
 import { inspectionDigest, requestTextHash } from './delivery-criteria.js';
+import { REQUEST_BINDING_REASONS } from '../../shared/delivery-inspection.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { getLegacyLibraryRecord, canReadLegacyLibrarySource, type LibrarySource } from './legacy-library.js';
 import { MY_RULES_LIST } from './my-rules.mjs';
@@ -132,14 +133,21 @@ export class WorkFeedReader {
     if (this.checking.has(id) || this.checking.size >= 32) return false;
     this.checking.add(id);
     try {
-      if (record.kind==='feed-asset' && record.value.inspection) {
-        const fact=record.value.inspection;
-        const prompt=resolveEvidenceRef(this.db,fact.request,this.principal.deviceId);
+      if (record.kind==='feed-asset' && (record.value.requestBinding || record.value.inspection)) {
+        const fact=record.value.requestBinding ?? record.value.inspection!;
+        const ref=record.value.inspection?.request ?? record.value.provenance[0];
+        const prompt=ref?.kind === 'prompt' && resolveEvidenceRef(this.db,ref,this.principal.deviceId);
         const row=prompt && this.db.query<{sync_rev:string;prompt_text:string},[number]>(
           'SELECT sync_rev,prompt_text FROM user_prompts WHERE id=?').get(prompt);
         // Keep the captured file visible. Wording from an old ask cannot travel
         // with the new revision, even when a remote changes a prompt in place.
-        if (!row || row.sync_rev!==fact.requestRevision || requestTextHash(row.prompt_text)!==fact.requestHash) delete record.value.inspection;
+        if (!row || row.sync_rev!==fact.requestRevision || requestTextHash(row.prompt_text)!==fact.requestHash) {
+          delete record.value.inspection;
+          delete record.value.requestBinding;
+          record.value.requestBindingReason = REQUEST_BINDING_REASONS.changed;
+        }
+        if (record.value.producerId)
+          record.value.scopes.personIds = record.value.scopes.personIds.filter(person => !!row && !record.value.requestBindingReason && person === this.principal.readerId);
       }
       if (record.kind==='feed-entry' && record.value.deliveryFacts?.some(f=>{
         const asset=this.get('feed-asset',f.assetId);
@@ -167,6 +175,8 @@ export class WorkFeedReader {
     // enrich that occurrence, but it cannot override a denied local linkage.
     if (!db.query("SELECT 1 FROM work_feed_heads WHERE kind='feed-asset' AND key=?").get(record.key)) return true;
     if (!db.query('SELECT 1 FROM library_source_refs WHERE asset_id=?').get(record.key)) {
+      if (record.writer !== this.principal.deviceId && !record.value.requestBinding && !record.value.inspection && !record.value.requestBindingReason)
+        record.value.requestBindingReason = REQUEST_BINDING_REASONS.unavailable;
       if (record.value.producerId) {
         const [prompt] = record.value.provenance;
         if (prompt?.kind !== 'prompt') return false;
@@ -175,8 +185,17 @@ export class WorkFeedReader {
       }
       return record.value.provenance.length > 0;
     }
-    return !!getLegacyLibraryRecord(db,{...this.options('feed-asset'),key:record.key,
+    const source = getLegacyLibraryRecord(db,{...this.options('feed-asset'),key:record.key,
       authorize:source => currentDisclosure(source.value) && feedSources(source).every(ref => this.evidence(ref,false) !== null)});
+    // Old shared heads predate binding explanations. The exact local registration
+    // still records whether this version was pinned to the submitted request.
+    if (source?.value.requestBindingReason) {
+      delete record.value.inspection;
+      delete record.value.requestBinding;
+      record.value.requestBindingReason = source.value.requestBindingReason;
+    }
+    if (source?.value.producerId) record.value.scopes.personIds = record.value.scopes.personIds.filter(person => source.value.scopes.personIds.includes(person));
+    return !!source;
   }
 
   private rowScope(kind: keyof typeof tables, id: number): RowScope | null {

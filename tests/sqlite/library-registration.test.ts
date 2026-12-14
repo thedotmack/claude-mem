@@ -9,6 +9,7 @@ import { WorkFeedRoutes } from '../../src/services/worker/http/routes/WorkFeedRo
 import { createHash } from 'node:crypto';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { libraryOutputIdentity } from '../../src/shared/library-output-identity.js';
+import { REQUEST_BINDING_REASONS } from '../../src/shared/delivery-inspection.js';
 import { remoteLibraryOutputs, type LibraryOutputsPayload } from '../../src/shared/library-outputs.js';
 import { LiveFeedOrigin } from '../../src/services/work-view/live-feed-origin.js';
 import { listFeedRecords } from '../../src/services/work-view/feed-index.js';
@@ -59,6 +60,36 @@ describe('Producer registrations', () => {
     store.setLocalSyncDeviceId('replacement');
     expect(checked()).toEqual([{device_id:'former'},{device_id:'replacement'},{device_id:'worker'}]);
   });
+  it('leaves human attribution unset for a time-window match, unknown submitter, or different signed-in owner', () => {
+    const account = policy.principal.readerId;
+    store.saveNativeUserPrompt('work',session,'live-claude:verified','Prepare the notes.','Prepare the notes.',
+      {createdAtEpoch:15,liveOwnerInput:true,liveOwnerId:account});
+    const scopes = (input:LibraryOutputsPayload, current=policy) => {
+      expect(registerLibraryOutputs(store,input,{...current,share:false}).registered).toBe(1);
+      return new WorkFeedReader(store.db,current.principal).get('feed-asset',idFor(input))?.value.scopes;
+    };
+    expect(scopes(payload)).toMatchObject({personIds:[],focusIds:[]});
+    const bound = {...payload,requestNativeId:'live-claude:verified',files:[{...payload.files[0],sourceEventId:'bound'}]};
+    expect(scopes(bound)?.personIds).toEqual([account]);
+    expect(scopes(bound,{...policy,principal:{...policy.principal,readerId:'another-owner'}})?.personIds).toEqual([]);
+    store.saveNativeUserPrompt('work',session,'live-claude:unknown','Another request.','Another request.',{createdAtEpoch:20});
+    const unknown = {...payload,requestNativeId:'live-claude:unknown',files:[{...payload.files[0],sourceEventId:'unknown'}]};
+    expect(scopes(unknown)?.personIds).toEqual([]);
+  });
+  it('keeps an unmentioned file without a focus when its placement evidence is excluded', () => {
+    const conversation = JSON.stringify(['conversation','claude','work']);
+    store.appendWorkStateEntry({project:'project',listName:'my-focus',fields:{
+      task:'Focus area: audit',focus_area_id:'audit',name:'Audit',status:'kept',decided_by:'owner',
+    }});
+    store.appendWorkStateEntry({project:'restricted',listName:'my-focus',fields:{
+      task:'Placement: '+conversation,anchor_conversation_key:conversation,focus_area_id:'audit',placed_by:'owner',
+    }});
+    const restricted = {...policy,principal:{...policy.principal,excludedProjects:'restricted'}};
+    expect(registerLibraryOutputs(store,payload,restricted).registered).toBe(1);
+    expect(read(payload)?.value).toMatchObject({
+      scopes:{personIds:[],focusIds:[]},provenance:[{kind:'prompt',device:'worker',row:String(prompt)}],
+    });
+  });
   it('requires the exact public request boundary across delayed delivery and same-millisecond collisions', () => {
     const bound = {...payload, requestStartedAtEpoch:10};
     expect(registerLibraryOutputs(store,bound,policy).registered).toBe(1);
@@ -97,6 +128,7 @@ describe('Producer registrations', () => {
       expect(registerLibraryOutputs(store,{...payload,requestStartedAtEpoch:10},policy).registered).toBe(1);
       replicateHeads();
       expect(shared()?.value.provenance).toEqual([{kind:'prompt',device:'worker',row:String(prompt)}]);
+      expect(shared()?.value.requestBindingReason).toBe(REQUEST_BINDING_REASONS.missing);
       if (boundary === 'private') {
         store.savePrivatePromptTurn('work',session,20);
       } else if (boundary === 'pre-upgrade private') {
@@ -262,6 +294,11 @@ describe('Producer registrations', () => {
     expect(JSON.parse((await prepare()).body.toString())).toMatchObject({upload:false,available:true});
     const detailPath='/api/work-view/feed/assets/'+idFor(payload);
     const detail=JSON.parse((await request(detailPath)).body.toString());
+    expect(detail.record.value).toMatchObject({version:libraryOutputIdentity(payload,payload.files[0],'worker').version,
+      requestBindingReason:REQUEST_BINDING_REASONS.missing});
+    expect(detail.record.value.inspection).toBeUndefined();
+    expect(detail.reviewCardId).toBeUndefined();
+    expect(detail.reviewer).toBeUndefined();
     const response=await request(detail.contentHref);
     expect(response.headers['content-disposition']).toContain('attachment');
     expect(response.headers['content-security-policy']).toContain('sandbox');

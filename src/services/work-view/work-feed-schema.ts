@@ -1,5 +1,5 @@
 import { containsPrivateMarker } from './inspection-privacy.js';
-import { CRITERION_RESULTS } from '../../shared/delivery-inspection.js';
+import { CRITERION_RESULTS, REQUEST_BINDING_REASONS } from '../../shared/delivery-inspection.js';
 import { z } from 'zod';
 import {
   LIBRARY_CAPTURE_SIGNALS, FEED_ASSET_AVAILABILITY, FEED_ASSET_TYPES, FEED_ROW_EVIDENCE_KINDS,
@@ -79,6 +79,8 @@ const asset = z.strictObject({
   id: assetId, originDeviceId: opaque, producerId: opaque.optional(), captureSignal: z.enum(LIBRARY_CAPTURE_SIGNALS).optional(), sourceEventId: opaque, outputSlot: opaque, version: opaque,
   title: wording(240), assetType: z.enum(FEED_ASSET_TYPES), eventAt: time, provenance: refs(), scopes,
   contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  requestBinding: z.strictObject({requestRevision:revision,requestHash:z.string().regex(/^[a-f0-9]{64}$/)}).optional(),
+  requestBindingReason: z.enum(REQUEST_BINDING_REASONS).optional(),
   representation: z.strictObject({ id: opaque, recipe: opaque }).optional(),
   inspection:z.strictObject({
     request:z.strictObject({kind:z.literal('prompt'),device:opaque,row:revision}),
@@ -89,7 +91,11 @@ const asset = z.strictObject({
   availability: z.enum(FEED_ASSET_AVAILABILITY), failureReason: wording(320).optional(), inspectionRefs: refs(),
 }).refine(v => {
   const i = v.inspection;
-  if (i && (containsPrivateMarker(i.findings.flatMap(f=>[f.criterion,f.evidence])) || i.assetVersion!==v.version || i.request.device!==v.originDeviceId ||
+  if (v.requestBinding && (!v.producerId || v.provenance[0]?.kind !== 'prompt' ||
+      v.provenance[0].device !== v.originDeviceId || v.requestBindingReason ||
+      (i && (i.requestRevision !== v.requestBinding.requestRevision || i.requestHash !== v.requestBinding.requestHash ||
+        canonicalJson(i.request) !== canonicalJson(v.provenance[0]))))) return false;
+  if (i && (v.requestBindingReason || containsPrivateMarker(i.findings.flatMap(f=>[f.criterion,f.evidence])) || i.assetVersion!==v.version || i.request.device!==v.originDeviceId ||
       !v.provenance.some(ref=>canonicalJson(ref)===canonicalJson(i.request)) ||
       (i.inspectedHash && i.inspectedHash!==v.representation?.id) ||
       (!i.inspectedHash && (i.deliveredToLibrary || i.findings.some(f=>f.result==='met'))))) return false;

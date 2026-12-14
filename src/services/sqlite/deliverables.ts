@@ -156,6 +156,7 @@ function initializeDeliverables(db: Database): void {
     db.query("DELETE FROM sync_state WHERE k GLOB ? AND v='1'").run(prefix + '*');
   }
   const columns = db.query<{name:string},[]>('PRAGMA table_info(library_output_details)').all();
+  if (!columns.some(c=>c.name==='focus_grant')) db.exec('ALTER TABLE library_output_details ADD COLUMN focus_grant TEXT');
   if (!columns.some(c=>c.name==='request_revision')) {
     db.exec('ALTER TABLE library_output_details ADD COLUMN request_revision TEXT');
     db.exec('ALTER TABLE library_output_details ADD COLUMN request_hash TEXT');

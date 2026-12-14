@@ -26,7 +26,7 @@ export function capturedAssetId(store: SessionStore, digest: string) {
 }
 
 /** The real Stop Library collector sees a confirmed write, followed by a final answer without a file link. */
-export async function unmentionedLibraryWrite(directory: string, contentSessionId: string, prompt: string, originDeviceId: string, workerOrigin?: string) {
+export async function unmentionedLibraryWrite(directory: string, contentSessionId: string, prompt: string, originDeviceId: string, workerOrigin?: string, nativePromptUuid?: string) {
   const title = unmentionedTitle;
   const cwd = join(directory, 'outputs');
   mkdirSync(cwd, {recursive:true});
@@ -35,14 +35,15 @@ export async function unmentionedLibraryWrite(directory: string, contentSessionI
   writeFileSync(path, bytes);
   const transcriptPath = join(directory, 'output-turn.jsonl');
   const timestamp = new Date().toISOString();
+  const finalAnswer = 'Finished preparing the notes.';
   const rows = [
-    {type:'user',message:{role:'user',content:prompt}},
+    { ...(nativePromptUuid && {sessionId:contentSessionId, uuid:nativePromptUuid, entrypoint:'cli', origin:{kind:'human'}}), type:'user',message:{role:'user',content:prompt}},
     {type:'assistant',timestamp,message:{role:'assistant',content:[{type:'tool_use',id:'write-appendix',name:'Write',input:{file_path:path}}]}},
     {type:'user',timestamp,message:{role:'user',content:[{type:'tool_result',tool_use_id:'write-appendix',content:'File written'}]}},
-    {type:'assistant',timestamp,message:{role:'assistant',content:'Finished preparing the notes.'}},
+    {type:'assistant',sessionId:contentSessionId,uuid:'notes-complete',timestamp,message:{role:'assistant',content:finalAnswer}},
   ];
   writeFileSync(transcriptPath,rows.map(row => JSON.stringify(row)).join('\n'));
-  const input = {sessionId:contentSessionId, cwd, transcriptPath, platform:'claude-code'};
+  const input = {sessionId:contentSessionId, cwd, transcriptPath, platform:'claude-code', lastAssistantMessage:finalAnswer};
   const child = Bun.spawn([process.execPath, import.meta.path, JSON.stringify(input), workerOrigin ?? ''], {
     stdout:'ignore', stderr:'pipe', env:{
       PATH:process.env.PATH, HOME:directory, CLAUDE_MEM_DATA_DIR:join(directory,'producer'),

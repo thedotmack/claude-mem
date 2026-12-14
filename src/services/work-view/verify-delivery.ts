@@ -19,10 +19,10 @@ import { createHash } from 'node:crypto';
 
 function capture(db:Database,p:FeedPrincipal,id:number) {
   const row=db.query<{key:string;prompt_id:number;request_revision:string;request_hash:string;sync_rev:string;stored_hash:string|null;
-    manifest:string|null;prompt_number:number},[number]>(`SELECT r.asset_id AS key,o.prompt_id,o.request_revision,o.request_hash,
+    manifest:string|null;prompt_number:number},[number,string]>(`SELECT r.asset_id AS key,o.prompt_id,o.request_revision,o.request_hash,
     p.sync_rev,o.stored_hash,o.manifest,p.prompt_number FROM library_output_details o JOIN user_prompts p ON p.id=o.prompt_id
     JOIN library_source_refs r ON r.deliverable_id=o.deliverable_id WHERE o.deliverable_id=?
-    AND o.request_revision=p.sync_rev`).get(id);
+    AND o.request_revision=p.sync_rev AND (p.live_owner_id IS NULL OR p.live_owner_id=?)`).get(id,p.readerId);
   if (!row || !db.query("SELECT 1 FROM work_feed_heads WHERE kind='feed-asset' AND key=? AND writer=? AND deleted=0").get(row.key,p.deviceId)) return null;
   const ask=trustedLiveOwnerPrompt(db,row.prompt_id) ?? inspectionPrompt(db,row.prompt_id);
   if (!ask || privateInspectionText([ask.text]) || requestTextHash(ask.text)!==row.request_hash) return null;

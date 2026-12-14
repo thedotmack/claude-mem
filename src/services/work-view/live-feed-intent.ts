@@ -9,7 +9,7 @@ import { feedRequestKey } from './feed-index-query.js';
 import { isFeedEvidenceRef, safeDisclosure } from './work-feed-schema.js';
 import { resolveEvidenceRef, stableEvidenceRef } from './shared-projection.mjs';
 import { liveOwnerColumns, liveOwnerWhere, plausibleLiveOwnerPrompt, type OwnerTurn } from './live-feed-owner-prompt.js';
-import { MY_FOCUS_LIST } from './my-focus.mjs';
+import { MY_FOCUS_LIST, placementTaskName, focusAreaTaskName } from './my-focus.mjs';
 import { MY_RULES_LIST } from './my-rules.mjs';
 import { OWNER_GOALS_LIST } from './owner-goals.mjs';
 import { isClosedWorkStateStatus } from './work-state-status.mjs';
@@ -26,8 +26,8 @@ export const localRef = (db: Database, device: string, kind: string, id: number)
 
 // Examine a bounded set of recently edited decisions. Resolve each task to its
 // actual head, including a later revocation or an older explicit owner override.
-export function currentDecisions(db:Database,device:string,list:string): StateRow[] {
-  const candidates = db.query<{task:string},[string]>(`SELECT DISTINCT task FROM
+export function currentDecisions(db:Database,device:string,list:string,taskName?:string): StateRow[] {
+  const candidates = taskName ? [{task:taskName}] : db.query<{task:string},[string]>(`SELECT DISTINCT task FROM
     (SELECT json_extract(fields,'$.task') AS task FROM work_state_entries WHERE ${decisionsSql} AND list_name=? AND json_valid(fields)
       ORDER BY created_at_epoch DESC,id DESC LIMIT 256) WHERE task IS NOT NULL`).all(list);
   const head = db.query<StateRow,[string,string,string]>(`SELECT id,project,fields,sync_rev,json_extract(fields,'$.task') AS task
@@ -104,10 +104,10 @@ export function allowedDecision(db:Database, principal:FeedPrincipal, reader:Wor
   return isFeedEvidenceRef(ref) && reader.evidence(ref,false) ? {fields,ref} : null;
 }
 
-export function permittedFocus(db:Database, principal:FeedPrincipal, reader:WorkFeedReader) {
+export function permittedFocus(db:Database, principal:FeedPrincipal, reader:WorkFeedReader, taskName?:string) {
   const areas = new Map<string,{name:string;goal:string;rank:number|null;ref:FeedEvidenceRef}>();
   const placements = new Map<string,{area:string;ref:FeedEvidenceRef}>();
-  for (const row of currentDecisions(db,principal.deviceId,MY_FOCUS_LIST)) {
+  for (const row of currentDecisions(db,principal.deviceId,MY_FOCUS_LIST,taskName)) {
     const decision = allowedDecision(db,principal,reader,row,MY_FOCUS_LIST);
     if (!decision) continue;
     const {fields:f,ref} = decision;
@@ -120,6 +120,18 @@ export function permittedFocus(db:Database, principal:FeedPrincipal, reader:Work
     }
   }
   return {areas,placements};
+}
+
+/** A captured file inherits a placement only when both saved decisions can
+ * be disclosed with the request. Keep their origin identities for replicas. */
+export function libraryFocusGrant(db:Database, principal:FeedPrincipal, reader:WorkFeedReader, sessionId:number) {
+  const session = localRef(db,principal.deviceId,'session',sessionId);
+  if (session?.kind !== 'session') return null;
+  const anchor = session.conversation;
+  const placement = permittedFocus(db,principal,reader,placementTaskName(anchor)).placements.get(anchor);
+  if (!placement || !safeDisclosure(placement.area)) return null;
+  const area = permittedFocus(db,principal,reader,focusAreaTaskName(placement.area)).areas.get(placement.area);
+  return area ? {id:placement.area, evidence:[placement.ref,area.ref]} : null;
 }
 
 export function groundedGoals(db:Database,principal:FeedPrincipal,reader:WorkFeedReader,turns:Direction[]) {

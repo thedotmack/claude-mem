@@ -12,6 +12,7 @@ import { isFeedAssetTitle, isFeedEvidenceRef } from './work-feed-schema.js';
 import { getLegacyLibraryRecord } from './legacy-library.js';
 import { publishSharedRecords } from './shared-record-store.mjs';
 import { stableEvidenceRef, isSharedProjectionValue } from './shared-projection.mjs';
+import { libraryFocusGrant } from './live-feed-intent.js';
 import { inspectionPrompt } from './inspection-prompt.js';
 import { trustedLiveOwnerPrompt } from './live-feed-owner-prompt.js';
 import { requestTextHash } from './delivery-criteria.js';
@@ -60,10 +61,16 @@ function admitted(store: SessionStore, payload: LibraryOutputsPayload, file: Lib
 
 function publish(db: Database, key: string, reader: WorkFeedReader, policy: LibraryPolicy) {
   if (!policy.share) return;
+  // A redelivered receipt may run after an account switch. Its local capture
+  // survives, but that account cannot publish or replace the submitter's asset.
+  const submitter = db.query<{live_owner_id:string|null},[string]>(`SELECT p.live_owner_id
+    FROM library_source_refs r JOIN library_output_details o ON o.deliverable_id=r.deliverable_id
+    JOIN user_prompts p ON p.id=o.prompt_id WHERE r.asset_id=? AND o.request_hash IS NOT NULL`).get(key);
+  if (submitter?.live_owner_id && submitter.live_owner_id !== policy.principal.readerId) return;
   const record = getLegacyLibraryRecord(db,{...reader.options('feed-asset'),key});
   if (record && record.writer===policy.principal.deviceId && record.value.provenance.length) {
     const current = reader.get('feed-asset',key);
-    if (current?.kind==='feed-asset' && current.value.inspection &&
+    if (!record.value.requestBindingReason && current?.kind==='feed-asset' && current.value.inspection &&
         current.value.representation?.id===record.value.representation?.id) record.value.inspection=current.value.inspection;
     publishSharedRecords(db,{deviceId:policy.principal.deviceId,
     project:'__my_work__',validateValue:isSharedProjectionValue,updates:[{kind:'feed-asset',key,value:record.value}]});
@@ -77,6 +84,7 @@ export function registerLibraryOutputs(store: SessionStore, payload: LibraryOutp
   const result = {registered:0,awaiting:false};
   if (!localLibraryOutputs.safeParse(payload).success) return result;
   return db.transaction(() => {
+    let focusGrant: string | null | undefined;
     for (const file of payload.files) {
       const grant = admitted(store,payload,file,policy,live);
       if (grant === 'awaiting') { result.awaiting=true; continue; }
@@ -102,8 +110,12 @@ export function registerLibraryOutputs(store: SessionStore, payload: LibraryOutp
       const digest = owner ? requestTextHash(owner.text) : null;
       const bound = existing.title===title && existing.occurred_at_epoch===file.occurredAtEpoch && pin && pin.sync_rev==='1' && (!pin.native_prompt_hash || pin.native_prompt_hash===digest);
       const manifest = file.representation ? canonicalJson(file.representation) : null;
-      db.query(`INSERT INTO library_output_details (deliverable_id,prompt_id,producer,signal,published_url,failure_code,manifest,request_revision,request_hash)
-        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(deliverable_id) DO UPDATE SET
+      if (focusGrant === undefined) {
+        const focus = libraryFocusGrant(db,policy.principal,grant.reader,grant.sessionId);
+        focusGrant = focus ? canonicalJson(focus) : null;
+      }
+      db.query(`INSERT INTO library_output_details (deliverable_id,prompt_id,producer,signal,published_url,failure_code,manifest,request_revision,request_hash,focus_grant)
+        VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(deliverable_id) DO UPDATE SET
           published_url=coalesce(library_output_details.published_url,excluded.published_url),
           manifest=coalesce(library_output_details.manifest,excluded.manifest),
           request_revision=coalesce(library_output_details.request_revision,
@@ -114,7 +126,7 @@ export function registerLibraryOutputs(store: SessionStore, payload: LibraryOutp
         WHERE library_output_details.prompt_id=excluded.prompt_id
           AND library_output_details.producer=excluded.producer AND library_output_details.signal IS excluded.signal
           AND (excluded.manifest IS NULL OR library_output_details.manifest IS NULL OR library_output_details.manifest=excluded.manifest)`).run(existing.id,grant.prompt.id,payload.originDeviceId,
-          file.signal ?? null,file.publishedUrl ?? null,file.failureCode ?? null,manifest,bound ? pin.sync_rev : null,bound ? digest : null,Number(live),Number(live));
+          file.signal ?? null,file.publishedUrl ?? null,file.failureCode ?? null,manifest,bound ? pin.sync_rev : null,bound ? digest : null,focusGrant,Number(live),Number(live));
       const details = db.query<{prompt_id:number;stored_hash:string|null;manifest:string|null},[number]>(
         'SELECT prompt_id,stored_hash,manifest FROM library_output_details WHERE deliverable_id=?').get(existing.id)!;
       if (details.prompt_id !== grant.prompt.id || (manifest && details.manifest !== manifest)) continue;

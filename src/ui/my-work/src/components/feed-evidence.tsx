@@ -30,22 +30,22 @@ function SourceContent({source}: {source: FeedSource}) {
     <details open={!title && !body || undefined}><summary>{t('Recorded fields')}</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>
   </div>
 }
-export function Sources({sources, target}: {sources: FeedSource[]; target: SourceTarget | null}) {
+export function Sources({sources, target, unverifiedRequest}: {sources: FeedSource[]; target: SourceTarget | null; unverifiedRequest?: boolean}) {
   return <section id="sources" className="wf-sources"><h2>{t('Sources')} <small>{sources.length}</small></h2>
     {sources.length === 0 && <p>{t('No linked sources.')}</p>}
-    {sources.map((source, n) => <SourceRow key={source.href} source={source} n={n + 1} target={target}/>)}
+    {sources.map((source, n) => <SourceRow key={source.href} source={source} n={n + 1} target={target}
+      label={unverifiedRequest && source.ref.kind === 'prompt' ? 'Prompt' : evidenceLabel(source.ref)}/>)}
   </section>
 }
-function SourceRow({source, n, target}: {source: FeedSource; n: number; target: SourceTarget | null}) {
+function SourceRow({source, n, target, label}: {source: FeedSource; n: number; target: SourceTarget | null; label: string}) {
   const id = 'source-' + n
   const targeted = target?.hash === '#' + id
   const [open, setOpen] = useState(targeted)
   useEffect(() => { if (targeted) setOpen(true) }, [target, targeted])
-  const label = t(evidenceLabel(source.ref))
   return <div className="wf-source" id={id}><a href={'#' + id} onClick={e => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
     if (window.location.hash === '#' + id) { e.preventDefault(); setOpen(v => !v) } else setOpen(true)
-  }} aria-expanded={open}><FileTextIcon size={16} aria-hidden="true"/>{label}<ChevronRightIcon size={14} aria-hidden="true"/></a>
+  }} aria-expanded={open}><FileTextIcon size={16} aria-hidden="true"/>{t(label)}<ChevronRightIcon size={14} aria-hidden="true"/></a>
     {open && (source.ref.kind === 'asset'
       ? <a className="wf-text-link" href={feedHref(new URL(window.location.href), 'library', {id: source.ref.key})}>{t('Open deliverable in Library')}</a>
       : <SourceContent source={source}/>)}

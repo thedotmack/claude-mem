@@ -1,4 +1,7 @@
 export const myworkFr: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "La capture ne contient aucun lien vérifié vers une demande de l’utilisateur. Les exigences n’ont donc pas été vérifiées pour cette version du fichier.",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "La demande de l’utilisateur a changé depuis la capture. Ses exigences actuelles ne peuvent donc pas être vérifiées pour cette version du fichier.",
+  "The shared record contains no request verification result for this file version.": "L’enregistrement partagé ne contient aucun résultat de vérification de la demande pour cette version du fichier.",
   'Feed': 'Fil',
   'Library': 'Bibliothèque',
   "Accessible to your account": "Accessible avec votre compte",

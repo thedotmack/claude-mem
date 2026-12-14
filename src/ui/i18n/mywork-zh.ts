@@ -1,4 +1,7 @@
 export const myworkZh: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "采集记录中没有可验证的用户请求关联，因此已跳过此文件版本的要求检查。",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "采集后用户请求已更改，因此无法针对该文件版本验证当前要求。",
+  "The shared record contains no request verification result for this file version.": "共享记录中没有此文件版本的请求验证结果。",
   'Feed': '动态',
   'Library': '资料库',
   "Accessible to your account": "您的账号可以访问",

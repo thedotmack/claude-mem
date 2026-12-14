@@ -68,10 +68,11 @@ function AssetInfo({record, detail, version}: {record: AssetRecord; detail: Deta
       {detail.originHref && <AssetOrigin key={version + detail.originHref} href={detail.originHref}/>}
     </section>
     {detail.reviewCardId && <a className="wf-text-link" href={reviewHref(detail.reviewCardId)}>{t('Open in Review Stack')}</a>}
-    {a.inspection && <section className="wf-section"><h2>{t('Request requirements')}</h2>
-      {a.inspection.deliveredToLibrary && <p>{t('Delivery to Library verified.')}</p>}
-      <ul className="wf-findings">{a.inspection.findings.map((finding, i) => <li key={i}><strong>{finding.criterion}</strong>
-        <p>{t(CRITERION_LABELS[finding.result])} · {finding.evidence}</p></li>)}</ul>
+    {(a.inspection || a.requestBindingReason) && <section className="wf-section"><h2>{t('Request requirements')}</h2>
+      {a.requestBindingReason && <p>{t(a.requestBindingReason)}</p>}
+      {a.inspection?.deliveredToLibrary && <p>{t('Delivery to Library verified.')}</p>}
+      {a.inspection && <ul className="wf-findings">{a.inspection.findings.map((finding, i) => <li key={i}><strong>{finding.criterion}</strong>
+        <p>{t(CRITERION_LABELS[finding.result])} · {finding.evidence}</p></li>)}</ul>}
     </section>}
     <MentionList id={a.id}/>
   </>
@@ -108,7 +109,7 @@ function OpenDetail({record, destination, version, target, onSourceLink}: {
   return <div className="wf-detail-grid"><article className="wf-detail">
     <div className="wf-byline">{byline.filter(Boolean).join(' · ')}</div><h1>{title}</h1>
     {record.kind === 'feed-entry' ? <EntryContent key={version} record={record} detail={detail} onSourceLink={onSourceLink}/> : <AssetInfo record={record} detail={detail} version={version}/>}
-  </article><aside className="wf-rail"><Sources key={version} sources={detail.sources} target={target}/>
+  </article><aside className="wf-rail"><Sources key={version} sources={detail.sources} target={target} unverifiedRequest={!!asset?.requestBindingReason}/>
     <section className="wf-section"><h2>{t(asset ? 'Asset details' : 'Review details')}</h2><ScopeDetails scopes={record.value.scopes} destination={destination}/>
       {record.kind === 'feed-entry' && <dl className="wf-metadata">
         <div><dt>{t('Reviewed by')}</dt><dd>{detail.reviewer ?? t('No reviewer recorded')}</dd></div>

@@ -1,4 +1,7 @@
 export const myworkPtBr: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "O registro de captura não tem um vínculo verificado com uma solicitação do usuário. Por isso, os requisitos não foram verificados para esta versão do arquivo.",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "A solicitação do usuário mudou após a captura. Por isso, não é possível verificar os requisitos atuais para esta versão do arquivo.",
+  "The shared record contains no request verification result for this file version.": "O registro compartilhado não inclui um resultado de verificação da solicitação para esta versão do arquivo.",
   'Feed': 'Feed',
   'Library': 'Biblioteca',
   "Accessible to your account": "Acessível à sua conta",

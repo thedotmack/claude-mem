@@ -14,6 +14,7 @@ import { publishSharedRecords } from '../../../src/services/work-view/shared-rec
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 import { workFeedAssetId, workFeedEntryId } from '../../../src/services/work-view/shared-records.mjs';
 import type { FeedAsset, FeedEntry } from '../../../src/shared/work-feed.js';
+import { REQUEST_BINDING_REASONS } from '../../../src/shared/delivery-inspection.js';
 import * as saved from '../../fixtures/work-feed-evidence.js';
 import { createGate } from '../../../services/viewer-host/src/gate.js';
 import { signToken } from '../../../services/viewer-host/src/token.js';
@@ -118,6 +119,8 @@ async function checkViewingCopyInvalidation(page: DevToolsPage, store: SessionSt
       .run(title, path, image.length, createHash('sha256').update(image).digest('hex'));
     await page.send('Page.navigate', {url: origin + '/?view=library'});
     await clickText(page, '.wf-row strong', title);
+    await shows(page, '.wf-detail', REQUEST_BINDING_REASONS.missing);
+    expect(await page.evaluate("document.querySelector('.wf-findings')")).toBeNull();
     await clickText(page, 'button', 'Open viewing copy');
     await waitFor(page, "document.querySelector('.wf-media img')?.naturalWidth > 0");
     const blobUrl = await page.evaluate("document.querySelector('.wf-media img').src");

@@ -5,6 +5,14 @@ export const CRITERION_LABELS: Record<CriterionResult, string> = {
   met: 'Verified', unmet: 'Requirement missing', inconclusive: 'Insufficient evidence',
 };
 
+/** Receiver findings about one file version. Never include the prompt or its proof. */
+export const REQUEST_BINDING_REASONS = {
+  missing: 'The capture record has no verified link to a user request, so the requirements check was skipped for this file version.',
+  changed: 'The user request changed after capture, so its current requirements cannot be verified for this file version.',
+  unavailable: 'The shared record contains no request verification result for this file version.',
+} as const;
+export type RequestBindingReason = typeof REQUEST_BINDING_REASONS[keyof typeof REQUEST_BINDING_REASONS];
+
 export interface CriterionFinding {
   criterion: string;
   result: CriterionResult;

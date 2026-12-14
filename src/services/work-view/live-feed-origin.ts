@@ -134,6 +134,7 @@ export class LiveFeedOrigin {
       if (!ask) return;
       const turn = prepareLiveFeedTurn(this.db,principal,{request:ask.request,scopes:scopesFor(context.project, context.pendingAgentId),
         evidence:[ask.current],fresh,
+        ...(result.priorObservationId!==undefined ? {observationHistory:{throughId:result.priorObservationId,currentRows:result.observationIds}} : {}),
         ...(context.pendingAgentId && isFeedAgentId(context.pendingAgentId) ? {authorId:context.pendingAgentId} : {})});
       if (!turn || !claimLiveFeedTurn(this.db,principal,turn,this.notify)) return;
       const signal = AbortSignal.any([session.abortController.signal,AbortSignal.timeout(30_000)]);
@@ -244,12 +245,13 @@ export class LiveFeedOrigin {
   }
   verifiedLibraryOutput(id:number): void {
     this.recorded(principal => {
-      const link = this.db.query<{asset_id:string;sessionId:number;number:number},[number]>(`
+      const link = this.db.query<{asset_id:string;sessionId:number;number:number},[number,string]>(`
         SELECT r.asset_id,p.session_db_id AS sessionId,p.prompt_number AS number
         FROM library_output_details o JOIN library_source_refs r ON r.deliverable_id=o.deliverable_id
         JOIN user_prompts p ON p.id=o.prompt_id WHERE o.deliverable_id=? AND o.stored_hash IS NOT NULL
+        AND (p.live_owner_id IS NULL OR p.live_owner_id=?)
         AND NOT EXISTS (SELECT 1 FROM library_output_details sibling WHERE sibling.prompt_id=o.prompt_id
-          AND sibling.deliverable_id<>o.deliverable_id AND sibling.stored_hash IS NOT NULL)`).get(id);
+          AND sibling.deliverable_id<>o.deliverable_id AND sibling.stored_hash IS NOT NULL)`).get(id,principal.readerId);
       if (!link) return null;
       const asset = new WorkFeedReader(this.db,principal).get('feed-asset',link.asset_id);
       const ask = this.request(link.sessionId,link.number,principal);

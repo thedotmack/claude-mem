@@ -28388,6 +28388,11 @@ function containsPrivateMarker(parts2) {
 
 // src/shared/delivery-inspection.ts
 var CRITERION_RESULTS = ["met", "unmet", "inconclusive"];
+var REQUEST_BINDING_REASONS = {
+  missing: "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.",
+  changed: "The user request changed after capture, so its current requirements cannot be verified for this file version.",
+  unavailable: "The shared record contains no request verification result for this file version."
+};
 
 // src/services/work-view/work-feed-schema.ts
 init_redaction();
@@ -28470,6 +28475,8 @@ var asset2 = external_exports.strictObject({
   provenance: refs(),
   scopes,
   contentHash: external_exports.string().regex(/^[a-f0-9]{64}$/).optional(),
+  requestBinding: external_exports.strictObject({ requestRevision: revision, requestHash: external_exports.string().regex(/^[a-f0-9]{64}$/) }).optional(),
+  requestBindingReason: external_exports.enum(REQUEST_BINDING_REASONS).optional(),
   representation: external_exports.strictObject({ id: opaque, recipe: opaque }).optional(),
   inspection: external_exports.strictObject({
     request: external_exports.strictObject({ kind: external_exports.literal("prompt"), device: opaque, row: revision }),
@@ -28485,7 +28492,8 @@ var asset2 = external_exports.strictObject({
   inspectionRefs: refs()
 }).refine((v) => {
   const i = v.inspection;
-  if (i && (containsPrivateMarker(i.findings.flatMap((f) => [f.criterion, f.evidence])) || i.assetVersion !== v.version || i.request.device !== v.originDeviceId || !v.provenance.some((ref) => canonicalJson(ref) === canonicalJson(i.request)) || i.inspectedHash && i.inspectedHash !== v.representation?.id || !i.inspectedHash && (i.deliveredToLibrary || i.findings.some((f) => f.result === "met")))) return false;
+  if (v.requestBinding && (!v.producerId || v.provenance[0]?.kind !== "prompt" || v.provenance[0].device !== v.originDeviceId || v.requestBindingReason || i && (i.requestRevision !== v.requestBinding.requestRevision || i.requestHash !== v.requestBinding.requestHash || canonicalJson(i.request) !== canonicalJson(v.provenance[0])))) return false;
+  if (i && (v.requestBindingReason || containsPrivateMarker(i.findings.flatMap((f) => [f.criterion, f.evidence])) || i.assetVersion !== v.version || i.request.device !== v.originDeviceId || !v.provenance.some((ref) => canonicalJson(ref) === canonicalJson(i.request)) || i.inspectedHash && i.inspectedHash !== v.representation?.id || !i.inspectedHash && (i.deliveredToLibrary || i.findings.some((f) => f.result === "met")))) return false;
   if (v.availability === "available" || v.availability === "origin-only") return v.failureReason === void 0;
   return v.representation === void 0 && (v.availability !== "failed" || v.failureReason !== void 0);
 });

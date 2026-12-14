@@ -1,4 +1,7 @@
 export const myworkKo: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "캡처 기록에서 사용자 요청과의 연결을 확인할 수 없어 이 파일 버전의 요구 사항 검사를 건너뛰었습니다.",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "캡처 후 사용자 요청이 변경되어 이 파일 버전에 대해 현재 요구 사항을 확인할 수 없습니다.",
+  "The shared record contains no request verification result for this file version.": "공유 기록에는 이 파일 버전에 대한 요청 확인 결과가 없습니다.",
   'Feed': '피드',
   'Library': '라이브러리',
   "Accessible to your account": "내 계정으로 열람 가능",

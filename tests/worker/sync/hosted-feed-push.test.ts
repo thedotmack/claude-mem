@@ -21,11 +21,16 @@ import { CloudSync } from '../../../src/services/sync/CloudSync.js';
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { parseCanonicalOperation, type CanonicalWireOp } from '../../../src/services/sync/CanonicalContent.js';
 import { SyncClient, type SyncSocketLike } from '../../../src/services/sync/SyncClient.js';
+import { focusAreaRowFields, placementRowFields, MY_FOCUS_LIST } from '../../../src/services/work-view/my-focus.mjs';
+import { listFeedRecords } from '../../../src/services/work-view/feed-index.js';
 import { WorkFeedReader } from '../../../src/services/work-view/feed-reader.js';
 import { LiveFeedOrigin } from '../../../src/services/work-view/live-feed-origin.js';
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { feedWorkerConfig } from '../../../src/services/work-view/feed-worker-config.js';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
+import { SessionManager } from '../../../src/services/worker/SessionManager.js';
+import { SessionRoutes } from '../../../src/services/worker/http/routes/SessionRoutes.js';
 import { WorkStateRoutes } from '../../../src/services/worker/http/routes/WorkStateRoutes.js';
 import { HookSpoolDrainer } from '../../../src/services/worker/hook-spool-drain.js';
 import * as ingest from '../../../src/services/worker/http/shared.js';
@@ -145,12 +150,15 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
   const store = new SessionStore(writer);
   new SessionStore(viewer);
   const hub = hubFixture();
-  const createSync = (db:Database, deviceId:string) => new CloudSync(db, {
+  const syncSettings = (deviceId:string) => ({
     CLAUDE_MEM_CLOUD_SYNC_TOKEN: token, CLAUDE_MEM_CLOUD_SYNC_HUB_URL: hubUrl,
     CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: deviceId, CLAUDE_MEM_CLOUD_SYNC_USER_ID: owner,
     CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: deviceId, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'true',
-  }, {fetchImpl: hub.fetchImpl, debounceMs:5, settingsPath: join(dir,deviceId+'.json')});
+  });
+  const createSync = (db:Database, deviceId:string) => new CloudSync(db,syncSettings(deviceId),
+    {fetchImpl:hub.fetchImpl,debounceMs:5,settingsPath:join(dir,deviceId+'.json')});
   const sync = createSync(writer,origin), reviewSync = createSync(viewer,replica);
+  expect(sync.authenticatedUserId(syncSettings(origin))).toBeUndefined();
   const writerConfig = feedWorkerConfig({VIEWER_FEED_PUSH:'true'});
   const hostedConfig = feedWorkerConfig({VIEWER_OWNER_USER_ID:owner,VIEWER_FEED_PUSH:'true'});
   const apply = new SyncApply(viewer, {deviceId:replica});
@@ -170,7 +178,7 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
   const principal = () => ({deviceId:replica,readerId:owner,workspaceAccount:owner,excludedProjects});
   const app = express();
   const writerPrincipal = () => ({deviceId:origin,readerId:owner,workspaceAccount:owner});
-  const manager = {getSessionStore:() => store,getCloudSync:() => sync,
+  const manager = {getSessionStore:() => store,getSessionById:(id:number) => store.getSessionById(id),getCloudSync:() => sync,
     liveFeed:writerConfig.canAuthor ? new LiveFeedOrigin(writer,writerPrincipal,() => sync.notify()) : undefined};
   new WorkStateRoutes(manager as ConstructorParameters<typeof WorkStateRoutes>[0],join(dir,'guard.json')).setupRoutes(app);
   const routes = new WorkFeedRoutes({db:viewer,principal,settingsPath,notifySeen:() => reviewSync.notify(),sharedWritesEnabled:() => true});
@@ -299,13 +307,35 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
     await until(() => assetFrames.some(frame => frame.startsWith('event: feed-ready')));
     await until(() => apply.getCursor() === String(hub.log.length) && !client.status().inFlight);
     const beforeAsset = [...hub.reads];
-    const session = store.createSDKSession('catalog-turn','catalog','Prepare the notes',undefined,'claude');
-    store.saveUserPrompt('catalog-turn',1,'Prepare the notes',session);
+    const sessions = new SessionRoutes(new SessionManager(manager as any),manager as any,{} as any,{} as any,{} as any,
+      {broadcastNewPrompt(){},broadcastSessionStarted(){}} as any,{} as any,{} as any);
+    sessions.ensureGeneratorRunning = async () => {};
+    sessions.setupRoutes(app);
+    const currentSettings = {...SettingsDefaultsManager.getAllDefaults(),...syncSettings(origin)};
+    const settings = spyOn(SettingsDefaultsManager,'loadFromFile').mockReturnValue(currentSettings);
+    try {
+      expect(sync.authenticatedUserId({...currentSettings,CLAUDE_MEM_CLOUD_SYNC_TOKEN:''})).toBeUndefined();
+      const submitted = await requestApp(app,new Request('http://127.0.0.1:37777/api/sessions/init',{
+        method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({
+          contentSessionId:'catalog-turn',project:'catalog',platformSource:'claude',nativePromptId:'live-claude:catalog-request',
+          prompt:'Prepare the notes',interactiveHumanOrigin:true,telemetryPromptEpochMs:Date.now(),
+        })}));
+      expect(submitted.status).toBe(200);
+    } finally { settings.mockRestore(); }
+    const ask = writer.query<{id:number;live_owner_id:string},[]>("SELECT id,live_owner_id FROM user_prompts WHERE native_prompt_id='live-claude:catalog-request'").get()!;
+    expect(ask.live_owner_id).toBe(owner);
+    const area = store.appendWorkStateEntry({project:'home',listName:MY_FOCUS_LIST,fields:focusAreaRowFields({
+      focusAreaId:'research',name:'Research',goal:'Prepare the notes',status:'kept',source:'owner',
+      priorityRank:null,ownerRank:1,mergedInto:null,decidedBy:'owner',
+    })});
+    const placement = store.appendWorkStateEntry({project:'home',listName:MY_FOCUS_LIST,fields:placementRowFields({
+      anchorConversationKey:JSON.stringify(['conversation','claude','catalog-turn']),focusAreaId:'research',placedBy:'owner',
+    })});
     const context = spyOn(ingest,'requireIngestContext').mockReturnValue(libraryIngestContext(store,sync,writerPrincipal));
     const drainer = new HookSpoolDrainer(libraryWriteSpool(dir));
     drainer.start();
     try {
-      const output = await unmentionedLibraryWrite(dir, 'catalog-turn', 'Prepare the notes', origin);
+      const output = await unmentionedLibraryWrite(dir, 'catalog-turn', 'Prepare the notes', origin, undefined, 'catalog-request');
       await until(() => assetFrames.some(frame => frame.includes(output.reason)));
       const assetId = capturedAssetId(store,output.digest);
       expect(assetId).toBeString();
@@ -313,7 +343,15 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
         .split('\n').find(line => line.startsWith('data:'))!.slice(5));
       expect(assetPacket.upserts).toContainEqual(expect.objectContaining({kind:'feed-asset',key:assetId,
         value:expect.objectContaining({id:assetId,title:output.title,contentHash:output.digest,captureSignal:'write',
-          availability:'failed',failureReason:output.reason})}));
+          availability:'failed',failureReason:output.reason,scopes:expect.objectContaining({personIds:[owner],focusIds:['research']}),
+          provenance:[{kind:'prompt',device:origin,row:String(ask.id)}, {kind:'work-state',device:origin,row:String(placement)},
+            {kind:'work-state',device:origin,row:String(area)}]})}));
+      const matches = (person:string,focus:string,excludedProjects?:string) => listFeedRecords(viewer,{
+        ...new WorkFeedReader(viewer,{...principal(),excludedProjects}).options('feed-asset'),filters:{person,focus},
+      }).items.map(item=>item.key);
+      expect(matches(owner,'research')).toContain(assetId!);
+      expect(matches('someone-else','research')).not.toContain(assetId!);
+      expect(matches(owner,'research','home')).not.toContain(assetId!);
       expect(frames.join('')).not.toContain(assetId!);
       expect(hub.reads).toEqual(beforeAsset);
     } finally { drainer.stop(); context.mockRestore(); }

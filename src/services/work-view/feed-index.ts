@@ -5,7 +5,7 @@ import { WORK_FEED_SCOPE_KEYS, isWorkFeedKind } from '../../shared/work-feed.js'
 import { decodeFeedCursor, encodeFeedCursor, feedSources, feedRecordTime, type FeedIndexOptions, type FeedIndexRecord,
   type FeedPage, type ScopeFilter } from './feed-index-query.js';
 import { flushFeedIndex } from './feed-index-projector.js';
-import { listLegacyLibraryRecords, getLegacyLibraryRecord } from './legacy-library.js';
+import { listLegacyLibraryRecords, getLegacyLibraryRecord, matchesFeedFilters } from './legacy-library.js';
 import { workFeedSeenKey, sharedValueHash } from './shared-records.mjs';
 import type { SharedRecord } from './shared-record-store.mjs';
 
@@ -139,6 +139,9 @@ function selected(db: Database, options: FeedIndexOptions, limit: number): FeedI
       options.visitCandidate?.(row.key);
       const record = materializeFeedRecord('rank' in row ? {...row,...payload!.get(row.source_id)!} : row);
       if (!authorizeSelection(options,record,row.attention)) continue;
+      // A changed request or account can withdraw a captured person's attribution
+      // after the durable scope index selected this candidate.
+      if (record.kind==='feed-asset' && (filters.person || filters.hasScope) && !matchesFeedFilters(db,record,filters)) continue;
       if (filters.asset && !feedSources(record).some(ref => ref.kind==='asset' && ref.key===filters.asset)) continue;
       if ('rank' in row) record.rank = row.rank;
       seenRevision(db,options,record);

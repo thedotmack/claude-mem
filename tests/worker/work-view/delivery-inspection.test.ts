@@ -67,6 +67,8 @@ describe('A completed deliverable inspected against its exact owner turn',()=>{
   const upload=async(b:Buffer,at:number,extra:Partial<LibraryOutput>={})=>{
     const p=toPayload(b,at,extra);
     expect((await prepare(p)).json()).toMatchObject({upload:true});
+    const pending=reader().get('feed-asset',libraryOutputIdentity(p,p.files[0],principal.deviceId).id);
+    expect(pending?.value).not.toHaveProperty('requestBindingReason');
     expect((await put(p,b)).status).toBe(204);
     const key=libraryOutputIdentity(p,p.files[0],principal.deviceId).id;
     const asset=reader().get('feed-asset',key);
@@ -84,6 +86,24 @@ describe('A completed deliverable inspected against its exact owner turn',()=>{
     send=client(app);
   });
   afterEach(()=>store.close());
+
+  it('only finalizes a captured request for its authenticated submitter after an account switch',async()=>{
+    store.saveNativeUserPrompt('turn',session,'live-claude:original',ask,ask,
+      {createdAtEpoch:10,liveOwnerInput:true,liveOwnerId:principal.readerId});
+    const bytes=fixture('research');
+    const payload=toPayload(bytes,22);
+    expect(registerLibraryOutputs(store,payload,policy).registered).toBe(1);
+    const captured=attachLibraryRepresentation(store,payload,bytes,policy)!;
+    const other=new LiveFeedOrigin(store.db,()=>({...principal,readerId:'other-owner'}),()=>{});
+    await other.completedLibraryOutput(captured.id,bytes);
+    expect(feed()).toEqual([]);
+    const key=libraryOutputIdentity(payload,payload.files[0],principal.deviceId).id;
+    expect(reader().get('feed-asset',key)?.value).toMatchObject({scopes:{personIds:[principal.readerId]}});
+    expect(reader().get('feed-asset',key)?.value).not.toHaveProperty('inspection');
+    await origin.completedLibraryOutput(captured.id,bytes);
+    expect(feed()).toHaveLength(1);
+    expect(reader().get('feed-asset',key)?.value).toHaveProperty('inspection.deliveredToLibrary',true);
+  });
 
   it.each([
     ['research',['met','met','met'],true],

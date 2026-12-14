@@ -14,7 +14,58 @@ import { liveOwnerWhere, trustedLiveOwnerPrompt } from './live-feed-owner-prompt
 
 type Input = {request:FeedEvidenceRef; scopes:FeedScopes; evidence:readonly FeedEvidenceRef[]};
 export interface LiveFeedDefinition {id:string; instruction:string; revision:string; related:IntentItem[]}
-export interface LiveFeedContext {items:IntentItem[]; definitions:LiveFeedDefinition[]; scopes:FeedScopes; priority:number; lastDefinition?:string}
+export interface LiveFeedContext {items:IntentItem[]; observations:IntentItem[]; definitions:LiveFeedDefinition[]; scopes:FeedScopes; priority:number; lastDefinition?:string}
+export interface ObservationBoundary { at:number; throughId:number; currentRows:readonly number[]; kind:'observation'|'summary'; row:string }
+
+function requestObservations(db:Database, reader:WorkFeedReader, device:string, input:Input, members:number[]|undefined,
+  boundary:ObservationBoundary):IntentItem[] {
+  const {request,scopes} = input;
+  const table = boundary.kind === 'summary' ? 'session_summaries' : 'observations';
+  const cause = db.query<{session:number;number:number|null},[string]>(`SELECT s.id AS session,r.prompt_number AS number
+    FROM ${table} r JOIN sdk_sessions s ON s.memory_session_id=r.memory_session_id WHERE r.id=? AND r.origin_device_id IS NULL`).get(boundary.row);
+  if (!cause) return [];
+  let sessions = [cause.session];
+  if (request.kind === 'group') {
+    if (!members?.includes(cause.session)) return [];
+    sessions = [cause.session,...members.filter(id=>id!==cause.session).sort((a,b)=>a-b)].slice(0,4);
+  } else if (request.kind === 'prompt') {
+    // An ungrouped conversation keeps its first prompt as the feed key. The
+    // origin also supplies the current prompt under its own evidence grant.
+    const prompts = input.evidence.filter(ref=>ref.kind==='prompt');
+    if (prompts.length>1) return [];
+    const current = resolveEvidenceRef(db,prompts[0] ?? request,device);
+    const anchor = resolveEvidenceRef(db,request,device);
+    if (!current || !anchor || !db.query(`SELECT 1 FROM user_prompts p WHERE p.id=? AND p.session_db_id=? AND p.prompt_number=?
+      AND (p.id=? OR ?=(SELECT id FROM user_prompts a WHERE a.session_db_id=p.session_db_id AND a.prompt_number<=p.prompt_number
+        ORDER BY a.prompt_number,a.id LIMIT 1))
+      AND NOT EXISTS (SELECT 1 FROM user_prompts q WHERE q.session_db_id=p.session_db_id AND q.prompt_number=p.prompt_number AND q.id<>p.id)`)
+      .get(current,cause.session,cause.number,anchor,anchor)) return [];
+  } else if (request.kind !== 'session' || cause.number !== null || sessionFor(db,device,request)!==cause.session) return [];
+
+  // SQLite's memory_session_id index also orders its rows by local ID. Take
+  // the recent window before filtering, so long or entirely denied histories
+  // cannot force a scan. Each of at most four group members costs 24 rows.
+  const recent = db.query<{id:number;created_at_epoch:number;prompt_number:number|null;origin_device_id:string|null;project:string;agent_id:string|null},[number,number]>(`
+    SELECT id,created_at_epoch,prompt_number,origin_device_id,project,agent_id FROM observations
+    WHERE memory_session_id=(SELECT memory_session_id FROM sdk_sessions WHERE id=?) AND id<=?
+    ORDER BY id DESC LIMIT 24`);
+  const rows = sessions.flatMap(id=>recent.all(id,boundary.throughId)).sort((a,b)=>b.created_at_epoch-a.created_at_epoch || b.id-a.id);
+  const observations:IntentItem[] = [];
+  const agents = scopes.agentIds.length ? scopes.agentIds : [''];
+  // A deduplicated or merged row can predate this commit and also be part of it.
+  const currentRows = new Set(boundary.currentRows);
+  for (const row of rows) {
+    if (currentRows.has(row.id) || row.created_at_epoch>boundary.at || row.origin_device_id!==null || !scopes.projectIds.includes(row.project)
+      || !agents.includes(row.agent_id || '') || (request.kind!=='group' && row.prompt_number!==cause.number)) continue;
+    const ref:FeedEvidenceRef = {kind:'observation',device,row:String(row.id)};
+    const record = reader.evidence(ref) as {title?:string;subtitle?:string;narrative?:string}|null;
+    if (!record) continue;
+    const text = safeWords(record.title,record.subtitle,record.narrative);
+    if (text) observations.push({role:'Earlier saved observation',text,refs:[ref]});
+    if (observations.length===4) break;
+  }
+  return observations;
+}
 
 function applies(definition:FeedDefinition, scopes:FeedScopes) {
   return WORK_FEED_SCOPE_KEYS.every(key => !definition.scopes[key].length || definition.scopes[key].some(id => scopes[key].includes(id)));
@@ -85,7 +136,7 @@ function selectedRules(db:Database,principal:FeedPrincipal,reader:WorkFeedReader
 }
 
 export function selectLiveFeedContext(db:Database,principal:FeedPrincipal,input:Input,
-  selection?: {after?:string;purpose?:string}):LiveFeedContext|null {
+  selection?: {after?:string;purpose?:string;before?:ObservationBoundary}):LiveFeedContext|null {
   const select = ():LiveFeedContext|null => {
     const reader = new WorkFeedReader(db,principal);
     const primary = [input.request,...input.evidence];
@@ -194,7 +245,12 @@ export function selectLiveFeedContext(db:Database,principal:FeedPrincipal,input:
       definitions.push(definition);
       if (definitions.length===4) break;
     }
-    return {items:selected,definitions,scopes,priority:directionStrength(turns,Date.now()),lastDefinition};
+    // Saved observations can inform this independently admitted cause. Optional
+    // background uses only the capacity left by owner intent and custom work.
+    const observations = selection?.before
+      ? requestObservations(db,reader,principal.deviceId,input,memberSessions,selection.before).filter(fits)
+      : [];
+    return {items:selected,observations,definitions,scopes,priority:directionStrength(turns,Date.now()),lastDefinition};
   };
   return db.inTransaction ? select() : db.transaction(select)();
 }

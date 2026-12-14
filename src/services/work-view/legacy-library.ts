@@ -1,4 +1,7 @@
+import { trustedLiveOwnerPrompt } from './live-feed-owner-prompt.js';
 import { libraryPromptCoversEvent } from './library-prompt-grant.js';
+import { REQUEST_BINDING_REASONS } from '../../shared/delivery-inspection.js';
+import { requestTextHash } from './delivery-criteria.js';
 import { isMediaErrorCode } from '../../shared/media-contract.js';
 import { libraryFailureReason } from '../../shared/library-outputs.js';
 import type { Database, SQLQueryBindings } from 'bun:sqlite';
@@ -65,8 +68,15 @@ function deliverable(db: Database, row: SourceRef, options: FeedIndexOptions): F
   if (file.sha256 && /^[0-9a-f]{64}$/.test(file.sha256)) value.contentHash = file.sha256;
   addScope(value, file.project, file.agent_id);
   const registration = db.query<{prompt_id:number;producer:string;signal:FeedAsset['captureSignal'];failure_code:string|null;
-    stored_hash:string|null;recipe:string|null},[number]>(`SELECT prompt_id,producer,signal,failure_code,stored_hash,
-      json_extract(manifest,'$.recipe') AS recipe FROM library_output_details WHERE deliverable_id=?`).get(row.deliverable_id!);
+    stored_hash:string|null;recipe:string|null;request_hash:string|null;request_revision:string|null;sync_rev:string|null;
+    focus_grant:string|null;live_owner_id:string|null},[number]>(
+    `SELECT prompt_id,producer,signal,failure_code,stored_hash,request_hash,request_revision,p.sync_rev,o.focus_grant,p.live_owner_id,
+      json_extract(manifest,'$.recipe') AS recipe FROM library_output_details o LEFT JOIN user_prompts p ON p.id=o.prompt_id
+      WHERE o.deliverable_id=?`).get(row.deliverable_id!);
+  if (!registration?.request_hash || !registration.request_revision) value.requestBindingReason = REQUEST_BINDING_REASONS.missing;
+  else if (registration.request_revision !== registration.sync_rev || file.prompt === null || registration.request_hash !== requestTextHash(file.prompt))
+    value.requestBindingReason = REQUEST_BINDING_REASONS.changed;
+  else value.requestBinding = {requestRevision:registration.request_revision, requestHash:registration.request_hash};
   if (registration) {
     // Imported or delayed prompt boundaries can arrive after the receipt.
     // A read must still resolve the same public request that registered it.
@@ -74,6 +84,14 @@ function deliverable(db: Database, row: SourceRef, options: FeedIndexOptions): F
     const ref = stableEvidenceRef(db,'prompt',registration.prompt_id,options.deviceId);
     if (!isFeedEvidenceRef(ref)) return null;
     value.provenance.push(ref);
+    if (!value.requestBindingReason && registration.live_owner_id && registration.live_owner_id === options.readerId
+        && isFeedAgentId(registration.live_owner_id)
+        && trustedLiveOwnerPrompt(db,registration.prompt_id)) value.scopes.personIds.push(registration.live_owner_id);
+    if (registration.focus_grant) {
+      const focus = JSON.parse(registration.focus_grant) as {id:string; evidence:FeedAsset['provenance']};
+      value.scopes.focusIds.push(focus.id);
+      value.provenance.push(...focus.evidence);
+    }
     value.producerId = registration.producer;
     if (registration.signal) value.captureSignal = registration.signal;
     if (registration.stored_hash && registration.recipe) {

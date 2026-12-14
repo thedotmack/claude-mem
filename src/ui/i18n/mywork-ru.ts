@@ -1,4 +1,7 @@
 export const myworkRu: Record<string, string> = {
+  "The capture record has no verified link to a user request, so the requirements check was skipped for this file version.": "В записи о сохранении файла нет подтверждённой связи с запросом пользователя, поэтому требования для этой версии файла не проверялись.",
+  "The user request changed after capture, so its current requirements cannot be verified for this file version.": "После сохранения файла запрос пользователя изменился, поэтому соответствие этой версии файла текущим требованиям подтвердить нельзя.",
+  "The shared record contains no request verification result for this file version.": "В общей записи нет результата проверки связи этой версии файла с запросом пользователя.",
   'Feed': 'Лента',
   'Library': 'Библиотека',
   "Accessible to your account": "Доступно вашей учётной записи",

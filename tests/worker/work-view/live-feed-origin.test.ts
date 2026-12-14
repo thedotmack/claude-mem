@@ -57,8 +57,8 @@ function worker() {
     .flatMap(r => r.kind === 'feed-entry' ? [r.value] : []);
   async function answer(xml:string, compose:LiveFeedCompose, paidSends=1, selectFeedComposer=(model:string): LiveFeedCompose | null => model ? null : compose) {
     const summary = xml.startsWith('<summary>');
-    if (summary) manager.queueSummarize(sid,'Saved the checkpoint',1);
-    else manager.queueObservation(sid,{tool_name:'Read',tool_input:{},tool_response:'result',prompt_number:1});
+    if (summary) manager.queueSummarize(sid,'Saved the checkpoint',session.lastPromptNumber);
+    else manager.queueObservation(sid,{tool_name:'Read',tool_input:{},tool_response:'result',prompt_number:session.lastPromptNumber});
     await messages.next();
     const budget = paidSendBudgetForClaimedBatch(session)!;
     for (let i=0; i<paidSends; i++) budget.recordPaidSend();
@@ -70,6 +70,89 @@ function worker() {
 }
 
 describe('fresh origin commits', () => {
+  it.each([[1,'applies'],[1,'waived'],[2,'applies'],[2,'waived']] as const)(
+    'grounds the checkpoint on prompt %d in its earlier unlinked observation (%s)',async (number,policy) => {
+    const w = worker();
+    const condition = 'The checkout signoff requirement '+(policy === 'applies' ? 'applies to' : 'was waived for')+' this release.';
+    const checkpoint = 'The checkout payment tests passed.';
+    const blocked = 'Payment tests passed. Checkout still needs signoff.';
+    const cleared = 'Payment tests passed. Signoff was waived for this release.';
+    const prompts:string[] = [];
+    // Both cases use the same deterministic composer. Only the evidence actually
+    // delivered to it can change its wording.
+    const compose:LiveFeedCompose = async(prompt,budget) => {
+      prompts.push(prompt);
+      expect(budget.spentPaidSends).toBe(1);
+      budget.recordPaidSend();
+      const payload = JSON.parse(prompt.split('\n').at(-1)!);
+      const prior = payload.items.find((i:{text:string})=>i.text.startsWith('The checkout signoff requirement'));
+      const body = prior?.text.includes('was waived') ? cleared : prior ? blocked : checkpoint;
+      return JSON.stringify({token:/\nTOKEN=([^\n]+)/.exec(prompt)![1],entries:[{purpose:'general',
+        headline:'Checkout payment tests passed',body,sources:prior ? ['fresh:0',prior.source] : ['fresh:0']}]});
+    };
+    const otherNumber = number === 1 ? 2 : 1;
+    const second = w.store.saveUserPrompt(w.content,2,number === 2 ? 'Verify the payment release' : 'Design a shipping label',w.sid);
+    if (number===2) w.manager.initializeSession(w.sid,'Verify the payment release',number);
+    await w.answer('<observation><type>discovery</type><title>'+condition+'</title></observation>',compose);
+    expect(prompts).toHaveLength(0);
+    expect(w.entries()).toEqual([]);
+    // A same-project observation on a different request cannot explain this checkpoint.
+    const other = w.store.createSDKSession('other-shopping-request','shop','Plan the storefront',undefined,'claude');
+    w.store.ensureMemorySessionIdRegistered(other,'other-shopping-memory');
+    w.db.query(`INSERT INTO observations(memory_session_id,project,type,title,prompt_number,created_at,created_at_epoch)
+      VALUES('other-shopping-memory','shop','discovery','The storefront needs finance approval.',1,'now',1)`).run();
+    w.db.query(`INSERT INTO observations(memory_session_id,project,type,title,prompt_number,created_at,created_at_epoch)
+      VALUES('checkout-memory','shop','discovery','The shipping label needs approval.',?,'now',1)`).run(otherNumber);
+    const saved = w.db.query<{id:number},[string]>('SELECT id FROM observations WHERE title=?').get(condition)!;
+    const source = {kind:'observation',device:principal.deviceId,row:String(saved.id)};
+    const summary = '<summary><request>Fix checkout</request><completed>'+checkpoint+'</completed></summary>';
+    await w.answer(summary,compose);
+    await w.answer(summary,compose);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain('storefront needs');
+    expect(prompts[0]).not.toContain('shipping label needs');
+    expect(w.entries()).toHaveLength(1);
+    expect(w.entries()[0].body).toBe(policy === 'applies' ? blocked : cleared);
+    expect(w.entries()[0].evidence).toContainEqual(source);
+    expect(w.entries()[0].request).toEqual({kind:'prompt',device:principal.deviceId,row:String(w.first)});
+    expect(w.entries()[0].evidence).toContainEqual({kind:'prompt',device:principal.deviceId,row:String(number === 2 ? second : w.first)});
+    // Revocation of the background source withdraws wording derived from it.
+    w.db.query('DELETE FROM observations WHERE id=?').run(saved.id);
+    expect(w.entries()).toEqual([]);
+  });
+
+  it.each(['discovery first','feature first','summary only'])('uses observations saved before the live transaction (%s)',async order=>{
+    const w = worker();
+    const prompts:string[][] = [];
+    const compose:LiveFeedCompose = async(prompt,budget)=>{
+      budget.recordPaidSend();
+      const items = JSON.parse(prompt.split('\n').at(-1)!).items as {role:string;text:string}[];
+      prompts.push(items.filter(item=>item.role==='Earlier saved observation').map(item=>item.text));
+      return JSON.stringify({token:/\nTOKEN=([^\n]+)/.exec(prompt)![1],entries:[]});
+    };
+    const observation = (type:string,title:string)=>`<observation><type>${type}</type><title>${title}</title></observation>`;
+    const prior = 'Release requires signoff.';
+    await w.answer(observation('discovery',prior),compose);
+    if (order==='summary only') {
+      const afterCommit = spyOn(w.store,'notifySearchDocumentsSaved').mockImplementation((_ids,summaryId)=>{
+        w.db.query(`INSERT INTO observations(memory_session_id,project,type,title,prompt_number,created_at,created_at_epoch)
+          SELECT memory_session_id,project,'discovery','Later observation at the same time',prompt_number,created_at,created_at_epoch
+          FROM session_summaries WHERE id=?`).run(summaryId!);
+      });
+      try { await w.answer('<summary><request>Release</request><completed>Checkout passed.</completed></summary>',compose); }
+      finally { afterCommit.mockRestore(); }
+      expect(w.db.query('SELECT count(*) AS n FROM observations').get()).toEqual({n:2});
+    } else {
+      const repeat = observation('discovery','Checkout also requires a merchant account.');
+      await w.answer(repeat,compose);
+      const fresh = observation('feature','Checkout passed.');
+      const sibling = observation('discovery','A payment condition changed.');
+      await w.answer(repeat+(order==='feature first' ? fresh+sibling : sibling+fresh),compose);
+      expect(w.db.query('SELECT count(*) AS n FROM observations').get()).toEqual({n:4});
+    }
+    expect(prompts).toEqual([[prior]]);
+  });
+
   it('writes checkout developments with the browser closed, using only the accepted turn’s leftover budget',async () => {
     const w = worker();
     const sent:string[] = [];

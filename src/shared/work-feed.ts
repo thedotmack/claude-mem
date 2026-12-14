@@ -78,6 +78,9 @@ export interface FeedAsset {
   availability: FeedAssetAvailability;
   failureReason?: string;
   inspectionRefs: FeedEvidenceRef[];
+  /** The origin verified the first provenance prompt against this exact revision and text. */
+  requestBinding?: Pick<import('./delivery-inspection.js').DeliveryInspection, 'requestRevision' | 'requestHash'>;
+  requestBindingReason?: import('./delivery-inspection.js').RequestBindingReason;
   inspection?: import('./delivery-inspection.js').DeliveryInspection;
 }
 

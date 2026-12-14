@@ -564,7 +564,7 @@ export class SessionStore {
   private ensureNativePromptIdentity(): void {
     this.db.transaction(() => {
       const columns = this.db.query('PRAGMA table_info(user_prompts)').all() as TableColumnInfo[];
-      for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account', 'submitted_by_agent_id']) {
+      for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account', 'submitted_by_agent_id', 'live_owner_id']) {
         if (!columns.some(existing => existing.name === column)) this.db.run(`ALTER TABLE user_prompts ADD COLUMN ${column} TEXT`);
       }
       if (!columns.some(column => column.name === 'live_owner_input')) {
@@ -4449,7 +4449,7 @@ export class SessionStore {
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
   }
 
-  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string, liveOwnerInput = false): number {
+  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string, liveOwnerInput = false, liveOwnerId?: string): number {
     const now = new Date(createdAtEpoch ?? Date.now());
     const nowEpoch = now.getTime();
     const storedPromptText = normalizeStoredPromptText(promptText);
@@ -4457,12 +4457,12 @@ export class SessionStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO user_prompts
-      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id, live_owner_input)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id, live_owner_input, live_owner_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const id = this.db.transaction(() => {
-      const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null, Number(liveOwnerInput));
+      const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null, Number(liveOwnerInput), liveOwnerInput ? liveOwnerId ?? null : null);
       const id = Number(result.lastInsertRowid);
       withdrawLibraryAtBoundary(this.db,resolvedSessionDbId,nowEpoch,id);
       return id;
@@ -4476,7 +4476,7 @@ export class SessionStore {
    * It is scoped by the DB session (platform_source + content_session_id).
    */
   saveNativeUserPrompt(contentSessionId: string, sessionDbId: number, nativePromptId: string, promptText: string, identityPromptText = promptText,
-    options: { createdAtEpoch?: number; reopenSession?: boolean; liveOwnerInput?: boolean } = {}): {
+    options: { createdAtEpoch?: number; reopenSession?: boolean; liveOwnerInput?: boolean; liveOwnerId?: string } = {}): {
     id: number; promptNumber: number; duplicate: boolean;
   } {
     if (!nativePromptId || nativePromptId.length > 256 || /[\s\x00-\x1f\x7f]/.test(nativePromptId)) {
@@ -4496,7 +4496,7 @@ export class SessionStore {
       }
       const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
       if (options.reopenSession !== false) this.reopenCompletedSession(sessionDbId);
-      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch, options.liveOwnerInput ? '' : undefined, options.liveOwnerInput);
+      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch, options.liveOwnerInput ? '' : undefined, options.liveOwnerInput, options.liveOwnerId);
       return { id, promptNumber, duplicate: false };
     }).immediate();
     if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId, result.id);
@@ -4909,6 +4909,7 @@ export class SessionStore {
       skipTitleDedup?: boolean;
       /** Historical replay records distinct source turns even when the observer gives them identical text. */
       sourceEventKey?: string;
+      includePriorObservationId?: boolean;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
     } = {}
   ): {
@@ -4921,6 +4922,7 @@ export class SessionStore {
      * correction to this turn's discovery_tokens.
      */
     insertedObservationIds: number[];
+    priorObservationId?: number;
     summaryId: number | null;
     createdAtEpoch: number;
     summaryUpdated?: boolean;
@@ -4941,6 +4943,11 @@ export class SessionStore {
     );
 
     const storeTx = this.db.transaction(() => {
+      // The live feed may compare this commit to observations already saved.
+      // Freeze that boundary before any sibling insert or post-commit notifier.
+      const prior = options.includePriorObservationId
+        ? this.db.query<{priorObservationId:number},[]>('SELECT coalesce(max(id),0) AS priorObservationId FROM observations').get()
+        : null;
       const observationIds: number[] = [];
       const mergedIntoExisting: boolean[] = [];
       const insertedObservationIds: number[] = [];
@@ -5208,7 +5215,7 @@ export class SessionStore {
       if (options.committedToolUses?.toolUseIds.length) {
         this.markCommittedToolUses(options.committedToolUses);
       }
-      return { observationIds, mergedIntoExisting, insertedObservationIds, summaryId, createdAtEpoch: timestampEpoch, summaryUpdated };
+      return { ...prior, observationIds, mergedIntoExisting, insertedObservationIds, summaryId, createdAtEpoch: timestampEpoch, summaryUpdated };
     });
 
     // Identity reads and their writes share the writer lock, avoiding a stale
