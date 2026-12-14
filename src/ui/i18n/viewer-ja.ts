@@ -21,7 +21,7 @@ export const viewerJa: Record<string, string> = {
   'Show welcome card': 'ウェルカムカードを表示',
   'Settings': '設定',
   'Try Cloud Sync free for 30 days': 'Cloud Sync を30日間無料で試す',
-  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Cloud Sync を30日間無料で試す. カードは不要です。継続を希望する場合は月額12ドルです。',
+  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Cloud Sync を30日間無料で試す。カードは不要です。継続を希望する場合は月額12ドルです。',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain で、チームの誰が何をしているかを各セッションから確認できます。',
   'Memory timeline': '記憶のタイムライン',
   'Sessions': 'セッション',

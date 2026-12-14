@@ -9,7 +9,7 @@ import {
 import * as viewerPromo from '../../src/ui/viewer/constants/promo.js';
 
 describe('pro trial promo copy', () => {
-  it('presents the standard 30 Day Free Trial without hedging its duration', () => {
+  it('presents the 30-day Cloud Sync trial without hedging its duration', () => {
     expect(PRO_TRIAL_MAX_DAYS).toBe(30);
     expect(PRO_TRIAL_LABEL).toBe('Try Cloud Sync free for 30 days');
     expect(PRO_TRIAL_PITCH).toBe('Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.');

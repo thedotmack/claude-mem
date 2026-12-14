@@ -30,7 +30,7 @@ export const PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL}. No card required. $12/month 
  * proTrialUrl() instead so the escape codes stay at the presentation layer.
  *
  * `plan` is CLAUDE_MEM_PRO_PLAN. The pitch is left out once the install has a
- * plan (trial, pro or a TeamBrain seat) and kept for installs with no plan
+ * plan (trial, pro, Cloud Sync or a TeamBrain seat) and kept for installs with no plan
  * (empty or `none`), as decided on #5540.
  */
 export function proTrialLine(source: ProPromoSource, plan = ''): string {
