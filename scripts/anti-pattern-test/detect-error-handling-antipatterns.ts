@@ -289,7 +289,7 @@ function analyzeTryCatchBlock(
       file: relPath,
       line: catchStartLine,
       pattern: 'EMPTY_CATCH',
-      severity: 'CRITICAL',
+      severity: 'ISSUE',
       description: 'Empty catch block - errors are silently swallowed. User will waste hours debugging.',
       code: catchBlock.trim()
     });
