@@ -1,6 +1,7 @@
 import { feedSources } from './feed-index-query.js';
 export { feedSources } from './feed-index-query.js';
 import { libraryPromptCoversEvent } from './library-prompt-grant.js';
+import { deliveredAssetForPersonScope } from './live-feed-cause.js';
 import type { Database } from 'bun:sqlite';
 import { FEED_ROW_EVIDENCE_KINDS, type FeedEvidenceRef } from '../../shared/work-feed.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
@@ -149,12 +150,6 @@ export class WorkFeedReader {
         if (record.value.producerId)
           record.value.scopes.personIds = record.value.scopes.personIds.filter(person => !!row && !record.value.requestBindingReason && person === this.principal.readerId);
       }
-      if (record.kind==='feed-entry' && record.value.deliveryFacts?.some(f=>{
-        const asset=this.get('feed-asset',f.assetId);
-        if (asset?.kind!=='feed-asset' || !asset.value.inspection || inspectionDigest(asset.value.inspection)!==f.digest) return true;
-        const inspectedRequest = canonicalJson(asset.value.inspection.request);
-        return inspectedRequest !== canonicalJson(record.value.request) || hasNewerDelivery(this.db,inspectedRequest,asset.value);
-      })) return false;
       if (!currentDisclosure(record.value) || record.value.scopes.projectIds.some(p => this.excluded(p))) return false;
       if (record.kind === 'feed-asset' && !this.assetSourceAllowed(record)) return false;
       if (record.kind === 'feed-entry' && record.value.definitionGrants?.some(grant => {
@@ -165,7 +160,26 @@ export class WorkFeedReader {
       for (const instruction of record.value.scopes.instructionIds) {
         if (!this.get('feed-definition',instruction)) return false;
       }
-      return feedSources(record).every(ref => this.evidence(ref,false) !== null);
+      const entry = record.kind === 'feed-entry' ? record.value : undefined;
+      const deliveredAsset = entry && deliveredAssetForPersonScope(entry);
+      return feedSources(record).every(ref => {
+        if (!entry || ref.kind !== 'asset') return this.evidence(ref,false) !== null;
+        const facts = entry.deliveryFacts?.filter(f => f.assetId === ref.key);
+        const inheritsPerson = ref.key === deliveredAsset;
+        if (!facts?.length && !inheritsPerson) return this.evidence(ref,false) !== null;
+        const asset = this.get('feed-asset',ref.key);
+        if (asset?.kind !== 'feed-asset') return false;
+        if (inheritsPerson) {
+          entry.scopes.personIds = entry.scopes.personIds.filter(person => asset.value.scopes.personIds.includes(person));
+        }
+        if (!facts?.length) return true;
+        const inspection = asset.value.inspection;
+        if (!inspection) return false;
+        const digest = inspectionDigest(inspection);
+        if (facts.some(f => f.digest !== digest)) return false;
+        const request = canonicalJson(inspection.request);
+        return request === canonicalJson(entry.request) && !hasNewerDelivery(this.db,request,asset.value);
+      });
     } finally { this.checking.delete(id); }
   }
 

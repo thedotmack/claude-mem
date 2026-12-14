@@ -1,5 +1,6 @@
 import { attestedDirections } from './live-feed-owner-prompt.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { feedDigest as digest, liveFeedCausePrefix } from './live-feed-cause.js';
 import type { Database } from 'bun:sqlite';
 import { z } from 'zod';
 import type { FeedAsset, FeedEntry, FeedEvidenceRef, FeedScopes } from '../../shared/work-feed.js';
@@ -50,7 +51,6 @@ export interface LiveFeedTurn {
 }
 const active = new WeakSet<LiveFeedTurn>();
 const unchanged = () => ({changed:0, rowIds:[] as number[]});
-const digest = (v: unknown) => createHash('sha256').update(canonicalJson(v)).digest('hex');
 const uniqueRefs = (refs: FeedEvidenceRef[]) => [...new Map(refs.map(ref => [canonicalJson(ref),ref])).values()];
 const object = (value: unknown): value is Record<string,unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -124,7 +124,7 @@ function freshCause(db: Database, principal: FeedPrincipal, reader: WorkFeedRead
   }
   if (!facts.length) return null;
   const changes = digest(facts.map(f => [f.ref.kind,f.text]));
-  const cause = digest([principal.deviceId,[...receipts].sort()]) + '.' + changes;
+  const cause = liveFeedCausePrefix(principal.deviceId,receipts) + changes;
   return {facts,cause,receipts,before};
 }
 

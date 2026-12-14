@@ -141,7 +141,7 @@ function selected(db: Database, options: FeedIndexOptions, limit: number): FeedI
       if (!authorizeSelection(options,record,row.attention)) continue;
       // A changed request or account can withdraw a captured person's attribution
       // after the durable scope index selected this candidate.
-      if (record.kind==='feed-asset' && (filters.person || filters.hasScope) && !matchesFeedFilters(db,record,filters)) continue;
+      if ((filters.person || filters.hasScope === 'personIds') && !matchesFeedFilters(db,record,filters)) continue;
       if (filters.asset && !feedSources(record).some(ref => ref.kind==='asset' && ref.key===filters.asset)) continue;
       if ('rank' in row) record.rank = row.rank;
       seenRevision(db,options,record);

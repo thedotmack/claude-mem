@@ -49,12 +49,14 @@ function openReplica(deviceId: string) {
       rankSignals: () => forYouSignals(store.db, principal, reader, 100) });
   };
   const live = new LiveFeedOrigin(store.db, () => principal, () => {});
-  const submit = async (file: 'research' | 'revision', at: number, slot: string, turn: string) => {
+  const submit = async (file: 'research' | 'revision', at: number, slot: string, turn: string,
+    output?: { name:string; signal:'write'|'attachment'; agentId:string }) => {
     const bytes = readFixture(file);
     const policy = { principal: principal, share: true, capture: true, media: true };
     const payload: LibraryOutputsPayload = {
       originDeviceId: 'render-host', platformSource: 'claude', contentSessionId: 'lake', requestNativeId: 'live-claude:' + turn,
-      files: [{ name: 'storage.pdf', contentHash: digest(file), assetType: 'pdf', signal: 'attachment', declared: true,
+      ...(output && {agentId:output.agentId}),
+      files: [{ name: output?.name ?? 'storage.pdf', contentHash: digest(file), assetType: 'pdf', signal: output?.signal ?? 'attachment', declared: output?.signal !== 'write',
         sourceEventId: 'attachment-' + at, outputSlot: slot, version: file, availability: 'origin-only', occurredAtEpoch: at,
         representation: { mimeType: 'application/pdf', extension: 'pdf', recipe: 'library-qpdf-v1', sha256: digest(bytes), bytes: bytes.length } }],
     };
@@ -169,6 +171,83 @@ it('rechecks person filters against the captured request on the origin and repli
     syncRecords(origin,replica);
     check(principal.readerId,false);
     expect(replica.asset(key)?.requestBindingReason).toBe(REQUEST_BINDING_REASONS.changed);
+  } finally { origin.store.close(); replica.store.close(); }
+});
+
+it.each([
+  {signal:'attachment',name:'storage.pdf'}, {signal:'write',name:'notes.pdf'},
+] as const)('rechecks inherited $signal delivery attribution on origin and replica reads', async output => {
+  const origin = openReplica('office'), replica = openReplica('laptop');
+  try {
+    const {store, principal} = origin;
+    const ask = 'Deliver "storage.pdf" in My Work.';
+    const session = store.createSDKSession('lake','survey',ask);
+    const {id:prompt} = store.saveNativeUserPrompt('lake',session,'live-claude:first',ask,ask,
+      {createdAtEpoch:10, liveOwnerInput:true, liveOwnerId:principal.readerId});
+    const key = await origin.submit('research',20,'draft','first',{...output,agentId:'report-agent'});
+    const [delivery] = origin.feed();
+    expect(delivery.assetIds).toEqual([key]);
+    expect(!!delivery.deliveryFacts).toBe(output.signal === 'attachment');
+    // Keep a real earlier revision for journal replay as well as the current head.
+    publishSharedRecords(store.db,{deviceId:principal.deviceId,project:'__my_work__',validateValue:isSharedProjectionValue,
+      updates:[{kind:'feed-entry',key:delivery.id,value:{...delivery,headline:'Updated file details'}}]});
+    syncRecords(origin,replica);
+    const check = (readerId:string|null, attributed:boolean) => {
+      const people = attributed ? [principal.readerId] : [];
+      for (const host of [origin,replica]) {
+        const db = host.store.db;
+        const reader = new WorkFeedReader(db,{...host.principal,readerId:readerId ?? 'local-'+host.principal.deviceId});
+        const options = reader.options('feed-entry');
+        expect(reader.get('feed-asset',key)?.value.scopes.personIds).toEqual(people);
+        for (const filters of [{person:principal.readerId},{hasScope:'personIds'}] as const) {
+          expect(listFeedRecords(db,{...options,filters}).items.map(item=>item.key)).toEqual(attributed ? [delivery.id] : []);
+        }
+        const direct = reader.get('feed-entry',delivery.id);
+        expect(direct?.value).toMatchObject({headline:'Updated file details',scopes:{personIds:people,agentIds:['report-agent']}});
+        const historical = db.query<{key:string;revision:string;source_id:number},[string]>(
+          "SELECT key,revision,source_id FROM work_feed_candidates WHERE kind='feed-entry' AND key=? AND revision='1'").get(delivery.id)!;
+        const replay = reader.replay('feed-entry',{...historical,operation:'upsert'});
+        expect(replay?.value).toMatchObject({headline:delivery.headline,scopes:{personIds:people,agentIds:['report-agent']}});
+        if (output.signal === 'write') expect(replay?.value).toHaveProperty('authorId','report-agent');
+      }
+    };
+    check(principal.readerId,true);
+    check('other-owner',false);
+    check(null,false);
+    if (output.signal === 'write') {
+      // An older writer can replace the portable file with a version that
+      // predates producer IDs and the bound submitter's attribution.
+      const current = origin.asset(key)!;
+      const {producerId,requestBinding,...legacy} = current;
+      const publishAsset = (value:typeof current) => publishSharedRecords(store.db,{
+        deviceId:principal.deviceId,project:'__my_work__',validateValue:isSharedProjectionValue,
+        updates:[{kind:'feed-asset',key,value}],
+      });
+      publishAsset({...legacy,scopes:{...legacy.scopes,personIds:[]}});
+      syncRecords(origin,replica);
+      check(principal.readerId,false);
+      publishAsset(current);
+      syncRecords(origin,replica);
+      check(principal.readerId,true);
+    }
+    store.db.query("UPDATE user_prompts SET sync_rev='2' WHERE id=?").run(prompt);
+    syncRecords(origin,replica);
+    if (output.signal === 'write') check(principal.readerId,false);
+    else for (const host of [origin,replica]) expect(host.feed()).toEqual([]);
+
+    // A separate actor's update can direct the reader to precisely the same file.
+    const source = {kind:'asset' as const,key};
+    expect(authorRecordedFeedChange(store.db,principal,{
+      authorId:'editor',request:delivery.request,fresh:[delivery.request],evidence:[delivery.request,source],
+      scopes:{...delivery.scopes,personIds:['editor']},continuation:source,createdAt:30,
+      headline:'Editor reviewed the file',body:'Open the file to see the edits.',
+    }).changed).toBe(1);
+    syncRecords(origin,replica);
+    for (const host of [origin,replica]) {
+      const reader = new WorkFeedReader(host.store.db,{...host.principal,readerId:'other-owner'});
+      const page = listFeedRecords(host.store.db,{...reader.options('feed-entry'),filters:{person:'editor'}});
+      expect(page.items.map(item=>item.value)).toMatchObject([{authorId:'editor',scopes:{personIds:['editor']}}]);
+    }
   } finally { origin.store.close(); replica.store.close(); }
 });
 
