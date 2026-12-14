@@ -332,9 +332,13 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
       release();
       await until('!document.querySelector(".save-btn").disabled');
       await until(`document.activeElement.id === "${count}"`);
+      expect(await evaluate('document.querySelector(".settings-search-results") === null')).toBe(true);
+      await evaluate('document.querySelector(\'input[type="search"]\').focus()');
+      await until(`!!${result}`);
       await evaluate(`${result}.focus(); ${result}.click();`);
       await settle();
       expect(await evaluate('document.activeElement.id')).toBe(count);
+      expect(await evaluate('document.querySelector(".settings-search-results") === null')).toBe(true);
       await choose('next-session');
       await settle();
       expect(await evaluate(`!!${reset(sessionsKey)}`)).toBe(false);

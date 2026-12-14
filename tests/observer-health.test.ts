@@ -1090,6 +1090,38 @@ describe('auth warning for a verdict read from an exit', () => {
     expect(warning).toContain('credentials have been refused by codex');
     expect(warning).toContain('Restarting will NOT help here: the provider refused the credentials');
   });
+
+  it('offers npx claude-mem restart for macOS keychain lookup failures before a restart, and stops looping after a failed restart (#5250)', () => {
+    const started = 1_754_700_000_000;
+    const base = {
+      ...authState('claude_keychain_lookup_failed'),
+      lastErrorProvider: 'claude',
+      failingSinceAt: started,
+      streakStartedAt: started,
+      lastErrorAt: started + 10_000,
+      lastErrorMessage: 'claude-mem could not read your Claude Code login: macOS keychain lookup failed for service "Claude Code-credentials" (account=alice): Command failed',
+      lastErrorAction: 'If `claude auth status` says you are logged in, run `npx claude-mem restart` so the worker regains macOS keychain access. If you are logged out, run /login',
+    };
+    const beforeRestart = renderObserverHealthWarning(base, started + 60_000, started - 60_000);
+    expect(beforeRestart).toContain('could not access the macOS keychain');
+    expect(beforeRestart).toContain('npx claude-mem restart');
+    expect(beforeRestart).not.toContain('Restarting will NOT help here');
+
+    const afterUntestedRestart = renderObserverHealthWarning(base, started + 120_000, started + 30_000);
+    expect(afterUntestedRestart).toContain('already restarted');
+    expect(afterUntestedRestart).toContain('do NOT restart the worker again');
+    expect(afterUntestedRestart).not.toContain('npx claude-mem restart');
+
+    const afterFailedRestart = renderObserverHealthWarning(
+      { ...base, lastErrorAt: started + 120_000 },
+      started + 180_000,
+      started + 60_000,
+    );
+    expect(afterFailedRestart).toContain('keychain lookup is still failing');
+    expect(afterFailedRestart).toContain('do NOT restart the worker again');
+    expect(afterFailedRestart).toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(afterFailedRestart).not.toContain('npx claude-mem restart');
+  });
 });
 
 describe('describeDuration', () => {

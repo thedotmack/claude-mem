@@ -371,4 +371,12 @@ export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Si le fournisseur résume les sorties longues des outils, désactiver cette option évite l’appel supplémentaire et tronque ces sorties, ce qui fait perdre des détails.",
   "Tools excluded from recording": "Outils exclus de l’enregistrement",
   "Enter tool names separated by commas.": "Saisissez les noms des outils, séparés par des virgules.",
+  "Context size and sources": "Volume du contexte et sources",
+  "Detail and token display": "Affichage des détails et des jetons",
+  "Agent behavior and startup": "Comportement de l’agent et démarrage",
+  "Capture and AI provider": "Enregistrement et fournisseur IA",
+  "Quota fallback": "Basculement de quota",
+  "Budget and capture filters": "Budget et filtres d’enregistrement",
+  "My Work AI models": "Modèles IA de My Work",
+  "Worker and paths": "Service local et chemins",
 };

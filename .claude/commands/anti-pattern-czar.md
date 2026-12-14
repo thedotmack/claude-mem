@@ -14,11 +14,11 @@ Help the user systematically fix error handling anti-patterns detected by the au
    ```
 
 2. **Analyze the results:**
-   - Count ISSUE and APPROVED_OVERRIDE findings
-   - Prioritize ISSUE findings on critical paths first
+   - Count ISSUE and APPROVED_OVERRIDE findings (the two severity categories the detector reports)
+   - Prioritize ISSUE findings in CRITICAL_PATHS files first
    - Group similar patterns together
 
-3. **For each ISSUE:**
+3. **For each ISSUE finding:**
 
    a. **Read the problematic code** using the Read tool
 
@@ -29,7 +29,7 @@ Help the user systematically fix error handling anti-patterns detected by the au
 
    c. **Determine the right fix:**
       - **Option 1: Add proper logging** - If this is a real error that should be visible
-      - **Option 2: Add [APPROVED OVERRIDE]** - If this is expected/documented behavior
+      - **Option 2: Add an approved override** (`// [ANTI-PATTERN IGNORED]: reason`) - If this is expected/documented behavior
       - **Option 3: Remove the try-catch entirely** - If the error should propagate
       - **Option 4: Add specific error type checking** - If only certain errors should be caught
 
@@ -40,7 +40,7 @@ Help the user systematically fix error handling anti-patterns detected by the au
 4. **Work through issues methodically:**
    - Fix one at a time
    - Re-run the detector after each batch of fixes
-   - Track progress: "Fixed 3/28 critical issues"
+   - Track progress: "Fixed 3 of 28 issues"
 
 ## Guidelines for Approved Overrides
 
@@ -81,7 +81,7 @@ After each fix:
    Pattern: NO_LOGGING_IN_CATCH
    Solution: Added logger.error() with context
 
-Progress: 3/28 critical issues remaining
+Progress: 3 of 28 issues remaining
 ```
 
 After completing a batch:
@@ -105,13 +105,14 @@ Report final statistics:
 🎉 Anti-pattern cleanup complete!
 
 Before:
-  🔴 ISSUE: 151
+  ❌ ISSUES: 28
+  ⚪ APPROVED OVERRIDES: 15
 
 After:
-  🔴 ISSUE: 0
+  ❌ ISSUES: 0
   ⚪ APPROVED OVERRIDES: 15
 
 All anti-patterns resolved!
 ```
 
-Now, ask the user: "Ready to fix error handling anti-patterns? I'll start with the critical issues."
+Now, ask the user: "Ready to fix error handling anti-patterns? I'll start with the issues in CRITICAL_PATHS files."

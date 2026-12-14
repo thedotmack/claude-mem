@@ -9,6 +9,7 @@ import {
   migrateServerApiKeyScopes,
   revokeServerApiKey,
   verifyServerApiKey,
+  verifyServerApiKeyAsync,
   DEFAULT_LOCAL_API_KEY_SCOPES,
 } from '../../src/server/auth/sqlite-api-key-service.js';
 import { requireServerAuth } from '../../src/server/middleware/auth.js';
@@ -108,6 +109,18 @@ describe('server API key auth', () => {
     // Now it works.
     expect(verifyServerApiKey(db, rawKey, ['memories:read'])).not.toBeNull();
     expect(verifyServerApiKey(db, rawKey, ['memories:write'])).not.toBeNull();
+  });
+
+  it('a scopes column that is not a JSON array grants nothing, on both verify paths (#7200)', async () => {
+    const created = createServerApiKey(db, { name: 'damaged', scopes: ['memories:write'] });
+    const store = (scopes: string) => db.prepare('UPDATE api_keys SET scopes = ? WHERE id = ?').run(scopes, created.record.id);
+    for (const scopes of ['*', '"*"', 'memories:write', '"memories:write"', '{"0":"*"}', '["memories:write"']) {
+      store(scopes);
+      expect(verifyServerApiKey(db, created.rawKey, ['memories:write'])).toBeNull();
+      expect(await verifyServerApiKeyAsync(db, created.rawKey, ['memories:write'])).toBeNull();
+    }
+    store('["memories:write"]');
+    expect(verifyServerApiKey(db, created.rawKey, ['memories:write'])?.scopes).toEqual(['memories:write']);
   });
 
   it('verifies required scopes and rejects revoked keys', () => {

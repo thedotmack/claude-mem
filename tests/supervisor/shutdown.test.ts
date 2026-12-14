@@ -62,7 +62,11 @@ describe('supervisor shutdown cascade', () => {
     expect(() => readFileSync(pidFilePath, 'utf-8')).toThrow();
   });
 
-  it('terminates tracked children in reverse spawn order', async () => {
+  // On Windows the cascade tree-kills through taskkill and never sends a signal through process.kill, so this
+  // test's stub is never told to drop the fake pids; they keep answering the signal-0 liveness probe and the 5000 ms
+  // exit wait outlasts the test timeout. The reverse spawn order is therefore not covered on Windows
+  // (kill-process-tree-cross-platform.test.ts covers only killProcessTree).
+  it.skipIf(process.platform === 'win32')('terminates tracked children in reverse spawn order', async () => {
     const tempDir = makeTempDir();
     tempDirs.push(tempDir);
     mkdirSync(tempDir, { recursive: true });

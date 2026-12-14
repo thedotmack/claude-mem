@@ -110,7 +110,7 @@ export interface Request {
   /** The images its listed records link: the count and the newest four. Rides the compact overview; absent when it has none. */
   media?: WorkViewRequestMedia
   title: string | null
-  /** True when the title repeats the request's own prompts in full text (prompt-echo.ts); a shared page hides it. */
+  /** True when the title is the owner's recorded wording, or repeats the request's own prompts in full text (prompt-echo.ts); a shared page hides it. */
   titleRepeatsPrompt?: boolean
   summary: string | null
   /** Full-prompt checks for text that shared pages omit, even when the local quote is shortened. */

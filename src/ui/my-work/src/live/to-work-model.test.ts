@@ -63,13 +63,14 @@ for (const url of SNAPSHOT_FILES) {
     assert.ok(rows > 0, 'the real data has conversation rows')
   })
 
-  test(`${name}: titles come from generated records or human copy, never raw prompts`, () => {
+  test(`${name}: titles come from generated records or human copy, and recorded wording only when no copy is coming`, () => {
     for (const request of model.requests) {
       const raw = rawById.get(request.id)!
       const copy = raw.humanCopy
       const ready = !!copy && ['current', 'outdated'].includes(copy.state)
       const generated = raw.titleSource === 'request-group' || raw.titleSource === 'title-cache'
-      assert.equal(request.title, generated ? raw.title.trim() || null : ready && copy.title?.trim() ? copy.title.trim() : null)
+      const recorded = raw.title.trim() || null
+      assert.equal(request.title, generated ? recorded : ready && copy.title?.trim() ? copy.title.trim() : copy?.state === 'unavailable' ? recorded : null)
     }
   })
 
@@ -577,6 +578,21 @@ test('a cached generated title is displayed without promoting a raw prompt title
   }))
   const model = toWorkModel(snapshotWith(requests), Date.parse('2026-10-22T12:00:00Z'))
   assert.deepEqual(model.requests.map(request => request.title), ['Cards', null, null])
+})
+
+test('after a provider switch leaves no copy writer, an unnamed request shows its recorded title instead of waiting forever', () => {
+  const now = Date.parse('2026-10-22T12:00:00Z')
+  const switched = { ...syntheticRequest(), title: 'Add an export button', titleSource: 'original-human-request' as const,
+    humanCopy: { state: 'unavailable' } }
+  assert.equal(toWorkModel(snapshotWith([switched]), now).requests[0].title, 'Add an export button')
+  // The same request while a configured writer is still running keeps the "title being written" placeholder.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: { state: 'pending' } }]), now).requests[0].title, null)
+  // An explicitly off writer says "recorded wording only", so its recorded title shows too.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: { state: 'unavailable', title: '' } }]), now).requests[0].title, 'Add an export button')
+  // No copy record at all says nothing about a writer, so it keeps the placeholder as well.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: null }]), now).requests[0].title, null)
+  // With no recorded title either, there is still nothing to name.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, title: '' }]), now).requests[0].title, null)
 })
 
 test('reopening a shipped group does not display its older completion summary', () => {

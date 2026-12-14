@@ -599,6 +599,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallCopilotCliMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallCopilotCliMcpIntegration();
     }},
+    { label: 'Junie MCP server', fn: async () => {
+      const { uninstallJunieMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallJunieMcpIntegration();
+    }},
     { label: 'Warp MCP server', fn: async () => {
       const { uninstallWarpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallWarpMcpIntegration();

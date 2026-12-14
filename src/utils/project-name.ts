@@ -2,6 +2,7 @@ import path from 'path';
 import { existsSync, realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { execFileSync } from 'child_process';
+import { isAbsoluteFilesystemPath } from '../shared/project-path.js';
 import { expandHome } from '../shared/expand-home.js';
 import { GIT_PROBE_TIMEOUT_MS } from '../shared/git-probe-timeout.js';
 import { CLAUDE_CONFIG_DIR, USER_SETTINGS_PATH } from '../shared/paths.js';
@@ -433,17 +434,9 @@ export function getProjectContextWithRoot(
   };
 }
 
-const ABSOLUTE_FILESYSTEM_PATH_PATTERN = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
-const WINDOWS_DRIVE_ROOT_PATTERN = /^([A-Za-z]):/;
+export { isAbsoluteFilesystemPath };
 
-/**
- * True when `value` names an absolute filesystem path on any platform: POSIX
- * (`/...`), Windows drive (`C:\...`, `C:/...`), or UNC (`\\...`). Tested on the
- * trimmed value so caller padding cannot hide the leading separator.
- */
-export function isAbsoluteFilesystemPath(value: string): boolean {
-  return ABSOLUTE_FILESYSTEM_PATH_PATTERN.test(value.trim());
-}
+const WINDOWS_DRIVE_ROOT_PATTERN = /^([A-Za-z]):/;
 
 /**
  * Normalize an explicitly supplied project (save_memory `project` or

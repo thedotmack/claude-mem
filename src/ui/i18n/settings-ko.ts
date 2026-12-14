@@ -371,4 +371,12 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "제공업체가 긴 도구 출력을 요약하는 경우 이 옵션을 끄면 추가 호출을 건너뛰고 출력을 잘라내므로 일부 세부 정보가 사라집니다.",
   "Tools excluded from recording": "기록에서 제외할 도구",
   "Enter tool names separated by commas.": "도구 이름을 쉼표로 구분해 입력하세요.",
+  "Context size and sources": "컨텍스트 크기 및 소스",
+  "Detail and token display": "세부 정보 및 토큰 표시",
+  "Agent behavior and startup": "에이전트 동작 및 시작 표시",
+  "Capture and AI provider": "기록 및 AI 제공업체",
+  "Quota fallback": "할당량 폴백",
+  "Budget and capture filters": "예산 및 기록 필터",
+  "My Work AI models": "My Work AI 모델",
+  "Worker and paths": "워커 및 경로",
 };

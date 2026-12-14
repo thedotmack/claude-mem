@@ -92,6 +92,44 @@ describe('buildObservationPrompt', () => {
     expect(prompt).toContain('do not infer the literal value or copy the marker itself into generated memory content.');
   });
 
+  it('does not turn a delivered action into a future task in the default code summary', () => {
+    const mode = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/modes/code.json'), 'utf8')) as ModeConfig;
+    const prompt = buildSummaryPrompt({
+      id: 1,
+      memory_session_id: 'memory-session-1',
+      project: '/repo',
+      user_prompt: 'Prepare and deliver a report',
+      last_assistant_message: 'The report has been delivered. No further work is pending.',
+    }, mode);
+
+    expect(prompt).not.toContain('The session is ongoing');
+    expect(prompt).toContain('record only actions still outstanding at this checkpoint');
+    expect(prompt).toContain('leave it empty if none remain');
+    expect(prompt).toContain('<next_steps>[What recorded actions remain outstanding? Leave empty if none.]</next_steps>');
+    expect(prompt).toContain('The report has been delivered. No further work is pending.');
+  });
+
+  // Every translated code mode inherits the English summary_instruction, so a placeholder of its own that asked for
+  // planned work would contradict it. Each one's words for "leave empty": a new translation fails here until it has them.
+  const LEAVE_EMPTY: Record<string, string> = {
+    ar: 'اتركه فارغًا', bn: 'খালি রাখুন', cs: 'nechte prázdné', da: 'være tomt', de: 'Leer lassen', el: 'Αφήστε το κενό',
+    es: 'Déjalo vacío', fi: 'Jätä tyhjäksi', fr: 'Laissez vide', he: 'השאר ריק', hi: 'खाली छोड़ें', hu: 'Hagyd üresen',
+    id: 'Kosongkan', it: 'Lascia vuoto', ja: '空欄にして', ko: '비워 두세요', nl: 'Laat leeg', no: 'stå tomt',
+    pl: 'Pozostaw puste', 'pt-br': 'Deixe vazio', ro: 'Lasă gol', ru: 'Оставьте пустым', sv: 'Lämna tomt', th: 'เว้นว่างไว้',
+    tr: 'boş bırakın', uk: 'Залиште порожнім', ur: 'خالی چھوڑ دیں', vi: 'Để trống', zh: '请留空',
+  };
+  const modesFolder = join(import.meta.dir, '../../plugin/modes');
+  for (const file of readdirSync(modesFolder).filter(name => /^code--.+\.json$/.test(name))) {
+    it(`asks only for outstanding next steps in ${file}`, () => {
+      const placeholder = JSON.parse(readFileSync(join(modesFolder, file), 'utf8')).prompts?.xml_summary_next_steps_placeholder;
+      // A mode without its own placeholder inherits the one checked above.
+      if (placeholder === undefined) return;
+      const language = file.slice('code--'.length, -'.json'.length);
+      expect(LEAVE_EMPTY).toHaveProperty([language]);
+      expect(placeholder).toContain(LEAVE_EMPTY[language]);
+    });
+  }
+
   it('offers the skip sentinel, not silence, when there is nothing to summarize', () => {
     const prompt = buildSummaryPrompt({
       id: 1,
