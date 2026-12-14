@@ -43,15 +43,16 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       try {
         const reads = [];
         const sends = [];
+        let notify;
         const sendScope = 'a'.repeat(64);
         const source = { ...sampleSource, sourceKind: 'local',
           loadConversationContinuation: () => new Promise((resolve, reject) => { reads.push({ resolve, reject }); }),
-          continueConversation: async (platform, conversationSessionId, ownerMessage, send) => {
-            sends.push({ platform, conversationSessionId, ownerMessage, send });
-            throw new Error('ACKNOWLEDGEMENT_LOST');
-          },
+          continueConversation: (platform, conversationSessionId, ownerMessage, send) => new Promise((resolve, reject) => {
+            sends.push({ platform, conversationSessionId, ownerMessage, send, resolve, reject });
+            if (sends.length <= 2) reject(new Error('ACKNOWLEDGEMENT_LOST'));
+          }),
           stopConversationContinuation: () => Promise.reject(new Error('No turn runs here.')),
-          subscribeToConversationContinuations: () => () => {},
+          subscribeToConversationContinuations: (listener) => { notify = listener; return () => {}; },
         };
         const stop = useStore.getState().startWorkSource(source);
         createRoot(document.getElementById('root')).render(
@@ -102,10 +103,13 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         const send = () => document.querySelector('button[aria-keyshortcuts]');
         const sendWhileEmpty = send().dataset.variant;
         const box = document.querySelector('textarea');
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'Carry on');
-        box.dispatchEvent(new Event('input', { bubbles: true }));
+        const typeDraft = async (words) => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, words);
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          await until(() => send().getAttribute('aria-disabled') === null);
+        };
         phase = 'typed';
-        await until(() => send().getAttribute('aria-disabled') === null);
+        await typeDraft('Carry on');
         const sendWithWords = send().dataset.variant;
 
         // Neither the POST nor the first recovery read gets an answer. No automatic retry. An explicit retry
@@ -119,22 +123,47 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         await until(() => reads.length === 6);
         const { platform, conversationSessionId, ownerMessage, send: click } = sends[0];
         const reused = Boolean(click?.id) && click.scope === sendScope && sends[1].send.id === click.id;
-        const delivered = { ...snapshot, exchanges: [{
+        let delivered = { ...snapshot, exchanges: [{
           platform, conversationSessionId, ownerMessage, sendId: click.id, exchangeId: 1, state: 'replied',
           startedAtEpochMs: 1000, endedAtEpochMs: 2000, ranInFolder: '/work/example', replyText: 'Delivery confirmed',
         }] };
         reads[5].resolve(delivered);
         phase = 'confirmed';
         await until(() => box.value === '' && text().includes('Delivery confirmed') && !document.querySelector('[role="alert"]'));
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, 'Carry on');
-        box.dispatchEvent(new Event('input', { bubbles: true }));
-        await until(() => send().getAttribute('aria-disabled') === null);
+
+        // Confirm the next two deliveries via the live stream and guarded read while both POSTs are pending.
+        // Their late success and failure must leave the newest Send alone.
+        const confirmBeforePost = async (words, exchangeId) => {
+          await typeDraft(words);
+          send().click();
+          await until(() => box.readOnly);
+          const pending = sends.at(-1);
+          const notice = { platform, conversationSessionId, exchangeId, state: 'replied' };
+          const exchange = { ...delivered.exchanges[0], ...notice, ownerMessage: words, sendId: pending.send.id,
+            replyText: 'Reply ' + exchangeId };
+          notify(notice);
+          delivered = { ...delivered, exchanges: [...delivered.exchanges, exchange] };
+          reads.at(-1).resolve(delivered);
+          await until(() => !box.readOnly && box.value === '' && text().includes(exchange.replyText));
+          return { pending, exchange };
+        };
+        phase = 'confirmed-before-POST';
+        const earlier = await confirmBeforePost('Carry on', 2);
+        const newClick = sends.length === 3 && earlier.pending.send.id !== click.id;
+        const later = await confirmBeforePost('Review the changes', 3);
+        phase = 'newer-send-in-progress';
+        await typeDraft('Keep this draft');
         send().click();
-        await until(() => reads.length === 7);
-        const newClick = sends.length === 3 && sends[2].send.id !== click.id;
-        reads[6].resolve(delivered);
+        await until(() => box.readOnly);
+        earlier.pending.resolve(earlier.exchange);
+        later.pending.reject(new Error('STALE_SEND_FAILURE'));
+        // Let both promise continuations and the React render they could schedule run before checking the draft.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const newerSendPreserved = box.value === 'Keep this draft' && box.readOnly &&
+          document.querySelector('[data-reply-state="sending"]') !== null &&
+          !document.querySelector('[role="alert"]') && sends.length === 5;
         stop();
-        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, reads: reads.length }) });
+        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, reads: reads.length }) });
       } catch (error) {
         await fetch('/result', { method: 'POST', body: JSON.stringify({ error: String(error) }) });
       }
@@ -161,7 +190,8 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       sendWhileEmpty: 'outline',
       sendWithWords: 'default',
       draftKept: true, reused: true, newClick: true,
-      reads: 7,
+      newerSendPreserved: true,
+      reads: 8,
     });
   } finally {
     await chrome?.close();
