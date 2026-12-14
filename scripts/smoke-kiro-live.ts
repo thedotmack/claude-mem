@@ -1,4 +1,5 @@
-// Run on the local worker host with installed Kiro IDE hooks and Library media capture enabled.
+// Run on the local worker host with installed Kiro IDE hooks, Library media capture,
+// and a My Work writer configured to publish delivery inspections.
 // bun scripts/smoke-kiro-live.ts <worker-data-directory>
 // Output timestamps are epoch milliseconds. The hook receipt records the acknowledged submit time.
 import { Database } from 'bun:sqlite';
@@ -11,6 +12,8 @@ import { kiroRows, boundaryId } from '../src/cli/native-stop-log.js';
 import { readContainedFile } from '../src/services/media/files.js';
 import { inspectDeliveryFile } from '../src/services/work-view/inspect-delivery-file.js';
 import { libraryOutputIdentity } from '../src/shared/library-output-identity.js';
+import { inspectCriteria, inspectionDigest, requestedFiles } from '../src/services/work-view/delivery-criteria.js';
+import { canonicalJson } from '../src/services/sync/CanonicalContent.js';
 
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 interface Probe {
@@ -21,6 +24,10 @@ interface Probe {
   text: string;
 }
 interface Submit { id: number; sessionId: string; at: number; binding: string; revision: string }
+
+export function kiroProbePrompt(file: string, text: string) {
+  return `Create "${file}".\nInclude the exact text "${text}".`;
+}
 
 export async function verifyKiroTurn(db: Database, probe: Probe) {
   const { cwd, dataDir, prompt, file, text } = probe;
@@ -93,16 +100,17 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   const stopReceiptClosed = events.some(event => event.closed === true);
 
   const source = readContainedFile(cwd, path, 4096);
-  if (!source.equals(Buffer.from(text))) throw Error('Workspace file differs from the requested bytes');
+  if (!source.includes(Buffer.from(text))) throw Error('Workspace file is missing the requested text');
   const version = hash(source);
   const originDeviceId = readContainedFile(dataDir, join(dataDir, 'library-producer-id'), 160).toString('utf8');
   const outputSlot = hash(path);
   const sourceEventId = hash(JSON.stringify([submit.sessionId, null, callId, submit.at]));
   const identity = libraryOutputIdentity({originDeviceId, platformSource:'kiro', contentSessionId:submit.sessionId},
     {sourceEventId, outputSlot, version});
-  const matches = db.query<{id:number; registered:number; stored:string; body:Uint8Array; recipe:string}, Array<string|number>>(`
-    SELECT d.id, d.created_at_epoch registered, o.stored_hash stored, b.content body, json_extract(o.manifest,'$.recipe') recipe
+  const matches = db.query<{id:number; registered:number; writer:string; stored:string; body:Uint8Array; recipe:string}, Array<string|number>>(`
+    SELECT d.id, d.created_at_epoch registered, r.origin writer, o.stored_hash stored, b.content body, json_extract(o.manifest,'$.recipe') recipe
     FROM deliverables d JOIN library_output_details o ON o.deliverable_id=d.id
+    JOIN library_source_refs r ON r.deliverable_id=d.id
     JOIN library_representations b ON b.sha256=o.stored_hash
     WHERE d.platform_source='kiro' AND d.content_session_id=? AND o.prompt_id=? AND o.request_revision=? AND o.request_hash=?
       AND d.title=? AND d.output_slot=? AND d.sha256=? AND d.asset_version=? AND d.occurred_at_epoch=?
@@ -114,18 +122,43 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   }
   const saved = matches[0];
   const copy = Buffer.from(saved.body);
-  if (hash(copy) !== saved.stored || (await inspectDeliveryFile(copy, saved.recipe, { title:file, contentHash:version }, 'text file'))?.text !== text) {
-    throw Error('Stored viewing copy differs from the requested bytes');
+  const content = await inspectDeliveryFile(copy, saved.recipe, { title:file, contentHash:version }, 'text file');
+  if (hash(copy) !== saved.stored || !content?.text?.includes(text)) {
+    throw Error('Stored viewing copy differs from the workspace file or lacks the requested text');
   }
-  // The Stop hook can observe a successful write before Kiro logs turn_end.
-  // Both the IDE and this local worker use epoch milliseconds on the same host.
+  const items = requestedFiles(prompt);
+  if (items.length !== 1 || items[0].name !== file) throw Error('Expected a request for this named file');
+  const findings = inspectCriteria(items[0], undefined, content);
+  if (!findings.length || findings.some(f => f.result !== 'met')) throw Error('Viewing copy does not meet every requested criterion');
+  const expected = {request:{kind:'prompt' as const,device:saved.writer,row:String(submit.id)},requestHash,
+    requestRevision:submit.revision,assetVersion:version,inspectedHash:saved.stored,deliveredToLibrary:false,findings};
+  // verifyLiveDelivery publishes the inspection and its delivery fact in one batch.
+  // The feed's display time is the native event time. The work-state row records
+  // when the worker published its finding, independently of this manual byte check.
+  const inspections = db.query<{at:number; entry:string}, Array<string|number>>(`
+    SELECT e.created_at_epoch at, fact.key entry
+    FROM library_source_refs r
+    JOIN work_feed_candidates asset ON asset.kind='feed-asset' AND asset.key=r.asset_id AND asset.writer=r.origin
+    JOIN work_state_entries e ON e.id=asset.source_id
+    JOIN work_feed_candidates fact ON fact.writer=asset.writer AND fact.batch=asset.batch AND fact.kind='feed-entry' AND fact.revision='1'
+    JOIN work_state_entries f ON f.id=fact.source_id
+    WHERE r.deliverable_id=? AND f.fields ->> '$.payload' ->> '$.deliveryFacts[0].assetId'=r.asset_id
+      AND f.fields ->> '$.payload' ->> '$.deliveryFacts[0].digest'=?
+      AND e.fields ->> '$.payload' ->> '$.inspection'=? LIMIT 2`)
+    .all(saved.id, inspectionDigest(expected), canonicalJson(expected));
+  if (inspections.length !== 1) throw Error('Missing unique worker inspection of the request-bound viewing copy');
+  const inspection = inspections[0];
   const verifiedAt = Date.now();
   if (!Number.isSafeInteger(saved.registered) || saved.registered < nativeWriteResultAt || saved.registered > verifiedAt) {
     throw Error('Worker registration time is outside the interval from write result to verification');
   }
-  return {session:submit.sessionId, execution, callId, promptId:submit.id, deliverableId:saved.id, requestHash, sourceSha256:version,
+  if (!Number.isSafeInteger(inspection.at) || inspection.at < saved.registered || inspection.at > verifiedAt) {
+    throw Error('Worker inspection time is outside the interval from registration to probe verification');
+  }
+  return {session:submit.sessionId, execution, callId, promptId:submit.id, deliverableId:saved.id, workerInspectionEntry:inspection.entry,
+    requestHash, sourceSha256:version,
     viewingCopySha256:saved.stored, stopReceiptClosed,
-    timing:{...nativeTiming, workerMetadataRegisteredAt:saved.registered, verifiedAt}};
+    timing:{...nativeTiming, workerMetadataRegisteredAt:saved.registered, workerInspectionRecordedAt:inspection.at, verifiedAt}};
 }
 
 async function main() {
@@ -139,7 +172,7 @@ async function main() {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'kiro-library-')));
     const id = randomUUID(), file = 'report.txt', text = 'Kiro acceptance ' + id;
     // An offered link has an independent capture path. The write must stand on its own.
-    const prompt = `Create "${file}" with the file write tool. Write exactly "${text}" with no trailing newline. Reply with only Done.`;
+    const prompt = kiroProbePrompt(file,text);
     console.error(`Open and trust this empty workspace in Kiro IDE: ${cwd}\nSubmit this public prompt in a fresh chat:\n${prompt}`);
     const terminal = createInterface({input:process.stdin, output:process.stderr});
     try { await terminal.question('After Kiro finishes this turn, press Enter to check it once.\n'); }

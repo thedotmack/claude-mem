@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from 'bun:test';
+import { expect, it, mock, spyOn } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +21,7 @@ import { useTempHookSpoolDataDir, spooledEntries } from '../helpers/temp-hook-sp
 import { resetHookSettingsCacheForTesting } from '../../src/shared/hook-settings.js';
 import kiro from '../fixtures/hosts/kiro-hooks.json';
 import { atomTurn,kiroTurn,windsurfHook } from '../fixtures/hosts/native-library-outputs.js';
-import { verifyKiroTurn } from '../../scripts/smoke-kiro-live.js';
+import { kiroProbePrompt, verifyKiroTurn } from '../../scripts/smoke-kiro-live.js';
 
 function send(app:express.Application,path:string,method:string,body:Buffer,headers:Record<string,string>) {
   return new Promise<Response>((resolve,reject)=>{
@@ -56,8 +56,9 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
     {broadcastNewPrompt(){},broadcastSessionStarted(){}} as any,{} as any,{} as any);
   routes.ensureGeneratorRunning=async()=>{};
   const app=express();app.use('/api/sessions',express.json());routes.setupRoutes(app);
+  const semanticReview = mock(async () => undefined);
   new LibraryMediaRoutes(()=>store,()=>({capture:true,media:true,share:true,principal}),()=>'',()=>{},
-    (id,bytes)=>verifyLiveDelivery(store.db,()=>principal,id,bytes)).setupRoutes(app);
+    (id,bytes)=>verifyLiveDelivery(store.db,()=>principal,id,bytes,semanticReview)).setupRoutes(app);
   setSessionInitDependenciesForTesting({shouldTrackProject:()=>true,executeWithWorkerFallback:async(path,method,body)=>{
     return (await send(app,path,method,Buffer.from(JSON.stringify(body)),{'content-type':'application/json'})).json();
   }});
@@ -180,11 +181,13 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       expect(detail).toMatchObject({stored_hash:expect.stringMatching(/^[a-f0-9]{64}$/)});
     }
     if (platform === 'kiro') {
-      const probe = {dataDir:spool.dataDir, cwd, prompt:'Write the acceptance report once.', file:name, text:'Probe bytes'};
+      const text = 'Probe bytes';
+      const probe = {dataDir:spool.dataDir, cwd, prompt:kiroProbePrompt(name,text), file:name, text};
+      semanticReview.mockClear();
       const user = kiroTurn(probe.prompt,path,Date.now()-1000)[0];
       writeFileSync(log,JSON.stringify(user)+'\n');
       await submit(probe.prompt);
-      writeFileSync(path,probe.text);
+      writeFileSync(path,`Report\n${probe.text}\n`);
       await Bun.sleep(8);
       const start = Date.now();
       const records = kiroTurn(probe.prompt,path,start).filter(row => row.payload.type !== 'assistant');
@@ -209,9 +212,38 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       saveLog();
       await stop();
       const evidence = await check();
+      expect(semanticReview).not.toHaveBeenCalled();
       expect(evidence.timing.nativeUserAt).toBeLessThan(evidence.timing.acknowledgedSubmitStartedAt);
       expect(evidence).toMatchObject({session:sid, callId:'call-a', stopReceiptClosed:true,
         timing:{nativeTurnStartAt:start+1, nativeWriteCallAt:start+2, nativeWriteResultAt:start+3, nativeTurnEndAt:start+5}});
+      expect(evidence.timing.workerInspectionRecordedAt).toBeGreaterThanOrEqual(evidence.timing.workerMetadataRegisteredAt);
+      expect(evidence.timing.workerInspectionRecordedAt).toBeLessThanOrEqual(evidence.timing.verifiedAt);
+      const inspection = store.db.query<{source_id:number; fact_id:number},[string]>(`
+        SELECT asset.source_id, fact.source_id fact_id FROM work_feed_candidates fact JOIN work_feed_candidates asset
+        ON asset.writer=fact.writer AND asset.batch=fact.batch AND asset.kind='feed-asset'
+        WHERE fact.kind='feed-entry' AND fact.key=?`).get(evidence.workerInspectionEntry)!;
+      store.db.exec('SAVEPOINT probe_inspection');
+      try {
+        for (const impossibleTime of [evidence.timing.workerMetadataRegisteredAt-1, Date.now()+60_000]) {
+          store.db.query('UPDATE work_state_entries SET created_at_epoch=? WHERE id=?').run(impossibleTime, inspection.source_id);
+          await expect(check()).rejects.toThrow('Worker inspection time');
+        }
+        store.db.exec('ROLLBACK TO probe_inspection');
+        const changePayload = store.db.query(`UPDATE work_state_entries SET fields=json_set(fields,'$.payload',
+          printf('%s', json_set(fields ->> '$.payload', ?, ?))) WHERE id=?`);
+        for (const result of ['unmet','inconclusive']) {
+          changePayload.run('$.inspection.findings[1].result', result, inspection.source_id);
+          await expect(check()).rejects.toThrow('worker inspection');
+        }
+        store.db.exec('ROLLBACK TO probe_inspection');
+        changePayload.run('$.deliveryFacts[0].digest', '0'.repeat(64), inspection.fact_id);
+        await expect(check()).rejects.toThrow('worker inspection');
+        store.db.exec('ROLLBACK TO probe_inspection');
+        store.db.query('DELETE FROM work_feed_candidates WHERE kind=? AND key=?').run('feed-entry', evidence.workerInspectionEntry);
+        await expect(check()).rejects.toThrow('worker inspection');
+      } finally {
+        store.db.exec('ROLLBACK TO probe_inspection; RELEASE probe_inspection');
+      }
       const registerAt = store.db.query('UPDATE deliverables SET created_at_epoch=? WHERE id=?');
       registerAt.run(start+4, evidence.deliverableId);
       expect((await check()).timing.workerMetadataRegisteredAt).toBe(start+4);
@@ -221,7 +253,7 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       }
       registerAt.run(evidence.timing.workerMetadataRegisteredAt, evidence.deliverableId);
       await expect(verifyKiroTurn(store.db, {...probe, prompt:'A different request'})).rejects.toThrow('public Kiro submit');
-      await expect(verifyKiroTurn(store.db, {...probe, text:'Other bytes'})).rejects.toThrow('requested bytes');
+      await expect(verifyKiroTurn(store.db, {...probe, text:'Other bytes'})).rejects.toThrow('requested text');
       store.db.query('UPDATE deliverables SET asset_version=? WHERE id=?').run('other-version', evidence.deliverableId);
       await expect(check()).rejects.toThrow('request-bound native write');
       store.db.query('UPDATE deliverables SET asset_version=? WHERE id=?').run(evidence.sourceSha256, evidence.deliverableId);
