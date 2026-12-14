@@ -12,10 +12,11 @@ const DEVICE = 'fixture-native';
 describe('selected historical recovery', () => {
   let db: Database; let store: SessionStore; let sync: CloudSync; let recovery: SyncRecovery;
   let pages: any[][]; let reject = false; let onPush: (() => Promise<void>) | null; let nextTitle = 0;
-  let supportedKinds: string[]; let statusCalls: number;
+  let supportedKinds: string[]; let statusCalls: number; let requests: {url:string;body:any}[]; let guardReject: boolean;
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith('/status')) { statusCalls++; return Response.json({ protocol_version: 2, epoch: '1', head_seq: '0', projected_seq: '0', content_kinds: supportedKinds }); }
-    const { ops } = JSON.parse(String(init?.body)); pages.push(ops);
+    const body = JSON.parse(String(init?.body)); const { ops } = body; pages.push(ops); requests.push({url:String(input),body});
+    if(guardReject && String(input).endsWith('/history/ops')) return Response.json({error:'invalid_ops: ops[0] history_identity_present'}, {status:400});
     await onPush?.();
     if (reject) return new Response('retry', { status: 503 });
     const acked = ops.map((op: any, index: number) => { const body = JSON.parse(op.body); return { id: body.id, kind: body.kind, origin_local_id: body.origin_local_id, entity_rev: body.entity_rev, operation_sha256: op.operation_sha256, seq: String(index + 1) }; });
@@ -26,7 +27,7 @@ describe('selected historical recovery', () => {
       { fetchImpl, contentBatchSize: 2, backoffInitialMs: 600000, backoffMaxMs: 600000 });
   }
   beforeEach(() => {
-    db = new Database(':memory:'); store = new SessionStore(db); pages = []; reject = false; onPush = null; nextTitle = 0;
+    db = new Database(':memory:'); store = new SessionStore(db); pages = []; requests = []; guardReject=false; reject = false; onPush = null; nextTitle = 0;
     supportedKinds = ['observation', 'summary', 'prompt', 'work_state']; statusCalls = 0;
     db.prepare("INSERT INTO sync_state(k,v) VALUES ('epoch','1')").run();
     db.prepare("INSERT INTO sdk_sessions(content_session_id,memory_session_id,project,started_at,started_at_epoch,status) VALUES ('content','memory','test','2026-07-01T00:00:00Z',?,'active')").run(NOW);
@@ -48,6 +49,40 @@ describe('selected historical recovery', () => {
   }
   function resume(id: string) { recovery.transition(id, 'resume', '1'); }
   function state(id: string) { return recovery.get(id) as any; }
+  function exact(ids:string[]) {
+    const scope={...SCOPE,maxItems:ids.length,missingOnlyIds:ids};
+    const preview=recovery.preview(scope);
+    return recovery.create({scope,previewToken:preview.previewToken});
+  }
+  it('routes only explicitly selected stamped identities through the epoch-guarded endpoint', async()=>{
+    const first=historical(), second=historical();
+    db.prepare("DELETE FROM sync_launch_exclusions WHERE origin_local_id=?").run(first);
+    const job=exact([first]); resume(job.id); await sync.flush();
+    expect(requests.length).toBe(1);
+    expect(requests[0].url.endsWith('/history/ops')).toBe(true);
+    expect(requests[0].body.expected_epoch).toBe('1');
+    expect(requests[0].body.ops.map((o:any)=>JSON.parse(o.body).origin_local_id)).toEqual([first]);
+    expect(state(job.id).items[0].status).toBe('acknowledged');
+    expect(second).not.toBe(first);
+  });
+  it('holds exact guarded bytes across transport failure and restart',async()=>{
+    const id=historical();const job=exact([id]);resume(job.id);
+    reject=true;await sync.flush();
+    const saved=requests[0];
+    expect(saved.url.endsWith('/history/ops')).toBe(true);
+    sync.stop();sync=makeSync();recovery=sync.recovery;
+    reject=false;await sync.flush();
+    expect(requests[1]).toEqual(saved);
+    expect(state(job.id).items[0].status).toBe('acknowledged');
+  });
+  it('a server guard refusal never erases the native memory or falls back to normal push',async()=>{
+    const id=historical();const job=exact([id]);resume(job.id);
+    guardReject=true;await sync.flush();
+    expect(requests.length).toBe(1);
+    expect(requests[0].url.endsWith('/history/ops')).toBe(true);
+    expect(state(job.id).items[0].status).toBe('failed');
+    expect(db.prepare('SELECT synced_at FROM observations WHERE id=?').get(id)).toEqual({synced_at:NOW});
+  });
   it('recovers selected authored version-like lists without enabling shared work writes', async () => {
     const id = historicalWorkState('__my_work_v1draft:notes');
     historicalWorkState('__my_work_v12:request');

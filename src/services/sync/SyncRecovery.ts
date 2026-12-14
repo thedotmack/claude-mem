@@ -8,13 +8,14 @@ import { sharedWorkListSql } from '../work-view/shared-records.mjs';
 const TABLES: Record<ContentKind, string> = { observation: 'observations', summary: 'session_summaries', prompt: 'user_prompts', work_state: 'work_state_entries' };
 export const RECOVERY_MAX_ITEMS = 1000;
 export const RECOVERY_MAX_ACTIVE_JOBS = 100;
-export interface RecoveryScope { project: string; from: string; to: string; kinds: ContentKind[]; maxItems?: number }
-export interface RecoveryItem { kind: ContentKind; originLocalId: string; entityId: string; revision: string; operationSha256: string; bytes: number }
-export interface RecoveryPreview { scope: Required<RecoveryScope>; deviceId: string; epoch: string | null; previewToken: string; count: number; estimatedBytes: number; items: RecoveryItem[]; ownership: 'native'; coverage: 'selected_history' }
+export interface RecoveryScope { project: string; from: string; to: string; kinds: ContentKind[]; maxItems?: number; missingOnlyIds?: string[] }
+type NormalizedRecoveryScope = Required<Omit<RecoveryScope, 'missingOnlyIds'>> & Pick<RecoveryScope, 'missingOnlyIds'>;
+export interface RecoveryItem { kind: ContentKind; originLocalId: string; entityId: string; revision: string; operationSha256: string; bytes: number; historyEpoch?: string }
+export interface RecoveryPreview { scope: NormalizedRecoveryScope; deviceId: string; epoch: string | null; previewToken: string; count: number; estimatedBytes: number; items: RecoveryItem[]; ownership: 'native'; coverage: 'selected_history' }
 export interface RecoverySource { snapshotNative(kind: ContentKind, id: string): { revision: string; operation: CanonicalWireOp } | null; flags(): SyncQueueFlags }
 export type RecoveryJobState = 'paused' | 'running' | 'cancelled' | 'complete';
 export type RecoveryItemState = 'selected' | 'queued' | 'acknowledged' | 'superseded' | 'deleted' | 'failed';
-export interface RecoveryJob { id: string; preview_token: string; device_id: string; epoch: string | null; status: RecoveryJobState; pause_reason: string | null; created_at_epoch: number; updated_at_epoch: number; scope: Required<RecoveryScope>; items: unknown[] }
+export interface RecoveryJob { id: string; preview_token: string; device_id: string; epoch: string | null; status: RecoveryJobState; pause_reason: string | null; created_at_epoch: number; updated_at_epoch: number; scope: NormalizedRecoveryScope; items: unknown[] }
 export class RecoveryError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
 }
@@ -81,6 +82,7 @@ export class SyncRecovery {
       const flags = this.source.flags();
       const accountSql = workspaceAccountSql(this.db, flags.workspaceAccount);
       if (!this.deviceId) throw new RecoveryError('not_configured', 'Recovery requires a configured origin device');
+      if (scope.missingOnlyIds && !this.epoch()) throw new RecoveryError('history_epoch_required', 'Establish the current cloud epoch first');
       const items: RecoveryItem[] = [];
       for (const kind of scope.kinds) {
         if (kind === 'work_state' && !flags.workStateSupported) throw new RecoveryError('unsupported_kind', 'Work-state capability is unavailable');
@@ -88,14 +90,27 @@ export class SyncRecovery {
         const from = kind === 'prompt' ? `${table} t LEFT JOIN sdk_sessions s ON t.session_db_id = s.id` : `${table} t`;
         const project = kind === 'prompt' ? "COALESCE(s.project, 'unknown')" : "COALESCE(t.project, 'unknown')";
         const held = kind === 'work_state' && !flags.sharedWorkWritesEnabled ? `AND NOT ${sharedWorkListSql('t.list_name')}` : '';
-        const candidates = this.db.prepare(`SELECT CAST(t.id AS TEXT) AS id FROM ${from}
+        // Exact, reviewed recovery may cover a historically stamped row even
+        // when its original exclusion ledger is incomplete. Native ownership,
+        // scope, privacy and positive historical stamp still apply.
+        const candidates = (scope.missingOnlyIds
+          ? this.db.prepare(`SELECT CAST(t.id AS TEXT) AS id FROM ${from}
+              WHERE t.origin_device_id IS NULL AND ${project} = ? AND t.created_at_epoch >= ? AND t.created_at_epoch < ?
+                AND t.synced_at > 0 ${held}
+                ${kind === 'prompt' ? `AND ${syncablePromptSql('t.native_prompt_id', accountSql)}` : ''}
+                AND t.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))
+              ORDER BY t.id LIMIT ?`).all(scope.project, Date.parse(scope.from), Date.parse(scope.to), JSON.stringify(scope.missingOnlyIds), scope.maxItems + 1)
+          : this.db.prepare(`SELECT CAST(t.id AS TEXT) AS id FROM ${from}
           JOIN sync_launch_exclusions e ON e.kind = ? AND e.origin_local_id = CAST(t.id AS TEXT)
           WHERE t.origin_device_id IS NULL AND ${project} = ? AND t.created_at_epoch >= ? AND t.created_at_epoch < ?
           AND (t.synced_at IS NULL OR t.synced_at >= 0) ${held}
           ${kind === 'prompt' ? `AND ${syncablePromptSql('t.native_prompt_id', accountSql)}` : ''}
           AND (length(CAST(t.sync_rev AS TEXT)) < length(e.through_rev)
           OR (length(CAST(t.sync_rev AS TEXT)) = length(e.through_rev) AND CAST(t.sync_rev AS TEXT) <= e.through_rev))
-          ORDER BY t.id LIMIT ?`).all(kind, scope.project, Date.parse(scope.from), Date.parse(scope.to), scope.maxItems - items.length + 1) as { id: string }[];
+          ORDER BY t.id LIMIT ?`).all(kind, scope.project, Date.parse(scope.from), Date.parse(scope.to), scope.maxItems - items.length + 1)) as { id: string }[];
+        if (scope.missingOnlyIds && candidates.length !== scope.missingOnlyIds.length) {
+          throw new RecoveryError('stale_preview', 'Reviewed historical members changed or are not eligible');
+        }
         if (items.length + candidates.length > scope.maxItems) throw new RecoveryError('selection_too_large', `Recovery selection exceeds ${scope.maxItems} items; narrow project/date/type scope`);
         for (const { id } of candidates) {
           let snapshot: ReturnType<RecoverySource['snapshotNative']>;
@@ -183,6 +198,9 @@ export class SyncRecovery {
       }
       const epoch = this.epoch();
       if (action === 'resume' && expectedEpoch !== epoch) throw new Error('Recovery epoch changed; inspect and resume with the current epoch');
+      if (action === 'resume' && job.scope.missingOnlyIds && job.epoch !== epoch) {
+        throw new RecoveryError('history_reaudit_required', 'History proof belongs to an older epoch; audit again');
+      }
       if (action === 'resume') {
         // Each receipt owns its epoch. A control transition must never erase
         // that proof or let a previously rewritten job epoch hide stale items.
@@ -202,7 +220,7 @@ export class SyncRecovery {
     if (!this.available) return [];
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid recovery page limit');
     return this.db.transaction(() => {
-      const jobs = this.db.prepare("SELECT id, epoch FROM sync_recovery_jobs WHERE device_id = ? AND status = 'running' ORDER BY created_at_epoch LIMIT ?").all(this.deviceId, RECOVERY_MAX_ACTIVE_JOBS) as { id: string; epoch: string | null }[];
+      const jobs = this.db.prepare("SELECT id, epoch, scope_json FROM sync_recovery_jobs WHERE device_id = ? AND status = 'running' ORDER BY created_at_epoch LIMIT ?").all(this.deviceId, RECOVERY_MAX_ACTIVE_JOBS) as { id: string; epoch: string | null; scope_json: string }[];
       const selections: RecoveryItem[] = [];
       const flags = this.source.flags();
       this.itemsSettledByLastPage = 0;
@@ -210,6 +228,8 @@ export class SyncRecovery {
         if (job.epoch !== this.epoch()) {
           this.db.prepare("UPDATE sync_recovery_jobs SET status = 'paused', pause_reason = 'epoch_changed', updated_at_epoch = ? WHERE id = ?").run(Date.now(), job.id); continue;
         }
+        const missingOnly = Boolean((JSON.parse(job.scope_json) as RecoveryScope).missingOnlyIds);
+        if (missingOnly && !job.epoch) continue;
         const rows = this.db.prepare(`SELECT i.* FROM sync_recovery_items i WHERE i.job_id = ? AND i.status = 'selected'
           AND (? = 1 OR i.kind != 'work_state')
           AND (? = 1 OR NOT EXISTS (SELECT 1 FROM work_state_entries w WHERE i.kind = 'work_state'
@@ -223,7 +243,7 @@ export class SyncRecovery {
           if (snapshot.revision !== row.selected_rev || snapshot.operation.operation_sha256 !== row.selected_sha256) {
             this.finishItem(row, 'superseded', 'native_revision_changed'); this.itemsSettledByLastPage++; continue;
           }
-          selections.push({ kind: row.kind, originLocalId: row.origin_local_id, entityId: row.entity_id, revision: row.selected_rev, operationSha256: row.selected_sha256, bytes: row.estimated_bytes });
+          selections.push({ kind: row.kind, originLocalId: row.origin_local_id, entityId: row.entity_id, revision: row.selected_rev, operationSha256: row.selected_sha256, bytes: row.estimated_bytes, ...(missingOnly ? { historyEpoch: job.epoch! } : {}) });
         }
         this.completeIfFinished(job.id);
         if (selections.length >= limit) break;
@@ -301,7 +321,7 @@ export class SyncRecovery {
 
 interface StoredItem { job_id: string; kind: ContentKind; origin_local_id: string; entity_id: string; selected_rev: string; selected_sha256: string; estimated_bytes: number; queued_epoch: string | null }
 
-function normalizeScope(input: RecoveryScope): Required<RecoveryScope> {
+function normalizeScope(input: RecoveryScope): NormalizedRecoveryScope {
   if (!input || typeof input.project !== 'string' || !input.project.trim() || input.project.length > 512) throw new Error('An explicit project is required');
   if (typeof input.from !== 'string' || typeof input.to !== 'string') throw new RecoveryError('invalid_scope', 'Explicit string dates are required', 400);
   const from = Date.parse(input.from); const to = Date.parse(input.to);
@@ -309,5 +329,15 @@ function normalizeScope(input: RecoveryScope): Required<RecoveryScope> {
   if (!Array.isArray(input.kinds) || !input.kinds.length || input.kinds.some(kind => !Object.hasOwn(TABLES, kind))) throw new Error('Explicit valid content kinds are required');
   const maxItems = input.maxItems ?? RECOVERY_MAX_ITEMS;
   if (!Number.isSafeInteger(maxItems) || maxItems < 1 || maxItems > RECOVERY_MAX_ITEMS) throw new Error(`maxItems must be 1..${RECOVERY_MAX_ITEMS}`);
-  return { project: input.project, from: new Date(from).toISOString(), to: new Date(to).toISOString(), kinds: [...new Set(input.kinds)].sort(), maxItems };
+  let missingOnlyIds: string[] | undefined;
+  if (input.missingOnlyIds !== undefined) {
+    if (input.kinds.length !== 1 || !Array.isArray(input.missingOnlyIds) || !input.missingOnlyIds.length
+      || input.missingOnlyIds.length > maxItems || new Set(input.missingOnlyIds).size !== input.missingOnlyIds.length
+      || input.missingOnlyIds.some(id => typeof id !== 'string' || !/^[1-9][0-9]{0,15}$/.test(id) || BigInt(id) > BigInt(Number.MAX_SAFE_INTEGER))) {
+      throw new RecoveryError('invalid_scope', 'Exact historical recovery needs one kind and bounded distinct native IDs', 400);
+    }
+    missingOnlyIds = [...input.missingOnlyIds].sort((a,b) => Number(a)-Number(b));
+  }
+  return { project: input.project, from: new Date(from).toISOString(), to: new Date(to).toISOString(), kinds: [...new Set(input.kinds)].sort(), maxItems,
+    ...(missingOnlyIds ? { missingOnlyIds } : {}) };
 }

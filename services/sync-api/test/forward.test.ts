@@ -52,7 +52,7 @@ beforeAll(() => {
 					},
 				});
 			}
-			if (url.pathname.endsWith("/v1/sync/ops")) {
+			if (url.pathname.endsWith("/v1/sync/ops") || url.pathname.endsWith("/v1/sync/history/ops")) {
 				return new Response(JSON.stringify({ error: "sync_hub_busy", retryable: true }), {
 					status: 503,
 					headers: { "Content-Type": "application/json", "Retry-After": "7", "X-Sync-Mode": "poll" },
@@ -230,6 +230,33 @@ describe("forward mode: proxy", () => {
 		const seen = capturedUpstreamRequests[0];
 		expect(seen.headers.get("Content-Encoding")).toBe("gzip");
 		expect(seen.bodySha256).toBe(new Bun.CryptoHasher("sha256").update(plain).digest("hex"));
+	});
+
+	it("gzips history pushes, preserves the request identity, and leaves history checks uncompressed", async () => {
+		capturedUpstreamRequests = [];
+		const push = JSON.stringify({ protocol_version: 2, expected_epoch: "17", ops: [] });
+		const headers = { "Content-Type": "application/json", Authorization: "Bearer t", "X-Device-Id": "d" };
+		const res = await fetch(`${proxy.url}/v1/sync/history/ops`, { method: "POST", headers, body: push });
+		expect(res.status).toBe(503);
+		expect(capturedUpstreamRequests[0].pathname).toBe(`${FUNCTION_PATH_PREFIX}/v1/sync/history/ops`);
+		expect(capturedUpstreamRequests[0].headers.get("Content-Encoding")).toBe("gzip");
+		expect(capturedUpstreamRequests[0].headers.get("Authorization")).toBe("Bearer t");
+		expect(capturedUpstreamRequests[0].bodySha256).toBe(new Bun.CryptoHasher("sha256").update(push).digest("hex"));
+		const check = JSON.stringify({ expected_epoch: "17", items: [] });
+		await fetch(`${proxy.url}/v1/sync/history/check`, { method: "POST", headers, body: check });
+		expect(capturedUpstreamRequests[1].pathname).toBe(`${FUNCTION_PATH_PREFIX}/v1/sync/history/check`);
+		expect(capturedUpstreamRequests[1].headers.get("Content-Encoding")).toBeNull();
+		expect(capturedUpstreamRequests[1].bodySha256).toBe(new Bun.CryptoHasher("sha256").update(check).digest("hex"));
+	});
+
+	it("rejects oversized history pushes before forwarding", async () => {
+		const before = capturedUpstreamRequests.length;
+		const res = await fetch(`${proxy.url}/v1/sync/history/ops`, {
+			method: "POST", body: "a".repeat(8_000_001),
+			headers: { "Content-Type": "application/json" },
+		});
+		expect(res.status).toBe(413);
+		expect(capturedUpstreamRequests.length).toBe(before);
 	});
 
 	it("answers the legacy WebSocket route with 410 websocket_retired", async () => {
