@@ -10,12 +10,12 @@ it('follows same-size replacements whose file IDs differ beyond Number precision
   mkdirSync(join(home, '.claude-mem', 'logs'), { recursive: true });
   writeFileSync(log, 'old line 1\n');
   const preload = join(home, 'large-file-ids.cjs');
-  // Keep native reads, descriptors, polling and rename/recreate. Normalize
+  // Keep native reads, descriptors, native directory events and rename/recreate. Normalize
   // only the file ID into the 64-bit range used by filesystems such as NTFS:
   // distinct adjacent IDs there can become the same JavaScript Number.
   writeFileSync(preload, `
     const fs = require('fs');
-    const nativeStat = fs.fstatSync, nativeWatch = fs.watchFile;
+    const nativeStat = fs.fstatSync, nativeWatch = fs.watch;
     const ids = new Map();
     function withFileId(stats, bigint) {
       const key = String(stats.dev) + ':' + String(stats.ino);
@@ -33,10 +33,12 @@ it('follows same-size replacements whose file IDs differ beyond Number precision
       if (++statCount === 2) process.stderr.write('INITIAL_DRAIN_READY\\n');
       return output;
     };
-    fs.watchFile = function(path, options, listener) {
-      return nativeWatch(path, { ...options, bigint: true }, (current, previous) => {
-        listener(withFileId(current, !!options?.bigint), withFileId(previous, !!options?.bigint));
-        if (current.ino !== previous.ino) process.stderr.write('ROTATION_POLL\\n');
+    fs.watchFile = () => { throw Error('Unexpected polling'); };
+    fs.watch = function(path, options, listener) {
+      if (typeof options === 'function') { listener = options; options = {}; }
+      return nativeWatch(path, options, (event, name) => {
+        listener(event, name);
+        process.stderr.write('NATIVE_EVENT\\n');
       });
     };
   `);
@@ -60,7 +62,7 @@ it('follows same-size replacements whose file IDs differ beyond Number precision
     await wait(() => output === 'old line 1\n' && trace.includes('INITIAL_DRAIN_READY'), 'initial tail');
     renameSync(log, `${log}.1`);
     writeFileSync(log, 'new line A\n');
-    await wait(() => trace.includes('ROTATION_POLL'), 'native rotation event');
+    await wait(() => trace.includes('NATIVE_EVENT'), 'native rotation event');
     await wait(() => output.includes('new line A\n'), 'replacement bytes');
     appendFileSync(log, 'appended €\n');
     await wait(() => output.includes('appended €\n'), 'replacement append');

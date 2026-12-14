@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
-const { closeSync, fstatSync, openSync, readSync, watchFile, unwatchFile } = require('fs');
+const { closeSync, fstatSync, openSync, readSync, watch } = require('fs');
 const path = require('path');
 const { resolveDataDir } = require('./resolve-data-dir.cjs');
 
 const LINE_COUNT = 50;
-const POLL_INTERVAL_MS = 250;
 const CHUNK_SIZE = 64 * 1024;
 
 function fileIdentity(fd) {
@@ -77,7 +76,7 @@ async function main() {
         try { appended = openSync(logPath, 'r'); }
         catch (error) { if (error.code === 'ENOENT') continue; throw error; }
         try {
-          // Stat the opened descriptor: rotation may happen after the poll.
+          // Stat the opened descriptor: rotation may happen after the notification.
           const current = fileIdentity(appended);
           if (current.ino !== followedIdentity.ino || current.dev !== followedIdentity.dev || current.size < offset) offset = 0;
           followedIdentity = current;
@@ -87,18 +86,32 @@ async function main() {
     } finally { reading = false; }
   }
 
-  function scheduleDrain() {
-    pending = true;
-    drain().catch(error => {
-      console.error(`Cannot follow worker log ${logPath}: ${error.message}`);
-      process.exitCode = 1;
-      unwatchFile(logPath);
-    });
+  let watcher;
+  let failed = false;
+  function fail(error) {
+    if (failed) return;
+    failed = true;
+    pending = false;
+    console.error(`Cannot follow worker log ${logPath}: ${error.message}`);
+    process.exitCode = 1;
+    watcher?.close();
   }
-  watchFile(logPath, { interval: POLL_INTERVAL_MS, bigint: true }, (current) => {
-    if (Number(current.size) === offset && current.ino === followedIdentity.ino && current.dev === followedIdentity.dev) return;
+  function scheduleDrain() {
+    if (failed) return;
+    pending = true;
+    drain().catch(fail);
+  }
+  // Subscribe to the containing directory, not the file's inode: replacement
+  // by rename/recreate must wake the same follower. An absent filename is
+  // permitted by fs.watch, so catch up rather than dropping that event.
+  const name = path.basename(logPath);
+  watcher = watch(path.dirname(logPath), (_event, filename) => {
+    if (filename && (process.platform === 'win32'
+      ? filename.toLowerCase() !== name.toLowerCase() : filename !== name)) return;
     scheduleDrain();
   });
+  watcher.on('error', fail);
+  watcher.on('close', () => fail(new Error('Log directory subscription closed')));
   // An append while the snapshot was flushing may already be in the watcher's
   // initial baseline. Re-open once after registration instead of waiting for
   // some future append to reveal those bytes.
