@@ -371,4 +371,12 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "如果当前提供商会总结过长的工具输出，关闭此项会跳过额外的调用并截断这些输出，从而丢失部分细节。",
   "Tools excluded from recording": "不生成记录的工具",
   "Enter tool names separated by commas.": "输入工具名称，用逗号分隔。",
+  "Context size and sources": "上下文数量与来源",
+  "Detail and token display": "详情展开与 Token 显示",
+  "Agent behavior and startup": "代理行为与启动提示",
+  "Capture and AI provider": "记录与 AI 提供商",
+  "Quota fallback": "配额回退",
+  "Budget and capture filters": "预算与记录过滤",
+  "My Work AI models": "My Work AI 模型",
+  "Worker and paths": "工作进程与路径",
 };

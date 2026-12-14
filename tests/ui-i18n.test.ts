@@ -207,7 +207,7 @@ describe('UI language catalogs', () => {
 describe('settings schema and message placeholders', () => {
   it('translates whole settings messages and every schema word in each locale', async () => {
     const { SETTINGS_SCHEMA } = await import('../src/shared/settings-schema');
-    const { PRESET_WORDS, SECTION_WORDS } = await import('../src/ui/viewer/components/ContextSettingsModal');
+    const { PRESET_WORDS, SECTION_SUBGROUPS, SECTION_WORDS } = await import('../src/ui/viewer/components/ContextSettingsModal');
     const { SETTING_ISSUE_WORDS } = await import('../src/ui/viewer/components/SettingsField');
     const { MEANING_SEARCH_STATE_WORDS } = await import('../src/ui/meaning-search-state');
     const keys = new Set(Object.values(SETTINGS_SCHEMA).flatMap(field => [
@@ -217,6 +217,7 @@ describe('settings schema and message placeholders', () => {
     keys.add(guidance);
     for (const { title, help } of [...Object.values(SECTION_WORDS), ...Object.values(PRESET_WORDS)]) { keys.add(title); keys.add(help); }
     for (const { navTitle } of Object.values(SECTION_WORDS)) if (navTitle) keys.add(navTitle);
+    for (const groups of Object.values(SECTION_SUBGROUPS)) if (groups) for (const { title } of groups) keys.add(title);
     for (const word of [...Object.values(SETTING_ISSUE_WORDS), ...Object.values(MEANING_SEARCH_STATE_WORDS)]) keys.add(word);
     keys.add('Search status could not be loaded');
     keys.add('{indexed} of {total} records indexed');

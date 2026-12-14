@@ -369,4 +369,12 @@ export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = 
   "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Se o provedor resume saídas longas de ferramentas, desativar esta opção evita a chamada extra e corta essas saídas, com perda de alguns detalhes.",
   "Tools excluded from recording": "Ferramentas excluídas do registro",
   "Enter tool names separated by commas.": "Digite os nomes das ferramentas separados por vírgulas.",
+  "Context size and sources": "Tamanho do contexto e fontes",
+  "Detail and token display": "Exibição de detalhes e tokens",
+  "Agent behavior and startup": "Comportamento do agente e inicialização",
+  "Capture and AI provider": "Captura e provedor de IA",
+  "Quota fallback": "Contingência de cota",
+  "Budget and capture filters": "Orçamento e filtros de captura",
+  "My Work AI models": "Modelos de IA do My Work",
+  "Worker and paths": "Worker e caminhos",
 };
