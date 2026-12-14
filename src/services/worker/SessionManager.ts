@@ -689,6 +689,7 @@ export class SessionManager {
       agentId: data.agentId,
       agentType: data.agentType,
       toolUseId: data.toolUseId,
+      ...(data.commitSha ? { branch: data.branch ?? null, commitSha: data.commitSha } : {}),
       // Bounded side references only; tool_input/tool_response stay text and
       // the durable identity lives in media_events, never this RAM buffer ID.
       ...(data.mediaRefs ? { mediaRefs: data.mediaRefs, mediaEventKey: data.mediaEventKey } : {}),
@@ -717,6 +718,7 @@ export class SessionManager {
     promptNumber?: number,
     enqueuedAtEpochMs?: number,
     cwd?: string,
+    gitHead?: { branch: string | null; commitSha: string } | null,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -730,7 +732,9 @@ export class SessionManager {
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
       // has no observation to inherit one from.
-      ...(cwd ? { cwd } : {})
+      ...(cwd ? { cwd } : {}),
+      // Branch-scoped memory: the summary is stamped with the checkout the session stopped on.
+      ...(gitHead ? { branch: gitHead.branch, commitSha: gitHead.commitSha } : {}),
     };
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);

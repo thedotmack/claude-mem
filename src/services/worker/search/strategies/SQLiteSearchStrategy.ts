@@ -32,14 +32,15 @@ export class SQLiteSearchStrategy {
       projects,
       platformSource,
       dateRange,
-      orderBy = 'date_desc'
+      orderBy = 'date_desc',
+      branchScope,
     } = options;
 
     const searchObservations = isCategoryRequested(searchType, 'observations');
     const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
     const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(viewerSearch && { viewerSearch }) };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(viewerSearch && { viewerSearch }), ...(branchScope && { branchScope }) };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,

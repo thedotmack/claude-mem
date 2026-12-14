@@ -21,6 +21,7 @@ import { readJsonFileWithBom, writeJsonFileAtomic } from './atomic-json.js';
 import { formatHeaderDateTime } from './timeline-formatting.js';
 import { describeDuration } from './observer-health.js';
 import { logger } from '../utils/logger.js';
+import { parseBranchHead, type BranchHead } from '../utils/git-head.js';
 import { workerData } from 'node:worker_threads';
 
 /**
@@ -102,6 +103,12 @@ export interface ContextCacheKeys {
    */
   cwd?: string;
   /**
+   * The branch the block was read from (CLAUDE_MEM_BRANCH_SCOPED_MEMORY), so
+   * one branch is never served a block that shows another branch's unmerged
+   * work. Absent when the checkout has no branch or the setting is off.
+   */
+  branchHead?: BranchHead;
+  /**
    * The project's own mode (`.claude-mem.json`), when it picked one. A block
    * rendered in a project mode lists that mode's types, so it is its own
    * variant; absent means the global mode, as every variant was before.
@@ -121,6 +128,7 @@ export function contextCacheKeys(
   platformSource: string | undefined,
   colors: boolean,
   cwd?: string,
+  branchHead?: BranchHead | null,
   mode?: string,
 ): ContextCacheKeys {
   return {
@@ -128,8 +136,21 @@ export function contextCacheKeys(
     platformSource: platformSource || ALL_PLATFORM_SOURCES_CACHE_KEY,
     colors,
     ...(colors && cwd ? { cwd } : {}),
+    ...(branchHead ? { branchHead: {
+      repoRoot: branchHead.repoRoot, branch: branchHead.branch, headSha: branchHead.headSha,
+      ...(branchHead.refsDigest ? { refsDigest: branchHead.refsDigest } : {}),
+    } } : {}),
     ...(mode ? { mode } : {}),
   };
+}
+
+/** A persisted branch head is valid, or absent; anything else makes the entry unusable. */
+export function isValidCachedBranchHead(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object') return false;
+  const head = value as Record<string, unknown>;
+  if (head.refsDigest !== undefined && parseBranchHead(head.repoRoot, head.branch, head.headSha, head.refsDigest)?.refsDigest === undefined) return false;
+  return parseBranchHead(head.repoRoot, head.branch, head.headSha) !== null;
 }
 
 export function contextCacheDir(): string {
@@ -191,7 +212,16 @@ export function refreshContextProjectCatalog(touchedProjects: string[] | 'all', 
 
 export function contextCacheVariantId(keys: ContextCacheKeys): string {
   return createHash('sha256')
-    .update(JSON.stringify([keys.projects, keys.platformSource, keys.colors, ...(keys.colors && keys.cwd ? [keys.cwd] : []), ...(keys.mode ? [{ mode: keys.mode }] : [])]))
+    .update(JSON.stringify([
+      keys.projects, keys.platformSource, keys.colors,
+      ...(keys.colors && keys.cwd ? [keys.cwd] : []),
+      // Appended only when present, so blocks cached without a branch keep their ids.
+      // The other branches' refs decide what's hidden too, so their fingerprint is part of the id.
+      ...(keys.branchHead ? [['branchHead', keys.branchHead.repoRoot, keys.branchHead.branch, keys.branchHead.headSha,
+        ...(keys.branchHead.refsDigest ? [keys.branchHead.refsDigest] : [])]] : []),
+      // Likewise only when a project picked its own mode.
+      ...(keys.mode ? [{ mode: keys.mode }] : []),
+    ]))
     .digest('hex');
 }
 

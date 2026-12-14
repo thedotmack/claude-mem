@@ -21,6 +21,7 @@ import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { captureDeliverables } from '../deliverables-capture.js';
+import { gitHeadFields } from '../../utils/git-head.js';
 
 // The ingest route accepts at most this many calls per request; one spool
 // entry carries at most the same.
@@ -271,6 +272,8 @@ export const summarizeHandler: EventHandler = {
       observedModel,
       observedBilling,
       ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+      // Branch-scoped memory: the summary belongs to the checkout the session ended on.
+      ...gitHeadFields(input.cwd),
     });
 
     logger.debug('HOOK', 'Summary request spooled, exiting hook');

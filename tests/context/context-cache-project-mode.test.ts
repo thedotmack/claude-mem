@@ -14,12 +14,12 @@ import { projectModeLoads, requestProjectModeId } from '../../src/services/worke
 describe('context cache keys and project modes', () => {
   it('keys a project-mode block apart from the global block', () => {
     const global = contextCacheKeys(['claude-mem'], undefined, false, '/work/claude-mem');
-    const project = contextCacheKeys(['claude-mem'], undefined, false, '/work/claude-mem', 'code--chill');
+    const project = contextCacheKeys(['claude-mem'], undefined, false, '/work/claude-mem', undefined, 'code--chill');
     expect(project.mode).toBe('code--chill');
     expect(global.mode).toBeUndefined();
     expect(contextCacheVariantId(project)).not.toBe(contextCacheVariantId(global));
     expect(contextCacheVariantId(project))
-      .not.toBe(contextCacheVariantId(contextCacheKeys(['claude-mem'], undefined, false, undefined, 'gstack')));
+      .not.toBe(contextCacheVariantId(contextCacheKeys(['claude-mem'], undefined, false, undefined, undefined, 'gstack')));
   });
 
   it('leaves every existing global-mode variant id unchanged', () => {
@@ -30,7 +30,7 @@ describe('context cache keys and project modes', () => {
 
   it('never confuses a colored render cwd with a mode', () => {
     const withCwd = contextCacheKeys(['a'], undefined, true, 'code--chill');
-    const withMode = contextCacheKeys(['a'], undefined, true, undefined, 'code--chill');
+    const withMode = contextCacheKeys(['a'], undefined, true, undefined, undefined, 'code--chill');
     expect(contextCacheVariantId(withCwd)).not.toBe(contextCacheVariantId(withMode));
   });
 });

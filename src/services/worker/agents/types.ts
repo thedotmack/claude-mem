@@ -28,6 +28,8 @@ export interface ObservationSSEPayload {
   created_at_epoch: number;
   /** Validated media refs, identical to the paged/by-id feeds; absent for image-free rows. */
   media?: MediaManifest;
+  /** The branch the saved row was learned on, as the paged feed shows it. */
+  branch?: string | null;
 }
 
 export interface SummarySSEPayload {
@@ -43,6 +45,8 @@ export interface SummarySSEPayload {
   project: string;
   prompt_number: number;
   created_at_epoch: number;
+  /** The branch the saved row was learned on, as the paged feed shows it. */
+  branch?: string | null;
 }
 
 export type SSEEventPayload =
