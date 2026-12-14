@@ -1,7 +1,55 @@
 
 import { basename } from 'path';
+import { realpathSync } from 'fs';
 import { expandHome } from '../shared/expand-home.js';
 import { logger } from './logger.js';
+
+function normalizeSeparators(p: string): string {
+  return p.replace(/\\/g, '/');
+}
+
+/**
+ * The physical spelling of an existing path (symlinks resolved), or null when
+ * the path does not exist or already is its own physical spelling. macOS
+ * reports the resolved cwd `/private/tmp/<dir>` to hooks for a session started
+ * under the `/tmp` spelling, so both spellings must be matchable.
+ */
+function resolvedSpelling(p: string): string | null {
+  try {
+    const resolved = normalizeSeparators(realpathSync(p));
+    return resolved === p ? null : resolved;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The resolved spelling of a glob pattern's literal directory prefix — the
+ * part up to and including the separator before the first wildcard, or the
+ * whole pattern when it contains no wildcard. Lets `/tmp/*` exclude sessions
+ * reported under `/private/tmp/...` on macOS by matching the prefix's
+ * physical location too. Absolute prefixes only: resolving a relative prefix
+ * against the process cwd would give relative patterns matching power they
+ * never had. A prefix that does not exist contributes no spelling.
+ */
+function resolvedPatternSpelling(expandedPattern: string): string | null {
+  const wildcard = expandedPattern.search(/[*?]/);
+  const literal = wildcard === -1;
+  const prefix = literal
+    ? expandedPattern
+    : expandedPattern.slice(0, expandedPattern.lastIndexOf('/', wildcard) + 1);
+  if (!prefix || !/^(?:[A-Za-z]:)?\//.test(prefix)) return null;
+  const resolved = resolvedSpelling(prefix.replace(/\/+$/, ''));
+  if (!resolved) return null;
+  return literal ? resolved : `${resolved}/${expandedPattern.slice(prefix.length)}`;
+}
+
+function matchesGlobRegex(regex: RegExp, pathVariants: string[], pathBasename: string): boolean {
+  for (const pathVariant of pathVariants) {
+    if (regex.test(pathVariant) || regex.test(pathBasename)) return true;
+  }
+  return false;
+}
 
 function globToRegex(pattern: string): RegExp {
   // Separators first, then home expansion. A pattern written on Windows as `~\projects\secret`
@@ -36,16 +84,35 @@ function globToRegex(pattern: string): RegExp {
  * itself, but the regex needs a character after `dir/`. Match the pattern with
  * its trailing `/**` removed against the path as well.
  */
-function matchesGlobPattern(rawPattern: string, normalizedPath: string, pathBasename: string): boolean {
+function matchesGlobPattern(rawPattern: string, pathVariants: string[], pathBasename: string): boolean {
   // A folder pattern written with a trailing slash (`~/work/client/`) names the
   // same folder; kept, it required a slash no checkout path ends with.
   const pattern = rawPattern.replace(/[\\/]+$/, '') || rawPattern;
-  const regex = globToRegex(pattern);
-  if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
-  if (pattern.replace(/\\/g, '/').endsWith('/**')) {
-    return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ''));
+
+  // The pattern may name a symlinked location by its link spelling (`/tmp/*`)
+  // while the reported cwd uses the resolved one (`/private/tmp/...`), so the
+  // resolved spelling of the pattern's literal prefix is matched as well.
+  const patternVariants = [pattern];
+  const resolvedPattern = resolvedPatternSpelling(normalizeSeparators(expandHome(normalizeSeparators(pattern))));
+  if (resolvedPattern && !patternVariants.includes(resolvedPattern)) patternVariants.push(resolvedPattern);
+
+  for (const variant of patternVariants) {
+    if (matchesGlobRegex(globToRegex(variant), pathVariants, pathBasename)) return true;
+    if (variant.replace(/\\/g, '/').endsWith('/**')) {
+      const dirRegex = globToRegex(variant.slice(0, -3));
+      for (const pathVariant of pathVariants) {
+        if (dirRegex.test(pathVariant.replace(/\/+$/, ''))) return true;
+      }
+    }
   }
   return false;
+}
+
+function pathSpellings(normalizedPath: string): string[] {
+  const variants = [normalizedPath];
+  const resolved = resolvedSpelling(normalizedPath);
+  if (resolved && !variants.includes(resolved)) variants.push(resolved);
+  return variants;
 }
 
 /**
@@ -56,13 +123,14 @@ function matchesGlobPattern(rawPattern: string, normalizedPath: string, pathBase
  */
 export function matchesAnyGlob(folderPath: string, patterns: string[]): boolean {
   if (!patterns.length) return false;
-  const normalizedPath = folderPath.replace(/\\/g, '/');
+  const normalizedPath = normalizeSeparators(folderPath);
   const pathBasename = basename(normalizedPath);
+  const pathVariants = pathSpellings(normalizedPath);
   for (const rawPattern of patterns) {
     const pattern = rawPattern.trim();
     if (!pattern) continue;
     try {
-      if (matchesGlobPattern(pattern, normalizedPath, pathBasename)) {
+      if (matchesGlobPattern(pattern, pathVariants, pathBasename)) {
         return true;
       }
     } catch (error: unknown) {
@@ -78,8 +146,9 @@ export function isProjectExcluded(projectPath: string, exclusionPatterns: string
     return false;
   }
 
-  const normalizedProjectPath = projectPath.replace(/\\/g, '/');
+  const normalizedProjectPath = normalizeSeparators(projectPath);
   const projectBasename = basename(normalizedProjectPath);
+  const pathVariants = pathSpellings(normalizedProjectPath);
 
   const patternList = exclusionPatterns
     .split(',')
@@ -88,7 +157,7 @@ export function isProjectExcluded(projectPath: string, exclusionPatterns: string
 
   for (const pattern of patternList) {
     try {
-      if (matchesGlobPattern(pattern, normalizedProjectPath, projectBasename)) {
+      if (matchesGlobPattern(pattern, pathVariants, projectBasename)) {
         return true;
       }
     } catch (error: unknown) {

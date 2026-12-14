@@ -1,7 +1,33 @@
 
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, afterAll } from 'bun:test';
 import { isProjectExcluded, matchesAnyGlob } from '../../src/utils/project-filter.js';
-import { homedir } from 'os';
+import { homedir, tmpdir } from 'os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'fs';
+import { join } from 'path';
+
+/**
+ * Real-directory-plus-symlink pair standing in for macOS's /tmp → /private/tmp
+ * alias. Null when symlinks cannot be created on this platform (skip silently).
+ */
+function setupAliasPair(): { root: string; real: string; link: string } | null {
+  try {
+    const root = mkdtempSync(join(tmpdir(), 'claude-mem-glob-alias-'));
+    const real = join(root, 'real');
+    const link = join(root, 'link');
+    mkdirSync(real);
+    mkdirSync(join(real, 'session'));
+    symlinkSync(real, link, 'dir');
+    if (realpathSync(link) !== realpathSync(real)) return null;
+    return { root, real, link };
+  } catch {
+    return null;
+  }
+}
+
+const aliasSetup = setupAliasPair();
+afterAll(() => {
+  if (aliasSetup) rmSync(aliasSetup.root, { recursive: true, force: true });
+});
 
 describe('Project Filter', () => {
   describe('isProjectExcluded', () => {
@@ -190,6 +216,53 @@ describe('Project Filter', () => {
         expect(isProjectExcluded('/tmp/scratch', patterns)).toBe(true);
         expect(isProjectExcluded('/var/tmp/test', patterns)).toBe(true);
         expect(isProjectExcluded('/home/user/tmp', patterns)).toBe(false);
+      });
+    });
+
+    describe('with symlinked paths (macOS reports /private/tmp for sessions started under /tmp)', () => {
+      it('excludes the resolved cwd spelling when the pattern names the link spelling', () => {
+        if (!aliasSetup) return;
+        const { real, link } = aliasSetup;
+        expect(isProjectExcluded(join(real, 'session'), `${link}/*`)).toBe(true);
+        expect(isProjectExcluded(join(real, 'session', 'nested'), `${link}/**`)).toBe(true);
+        expect(matchesAnyGlob(join(real, 'session'), [`${link}/*`])).toBe(true);
+      });
+
+      it('excludes the link spelling when the pattern names the resolved location', () => {
+        if (!aliasSetup) return;
+        const { real, link } = aliasSetup;
+        expect(isProjectExcluded(join(link, 'session'), `${real}/*`)).toBe(true);
+        expect(isProjectExcluded(link, real)).toBe(true);
+        expect(matchesAnyGlob(join(link, 'session'), [`${real}/*`])).toBe(true);
+      });
+
+      it('still matches an exact link-spelling pattern against a link-spelling cwd', () => {
+        if (!aliasSetup) return;
+        const { link } = aliasSetup;
+        expect(isProjectExcluded(link, link)).toBe(true);
+      });
+
+      it('does not exclude siblings that share neither spelling', () => {
+        if (!aliasSetup) return;
+        const { root, link } = aliasSetup;
+        const sibling = join(root, 'sibling');
+        mkdirSync(sibling);
+        expect(isProjectExcluded(sibling, `${link}/*`)).toBe(false);
+        expect(isProjectExcluded(join(sibling, 'deep'), `${link}/**`)).toBe(false);
+        expect(matchesAnyGlob(join(sibling, 'deep'), [`${link}/**`])).toBe(false);
+      });
+
+      it('also matches non-existent children of an existing aliased prefix', () => {
+        if (!aliasSetup) return;
+        const { real, link } = aliasSetup;
+        expect(isProjectExcluded(join(real, 'gone'), `${link}/*`)).toBe(true);
+      });
+
+      it('leaves paths unexcluded when no spelling can be resolved on either side', () => {
+        if (!aliasSetup) return;
+        const { root } = aliasSetup;
+        expect(isProjectExcluded(join(root, 'gone'), `${root}/nowhere/*`)).toBe(false);
+        expect(isProjectExcluded(join(root, 'gone'), `${root}/nowhere`)).toBe(false);
       });
     });
   });
