@@ -1,4 +1,4 @@
-import React, { useState, useId, useLayoutEffect, useRef } from 'react';
+import React, { useState, useId, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
 import { isSettingKey, isValidNumericSetting, PROVIDER_LABELS, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
@@ -406,11 +406,27 @@ export function SettingsPage({
   };
 
   const [query, setQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [selection, setSelection] = useState<{ key: SettingKey } | null>(null);
   const focusedSelection = useRef<typeof selection>(null);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
   const match = selection?.key;
   const searchResults = findSettingKeys(query, locale, t);
   const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isSearchOpen) return;
+    const closeIfOutside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && searchBoxRef.current?.contains(target)) return;
+      setIsSearchOpen(false);
+    };
+    document.addEventListener('mousedown', closeIfOutside);
+    document.addEventListener('focusin', closeIfOutside);
+    return () => {
+      document.removeEventListener('mousedown', closeIfOutside);
+      document.removeEventListener('focusin', closeIfOutside);
+    };
+  }, [isSearchOpen]);
   // A link that names a field (#/settings/<category>?setting=<key>, from "Ways to lower this") selects it like a search result.
   useLayoutEffect(() => {
     if (route.setting && isSettingKey(route.setting)) setSelection({ key: route.setting });
@@ -514,16 +530,30 @@ export function SettingsPage({
         <header className="mem-pagehead settings-pagehead">
           <div className="settings-pagehead-row">
             <h1 className="mem-title" id={`${idPrefix}-title`} tabIndex={-1}>{t('Memory settings')}</h1>
-            <div className="settings-search-box">
+            <div className="settings-search-box" ref={searchBoxRef}>
               <label className="visually-hidden" htmlFor={`${idPrefix}-search`}>{t('Find a setting')}</label>
               <input id={`${idPrefix}-search`} className="mem-input settings-search-input" type="search"
                 placeholder={t('Find a setting')}
-                value={query} onChange={event => { setQuery(event.target.value); setSelection(null); }} />
-              {query.trim() && <ul className="settings-search-results" aria-label={t('Matching settings')}>
+                value={query}
+                onFocus={() => { if (query.trim()) setIsSearchOpen(true); }}
+                onChange={event => {
+                  const next = event.target.value;
+                  setQuery(next);
+                  setSelection(null);
+                  setIsSearchOpen(next.trim().length > 0);
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Escape' && isSearchOpen) {
+                    event.preventDefault();
+                    setIsSearchOpen(false);
+                  }
+                }} />
+              {isSearchOpen && query.trim() && <ul className="settings-search-results" aria-label={t('Matching settings')}>
                 {!searchResults.length && <li className="settings-search-empty">{t('No matching settings')}</li>}
                 {searchResults.map(key => <li key={key}>
                   <button type="button" className="mem-textbtn" data-setting-result={key} onClick={() => {
                     setSelection({ key });
+                    setIsSearchOpen(false);
                     chooseCategory(SETTINGS_SCHEMA[key].group);
                   }}><strong>{t(SETTINGS_SCHEMA[key].label)}</strong> <span>{t(SECTION_WORDS[SETTINGS_SCHEMA[key].group].title)}</span></button>
                 </li>)}

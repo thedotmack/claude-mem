@@ -1360,6 +1360,8 @@
       .project-picker-value { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
       .project-picker-popover { position: fixed; top: 60px; left: 12px; right: 12px; width: auto; }
       .menu-popover { max-height: calc(100dvh - 72px); }
+    }
+    @media (pointer: coarse), (max-width: 767px) {
       .menu-group--grid .menu-item { min-height: 44px; }
     }
     /* ==== Phase 10 · settings (fields, terminal preview) ==== */
@@ -1949,7 +1951,7 @@
     /* Save, Cancel and the save state: at the foot of the window however long the category is, aligned with the form column. */
     .settings-footer { position: sticky; bottom: 0; z-index: 2; margin-top: 28px; padding: 14px 0 16px 244px; border-top: 1px solid var(--color-border-primary); background: var(--color-bg-primary); }
     .settings-footer--dirty { border-top-color: var(--color-accent-primary); }
-    .settings-footer--browser-only { opacity: 0.72; }
+    .settings-footer--browser-only { border-top-color: var(--color-border-secondary); }
     .settings-footer .mem-footeracts { margin-top: 0; }
     .settings-footer-acts[hidden] { display: none; }
     .settings-footer .inline-confirm { margin: 0; }
