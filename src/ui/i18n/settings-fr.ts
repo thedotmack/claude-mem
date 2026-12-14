@@ -260,6 +260,8 @@ export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   "Main agent only": "Agent principal uniquement",
   "Exclude observations created by subagents from startup context. Turn this off to include them.": "Exclut du contexte de démarrage les observations produites par les sous-agents. Désactivez cette option pour les inclure.",
   "Memory instructions": "Instructions sur la mémoire",
+  "Branch-scoped memory": "Mémoire par branche",
+  "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.": "Dans un dépôt git, les souvenirs créés sur vos autres branches locales non fusionnées sont exclus du contexte de démarrage et de la recherche. Le travail fusionné, supprimé ou hors git reste visible.",
   "Add memory-search guidance to the MCP instructions and the Rules + Tools file.": "Ajoute le guide de recherche des souvenirs aux instructions MCP et au fichier Rules + Tools.",
   "Welcome hint": "Conseil de bienvenue",
   "Show the welcome hint for projects with no observations and allow eligible Claude-Mem messages at startup.": "Affiche l’aide de bienvenue dans les projets sans observation et autorise les messages Claude-Mem éligibles au démarrage.",

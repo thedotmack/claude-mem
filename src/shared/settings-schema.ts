@@ -105,6 +105,8 @@ export const SETTINGS_SCHEMA = {
     "Show the startup memory banner in the terminal on supported clients.", boolean),
   CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: field('next-session', "Main agent only",
     "Exclude observations created by subagents from startup context. Turn this off to include them.", boolean),
+  CLAUDE_MEM_BRANCH_SCOPED_MEMORY: field('next-session', 'Branch-scoped memory',
+    "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.", boolean),
   CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: field('next-session', "Memory instructions",
     "Add memory-search guidance to the MCP instructions and the Rules + Tools file.", boolean),
   CLAUDE_MEM_WELCOME_HINT_ENABLED: field('next-session', "Welcome hint",

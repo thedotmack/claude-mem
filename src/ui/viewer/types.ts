@@ -24,6 +24,8 @@ export interface Observation {
   /** Privacy-safe tool-error qualification projected from `observations.metadata`. */
   hasToolError?: boolean;
   validationIssueCount?: number;
+  /** The branch the work was learned on, when the session ran in a git checkout on a branch. */
+  branch?: string | null;
 }
 
 /** Copy of MediaAttachmentRef (src/shared/media-contract.ts): IDs and labels only. */
@@ -82,6 +84,8 @@ export interface Summary {
   next_steps?: string;
   notes?: string | null;
   created_at_epoch: number;
+  /** The branch the work was learned on, when the session ran in a git checkout on a branch. */
+  branch?: string | null;
 }
 
 export interface UserPrompt {

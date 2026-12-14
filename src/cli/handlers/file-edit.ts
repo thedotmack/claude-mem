@@ -13,6 +13,7 @@ import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { gitHeadFields } from '../../utils/git-head.js';
 
 /** The tool name a file edit is captured under, in both runtimes. */
 const FILE_EDIT_TOOL_NAME = 'write_file';
@@ -104,6 +105,10 @@ export const fileEditHandler: EventHandler = {
       ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       // A live hook's edit happens now; the transcript watcher passes its line's time.
       eventOccurredAtEpochMs: input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs,
+      // Branch-scoped memory: stamp the checkout this edit happened in. Only a
+      // live hook knows that; the transcript watcher can replay an earlier edit
+      // after the checkout moved, so its edits stay unstamped (visible everywhere).
+      ...(input.eventOccurredAtEpochMs === undefined ? gitHeadFields(cwd) : {}),
     });
 
     logger.debug('HOOK', 'File edit observation spooled', { filePath });

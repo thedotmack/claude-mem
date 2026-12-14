@@ -9,6 +9,17 @@ const CHARS_PER_TOKEN_ESTIMATE = 4;
 
 export const singleLineTitle = (value: string): string => value.replace(/[\r\n\u2028\u2029]+/g, ' ');
 
+/**
+ * Branch-scoped memory: ` [branch name]` after a row's title when the memory
+ * was learned on a branch, '' otherwise. Kept on one line and safe inside a
+ * Markdown table cell.
+ */
+export const branchTag = (branch: unknown): string => {
+  if (typeof branch !== 'string' || !branch.trim()) return '';
+  const clean = singleLineTitle(branch.trim()).replace(/\|/g, '\\|').slice(0, 100);
+  return ` [branch ${clean}]`;
+};
+
 export class FormattingService {
   formatSearchTips(): string {
     return `\n---
@@ -41,7 +52,7 @@ Tips:
     const workTokens = obs.discovery_tokens || 0;
     const workDisplay = workTokens > 0 ? `${workEmoji} ${workTokens}` : '-';
 
-    return `| ${id} | ${time} | ${icon} | ${title} | ~${readTokens} | ${workDisplay} |`;
+    return `| ${id} | ${time} | ${icon} | ${title}${branchTag(obs.branch)} | ~${readTokens} | ${workDisplay} |`;
   }
 
   formatSessionIndex(session: SessionSummarySearchResult, _index: number): string {
@@ -50,7 +61,7 @@ Tips:
     const icon = '🎯';
     const title = singleLineTitle(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
-    return `| ${id} | ${time} | ${icon} | ${title} | - | - |`;
+    return `| ${id} | ${time} | ${icon} | ${title}${branchTag(session.branch)} | - | - |`;
   }
 
   formatUserPromptIndex(prompt: UserPromptSearchResult, _index: number): string {
@@ -85,7 +96,7 @@ Tips:
     const timeDisplay = time === lastTime ? '″' : time;
 
     return {
-      row: `| ${id} | ${timeDisplay} | ${icon} | ${title} | ~${readTokens} |`,
+      row: `| ${id} | ${timeDisplay} | ${icon} | ${title}${branchTag(obs.branch)} | ~${readTokens} |`,
       time
     };
   }
@@ -99,7 +110,7 @@ Tips:
     const timeDisplay = time === lastTime ? '″' : time;
 
     return {
-      row: `| ${id} | ${timeDisplay} | ${icon} | ${title} | - |`,
+      row: `| ${id} | ${timeDisplay} | ${icon} | ${title}${branchTag(session.branch)} | - |`,
       time
     };
   }

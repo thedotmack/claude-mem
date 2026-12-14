@@ -421,6 +421,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       'search-project',
       'cursor',
       ['search-project'],
+      null,
     );
   });
 

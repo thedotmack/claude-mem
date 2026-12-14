@@ -258,6 +258,8 @@ export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = 
   "Main agent only": "Somente o agente principal",
   "Exclude observations created by subagents from startup context. Turn this off to include them.": "Exclui do contexto inicial as observações produzidas por subagentes. Desative esta opção para incluí-las.",
   "Memory instructions": "Instruções de memória",
+  "Branch-scoped memory": "Memória por branch",
+  "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.": "Em um repositório git, as memórias criadas nas suas outras branches locais não mescladas ficam fora do contexto inicial e da busca. Trabalho mesclado, excluído ou fora do git continua visível.",
   "Add memory-search guidance to the MCP instructions and the Rules + Tools file.": "Adiciona instruções de busca de memórias às instruções do MCP e ao arquivo Rules + Tools.",
   "Welcome hint": "Dica de boas-vindas",
   "Show the welcome hint for projects with no observations and allow eligible Claude-Mem messages at startup.": "Mostra a orientação de boas-vindas em projetos sem observações e permite mensagens aplicáveis do Claude-Mem na inicialização.",

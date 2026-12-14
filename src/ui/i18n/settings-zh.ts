@@ -260,6 +260,8 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   "Main agent only": "仅主代理",
   "Exclude observations created by subagents from startup context. Turn this off to include them.": "从启动上下文中排除子代理生成的观察记录。关闭此选项即可纳入这些记录。",
   "Memory instructions": "记忆使用说明",
+  "Branch-scoped memory": "按分支的记忆",
+  "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.": "在 git 仓库中，在你其他未合并的本地分支上产生的记忆不会出现在启动上下文和搜索中。已合并、已删除以及非 git 的工作仍然可见。",
   "Add memory-search guidance to the MCP instructions and the Rules + Tools file.": "将记忆搜索指南添加到 MCP 指令和 Rules + Tools 文件中。",
   "Welcome hint": "欢迎提示",
   "Show the welcome hint for projects with no observations and allow eligible Claude-Mem messages at startup.": "为没有观察记录的项目显示欢迎提示，并允许在启动时加入符合条件的 Claude-Mem 消息。",

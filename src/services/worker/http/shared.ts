@@ -31,6 +31,7 @@ import { admitDeliverableReviews, safeReviewBucketPath } from '../../work-view/a
 import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 import { normalizeSessionObserverConfigDir, observerUsesSessionAccount } from '../../../shared/observer-account.js';
+import { sanitizeGitHeadFields } from '../../../utils/git-head.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
@@ -156,6 +157,9 @@ export interface ObservationPayload {
    * transcript re-read arrives now too.
    */
   eventOccurredAtEpochMs?: number | null;
+  /** Checkout branch and HEAD commit at capture (branch-scoped memory); validated before use. */
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export async function ingestObservation(payload: ObservationPayload, handoff: IngestHandoff = {}): Promise<IngestResult> {
@@ -436,6 +440,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     agentId: typeof payload.agentId === 'string' ? payload.agentId : undefined,
     agentType: typeof payload.agentType === 'string' ? payload.agentType : undefined,
     toolUseId: typeof payload.toolUseId === 'string' ? payload.toolUseId : undefined,
+    ...(sanitizeGitHeadFields(payload.branch, payload.commitSha) ?? {}),
     ...(media.refs.length ? { mediaRefs: media.refs, mediaEventKey: media.eventKey } : {}),
     ...(media.failures.length ? { mediaFailures: media.failures } : {}),
   }, payload.enqueuedAtEpochMs);
@@ -474,6 +479,9 @@ export interface SummarizePayload {
   cwd?: string;
   /** When the hook saw the Stop (hook spool entries only); see ObservationPayload. */
   enqueuedAtEpochMs?: number;
+  /** Checkout branch and HEAD commit at the Stop (branch-scoped memory); validated before use. */
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export async function ingestSummarize(
@@ -567,7 +575,8 @@ export async function ingestSummarize(
       sessionManager.setObserverClaudeConfigDir(sessionDbId, observerClaudeConfigDir);
     }
   }
-  const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd);
+  const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd,
+    sanitizeGitHeadFields(payload.branch, payload.commitSha));
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();

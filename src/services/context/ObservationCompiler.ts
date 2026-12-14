@@ -23,6 +23,7 @@ import { SUMMARY_LOOKAHEAD } from './types.js';
 import { CONCEPT_ARRAY_JSON_SQL } from '../sqlite/concept-array-sql.js';
 import { projectReadKeys } from '../sqlite/project-read-keys.js';
 import { asMs, MILLIS_EPOCH_FLOOR } from '../telemetry/common.js';
+import { branchScopeSql, type BranchScope } from '../git/branch-visibility.js';
 
 type DatabaseOwner = { db: Database };
 
@@ -93,7 +94,8 @@ export function queryObservationsMulti(
   db: DatabaseOwner,
   projects: string[],
   config: ContextConfig,
-  platformSource?: string
+  platformSource?: string,
+  branchScope?: BranchScope | null,
 ): LocalObservation[] {
   // Opt-in ACT-R ranking (CLAUDE_MEM_REINFORCE_ALPHA > 0): fetch a wider
   // recency pool and let re-confirmed older observations climb into the
@@ -106,6 +108,7 @@ export function queryObservationsMulti(
     projects,
     excludeSubagents: config.mainAgentOnly,
     withReinforcementDates: alpha > 0,
+    branchScope,
   });
   return rankByStrength(pool, config.totalObservationCount, alpha);
 }
@@ -134,6 +137,8 @@ export function queryObservationsNewest(
     excludeSubagents?: boolean;
     /** Also select the reinforcement history (only needed while ranking is on). */
     withReinforcementDates?: boolean;
+    /** Leave out rows made on another branch's unmerged commits. */
+    branchScope?: BranchScope | null;
   }
 ): LocalObservation[] {
   const typeArray = Array.from(config.observationTypes);
@@ -166,8 +171,10 @@ export function queryObservationsNewest(
 
   // Match the keyword reader: legacy concepts can be plain or JSON strings.
   // Normalize before json_each so malformed JSON cannot fail the whole query.
+  const branchFilter = branchScopeSql('o.commit_sha', options.branchScope);
   const filterSql = `(? IS NULL OR s.platform_source = ?)
       ${agentFilter}
+      ${branchFilter ? `AND ${branchFilter.sql}` : ''}
       AND (${manualClause} (
         type IN (${typePlaceholders})
         AND EXISTS (
@@ -178,6 +185,7 @@ export function queryObservationsNewest(
   const filterParams = [
     options.platformSource ?? null,
     options.platformSource ?? null,
+    ...(branchFilter?.params ?? []),
     ...typeArray,
     ...conceptArray,
   ];
@@ -246,24 +254,27 @@ export function querySummariesMulti(
   db: DatabaseOwner,
   projects: string[],
   config: ContextConfig,
-  platformSource?: string
+  platformSource?: string,
+  branchScope?: BranchScope | null,
 ): LocalSessionSummary[] {
   if (projects.length === 0) return [];
   const limit = config.sessionCount + SUMMARY_LOOKAHEAD;
   if (projects.length > PROJECT_KEYS_PER_QUERY) {
     const batches: LocalSessionSummary[][] = [];
     for (let offset = 0; offset < projects.length; offset += PROJECT_KEYS_PER_QUERY) {
-      batches.push(querySummariesMulti(db, projects.slice(offset, offset + PROJECT_KEYS_PER_QUERY), config, platformSource));
+      batches.push(querySummariesMulti(db, projects.slice(offset, offset + PROJECT_KEYS_PER_QUERY), config, platformSource, branchScope));
     }
     return newestUniqueRows(batches, limit);
   }
-  const platformParams = [platformSource ?? null, platformSource ?? null];
+  const branchFilter = branchScopeSql('ss.commit_sha', branchScope);
+  const platformParams = [platformSource ?? null, platformSource ?? null, ...(branchFilter?.params ?? [])];
 
   const winnersSql = newestIdsPerProjectKeySql('ss', projects.length, keyPredicate => `
       SELECT ss.id, ${asMs('ss.created_at_epoch')} AS created_at_epoch
       FROM session_summaries ss
       LEFT JOIN sdk_sessions s ON ss.memory_session_id = s.memory_session_id
       WHERE ${keyPredicate} AND (? IS NULL OR s.platform_source = ?)
+        ${branchFilter ? `AND ${branchFilter.sql}` : ''}
       ORDER BY ss.created_at_epoch DESC, ss.id DESC
       LIMIT ?`);
   const perKeyParams = PROJECT_KEY_COLUMNS.flatMap(() =>

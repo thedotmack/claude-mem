@@ -19,6 +19,7 @@ import { isServerClientError, type ServerRecordEventRequest } from '../../servic
 import { isRecursiveMemoryTool, isExplicitMemoryWrite } from '../../shared/memory-retrieval-tools.js';
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
 import { boundObservationDispatch, scanMediaFields } from '../../shared/media-ingress.js';
+import { gitHeadFields } from '../../utils/git-head.js';
 
 // Derived from the Codex PostToolUse wire timeout of 5 s (`timeout: 5` on
 // 'PostToolUse.0.0' in scripts/build-hooks.js). Measured hook startup plus
@@ -50,6 +51,8 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
     // The hook's own clock: this tool use is happening now.
     eventOccurredAtEpochMs: Date.now(),
+    // Branch-scoped memory: stamp the checkout this tool use happened in.
+    ...gitHeadFields(input.cwd),
   });
   return { continue: true, suppressOutput: true };
 }

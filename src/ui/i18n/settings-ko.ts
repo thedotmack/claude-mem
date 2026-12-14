@@ -260,6 +260,8 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   "Main agent only": "기본 에이전트만",
   "Exclude observations created by subagents from startup context. Turn this off to include them.": "시작 컨텍스트에서 하위 에이전트가 만든 관찰을 제외합니다. 이 옵션을 끄면 해당 관찰도 포함합니다.",
   "Memory instructions": "메모리 사용 안내",
+  "Branch-scoped memory": "브랜치별 메모리",
+  "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.": "git 체크아웃에서는 병합되지 않은 다른 로컬 브랜치에서 만든 메모리를 시작 컨텍스트와 검색에서 제외합니다. 병합되었거나 삭제된 작업, git 밖의 작업은 계속 보입니다.",
   "Add memory-search guidance to the MCP instructions and the Rules + Tools file.": "메모리 검색 안내를 MCP 지침과 Rules + Tools 파일에 추가합니다.",
   "Welcome hint": "시작 안내",
   "Show the welcome hint for projects with no observations and allow eligible Claude-Mem messages at startup.": "관찰이 없는 프로젝트에 환영 안내를 표시하고, 시작 시 조건을 충족하는 Claude-Mem 메시지를 허용합니다.",
