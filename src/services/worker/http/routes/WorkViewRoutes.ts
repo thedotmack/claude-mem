@@ -2127,7 +2127,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
       const cached = this.lastSnapshotSource;
-      const maxSourceAgeMs = Math.max(this.pollIntervalMs * 2, this.heartbeatIntervalMs);
+      // The poll refreshes this every tick. Two missed ticks mean it has stalled and the source may be gone, so read
+      // again: a heartbeat must never call a source connected on an old read.
+      const maxSourceAgeMs = this.pollIntervalMs * 2;
       if (cached && Date.now() - cached.at <= maxSourceAgeMs) {
         const payload = { at: new Date().toISOString(), source: cached.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
         for (const client of this.clients) this.send(client, 'heartbeat', payload);

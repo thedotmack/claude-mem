@@ -1108,4 +1108,49 @@ describe('review content versions', () => {
     expect(heartbeats[0].source.connected).toBe(true);
     expect(readerCalls).toBe(1);
   });
+
+  it('reads again instead of sending a heartbeat from before the poll stalled', async () => {
+    await stop();
+    routes = new WorkViewRoutes({
+      databasePath,
+      reviewPath,
+      pollIntervalMs: 20,
+      heartbeatIntervalMs: 500,
+      humanCopy: null,
+      ledgerDir: null,
+      autoRefresh: null,
+      setupStatePath: join(directory, 'setup-state.json'),
+    });
+    const app = express();
+    routes.setupRoutes(app);
+    await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', resolve); });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No test port');
+
+    const reader = (routes as unknown as { sourceReader: { read: (...args: unknown[]) => Promise<unknown> } }).sourceReader;
+    const origRead = reader.read.bind(reader);
+    let reads = 0;
+    reader.read = (...args: unknown[]) => ++reads > 3 ? Promise.reject(new Error('The database is gone.')) : origRead(...args);
+
+    const controller = new AbortController();
+    controllers.push(controller);
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/work-view/events`, { signal: controller.signal });
+    const stream = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let received = '';
+    const collected = (async () => {
+      for (;;) {
+        const chunk = await stream.read();
+        if (chunk.done) return;
+        received += decoder.decode(chunk.value, { stream: true });
+      }
+    })().catch(() => undefined);
+    await Bun.sleep(800); // One heartbeat is due at 500 ms, long after the last good read.
+    controller.abort();
+    await collected;
+
+    expect(reads).toBeGreaterThan(3);
+    expect(received).toContain('event: work-view');
+    expect(received).not.toContain('event: heartbeat');
+  });
 });
