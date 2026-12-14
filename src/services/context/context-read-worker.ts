@@ -55,7 +55,7 @@ async function execute(request: ContextReadRequest): Promise<unknown> {
   switch (request.method) {
     case 'render':
       if (resolveRuntimeContext().runtime !== 'worker') throw new Error('Context render reader only supports local SQLite');
-      ModeManager.getInstance().useModeSnapshot(request.input.mode);
+      ModeManager.getInstance().useModeSnapshot(request.input.mode, request.input.globalMode);
       return generateContextWithStats(request.input.context, request.input.forHuman, { config: request.input.config });
     case 'readKeys':
       return readDatabase(db => projectReadKeys(db, request.input.projects));

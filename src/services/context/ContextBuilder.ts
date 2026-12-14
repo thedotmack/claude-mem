@@ -757,10 +757,12 @@ export async function generateContextWithStats(
     const config = options.config ?? loadContextConfig(options.mode);
     // Git runs here, never in the read worker: it only reads the database.
     const branchScope = await contextBranchScope(input, config);
+    const globalMode = options.globalMode ?? ModeManager.getInstance().getActiveMode();
     return (options.reader ?? getContextReadWorker()).render({
       context: { ...input, branchScope },
       forHuman,
-      mode: options.mode ?? ModeManager.getInstance().getActiveMode(),
+      mode: options.mode ?? globalMode,
+      ...(options.mode && options.mode !== globalMode ? { globalMode } : {}),
       config,
     });
   }

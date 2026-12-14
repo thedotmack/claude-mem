@@ -248,23 +248,31 @@ export function projectModeLoads(modeId: string): boolean {
 }
 
 /**
- * The mode session-start context uses: the project's own mode when it picked
- * one. Without one, the global mode, widened by the GStack mode's types unless
- * it already records them: ingest switches any such session to GStack when it
- * runs a GStack command. The global mode itself never changes.
+ * The modes session-start context uses. Without a project mode, the global
+ * mode, widened by the GStack mode's types unless it already records them:
+ * ingest switches any such session to GStack when it runs a GStack command.
+ * That widened global is also what the shared Rules + Tools file describes, so
+ * every render writes the same file; a project's own mode adds its own legend
+ * line to its startup block. The global mode itself never changes.
  */
-function contextModeOptions(projectModeId: string | undefined): { mode?: ModeConfig; config: ContextConfig } {
+function contextModeOptions(projectModeId: string | undefined): {
+  mode?: ModeConfig;
+  globalMode: ModeConfig;
+  config: ContextConfig;
+} {
   const modes = ModeManager.getInstance();
-  if (projectModeId) {
-    const mode = modes.resolveMode(projectModeId);
-    return { mode, config: loadContextConfig(mode) };
-  }
+  const global = modes.getActiveMode();
   // The same test ingest uses before it switches a session to GStack.
-  if (isGstackModeId(modes.getActiveModeId())) return { config: loadContextConfig() };
-  // The render takes its icons and legend from the mode it is given, so it
-  // gets the global mode with the GStack types added, never the bare global.
-  const mode = withTypesOf(modes.getActiveMode(), modes.resolveMode(GSTACK_MODE_ID));
-  return { mode, config: loadContextConfig(mode) };
+  const globalMode = isGstackModeId(modes.getActiveModeId())
+    ? global
+    // The render takes its icons and legend from the mode it is given, so it
+    // gets the global mode with the GStack types added, never the bare global.
+    : withTypesOf(global, modes.resolveMode(GSTACK_MODE_ID));
+  const mode = projectModeId ? modes.resolveMode(projectModeId) : globalMode;
+  // A project whose mode is the global one reads the same widened mode.
+  const renderMode = mode.id === global.id ? globalMode : mode;
+  if (renderMode === global) return { globalMode, config: loadContextConfig() };
+  return { mode: renderMode, globalMode, config: loadContextConfig(renderMode) };
 }
 
 /**

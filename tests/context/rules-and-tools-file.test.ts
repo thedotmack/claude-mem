@@ -27,6 +27,29 @@ describe('Rules + Tools file', () => {
     expect(rulesAndToolsDisplayPath(`${homedir()}/.claude-mem/RULES-AND-TOOLS.md`)).toBe('~/.claude-mem/RULES-AND-TOOLS.md');
   });
 
+  it("keeps describing the global mode while a render uses a project's mode, which gets its own legend line", () => {
+    const modes = ModeManager.getInstance();
+    modes.loadMode('code');
+    const global = modes.getActiveMode();
+    const gstack = modes.resolveMode('code--gstack');
+    try {
+      modes.useModeSnapshot(gstack, global);
+      const header = renderHeader({}, false);
+      expect(header[0]).toBe(rulesAndToolsPointerLine());
+      expect(header[1]).toStartWith(`This project's mode: ${gstack.name} (code--gstack). Legend: 🎯session `);
+      expect(header[1]).toContain('shipped');
+      const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+      expect(text).toContain('Mode: ');
+      expect(text).toContain('(code)');
+      expect(text).not.toContain('shipped');
+      // A render in the global mode itself adds no line.
+      modes.useModeSnapshot(global);
+      expect(renderHeader({}, false)).toEqual([rulesAndToolsPointerLine(), '']);
+    } finally {
+      modes.loadMode('code');
+    }
+  });
+
   it('writes the file the line points to: how to read the timeline, then the rules and tools', () => {
     renderHeader({}, false);
     const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');

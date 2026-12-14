@@ -29,6 +29,8 @@ export class ModeManager {
   private static instance: ModeManager | null = null;
   private activeMode: ModeConfig | null = null;
   private activeModeId: string | null = null;
+  /** In the context reader: the worker's global mode, while a render uses its own snapshot. */
+  private globalModeForSnapshot: ModeConfig | null = null;
   private bundledModeDirs: string[];
   private userModesDir: string;
   private overrideModesDir: string | undefined;
@@ -190,6 +192,7 @@ export class ModeManager {
     mode.id = modeId;
     this.activeMode = mode;
     this.activeModeId = modeId;
+    this.globalModeForSnapshot = null;
     logger.debug('SYSTEM', `Loaded mode: ${mode.name} (${modeId})`, undefined, {
       types: mode.observation_types.map(t => t.id),
       concepts: mode.observation_concepts.map(c => c.id)
@@ -197,11 +200,25 @@ export class ModeManager {
     return mode;
   }
 
-  useModeSnapshot(mode: ModeConfig): void {
+  /**
+   * Render with `mode`. `globalMode` is the worker's own global mode when it
+   * differs; the shared Rules + Tools file keeps describing that one.
+   */
+  useModeSnapshot(mode: ModeConfig, globalMode?: ModeConfig): void {
     this.validateMode(mode, ['context reader snapshot']);
     if (!mode.id) throw new Error('Context mode snapshot requires an id');
+    if (globalMode && globalMode !== mode) {
+      this.validateMode(globalMode, ['context reader global mode']);
+      if (!globalMode.id) throw new Error('Context global mode snapshot requires an id');
+    }
     this.activeMode = mode;
     this.activeModeId = mode.id;
+    this.globalModeForSnapshot = globalMode ?? null;
+  }
+
+  /** The worker's global mode: the active mode, unless a render snapshot named another. */
+  getGlobalMode(): ModeConfig {
+    return this.globalModeForSnapshot ?? this.getActiveMode();
   }
 
   /**
