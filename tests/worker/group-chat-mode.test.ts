@@ -4,6 +4,8 @@ import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { platformModeId, resolveSessionMode } from '../../src/services/worker/session/session-mode.js';
 import { parseAgentXml } from '../../src/sdk/parser.js';
 import { buildInitPrompt, buildObserverSystemPrompt } from '../../src/sdk/prompts.js';
+import { sessionContextMode } from '../../src/services/worker/session/recycle-conversation.js';
+import type { ActiveSession } from '../../src/services/worker-types.js';
 
 /**
  * The iMessage observer watches group chats, not coding work. Its sessions use
@@ -72,5 +74,14 @@ describe('group-chat mode for iMessage sessions', () => {
     expect(asCode.valid && asCode.observations[0].type).toBe(
       ModeManager.getInstance().getActiveMode().observation_types[0].id,
     );
+  });
+
+  it('briefs a restarted iMessage observer in group-chat, so its earlier notes are not filtered out', () => {
+    const chat = sessionContextMode({ platformSource: 'imessage' } as ActiveSession);
+    expect(chat.mode?.id).toBe('group-chat');
+    expect([...chat.config!.observationTypes]).toEqual(
+      expect.arrayContaining(['decision', 'commitment', 'request', 'plan', 'idea', 'update', 'shared']),
+    );
+    expect(sessionContextMode({ platformSource: 'claude' } as ActiveSession)).toEqual({});
   });
 });
