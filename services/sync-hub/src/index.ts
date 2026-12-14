@@ -132,7 +132,7 @@ function errorResponse(status: number, error: string): Response {
 const INVALID_TOKEN_MESSAGE =
 	"This sync token is no longer valid. Reconnect at https://cmem.ai (Connect) to resume cloud sync.";
 const SUBSCRIPTION_INACTIVE_MESSAGE =
-	"Your CMEM Pro subscription is not active. Renew at https://cmem.ai/pro to resume cloud sync.";
+	"Your CMEM Pro subscription is not active. Renew at https://cmem.ai/account to resume cloud sync.";
 
 /**
  * Map a Pro verify rejection to the same client contract `services/sync-api`

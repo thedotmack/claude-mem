@@ -16,7 +16,7 @@ import {
   trialDaysRemaining,
   PRO_FALLBACK_NOTICE_MARKER,
 } from '../../src/shared/cmem-gateway.js';
-import { proTrialUrl } from '../../src/shared/pro-promo.js';
+import { CMEM_ACCOUNT_URL } from '../../src/shared/setup-funnel.js';
 
 describe('cmem-gateway', () => {
   let tempDir: string;
@@ -297,7 +297,7 @@ describe('cmem-gateway', () => {
     it('replaces an oversized cmem.ai link with the renewal link, since a cut link is broken', () => {
       const notice = proFallbackNotice({ message: 'm', url: `https://cmem.ai/${'A'.repeat(5_000)}` });
 
-      expect(notice.endsWith(`Manage your plan: ${proTrialUrl('fallback')}`)).toBe(true);
+      expect(notice.endsWith(`Manage your plan: ${CMEM_ACCOUNT_URL}`)).toBe(true);
     });
   });
 
