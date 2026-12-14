@@ -38,6 +38,32 @@ test('empty history stays empty, with no nickname, no streak and no implied annu
   expect(x.scope.local).toBe(0);
   expect(JSON.stringify(x)).not.toMatch(/tokens|savings|percentile|recalls|rank/i);
 });
+test('three complete weeks end at local Monday even across DST and exclude the current partial week', () => {
+  // Feb 23 to Mar 15 crosses the US spring transition. A record in the
+  // next week would dominate if the comparison were a rolling 21 days.
+  const seed = (add) => {
+    for (let i = 0; i < 21; i++) {
+      const count = i % 7 < 5 ? 4 : 10;
+      for (let n = 0; n < count; n++) add({ time: +new Date(2026, 1, 23 + i, 12) });
+    }
+    for (let n = 0; n < 100; n++) add({ time: +new Date(2026, 2, 16, 0, 1) });
+  };
+  const monday = +new Date(2026, 2, 16);
+  const before = build(seed, monday - 1);
+  const at = build(seed, monday);
+  const after = build(seed, +new Date(2026, 2, 22, 23, 59));
+  expect(before.views.standard.story.weekend).toBeUndefined();
+  expect(at.views.standard.story.weekend).toEqual({
+    from: '2026-02-23',
+    to: '2026-03-15',
+    weekdays: 60,
+    weekends: 60,
+  });
+  expect(after.views.standard.total).toBe(220);
+  expect(after.views.standard.story).toEqual(at.views.standard.story);
+  // Inactive dates cannot be bypassed by anchoring to the last known record.
+  expect(build(seed, +new Date(2026, 2, 23)).views.standard.story.weekend).toBeUndefined();
+});
 test('the local year is half open, legacy seconds normalize and late events are excluded', () => {
   const begin = +new Date(2026, 0, 1),
     end = +new Date(2027, 0, 1);

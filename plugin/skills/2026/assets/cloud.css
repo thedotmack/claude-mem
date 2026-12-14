@@ -6,6 +6,10 @@
 }
 .carry .label {
   font-size: 12px;
+  color: var(--peach);
+}
+.carry .primary {
+  background: var(--peach);
 }
 .label svg {
   width: 20px;

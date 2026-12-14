@@ -245,6 +245,8 @@ async function run(dir) {
         if (name === 'connected') {
           await page.click('[data-action=cloud]');
           await layout(page);
+          assert.match(await page.locator('#details').innerText(), /open the synced observation[\s\S]*Add to Trial in Review/);
+          assert.equal(await page.locator('[data-cloud=account]').getAttribute('referrerpolicy'), 'no-referrer');
           assert.equal(await page.locator('[data-cloud=connect]').getAttribute('href'), 'https://cmem.ai/account');
           await page.evaluate(() => (window.denyCopy = true));
           await page.click('[data-cloud=copy]');

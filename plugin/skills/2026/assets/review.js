@@ -69,7 +69,11 @@
   const cloud = cloudJourney({
     view: data.cloud,
     sample: data.sample,
-    category: () => v.style?.kind ?? v.moments[0]?.kind,
+    context: () => ({
+      category: v.style?.kind ?? v.moments[0]?.kind,
+      weekend: Boolean(v.story.weekend),
+      first: v.total === 1,
+    }),
     show: (title, html, eyebrow) => show('cloud', title, html, eyebrow),
     close: () => dialog.close(),
     redraw: drawOffer,
@@ -77,6 +81,14 @@
 
   function drawOffer() {
     if (el('offer')) el('offer').innerHTML = cloud.row();
+  }
+
+  function comparison() {
+    const { weekdays, weekends, from, to } = v.story.weekend;
+    return dayRange(from, to) + ' · ' + n(weekdays) + ' weekday memories and ' + n(weekends) + ' weekend memories.';
+  }
+  function cardDescription() {
+    return [v.story.label + '.', v.story.line, v.story.proof, v.story.weekend ? comparison() : ''].join(' ').trim();
   }
 
   // Explicit allowlist. The title opt-in only affects the private details panel.
@@ -142,7 +154,7 @@
     <div id="offer"></div>`;
     el('film').setAttribute(
       'aria-label',
-      `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${v.story.label}. ${v.story.line} ${v.story.proof}`,
+      `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${cardDescription()}`,
     );
     drawOffer();
   }
@@ -158,7 +170,7 @@
     player.hidden = true;
     stage.hidden = false;
     if (focus) el('scene').focus({ preventScroll: true });
-    if (v.total) el('live').textContent = v.story.label + '. ' + v.story.line + ' ' + v.story.proof;
+    if (v.total) el('live').textContent = cardDescription();
   }
   function paint() {
     const canvas = el('film'),
@@ -296,7 +308,9 @@
   <p>Synced-in records, sessions marked private and deleted history are outside the starting count. Manual saves and transcript imports stay separate. A local prompt still counts when you approve it for Cloud Sync. In a resumed session, both the prompt and the memory must be newer than the deletion.</p>
   <p>One prompt can produce several memories. Sessions are distinct local session IDs with qualifying records. Each session and prompt number pair counts once. Counts measure stored activity and do not establish productive time or completed tasks.</p>
   <p>${n(base.memoryTags)} memory tags + ${n(base.promptTags)} prompt tags − ${n(tags)} overlaps = ${n(base.tagged)} tagged records in ${temp ? 'all folders' : 'the selected folders'}. A tag means a nonempty agent ID or type on the memory, or an agent ID on its prompt. A main-thread prompt alone does not count as tagged.</p>
-  <p>A day counts once if it contains a qualifying record. One star on your identity card marks each active day. A streak spans consecutive calendar dates. The earliest streak wins ties. The review uses the generating device’s time zone, including daylight saving changes.</p>
+  <p>A day counts once if it contains a qualifying record. A streak spans consecutive calendar dates. The earliest streak wins ties. The review uses the generating device’s time zone, including daylight saving changes.</p>
+  ${v.story?.weekend ? `<p>${comparison()} The comparison uses the last three complete Monday–Sunday weeks. All 21 days have records. The smaller total is at least 95% of the larger. Excluding agent tags, each side still has at least 45% of the memories.</p>` : ''}
+  <p>For a recurring peak, the same day of the week must lead each of the last three complete weeks, even without agent tags. Each week needs at least four active days. A day with discoveries and decisions counts once if both categories appear that day.</p>
   <p>Exact end, excluded <strong>${localAt(data.endExclusive, true)}</strong>. A later run can change when history is added or removed.</p></details>
   <details><summary>Why some stats are missing</summary>
   <p>This archive cannot establish a global rank, an invoice difference, hours saved or a complete list of memories recalled. None of those claims is inferred from record volume.</p>
@@ -424,7 +438,7 @@
     preview.height = original.height;
     preview.getContext('2d').drawImage(original, 0, 0);
     const description = {
-      identity: v.story.label + '. ' + v.story.line + ' ' + v.story.proof,
+      identity: cardDescription(),
       run:
         v.streak.length > 1
           ? v.streak.length + ' consecutive days · ' + dayRange(v.streak.from, v.streak.to)

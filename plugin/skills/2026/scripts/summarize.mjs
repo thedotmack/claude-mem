@@ -76,7 +76,8 @@ export class Summary {
       best = 0,
       end = -1,
       peak = null,
-      turns = 0;
+      turns = 0,
+      discoveryDecisionDays = 0;
     const days = [],
       months = {},
       dayLeads = { ...emptyCounts(), tie: 0 },
@@ -94,6 +95,7 @@ export class Summary {
       }
       days.push({ date, count });
       dayLeads[leader(this.dailyCounts[i])]++;
+      if (this.dailyCounts[i].discovery && this.dailyCounts[i].decision) discoveryDecisionDays++;
       months[month] = (months[month] ?? 0) + count;
       if (!peak || peak.count < count) peak = { date, count };
     }
@@ -127,6 +129,7 @@ export class Summary {
       counts: this.counts,
       sessionLeads,
       dayLeads,
+      discoveryDecisionDays,
       days,
       months,
       first: days[0]?.date ?? null,
@@ -150,7 +153,7 @@ export class Summary {
   }
 }
 
-export function aggregate(records, getTitle) {
+export function aggregate(records, getTitle, stop) {
   const scope = {
     local: 0,
     unmatched: 0,
@@ -199,7 +202,7 @@ export function aggregate(records, getTitle) {
     throw Error('Scopes disagree');
   for (const [key, view] of Object.entries(views)) {
     const unt = key === 'all' || key === 'untaggedAll' ? views.untaggedAll : views.untagged;
-    view.story = storyOf(view, unt);
+    view.story = storyOf(view, unt, stop);
   }
   return { scope, views };
 }

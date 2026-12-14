@@ -1,6 +1,6 @@
 'use strict';
 // The example is written copy, never a memory excerpt. All external links are constant.
-function cloudJourney({ view, sample, category, show, close, redraw }) {
+function cloudJourney({ view, sample, context, show, close, redraw }) {
   const plan =
     'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026';
   const devices = 'https://cmem.ai/account';
@@ -20,26 +20,33 @@ function cloudJourney({ view, sample, category, show, close, redraw }) {
 
   const examples = {
     discovery: ['discovery', 'Why was the site slow?', 'Every image loaded twice.'],
-    feature: ['release decision', 'What goes in the release?', 'Offline mode comes first.'],
-    decision: ['decision', 'Why did we pick Friday?', 'The team wanted a full week of tests.'],
-    bugfix: ['bug report', 'Why did the bug come back?', 'Old tabs kept the previous version.'],
-    refactor: ['design note', 'Where did the styles move?', 'All colors now live in the theme.'],
-    change: ['change note', 'What changed on mobile?', 'Search moved within thumb’s reach.'],
+    feature: ['release decision', 'What goes in the release?', 'Offline mode comes first.', 'Keep building where you left off.'],
+    decision: ['decision', 'Why did we pick Friday?', 'The team wanted a full week of tests.', 'Take the reason with you, too.'],
+    bugfix: ['fix', 'Why did the bug come back?', 'Old tabs kept the previous version.', 'What if your other computer knew the fix?'],
+    refactor: ['design note', 'Where did the styles move?', 'All colors now live in the theme.', 'Bring the new structure with you.'],
+    change: ['change note', 'What changed on mobile?', 'Search moved within thumb’s reach.', 'Remember what changed across computers.'],
   };
   function row() {
     const line = JOURNEYS[current];
     if (!line) return '';
-    const [icon, title, cta] = line;
-    const [noun, question, answer] = examples[category()] || examples.discovery;
+    const [icon, heading, cta] = line;
+    const { category, weekend, first } = context();
+    const [noun, question, answer, idea] = examples[category] || examples.discovery;
+    const title = current !== 'offer' ? heading
+      : weekend ? 'What if Monday remembered Sunday?'
+      : first ? 'Let the next memory follow you.'
+      : idea ?? heading;
     const describe = {
-      offer: 'Save a ' + noun + ' here. Find it on your other computer.',
+      offer: weekend
+        ? 'Save a ' + noun + ' on your laptop. Pick it up on your desktop without explaining it again.'
+        : 'Save a ' + noun + ' here. Find it on your other computer.',
       options: 'Connect a computer or check whether your account can try Cloud Sync for free.',
       connect: 'Sign in to check access, approve this computer and verify your first sync.',
       check: 'Check for a saved memory on your account and see which computers are connected.',
       synced: 'This confirms a past sync. Connect another computer to pick up where you left off.',
     };
     const example =
-      current === 'offer'
+      current === 'offer' && !weekend
         ? `<div class="example">
       <small class="mono">Example <span aria-hidden="true">·</span> Laptop <i aria-hidden="true"></i> Desktop</small>
       <strong>${question}</strong><span>${answer}</span>
@@ -48,7 +55,7 @@ function cloudJourney({ view, sample, category, show, close, redraw }) {
     const synced = current === 'synced';
     const disclosure =
       current === 'offer'
-        ? 'cmem.ai checks eligibility. First monthly trial · No card required. No automatic sign-up or charge.'
+        ? 'cmem.ai checks eligibility. No card needed. Continue for $12/month only if you choose.'
         : 'Check your account on cmem.ai. No automatic sign-up or charge.';
     const primary = synced
       ? `<button type="button" class="action primary" data-action="cloud" aria-haspopup="dialog">${cta} ${icons.arrow}</button>`
@@ -64,7 +71,7 @@ function cloudJourney({ view, sample, category, show, close, redraw }) {
         ${primary}
         ${current === 'offer' || current === 'options' ? button('decline', 'Keep it local', 'quiet') : ''}
       </div>
-      ${synced ? '' : `<small class="terms">${disclosure} Your recap stays here.</small>`}
+      ${synced ? '' : `<small class="terms">${disclosure} Your recap stays free and local.</small>`}
     </section>`;
   }
 
@@ -75,12 +82,12 @@ function cloudJourney({ view, sample, category, show, close, redraw }) {
       `
       <p class="promise">Check that both computers use the same account. A past sync doesn’t prove this device is still connected.</p>
       <ol class="steps">
-        <li><strong>Open Terminal on the other computer.</strong>
+        <li><strong>Already installed?</strong>Choose “Check my account” below. Sign in and run the connection command in Terminal on the other computer. Approve its code.</li>
+        <li><strong>Need to install or update?</strong>Run this in Terminal on the other computer. Choose Cloud Sync, then approve that computer.
           <div class="copy-command"><code>npx claude-mem install</code>${sample ? '' : button('copy', 'Copy', 'copy-btn')}</div>
           <span id="copy-status" role="status"></span>
         </li>
-        <li><strong>Choose Cloud Sync.</strong>Sign in, approve the new computer and choose whether to import history.</li>
-        <li><strong>Try a handoff.</strong>Save a non-sensitive decision here. On the other computer, search for it in Claude-Mem.</li>
+        <li><strong>Try a handoff.</strong>Save a non-sensitive decision here. On the other computer, open the synced observation in the local Claude-Mem viewer. Choose “Add to Trial in Review” if available and you want to count this handoff.</li>
       </ol>
       <p class="privacy-note">Cloud Sync can upload saved and new full prompts, memories, summaries and Work View data. With “Keep images” on, saved screenshots and images sync too. The separate history import is optional. Your recap stays here.</p>
       <div class="offer-actions">

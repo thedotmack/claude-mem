@@ -137,6 +137,7 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     const result = aggregate(
       q.iterate(start, stop, tempRoot(tmpdir()), Number(process.platform === 'win32')),
       getTitle,
+      stop,
     );
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     let next = CLOUD_VIEWS.includes(cloud) ? cloud : 'none';
