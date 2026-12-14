@@ -955,7 +955,9 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
-        ...branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha)),
+        // As in searchArgsFromRequest: another browser page never picks the
+        // checkout that `git` runs in.
+        ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
       }, undefined, {
         recencyWindow: true,
         ...(req.body.budgetMs === undefined ? {} : {
@@ -1132,8 +1134,18 @@ export class SearchRoutes extends BaseRouteHandler {
    * A search route's arguments: the query string, with the platform source
    * (from the query or a header) and `projects` parsed into a list.
    */
+  /** Removes the caller's checkout head, so a search runs with no branch scope. */
+  private static dropBranchHead(args: Record<string, any>): void {
+    for (const key of ['headRepo', 'headBranch', 'headSha', 'headRefs', 'branchScope']) delete args[key];
+  }
+
   private searchArgsFromRequest(req: Request): Record<string, any> {
     const searchArgs: Record<string, any> = { ...(req.query as Record<string, any>) };
+    // Branch-scoped memory runs `git` in the head's checkout, so another
+    // browser page must not choose that directory, even with a no-cors fetch
+    // that sends no Origin. Its search still answers, with no branch scope;
+    // hooks, the CLI and the MCP tool send no browser headers.
+    if (isForeignBrowserRead(req)) SearchRoutes.dropBranchHead(searchArgs);
     SearchRoutes.assertValidDateBounds(searchArgs);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     if (platformSource) {
