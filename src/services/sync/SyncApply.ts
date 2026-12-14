@@ -181,6 +181,7 @@ import {
 } from './CanonicalContent.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive, type RedactionConfig } from '../../utils/redaction.js';
 import { redactSyncDiagnostic } from './diagnostic-redaction.js';
+import { flushInstalledFeedIndex } from '../work-view/feed-index-projector.js';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 import { redactSharedInboundRow, repairReplayedReviewCard, saveSharedRedactionReceipt } from '../work-view/shared-redaction.mjs';
 import {
@@ -661,6 +662,7 @@ export class SyncApply {
           this.db.run('UPDATE sync_state SET v = ? WHERE k = ?', [JSON.stringify(persisted), RESTORE_CATCH_UP_KEY]);
         }
       }
+      if (changedKinds.has('work_state')) flushInstalledFeedIndex(this.db,this.deviceId);
       result.cursor = lastSeq;
     });
     // IMMEDIATE: take the write lock before the first read. A deferred
@@ -864,6 +866,7 @@ export class SyncApply {
         }
         this.db.prepare('DELETE FROM sync_pull_quarantine WHERE id = ?').run(row.id);
       }
+      if (applied) flushInstalledFeedIndex(this.db,this.deviceId);
       this.db.prepare('INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO NOTHING')
         .run(WORK_STATE_REPLAY_MARKER, String(this.now()));
     });

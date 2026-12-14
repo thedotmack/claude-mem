@@ -1,3 +1,5 @@
+import { WorkFeedRoutes, type WorkFeedService } from './WorkFeedRoutes.js';
+import { isTrustedMediaRead } from './MediaRoutes.js';
 import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-reviews.js';
 import type express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -10,6 +12,8 @@ import { Database } from 'bun:sqlite';
 import { CLAUDE_CONFIG_DIR, DATA_DIR, DB_PATH, getPackageRoot, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { currentContextGeneration, onContextInvalidation } from '../../../../shared/context-invalidation.js';
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
+import type { ProgressReviewCommit } from '../../../work-view/shared-ledger-adapter.mjs';
+import { isFeedEvidenceRef } from '../../../work-view/work-feed-schema.js';
 import { isConversationKey } from '../../../work-view/request-projection.mjs';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../../../utils/logger.js';
@@ -291,12 +295,14 @@ export function myRulesImportLine(rulesFilePath: string): string {
 interface WorkStateWrite { project: string; listName: string; fields: Record<string, string | number | boolean | null> }
 
 interface WorkViewOptions {
+  workFeed?: WorkFeedService;
   saveSharedReview?: (input: { descriptor: import('../../../work-view/shared-reviews.mjs').SharedReviewDescriptor; checked: boolean; expectedHash: string | null }) => { changed: number };
   prepareSharedOwnerAction?: () => Promise<void>;
   answerSharedSuggestion?: (conversationKey: string, action: 'join' | 'not-this', expectedHash: string | null) => unknown;
   persistSharedCopy?: (requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => void;
   saveSharedLedgerFile?: (name: string, value: unknown) => void;
   wakeSharedLedger?: (committed: boolean, rulesChanged: boolean) => void;
+  onLiveProgressReview?: (review: ProgressReviewCommit) => void;
   getSharedStatus?: () => Record<string, unknown>;
   getSyncStatus?: () => ViewerSyncStatus;
   updateViewerActivity?: (viewerId: string, visible: boolean, sequence: number) => boolean;
@@ -577,6 +583,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private readonly answerSharedSuggestion: WorkViewOptions['answerSharedSuggestion'];
   private saveSharedLedgerFile: WorkViewOptions['saveSharedLedgerFile'];
   private readonly wakeSharedLedger: WorkViewOptions['wakeSharedLedger'];
+  private readonly onLiveProgressReview: WorkViewOptions['onLiveProgressReview'];
   private readonly getSharedStatus: WorkViewOptions['getSharedStatus'];
   private readonly getSyncStatus: (() => ViewerSyncStatus) | undefined;
   private readonly updateViewerActivity: WorkViewOptions['updateViewerActivity'];
@@ -625,13 +632,17 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private resumeSetup: (retry?: boolean) => Promise<void>;
   private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
 
+  private readonly workFeed?: WorkFeedRoutes;
+
   constructor(options: WorkViewOptions = {}) {
     super();
+    if (options.workFeed) this.workFeed = new WorkFeedRoutes(options.workFeed);
     this.saveSharedReview = options.saveSharedReview;
     this.prepareSharedOwnerAction = options.prepareSharedOwnerAction;
     this.answerSharedSuggestion = options.answerSharedSuggestion;
     this.saveSharedLedgerFile = options.saveSharedLedgerFile;
     this.wakeSharedLedger = options.wakeSharedLedger;
+    this.onLiveProgressReview = options.onLiveProgressReview;
     this.getSharedStatus = options.getSharedStatus;
     this.getSyncStatus = options.getSyncStatus;
     this.updateViewerActivity = options.updateViewerActivity;
@@ -827,6 +838,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   setupRoutes(app: express.Application): void {
+    this.workFeed?.setupRoutes(app,workViewLoopbackOnly,(req,res,next) => {
+      if (!isTrustedMediaRead(req)) { res.status(403).json({error:'Open this work from the viewer.'}); return; }
+      next();
+    },requireWorkViewOrigin);
     const setupTelemetry = this.setupTelemetry ?? createSetupTelemetry(this.setupStatePath);
     this.setupTelemetry = setupTelemetry;
     app.get('/api/setup/telemetry', workViewLoopbackOnly, requireWorkViewReadOrigin, this.wrapHandler((_req, res) => {
@@ -848,13 +863,18 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.saveSharedLedgerFile(req.body.file, req.body.value);
         res.json({ saved: true });
       })));
-    // No content or file paths cross this boundary: it only wakes the existing
-    // reconciler after a separate local writer's SQLite transaction.
+    // The CLI can attach the progress revision its local SQLite transaction just published.
     app.post('/api/work-view/shared-ledger/wake', workViewLoopbackOnly, requireWorkViewOrigin,
-      validateBody(z.object({ committed: z.boolean(), rulesChanged: z.boolean() }).strict()),
+      validateBody(z.object({
+        committed: z.boolean(), rulesChanged: z.boolean(),
+        progressReview: z.strictObject({ key: z.string(), revision: z.string() })
+          .refine(fields => isFeedEvidenceRef({ kind: 'progress', ...fields })).optional(),
+      }).strict().refine(body => !body.progressReview || body.committed)),
       this.wrapHandler((req, res) => {
+        if (req.body.progressReview && (req.headers.origin || req.headers['sec-fetch-site'])) { res.sendStatus(403); return; }
         if (!this.wakeSharedLedger) { res.status(503).json({ error: 'Shared work persistence is unavailable.' }); return; }
         this.wakeSharedLedger(req.body.committed, req.body.rulesChanged);
+        if (req.body.progressReview) this.onLiveProgressReview?.(req.body.progressReview);
         res.status(204).end();
       }));
     app.post('/api/work-view/activity', workViewLoopbackOnly, requireWorkViewOrigin,
@@ -904,12 +924,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.json({ reader: this.sourceReader.getDiagnostics(), snapshot: this.lastSnapshotDiagnostic, response: this.lastResponseDiagnostic });
     }));
     app.get('/api/work-view/events', workViewLoopbackOnly, this.wrapHandler(this.events));
-    app.get('/api/work-view/evidence/:kind/:id', workViewLoopbackOnly, this.wrapHandler((req, res) => {
+    app.get('/api/work-view/evidence/:kind/:id', workViewLoopbackOnly, requireWorkViewReadOrigin, this.wrapHandler((req, res) => {
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
-      const evidence = this.source.evidence(this.toStringParam(req.params.kind), id);
+      const kind = this.toStringParam(req.params.kind);
+      const evidence = this.workFeed ? this.workFeed.originalEvidence(kind,id) : this.source.evidence(kind,id);
       res.setHeader('Cache-Control', 'no-store');
-      if (!evidence) { this.notFound(res, 'Recorded evidence not found.'); return; }
+      if (!evidence || isSharedWorkList(evidence.list_name)) { this.notFound(res, 'Recorded evidence not found.'); return; }
       res.json(evidence);
     }));
     // A recorded work-product file, found through the record that names it.
@@ -945,6 +966,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
       }
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (this.workFeed && !this.workFeed.canReadOriginal({ deliverableId: id })) {
+        this.notFound(res, 'Deliverable not found.');
+        return;
+      }
       const deliverable = this.source.deliverable(id);
       if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !safeReviewBucketPath(deliverable.path)) {
         this.notFound(res, 'Deliverable not found.');

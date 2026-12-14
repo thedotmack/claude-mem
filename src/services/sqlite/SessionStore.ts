@@ -68,6 +68,7 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION } from './connection.js';
 import { streamRows } from './stream-rows.js';
 import { ensureObserverUsageSchema } from './observer-usage-store.js';
+import { createLibraryReferenceIndex, indexLibraryReferences } from './library-references.js';
 import { ensureMediaSchema } from './media.js';
 import { OBSERVATIONS_FTS_TRIGGERS_SQL, SESSION_SUMMARIES_FTS_TRIGGERS_SQL } from './SessionSearch.js';
 import { ensureSyncRecoverySchema } from '../sync/SyncRecovery.js';
@@ -398,6 +399,7 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
+    createLibraryReferenceIndex(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
   }
@@ -546,6 +548,11 @@ export class SessionStore {
       for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account', 'submitted_by_agent_id']) {
         if (!columns.some(existing => existing.name === column)) this.db.run(`ALTER TABLE user_prompts ADD COLUMN ${column} TEXT`);
       }
+      if (!columns.some(column => column.name === 'live_owner_input')) {
+        this.db.run('ALTER TABLE user_prompts ADD COLUMN live_owner_input INTEGER NOT NULL DEFAULT 0');
+      }
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_live_owner_prompt_time ON user_prompts(created_at_epoch DESC,id DESC) WHERE live_owner_input=1');
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_live_owner_prompt_session ON user_prompts(session_db_id,created_at_epoch DESC,id DESC) WHERE live_owner_input=1');
       // A source survives deletion of its local row only as an identity tombstone (never prompt text).
       this.db.run(`CREATE TABLE IF NOT EXISTS workspace_prompt_sources (
         platform_source TEXT NOT NULL, content_session_id TEXT NOT NULL, transcript_id TEXT NOT NULL,
@@ -3754,6 +3761,7 @@ export class SessionStore {
    */
   setLocalSyncDeviceId(deviceId: string): void {
     this.localSyncDeviceId = deviceId;
+    indexLibraryReferences(this.db, deviceId);
   }
 
   getLocalSyncDeviceId(): string {
@@ -4419,7 +4427,7 @@ export class SessionStore {
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
   }
 
-  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string): number {
+  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string, liveOwnerInput = false): number {
     const now = new Date(createdAtEpoch ?? Date.now());
     const nowEpoch = now.getTime();
     const storedPromptText = normalizeStoredPromptText(promptText);
@@ -4427,11 +4435,11 @@ export class SessionStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO user_prompts
-      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id, live_owner_input)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null);
+    const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null, Number(liveOwnerInput));
     const id = Number(result.lastInsertRowid);
     this.promptCommitted('saveUserPrompt', resolvedSessionDbId, id);
     return id;
@@ -4442,7 +4450,7 @@ export class SessionStore {
    * It is scoped by the DB session (platform_source + content_session_id).
    */
   saveNativeUserPrompt(contentSessionId: string, sessionDbId: number, nativePromptId: string, promptText: string, identityPromptText = promptText,
-    options: { createdAtEpoch?: number; reopenSession?: boolean } = {}): {
+    options: { createdAtEpoch?: number; reopenSession?: boolean; liveOwnerInput?: boolean } = {}): {
     id: number; promptNumber: number; duplicate: boolean;
   } {
     if (!nativePromptId || nativePromptId.length > 256 || /[\s\x00-\x1f\x7f]/.test(nativePromptId)) {
@@ -4462,7 +4470,7 @@ export class SessionStore {
       }
       const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
       if (options.reopenSession !== false) this.reopenCompletedSession(sessionDbId);
-      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch);
+      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch, options.liveOwnerInput ? '' : undefined, options.liveOwnerInput);
       return { id, promptNumber, duplicate: false };
     }).immediate();
     if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId, result.id);
@@ -4512,6 +4520,17 @@ export class SessionStore {
       WHERE session_db_id = ? AND native_prompt_id = ?`).get(sessionDbId, nativePromptId);
     if (sessionDbId !== undefined && !alreadyImported) {
       const texts = [text, ...(prompt.hookTextVariants ?? []).map(normalizeStoredPromptText).filter(Boolean)];
+      // A positive live Claude submission already has its native identity.
+      // An import of the same native turn keeps the hook row and its provenance.
+      if (platformSource === 'claude') {
+        const captured = this.db.prepare(`SELECT id FROM user_prompts WHERE session_db_id=? AND native_prompt_id=?
+          AND origin_device_id IS NULL AND prompt_text IN (${texts.map(() => '?').join(', ')})`)
+          .get(sessionDbId,'live-claude:'+prompt.nativePromptId,...texts) as {id:number}|null;
+        if (captured) {
+          prompt.claimedHookRowIds.add(captured.id);
+          return {reason:'recorded-by-hook',hookRowId:captured.id};
+        }
+      }
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
         WHERE session_db_id = ? AND native_prompt_id IS NULL AND origin_device_id IS NULL
           AND prompt_text IN (${texts.map(() => '?').join(', ')})

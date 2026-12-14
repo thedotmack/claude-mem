@@ -599,6 +599,7 @@ export function ingestDeliverables(
   payload: SpooledDeliverablesPayload & { enqueuedAtEpochMs?: number },
   dbManager: DatabaseManager = requireIngestContext().dbManager,
   handoff: IngestHandoff = {},
+  onLiveCopies?: (ids: number[]) => void,
 ): DeliverablesIngestResult {
   const { contentSessionId, cwd, project, agentId, files, errors } = payload;
   const platformSource = normalizePlatformSource(payload.platformSource);
@@ -668,6 +669,7 @@ export function ingestDeliverables(
     }
     return admitDeliverableReviews(store, ids, settings);
   }).immediate();
+  onLiveCopies?.(ids);
   if (reviewChanges && ctx?.dbManager === dbManager) ctx.notifyReviewStackChanged?.();
   if (beforeDeletion > 0) {
     logDeletedSessionSkip(`${beforeDeletion} deliverable(s)`, 'not_newer_than_deletion', platformSource, contentSessionId);

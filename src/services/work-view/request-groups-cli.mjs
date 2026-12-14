@@ -39,6 +39,7 @@ const writes = [];
 // The CLI uses a separate SQLite connection. Coalesce notifications for this
 // command, after the last write has finished (including a partial failure).
 let committed = false, rulesChanged = false, pending = false;
+let progressReview;
 async function wakeLocalWorker() {
   if (!committed && !pending) return;
   try {
@@ -48,9 +49,8 @@ async function wakeLocalWorker() {
     const { baseUrl: base, auth } = connection;
     await fetch(base + '/api/work-view/shared-ledger/wake', withHarnessAuth({
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ committed, rulesChanged }),
-      // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
-      // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
+      body: JSON.stringify({ committed, rulesChanged, progressReview }),
+      // Bound the one live notification. Reconciliation covers the saved ledger only.
       signal: AbortSignal.timeout(1_000), redirect: 'error',
     }, auth));
   } catch { /* The save is durable; worker startup/compatibility catch-up still sees it. */ }
@@ -69,7 +69,11 @@ function openSharedWriter() {
   try {
     localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join(resolveDataDir(), 'settings.json'), localDeviceId);
     adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join(resolveDataDir(), 'work-view'), deviceId: localDeviceId,
-      notify: change => { committed = true; rulesChanged ||= Boolean(change?.rules); },
+      notify: change => {
+        committed = true;
+        rulesChanged ||= Boolean(change?.rules);
+        if (change?.progressReview) progressReview = change.progressReview;
+      },
       onPendingMaterialization: () => { pending = true; },
     });
   } catch (error) {
@@ -78,7 +82,7 @@ function openSharedWriter() {
   }
   stopSharedWriter = registerSharedFileWriter(join(resolveDataDir(), 'work-view'), (name, value, options) => {
     let finish;
-    try { finish = adapter.beforeWrite(name, value, options); }
+    try { finish = adapter.beforeWrite(name, value, { ...options, captureProgressCommit: command === 'record-progress' }); }
     catch (error) { writes.push({ name, saved: false }); throw error; }
     // Past the commit: finishWrite never throws, and what it leaves pending the reconciler finishes.
     return finish && (() => {

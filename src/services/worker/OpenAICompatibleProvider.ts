@@ -23,7 +23,7 @@ import { resolveSummaryTierModel } from './model-aliases.js';
 import type { SelectableProvider } from '../../ui/provider-options.js';
 import type { ObserverUsageBilling } from '../../shared/observer-usage-types.js';
 import { accumulateObserverUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ObserverUsageSample } from './observer-usage.js';
-import { DEADLINE_EXCEEDED_CODE, DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE, SESSION_ENDPOINT_REFUSED_CODE, isClassified, paidSendOutcomeOf, type ClassifiedProviderError } from './provider-errors.js';
+import { DEADLINE_EXCEEDED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE, inferenceDiscardReason, isClassified, paidSendOutcomeOf, type ClassifiedProviderError } from './provider-errors.js';
 import { paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
 import {
   shouldRecycleConversation,
@@ -64,6 +64,8 @@ export interface ProviderQueryResult {
   costUsd?: number;
   /** The model that actually served the request, when reported. */
   servedModel?: string;
+  /** The response was served by a different target from the captured config. */
+  usedFallbackTarget?: boolean;
   /**
    * Why generation stopped, as the provider reported it: OpenRouter's
    * finish_reason ('stop', 'length', …) or Gemini's finishReason ('STOP',
@@ -85,7 +87,7 @@ export interface ProviderQueryResult {
  * stays local.
  */
 export interface ObserverRequestLabel {
-  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup';
+  kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup' | 'work_feed';
   /** anonymousSessionId() of the observed session. */
   sessionId: string;
   /**
@@ -794,7 +796,8 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.lastFinishReason = obsResponse.finishReason ?? null;
       await processAgentResponse(
         obsResponse.content || '', session, this.dbManager, this.sessionManager,
-        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel ?? config.model, responseContext
+        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel ?? config.model,
+        {...responseContext,selectFeedComposer: obsResponse.usedFallbackTarget ? undefined : model => this.feedComposer(session, config, model)}
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} observation response, leaving queue intact`, {
@@ -802,6 +805,22 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       });
     }
     return true;
+  }
+
+  /** A model override can reuse this route only when its actual request can
+   * pin the model. Providers with fallback routing override this decision. */
+  protected configForFeedModel(config: TConfig, model: string): TConfig | null {
+    return model === config.model ? config : null;
+  }
+
+  protected feedComposer(session: ActiveSession, primary: TConfig, model: string): import('../work-view/live-feed-origin.js').LiveFeedCompose | null {
+    const config = model ? this.configForFeedModel(primary, model) : primary;
+    if (!config) return null;
+    return async (prompt, budget, signal) => {
+      const reply = await this.query([{ role: 'user', content: prompt }], { ...config, plainText: true }, signal,
+        undefined, budget, this.observerRequestLabel(session, 'work_feed', config));
+      return reply.content ?? '';
+    };
   }
 
   private async processSummaryMessage(
@@ -875,7 +894,8 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       session.lastFinishReason = summaryResponse.finishReason ?? null;
       await processAgentResponse(
         summaryResponse.content || '', session, this.dbManager, this.sessionManager,
-        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel ?? summaryConfig.model, responseContext
+        worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel ?? summaryConfig.model,
+        {...responseContext,selectFeedComposer: summaryResponse.usedFallbackTarget ? undefined : model => this.feedComposer(session, summaryConfig, model)}
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} summary response, leaving queue intact`, {
@@ -980,31 +1000,13 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
    * be there when they do.
    */
   private preservingAbortReason(error: ClassifiedProviderError): string | null {
+    const discard = inferenceDiscardReason(error);
+    if (discard) return discard;
     switch (error.kind) {
-      case 'quota_exhausted':
-        return `quota:${error.kind}`;
       // Its own category: a rate limit clears on its own and is not a spent
       // allowance, so telemetry and the exit path must not count it as one.
       case 'rate_limit':
         return `rate_limit:${error.kind}`;
-      // Same shape, same list: handleGeneratorExit already honours 'auth', and
-      // credentials that are fixed by /login are no more fatal than a 429.
-      case 'auth_invalid':
-        return `auth:${error.kind}`;
-      // An endpoint that does not serve a model id — host-chosen or our own —
-      // must discard its pending inputs like any auth stop, but it is not a
-      // refused credential: the `auth` category makes the exit discard without
-      // arming GeneratorRunner's auth_invalid cooldown (which would stop the
-      // configured model too). A deliberately disabled default stops the same
-      // way: no request, no key to rotate, no later paid rescue. A refusal
-      // from a session's mapped endpoint discards the same way without arming
-      // the provider-wide auth or quota breaker. All four codes share the one
-      // reason; no new status.
-      case 'unrecoverable':
-        return error.code === HOST_MODEL_NOT_SERVED_CODE || error.code === OWN_MODEL_NOT_SERVED_CODE
-          || error.code === DEFAULT_MODEL_DISABLED_CODE || error.code === SESSION_ENDPOINT_REFUSED_CODE
-          ? 'auth:host_model_not_served'
-          : null;
       // A timeout or network fault that outlived the retry policy. Finalizing
       // would turn it into permanent data loss — the same reasoning as the
       // observer-text transport path in ResponseProcessor (#3752). Our own

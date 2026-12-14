@@ -21,6 +21,7 @@ import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.
 import { ruleFiles } from '../../services/context/RuleFileMatcher.js';
 import { parseRulesInjectMode } from '../../shared/rules-inject-mode.js';
 import { hostLoadsSavedRules, isQwenCodeHookEvent } from '../claude-code-host.js';
+import { nativeClaudeOwnerTurn } from '../live-owner-submit.js';
 import { workStatePlatform } from '../../shared/work-state-telemetry.js';
 import { isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload, stripMemoryTags } from '../../utils/tag-stripping.js';
 import {
@@ -353,6 +354,11 @@ const sessionInit = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
+    const liveMainThread = !requireRecordedPrompt && !input.agentId && !input.agentType;
+    const nativeOwner = liveMainThread && platformSource === 'claude' && !submittedPrompt
+      ? nativeClaudeOwnerTurn(input.transcriptPath, sessionId, prompt, now) : undefined;
+    const confirmedSubmit = liveMainThread && typeof submittedPrompt === 'string'
+      && (platformSource === 'antigravity-cli' || isQwenCodeHookEvent(input.transcriptPath, dependencies.readHookEnvironment()));
     const initResult = await dependencies.executeWithWorkerFallback<SessionInitResponse>(
       '/api/sessions/init',
       'POST',
@@ -363,6 +369,8 @@ const sessionInit = {
         platformSource,
         telemetryPlatformSource: workStatePlatform(input.platform),
         telemetryPromptEpochMs,
+        ...(nativeOwner ? { nativePromptId:nativeOwner, interactiveHumanOrigin:true }
+          : confirmedSubmit ? { interactiveHumanOrigin:true } : {}),
         eventOccurredAtEpochMs,
         agentId: input.agentId,
         agentType: input.agentType,

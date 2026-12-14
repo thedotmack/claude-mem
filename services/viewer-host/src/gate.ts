@@ -71,6 +71,7 @@ const ALLOWED_WRITES = new Set([
   '/api/work-view/agents/mark-finished',
   '/api/work-view/suggestions',
   '/api/work-view/usage',
+  '/api/work-view/feed/seen',
 ]);
 
 /** Never passed to the worker: hop-by-hop, the browser's own identity, and anything a proxy adds. */
@@ -237,6 +238,22 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
 
     if (!isAllowed(request.method, url.pathname)) {
       return json(403, { error: 'This works only on your own computer.' });
+    }
+
+    // The proxy drops browser Origin and Referer. Validate private feed reads here,
+    // before replacing the public host with the worker's loopback address.
+    if (policyPath(url.pathname)?.startsWith('/api/work-view/feed/')) {
+      const origin = request.headers.get('origin');
+      const referer = request.headers.get('referer');
+      const site = request.headers.get('sec-fetch-site');
+      let foreignReferrer = false;
+      if (referer) {
+        try { foreignReferrer = new URL(referer).origin !== publicOrigin; } catch { foreignReferrer = true; }
+      }
+      if ((origin !== null && origin !== publicOrigin) || foreignReferrer || site === 'cross-site'
+        || (site === 'same-site' && !origin && !referer)) {
+        return json(403, { error: 'Open this work from your viewer.' });
+      }
     }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {

@@ -217,6 +217,18 @@ export function isClassified(err: unknown): err is ClassifiedProviderError {
   return err instanceof ClassifiedProviderError;
 }
 
+/** These refusals discard pending inference, including failures that carry a
+ * setup or endpoint-specific code without booking a provider-wide auth outage. */
+export function inferenceDiscardReason(error: ClassifiedProviderError): string | null {
+  if (error.kind === 'quota_exhausted') return 'quota:quota_exhausted';
+  if (error.kind === 'auth_invalid') return 'auth:auth_invalid';
+  if (error.kind === 'setup_required' && error.code === CODEX_LOGIN_REQUIRED_CODE) return 'auth:' + error.code;
+  if (error.kind === 'unrecoverable' && (error.code === HOST_MODEL_NOT_SERVED_CODE
+    || error.code === OWN_MODEL_NOT_SERVED_CODE || error.code === DEFAULT_MODEL_DISABLED_CODE
+    || error.code === SESSION_ENDPOINT_REFUSED_CODE)) return 'auth:host_model_not_served';
+  return null;
+}
+
 /**
  * What a failed send ended as (see PaidSendOutcome). An explicit outcome wins;
  * otherwise a rate limit was refused before work, a transient fault (network,

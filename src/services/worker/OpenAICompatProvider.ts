@@ -50,7 +50,7 @@ import {
   selectFailoverTarget,
   withFailoverPool,
 } from './openai-compat-failover.js';
-import { keysForEndpoint } from '../../shared/cmem-gateway.js';
+import { isCmemGatewayUrl, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { parseOpenAICompatSessionEndpoints, redactUserinfo, type OpenAICompatSessionEndpoint } from '../../shared/openai-compat-session-endpoints.js';
 import {
   describeProfileKeySelectionProblem,
@@ -1458,6 +1458,14 @@ function noteFailoverTargetSwitch(primary: OpenAICompatConfig, selected: OpenAIC
 }
 
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
+  protected configForFeedModel(config: OpenAICompatConfig, model: string): OpenAICompatConfig | null {
+    if (!config.apiUrl || !config.model || config.defaultDisabled || config.allModelsRefused
+      || (isCmemGatewayUrl(config.apiUrl) && model !== config.model)
+      || isModelRefused(config.apiUrl, model) || isFailoverTargetCoolingDown(config.apiUrl, model, keyPoolIdFor(config))
+      || (config.sessionEndpointProvider && isSessionEndpointRefused(config.sessionEndpointProvider, config.apiUrl))) return null;
+    return { ...config, model };
+  }
+
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
   protected readonly observerUsageProvider = 'openai-compatible';
@@ -1792,8 +1800,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     try {
       const { result, candidate, hopped } = await withFailoverPool(
         {
-          primary: failoverPrimary,
+          primary: label?.kind === 'work_feed' ? config : failoverPrimary,
           initial: config,
+          allowFallback: label?.kind !== 'work_feed',
           settings,
           signal,
           keyPoolIdFor,
@@ -1827,8 +1836,8 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       if (candidate.model && (kind === 'init' || kind === 'observation')) {
         rememberServedModel(candidate.apiUrl, candidate.model);
       }
-      if (hopped && !result.servedModel) {
-        return { ...result, servedModel: candidate.model };
+      if (hopped) {
+        return { ...result, servedModel: result.servedModel || candidate.model, usedFallbackTarget: true };
       }
       return result;
     } catch (error) {

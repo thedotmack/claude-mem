@@ -388,7 +388,7 @@ var init_hook_constants = __esm({
       HOOK_READINESS_WAIT: 1e4,
       // Per-hook wait for an already-starting worker to finish DB/search init
       POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      // Wait for daemon to start after spawn
       READINESS_WAIT: 3e4,
       // Wait for DB + search init after spawn (typically <5s)
       PORT_IN_USE_WAIT: 3e3,
@@ -476,6 +476,15 @@ var init_install_port = __esm({
   }
 });
 
+// src/shared/api-agent-limits.ts
+var DEFAULT_API_AGENT_LIMITS;
+var init_api_agent_limits = __esm({
+  "src/shared/api-agent-limits.ts"() {
+    "use strict";
+    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
+  }
+});
+
 // src/shared/paths.ts
 import { join as join5, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir4 } from "os";
@@ -535,7 +544,6 @@ var init_paths = __esm({
       // boot before it opens the database, and the outcome of the last one.
       pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
       lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
-      chroma: () => join5(DATA_DIR, "chroma"),
       combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
       transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
       transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
@@ -683,7 +691,7 @@ var init_logger = __esm({
        * guaranteed-finite result.
        */
       safeStringify(data, indent, maxDepth = 6) {
-        const seen = /* @__PURE__ */ new WeakSet();
+        const seen2 = /* @__PURE__ */ new WeakSet();
         const prune = (rawValue, depth) => {
           if (typeof rawValue === "bigint") return `${rawValue}n`;
           if (rawValue === null || typeof rawValue !== "object") return rawValue;
@@ -691,9 +699,9 @@ var init_logger = __esm({
           const value = typeof toJSON === "function" ? toJSON.call(rawValue) : rawValue;
           if (typeof value === "bigint") return `${value}n`;
           if (value === null || typeof value !== "object") return value;
-          if (seen.has(value)) return "[Circular]";
+          if (seen2.has(value)) return "[Circular]";
           if (depth >= maxDepth) return Array.isArray(value) ? "[Array]" : "[Object]";
-          seen.add(value);
+          seen2.add(value);
           try {
             if (Array.isArray(value)) {
               return value.map((item) => prune(item, depth + 1));
@@ -708,7 +716,7 @@ var init_logger = __esm({
             }
             return out;
           } finally {
-            seen.delete(value);
+            seen2.delete(value);
           }
         };
         try {
@@ -903,15 +911,6 @@ ${err.stack ?? ""}
   }
 });
 
-// src/shared/api-agent-limits.ts
-var DEFAULT_API_AGENT_LIMITS;
-var init_api_agent_limits = __esm({
-  "src/shared/api-agent-limits.ts"() {
-    "use strict";
-    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
-  }
-});
-
 // src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
@@ -983,18 +982,18 @@ var init_openrouter_base_url = __esm({
 });
 
 // src/shared/SettingsDefaultsManager.ts
-import { readFileSync as readFileSync5, existsSync as existsSync7, writeFileSync } from "fs";
-import { basename as basename3, dirname as dirname4, join as join8 } from "path";
-import { homedir as homedir6, hostname } from "os";
+import { readFileSync as readFileSync4, existsSync as existsSync6, writeFileSync } from "fs";
+import { basename as basename3, dirname as dirname4, join as join7 } from "path";
+import { homedir as homedir5, hostname } from "os";
 import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
 function envFileSetsAnthropicBaseUrl(settingsPath) {
-  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join8(dirname4(settingsPath), ".env");
+  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join7(dirname4(settingsPath), ".env");
   try {
-    if (!existsSync7(envFile)) return false;
-    const parsed = parseEnv(stripUtf8Bom(readFileSync5(envFile, "utf-8")));
+    if (!existsSync6(envFile)) return false;
+    const parsed = parseEnv(stripUtf8Bom(readFileSync4(envFile, "utf-8")));
     return Boolean(parsed.ANTHROPIC_BASE_URL);
   } catch {
     return true;
@@ -1017,17 +1016,24 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === "string" ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim() : "";
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
-function raisedDefaultMarkerPath(settingsPath, raised) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
+function migrationMarkerPath(settingsPath, markerTag) {
+  return join7(dirname4(settingsPath), `.${basename3(settingsPath)}.${markerTag}`);
 }
-function markRaisedDefaultDone(settingsPath, raised) {
+function markSettingsMigrationDone(settingsPath, markerTag) {
   try {
-    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), (/* @__PURE__ */ new Date()).toISOString(), {
+    writeFileSync(migrationMarkerPath(settingsPath, markerTag), (/* @__PURE__ */ new Date()).toISOString(), {
       encoding: "utf-8",
       mode: 384
     });
   } catch {
   }
+}
+function warnRemoteChromaUnsupportedOnce(target, warn = console.warn) {
+  if (warnedRemoteChromaTargets.has(target)) return;
+  warnedRemoteChromaTargets.add(target);
+  warn(
+    `[SETTINGS] CLAUDE_MEM_CHROMA_MODE=remote is no longer supported; search by meaning is disabled (${target}). Set CLAUDE_MEM_SEARCH_BY_MEANING=true to use the local in-process index instead.`
+  );
 }
 function migratedCloudSyncHubUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -1043,7 +1049,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1090,7 +1096,10 @@ var init_SettingsDefaultsManager = __esm({
       // memory, like the deadlines.
       { key: "CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS", legacy: "400000", markerTag: "observer-max-conversation-chars-v1", unit: " chars", applyOnlyWhenSaved: false }
     ];
-    raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
+    settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
+    SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
+    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
+    warnedRemoteChromaTargets = /* @__PURE__ */ new Set();
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1271,9 +1280,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
-        CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
+        CLAUDE_MEM_DATA_DIR: join7(homedir5(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
-        CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
         // Empty means auto-detect via 'which claude'
         CLAUDE_MEM_CLAUDE_CONFIG_DIR: "",
@@ -1320,7 +1328,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
         CLAUDE_MEM_TRANSCRIPTS_ENABLED: "true",
-        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join8(homedir6(), ".claude-mem", "transcript-watch.json"),
+        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join7(homedir5(), ".claude-mem", "transcript-watch.json"),
         CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: "false",
         // Codex subagent rollouts through the transcript watch: each one's tool
         // calls are new observer spend (the gateway allowance, or the user's own
@@ -1384,44 +1392,6 @@ var init_SettingsDefaultsManager = __esm({
         // #2289 — $TIER:fast resolves here (portable alias)
         CLAUDE_MEM_TIER_SMART_MODEL: "sonnet",
         // #2289 — $TIER:smart resolves here (portable alias)
-        CLAUDE_MEM_CHROMA_ENABLED: "true",
-        // Set to 'false' to disable Chroma and use SQLite-only search
-        CLAUDE_MEM_CHROMA_MODE: "local",
-        // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
-        CLAUDE_MEM_CHROMA_HOST: "127.0.0.1",
-        CLAUDE_MEM_CHROMA_PORT: "8000",
-        CLAUDE_MEM_CHROMA_SSL: "false",
-        CLAUDE_MEM_CHROMA_API_KEY: "",
-        CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
-        CLAUDE_MEM_CHROMA_DATABASE: "default_database",
-        CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
-        CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS: "20000",
-        // Callers wait 30s for a search, so the budget stays in 5000-25000
-        CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
-        // Chroma embedding/index writes can exceed the MCP SDK's 60s default
-        CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
-        // Bound burst imports without changing normal live indexing
-        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: "1",
-        // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
-        CLAUDE_MEM_CHROMA_PROCESS_NICE: "10",
-        // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
-        CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
-        // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
-        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
-        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
-        // Embedding function used when creating the Chroma collection. 'default' is
-        // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
-        // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
-        // API-backed, need the vendor's API key in the environment, and send your
-        // memory text to that vendor. Any other value is rejected. Applies to new
-        // collections only — changing it requires re-indexing.
-        CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
-        // How observation facts enter the vector index. 'separate' keeps the
-        // historical one-document-per-fact shape; 'joined' embeds one document for
-        // all of a row's facts; 'off' leaves them out and indexes the narrative and
-        // other fields. Changing it rebuilds the collection from SQLite once, at
-        // the next worker start, so the old documents go away (#6818).
-        CLAUDE_MEM_CHROMA_FACT_MODE: "separate",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1432,24 +1402,26 @@ var init_SettingsDefaultsManager = __esm({
         // current model (search by meaning just turned on, or the model changed)
         // embeds them in the background, which can take hours on a large store.
         // That start caps the embedder at this many CPU threads until the next
-        // restart: empty is half the machine's threads, 0 is every thread. This
-        // applies to the hosted server only: local Chroma uses
-        // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
-        // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
+        // restart: empty is half the machine's threads, 0 is every thread.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
         // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
+        // their vector widths. 'all-MiniLM-L6-v2' is the English default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
+        CLAUDE_MEM_EMBEDDING_PROCESS_NICE: "10",
+        // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
+        CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: "1",
+        // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
+        CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
+        // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
-        CLAUDE_MEM_CHROMA_UVX_PATH: "",
-        // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
+        CLAUDE_MEM_SEARCH_BY_MEANING: "true",
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1711,12 +1683,12 @@ var init_SettingsDefaultsManager = __esm({
       static normalizeWorkerHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
-      static finalizeSettings(settings2, applyEnvOverrides) {
-        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2) : settings2;
+      static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
+        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
-          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join8(expandHome(dataDir), "transcript-watch.json");
+          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join7(expandHome(dataDir), "transcript-watch.json");
         }
         return result;
       }
@@ -1724,32 +1696,57 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
-      static applyEnvOverrides(settings2) {
+      static environmentOverride(key, warn = console.warn) {
+        if (process.env[key] !== void 0) return process.env[key];
+        if (key === "CLAUDE_MEM_EMBEDDING_PROCESS_NICE") return process.env.CLAUDE_MEM_CHROMA_PROCESS_NICE;
+        if (key === "CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO") return process.env.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO;
+        if (key === "CLAUDE_MEM_EMBEDDING_MAX_THREADS") {
+          const legacyThreads = process.env.CLAUDE_MEM_CHROMA_MAX_THREADS?.trim();
+          return legacyThreads && legacyThreads !== "0" ? legacyThreads : void 0;
+        }
+        if (key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return void 0;
+        if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === "true") return "false";
+        if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === "remote") {
+          warnRemoteChromaUnsupportedOnce("env", warn);
+          return "false";
+        }
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
+      }
+      /** Test seam to clear once-per-target remote Chroma warnings between isolated tests. */
+      static resetRemoteChromaWarningsForTest() {
+        warnedRemoteChromaTargets.clear();
+      }
+      static applyEnvOverrides(settings2, warn = console.warn) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          if (process.env[key] !== void 0) {
-            result[key] = process.env[key];
-          }
+          const override = this.environmentOverride(key, warn);
+          if (override !== void 0) result[key] = override;
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides, warn);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          if (!existsSync7(settingsPath)) {
+          if (!existsSync6(settingsPath)) {
             if (!options.readOnly) {
               try {
-                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
-                for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
+                const seeded = { ...defaults };
+                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
+                for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return this.finalizeSettings(defaults, applyEnvOverrides);
+            return finalize2(defaults);
           }
-          const settingsData = readFileSync5(settingsPath, "utf-8");
+          const settingsData = readFileSync4(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
           let flatSettings = settingsTarget(settings2);
           const hasNestedEnv = flatSettings !== settings2;
@@ -1848,9 +1845,9 @@ var init_SettingsDefaultsManager = __esm({
             }
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-            if (existsSync7(raisedDefaultMarkerPath(settingsPath, raised))) continue;
+            if (existsSync6(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
-              if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
+              if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
             }
             if (options.readOnly && raised.applyOnlyWhenSaved) continue;
@@ -1866,7 +1863,7 @@ var init_SettingsDefaultsManager = __esm({
                   hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
                   { mode: 384 }
                 );
-                markRaisedDefaultDone(settingsPath, raised);
+                markSettingsMigrationDone(settingsPath, raised.markerTag);
                 warn(
                   `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
                   settingsPath
@@ -1874,8 +1871,8 @@ var init_SettingsDefaultsManager = __esm({
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
                 const reported = `${raised.key}\0${settingsPath}`;
-                if (!raisedDefaultFailuresReported.has(reported)) {
-                  raisedDefaultFailuresReported.add(reported);
+                if (!settingsMigrationFailuresReported.has(reported)) {
+                  settingsMigrationFailuresReported.add(reported);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -1885,17 +1882,104 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
+          const persistedDisableVector = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_DISABLE_VECTOR_SEARCH);
+          const persistedChromaMode = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MODE);
+          const legacyDisabledVector = typeof persistedDisableVector === "string" && persistedDisableVector.trim().toLowerCase() === "true";
+          const legacyRemoteChroma = typeof persistedChromaMode === "string" && persistedChromaMode.trim().toLowerCase() === "remote";
+          const legacyChromaDisabled = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false";
+          const explicitMeaningSetting = flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0;
+          if (!explicitMeaningSetting && legacyRemoteChroma) {
+            warnRemoteChromaUnsupportedOnce(settingsPath, warn);
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_PROCESS_NICE === void 0 && flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_PROCESS_NICE: flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE };
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO === void 0 && flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
+          }
+          const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
+          const legacyMaxThreads = typeof persistedMaxThreads === "number" && Number.isFinite(persistedMaxThreads) ? String(persistedMaxThreads) : typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
+          }
+          if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+            if (!options.readOnly && !existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+              try {
+                writeJsonFileAtomic(
+                  settingsPath,
+                  hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                  { mode: 384 }
+                );
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+              } catch (error62) {
+                warn(
+                  "[SETTINGS] Failed to save the keyword-only search setting:",
+                  settingsPath,
+                  error62 instanceof Error ? error62.message : String(error62)
+                );
+              }
+            }
+          } else if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+            if (!explicitMeaningSetting && legacyChromaDisabled) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(
+                    settingsPath,
+                    hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                    { mode: 384 }
+                  );
+                  markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                } catch (error62) {
+                  warn(
+                    "[SETTINGS] Failed to save the keyword-only search setting:",
+                    settingsPath,
+                    error62 instanceof Error ? error62.message : String(error62)
+                  );
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            }
+          }
+          if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
+            if (hasCutoff) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
+                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
+                } catch (error62) {
+                  const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
+                  if (!settingsMigrationFailuresReported.has(reported)) {
+                    settingsMigrationFailuresReported.add(reported);
+                    warn(
+                      "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
+                      settingsPath,
+                      error62 instanceof Error ? error62.message : String(error62)
+                    );
+                  }
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+            }
+          }
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return this.finalizeSettings(result, applyEnvOverrides);
+          return finalize2(result);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return this.finalizeSettings(defaults, applyEnvOverrides);
+          return finalize2(defaults);
         }
       }
     };
@@ -2523,7 +2607,7 @@ function jsonError(message) {
 function canonicalJson(value) {
   return JSON.stringify(normalizeJson(value, /* @__PURE__ */ new Set()));
 }
-function normalizeJson(value, seen) {
+function normalizeJson(value, seen2) {
   if (value === null || typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) jsonError("numbers must be finite");
@@ -2534,10 +2618,10 @@ function normalizeJson(value, seen) {
     return value;
   }
   if (typeof value !== "object") jsonError(`unsupported JSON value ${typeof value}`);
-  if (seen.has(value)) jsonError("cycles are not allowed");
-  seen.add(value);
+  if (seen2.has(value)) jsonError("cycles are not allowed");
+  seen2.add(value);
   try {
-    if (Array.isArray(value)) return value.map((item) => normalizeJson(item, seen));
+    if (Array.isArray(value)) return value.map((item) => normalizeJson(item, seen2));
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) {
       jsonError("objects must be plain objects");
@@ -2547,11 +2631,11 @@ function normalizeJson(value, seen) {
     for (const key of Object.keys(input2).sort()) {
       const item = input2[key];
       if (item === void 0) jsonError(`undefined is not allowed at ${key}`);
-      output3[key] = normalizeJson(item, seen);
+      output3[key] = normalizeJson(item, seen2);
     }
     return output3;
   } finally {
-    seen.delete(value);
+    seen2.delete(value);
   }
 }
 function sha256Base64Url(value) {
@@ -2625,17 +2709,17 @@ function parse(value) {
   }
 }
 function urlsIn(value, found = []) {
-  const pending = [value];
+  const pending2 = [value];
   const visited = /* @__PURE__ */ new WeakSet();
-  while (pending.length) {
-    const item = pending.pop();
+  while (pending2.length) {
+    const item = pending2.pop();
     if (typeof item === "string") {
       const url3 = safeWebUrl(item);
       if (url3) found.push(url3);
     } else if (item && typeof item === "object" && !visited.has(item)) {
       visited.add(item);
       const children = Array.isArray(item) ? item : Object.entries(item).filter(([key, child]) => /url$/i.test(key) || typeof child === "object").map(([, child]) => child);
-      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+      for (let index = children.length - 1; index >= 0; index--) pending2.push(children[index]);
     }
   }
   return found;
@@ -2922,10 +3006,10 @@ function productsFromFields(fields, { atEpoch = null, sourceRef: sourceRef2 = nu
     const decoded = WORK_PRODUCT_FIELDS.has(field) && typeof value === "string" && /^\s*[[{]/.test(value) ? parse(value) ?? value : value;
     const values2 = WORK_PRODUCT_FIELDS.has(field) ? Array.isArray(decoded) ? decoded : [decoded] : typeof value === "string" ? [value] : [];
     for (const value2 of values2) {
-      const entry = value2 && typeof value2 === "object" && !Array.isArray(value2) ? value2 : { url: value2 };
-      const url3 = safeWebUrl(entry.url ?? entry.link);
-      const path4 = isLocalPath(entry.path) ? entry.path : isLocalPath(entry.url) ? entry.url : null;
-      const kind = short(entry.kind), title = short(entry.title ?? entry.name);
+      const entry2 = value2 && typeof value2 === "object" && !Array.isArray(value2) ? value2 : { url: value2 };
+      const url3 = safeWebUrl(entry2.url ?? entry2.link);
+      const path4 = isLocalPath(entry2.path) ? entry2.path : isLocalPath(entry2.url) ? entry2.url : null;
+      const kind = short(entry2.kind), title = short(entry2.title ?? entry2.name);
       const ref = sourceRef2 && { ...sourceRef2, index: index++ };
       if (url3) products.push({ kind: kind ?? kindForUrl(url3, LEGACY_KINDS[field] ?? "link"), title: title ?? new URL(url3).hostname, url: url3, field, atEpoch, sourceRef: ref });
       else if (path4 && (kind || fileKind(path4))) products.push({ kind: kind ?? fileKind(path4), title: title ?? basename4(path4), path: path4, field, atEpoch, sourceRef: ref });
@@ -3082,7 +3166,7 @@ function readProductRecords(read, sinceEpoch, limit = 2e3, { database } = {}) {
   const productObservations = read(`SELECT id, memory_session_id, prompt_number, files_modified, created_at_epoch FROM observations${indexes.observations ?? ""}
     WHERE created_at_epoch >= ? AND (${FILE_EXTENSION_PATTERN}) ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   const productDeliverables = read(`SELECT id, project, content_session_id, platform_source, title, kind, source_path, bucket_path, created_at_epoch
-    FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
+    FROM deliverables WHERE bucket_path IS NOT NULL AND created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
 var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
@@ -3309,15 +3393,15 @@ function parseProjectEnvironments(raw) {
     return [];
   }
   const environments = [];
-  for (const entry of value) {
-    const name = typeof entry?.name === "string" ? entry.name.trim() : "";
-    const patterns = Array.isArray(entry?.patterns) ? entry.patterns.filter((pattern) => typeof pattern === "string" && pattern.trim() !== "") : [];
+  for (const entry2 of value) {
+    const name = typeof entry2?.name === "string" ? entry2.name.trim() : "";
+    const patterns = Array.isArray(entry2?.patterns) ? entry2.patterns.filter((pattern) => typeof pattern === "string" && pattern.trim() !== "") : [];
     if (!name || patterns.length === 0) {
       logger.warn("PROJECT_NAME", "Ignoring a project environment without a name or patterns", { name });
       continue;
     }
-    if ("inherit" in entry) {
-      const inherit = entry.inherit;
+    if ("inherit" in entry2) {
+      const inherit = entry2.inherit;
       if (!Array.isArray(inherit) || inherit.some((key) => typeof key !== "string" || !key.trim() || key.includes(","))) {
         throw new Error(`CLAUDE_MEM_PROJECT_ENVIRONMENTS: inherit for "${name}" must be an array of non-empty project names without commas`);
       }
@@ -3636,9 +3720,9 @@ var init_project_name = __esm({
 import { existsSync as existsSync11, realpathSync as realpathSync4 } from "node:fs";
 import { homedir as homedir8, tmpdir as tmpdir2 } from "node:os";
 import { basename as basename6, dirname as dirname5, join as join9, resolve as resolve3, sep as sep2 } from "node:path";
-function projectRoot(project, gitRemoteNames = useGitRemoteProjectNames()) {
-  if (typeof project !== "string") return null;
-  return gitRemoteNames ? project : project.split("/")[0];
+function projectRoot(project2, gitRemoteNames = useGitRemoteProjectNames()) {
+  if (typeof project2 !== "string") return null;
+  return gitRemoteNames ? project2 : project2.split("/")[0];
 }
 function upgradedGroupRoot(savedRoot, anchorRoot, memberRoots = []) {
   if (typeof savedRoot !== "string" || !savedRoot || savedRoot.includes("/")) return savedRoot;
@@ -3708,15 +3792,15 @@ function projectFromToolPaths(toolInputs, repoRootCache = /* @__PURE__ */ new Ma
     const checkout = checkoutForPath(path4, repoRootCache);
     if (!checkout) continue;
     if (!nameOf.has(checkout)) nameOf.set(checkout, getProjectContext(checkout).primary);
-    const project = nameOf.get(checkout);
-    const root = projectRoot(project);
+    const project2 = nameOf.get(checkout);
+    const root = projectRoot(project2);
     if (!byRoot.has(root)) byRoot.set(root, { count: 0, projects: /* @__PURE__ */ new Map() });
-    const entry = byRoot.get(root);
-    entry.count++;
-    entry.projects.set(project, (entry.projects.get(project) ?? 0) + 1);
+    const entry2 = byRoot.get(root);
+    entry2.count++;
+    entry2.projects.set(project2, (entry2.projects.get(project2) ?? 0) + 1);
   }
   let best = null;
-  for (const entry of byRoot.values()) if (!best || entry.count > best.count) best = entry;
+  for (const entry2 of byRoot.values()) if (!best || entry2.count > best.count) best = entry2;
   if (!best) return NO_PROJECT;
   return [...best.projects].sort((a, b) => b[1] - a[1])[0][0];
 }
@@ -3764,9 +3848,9 @@ function deriveSessionProjects(database, sessions) {
       continue;
     }
     const calls = head ? safeAll(database, `SELECT substr(tool_input, 1, 4000) AS tool_input, cwd FROM tool_uses WHERE session_db_id = ? ORDER BY id DESC LIMIT ${TOOL_SAMPLE}`, [id]) ?? [] : [];
-    const project = projectFromToolPaths(calls.flatMap((call) => [call.tool_input, ...call.cwd ? [JSON.stringify({ cwd: call.cwd })] : []]), repoRootCache);
-    derivedCache.set(id, { head, project });
-    result.set(id, project);
+    const project2 = projectFromToolPaths(calls.flatMap((call) => [call.tool_input, ...call.cwd ? [JSON.stringify({ cwd: call.cwd })] : []]), repoRootCache);
+    derivedCache.set(id, { head, project: project2 });
+    result.set(id, project2);
   }
   return result;
 }
@@ -3819,10 +3903,10 @@ var init_request_limits = __esm({
 // src/services/work-view/request-projection.mjs
 import { createHash as createHash4 } from "node:crypto";
 function requestMediaSummary(activity) {
-  const refs = /* @__PURE__ */ new Map();
-  for (const entry of activity) for (const ref of entry.media?.attachments ?? []) if (!refs.has(ref.id)) refs.set(ref.id, ref);
-  if (!refs.size) return null;
-  return { count: refs.size, preview: [...refs.values()].slice(0, REQUEST_MEDIA_PREVIEW_LIMIT) };
+  const refs2 = /* @__PURE__ */ new Map();
+  for (const entry2 of activity) for (const ref of entry2.media?.attachments ?? []) if (!refs2.has(ref.id)) refs2.set(ref.id, ref);
+  if (!refs2.size) return null;
+  return { count: refs2.size, preview: [...refs2.values()].slice(0, REQUEST_MEDIA_PREVIEW_LIMIT) };
 }
 function requestText(value, max = REQUEST_ASK_CHARS) {
   if (typeof value !== "string") return null;
@@ -3879,10 +3963,10 @@ function conversationKey(session) {
 }
 function compareSourceOrder(a = null, b = null) {
   if (!a || !b) return 0;
-  const time4 = a[0] - b[0];
+  const time5 = a[0] - b[0];
   const device = a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0;
   const left = BigInt(a[2]), right = BigInt(b[2]);
-  return time4 || device || (left < right ? -1 : left > right ? 1 : 0);
+  return time5 || device || (left < right ? -1 : left > right ? 1 : 0);
 }
 function originalFor(session, prompts) {
   const ordered = prompts.filter((prompt) => prompt.session_db_id === session.id).sort((a, b) => (a.prompt_number ?? Infinity) - (b.prompt_number ?? Infinity) || (a.created_at_epoch ?? 0) - (b.created_at_epoch ?? 0) || a.id - b.id);
@@ -3924,9 +4008,9 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
   function activityFor(items, requestId, limit) {
     const matches = /* @__PURE__ */ new Map();
     for (const item of items) {
-      const refs = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
+      const refs2 = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
       for (const activity of activityByAgent.get(item.agentId) ?? []) {
-        const direct = refs.has(activity.id) || activity.sourceRef && refs.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`);
+        const direct = refs2.has(activity.id) || activity.sourceRef && refs2.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`);
         const observationForPrompt = activity.kind === "observation" && item.request?.key && activity.requestKey === item.request.key;
         if (direct || observationForPrompt) matches.set(`${activity.agentId}:${activity.id}`, { ...activity, promptRequestKey: activity.requestKey ?? null, requestKey: requestId });
       }
@@ -3947,7 +4031,7 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     if (key && !sessionsByKey.has(key)) sessionsByKey.set(key, session);
   }
   let projectsByGroup;
-  const rootFromMembers = (groupId, group) => {
+  const rootFromMembers = (groupId2, group) => {
     const anchorRoot = getProjectRoot(sessionsByKey.get(group.anchor)?.project);
     if (anchorRoot) return anchorRoot;
     if (!projectsByGroup) {
@@ -3959,57 +4043,57 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
         projectsByGroup.get(id).push(session.project);
       }
     }
-    const memberRoots = new Set((projectsByGroup.get(groupId) ?? []).map((project) => getProjectRoot(project)).filter(Boolean));
+    const memberRoots = new Set((projectsByGroup.get(groupId2) ?? []).map((project2) => getProjectRoot(project2)).filter(Boolean));
     return memberRoots.size === 1 ? [...memberRoots][0] : NO_PROJECT;
   };
   const derivedRoots = /* @__PURE__ */ new Map();
-  const groupRoot = (groupId) => {
-    const group = ledger?.groups?.groups?.[groupId];
+  const groupRoot = (groupId2) => {
+    const group = ledger?.groups?.groups?.[groupId2];
     if (group?.projectRoot === NO_PROJECT) {
-      if (!derivedRoots.has(groupId)) derivedRoots.set(groupId, rootFromMembers(groupId, group));
-      return derivedRoots.get(groupId);
+      if (!derivedRoots.has(groupId2)) derivedRoots.set(groupId2, rootFromMembers(groupId2, group));
+      return derivedRoots.get(groupId2);
     }
     return getProjectRoot(sessionsByKey.get(group?.anchor)?.project);
   };
   const groupFor = (key, session) => {
-    const groupId = key ? ledger?.groups?.conversations?.[key] ?? null : null;
-    if (!groupId) return null;
-    const storedRoot = ledger.groups.groups[groupId]?.projectRoot;
-    if (typeof storedRoot === "string" && storedRoot !== NO_PROJECT) return groupId;
-    const own2 = getProjectRoot(session?.project), expected = groupRoot(groupId);
-    return own2 == null || expected == null || own2 === expected || storedRoot === NO_PROJECT && own2 === NO_PROJECT ? groupId : null;
+    const groupId2 = key ? ledger?.groups?.conversations?.[key] ?? null : null;
+    if (!groupId2) return null;
+    const storedRoot = ledger.groups.groups[groupId2]?.projectRoot;
+    if (typeof storedRoot === "string" && storedRoot !== NO_PROJECT) return groupId2;
+    const own2 = getProjectRoot(session?.project), expected = groupRoot(groupId2);
+    return own2 == null || expected == null || own2 === expected || storedRoot === NO_PROJECT && own2 === NO_PROJECT ? groupId2 : null;
   };
   const requests = /* @__PURE__ */ new Map(), unlinkedWork = [];
-  const requestFor = (id, { key, original, groupId = null, explicit = null, explicitText = null }) => {
+  const requestFor = (id, { key, original, groupId: groupId2 = null, explicit = null, explicitText = null }) => {
     let request = requests.get(id);
-    const anchorAsk = groupId ? ledger?.groups?.groups?.[groupId]?.anchorAsk ?? null : null;
+    const anchorAsk = groupId2 ? ledger?.groups?.groups?.[groupId2]?.anchorAsk ?? null : null;
     if (anchorAsk && (anchorAsk.atEpoch ?? Infinity) < (original.atEpoch ?? Infinity)) original = anchorAsk;
     if (!request) {
-      request = { id, conversationKey: key, conversationKeys: [], original, explicitRequestText: explicitText, scopeUpdates: [], projects: [], agentIds: [], items: [], workstreams: [], updatedAtEpoch: 0, explicitRequestId: explicit, groupId };
+      request = { id, conversationKey: key, conversationKeys: [], original, explicitRequestText: explicitText, scopeUpdates: [], projects: [], agentIds: [], items: [], workstreams: [], updatedAtEpoch: 0, explicitRequestId: explicit, groupId: groupId2 };
       requests.set(id, request);
     } else {
       if (!request.explicitRequestText && explicitText) request.explicitRequestText = explicitText;
-      if (groupId && (original.atEpoch ?? Infinity) < (request.original.atEpoch ?? Infinity)) request.original = original;
+      if (groupId2 && (original.atEpoch ?? Infinity) < (request.original.atEpoch ?? Infinity)) request.original = original;
     }
     if (key && !request.conversationKeys.includes(key)) request.conversationKeys.push(key);
     return request;
   };
-  const addProject = (request, project) => {
-    if (typeof project === "string" && project && !request.projects.includes(project)) request.projects.push(project);
+  const addProject = (request, project2) => {
+    if (typeof project2 === "string" && project2 && !request.projects.includes(project2)) request.projects.push(project2);
   };
   for (const [key, session] of [...sessionsByKey].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
     if (explicitIds.has(key) || ledger?.groups?.ignored?.[key]) continue;
     const original = originalFor(session, promptsBySession.get(session.id) ?? []);
     if (!original) continue;
-    const groupId = groupFor(key, session);
-    addProject(requestFor(groupId ? JSON.stringify(["overall-request", groupId]) : key, { key, original, groupId }), session.project);
+    const groupId2 = groupFor(key, session);
+    addProject(requestFor(groupId2 ? JSON.stringify(["overall-request", groupId2]) : key, { key, original, groupId: groupId2 }), session.project);
   }
-  for (const [groupId, group] of Object.entries(ledger?.groups?.groups ?? {})) {
-    const id = JSON.stringify(["overall-request", groupId]);
+  for (const [groupId2, group] of Object.entries(ledger?.groups?.groups ?? {})) {
+    const id = JSON.stringify(["overall-request", groupId2]);
     if (requests.has(id) || !group?.anchorAsk || ledger?.groups?.ignored?.[group.anchor]) continue;
     const anchorSession = sessionsByKey.get(group.anchor);
     if (anchorSession) continue;
-    requestFor(id, { key: isConversationKey(group.anchor) ? group.anchor : null, original: group.anchorAsk, groupId });
+    requestFor(id, { key: isConversationKey(group.anchor) ? group.anchor : null, original: group.anchorAsk, groupId: groupId2 });
   }
   for (const item of flattened) {
     const session = sessions.get(item.agentSessionId);
@@ -4031,10 +4115,10 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
       unlinkedWork.push({ ...item, reason: "ignored-by-request-grouping" });
       continue;
     }
-    const groupId = !explicit ? groupFor(key, session) : null;
+    const groupId2 = !explicit ? groupFor(key, session) : null;
     const root = getProjectRoot(session?.project) ?? getProjectRoot(item.project);
-    const id = explicit ? JSON.stringify(root == null ? ["explicit-request", explicit] : ["explicit-request", root, explicit]) : groupId ? JSON.stringify(["overall-request", groupId]) : key;
-    const request = requestFor(id, { key, original, groupId, explicit, explicitText });
+    const id = explicit ? JSON.stringify(root == null ? ["explicit-request", explicit] : ["explicit-request", root, explicit]) : groupId2 ? JSON.stringify(["overall-request", groupId2]) : key;
+    const request = requestFor(id, { key, original, groupId: groupId2, explicit, explicitText });
     addProject(request, session?.project);
     addProject(request, item.project);
     if (!request.agentIds.includes(item.agentId)) request.agentIds.push(item.agentId);
@@ -4199,6 +4283,7 @@ var init_work_state_limits = __esm({
 });
 
 // src/services/work-view/shared-records.mjs
+import { createHash as createHash5 } from "node:crypto";
 function sharedWriter(value) {
   text(value, 128, "writer");
   if (Buffer.byteLength(value, "utf8") > 128) fail("writer exceeds canonical byte limit");
@@ -4209,13 +4294,14 @@ function sharedIdentity(kind, key) {
   text(key, 1024, "key");
   return sharedRecordKey(kind, key);
 }
-function createSharedEntry({ batchId, writer, kind, key, revision, base = null, value, deleted = false }) {
+function createSharedEntry({ batchId, writer, kind, key, revision: revision2, base = null, value, deleted = false }) {
   sharedWriter(writer);
   text(batchId, 100, "batch");
   sharedIdentity(kind, key);
-  assertCanonicalDecimal(revision, { positive: true });
+  assertCanonicalDecimal(revision2, { positive: true });
   if (base !== null) hash(base);
   if (typeof deleted !== "boolean") fail("invalid deletion flag");
+  if (kind === "feed-seen" && (deleted || value?.seenRevision !== revision2)) fail("invalid seen revision");
   const payload = canonicalJson(deleted ? null : value);
   if (bytes(payload) > SHARED_WORK_MAX_VALUE_BYTES) fail("value exceeds byte limit");
   return {
@@ -4225,7 +4311,7 @@ function createSharedEntry({ batchId, writer, kind, key, revision, base = null, 
     writer,
     kind,
     key,
-    revision,
+    revision: revision2,
     base,
     deleted,
     payload,
@@ -4239,12 +4325,12 @@ function createSharedBatch(entries, { batchId, writer }) {
   const identities = /* @__PURE__ */ new Set();
   const groups = [[]];
   let groupBytes = 2;
-  for (const entry of entries) {
-    if (entry.batch !== batchId || entry.writer !== writer) fail("entry belongs to another batch");
-    const identity = sharedIdentity(entry.kind, entry.key);
-    if (identities.has(identity)) fail("duplicate logical object in batch");
-    identities.add(identity);
-    const ref = sharedEntryRef(entry);
+  for (const entry2 of entries) {
+    if (entry2.batch !== batchId || entry2.writer !== writer) fail("entry belongs to another batch");
+    const identity2 = sharedIdentity(entry2.kind, entry2.key);
+    if (identities.has(identity2)) fail("duplicate logical object in batch");
+    identities.add(identity2);
+    const ref = sharedEntryRef(entry2);
     const refBytes = bytes(canonicalJson(ref));
     if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
     let group = groups.at(-1);
@@ -4257,8 +4343,8 @@ function createSharedBatch(entries, { batchId, writer }) {
     group.push(ref);
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail("too many manifest parts");
-  const manifests = groups.map((refs, part) => {
-    const payload2 = canonicalJson(refs);
+  const manifests = groups.map((refs2, part) => {
+    const payload2 = canonicalJson(refs2);
     return { version: 1, record: "manifest", batch: batchId, writer, part, payload: payload2, hash: sha256Base64Url(payload2) };
   });
   const payload = canonicalJson(manifests.map((part) => part.hash));
@@ -4288,18 +4374,19 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
     if (fields.base !== null) hash(fields.base);
     if (typeof fields.deleted !== "boolean" || typeof fields.payload !== "string" || bytes(fields.payload) > SHARED_WORK_MAX_VALUE_BYTES) fail("invalid entry payload");
     const value = JSON.parse(fields.payload);
+    if (fields.kind === "feed-seen" && (fields.deleted || value?.seenRevision !== fields.revision)) fail("invalid seen revision");
     if (canonicalJson(value) !== fields.payload || fields.deleted && value !== null) fail("entry hash mismatch");
     const result = { ...fields, value };
     if (sharedValueHash(fields.kind, fields.key, value, fields.deleted) !== fields.hash) {
       const receipt2 = redactionReceipt;
       if (!receipt2 || String(row.id) !== String(receipt2.row_id) || row.origin_device_id !== receipt2.origin_device_id || String(row.origin_local_id) !== receipt2.origin_local_id || String(row.sync_rev) !== receipt2.sync_rev || sha256Base64Url(canonicalJson(fields)) !== receipt2.stored_fields_hash) fail("entry hash mismatch");
-      const evidence2 = JSON.parse(receipt2.original_ref_json);
-      const validatedCard = evidence2?.domain === "stack-card-v1";
+      const evidence3 = JSON.parse(receipt2.original_ref_json);
+      const validatedCard = evidence3?.domain === "stack-card-v1";
       if (validatedCard) {
-        exact(evidence2, ["domain", "ref"]);
+        exact(evidence3, ["domain", "ref"]);
         if (fields.kind !== "stack-card" || fields.deleted || !value || typeof value !== "object" || Array.isArray(value)) fail("invalid card disclosure");
       }
-      const ref = validatedCard ? evidence2.ref : evidence2;
+      const ref = validatedCard ? evidence3.ref : evidence3;
       exact(ref, ["kind", "key", "revision", "hash", "entryHash"]);
       hash(ref.hash);
       hash(ref.entryHash);
@@ -4312,9 +4399,9 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
   if (fields.record === "manifest") {
     exact(fields, ["version", "record", "batch", "writer", "part", "payload", "hash"]);
     if (!Number.isInteger(fields.part) || fields.part < 0 || fields.part >= SHARED_WORK_MAX_PARTS || typeof fields.payload !== "string" || bytes(fields.payload) > SHARED_WORK_MAX_MANIFEST_BYTES) fail("invalid manifest");
-    const refs = JSON.parse(fields.payload);
-    if (!Array.isArray(refs) || !refs.length || refs.length > SHARED_WORK_MAX_UPDATES || canonicalJson(refs) !== fields.payload) fail("invalid references");
-    for (const ref of refs) {
+    const refs2 = JSON.parse(fields.payload);
+    if (!Array.isArray(refs2) || !refs2.length || refs2.length > SHARED_WORK_MAX_UPDATES || canonicalJson(refs2) !== fields.payload) fail("invalid references");
+    for (const ref of refs2) {
       exact(ref, ["kind", "key", "revision", "hash", "entryHash"]);
       sharedIdentity(ref.kind, ref.key);
       assertCanonicalDecimal(ref.revision, { positive: true });
@@ -4322,7 +4409,7 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
       hash(ref.entryHash);
     }
     if (sha256Base64Url(fields.payload) !== fields.hash) fail("manifest hash mismatch");
-    return { ...fields, refs };
+    return { ...fields, refs: refs2 };
   }
   if (fields.record === "commit") {
     exact(fields, ["version", "record", "batch", "writer", "count", "payload", "hash"]);
@@ -4335,11 +4422,18 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
   }
   fail("unknown record type");
 }
-var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, AUTO_RESOLVED_KINDS, sharedKindResolvesConflict, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
+var digest, originPrefix, originId, workFeedEntryId, workFeedAssetId, workFeedSeenKey, workFeedIdBelongsTo, SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, AUTO_RESOLVED_KINDS, sharedKindResolvesConflict, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
 var init_shared_records = __esm({
   "src/services/work-view/shared-records.mjs"() {
     "use strict";
     init_CanonicalContent();
+    digest = (parts) => createHash5("sha256").update(canonicalJson(parts)).digest("hex");
+    originPrefix = (kind, origin) => kind + "_" + digest([kind, origin]).slice(0, 32);
+    originId = (kind, origin, parts) => originPrefix(kind, origin) + digest(parts).slice(0, 32);
+    workFeedEntryId = (origin, cause, purpose) => originId("entry", origin, [cause, purpose]);
+    workFeedAssetId = (origin, sourceEventId, outputSlot, version2) => originId("asset", origin, [sourceEventId, outputSlot, version2]);
+    workFeedSeenKey = (readerId, entryId2) => "seen_" + digest([readerId, entryId2]);
+    workFeedIdBelongsTo = (kind, key, origin) => key.startsWith(originPrefix(kind, origin));
     SHARED_WORK_PREFIX = "__my_work_v1:";
     SHARED_WORK_MAX_VALUE_BYTES = 48e3;
     SHARED_WORK_MAX_MANIFEST_BYTES = 48e3;
@@ -4371,14 +4465,14 @@ var init_shared_records = __esm({
     exact = (value, keys) => {
       if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== keys.length || keys.some((key) => !Object.hasOwn(value, key))) fail("invalid fields");
     };
-    sharedEntryRef = (entry) => {
-      if (entry[verifiedRedactionReference]) return entry[verifiedRedactionReference];
-      const fields = Object.fromEntries(["version", "record", "batch", "writer", "kind", "key", "revision", "base", "deleted", "payload", "hash"].map((key) => [key, entry[key]]));
+    sharedEntryRef = (entry2) => {
+      if (entry2[verifiedRedactionReference]) return entry2[verifiedRedactionReference];
+      const fields = Object.fromEntries(["version", "record", "batch", "writer", "kind", "key", "revision", "base", "deleted", "payload", "hash"].map((key) => [key, entry2[key]]));
       return {
-        kind: entry.kind,
-        key: entry.key,
-        revision: entry.revision,
-        hash: entry.hash,
+        kind: entry2.kind,
+        key: entry2.key,
+        revision: entry2.revision,
+        hash: entry2.hash,
         entryHash: sha256Base64Url(canonicalJson(fields))
       };
     };
@@ -4403,11 +4497,11 @@ function readWorkStateRows(database, { listName = null, columns = null } = {}) {
   return listName === null ? database.prepare(`${select} WHERE NOT ${sharedWorkListSql("list_name")}`).all() : database.prepare(`${select} WHERE list_name = ?`).all(listName);
 }
 function reduceWorkState(entries, { currentProject, currentProjectScope = [], eventLimit = Infinity, localDeviceId: localDeviceId2 = "" } = {}) {
-  entries = entries.filter((entry) => !isSharedWorkList(entry.list_name));
+  entries = entries.filter((entry2) => !isSharedWorkList(entry2.list_name));
   const scope = new Set(currentProjectScope.map(normalizedKey));
   const listsById = /* @__PURE__ */ new Map();
   const events = [];
-  let revision = 0;
+  let revision2 = 0;
   const device = (row) => row.origin_device_id ?? localDeviceId2;
   for (const row of [...entries].sort((a, b) => {
     const timeAndDevice = a.created_at_epoch - b.created_at_epoch || (device(a) < device(b) ? -1 : device(a) > device(b) ? 1 : 0);
@@ -4415,7 +4509,7 @@ function reduceWorkState(entries, { currentProject, currentProjectScope = [], ev
     const left = BigInt(a.origin_local_id ?? a.id), right = BigInt(b.origin_local_id ?? b.id);
     return left < right ? -1 : left > right ? 1 : 0;
   })) {
-    revision = Math.max(revision, row.id);
+    revision2 = Math.max(revision2, row.id);
     const fields = typeof row.fields === "string" ? JSON.parse(row.fields) : row.fields;
     if (!fields || typeof fields !== "object" || Array.isArray(fields)) throw new Error("Invalid work-state entry");
     const id = listId(row.scope_project ?? row.project, row.list_name);
@@ -4489,12 +4583,12 @@ function reduceWorkState(entries, { currentProject, currentProjectScope = [], ev
   const projectsById = /* @__PURE__ */ new Map();
   for (const list2 of lists) {
     const key = normalizedKey(list2.project);
-    const project = projectsById.get(key) ?? { id: list2.project, name: list2.project, lists: 0, openLists: 0, tasks: 0, doing: 0, inCurrentScope: list2.inCurrentScope, lastUpdatedAt: list2.updatedAt };
-    project.lists++;
-    project.openLists += Number(list2.isOpen);
-    project.tasks += list2.tasks.length;
-    project.doing += list2.tasks.filter((task) => task.isOpen && task.status === "doing").length;
-    projectsById.set(key, project);
+    const project2 = projectsById.get(key) ?? { id: list2.project, name: list2.project, lists: 0, openLists: 0, tasks: 0, doing: 0, inCurrentScope: list2.inCurrentScope, lastUpdatedAt: list2.updatedAt };
+    project2.lists++;
+    project2.openLists += Number(list2.isOpen);
+    project2.tasks += list2.tasks.length;
+    project2.doing += list2.tasks.filter((task) => task.isOpen && task.status === "doing").length;
+    projectsById.set(key, project2);
   }
   const projects = [...projectsById.values()];
   const tasks = lists.flatMap((list2) => list2.tasks);
@@ -4512,7 +4606,7 @@ function reduceWorkState(entries, { currentProject, currentProjectScope = [], ev
   };
   return {
     schemaVersion: 1,
-    revision,
+    revision: revision2,
     entryCount: entries.length,
     currentProject,
     currentProjectScope,
@@ -4532,7 +4626,7 @@ var init_work_state_reduce = __esm({
     normalizedKey = (value) => String(value).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
     iso = (epoch2) => epoch2 == null ? null : new Date(epoch2).toISOString();
     effectiveStatus = (status) => status == null || status === "" ? "unknown" : String(status).toLowerCase();
-    listId = (project, name) => JSON.stringify([normalizedKey(project), name]);
+    listId = (project2, name) => JSON.stringify([normalizedKey(project2), name]);
     taskId = (parentId, name) => JSON.stringify([parentId, name]);
   }
 });
@@ -4645,10 +4739,10 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
   });
   const subFocusById = new Map(subFocuses.map((subFocus) => [subFocus.subFocusId, subFocus]));
   const resolveSubFocus = (subFocusId) => {
-    const seen = /* @__PURE__ */ new Set();
+    const seen2 = /* @__PURE__ */ new Set();
     let subFocus = subFocusById.get(subFocusId);
-    while (subFocus?.mergedInto && !seen.has(subFocus.subFocusId)) {
-      seen.add(subFocus.subFocusId);
+    while (subFocus?.mergedInto && !seen2.has(subFocus.subFocusId)) {
+      seen2.add(subFocus.subFocusId);
       subFocus = subFocusById.get(subFocus.mergedInto);
     }
     return subFocus && !subFocus.mergedInto ? subFocus : null;
@@ -4677,10 +4771,10 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
   const byId = new Map(focusAreas.map((area) => [area.focusAreaId, area]));
   const resolve4 = (focusAreaId) => {
     if (focusAreaId === OTHER_FOCUS_AREA_ID) return OTHER_FOCUS_AREA_ID;
-    const seen = /* @__PURE__ */ new Set();
+    const seen2 = /* @__PURE__ */ new Set();
     let area = byId.get(focusAreaId);
-    while (area?.mergedInto && byId.has(area.mergedInto) && !seen.has(area.mergedInto)) {
-      seen.add(area.focusAreaId);
+    while (area?.mergedInto && byId.has(area.mergedInto) && !seen2.has(area.mergedInto)) {
+      seen2.add(area.focusAreaId);
       area = byId.get(area.mergedInto);
     }
     return area && !area.mergedInto && area.status !== "dismissed" ? area.focusAreaId : null;
@@ -4812,7 +4906,7 @@ var init_rule_files = __esm({
 });
 
 // src/services/work-view/my-rules.mjs
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 function ruleFeatureWeights(raw) {
   const normalized = text3(raw).toLowerCase();
   const weights = /* @__PURE__ */ new Map();
@@ -4912,14 +5006,14 @@ function ruleWordingKey(rule) {
   return JSON.stringify([boundary(rule), ruleActionKey(rule)]);
 }
 function combinedCount(rules) {
-  const seen = /* @__PURE__ */ new Set();
+  const seen2 = /* @__PURE__ */ new Set();
   let count2 = 0;
   for (const rule of rules) {
     const keys = new Set(rule.quotes.map((item) => quoteKey(item.quote)).filter(Boolean));
-    const overlap = [...keys].filter((key) => seen.has(key)).length;
+    const overlap = [...keys].filter((key) => seen2.has(key)).length;
     const n = Math.max(1, rule.timesSeen || 1);
     count2 = keys.size && overlap === keys.size ? Math.max(count2, n) : count2 + Math.max(0, n - overlap);
-    for (const key of keys) seen.add(key);
+    for (const key of keys) seen2.add(key);
   }
   return count2;
 }
@@ -4961,7 +5055,7 @@ function foldIntoRule(target, incoming) {
 function ruleIdForPreference(preference2, scope = {}) {
   const { scopeTier = "everywhere", scopeName = "", when = "" } = scope;
   const key = scopeTier === "everywhere" && !text3(when) ? String(preference2) : JSON.stringify([preference2, boundary({ scopeTier, scopeName, when })]);
-  return `pref_${createHash5("sha256").update(key).digest("hex").slice(0, 12)}`;
+  return `pref_${createHash6("sha256").update(key).digest("hex").slice(0, 12)}`;
 }
 function parseQuoteLines(value, kind) {
   if (typeof value !== "string") return [];
@@ -5130,10 +5224,10 @@ function buildRules(state, ledger, { includeHints = true } = {}) {
   for (const list2 of similarById.values()) {
     list2.sort((a, b) => Number(a.status !== "on") - Number(b.status !== "on") || Number(!!b.semantic) - Number(!!a.semantic) || b.score - a.score);
   }
-  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
+  const scopes2 = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
   for (const rule of shown) {
     const id = ruleScopeId(rule.scopeTier, rule.scopeName);
-    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
+    if (!scopes2.has(id)) scopes2.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
   }
   const story = ledger?.story ?? null;
   return {
@@ -5142,12 +5236,12 @@ function buildRules(state, ledger, { includeHints = true } = {}) {
       return {
         ...rule,
         // Fingerprint the source before adding hints or local display metadata.
-        mergeVersion: createHash5("sha256").update(JSON.stringify(rule)).digest("hex"),
+        mergeVersion: createHash6("sha256").update(JSON.stringify(rule)).digest("hex"),
         scopeId: ruleScopeId(rule.scopeTier, rule.scopeName),
         ...similarTo?.length ? { similarTo } : {}
       };
     }),
-    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
+    ruleScopes: [...scopes2.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
     rulesLearning: story ? {
       preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
       newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
@@ -5243,12 +5337,12 @@ var init_gemini_error_details = __esm({
 
 // src/shared/api-key-pool.ts
 function parseApiKeyList(raw) {
-  const parts = Array.isArray(raw) ? raw.flatMap((entry) => typeof entry === "string" ? splitKeyString(entry) : []) : typeof raw === "string" ? splitKeyString(raw) : [];
-  const seen = /* @__PURE__ */ new Set();
+  const parts = Array.isArray(raw) ? raw.flatMap((entry2) => typeof entry2 === "string" ? splitKeyString(entry2) : []) : typeof raw === "string" ? splitKeyString(raw) : [];
+  const seen2 = /* @__PURE__ */ new Set();
   const keys = [];
   for (const part of parts) {
-    if (seen.has(part)) continue;
-    seen.add(part);
+    if (seen2.has(part)) continue;
+    seen2.add(part);
     keys.push(part);
     if (keys.length >= MAX_POOL_KEYS) break;
   }
@@ -5574,7 +5668,7 @@ function bandFor(confidence, { join: join14 = JOIN_THRESHOLD, suggest = SUGGEST_
 function contextReader(database) {
   let sessions = null;
   const cache = /* @__PURE__ */ new Map();
-  return (conversationKey2, { project = null, startedAt = null } = {}) => {
+  return (conversationKey2, { project: project2 = null, startedAt = null } = {}) => {
     if (cache.has(conversationKey2)) return cache.get(conversationKey2);
     const [, platform, sessionId] = JSON.parse(conversationKey2);
     sessions ??= database.prepare("SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id");
@@ -5585,7 +5679,7 @@ function contextReader(database) {
     const prompts = ids.length ? database.prepare(`SELECT prompt_text FROM user_prompts WHERE session_db_id IN (${marks(ids)}) ORDER BY session_db_id, prompt_number, id LIMIT ${CONTEXT_PROMPTS}`).all(...ids) : [];
     const recorded = memories.length ? database.prepare(`SELECT title FROM observations WHERE memory_session_id IN (${marks(memories)}) AND title IS NOT NULL ORDER BY created_at_epoch, id LIMIT ${CONTEXT_RECORDED_TITLES}`).all(...memories) : [];
     const context = {
-      worktree: typeof project === "string" ? project : null,
+      worktree: typeof project2 === "string" ? project2 : null,
       started: typeof startedAt === "string" ? startedAt.slice(0, 16) : null,
       asks: prompts.map((row) => clean(row.prompt_text).slice(0, CONTEXT_PROMPT_CHARS)).filter(Boolean),
       agent_recorded: recorded.map((row) => clean(row.title).slice(0, CONTEXT_TITLE_CHARS))
@@ -5604,12 +5698,12 @@ function decisionJudge(client) {
   return {
     name,
     thresholds: client.thresholds ?? { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD },
-    async judge(conversation2, openRequests) {
+    async judge(conversation3, openRequests) {
       if (!openRequests.length) return { requestId: null, confidence: 1, evidence: `Judge ${name}: no open request in this project root to continue.` };
       const candidates = openRequests.slice(0, MAX_CANDIDATE_REQUESTS);
       const considered = candidates.length === openRequests.length ? `${openRequests.length} open request${openRequests.length === 1 ? "" : "s"}` : `the ${candidates.length} most recently active of ${openRequests.length} open requests`;
       const picked = await client.decide(
-        { conversation: conversation2.context, requests: Object.fromEntries(candidates.map((request2) => [request2.groupId, request2.context])) },
+        { conversation: conversation3.context, requests: Object.fromEntries(candidates.map((request2) => [request2.groupId, request2.context])) },
         { pick: { type: "choice", instructions: PICK_INSTRUCTIONS, criteria: { ...Object.fromEntries(candidates.map((request2) => [request2.groupId, `\`requests.${request2.groupId}\`: ${request2.title}`])), none: "None of these: a separate ask of its own" } } }
       );
       const pick3 = answerOf(picked, "pick", "choice", label);
@@ -5622,7 +5716,7 @@ function decisionJudge(client) {
       if (pick3.choice === "none") return { requestId: null, confidence: probability("none"), evidence: `Judge ${name} (${model}): none of ${considered} is continued (p ${probability("none").toFixed(2)}).` };
       const request = candidates.find((candidate) => candidate.groupId === pick3.choice);
       if (!request) throw new Error(`${label} picked "${pick3.choice}", which was not offered.`);
-      const checked = await client.decide({ request: request.context, conversation: conversation2.context }, { same: { type: "noul", instructions: CHECK_INSTRUCTIONS, criteria: CHECK_CRITERIA } });
+      const checked = await client.decide({ request: request.context, conversation: conversation3.context }, { same: { type: "noul", instructions: CHECK_INSTRUCTIONS, criteria: CHECK_CRITERIA } });
       const score = answerOf(checked, "same", "noul", label).noul;
       if (!Number.isFinite(score)) throw new Error(`${label}'s check gave no score.`);
       return { requestId: request.groupId, confidence: score, evidence: `Judge ${name} (${model}): picked "${request.title}" over ${considered} (p ${probability(pick3.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
@@ -5725,8 +5819,8 @@ function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
   const client = configuredDecisionClient(settingsPath);
   return client ? decisionJudge(client) : null;
 }
-async function judgeConversation(conversation2, openRequests, judge) {
-  const pick3 = await judge.judge(conversation2, openRequests);
+async function judgeConversation(conversation3, openRequests, judge) {
+  const pick3 = await judge.judge(conversation3, openRequests);
   if (!pick3) return null;
   if (pick3.requestId != null && !openRequests.some((request) => request.groupId === pick3.requestId)) throw new Error(`Judge ${judge.name} picked ${pick3.requestId}, which is not an open request.`);
   const band = pick3.requestId == null ? "new" : bandFor(pick3.confidence, judge.thresholds);
@@ -5762,12 +5856,12 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
       anchor: request.anchor,
       context: { title: request.title, ...context(request.anchor, { project: anchors.get(request.anchor)?.project ?? null, startedAt: anchors.get(request.anchor)?.startedAt ?? null }) }
     }));
-    for (const conversation2 of input2.conversations) {
-      const key = conversation2.conversationKey;
+    for (const conversation3 of input2.conversations) {
+      const key = conversation3.conversationKey;
       const judged = {
         conversationKey: key,
-        openingAsk: conversation2.openingAsk,
-        context: context(key, { project: conversation2.project, startedAt: conversation2.startedAt }),
+        openingAsk: conversation3.openingAsk,
+        context: context(key, { project: conversation3.project, startedAt: conversation3.startedAt }),
         // The code links naming this conversation, with the requests their other members are in now.
         links: input2.proposedLinks.filter((link) => link.conversations.includes(key)).map((link) => ({ ...link, groups: [...new Set(link.conversations.map((other) => working.conversations[other]).filter(Boolean))] }))
       };
@@ -5782,7 +5876,7 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
         if (verdict) break;
       }
       if (!verdict) {
-        unplaced.push({ conversationKey: key, root, openingAsk: conversation2.openingAsk, reason: failure2 ?? (judge ? "no code link and no verdict" : "no code link, and no Jev judge is configured: the grouping agent decides") });
+        unplaced.push({ conversationKey: key, root, openingAsk: conversation3.openingAsk, reason: failure2 ?? (judge ? "no code link and no verdict" : "no code link, and no Jev judge is configured: the grouping agent decides") });
         skip.add(key);
         continue;
       }
@@ -5803,11 +5897,11 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
       const picked = verdict.requestId ? openRequests.find((request) => request.groupId === verdict.requestId) : null;
       const target = verdict.band === "join" ? live(picked) : null;
       if (verdict.band === "join" && !target) {
-        unplaced.push({ conversationKey: key, root, openingAsk: conversation2.openingAsk, reason: `the picked request ${verdict.requestId} left the ledger while the judge was asked` });
+        unplaced.push({ conversationKey: key, root, openingAsk: conversation3.openingAsk, reason: `the picked request ${verdict.requestId} left the ledger while the judge was asked` });
         skip.add(key);
         continue;
       }
-      const title = placeholderTitleFromAsk(conversation2.openingAsk);
+      const title = placeholderTitleFromAsk(conversation3.openingAsk);
       const decisions = target ? { groups: [{ title: target.title, conversations: [target.anchor, key], links: [{ kind: "judge", conversations: [target.anchor, key], evidence: verdict.evidence }], ...typeof root === "string" && root ? { projectRoot: root } : {} }] } : { groups: [{ title, conversations: [key] }] };
       working = applyDecisions(working, decisions, { database, now, excludedPromptIds: ledger.agentWrittenPromptIds });
       const suggested = verdict.band === "suggest" ? live(picked) : null;
@@ -5817,7 +5911,7 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
       routed.push({
         conversationKey: key,
         root,
-        openingAsk: conversation2.openingAsk,
+        openingAsk: conversation3.openingAsk,
         band: verdict.band,
         judge: verdict.judge,
         confidence: verdict.confidence,
@@ -5828,8 +5922,8 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
       });
     }
   }
-  const count2 = (band) => routed.filter((entry) => entry.band === band).length;
-  return { days, judges: judges.map((entry) => entry.name), applied: apply, counts: { joined: count2("join"), suggested: count2("suggest"), new: count2("new"), unplaced: unplaced.length }, routed, unplaced };
+  const count2 = (band) => routed.filter((entry2) => entry2.band === band).length;
+  return { days, judges: judges.map((entry2) => entry2.name), applied: apply, counts: { joined: count2("join"), suggested: count2("suggest"), new: count2("new"), unplaced: unplaced.length }, routed, unplaced };
 }
 function decideSuggestion({ dir, database, conversationKey: conversationKey2, action, now = Date.now(), writeGroups, ledger: suppliedLedger, resolution }) {
   if (!["join", "not-this"].includes(action)) throw new TypeError(`action must be join or not-this, got ${action}.`);
@@ -5857,8 +5951,8 @@ function decideSuggestion({ dir, database, conversationKey: conversationKey2, ac
       ...typeof request.projectRoot === "string" && request.projectRoot ? { projectRoot: request.projectRoot } : {}
     }] }, { database, now, excludedPromptIds: ledger.agentWrittenPromptIds, enrichGroupIds: resolution?.groupKeys ?? null });
     next.suggestions[conversationKey2] = { ...suggestion, status: "joined", resolvedAt: iso2(now) };
-    if (ownId && !next.groups[ownId]) for (const [other, entry] of Object.entries(next.suggestions)) {
-      if (entry.status === "open" && entry.requestId === ownId) next.suggestions[other] = { ...entry, requestId: suggestion.requestId };
+    if (ownId && !next.groups[ownId]) for (const [other, entry2] of Object.entries(next.suggestions)) {
+      if (entry2.status === "open" && entry2.requestId === ownId) next.suggestions[other] = { ...entry2, requestId: suggestion.requestId };
     }
   } else {
     if (groups.conversations[conversationKey2]) next = structuredClone(groups);
@@ -5909,13 +6003,13 @@ var init_request_judge = __esm({
     clean = (text6) => String(text6 ?? "").split("# Attached files")[0].replace(/\s+/g, " ").trim();
     rulesJudge = {
       name: "rules",
-      async judge(conversation2, openRequests) {
+      async judge(conversation3, openRequests) {
         const open2 = new Set(openRequests.map((request) => request.groupId));
         const picks = /* @__PURE__ */ new Map();
-        for (const link2 of conversation2.links ?? []) for (const groupId2 of link2.groups ?? []) if (open2.has(groupId2)) picks.set(groupId2, link2);
+        for (const link2 of conversation3.links ?? []) for (const groupId3 of link2.groups ?? []) if (open2.has(groupId3)) picks.set(groupId3, link2);
         if (picks.size !== 1) return null;
-        const [[groupId, link]] = picks;
-        return { requestId: groupId, confidence: 1, evidence: `Judge rules: ${link.kind} ${link.evidence}` };
+        const [[groupId2, link]] = picks;
+        return { requestId: groupId2, confidence: 1, evidence: `Judge rules: ${link.kind} ${link.evidence}` };
       }
     };
     jevJudge = decisionJudge;
@@ -5925,7 +6019,7 @@ var init_request_judge = __esm({
 
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { readFileSync as readFileSync10, readdirSync, statSync as statSync6 } from "node:fs";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
@@ -5974,9 +6068,9 @@ function shownGroupIds(ledger, database) {
     if (openingAsk(session, prompts.get(session.id) ?? [], ledger.agentWrittenPromptIds).original) asking.add(key);
   }
   const shown = /* @__PURE__ */ new Set();
-  for (const [key, groupId] of Object.entries(ledger.groups.conversations)) if (asking.has(key)) shown.add(groupId);
-  for (const [groupId, group] of Object.entries(ledger.groups.groups)) {
-    if (group.anchorAsk && !recorded.has(group.anchor) && !ledger.groups.ignored?.[group.anchor]) shown.add(groupId);
+  for (const [key, groupId2] of Object.entries(ledger.groups.conversations)) if (asking.has(key)) shown.add(groupId2);
+  for (const [groupId2, group] of Object.entries(ledger.groups.groups)) {
+    if (group.anchorAsk && !recorded.has(group.anchor) && !ledger.groups.ignored?.[group.anchor]) shown.add(groupId2);
   }
   return shown;
 }
@@ -6058,14 +6152,14 @@ function linkBackwards(candidates) {
       if (!owners.has(scope)) owners.set(scope, { value, project: candidate.project, keys: [] });
       owners.get(scope).keys.push(candidate.conversationKey);
     }
-    for (const { value, project, keys } of owners.values()) {
+    for (const { value, project: project2, keys } of owners.values()) {
       if (keys.length < 2) continue;
       if (kind === "shared-work-list" && keys.length > MAX_CONVERSATIONS_PER_LINKING_LIST) {
-        skippedLists.push({ list: value, project, conversations: keys.length });
+        skippedLists.push({ list: value, project: project2, conversations: keys.length });
         continue;
       }
       for (const key of keys.slice(1)) parent.set(find(key), find(keys[0]));
-      links.push({ kind, conversations: keys, evidence: kind === "shared-work-list" ? `work list "${value}" in ${project}` : `request_id "${value}"` });
+      links.push({ kind, conversations: keys, evidence: kind === "shared-work-list" ? `work list "${value}" in ${project2}` : `request_id "${value}"` });
     }
   };
   shared("shared-request-id", "requestIds");
@@ -6153,7 +6247,7 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const id = groupIdFor(decision.conversations[0]);
     if (decision.projectRoot != null && (typeof decision.projectRoot !== "string" || !decision.projectRoot.trim())) throw new TypeError(`${label}.projectRoot must be a non-empty string when given.`);
     const explicitRoot = decision.projectRoot ?? (next.groups[id]?.rootNamed ? next.groups[id].projectRoot : null);
-    const allMembers = [.../* @__PURE__ */ new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId]) => groupId === id && !decision.conversations.includes(key)).map(([key]) => key)])];
+    const allMembers = [.../* @__PURE__ */ new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId2]) => groupId2 === id && !decision.conversations.includes(key)).map(([key]) => key)])];
     const storedRoot = upgradedGroupRoot(
       next.groups[id]?.projectRoot,
       getProjectRoot(projectOf.get(next.groups[id]?.anchor)),
@@ -6249,7 +6343,7 @@ function reviewList(value, max, label, options) {
   if (list2.length <= max) return list2;
   if (!options.coerce) throw new TypeError(`${label} has ${list2.length} items; it must have at most ${max}. Keep the ${max} that matter most.`);
   options.coercedFields.add(label);
-  const times = list2.map((entry) => Date.parse(entry?.at));
+  const times = list2.map((entry2) => Date.parse(entry2?.at));
   if (times.some(Number.isNaN)) return list2.slice(-max);
   const newestIndexes = new Set(list2.map((_, index) => index).sort((a, b) => times[a] - times[b] || a - b).slice(-max));
   return list2.filter((_, index) => newestIndexes.has(index));
@@ -6268,14 +6362,14 @@ function validateOutcome(outcome2, options = {}) {
   if (typeof outcome2 !== "object" || Array.isArray(outcome2)) throw new TypeError("outcome must be an object.");
   options = { coerce: false, coercedFields: /* @__PURE__ */ new Set(), ...options };
   const text6 = (value, max, label, optional3 = false) => reviewText(value, max, label, { ...options, optional: optional3 });
-  const leveled = (entry, levels, label) => {
-    if (entry == null) return null;
-    if (!levels.includes(entry.level) && options.coerce) {
+  const leveled = (entry2, levels, label) => {
+    if (entry2 == null) return null;
+    if (!levels.includes(entry2.level) && options.coerce) {
       options.coercedFields.add(`${label} (invalid level) dropped`);
       return null;
     }
-    if (!levels.includes(entry.level)) throw new TypeError(`${label}.level must be one of ${levels.join(", ")}.`);
-    return { level: entry.level, text: text6(entry.text, 400, `${label}.text`), evidence: evidenceList(entry.evidence) };
+    if (!levels.includes(entry2.level)) throw new TypeError(`${label}.level must be one of ${levels.join(", ")}.`);
+    return { level: entry2.level, text: text6(entry2.text, 400, `${label}.text`), evidence: evidenceList(entry2.evidence) };
   };
   const regressions = reviewList(outcome2.regressions, 10, "outcome.regressions", options), changes = reviewList(outcome2.changes, 12, "outcome.changes", options);
   const dated = (value, label) => {
@@ -6330,38 +6424,38 @@ function preferenceScope(preference2, label) {
   }
   return scope;
 }
-function validateProgress(entry, knownGroups, options = {}) {
-  if (!entry || typeof entry !== "object") throw new TypeError("Progress must be an object.");
+function validateProgress(entry2, knownGroups, options = {}) {
+  if (!entry2 || typeof entry2 !== "object") throw new TypeError("Progress must be an object.");
   options = { coerce: false, coercedFields: /* @__PURE__ */ new Set(), droppedPreferences: /* @__PURE__ */ new Set(), ...options };
   const text6 = (value, max, label, optional3 = false) => reviewText(value, max, label, { ...options, optional: optional3 });
-  if (!knownGroups[entry.groupId]) throw new TypeError(`Unknown group ${entry.groupId}.`);
-  const basis = entry.reviewBasis;
+  if (!knownGroups[entry2.groupId]) throw new TypeError(`Unknown group ${entry2.groupId}.`);
+  const basis = entry2.reviewBasis;
   if (!basis || typeof basis.checkedThrough !== "string" || !Number.isFinite(Date.parse(basis.checkedThrough)) || !Array.isArray(basis.conversations) || !basis.conversations.length || !basis.conversations.every(isConversationKey)) {
     throw new TypeError("reviewBasis must be copied verbatim from `show` (checkedThrough and conversations).");
   }
-  if (!PROGRESS_STATES.includes(entry.state)) throw new TypeError(`state must be one of ${PROGRESS_STATES.join(", ")}.`);
-  if (!Number.isInteger(entry.percent) || entry.percent < 0 || entry.percent > 100) throw new TypeError("percent must be an integer 0\u2013100.");
-  for (const field of ["startedAt", "shippedAt", "lastActivityAt"]) if (!isIsoOrNull(entry[field] ?? null)) throw new TypeError(`${field} must be an ISO date or null.`);
-  if (entry.state === "shipped" && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError("A shipped request needs percent 100 and shippedAt.");
-  if (entry.state !== "shipped" && entry.shippedAt) throw new TypeError("Only a shipped request has shippedAt.");
-  const milestones = reviewList(entry.milestones, 12, "milestones", options), preferences = reviewList(quotedPreferences(entry.preferences, options), 10, "preferences", options);
-  const ownerMoveDropped = options.coerce && entry.ownerMove != null && typeof entry.ownerMove === "object" && !Array.isArray(entry.ownerMove) && CLOSED_STATES.has(entry.state);
-  if (ownerMoveDropped) options.coercedFields.add(`ownerMove (${entry.state}) dropped`);
-  if (entry.ownerMove != null && !ownerMoveDropped) {
-    if (typeof entry.ownerMove !== "object" || Array.isArray(entry.ownerMove)) throw new TypeError("ownerMove must be an object with what and since, or left out.");
-    if (CLOSED_STATES.has(entry.state)) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
-    if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError("ownerMove.since must be an ISO date or null.");
+  if (!PROGRESS_STATES.includes(entry2.state)) throw new TypeError(`state must be one of ${PROGRESS_STATES.join(", ")}.`);
+  if (!Number.isInteger(entry2.percent) || entry2.percent < 0 || entry2.percent > 100) throw new TypeError("percent must be an integer 0\u2013100.");
+  for (const field of ["startedAt", "shippedAt", "lastActivityAt"]) if (!isIsoOrNull(entry2[field] ?? null)) throw new TypeError(`${field} must be an ISO date or null.`);
+  if (entry2.state === "shipped" && (entry2.percent !== 100 || !entry2.shippedAt)) throw new TypeError("A shipped request needs percent 100 and shippedAt.");
+  if (entry2.state !== "shipped" && entry2.shippedAt) throw new TypeError("Only a shipped request has shippedAt.");
+  const milestones = reviewList(entry2.milestones, 12, "milestones", options), preferences = reviewList(quotedPreferences(entry2.preferences, options), 10, "preferences", options);
+  const ownerMoveDropped = options.coerce && entry2.ownerMove != null && typeof entry2.ownerMove === "object" && !Array.isArray(entry2.ownerMove) && CLOSED_STATES.has(entry2.state);
+  if (ownerMoveDropped) options.coercedFields.add(`ownerMove (${entry2.state}) dropped`);
+  if (entry2.ownerMove != null && !ownerMoveDropped) {
+    if (typeof entry2.ownerMove !== "object" || Array.isArray(entry2.ownerMove)) throw new TypeError("ownerMove must be an object with what and since, or left out.");
+    if (CLOSED_STATES.has(entry2.state)) throw new TypeError(`A request reviewed as ${entry2.state} waits on no one; leave ownerMove out.`);
+    if (!isIsoOrNull(entry2.ownerMove.since ?? null)) throw new TypeError("ownerMove.since must be an ISO date or null.");
   }
-  const ownerMove = entry.ownerMove == null || ownerMoveDropped ? null : { what: text6(entry.ownerMove.what, 200, "ownerMove.what"), since: entry.ownerMove.since ?? null };
+  const ownerMove = entry2.ownerMove == null || ownerMoveDropped ? null : { what: text6(entry2.ownerMove.what, 200, "ownerMove.what"), since: entry2.ownerMove.since ?? null };
   return {
-    groupId: entry.groupId,
-    state: entry.state,
-    percent: entry.percent,
-    startedAt: entry.startedAt ?? null,
-    shippedAt: entry.shippedAt ?? null,
-    lastActivityAt: entry.lastActivityAt ?? null,
-    summary: text6(entry.summary, 280, "summary"),
-    narrative: text6(entry.narrative, 1200, "narrative", true),
+    groupId: entry2.groupId,
+    state: entry2.state,
+    percent: entry2.percent,
+    startedAt: entry2.startedAt ?? null,
+    shippedAt: entry2.shippedAt ?? null,
+    lastActivityAt: entry2.lastActivityAt ?? null,
+    summary: text6(entry2.summary, 280, "summary"),
+    narrative: text6(entry2.narrative, 1200, "narrative", true),
     milestones: milestones.map((milestone, index) => {
       if (!isIsoOrNull(milestone.at ?? null)) throw new TypeError(`milestones[${index}].at must be an ISO date or null.`);
       return { at: milestone.at ?? null, text: text6(milestone.text, 200, `milestones[${index}].text`), evidence: evidenceList(milestone.evidence, 6) };
@@ -6377,9 +6471,9 @@ function validateProgress(entry, knownGroups, options = {}) {
         at: preference2.at ?? null
       };
     }),
-    outcome: validateOutcome(entry.outcome, options),
+    outcome: validateOutcome(entry2.outcome, options),
     ...ownerMove ? { ownerMove } : {},
-    evidence: evidenceList(entry.evidence, 20),
+    evidence: evidenceList(entry2.evidence, 20),
     // What the reviewer actually saw: later activity or membership changes make it due again.
     reviewedThrough: new Date(Date.parse(basis.checkedThrough)).toISOString(),
     reviewedConversations: [...new Set(basis.conversations)].sort(),
@@ -6514,13 +6608,13 @@ function groundStoryPreferences(preferences, ledger, open2, refused) {
     const database = open2();
     const readProjects = () => {
       const keys = new Set([...checks.values()].flatMap((check2) => check2.said.map((said) => said.key)).filter((key) => !projects.has(key)));
-      if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
+      if (keys.size) for (const [key, project2] of readConversationProjects(database, [...keys])) projects.set(key, project2);
     };
-    const seen = /* @__PURE__ */ new Set();
+    const seen2 = /* @__PURE__ */ new Set();
     const read = (session, prompts) => {
       for (const prompt of prompts) {
-        if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
-        seen.add(prompt.id);
+        if (seen2.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
+        seen2.add(prompt.id);
         const at = prompt.created_at_epoch, words2 = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? "");
         for (const check2 of checks.values()) {
           if (words2 && check2.pieces.length && check2.pieces.every((piece) => words2.includes(piece))) check2.said.push({ at, key: conversationKey(session) });
@@ -6528,7 +6622,7 @@ function groundStoryPreferences(preferences, ledger, open2, refused) {
         }
       }
     };
-    const times = [...checks.values()].map((check2) => check2.time).filter((time4) => time4 && !time4.dayOnly);
+    const times = [...checks.values()].map((check2) => check2.time).filter((time5) => time5 && !time5.dayOnly);
     for (const { from, to } of times) {
       const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
         FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
@@ -6557,10 +6651,10 @@ function groundStoryPreferences(preferences, ledger, open2, refused) {
     const quotes = [];
     let reason = null, everyQuoteFound = true;
     for (const quote2 of item.quotes) {
-      const { time: time4, said, timeRead } = checks.get(quote2);
+      const { time: time5, said, timeRead } = checks.get(quote2);
       const inScope = spokenInScope(item, quote2);
       if (inScope.length) {
-        const atThatTime = inScope.filter(({ at }) => time4 && at >= time4.from && at < time4.to);
+        const atThatTime = inScope.filter(({ at }) => time5 && at >= time5.from && at < time5.to);
         const spoken = atThatTime.length ? atThatTime : inScope;
         for (const { key } of spoken) {
           if (groups.get(key)) support.add(groups.get(key));
@@ -6672,8 +6766,8 @@ function readLedger(dir = LEDGER_DIR) {
     if (error62.code !== "ENOENT") throw error62;
   }
   for (const name of names) {
-    const entry = readJson(join11(dir, "progress", name), null, readHashes, `progress/${name}`);
-    if (entry?.groupId && groups.groups[entry.groupId]) progress[entry.groupId] = { ...entry, title: groups.groups[entry.groupId].title };
+    const entry2 = readJson(join11(dir, "progress", name), null, readHashes, `progress/${name}`);
+    if (entry2?.groupId && groups.groups[entry2.groupId]) progress[entry2.groupId] = { ...entry2, title: groups.groups[entry2.groupId].title };
   }
   return {
     groups,
@@ -6684,28 +6778,28 @@ function readLedger(dir = LEDGER_DIR) {
     readHashes
   };
 }
-function groupDetails(groupId, ledger, candidatesByKey) {
-  const group = ledger.groups.groups[groupId];
-  const conversations = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
-  const loaded = conversations.filter((conversation2) => !conversation2.outsideWindow);
+function groupDetails(groupId2, ledger, candidatesByKey) {
+  const group = ledger.groups.groups[groupId2];
+  const conversations = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId2).map(([key]) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
+  const loaded = conversations.filter((conversation3) => !conversation3.outsideWindow);
   return {
-    groupId,
+    groupId: groupId2,
     title: group.title,
     links: group.links,
     anchorAsk: group.anchorAsk ?? null,
-    startedAt: iso3(Math.min(...loaded.map((conversation2) => conversation2.startedAtEpoch ?? Infinity))),
-    lastActivityAt: iso3(Math.max(0, ...loaded.map((conversation2) => conversation2.lastActivityEpoch ?? 0))),
-    lastActivityEpoch: Math.max(0, ...loaded.map((conversation2) => conversation2.lastActivityEpoch ?? 0)),
-    projects: [...new Set(loaded.map((conversation2) => conversation2.project))],
-    conversations: conversations.map(({ lastActivityEpoch, startedAtEpoch, original, ...conversation2 }) => conversation2),
-    previousReview: ledger.progress[groupId] ?? null
+    startedAt: iso3(Math.min(...loaded.map((conversation3) => conversation3.startedAtEpoch ?? Infinity))),
+    lastActivityAt: iso3(Math.max(0, ...loaded.map((conversation3) => conversation3.lastActivityEpoch ?? 0))),
+    lastActivityEpoch: Math.max(0, ...loaded.map((conversation3) => conversation3.lastActivityEpoch ?? 0)),
+    projects: [...new Set(loaded.map((conversation3) => conversation3.project))],
+    conversations: conversations.map(({ lastActivityEpoch, startedAtEpoch, original, ...conversation3 }) => conversation3),
+    previousReview: ledger.progress[groupId2] ?? null
   };
 }
 function pendingReviews(ledger, database, sinceEpoch) {
   const candidates = new Map(readCandidates(database, { sinceEpoch, excludedPromptIds: ledger.agentWrittenPromptIds }).map((candidate) => [candidate.conversationKey, candidate]));
   const ungrouped = [...candidates.keys()].filter((key) => !ledger.groups.conversations[key] && !ledger.groups.ignored?.[key]).length;
   const ids = [...new Set([...candidates.keys()].map((key) => ledger.groups.conversations[key]).filter(Boolean))];
-  const due = ids.map((id) => groupDetails(id, ledger, candidates)).filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation2) => conversation2.conversationKey), group.lastActivityEpoch)).sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
+  const due = ids.map((id) => groupDetails(id, ledger, candidates)).filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation3) => conversation3.conversationKey), group.lastActivityEpoch)).sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
   return { due, ungrouped };
 }
 function openingAsks(database, ledger, conversationKeys) {
@@ -6717,11 +6811,11 @@ function openingAsks(database, ledger, conversationKeys) {
   }
   return asks;
 }
-function requestRecord(ledger, groupId, asks, conversations) {
-  const group = ledger.groups.groups[groupId], review = ledger.progress[groupId];
+function requestRecord(ledger, groupId2, asks, conversations) {
+  const group = ledger.groups.groups[groupId2], review = ledger.progress[groupId2];
   return {
     anchor: group.anchor,
-    groupId,
+    groupId: groupId2,
     title: group.title,
     firstAsk: requestText(group.anchorAsk?.text ?? null, FOCUS_ASK_CHARS),
     state: review?.state ?? null,
@@ -6732,14 +6826,14 @@ function requestRecord(ledger, groupId, asks, conversations) {
     conversationAsks: conversations.map((key) => requestText(asks.get(key) ?? null, FOCUS_ASK_CHARS)).filter(Boolean)
   };
 }
-function basisForConversations(ledger, groupId, conversations, title = ledger.groups.groups[groupId].title) {
-  const group = ledger.groups.groups[groupId];
-  return createHash6("sha256").update(JSON.stringify({ title, firstAsk: group.anchorAsk?.text ?? null, conversations })).digest("hex").slice(0, 16);
+function basisForConversations(ledger, groupId2, conversations, title = ledger.groups.groups[groupId2].title) {
+  const group = ledger.groups.groups[groupId2];
+  return createHash7("sha256").update(JSON.stringify({ title, firstAsk: group.anchorAsk?.text ?? null, conversations })).digest("hex").slice(0, 16);
 }
 function focusRequestIndex(ledger) {
   let byGroup;
   const bases = /* @__PURE__ */ new Map();
-  const conversations = (groupId) => {
+  const conversations = (groupId2) => {
     if (!byGroup) {
       byGroup = /* @__PURE__ */ new Map();
       for (const [key, id] of Object.entries(ledger.groups.conversations)) {
@@ -6748,37 +6842,37 @@ function focusRequestIndex(ledger) {
       }
       for (const keys of byGroup.values()) keys.sort();
     }
-    return byGroup.get(groupId) ?? [];
+    return byGroup.get(groupId2) ?? [];
   };
   return {
     conversations,
-    basis: (groupId) => {
-      if (!bases.has(groupId)) bases.set(groupId, basisForConversations(ledger, groupId, conversations(groupId)));
-      return bases.get(groupId);
+    basis: (groupId2) => {
+      if (!bases.has(groupId2)) bases.set(groupId2, basisForConversations(ledger, groupId2, conversations(groupId2)));
+      return bases.get(groupId2);
     },
     /** The basis the request had while it showed the placeholder copied from its ask. Naming (section 3) replaces only
      * that title, so a placement made under the placeholder still stands once the request is named (focusDue). */
-    placeholderBasis: (groupId) => basisForConversations(
+    placeholderBasis: (groupId2) => basisForConversations(
       ledger,
-      groupId,
-      conversations(groupId),
-      placeholderTitleFromAsk(ledger.groups.groups[groupId].anchorAsk?.text ?? null)
+      groupId2,
+      conversations(groupId2),
+      placeholderTitleFromAsk(ledger.groups.groups[groupId2].anchorAsk?.text ?? null)
     )
   };
 }
 function focusDue(ledger, focus2, localDeviceId2, requests) {
-  return Object.keys(ledger.groups.groups).filter((groupId) => {
-    const placement = focus2.placementsByAnchor.get(ledger.groups.groups[groupId].anchor);
+  return Object.keys(ledger.groups.groups).filter((groupId2) => {
+    const placement = focus2.placementsByAnchor.get(ledger.groups.groups[groupId2].anchor);
     if (placement?.owner && focus2.resolveFocusAreaId(placement.owner.focusAreaId)) return false;
     const router = placement?.router;
     if (!router || !focus2.resolveFocusAreaId(router.focusAreaId)) return true;
-    return router.device === localDeviceId2 && router.basis != null && router.basis !== requests.basis(groupId) && router.basis !== requests.placeholderBasis(groupId);
+    return router.device === localDeviceId2 && router.basis != null && router.basis !== requests.basis(groupId2) && router.basis !== requests.placeholderBasis(groupId2);
   });
 }
 function routerOther(ledger, focus2, queued) {
-  return Object.keys(ledger.groups.groups).filter((groupId) => {
-    if (queued.has(groupId)) return false;
-    const placement = focus2.placementsByAnchor.get(ledger.groups.groups[groupId].anchor);
+  return Object.keys(ledger.groups.groups).filter((groupId2) => {
+    if (queued.has(groupId2)) return false;
+    const placement = focus2.placementsByAnchor.get(ledger.groups.groups[groupId2].anchor);
     if (placement?.owner && focus2.resolveFocusAreaId(placement.owner.focusAreaId)) return false;
     return !!placement?.router && focus2.resolveFocusAreaId(placement.router.focusAreaId) === OTHER_FOCUS_AREA_ID;
   });
@@ -6826,12 +6920,12 @@ function validateFocusAnswer(answer, input2, ledger, { other = false } = {}) {
     }
     placed.set(placement.anchor, { focusAreaId: placement.focusAreaId, evidence: boundedText(placement.evidence, AREA_SENTENCE_MAX, `${label}.evidence`) });
   }
-  for (const [index, entry] of ignoredEntries.entries()) {
+  for (const [index, entry2] of ignoredEntries.entries()) {
     const label = `ignored[${index}]`;
-    if (!listed.has(entry?.anchor)) throw new TypeError(`${label} names ${entry?.anchor}, which was not asked about.`);
-    if (placed.has(entry.anchor)) throw new TypeError(`${label} names ${entry.anchor}, which a placement already places; a request is placed or skipped, not both.`);
-    if (ignored.has(entry.anchor)) throw new TypeError(`${label} names ${entry.anchor} a second time.`);
-    ignored.set(entry.anchor, boundedText(entry.reason, 200, `${label}.reason`));
+    if (!listed.has(entry2?.anchor)) throw new TypeError(`${label} names ${entry2?.anchor}, which was not asked about.`);
+    if (placed.has(entry2.anchor)) throw new TypeError(`${label} names ${entry2.anchor}, which a placement already places; a request is placed or skipped, not both.`);
+    if (ignored.has(entry2.anchor)) throw new TypeError(`${label} names ${entry2.anchor} a second time.`);
+    ignored.set(entry2.anchor, boundedText(entry2.reason, 200, `${label}.reason`));
   }
   if (!other) {
     const missing = [...listed.keys()].filter((anchor2) => !placed.has(anchor2) && !ignored.has(anchor2));
@@ -6867,11 +6961,11 @@ function validateFocusAnswer(answer, input2, ledger, { other = false } = {}) {
   });
   return {
     placements: [
-      ...[...placed].filter(([anchor2]) => !held.has(anchor2)).map(([anchor2, { focusAreaId, evidence: evidence2 }]) => ({
+      ...[...placed].filter(([anchor2]) => !held.has(anchor2)).map(([anchor2, { focusAreaId, evidence: evidence3 }]) => ({
         anchorConversationKey: anchor2,
         focusAreaId,
         basis: requestIndex.basis(listed.get(anchor2).groupId),
-        evidence: evidence2
+        evidence: evidence3
       })),
       // A skipped request is recorded in Other with the model's reason as its evidence: the batch is
       // decided, and the owner can move the request whenever they judge it.
@@ -6889,42 +6983,42 @@ function validateFocusAnswer(answer, input2, ledger, { other = false } = {}) {
 function requestsByKeptArea(ledger, focus2, database) {
   const shown = shownGroupIds(ledger, database);
   const kept = new Map(focus2.focusAreas.filter((area) => area.status === "kept" && !area.mergedInto).map((area) => [area.focusAreaId, { area, groupIds: [], placedGroupIds: [] }]));
-  for (const [groupId, group] of Object.entries(ledger.groups.groups)) {
-    const entry = kept.get(focus2.focusAreaIdByAnchor.get(group.anchor));
-    if (!entry) continue;
-    entry.placedGroupIds.push(groupId);
-    if (shown.has(groupId)) entry.groupIds.push(groupId);
+  for (const [groupId2, group] of Object.entries(ledger.groups.groups)) {
+    const entry2 = kept.get(focus2.focusAreaIdByAnchor.get(group.anchor));
+    if (!entry2) continue;
+    entry2.placedGroupIds.push(groupId2);
+    if (shown.has(groupId2)) entry2.groupIds.push(groupId2);
   }
   return [...kept.values()];
 }
 function subFocusAreas(ledger, focus2, database) {
   const due = [], failed = [];
-  for (const entry of requestsByKeptArea(ledger, focus2, database)) {
-    if (entry.groupIds.length < SUB_FOCUS_AREA_MIN_REQUESTS) continue;
-    const hashes = [subFocusPassHash(ledger, entry.groupIds), subFocusPassHash(ledger, entry.placedGroupIds)];
-    if (hashes.includes(focus2.subFocusPassHashes.get(entry.area.focusAreaId))) continue;
-    (hashes.includes(focus2.subFocusFailedHashes.get(entry.area.focusAreaId)) ? failed : due).push(entry);
+  for (const entry2 of requestsByKeptArea(ledger, focus2, database)) {
+    if (entry2.groupIds.length < SUB_FOCUS_AREA_MIN_REQUESTS) continue;
+    const hashes = [subFocusPassHash(ledger, entry2.groupIds), subFocusPassHash(ledger, entry2.placedGroupIds)];
+    if (hashes.includes(focus2.subFocusPassHashes.get(entry2.area.focusAreaId))) continue;
+    (hashes.includes(focus2.subFocusFailedHashes.get(entry2.area.focusAreaId)) ? failed : due).push(entry2);
   }
   return { due, failed };
 }
 function subFocusInput(ledger, focus2, focusAreaId, database) {
-  const entry = requestsByKeptArea(ledger, focus2, database).find(({ area: area2 }) => area2.focusAreaId === focusAreaId);
-  if (!entry) throw new TypeError(`${focusAreaId} is not a kept focus area.`);
-  const { area, groupIds } = entry;
-  const anchorOf = (groupId) => ledger.groups.groups[groupId].anchor;
-  const record2 = (groupId) => ({ anchor: anchorOf(groupId), title: ledger.groups.groups[groupId].title, summary: ledger.progress[groupId]?.summary ?? null });
-  const decisions = groupIds.map((groupId) => ({ groupId, decided: focus2.subFocusPlacementFor(anchorOf(groupId), focusAreaId) }));
+  const entry2 = requestsByKeptArea(ledger, focus2, database).find(({ area: area2 }) => area2.focusAreaId === focusAreaId);
+  if (!entry2) throw new TypeError(`${focusAreaId} is not a kept focus area.`);
+  const { area, groupIds } = entry2;
+  const anchorOf = (groupId2) => ledger.groups.groups[groupId2].anchor;
+  const record2 = (groupId2) => ({ anchor: anchorOf(groupId2), title: ledger.groups.groups[groupId2].title, summary: ledger.progress[groupId2]?.summary ?? null });
+  const decisions = groupIds.map((groupId2) => ({ groupId: groupId2, decided: focus2.subFocusPlacementFor(anchorOf(groupId2), focusAreaId) }));
   const held = /* @__PURE__ */ new Map();
   for (const { decided } of decisions) if (decided?.subFocusId) held.set(decided.subFocusId, (held.get(decided.subFocusId) ?? 0) + 1);
   const members3 = new Map(area.subFocuses.map((subFocus) => [subFocus.subFocusId, []]));
   const requests = [], alreadyUngrouped = [];
-  for (const { groupId, decided } of decisions) {
+  for (const { groupId: groupId2, decided } of decisions) {
     if (decided?.placedBy === "owner") {
-      if (decided.subFocusId) members3.get(decided.subFocusId).push(record2(groupId));
-    } else if (decided?.subFocusId && held.get(decided.subFocusId) >= SUB_FOCUS_MIN_REQUESTS) members3.get(decided.subFocusId).push(record2(groupId));
+      if (decided.subFocusId) members3.get(decided.subFocusId).push(record2(groupId2));
+    } else if (decided?.subFocusId && held.get(decided.subFocusId) >= SUB_FOCUS_MIN_REQUESTS) members3.get(decided.subFocusId).push(record2(groupId2));
     else {
-      requests.push(record2(groupId));
-      if (decided && !decided.subFocusId) alreadyUngrouped.push(anchorOf(groupId));
+      requests.push(record2(groupId2));
+      if (decided && !decided.subFocusId) alreadyUngrouped.push(anchorOf(groupId2));
     }
   }
   return {
@@ -7025,7 +7119,7 @@ function writtenTitle(value, askText, label) {
   return title;
 }
 function titleInput(ledger, database, { limit = TITLE_BATCH } = {}) {
-  const owed = Object.keys(ledger.groups.groups).filter((groupId) => hasPlaceholderTitle(ledger.groups.groups[groupId]));
+  const owed = Object.keys(ledger.groups.groups).filter((groupId2) => hasPlaceholderTitle(ledger.groups.groups[groupId2]));
   return { requests: records(database, ledger, owed.slice(0, limit), focusRequestIndex(ledger)), remaining: Math.max(0, owed.length - limit) };
 }
 function refreshNeeds({ dir = LEDGER_DIR, database, now = Date.now(), days = 14, localDeviceId: localDeviceId2 }) {
@@ -7097,11 +7191,11 @@ function groupingInput(ledger, database, { sinceEpoch, limit = GROUPING_BATCH, s
   const mayBeUpgraded = (group) => root.includes("/") && rootIsStored(group) && root.startsWith(`${group.projectRoot}/`);
   const anchorProjects = readConversationProjects(database, Object.values(ledger.groups.groups).filter((group) => !rootIsStored(group) || mayBeUpgraded(group)).map((group) => group.anchor));
   const groupRoot = (group) => rootIsStored(group) ? upgradedGroupRoot(group.projectRoot, projectRoot(anchorProjects.get(group.anchor))) : projectRoot(anchorProjects.get(group.anchor)) ?? group.projectRoot ?? null;
-  const openRequests = Object.entries(ledger.groups.groups).filter(([groupId, group]) => groupRoot(group) === root && !CLOSED_STATES.has(ledger.progress[groupId]?.state)).map(([groupId, group]) => {
-    const members3 = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => byKey.get(key)).filter(Boolean);
+  const openRequests = Object.entries(ledger.groups.groups).filter(([groupId2, group]) => groupRoot(group) === root && !CLOSED_STATES.has(ledger.progress[groupId2]?.state)).map(([groupId2, group]) => {
+    const members3 = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId2).map(([key]) => byKey.get(key)).filter(Boolean);
     const asks = members3.flatMap((member) => member.asks).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.promptId - a.promptId);
     return {
-      groupId,
+      groupId: groupId2,
       title: group.title,
       anchor: group.anchor,
       anchorAsk: requestText(group.anchorAsk?.text ?? members3[0]?.firstAsk ?? "", 400),
@@ -7169,11 +7263,11 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
       const observations = db().prepare(`SELECT o.id, o.type, o.title, o.subtitle, o.created_at_epoch FROM observations o
         JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
         WHERE s.platform_source = ? AND s.content_session_id = ? AND o.created_at_epoch > ? ORDER BY o.created_at_epoch, o.id`);
-      const conversations = details.conversations.map((conversation2) => {
-        const [, platform, sessionId] = JSON.parse(conversation2.conversationKey);
+      const conversations = details.conversations.map((conversation3) => {
+        const [, platform, sessionId] = JSON.parse(conversation3.conversationKey);
         return {
-          ...conversation2,
-          ...conversation2.asks && amendSince ? { asks: conversation2.asks.filter((ask) => Date.parse(ask.at) > since2) } : {},
+          ...conversation3,
+          ...conversation3.asks && amendSince ? { asks: conversation3.asks.filter((ask) => Date.parse(ask.at) > since2) } : {},
           observations: observations.all(platform, sessionId, since2).map((row) => ({ id: row.id, at: iso3(row.created_at_epoch), type: row.type, title: row.title, subtitle: row.subtitle }))
         };
       });
@@ -7190,13 +7284,13 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     const checkedAt = iso3(now);
     const previous = ledger.progress[reviewed.groupId];
     const unchanged = previous && JSON.stringify(storyFacts(previous)) === JSON.stringify(storyFacts(reviewed));
-    const entry = { ...reviewed, checkedAt, changedAt: unchanged ? previous.changedAt ?? previous.checkedAt : checkedAt, readings: appendReading(ledger.progress[reviewed.groupId], { at: checkedAt, percent: reviewed.percent }) };
-    writeJsonAtomic(join11(dir, "progress", `${entry.groupId}.json`), entry, { readHash: readHashOf(ledger, `progress/${entry.groupId}.json`) });
+    const entry2 = { ...reviewed, checkedAt, changedAt: unchanged ? previous.changedAt ?? previous.checkedAt : checkedAt, readings: appendReading(ledger.progress[reviewed.groupId], { at: checkedAt, percent: reviewed.percent }) };
+    writeJsonAtomic(join11(dir, "progress", `${entry2.groupId}.json`), entry2, { readHash: readHashOf(ledger, `progress/${entry2.groupId}.json`) });
     return print2({
-      recorded: entry.groupId,
-      state: entry.state,
-      percent: entry.percent,
-      readings: entry.readings.length,
+      recorded: entry2.groupId,
+      state: entry2.state,
+      percent: entry2.percent,
+      readings: entry2.readings.length,
       ...coercedFields.size ? { coercedFields: [...coercedFields] } : {},
       ...droppedPreferences.size ? { droppedPreferences: [...droppedPreferences] } : {}
     });
@@ -7207,10 +7301,10 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     const answer = readInput(args[0] ?? "-");
     if (!Array.isArray(answer?.titles)) throw new TypeError("The answer needs a titles array.");
     let titled = 0;
-    for (const [index, entry] of answer.titles.entries()) {
-      const group = groups.groups[entry?.groupId];
-      if (!group) throw new TypeError(`titles[${index}] names unknown group ${entry?.groupId}.`);
-      const title = writtenTitle(entry.title, group.anchorAsk?.text ?? null, `titles[${index}].title`);
+    for (const [index, entry2] of answer.titles.entries()) {
+      const group = groups.groups[entry2?.groupId];
+      if (!group) throw new TypeError(`titles[${index}] names unknown group ${entry2?.groupId}.`);
+      const title = writtenTitle(entry2.title, group.anchorAsk?.text ?? null, `titles[${index}].title`);
       if (hasPlaceholderTitle(group)) {
         group.title = title;
         titled++;
@@ -7328,9 +7422,9 @@ var init_request_groups = __esm({
     LINK_KINDS = ["shared-work-list", "shared-request-id", "agent-judgment", "judge"];
     MAX_READINGS = 20;
     iso3 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
-    groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
+    groupIdFor = (anchorConversationKey) => `g_${createHash7("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
     SESSION_COLUMNS = "SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions";
-    bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash6("sha256").update(bytes2).digest("hex");
+    bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash7("sha256").update(bytes2).digest("hex");
     ledgerFileHash = (path4) => bytesHash(readBytes(path4));
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
     isIsoOrNull = (value) => value === null || typeof value === "string" && Number.isFinite(Date.parse(value));
@@ -7350,14 +7444,14 @@ var init_request_groups = __esm({
     CONVERSATIONS_PER_QUERY = 400;
     records = (database, ledger, groupIds, requests) => {
       const asks = openingAsks(database, ledger, groupIds.flatMap(requests.conversations));
-      return groupIds.map((groupId) => requestRecord(ledger, groupId, asks, requests.conversations(groupId)));
+      return groupIds.map((groupId2) => requestRecord(ledger, groupId2, asks, requests.conversations(groupId2)));
     };
-    otherPassHash = (ledger, groupIds, requests) => groupIds.length ? createHash6("sha256").update(JSON.stringify(groupIds.map((groupId) => [ledger.groups.groups[groupId].anchor, requests.basis(groupId)]).sort())).digest("hex").slice(0, 16) : null;
+    otherPassHash = (ledger, groupIds, requests) => groupIds.length ? createHash7("sha256").update(JSON.stringify(groupIds.map((groupId2) => [ledger.groups.groups[groupId2].anchor, requests.basis(groupId2)]).sort())).digest("hex").slice(0, 16) : null;
     focusAreaRecord = (area) => ({ focusAreaId: area.focusAreaId, name: area.name, goal: area.goal, about: area.about, status: area.status });
     AREA_NAME_MAX = 80;
     AREA_SENTENCE_MAX = 300;
     SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
-    subFocusPassHash = (ledger, groupIds) => createHash6("sha256").update(JSON.stringify(groupIds.map((groupId) => ledger.groups.groups[groupId].anchor).sort())).digest("hex").slice(0, 16);
+    subFocusPassHash = (ledger, groupIds) => createHash7("sha256").update(JSON.stringify(groupIds.map((groupId2) => ledger.groups.groups[groupId2].anchor).sort())).digest("hex").slice(0, 16);
     subFocusNameKey = (name) => name.toLowerCase().replace(/\s+/g, "");
     requireDeviceId = (localDeviceId2) => {
       if (typeof localDeviceId2 !== "string") throw new TypeError(`My Focus needs the worker's sync device id ("" when cloud sync never started).`);
@@ -7374,13 +7468,14 @@ var init_request_groups = __esm({
 import { join as join13 } from "node:path";
 
 // src/integrations/harness-worker.ts
-import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join8 } from "node:path";
 init_data_dir();
 init_expand_home();
 init_hook_constants();
 init_install_port();
+init_SettingsDefaultsManager();
 
 // src/shared/worker-url.ts
 var InvalidWorkerUrlError = class extends Error {
@@ -7469,11 +7564,11 @@ function warnPlainHttpRemoteToken(origin) {
 
 // src/integrations/harness-worker.ts
 function dataDirectory() {
-  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join7(homedir5(), ".claude-mem"));
+  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join8(homedir6(), ".claude-mem"));
 }
 function readHarnessSettingsFile(dataDir) {
   try {
-    const document = JSON.parse(readFileSync4(join7(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const document = JSON.parse(readFileSync5(join8(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
     const nested = document?.env;
     return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document ?? {};
   } catch {
@@ -7495,6 +7590,30 @@ function resolveHarnessHostPortOrigin() {
   const host = configuredHost === "localhost" ? "127.0.0.1" : configuredHost;
   const port = setting("CLAUDE_MEM_WORKER_PORT", String(getDefaultWorkerPort(dataDir)));
   return "http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port;
+}
+function resolveHarnessLocalWriterConnection(dataDir) {
+  const bindSettings = SettingsDefaultsManager.loadFromFile(
+    join8(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json"),
+    true,
+    { readOnly: true }
+  );
+  const port = parseWorkerPortValue(bindSettings.CLAUDE_MEM_WORKER_PORT);
+  if (port === null) return null;
+  const host = bindSettings.CLAUDE_MEM_WORKER_HOST;
+  const target = new URL("http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port);
+  if (target.hostname === "0.0.0.0") target.hostname = "127.0.0.1";
+  if (target.hostname === "[::]") target.hostname = "[::1]";
+  if (!isLoopbackHostname(target.hostname) || target.username || target.password || target.pathname !== "/" || target.search || target.hash) return null;
+  const baseUrl = target.origin;
+  const settings2 = readHarnessSettingsFile(dataDir);
+  const auth = localApiTokenHeadersFor({
+    token: normalizeLocalApiToken(settings2.CLAUDE_MEM_LOCAL_API_TOKEN),
+    workerOrigin: baseUrl,
+    localOrigin: baseUrl,
+    configuredHost: target.hostname,
+    remoteTokenHost: ""
+  });
+  return { baseUrl, auth };
 }
 function resolveHarnessWorkerUrl() {
   return normalizeWorkerBaseUrl(harnessSetting()("CLAUDE_MEM_WORKER_URL", "")) || resolveHarnessHostPortOrigin();
@@ -7537,7 +7656,7 @@ import { existsSync as existsSync13 } from "node:fs";
 init_request_groups();
 import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
-import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash10, randomUUID as randomUUID3 } from "node:crypto";
 
 // src/services/work-view/agent-view.mjs
 init_request_projection();
@@ -7666,7 +7785,7 @@ var PLATFORMS = { codex: "Codex", claude: "Claude Code", gemini: "Gemini CLI", "
 var platformLabel = (platform) => PLATFORMS[platform] ?? compactText(platform, 48) ?? "Unassigned";
 var stamp = (value) => Number.isFinite(Number(value)) && Number(value) > 0 ? new Date(Number(value)).toISOString() : null;
 var fingerprint = (value) => JSON.stringify(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
-var callKey = (project, list2, fields) => JSON.stringify([PROJECT_KEY(project), list2, fingerprint(fields)]);
+var callKey = (project2, list2, fields) => JSON.stringify([PROJECT_KEY(project2), list2, fingerprint(fields)]);
 var agentKey = (platform, session, agent) => JSON.stringify(["session", platform ?? "unknown", String(session ?? ""), agent ?? "unidentified"]);
 var lifecycleKey = (platform, session, agent) => JSON.stringify([platform ?? null, session, agent]);
 function compactText(value, max = 260) {
@@ -7818,7 +7937,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
   const stops = readAgentStops(state);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
   const sessionsByMemory = new Map(sessions.filter((session) => session.memory_session_id).map((session) => [session.memory_session_id, session]));
-  const scopes = new Set(state.currentProjectScope.map(PROJECT_KEY));
+  const scopes2 = new Set(state.currentProjectScope.map(PROJECT_KEY));
   const eventsById = new Map(state.events.map((event2) => [event2.id, event2]));
   const fieldEvents = /* @__PURE__ */ new Map();
   for (const event2 of state.events) for (const field of Object.keys(event2.fields)) {
@@ -7897,9 +8016,9 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
   const groups = /* @__PURE__ */ new Map();
   const activity = [];
   let linkedWork = 0, ownerWork = 0, unattributedWork = 0;
-  function getGroup({ session, agentId = null, agentType = null, owner = null, project }) {
+  function getGroup({ session, agentId = null, agentType = null, owner = null, project: project2 }) {
     const platform = session?.platform_source ?? null;
-    const id = session ? agentKey(platform, session.id, agentId) : JSON.stringify([owner ? "owner" : "unassigned", PROJECT_KEY(project), owner, agentId]);
+    const id = session ? agentKey(platform, session.id, agentId) : JSON.stringify([owner ? "owner" : "unassigned", PROJECT_KEY(project2), owner, agentId]);
     if (!groups.has(id)) {
       const label = platformLabel(platform);
       groups.set(id, {
@@ -7913,9 +8032,9 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
         contentSessionId: session?.content_session_id ?? null,
         sessionTitle: compactText(session?.custom_title, 120),
         recordedSessionStatus: session?.status ?? null,
-        project,
-        projects: [project],
-        inCurrentScope: scopes.has(PROJECT_KEY(project)),
+        project: project2,
+        projects: [project2],
+        inCurrentScope: scopes2.has(PROJECT_KEY(project2)),
         identityEvidence: session ? "captured-session" : owner ? "explicit-owner-field" : agentId ? "recorded-agent-id" : "no-attribution",
         presence: { status: "unknown", isLive: null, evidence: "recorded-activity-only", lastActivityAt: null },
         // A subagent works inside its parent's conversation; only its own
@@ -7930,8 +8049,8 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
       });
     }
     const group = groups.get(id);
-    if (!group.projects.includes(project)) group.projects.push(project);
-    group.inCurrentScope ||= scopes.has(PROJECT_KEY(project));
+    if (!group.projects.includes(project2)) group.projects.push(project2);
+    group.inCurrentScope ||= scopes2.has(PROJECT_KEY(project2));
     return group;
   }
   function requestFor(session, number4) {
@@ -7946,10 +8065,10 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     if ((number4 == null || number4 <= 1) && opening) return { key, text: opening, source: "session-initial-request", sourceId: session.sharedOnly ? null : session.id, url: session.sharedOnly ? null : `/api/work-view/evidence/session/${session.id}` };
     return null;
   }
-  function addActivity(group, entry) {
-    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, entry.atEpoch ?? 0);
-    group.activity.push(entry);
-    activity.push({ ...entry, agentGroupId: group.id });
+  function addActivity(group, entry2) {
+    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, entry2.atEpoch ?? 0);
+    group.activity.push(entry2);
+    activity.push({ ...entry2, agentGroupId: group.id });
   }
   const candidates = workStateItems(state).sort((a, b) => b.updatedAtEpoch - a.updatedAtEpoch).slice(0, workLimit);
   function uniqueCall(event2) {
@@ -7990,7 +8109,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     const next = fieldText(item.fields, ["next_step", "nextStep", "next", "next_action", "remaining", "pending", "then_run"]) ?? jevField(labeled.nextField);
     const outcome2 = fieldText(item.fields, ["outcome", "result", "completed", "verified", "verification"]) ?? jevField(labeled.resultField);
     const progress = fieldText(item.fields, ["human_summary", "summary", "progress", "phase", "stage", "status_note"]);
-    const entry = {
+    const entry2 = {
       id: item.id,
       kind: "work-state",
       recordKind: item.recordKind,
@@ -8020,9 +8139,9 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
       sourceRefs: [{ kind: "work-state", id: event2?.id ?? item.latestEntryId }, ...call && !call.shared ? [{ kind: "tool-use", id: call.id }] : []],
       url: `/api/work-view/evidence/work-state/${event2?.id ?? item.latestEntryId}`
     };
-    group.work.push(entry);
+    group.work.push(entry2);
     const writtenIn = session && event2 && linkedEvent?.id === event2.id ? conversationKey(session) : null;
-    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: "work-state", title: entry2.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry2.project, at: entry2.lastUpdateAt, atEpoch: entry2.lastUpdateEpoch, sourceRef: entry2.sourceRefs[0], url: entry2.url });
   }
   const observationBuckets = /* @__PURE__ */ new Map();
   function observationBucket(group, observation, session, request, requestKey, key, { withSummary }) {
@@ -8081,11 +8200,11 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
   function subagentFinish(group) {
     const lastToolEpoch = lastToolEpochs.get(lifecycleKey(group.platformSource, group.contentSessionId, group.agentId)) ?? 0;
     const lastActive = Math.max(group.lastActivityEpoch, lastToolEpoch);
-    const evidence2 = [];
+    const evidence3 = [];
     const stop = agentStopFor(stops, group.platformSource, group.contentSessionId, group.agentId);
-    if (stop) evidence2.push({ evidence: stop.source, atEpoch: stop.stoppedAtEpoch, sourceRef: { kind: "work-state", id: stop.entryId } });
-    if (group.launch?.returnedAtEpoch) evidence2.push({ evidence: "agent-call-returned", atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: "tool-use", id: group.launch.toolUseId } });
-    return evidence2.filter((entry) => entry.atEpoch >= lastActive).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
+    if (stop) evidence3.push({ evidence: stop.source, atEpoch: stop.stoppedAtEpoch, sourceRef: { kind: "work-state", id: stop.entryId } });
+    if (group.launch?.returnedAtEpoch) evidence3.push({ evidence: "agent-call-returned", atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: "tool-use", id: group.launch.toolUseId } });
+    return evidence3.filter((entry2) => entry2.atEpoch >= lastActive).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
   }
   const promptsBySessionId = /* @__PURE__ */ new Map();
   for (const prompt of prompts) {
@@ -8142,11 +8261,11 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
 }
 function goalEvidence(value, structuredValue = null) {
   if (structuredValue !== null) {
-    const evidence2 = JSON.parse(structuredValue);
-    if (!Array.isArray(evidence2) || !evidence2.every((item) => item && typeof item.at === "string" && typeof item.quote === "string")) {
+    const evidence3 = JSON.parse(structuredValue);
+    if (!Array.isArray(evidence3) || !evidence3.every((item) => item && typeof item.at === "string" && typeof item.quote === "string")) {
       throw new TypeError("Hosted goal evidence must contain dated quote objects.");
     }
-    return evidence2;
+    return evidence3;
   }
   if (typeof value !== "string") return [];
   return value.split("\n").flatMap((line) => {
@@ -8217,7 +8336,7 @@ init_request_projection();
 init_work_product();
 
 // src/services/work-view/human-copy.mjs
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 var HUMAN_COPY_MAX_CHARS = 18e3;
 function text4(value, max) {
   if (typeof value !== "string") return "";
@@ -8235,13 +8354,13 @@ function sourceRef(value) {
   return { kind: text4(kind, 60), id };
 }
 function refsFor(stream) {
-  const refs = /* @__PURE__ */ new Map();
+  const refs2 = /* @__PURE__ */ new Map();
   for (const item of stream.items ?? []) for (const value of item.sourceRefs ?? []) {
     const ref = sourceRef(value);
-    if (ref) refs.set(JSON.stringify(ref), ref);
-    if (refs.size === 6) return [...refs.values()];
+    if (ref) refs2.set(JSON.stringify(ref), ref);
+    if (refs2.size === 6) return [...refs2.values()];
   }
-  return [...refs.values()];
+  return [...refs2.values()];
 }
 function itemContent(item, caps) {
   return {
@@ -8304,7 +8423,7 @@ function humanCopyFingerprint(input2) {
       observations: stream.observations.map(({ title, summary }) => ({ title, summary })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
     }))
   };
-  return createHash7("sha256").update(JSON.stringify(meaningful)).digest("hex");
+  return createHash8("sha256").update(JSON.stringify(meaningful)).digest("hex");
 }
 function exactKeys(object4, keys, label) {
   if (!object4 || typeof object4 !== "object" || Array.isArray(object4) || Object.keys(object4).length !== keys.length || keys.some((key) => !Object.hasOwn(object4, key))) throw new TypeError(`${label} has an invalid shape.`);
@@ -8318,11 +8437,11 @@ function validateHumanCopy(output3, input2) {
   if (!Array.isArray(output3.workstreams)) throw new TypeError("workstreams must be an array.");
   const wanted = new Set(input2.workstreams.map((stream) => stream.id));
   if (output3.workstreams.length !== wanted.size) throw new TypeError("Every supplied workstream must appear exactly once.");
-  const seen = /* @__PURE__ */ new Set();
+  const seen2 = /* @__PURE__ */ new Set();
   const workstreams = output3.workstreams.map((stream) => {
     exactKeys(stream, ["id", "title", "summary"], "Workstream copy");
-    if (!wanted.has(stream.id) || seen.has(stream.id)) throw new TypeError("Unknown or duplicate workstream id.");
-    seen.add(stream.id);
+    if (!wanted.has(stream.id) || seen2.has(stream.id)) throw new TypeError("Unknown or duplicate workstream id.");
+    seen2.add(stream.id);
     return { id: stream.id, title: copyText(stream.title, 90, "Workstream title"), summary: copyText(stream.summary, 200, "Workstream summary") };
   });
   return { title: copyText(output3.title, 100, "Request title"), summary: copyText(output3.summary, 240, "Request summary"), next: copyText(output3.next, 160, "Next step", true), ...Object.hasOwn(output3, "stage") ? { stage: copyText(output3.stage, 40, "Stage", true) } : {}, workstreams };
@@ -8379,7 +8498,7 @@ var REVIEW_STACK_IMPORT_LIMIT = 12;
 var REVIEW_STACK_IMAGE_BYTES = 160 * 1024;
 
 // src/services/work-view/review-stack-schema.ts
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 
 // node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -11870,12 +11989,12 @@ function handleCatchall(proms, input2, payload, ctx, def, inst, abortEarly) {
   const t = _catchall.def.type;
   const optin = _catchall.optin;
   const optout = _catchall.optout;
-  let seen = 0;
+  let seen2 = 0;
   for (const key in input2) {
-    if (abortEarly && payload.issues.length !== seen) {
-      if (aborted(payload, seen))
+    if (abortEarly && payload.issues.length !== seen2) {
+      if (aborted(payload, seen2))
         break;
-      seen = payload.issues.length;
+      seen2 = payload.issues.length;
     }
     if (keySet.has(key))
       continue;
@@ -11964,12 +12083,12 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     const proms = [];
     const shape = value.shape;
     const abortEarly = ctx?.abortEarly;
-    let seen = payload.issues.length;
+    let seen2 = payload.issues.length;
     for (const key of value.allKeys) {
-      if (abortEarly && payload.issues.length !== seen) {
-        if (aborted(payload, seen))
+      if (abortEarly && payload.issues.length !== seen2) {
+        if (aborted(payload, seen2))
           break;
-        seen = payload.issues.length;
+        seen2 = payload.issues.length;
       }
       if (key === "__proto__")
         continue;
@@ -12509,12 +12628,12 @@ var $ZodTuple = /* @__PURE__ */ $constructor("$ZodTuple", (inst, def) => {
     if (def.rest && !itemAborted) {
       let i = items.length - 1;
       const rest = input2.slice(items.length);
-      let seen = payload.issues.length;
+      let seen2 = payload.issues.length;
       for (const el of rest) {
-        if (abortEarly && payload.issues.length !== seen) {
-          if (aborted(payload, seen))
+        if (abortEarly && payload.issues.length !== seen2) {
+          if (aborted(payload, seen2))
             break;
-          seen = payload.issues.length;
+          seen2 = payload.issues.length;
         }
         i++;
         const result = def.rest._zod.run({ value: el, issues: [] }, ctx);
@@ -12744,12 +12863,12 @@ var $ZodMap = /* @__PURE__ */ $constructor("$ZodMap", (inst, def) => {
     const proms = [];
     payload.value = memo2 ? memo2.alloc(inst, payload, /* @__PURE__ */ new Map(), ctx) : /* @__PURE__ */ new Map();
     const abortEarly = ctx?.abortEarly;
-    let seen = payload.issues.length;
+    let seen2 = payload.issues.length;
     for (const [key, value] of input2) {
-      if (abortEarly && payload.issues.length !== seen) {
-        if (aborted(payload, seen))
+      if (abortEarly && payload.issues.length !== seen2) {
+        if (aborted(payload, seen2))
           break;
-        seen = payload.issues.length;
+        seen2 = payload.issues.length;
       }
       const keyResult = def.keyType._zod.run({ value: key, issues: [] }, ctx);
       const valueResult = def.valueType._zod.run({ value, issues: [] }, ctx);
@@ -12815,12 +12934,12 @@ var $ZodSet = /* @__PURE__ */ $constructor("$ZodSet", (inst, def) => {
     const proms = [];
     payload.value = memo2 ? memo2.alloc(inst, payload, /* @__PURE__ */ new Set(), ctx) : /* @__PURE__ */ new Set();
     const abortEarly = ctx?.abortEarly;
-    let seen = payload.issues.length;
+    let seen2 = payload.issues.length;
     for (const item of input2) {
-      if (abortEarly && payload.issues.length !== seen) {
-        if (aborted(payload, seen))
+      if (abortEarly && payload.issues.length !== seen2) {
+        if (aborted(payload, seen2))
           break;
-        seen = payload.issues.length;
+        seen2 = payload.issues.length;
       }
       const result = def.valueType._zod.run({ value: item, issues: [] }, ctx);
       if (result instanceof Promise) {
@@ -13604,9 +13723,9 @@ var memo = {
     if (!bucket)
       return empty;
     handoff = void 0;
-    const entry = { value: empty, issues: null };
-    bucket.set(payload.value, entry);
-    open.push(entry);
+    const entry2 = { value: empty, issues: null };
+    bucket.set(payload.value, entry2);
+    open.push(entry2);
     return empty;
   },
   guard(inst) {
@@ -13680,16 +13799,16 @@ var memo = {
         const depth = open.length;
         const result = base(payload, ctx);
         handoff = void 0;
-        const entry = open.length > depth ? open.pop() : void 0;
+        const entry2 = open.length > depth ? open.pop() : void 0;
         if (result instanceof Promise) {
           return result.then((r) => {
-            if (entry)
-              entry.issues = r.issues.length ? cloneIssues(r.issues) : NO_ISSUES;
+            if (entry2)
+              entry2.issues = r.issues.length ? cloneIssues(r.issues) : NO_ISSUES;
             return r;
           });
         }
-        if (entry)
-          entry.issues = result.issues.length ? cloneIssues(result.issues) : NO_ISSUES;
+        if (entry2)
+          entry2.issues = result.issues.length ? cloneIssues(result.issues) : NO_ISSUES;
         return result;
       };
       inst._zod.parse = wrapped;
@@ -24040,14 +24159,14 @@ function handleUnrepresentable(schema, ctx, json2, params, message) {
 function processSchema(schema, ctx, _params = { path: [], schemaPath: [] }) {
   var _a3;
   const def = schema._zod.def;
-  const seen = ctx.seen.get(schema);
-  if (seen) {
-    seen.count++;
+  const seen2 = ctx.seen.get(schema);
+  if (seen2) {
+    seen2.count++;
     const isCycle = _params.schemaPath.includes(schema);
     if (isCycle) {
-      seen.cycle = _params.path;
+      seen2.cycle = _params.path;
     }
-    return seen.schema;
+    return seen2.schema;
   }
   const result = { schema: {}, count: 1, cycle: void 0, path: _params.path };
   ctx.seen.set(schema, result);
@@ -24103,86 +24222,86 @@ function extractDefs(ctx, schema) {
   if (ctx.external && ctx.sharedDefsExtractedFor === ctx.external)
     return;
   const idToSchema = /* @__PURE__ */ new Map();
-  for (const entry of ctx.seen.entries()) {
-    const id = ctx.metadataRegistry.get(entry[0])?.id;
+  for (const entry2 of ctx.seen.entries()) {
+    const id = ctx.metadataRegistry.get(entry2[0])?.id;
     if (id) {
       const existing = idToSchema.get(id);
-      if (existing && existing !== entry[0]) {
+      if (existing && existing !== entry2[0]) {
         throw new Error(`Duplicate schema id "${id}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
       }
-      idToSchema.set(id, entry[0]);
+      idToSchema.set(id, entry2[0]);
     }
   }
-  const makeURI = (entry) => {
+  const makeURI = (entry2) => {
     const defsSegment = ctx.target === "draft-2020-12" ? "$defs" : "definitions";
     if (ctx.external) {
-      const externalId = ctx.external.registry.get(entry[0])?.id;
+      const externalId = ctx.external.registry.get(entry2[0])?.id;
       const uriGenerator = ctx.external.uri ?? ((id2) => id2);
       if (externalId) {
         return { ref: uriGenerator(externalId) };
       }
-      const id = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
-      entry[1].defId = id;
+      const id = entry2[1].defId ?? entry2[1].schema.id ?? `schema${ctx.counter++}`;
+      entry2[1].defId = id;
       return { defId: id, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id)}` };
     }
     const uriPrefix = `#`;
     const defUriPrefix = `${uriPrefix}/${defsSegment}/`;
-    if (entry[1] === root && !entry[1].schema.id) {
+    if (entry2[1] === root && !entry2[1].schema.id) {
       return { ref: uriPrefix };
     }
-    const defId = entry[1].schema.id ?? `__schema${ctx.counter++}`;
+    const defId = entry2[1].schema.id ?? `__schema${ctx.counter++}`;
     return { defId, ref: defUriPrefix + encodeJSONPointerSegment(defId) };
   };
-  const extractToDef = (entry) => {
-    if (entry[1].schema.$ref) {
+  const extractToDef = (entry2) => {
+    if (entry2[1].schema.$ref) {
       return;
     }
-    const seen = entry[1];
-    const { ref, defId } = makeURI(entry);
-    seen.def = { ...seen.schema };
+    const seen2 = entry2[1];
+    const { ref, defId } = makeURI(entry2);
+    seen2.def = { ...seen2.schema };
     if (defId)
-      seen.defId = defId;
-    const schema2 = seen.schema;
+      seen2.defId = defId;
+    const schema2 = seen2.schema;
     for (const key in schema2) {
       delete schema2[key];
     }
     schema2.$ref = ref;
   };
   if (ctx.cycles === "throw") {
-    for (const entry of ctx.seen.entries()) {
-      const seen = entry[1];
-      if (seen.cycle) {
-        throw new Error(`Cycle detected: #/${seen.cycle?.join("/")}/<root>
+    for (const entry2 of ctx.seen.entries()) {
+      const seen2 = entry2[1];
+      if (seen2.cycle) {
+        throw new Error(`Cycle detected: #/${seen2.cycle?.join("/")}/<root>
 
 Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.`);
       }
     }
   }
-  for (const entry of ctx.seen.entries()) {
-    const seen = entry[1];
-    if (schema === entry[0]) {
-      extractToDef(entry);
+  for (const entry2 of ctx.seen.entries()) {
+    const seen2 = entry2[1];
+    if (schema === entry2[0]) {
+      extractToDef(entry2);
       continue;
     }
     if (ctx.external) {
-      const ext = ctx.external.registry.get(entry[0])?.id;
-      if (schema !== entry[0] && ext) {
-        extractToDef(entry);
+      const ext = ctx.external.registry.get(entry2[0])?.id;
+      if (schema !== entry2[0] && ext) {
+        extractToDef(entry2);
         continue;
       }
     }
-    const id = ctx.metadataRegistry.get(entry[0])?.id;
+    const id = ctx.metadataRegistry.get(entry2[0])?.id;
     if (id) {
-      extractToDef(entry);
+      extractToDef(entry2);
       continue;
     }
-    if (seen.cycle) {
-      extractToDef(entry);
+    if (seen2.cycle) {
+      extractToDef(entry2);
       continue;
     }
-    if (seen.count > 1) {
+    if (seen2.count > 1) {
       if (ctx.reused === "ref") {
-        extractToDef(entry);
+        extractToDef(entry2);
       }
     }
   }
@@ -24242,7 +24361,7 @@ function foldObjects(members3) {
         const part = other.properties?.[key] ?? undeclaredConstraint(other);
         if (part === null || part === void 0)
           continue;
-        if (!parts.some((seen) => JSON.stringify(seen) === JSON.stringify(part)))
+        if (!parts.some((seen2) => JSON.stringify(seen2) === JSON.stringify(part)))
           parts.push(part);
       }
       const merged = parts.length === 1 ? parts[0] : foldObjects(parts) ?? { allOf: parts };
@@ -24260,7 +24379,7 @@ function foldObjects(members3) {
     const constraints2 = [];
     for (const object4 of objects) {
       const constraint = undeclaredConstraint(object4);
-      if (constraint && !constraints2.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+      if (constraint && !constraints2.some((seen2) => JSON.stringify(seen2) === JSON.stringify(constraint)))
         constraints2.push(constraint);
     }
     if (constraints2.length === 1)
@@ -24302,13 +24421,13 @@ function finalize(ctx, schema) {
   if (!root)
     throw new Error("Unprocessed schema. This is a bug in Zod.");
   const flattenRef = (zodSchema) => {
-    const seen = ctx.seen.get(zodSchema);
-    if (seen.ref === null)
+    const seen2 = ctx.seen.get(zodSchema);
+    if (seen2.ref === null)
       return;
-    const schema2 = seen.def ?? seen.schema;
+    const schema2 = seen2.def ?? seen2.schema;
     const _cached = { ...schema2 };
-    const ref = seen.ref;
-    seen.ref = null;
+    const ref = seen2.ref;
+    seen2.ref = null;
     if (ref) {
       flattenRef(ref);
       const refSeen = ctx.seen.get(ref);
@@ -24360,24 +24479,24 @@ function finalize(ctx, schema) {
     ctx.override({
       zodSchema,
       jsonSchema: schema2,
-      path: seen.path ?? []
+      path: seen2.path ?? []
     });
   };
   if (!ctx.external || ctx.sharedEmitDoneFor !== ctx.external) {
-    for (const entry of [...ctx.seen.entries()].reverse()) {
-      flattenRef(entry[0]);
+    for (const entry2 of [...ctx.seen.entries()].reverse()) {
+      flattenRef(entry2[0]);
     }
     if (ctx.target !== "openapi-3.0") {
-      for (const entry of ctx.seen.entries()) {
-        compactTypeUnion(entry[1].def ?? entry[1].schema);
+      for (const entry2 of ctx.seen.entries()) {
+        compactTypeUnion(entry2[1].def ?? entry2[1].schema);
       }
     }
     for (const rewrite of ctx.deferred)
       rewrite();
     if (ctx.intersections.length) {
       const carriers = /* @__PURE__ */ new Map();
-      for (const seen of ctx.seen.values()) {
-        for (const json2 of [seen.schema, seen.def]) {
+      for (const seen2 of ctx.seen.values()) {
+        for (const json2 of [seen2.schema, seen2.def]) {
           const allOf = json2?.allOf;
           if (!Array.isArray(allOf))
             continue;
@@ -24416,12 +24535,12 @@ function finalize(ctx, schema) {
     delete result.id;
   const defs = ctx.external?.defs ?? {};
   if (!ctx.external || ctx.sharedEmitDoneFor !== ctx.external) {
-    for (const entry of ctx.seen.entries()) {
-      const seen = entry[1];
-      if (seen.def && seen.defId) {
-        if (seen.def.id === seen.defId)
-          delete seen.def.id;
-        assignProp(defs, seen.defId, seen.def);
+    for (const entry2 of ctx.seen.entries()) {
+      const seen2 = entry2[1];
+      if (seen2.def && seen2.defId) {
+        if (seen2.def.id === seen2.defId)
+          delete seen2.def.id;
+        assignProp(defs, seen2.defId, seen2.def);
       }
     }
   }
@@ -25029,14 +25148,14 @@ function stringifyKeyNames(bySchema, json2, visited) {
 var pendingRecords = /* @__PURE__ */ new WeakMap();
 function rewriteKeyNames(ctx) {
   const bySchema = /* @__PURE__ */ new Map();
-  for (const entry of ctx.seen.values()) {
-    if (entry.def && !bySchema.has(entry.schema))
-      bySchema.set(entry.schema, entry);
+  for (const entry2 of ctx.seen.values()) {
+    if (entry2.def && !bySchema.has(entry2.schema))
+      bySchema.set(entry2.schema, entry2);
   }
   const rewrites = /* @__PURE__ */ new Map();
   for (const record2 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record2);
-    const names = (seen?.def ?? seen?.schema)?.propertyNames;
+    const seen2 = ctx.seen.get(record2);
+    const names = (seen2?.def ?? seen2?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
     const rewritten = stringifyKeyNames(bySchema, names, /* @__PURE__ */ new Set());
@@ -25045,8 +25164,8 @@ function rewriteKeyNames(ctx) {
   }
   if (!rewrites.size)
     return;
-  for (const entry of ctx.seen.values()) {
-    for (const carrier of [entry.schema, entry.def]) {
+  for (const entry2 of ctx.seen.values()) {
+    for (const carrier of [entry2.schema, entry2.def]) {
       const rewritten = carrier && rewrites.get(carrier.propertyNames);
       if (rewritten)
         carrier.propertyNames = rewritten;
@@ -25074,13 +25193,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json2.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -25099,9 +25218,9 @@ var recordProcessor = (schema, ctx, _json, params) => {
 var nullableProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   const inner = processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
+  const seen2 = ctx.seen.get(schema);
   if (ctx.target === "openapi-3.0") {
-    seen.ref = def.innerType;
+    seen2.ref = def.innerType;
     json2.nullable = true;
   } else {
     json2.anyOf = [inner, { type: "null" }];
@@ -25110,8 +25229,8 @@ var nullableProcessor = (schema, ctx, json2, params) => {
 var nonoptionalProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
 };
 var UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
 function serializeDefaultValue(value, schema, ctx, json2, params) {
@@ -25130,8 +25249,8 @@ function serializeDefaultValue(value, schema, ctx, json2, params) {
 var defaultProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
   if (value !== UNREPRESENTABLE_DEFAULT)
     json2.default = value;
@@ -25139,8 +25258,8 @@ var defaultProcessor = (schema, ctx, json2, params) => {
 var prefaultProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   if (ctx.io !== "input")
     return;
   const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
@@ -25150,8 +25269,8 @@ var prefaultProcessor = (schema, ctx, json2, params) => {
 var catchProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   let catchValue;
   try {
     catchValue = def.catchValue(void 0);
@@ -25166,33 +25285,33 @@ var pipeProcessor = (schema, ctx, _json, params) => {
   const inIsTransform = def.in._zod.traits.has("$ZodTransform");
   const innerType = ctx.io === "input" ? inIsTransform ? def.out : def.in : def.out;
   processSchema(innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = innerType;
 };
 var readonlyProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   json2.readOnly = true;
 };
 var promiseProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
 };
 var optionalProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
   processSchema(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
 };
 var lazyProcessor = (schema, ctx, _json, params) => {
   const innerType = schema._zod.innerType;
   processSchema(innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = innerType;
 };
 var allProcessors = {
   string: stringProcessor,
@@ -25240,8 +25359,8 @@ function toJSONSchema(input2, params) {
     const registry2 = input2;
     const ctx2 = initializeContext({ ...params, processors: allProcessors });
     const defs = {};
-    for (const entry of registry2._idmap.entries()) {
-      const [_, schema] = entry;
+    for (const entry2 of registry2._idmap.entries()) {
+      const [_, schema] = entry2;
       processSchema(schema, ctx2);
     }
     const schemas = {};
@@ -25251,8 +25370,8 @@ function toJSONSchema(input2, params) {
       defs
     };
     ctx2.external = external;
-    for (const entry of registry2._idmap.entries()) {
-      const [key, schema] = entry;
+    for (const entry2 of registry2._idmap.entries()) {
+      const [key, schema] = entry2;
       extractDefs(ctx2, schema);
       assignProp(schemas, key, finalize(ctx2, schema));
     }
@@ -27305,7 +27424,7 @@ function checkObjectGuards(objectSchema, guards) {
   });
   return guard.pipe(objectSchema);
 }
-function canonicalKey(value, seen) {
+function canonicalKey(value, seen2) {
   if (value === null)
     return "z";
   const type = typeof value;
@@ -27315,14 +27434,14 @@ function canonicalKey(value, seen) {
     const raw = String(value);
     return `${type[0]}${raw.length}:${raw}`;
   }
-  if (seen.has(value))
+  if (seen2.has(value))
     return null;
-  seen.add(value);
+  seen2.add(value);
   try {
     if (Array.isArray(value)) {
       const parts2 = [];
       for (const item of value) {
-        const key = canonicalKey(item, seen);
+        const key = canonicalKey(item, seen2);
         if (key === null)
           return null;
         parts2.push(key);
@@ -27332,14 +27451,14 @@ function canonicalKey(value, seen) {
     const keys = Object.keys(value).sort();
     const parts = [];
     for (const k of keys) {
-      const key = canonicalKey(value[k], seen);
+      const key = canonicalKey(value[k], seen2);
       if (key === null)
         return null;
       parts.push(`${k.length}:${k}=${key}`);
     }
     return `o${parts.length}:{${parts.join(",")}}`;
   } finally {
-    seen.delete(value);
+    seen2.delete(value);
   }
 }
 var SCHEMA_KEYWORDS = /* @__PURE__ */ new Set([
@@ -28100,11 +28219,11 @@ function date4(params) {
 
 // src/services/work-view/review-stack-schema.ts
 init_shared_records();
-var hexDigest = (value) => createHash8("sha256").update(value).digest("hex");
+var hexDigest = (value) => createHash9("sha256").update(value).digest("hex");
 var cardId = (key) => "weekly-" + hexDigest(key);
 var cardIdPattern = /^weekly-[a-f0-9]{64}$/;
 var uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-var digest = external_exports.string().regex(/^[a-f0-9]{64}$/);
+var digest2 = external_exports.string().regex(/^[a-f0-9]{64}$/);
 var uuid3 = external_exports.string().regex(uuidPattern, "Use a UUID for this review action.");
 var asset = external_exports.string().regex(cardIdPattern, "Choose a card from your stack.");
 var safeInt = external_exports.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -28147,12 +28266,12 @@ var cardFields = external_exports.strictObject({
   what: metadata.what.or(redactedCopy()),
   context: metadata.context.or(redactedCopy()),
   focusId: focusId.optional(),
-  contentId: digest,
+  contentId: digest2,
   createdAt: time3,
   excerptParts: safeInt.max(MAX_EXCERPT_PARTS),
   imageParts: safeInt.max(Math.ceil(4 * Math.ceil(REVIEW_STACK_IMAGE_BYTES / 3) / IMAGE_CHUNK)),
   imageType: external_exports.enum(imageTypes).nullable(),
-  imageHash: digest.nullable()
+  imageHash: digest2.nullable()
 }).refine((c) => c.imageType === null === (c.imageParts === 0) && c.imageHash === null === (c.imageParts === 0));
 var storedCard = cardFields.refine((c) => Boolean(c.source || c.preview || c.excerptParts || c.imageParts));
 function redactedCopy() {
@@ -28171,14 +28290,14 @@ var actionBody = external_exports.discriminatedUnion("action", actionSchemas);
 var storedAction = actionBody.or(external_exports.strictObject({ action: external_exports.literal("follow-up"), cardId: asset, body: redactedCopy() }));
 var event = external_exports.strictObject({
   input: storedAction,
-  fingerprint: digest,
+  fingerprint: digest2,
   createdAt: time3,
   order: safeInt.min(1),
   parts: safeInt.max(511),
   focusId: focusId.optional()
 }).refine((e) => e.parts === 0 && e.focusId === void 0 || e.input.action === "seen-group");
 var members2 = external_exports.array(external_exports.strictObject({ cardId: asset, previous: uuid3.nullable() })).min(1).max(GROUP_CHUNK);
-var receipt = external_exports.strictObject({ fingerprint: digest, added: safeInt, existing: safeInt, firstId: asset });
+var receipt = external_exports.strictObject({ fingerprint: digest2, added: safeInt, existing: safeInt, firstId: asset });
 var partKey = /^(weekly-[a-f0-9]{64}):[a-f0-9]{64}:(excerpt|image):([0-6])$/;
 var isReviewStackImagePart = (key) => partKey.exec(key)?.[2] === "image";
 var groupPartKey = /^([0-9a-f-]{36}):(0|[1-9]\d{0,2})$/;
@@ -28212,6 +28331,133 @@ function isReviewStackValue(kind, key, value, deleted = false) {
 
 // src/services/work-view/shared-projection.mjs
 init_progress_states();
+
+// src/shared/work-feed.ts
+var WORK_FEED_KINDS = ["feed-entry", "feed-asset", "feed-definition", "feed-seen"];
+var kinds = new Set(WORK_FEED_KINDS);
+var isWorkFeedKind = (kind) => kinds.has(kind);
+var FEED_ASSET_TYPES = ["image", "pdf", "video", "audio", "slides", "document", "web", "text", "spreadsheet", "other"];
+var FEED_ASSET_AVAILABILITY = ["origin-only", "available", "missing", "denied", "unsupported", "failed", "unresolved"];
+var FEED_ROW_EVIDENCE_KINDS = ["observation", "summary", "prompt", "work-state"];
+
+// src/services/work-view/work-feed-schema.ts
+init_redaction();
+init_shared_records();
+init_CanonicalContent();
+var safeDisclosure = (text6) => !/(?:[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\\]|[a-z][a-z0-9+.-]*:\/\/|(?:^|[\s('"=\x60])(?:~?\/|\.{1,2}\/|[a-z]:\/|\$\{?(?:HOME|USERPROFILE)\}?\/)|(?:token|secret|password|api[_-]?key|signature)\s*=\s*\S)/iu.test(text6) && redactSensitive(text6, { enabled: true, genericEnabled: true }).redacted === text6;
+var wording = (max) => external_exports.string().min(1).max(max).refine((s) => s.trim().length > 0 && safeDisclosure(s));
+var opaque = external_exports.string().min(1).max(200).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/).refine(safeDisclosure);
+var identity = opaque.refine((id) => !/^(?:unknown|unattributed|you)$/i.test(id));
+var project = external_exports.string().min(1).max(200).regex(/^[\w.-]+(?:\/[\w.-]+)?$/).refine((s) => s.split("/").every((part) => part !== "." && part !== "..") && safeDisclosure(s));
+var WORK_FEED_MAX_EVIDENCE = 48;
+var revision = external_exports.string().min(1).max(20).regex(/^[1-9][0-9]*$/).refine((s) => s.length < 20 || s <= "18446744073709551615");
+var time4 = external_exports.number().int().nonnegative().max(864e13);
+var entryId = external_exports.string().regex(/^entry_[a-f0-9]{64}$/);
+var assetId = external_exports.string().regex(/^asset_[a-f0-9]{64}$/);
+var definitionId = external_exports.string().regex(/^definition_[a-f0-9]{64}$/);
+var groupId = external_exports.string().regex(/^g_[a-f0-9]{12}$/);
+var conversation = external_exports.string().max(440).refine((s) => {
+  try {
+    const parts = JSON.parse(s);
+    return Array.isArray(parts) && parts.length === 3 && parts[0] === "conversation" && opaque.safeParse(parts[1]).success && opaque.safeParse(parts[2]).success && JSON.stringify(parts) === s;
+  } catch {
+    return false;
+  }
+});
+var identifiers = (schema) => external_exports.array(schema).max(64).refine((items) => new Set(items).size === items.length);
+var scopes = external_exports.strictObject({
+  projectIds: identifiers(project),
+  agentIds: identifiers(identity),
+  personIds: identifiers(identity),
+  focusIds: identifiers(opaque),
+  instructionIds: identifiers(definitionId)
+});
+var rowRef = external_exports.strictObject({ kind: external_exports.enum(FEED_ROW_EVIDENCE_KINDS), device: opaque, row: revision });
+var sessionRef = external_exports.strictObject({ kind: external_exports.literal("session"), conversation });
+var valueHash = external_exports.string().regex(/^[a-zA-Z0-9_-]{43}$/);
+var groupRef = external_exports.strictObject({ kind: external_exports.literal("group"), key: groupId, revision, valueHash: valueHash.optional() });
+var progressFields = { kind: external_exports.literal("progress"), key: groupId, revision };
+var evidence = external_exports.union([
+  rowRef,
+  sessionRef,
+  groupRef,
+  external_exports.strictObject({ ...progressFields, valueHash: valueHash.optional() }),
+  external_exports.strictObject({ ...progressFields, facet: external_exports.literal("milestone"), index: external_exports.number().int().min(0).max(99) }),
+  external_exports.strictObject({ ...progressFields, facet: external_exports.literal("outcome") }),
+  external_exports.strictObject({ kind: external_exports.literal("rule"), key: external_exports.string().regex(/^(?:own|pref)_[a-f0-9]{12}$/), revision, device: opaque, row: revision }),
+  external_exports.strictObject({ kind: external_exports.literal("asset"), key: assetId })
+]);
+var refs = (min = 0) => external_exports.array(evidence).min(min).max(WORK_FEED_MAX_EVIDENCE).refine((items) => new Set(items.map(canonicalJson)).size === items.length);
+var entry = external_exports.strictObject({
+  id: entryId,
+  originDeviceId: opaque,
+  cause: opaque,
+  purpose: external_exports.literal("general").or(definitionId),
+  createdAt: time4,
+  authorId: identity.optional(),
+  headline: wording(200),
+  body: wording(2400),
+  request: external_exports.union([rowRef.refine((r) => r.kind === "prompt" || r.kind === "summary" || r.kind === "work-state"), sessionRef, groupRef]),
+  evidence: refs(1),
+  assetIds: identifiers(assetId),
+  scopes,
+  ownerDirections: external_exports.array(external_exports.strictObject({ source: external_exports.strictObject({ kind: external_exports.literal("prompt"), device: opaque, row: revision }), revision })).max(12).optional(),
+  definitionGrants: external_exports.array(external_exports.strictObject({ id: definitionId, revision, valueHash: external_exports.string().regex(/^[A-Za-z0-9_-]{43}$/) })).max(16).refine((grants) => new Set(grants.map((g) => g.id)).size === grants.length).optional(),
+  ownerAction: external_exports.strictObject({ text: wording(480), evidence: refs(1) }).optional(),
+  continuation: evidence.optional()
+}).refine((v) => !v.ownerDirections || v.ownerDirections.every(({ source }) => source.device === v.originDeviceId && v.evidence.some((e) => e.kind === "prompt" && e.device === source.device && e.row === source.row))).refine((v) => v.purpose === "general" || v.scopes.instructionIds.includes(v.purpose));
+var asset2 = external_exports.strictObject({
+  id: assetId,
+  originDeviceId: opaque,
+  sourceEventId: opaque,
+  outputSlot: opaque,
+  version: opaque,
+  title: wording(240),
+  assetType: external_exports.enum(FEED_ASSET_TYPES),
+  eventAt: time4,
+  provenance: refs(),
+  scopes,
+  contentHash: external_exports.string().regex(/^[a-f0-9]{64}$/).optional(),
+  representation: external_exports.strictObject({ id: opaque, recipe: opaque }).optional(),
+  availability: external_exports.enum(FEED_ASSET_AVAILABILITY),
+  failureReason: wording(320).optional(),
+  inspectionRefs: refs()
+}).refine((v) => {
+  if (v.availability === "available" || v.availability === "origin-only") return v.failureReason === void 0;
+  return v.representation === void 0 && (v.availability !== "failed" || v.failureReason !== void 0);
+});
+var definition = external_exports.strictObject({ id: definitionId, ownerId: identity, instruction: wording(2400), scopes });
+var seen = external_exports.strictObject({ readerId: identity, entryId, seenRevision: revision });
+function isWorkFeedValue(kind, key, value, deleted, writer) {
+  if (deleted && value !== null) return false;
+  switch (kind) {
+    case "feed-entry": {
+      if (!entryId.safeParse(key).success || writer !== void 0 && !workFeedIdBelongsTo("entry", key, writer)) return false;
+      if (deleted) return true;
+      const v = entry.safeParse(value);
+      return v.success && v.data.id === key && (writer === void 0 || v.data.originDeviceId === writer) && workFeedEntryId(v.data.originDeviceId, v.data.cause, v.data.purpose) === key;
+    }
+    case "feed-asset": {
+      if (!assetId.safeParse(key).success || writer !== void 0 && !workFeedIdBelongsTo("asset", key, writer)) return false;
+      if (deleted) return true;
+      const v = asset2.safeParse(value);
+      return v.success && v.data.id === key && (writer === void 0 || v.data.originDeviceId === writer) && workFeedAssetId(v.data.originDeviceId, v.data.sourceEventId, v.data.outputSlot, v.data.version) === key;
+    }
+    case "feed-definition": {
+      if (!definitionId.safeParse(key).success) return false;
+      if (deleted) return true;
+      const v = definition.safeParse(value);
+      return v.success && v.data.id === key && workFeedIdBelongsTo("definition", key, v.data.ownerId);
+    }
+    case "feed-seen": {
+      if (deleted) return false;
+      const v = seen.safeParse(value);
+      return v.success && key === workFeedSeenKey(v.data.readerId, v.data.entryId);
+    }
+  }
+}
+
+// src/services/work-view/shared-projection.mjs
 var TABLES = { observation: "observations", summary: "session_summaries", prompt: "user_prompts", "work-state": "work_state_entries" };
 var SOURCE_KINDS = { "user-prompt": "prompt", "session-summary-request": "summary", "session-summary": "summary", "session-initial-request": "session", "work-state": "work-state", observation: "observation" };
 var values = (shared) => [...shared?.records?.values?.() ?? []];
@@ -28219,7 +28465,7 @@ var binaryOrder = (left, right) => left < right ? -1 : left > right ? 1 : 0;
 var clean2 = (value) => value === void 0 ? null : value;
 var pick2 = (value, names) => Object.fromEntries(names.filter((key) => value?.[key] !== void 0).map((key) => [key, value[key]]));
 var object3 = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
-var conversation = (value) => {
+var conversation2 = (value) => {
   try {
     const key = JSON.parse(value);
     return Array.isArray(key) && key.length === 3 && key[0] === "conversation" && key.slice(1).every((part) => typeof part === "string" && part.length > 0);
@@ -28271,46 +28517,47 @@ function safeTree(value, depth = 0) {
   if (value == null || typeof value === "boolean" || typeof value === "string") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every((item) => safeTree(item, depth + 1));
-  return object3(value) && Object.entries(value).every(([key, item]) => !forbiddenKeys.has(key) && safeTree(item, depth + 1) && (!["url", "fileUrl"].includes(key) || optional2(item, (url3) => Boolean(sharedPublishedUrl(url3)))) && (!["project", "projectRoot"].includes(key) || optional2(item, (project) => sharedProjectKey(project) !== null)));
+  return object3(value) && Object.entries(value).every(([key, item]) => !forbiddenKeys.has(key) && safeTree(item, depth + 1) && (!["url", "fileUrl"].includes(key) || optional2(item, (url3) => Boolean(sharedPublishedUrl(url3)))) && (!["project", "projectRoot"].includes(key) || optional2(item, (project2) => sharedProjectKey(project2) !== null)));
 }
-var evidence = (value) => list(value, (item) => typeof item === "string" || object3(item), 100);
-var outcome = (value) => object3(value) && ["landed", "usage", "value"].every((key) => optional2(value[key], (item) => object3(item) && string4(item.text, 4e3) && optional2(item.evidence, evidence))) && ["regressions", "changes"].every((key) => optional2(value[key], (items) => list(items, (item) => object3(item) && optional2(item.text, (text6) => string4(text6, 4e3)) && optional2(item.what, (text6) => string4(text6, 4e3)) && optional2(item.why, (text6) => string4(text6, 4e3)), 100)));
+var evidence2 = (value) => list(value, (item) => typeof item === "string" || object3(item), 100);
+var outcome = (value) => object3(value) && ["landed", "usage", "value"].every((key) => optional2(value[key], (item) => object3(item) && string4(item.text, 4e3) && optional2(item.evidence, evidence2))) && ["regressions", "changes"].every((key) => optional2(value[key], (items) => list(items, (item) => object3(item) && optional2(item.text, (text6) => string4(text6, 4e3)) && optional2(item.what, (text6) => string4(text6, 4e3)) && optional2(item.why, (text6) => string4(text6, 4e3)), 100)));
 var gitSha = (value) => typeof value === "string" && /^[a-f0-9]{7,64}$/i.test(value);
 var gitBranch = (value) => string4(value, 1024) && value.length > 0 && !value.startsWith("/") && !/[\s\\\x00-\x1f\x7f~^:?*\[]|\.\.|@\{/.test(value);
 var gitRepo = (value) => string4(value, 256) && /^[\w.-]+\/[\w.-]+$/.test(value) && !value.split("/").some((part) => part === "." || part === "..");
 var sharedProduct = (value) => object3(value) && string4(value.kind, 80) && string4(value.title, 2e3) && optional2(value.atEpoch, epoch) && optional2(value.sha, gitSha) && optional2(value.branch, gitBranch) && optional2(value.repo, gitRepo) && optional2(value.heads, (heads) => list(heads, gitSha, 100)) && (value.availability === "origin-only" ? /^local_[a-f0-9]{64}$/.test(value.productId ?? "") && string4(value.originDeviceId, 2e3) && value.originDeviceId.length > 0 && value.url == null && value.fileUrl == null : value.availability == null && Boolean(sharedPublishedUrl(value.url)));
 function isSharedProjectionValue(kind, key, value, deleted = false, writer = void 0) {
+  if (isWorkFeedKind(kind)) return isWorkFeedValue(kind, key, value, deleted, writer);
   if (isReviewStackKind(kind)) return isReviewStackValue(kind, key, value, deleted);
   if (kind === "review") return isSharedReviewValue(kind, key, value, deleted);
   const groupKey = /^g_[a-f0-9]{12}$/.test(key);
-  const knownKey = kind === "group" || kind === "progress" ? groupKey : kind === "story" ? key === "current" : ["ignored", "provenance"].includes(kind) ? conversation(key) : ["refresh", "copy", "exclusion"].includes(kind);
+  const knownKey = kind === "group" || kind === "progress" ? groupKey : kind === "story" ? key === "current" : ["ignored", "provenance"].includes(kind) ? conversation2(key) : ["refresh", "copy", "exclusion"].includes(kind);
   if (!knownKey) return false;
   if (writer !== void 0 && kind === "refresh" && key !== writer) return false;
   if (writer !== void 0 && kind === "exclusion") {
-    let identity;
+    let identity2;
     try {
-      identity = JSON.parse(key);
+      identity2 = JSON.parse(key);
     } catch {
       return false;
     }
-    if (!originRef(identity) || identity.kind !== "prompt" || identity.device !== writer) return false;
+    if (!originRef(identity2) || identity2.kind !== "prompt" || identity2.device !== writer) return false;
   }
   if (deleted) return true;
   if (!safeTree(value)) return false;
   if (kind === "ignored") return string4(value, 48e3);
   if (!object3(value)) return false;
-  if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
-  if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
+  if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation2(value.group.anchor) && list(value.members, conversation2) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation2))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation2(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence3) => string4(evidence3, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
+  if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence2), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation2)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence2) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
   if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
-    let identity;
+    let identity2;
     try {
-      identity = JSON.parse(key);
+      identity2 = JSON.parse(key);
     } catch {
       return false;
     }
-    return originRef(value.ref) && value.ref.kind === "prompt" && ["kind", "device", "row"].every((field) => identity?.[field] === value.ref[field]) && (value.conversation == null || conversation(value.conversation)) && (value.opening == null || typeof value.opening === "boolean");
+    return originRef(value.ref) && value.ref.kind === "prompt" && ["kind", "device", "row"].every((field) => identity2?.[field] === value.ref[field]) && (value.conversation == null || conversation2(value.conversation)) && (value.opening == null || typeof value.opening === "boolean");
   }
   if (kind === "provenance") return conversationKey(value.session) === key && object3(value.session) && ["project", "platform_source", "content_session_id", "memory_session_id", "custom_title", "status"].every((key2) => optional2(value.session[key2], (text6) => string4(text6, 2e3))) && optional2(value.session.user_prompt, (prompt) => string4(prompt, 1200)) && ["started_at_epoch", "completed_at_epoch"].every((key2) => optional2(value.session[key2], epoch)) && list(value.attributions, (item) => object3(item) && originRef(item.work) && item.work.kind === "work-state" && optional2(item.agentId, (id) => string4(id, 256)) && optional2(item.agentType, (type) => string4(type, 256)) && optional2(item.promptNumber, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.atEpoch, epoch)) && list(value.products, (item) => sharedProduct(item) && (item.availability !== "origin-only" || writer === void 0 || item.originDeviceId === writer)) && list(value.launches, (item) => object3(item) && string4(item.agent_id, 256) && optional2(item.status, (status) => string4(status, 80)) && optional2(item.is_async, (flag) => typeof flag === "boolean" || flag === 0 || flag === 1) && optional2(item.description, (text6) => string4(text6, 160)) && optional2(item.created_at_epoch, epoch)) && list(value.activity, (item) => object3(item) && optional2(item.agent_id, (id) => string4(id, 256)) && optional2(item.last_epoch, epoch));
   if (kind === "copy") {
@@ -28384,12 +28631,12 @@ function fileProductIdentity(database, product, deviceId) {
 }
 function localFileMetadata(database, product, deviceId) {
   if (!product.path && !product.bucketPath) return null;
-  const identity = fileProductIdentity(database, product, deviceId);
-  if (!identity) return null;
+  const identity2 = fileProductIdentity(database, product, deviceId);
+  if (!identity2) return null;
   return {
     kind: product.kind,
     title: basename7(product.path ?? product.bucketPath),
-    ...identity,
+    ...identity2,
     availability: "origin-only",
     atEpoch: product.atEpoch ?? null
   };
@@ -28401,8 +28648,8 @@ function portableWorkValue(database, value, deviceId) {
   for (const [key, item] of Object.entries(value)) {
     if (["path", "bucketPath", "sourcePath", "bucket_path", "source_path", "pid", "lock", "objectKey", "object_key", "tool_input", "tool_response", "raw", "token", "apiKey", "api_key", "authorization"].includes(key)) continue;
     if (["project", "projectRoot"].includes(key)) {
-      const project = sharedProjectKey(item);
-      if (project !== null) result[key] = project;
+      const project2 = sharedProjectKey(item);
+      if (project2 !== null) result[key] = project2;
       continue;
     }
     if (key === "url" || key === "fileUrl") {
@@ -28463,7 +28710,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
   const accountSql = database ? workspaceAccountSql(database) : void 0;
   const liveOpenings = /* @__PURE__ */ new Map();
   const liveOpening = (key) => {
-    if (!conversation(key)) return null;
+    if (!conversation2(key)) return null;
     if (!liveOpenings.has(key)) {
       const [, platform, contentId] = JSON.parse(key);
       const prompt = get(database, `SELECT p.prompt_text FROM sdk_sessions s JOIN user_prompts p ON p.session_db_id = s.id
@@ -28476,7 +28723,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
   const updates = [];
   const add = (kind, key, value) => updates.push({ kind, key, value });
   for (const [id, group] of Object.entries(ledger?.groups?.groups ?? {})) {
-    const members3 = Object.entries(ledger.groups.conversations ?? {}).filter(([, groupId]) => groupId === id).map(([key]) => key).sort();
+    const members3 = Object.entries(ledger.groups.conversations ?? {}).filter(([, groupId2]) => groupId2 === id).map(([key]) => key).sort();
     const suggestions = Object.fromEntries(Object.entries(ledger.groups.suggestions ?? {}).filter(([, suggestion]) => suggestion.requestId === id).map(([key, value]) => [key, pick2(value, ["requestId", "confidence", "evidence", "judge", "at", "status", "resolvedAt"])]));
     const portableGroup = pick2(group, ["title", "anchor", "projectRoot", "rootNamed", "product", "links", "decidedAt"]);
     const ask = group.anchorAsk;
@@ -28575,19 +28822,19 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
     add("provenance", key, { session: sessionValue, attributions, products, launches, activity });
   }
   for (const request of view.humanRequests ?? []) {
-    const entry = copyEntries instanceof Map ? copyEntries.get(request.id) : copyEntries[request.id];
-    if (!entry?.copy) continue;
+    const entry2 = copyEntries instanceof Map ? copyEntries.get(request.id) : copyEntries[request.id];
+    if (!entry2?.copy) continue;
     try {
       const legacyValue = (value) => Array.isArray(value) ? value.map(legacyValue) : object3(value) ? Object.fromEntries(Object.entries(value).filter(([key]) => !["stableId", "stableIdentity"].includes(key)).map(([key, item]) => [key, legacyValue(item)])) : value;
       const plainRequest = legacyValue(request);
       const plainInput = createHumanCopyInput(plainRequest);
       const stableInput = createHumanCopyInput(request);
-      if (![humanCopyFingerprint(plainInput), humanCopyFingerprint(stableInput)].includes(entry.fingerprint)) continue;
-      validateHumanCopy(entry.copy, entry.fingerprint === humanCopyFingerprint(plainInput) ? plainInput : stableInput);
+      if (![humanCopyFingerprint(plainInput), humanCopyFingerprint(stableInput)].includes(entry2.fingerprint)) continue;
+      validateHumanCopy(entry2.copy, entry2.fingerprint === humanCopyFingerprint(plainInput) ? plainInput : stableInput);
       const stableById = new Map((request.workstreams ?? []).map((stream) => [stream.id, stream.stableId ?? stream.id]));
-      const copy = { ...entry.copy, workstreams: entry.copy.workstreams.map((stream) => ({ ...stream, id: stableById.get(stream.id) ?? stream.id })) };
+      const copy = { ...entry2.copy, workstreams: entry2.copy.workstreams.map((stream) => ({ ...stream, id: stableById.get(stream.id) ?? stream.id })) };
       validateHumanCopy(copy, stableInput);
-      add("copy", request.id, { fingerprint: humanCopyFingerprint(stableInput), copy, generatedAt: entry.generatedAt ?? null });
+      add("copy", request.id, { fingerprint: humanCopyFingerprint(stableInput), copy, generatedAt: entry2.generatedAt ?? null });
     } catch {
     }
   }
@@ -28604,7 +28851,7 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
   const copyEntries = /* @__PURE__ */ new Map();
   const excludedOpenings = /* @__PURE__ */ new Set();
   const merged = { ...records2, sessions: [...records2.sessions ?? []], sharedAttributions: /* @__PURE__ */ new Map(), sharedProducts: [], agentLaunches: [...records2.agentLaunches ?? []], agentToolActivity: [...records2.agentToolActivity ?? []] };
-  const ordered = values(shared).filter((record2) => !isReviewStackKind(record2.kind)).sort((a, b) => {
+  const ordered = values(shared).filter((record2) => !isReviewStackKind(record2.kind) && !isWorkFeedKind(record2.kind)).sort((a, b) => {
     const left = BigInt(a.revision ?? "0"), right = BigInt(b.revision ?? "0");
     return left < right ? -1 : left > right ? 1 : binaryOrder(String(a.writer), String(b.writer)) || binaryOrder(a.kind, b.kind) || binaryOrder(a.key, b.key);
   });
@@ -28625,7 +28872,7 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
   })).sort((left, right) => binaryOrder(left.key, right.key));
   const diagnostics = {
     ...shared?.diagnostics ?? { pending: 0, invalid: 0, unsupported: 0, conflicts: [] },
-    conflicts: [...(shared?.diagnostics?.conflicts ?? []).filter((item) => !isReviewStackKind(item.kind)), ...membershipConflicts],
+    conflicts: [...(shared?.diagnostics?.conflicts ?? []).filter((item) => !isReviewStackKind(item.kind) && !isWorkFeedKind(item.kind)), ...membershipConflicts],
     membershipConflicts
   };
   for (const record2 of ordered) {
@@ -28688,7 +28935,7 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
     }
   }
   const referencedGroups = new Set(Object.values(next.groups.conversations));
-  for (const groupId of Object.keys(next.groups.groups)) if (!referencedGroups.has(groupId)) delete next.groups.groups[groupId];
+  for (const groupId2 of Object.keys(next.groups.groups)) if (!referencedGroups.has(groupId2)) delete next.groups.groups[groupId2];
   for (const session of merged.sessions) if ((merged.prompts ?? []).some((prompt) => prompt.session_db_id === session.id && next.agentWrittenPromptIds.has(prompt.id) && (prompt.prompt_number === 1 || prompt.prompt_text === session.user_prompt))) excludedOpenings.add(conversationKey(session));
   merged.sessions = merged.sessions.map((session) => excludedOpenings.has(conversationKey(session)) ? { ...session, user_prompt: null, sharedOpeningPrompt: null } : session);
   merged.prompts = (merged.prompts ?? []).filter((prompt) => !next.agentWrittenPromptIds.has(prompt.id));
@@ -28696,7 +28943,7 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
 }
 function decorateSharedView(view, { database = null, deviceId = "", records: records2 = {}, copyEntries = /* @__PURE__ */ new Map() } = {}) {
   const agents = new Map((view.agents ?? []).map((agent) => [agent.id, agent]));
-  const identity = (value) => {
+  const identity2 = (value) => {
     if (!value || !database) return;
     const kind = SOURCE_KINDS[value.source] ?? value.kind;
     value.stableIdentity = value.sourceIdentity ?? value.identity ?? stableEvidenceRef(database, kind, value.sourceId ?? value.id, deviceId);
@@ -28714,16 +28961,16 @@ function decorateSharedView(view, { database = null, deviceId = "", records: rec
       if (!previous || previous.availability === "origin-only" && next.availability !== "origin-only") products.set(key, next);
     }
     request.workProduct = [...products.values()];
-    identity(request.original);
-    for (const update of request.scopeUpdates ?? []) identity(Object.assign(update, { source: "user-prompt" }));
+    identity2(request.original);
+    for (const update of request.scopeUpdates ?? []) identity2(Object.assign(update, { source: "user-prompt" }));
     for (const stream of request.workstreams ?? []) {
       if (stream.id === stream.items?.[0]?.listId) stream.stableId = stream.id;
       else {
         const agent = agents.get(stream.agentIds?.[0]);
         stream.stableId = JSON.stringify(["agent-session", agent?.platformSource ?? "", agent?.contentSessionId ?? "", agent?.agentId ?? ""]);
       }
-      for (const item of stream.items ?? []) for (const ref of item.sourceRefs ?? []) identity(ref);
-      for (const activity of stream.activity ?? []) identity(activity.sourceRef);
+      for (const item of stream.items ?? []) for (const ref of item.sourceRefs ?? []) identity2(ref);
+      for (const activity of stream.activity ?? []) identity2(activity.sourceRef);
     }
     const copy = copyEntries.get(request.id);
     if (copy?.deleted) request.sharedHumanCopyDisabled = true;
@@ -28743,14 +28990,14 @@ init_redaction();
 init_shared_records();
 var TABLE = "local_shared_work_redactions";
 var REPAIR_CLOCK = "shared_review_card_repair";
-function assertSharedMetadataRedactionSafe(fields, project = void 0) {
+function assertSharedMetadataRedactionSafe(fields, project2 = void 0) {
   const config2 = getRedactionConfig();
-  if (project !== void 0 && redactJsonStrings(project, config2) !== project) {
+  if (project2 !== void 0 && redactJsonStrings(project2, config2) !== project2) {
     throw new TypeError("Shared My Work: redaction would change a project identity");
   }
-  const identity = { ...fields };
-  delete identity.payload;
-  if (canonicalJson(redactJsonStrings(identity, config2)) !== canonicalJson(identity)) {
+  const identity2 = { ...fields };
+  delete identity2.payload;
+  if (canonicalJson(redactJsonStrings(identity2, config2)) !== canonicalJson(identity2)) {
     throw new TypeError("Shared My Work: redaction would change a protocol identity");
   }
   if (fields.record !== "entry" && canonicalJson(redactJsonStrings(JSON.parse(fields.payload), config2)) !== fields.payload) {
@@ -28765,9 +29012,10 @@ function sharedReviewCardRepairClock(db) {
     throw error62;
   }
 }
-function readSharedRedactionReceipts(db) {
+function readSharedRedactionReceipts(db, rowIds) {
   try {
-    return new Map(db.prepare(`SELECT * FROM ${TABLE}`).all().map((row) => [String(row.row_id), row]));
+    const rows = rowIds ? db.query(`SELECT * FROM ${TABLE} WHERE row_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(rowIds)) : db.query(`SELECT * FROM ${TABLE}`).all();
+    return new Map(rows.map((row) => [String(row.row_id), row]));
   } catch (error62) {
     if (/no such table/i.test(String(error62.message))) return /* @__PURE__ */ new Map();
     throw error62;
@@ -28775,6 +29023,139 @@ function readSharedRedactionReceipts(db) {
 }
 function redactSharedValue(value) {
   return redactJsonStrings(value, getRedactionConfig());
+}
+
+// src/services/sqlite/feed-index-schema.ts
+var feedBatchLists = "list_name IN ('__my_work_v1:entry','__my_work_v1:manifest','__my_work_v1:commit')";
+var batchPart = (field, prefix = "") => `CASE WHEN json_valid(${prefix}fields) THEN json_extract(${prefix}fields,'$.${field}') END`;
+var indexedKindsSql = "(" + [...WORK_FEED_KINDS, "group", "progress"].map((kind) => "'" + kind + "'").join(",") + ")";
+
+// src/services/work-view/feed-index-projector.ts
+init_shared_records();
+
+// src/services/work-view/feed-index-query.ts
+init_CanonicalContent();
+function feedRequestKey(ref) {
+  return canonicalJson(ref.kind === "group" ? { kind: ref.kind, key: ref.key } : ref);
+}
+
+// src/services/work-view/feed-index-projector.ts
+var indexedKind = (kind) => isWorkFeedKind(kind) || kind === "group" || kind === "progress";
+function rebuildHead(db, kind, key) {
+  if (kind === "group") db.query("DELETE FROM work_feed_group_members WHERE key=?").run(key);
+  if (kind === "feed-entry") db.query("DELETE FROM work_feed_requests WHERE key=?").run(key);
+  db.query("DELETE FROM work_feed_scopes WHERE kind=? AND key=?").run(kind, key);
+  db.query("DELETE FROM work_feed_heads WHERE kind=? AND key=?").run(kind, key);
+  const winner = db.query(`SELECT c.*,e.fields FROM work_feed_candidates c
+    JOIN work_state_entries e ON e.id=c.source_id WHERE c.kind=? AND c.key=?
+    ORDER BY length(c.revision) DESC,c.revision DESC,c.writer_order DESC,c.batch_order DESC LIMIT 1`).get(kind, key);
+  if (!winner) return;
+  const { deleted, payload } = JSON.parse(winner.fields);
+  const value = JSON.parse(payload);
+  if (kind === "group" && !deleted) {
+    const insert = db.query("INSERT INTO work_feed_group_members(key,conversation) VALUES(?,?)");
+    for (const member of value.members) insert.run(key, member);
+  }
+  if (kind === "feed-entry" && !deleted) {
+    db.query("INSERT INTO work_feed_requests(key,request,purpose,event_at,attention) VALUES(?,?,?,?,?)").run(key, feedRequestKey(value.request), value.purpose, value.createdAt, value.ownerAction ? 1 : 0);
+  }
+  db.query(`INSERT INTO work_feed_heads(kind,key,writer,revision,source_id,deleted,event_at,owner,asset_type)
+    VALUES(?,?,?,?,?,?,?,?,?)`).run(
+    kind,
+    key,
+    winner.writer,
+    winner.revision,
+    winner.source_id,
+    +deleted,
+    kind === "feed-entry" ? value?.createdAt ?? 0 : kind === "feed-asset" ? value?.eventAt ?? 0 : 0,
+    kind === "feed-definition" ? value?.ownerId ?? null : kind === "feed-seen" ? value?.readerId ?? null : null,
+    kind === "feed-asset" ? value?.assetType ?? null : null
+  );
+  if (isWorkFeedKind(kind) && value?.scopes) {
+    const insert = db.query("INSERT INTO work_feed_scopes VALUES(?,?,?,?)");
+    for (const [dimension, ids] of Object.entries(value.scopes)) {
+      for (const id of ids) insert.run(kind, key, dimension, id);
+    }
+  }
+}
+var orderKey = (s) => Buffer.from(s, "utf16le").swap16();
+function projectBatch(db, deviceId, { writer, batch }) {
+  db.query(`INSERT OR IGNORE INTO temp.work_feed_changed SELECT kind,key FROM work_feed_candidates
+    WHERE writer=? AND batch=?`).run(writer, batch);
+  db.query("DELETE FROM work_feed_candidates WHERE writer=? AND batch=?").run(writer, batch);
+  const where = `${feedBatchLists} AND ${batchPart("writer")}=? AND ${batchPart("batch")}=?`;
+  const target = db.query(`SELECT 1 FROM work_state_entries WHERE ${where} AND list_name='__my_work_v1:entry'
+    AND json_extract(fields,'$.kind') IN ${indexedKindsSql} LIMIT 1`).get(writer, batch);
+  if (!target) return;
+  const members3 = `${where} AND length(CAST(fields AS BLOB))<=?
+    AND (origin_device_id=? OR (origin_device_id IS NULL AND ?=?))`;
+  const bindings = [writer, batch, SHARED_WORK_MAX_ROW_BYTES, writer, deviceId, writer];
+  const maxRows = SHARED_WORK_MAX_UPDATES + SHARED_WORK_MAX_PARTS + 1;
+  const projection = "id,list_name,fields,origin_device_id,origin_local_id,sync_rev";
+  const raw = db.query(`SELECT ${projection} FROM work_state_entries WHERE ${members3} LIMIT ?`);
+  let rows = raw.all(...bindings, maxRows + 1);
+  if (rows.length > maxRows) {
+    rows = db.query(`SELECT ${projection},MIN(id) FROM work_state_entries WHERE ${members3}
+      GROUP BY list_name,fields,origin_device_id ORDER BY MIN(id) LIMIT ?`).all(...bindings, maxRows + 1);
+    if (rows.length > maxRows) return;
+  }
+  const state = readSharedRecords(db, { deviceId, rows, includeSourceId: true, validateValue: isSharedProjectionValue });
+  const insert = db.query(`INSERT INTO work_feed_candidates(kind,key,writer,batch,revision,source_id,writer_order,batch_order)
+    VALUES(?,?,?,?,?,?,?,?)`);
+  for (const record2 of state.records.values()) {
+    if (!indexedKind(record2.kind) || typeof record2.sourceId !== "number") continue;
+    insert.run(record2.kind, record2.key, writer, batch, record2.revision, record2.sourceId, orderKey(writer), orderKey(batch));
+    db.query("INSERT OR IGNORE INTO temp.work_feed_changed VALUES(?,?)").run(record2.kind, record2.key);
+  }
+}
+function flushFeedIndex(db, deviceId) {
+  if (!db.query("SELECT 1 FROM work_feed_dirty LIMIT 1").get()) return;
+  db.exec("CREATE TEMP TABLE IF NOT EXISTS work_feed_changed(kind TEXT,key TEXT,PRIMARY KEY(kind,key)) WITHOUT ROWID");
+  const dirty = db.query("SELECT writer,batch FROM work_feed_dirty LIMIT 64");
+  const remove = db.query("DELETE FROM work_feed_dirty WHERE writer=? AND batch=?");
+  let batches;
+  while ((batches = dirty.all()).length) {
+    for (const batch of batches) {
+      projectBatch(db, deviceId, batch);
+      remove.run(batch.writer, batch.batch);
+    }
+  }
+  const changed = db.query("SELECT kind,key FROM temp.work_feed_changed LIMIT 256");
+  let keys;
+  while ((keys = changed.all()).length) {
+    for (const { kind, key } of keys) {
+      rebuildHead(db, kind, key);
+      db.query("DELETE FROM temp.work_feed_changed WHERE kind=? AND key=?").run(kind, key);
+    }
+  }
+}
+function flushInstalledFeedIndex(db, deviceId) {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_feed_dirty'").get()) {
+    flushFeedIndex(db, deviceId);
+  }
+}
+function indexedFeedWriteState(db, deviceId, updates, validator) {
+  if (validator !== isSharedProjectionValue || !updates.every((update) => isWorkFeedKind(update.kind))) return null;
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_feed_heads'").get()) return null;
+  flushFeedIndex(db, deviceId);
+  const head = db.query(`
+    SELECT e.fields, EXISTS (
+      SELECT 1 FROM work_feed_candidates c JOIN work_state_entries peer ON peer.id=c.source_id
+      WHERE c.kind=h.kind AND c.key=h.key AND length(c.revision)=length(h.revision) AND c.revision=h.revision
+        AND json_extract(peer.fields,'$.hash') <> json_extract(e.fields,'$.hash')
+    ) AS conflicted
+    FROM work_feed_heads h JOIN work_state_entries e ON e.id=h.source_id
+    WHERE h.kind=? AND h.key=?`);
+  const records2 = /* @__PURE__ */ new Map();
+  const conflicts = [];
+  for (const { kind, key } of updates) {
+    const row = head.get(kind, key);
+    if (!row) continue;
+    const { revision: revision2, hash: hash3, payload, deleted } = JSON.parse(row.fields);
+    records2.set(sharedRecordKey(kind, key), { revision: revision2, hash: hash3, valueHash: sharedValueHash(kind, key, JSON.parse(payload), deleted) });
+    if (row.conflicted && !sharedKindResolvesConflict(kind)) conflicts.push({ kind, key });
+  }
+  return { records: records2, diagnostics: { conflicts } };
 }
 
 // src/services/work-view/shared-record-store.mjs
@@ -28807,7 +29188,16 @@ function readSharedRecords(db, options) {
 }
 function readShared(db, options, fillCacheFromOwnTransaction) {
   if (options.rows) {
-    const context = { db, deviceId: options.deviceId, validateValue: options.validateValue, reviewStack: options.reviewStack, reread: (row) => row };
+    const context = {
+      db,
+      deviceId: options.deviceId,
+      validateValue: options.validateValue,
+      reviewStack: options.reviewStack,
+      excludeFeed: options.excludeFeed ?? options.reviewStack === "exclude",
+      reread: (row) => row,
+      ...options.includeSourceId ? { sourceId: (summary) => summary.source.id } : {},
+      receiptRowIds: options.rows.map((row) => row.id)
+    };
     return foldSharedRows(options.rows.map((row) => summarizeRow(context, row, row)), context, options.includeHistory ?? false, /* @__PURE__ */ new Map());
   }
   try {
@@ -28819,7 +29209,7 @@ function readShared(db, options, fillCacheFromOwnTransaction) {
     return scanShared(db, options, fillCacheFromOwnTransaction);
   }
 }
-function scanShared(db, { deviceId, validateValue, includeHistory = false, reviewStack = "full" }, fillCacheFromOwnTransaction) {
+function scanShared(db, { deviceId, validateValue, includeHistory = false, reviewStack = "full", excludeFeed = reviewStack === "exclude" }, fillCacheFromOwnTransaction) {
   const read = () => {
     let scan, byId;
     try {
@@ -28838,8 +29228,8 @@ function scanShared(db, { deviceId, validateValue, includeHistory = false, revie
         summaries.values.clear();
         summaries.repairClock = repairClock;
       }
-      const context = { db, deviceId, validateValue, reviewStack, reread: (id) => byId.get(id) };
-      const seen = /* @__PURE__ */ new Map();
+      const context = { db, deviceId, validateValue, reviewStack, excludeFeed, reread: (id) => byId.get(id) };
+      const seen2 = /* @__PURE__ */ new Map();
       const items = [];
       for (const head of scan.iterate()) {
         const stamp2 = `${head.origin_device_id ?? ""}\0${head.sync_rev ?? ""}`;
@@ -28848,18 +29238,18 @@ function scanShared(db, { deviceId, validateValue, includeHistory = false, revie
           const row = byId.get(head.id);
           summary = { stamp: stamp2, item: row ? summarizeRow(context, row, head.id) : SKIPPED_ROW };
         }
-        seen.set(head.id, summary);
+        seen2.set(head.id, summary);
         items.push(summary.item);
       }
       const values2 = /* @__PURE__ */ new Map();
       const state = foldSharedRows(items, context, includeHistory, values2, summaries.values);
       if (fillCacheFromOwnTransaction) {
-        summaries.rows = seen;
+        summaries.rows = seen2;
         summaries.values = values2;
-        if (seen.size > SHARED_ROW_CACHE_CEILING && !summaries.ceilingReported) {
+        if (seen2.size > SHARED_ROW_CACHE_CEILING && !summaries.ceilingReported) {
           summaries.ceilingReported = true;
           logger.error("WORKER", "Shared My Work history is past the size the cloud viewer machine was sized for; nothing was dropped, but resize from a new measurement or compact superseded history", {
-            rows: seen.size,
+            rows: seen2.size,
             ceiling: SHARED_ROW_CACHE_CEILING,
             bytesPerRow: SHARED_ROW_SUMMARY_BYTES
           });
@@ -28886,7 +29276,7 @@ function parseRow(context, row) {
   try {
     return parseSharedRow(row, context.deviceId);
   } catch {
-    context.redactionReceipts ??= readSharedRedactionReceipts(context.db);
+    context.redactionReceipts ??= readSharedRedactionReceipts(context.db, context.receiptRowIds);
     const receipt2 = context.redactionReceipts.get(String(row.id));
     if (!receipt2) return INVALID_ROW;
     try {
@@ -28920,16 +29310,16 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
   const heads = /* @__PURE__ */ new Map();
   const history = includeHistory ? /* @__PURE__ */ new Map() : void 0;
   const diagnostics = { pending: 0, invalid: 0, unsupported: 0, conflicts: [] };
-  const full = (entry) => {
-    let record2 = values2.get(entry) ?? previousValues.get(entry);
+  const full = (entry2) => {
+    let record2 = values2.get(entry2) ?? previousValues.get(entry2);
     if (!record2) {
-      const row = context.reread(entry.source);
+      const row = context.reread(entry2.source);
       record2 = row ? parseRow(context, row) : INVALID_ROW;
-      if (record2 === INVALID_ROW || record2?.record !== "entry" || record2.hash !== entry.hash || record2.revision !== entry.revision || record2.batch !== entry.batch || record2.writer !== entry.writer || record2.kind !== entry.kind || record2.key !== entry.key) {
-        throw new StaleRowSummaryError(entry.source);
+      if (record2 === INVALID_ROW || record2?.record !== "entry" || record2.hash !== entry2.hash || record2.revision !== entry2.revision || record2.batch !== entry2.batch || record2.writer !== entry2.writer || record2.kind !== entry2.kind || record2.key !== entry2.key) {
+        throw new StaleRowSummaryError(entry2.source);
       }
     }
-    if (!entry.imageHead || context.reviewStack == null || context.reviewStack === "full") values2.set(entry, record2);
+    if (!entry2.imageHead || context.reviewStack == null || context.reviewStack === "full") values2.set(entry2, record2);
     return record2;
   };
   const batches = /* @__PURE__ */ new Map();
@@ -28980,15 +29370,15 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         break;
       }
       for (const ref of manifest.refs) {
-        byRef ??= new Map([...batch.entries.values()].map((entry2) => [entry2.ref, entry2]));
-        const entry = byRef.get(ref);
-        if (!entry) {
+        byRef ??= new Map([...batch.entries.values()].map((entry3) => [entry3.ref, entry3]));
+        const entry2 = byRef.get(ref);
+        if (!entry2) {
           const { kind, key } = JSON.parse(ref);
           if (batch.entries.has(sharedRecordKey(kind, key))) invalid = true;
           else incomplete = true;
           break;
         }
-        entries.push(entry);
+        entries.push(entry2);
       }
     }
     if (invalid) {
@@ -28999,25 +29389,26 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
       diagnostics.pending++;
       continue;
     }
-    if (entries.length !== commit.count || batch.entries.size !== commit.count || batch.manifests.size !== commit.parts.length || new Set(entries.map((entry) => sharedRecordKey(entry.kind, entry.key))).size !== entries.length) {
+    if (entries.length !== commit.count || batch.entries.size !== commit.count || batch.manifests.size !== commit.parts.length || new Set(entries.map((entry2) => sharedRecordKey(entry2.kind, entry2.key))).size !== entries.length) {
       diagnostics.invalid++;
       continue;
     }
-    if (context.validateValue && !entries.every((entry) => entry.valid)) {
+    if (context.validateValue && !entries.every((entry2) => entry2.valid)) {
       diagnostics.invalid++;
       continue;
     }
-    for (const entry of entries) {
-      if (context.reviewStack === "exclude" && isReviewStackKind(entry.kind)) continue;
-      const identity = sharedRecordKey(entry.kind, entry.key);
-      if (!candidates.has(identity)) candidates.set(identity, []);
-      candidates.get(identity).push(entry);
+    for (const entry2 of entries) {
+      if (context.reviewStack === "exclude" && isReviewStackKind(entry2.kind)) continue;
+      if (context.excludeFeed && isWorkFeedKind(entry2.kind)) continue;
+      const identity2 = sharedRecordKey(entry2.kind, entry2.key);
+      if (!candidates.has(identity2)) candidates.set(identity2, []);
+      candidates.get(identity2).push(entry2);
     }
   }
-  for (const [identity, entries] of [...candidates].sort(([a], [b]) => compareText(a, b))) {
+  for (const [identity2, entries] of [...candidates].sort(([a], [b]) => compareText(a, b))) {
     entries.sort((a, b) => compareCanonicalDecimals(a.revision, b.revision) || compareText(a.writer, b.writer) || compareText(a.batch, b.batch));
     const latest = entries.at(-1);
-    const sameRevision = entries.filter((entry) => entry.revision === latest.revision);
+    const sameRevision = entries.filter((entry2) => entry2.revision === latest.revision);
     const recordOf = (summary) => {
       if (context.reviewStack === "metadata" && summary.imageHead) {
         return {
@@ -29033,39 +29424,39 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
           ...summary.imageHead
         };
       }
-      const entry = full(summary);
+      const entry2 = full(summary);
       return {
         ...context.sourceId ? { sourceId: context.sourceId(summary) } : {},
-        kind: entry.kind,
-        key: entry.key,
-        value: entry.value,
-        deleted: entry.deleted,
-        revision: entry.revision,
-        writer: entry.writer,
-        hash: entry.hash,
-        batchId: entry.batch,
-        base: entry.base,
-        valueHash: sharedValueHash(entry.kind, entry.key, entry.value, entry.deleted)
+        kind: entry2.kind,
+        key: entry2.key,
+        value: entry2.value,
+        deleted: entry2.deleted,
+        revision: entry2.revision,
+        writer: entry2.writer,
+        hash: entry2.hash,
+        batchId: entry2.batch,
+        base: entry2.base,
+        valueHash: sharedValueHash(entry2.kind, entry2.key, entry2.value, entry2.deleted)
       };
     };
     const currentHeads = sameRevision.map(recordOf);
-    heads.set(identity, currentHeads);
+    heads.set(identity2, currentHeads);
     if (history && latest.kind === "group") {
       const earlier = entries.slice(0, -currentHeads.length).map(recordOf);
-      history.set(identity, earlier.concat(currentHeads.map((head) => ({ ...head }))));
+      history.set(identity2, earlier.concat(currentHeads.map((head) => ({ ...head }))));
     }
-    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
+    if (new Set(sameRevision.map((entry2) => entry2.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
         kind: latest.kind,
         key: latest.key,
         revision: latest.revision,
-        writers: [...new Set(sameRevision.map((entry) => entry.writer))].sort()
+        writers: [...new Set(sameRevision.map((entry2) => entry2.writer))].sort()
       });
     }
-    records2.set(identity, { ...currentHeads.at(-1) });
+    records2.set(identity2, { ...currentHeads.at(-1) });
   }
   diagnostics.conflicts.sort((a, b) => compareText(sharedRecordKey(a.kind, a.key), sharedRecordKey(b.kind, b.key)));
-  const revision = sha256Base64Url(canonicalJson([...records2].sort(([a], [b]) => compareText(a, b)).map(([key, record2]) => [
+  const revision2 = sha256Base64Url(canonicalJson([...records2].sort(([a], [b]) => compareText(a, b)).map(([key, record2]) => [
     key,
     record2.revision,
     record2.writer,
@@ -29073,32 +29464,32 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
     record2.valueHash,
     heads.get(key).map((head) => [head.hash, head.valueHash]).sort((a, b) => compareText(canonicalJson(a), canonicalJson(b)))
   ])));
-  return { records: records2, heads, ...history ? { history } : {}, revision, diagnostics };
+  return { records: records2, heads, ...history ? { history } : {}, revision: revision2, diagnostics };
 }
-function entrySummary(entry, source, validateValue) {
+function entrySummary(entry2, source, validateValue) {
   let valid = true;
   if (validateValue) {
     try {
-      valid = validateValue(entry.kind, entry.key, entry.value, entry.deleted, entry.writer) === true;
+      valid = validateValue(entry2.kind, entry2.key, entry2.value, entry2.deleted, entry2.writer) === true;
     } catch {
       valid = false;
     }
   }
   return {
     record: "entry",
-    kind: entry.kind,
-    key: entry.key,
-    revision: entry.revision,
-    writer: entry.writer,
-    batch: entry.batch,
-    hash: entry.hash,
-    ref: canonicalJson(sharedEntryRef(entry)),
+    kind: entry2.kind,
+    key: entry2.key,
+    revision: entry2.revision,
+    writer: entry2.writer,
+    batch: entry2.batch,
+    hash: entry2.hash,
+    ref: canonicalJson(sharedEntryRef(entry2)),
     valid,
     source,
-    ...entry.kind === "stack-part" && isReviewStackImagePart(entry.key) ? { imageHead: {
-      base: entry.base,
-      deleted: entry.deleted,
-      valueHash: sharedValueHash(entry.kind, entry.key, entry.value, entry.deleted)
+    ...entry2.kind === "stack-part" && isReviewStackImagePart(entry2.key) ? { imageHead: {
+      base: entry2.base,
+      deleted: entry2.deleted,
+      valueHash: sharedValueHash(entry2.kind, entry2.key, entry2.value, entry2.deleted)
     } } : {}
   };
 }
@@ -29129,32 +29520,35 @@ function createSharedRecordReader(db, options) {
       throw error62;
     }
   };
-  const reads = { db, deviceId: options.deviceId, validateValue: options.validateValue ?? null, reviewStack: options.reviewStack, lastInTransaction: null };
+  const reads = { db, deviceId: options.deviceId, validateValue: options.validateValue ?? null, reviewStack: options.reviewStack, excludeFeed: options.excludeFeed ?? options.reviewStack === "exclude", lastInTransaction: null };
   const reader = () => {
     if (db.inTransaction) {
-      const revision = revisionOf();
-      const state = kept && revision !== null && revision === kept.revision ? kept.state : readSharedRecords(db, options);
+      const revision2 = revisionOf();
+      const state = kept && revision2 !== null && revision2 === kept.revision ? kept.state : readSharedRecords(db, options);
       reads.lastInTransaction = { state, mark: writeMark(db) };
       return state;
     }
     reads.lastInTransaction = null;
     return db.transaction(() => {
-      const revision = revisionOf();
-      if (kept && revision !== null && revision === kept.revision) return kept.state;
+      const revision2 = revisionOf();
+      if (kept && revision2 !== null && revision2 === kept.revision) return kept.state;
       const state = readShared(db, options, true);
-      kept = revision === null ? null : { revision, state };
+      kept = revision2 === null ? null : { revision: revision2, state };
       return state;
     })();
   };
   sharedRecordReaders.set(reader, reads);
   return reader;
 }
-function publishSharedRecords(db, { deviceId, project, updates, now = Date.now(), validateValue, reader, readState }) {
+function publishSharedRecords(db, { deviceId, project: project2, updates, now = Date.now(), validateValue, reader, readState }) {
   sharedWriter(deviceId);
   if (reader !== void 0) {
     const reads = sharedRecordReaders.get(reader);
     if (!reads || reads.db !== db || reads.deviceId !== deviceId || reads.validateValue !== (validateValue ?? null)) {
       throw new TypeError("Shared My Work: the reader reads another database, device or validator");
+    }
+    if (reads.excludeFeed && Array.isArray(updates) && updates.some((update) => isWorkFeedKind(update.kind))) {
+      throw new TypeError("Shared My Work: the reader excludes feed updates");
     }
     if (reads.reviewStack === "exclude" && Array.isArray(updates) && updates.some((update) => isReviewStackKind(update.kind))) {
       throw new TypeError("Shared My Work: the reader excludes review stack updates");
@@ -29166,23 +29560,34 @@ function publishSharedRecords(db, { deviceId, project, updates, now = Date.now()
     if (!last || !db.inTransaction || readState !== last.state || writeMark(db) !== last.mark) throw new TypeError("Shared My Work: readState must be what this reader returned in the open transaction, with nothing written since");
     reads.lastInTransaction = null;
   }
-  if (typeof project !== "string" || !project.trim() || project.length > 1024) throw new TypeError("Shared My Work: invalid project");
+  if (typeof project2 !== "string" || !project2.trim() || project2.length > 1024) throw new TypeError("Shared My Work: invalid project");
   if (!Array.isArray(updates) || updates.length > SHARED_WORK_MAX_UPDATES) throw new RangeError("Shared My Work: too many updates");
   if (!Number.isSafeInteger(now) || now < 0 || !Number.isFinite(new Date(now).getTime())) throw new TypeError("Shared My Work: invalid timestamp");
   return db.transaction(() => {
-    const state = readState ?? (reader ? reader() : readSharedRecords(db, { deviceId, validateValue, reviewStack: "metadata" }));
+    const state = readState ?? indexedFeedWriteState(db, deviceId, updates, validateValue) ?? (reader ? reader() : readSharedRecords(db, {
+      deviceId,
+      validateValue,
+      reviewStack: "metadata",
+      excludeFeed: !updates.some((update) => isWorkFeedKind(update.kind))
+    }));
     const batchId = randomUUID2();
-    const entries = [], seen = /* @__PURE__ */ new Set();
+    const entries = [], seen2 = /* @__PURE__ */ new Set();
     for (const update of updates) {
-      const identity = sharedIdentity(update.kind, update.key);
-      if (seen.has(identity)) throw new TypeError("Shared My Work: duplicate update");
-      seen.add(identity);
-      const previous = state.records.get(identity);
+      const identity2 = sharedIdentity(update.kind, update.key);
+      if (seen2.has(identity2)) throw new TypeError("Shared My Work: duplicate update");
+      seen2.add(identity2);
+      const previous = state.records.get(identity2);
       if (Object.hasOwn(update, "expectedHash") && update.expectedHash !== (previous?.hash ?? null)) throw new Error("Shared My Work: changed since read");
       const deleted = update.deleted === true;
       const value = deleted ? null : redactSharedValue(update.value);
       if (validateValue && validateValue(update.kind, update.key, value, deleted, deviceId) !== true) throw new TypeError("Shared My Work: invalid object value");
-      const conflicted = state.diagnostics.conflicts.some((conflict) => sharedRecordKey(conflict.kind, conflict.key) === identity);
+      let revision2;
+      if (update.kind === "feed-seen") {
+        if (deleted || !value) throw new TypeError("Shared My Work: invalid seen position");
+        revision2 = value.seenRevision;
+        if (previous && compareCanonicalDecimals(revision2, previous.revision) <= 0) continue;
+      }
+      const conflicted = state.diagnostics.conflicts.some((conflict) => sharedRecordKey(conflict.kind, conflict.key) === identity2);
       if (!conflicted && (previous?.valueHash ?? previous?.hash) === sharedValueHash(update.kind, update.key, value, deleted)) continue;
       if (!previous && deleted) continue;
       if (conflicted && !Object.hasOwn(update, "expectedHash")) throw new Error("Shared My Work: unresolved conflict requires expectedHash");
@@ -29191,7 +29596,7 @@ function publishSharedRecords(db, { deviceId, project, updates, now = Date.now()
         writer: deviceId,
         kind: update.kind,
         key: update.key,
-        revision: incrementCanonicalDecimal(previous?.revision ?? "0"),
+        revision: revision2 ?? incrementCanonicalDecimal(previous?.revision ?? "0"),
         base: previous?.hash ?? null,
         value,
         deleted
@@ -29199,10 +29604,11 @@ function publishSharedRecords(db, { deviceId, project, updates, now = Date.now()
     }
     if (!entries.length) return { changed: 0, rowIds: [], batchId: null };
     const rows = createSharedBatch(entries, { batchId, writer: deviceId });
-    for (const row of rows) assertSharedMetadataRedactionSafe(row.fields, project);
+    for (const row of rows) assertSharedMetadataRedactionSafe(row.fields, project2);
     const insert = db.prepare("INSERT INTO work_state_entries (project, list_name, fields, created_at, created_at_epoch) VALUES (?, ?, ?, ?, ?)");
     try {
-      const rowIds = rows.map((row) => Number(insert.run(project, row.listName, canonicalJson(row.fields), new Date(now).toISOString(), now).lastInsertRowid));
+      const rowIds = rows.map((row) => Number(insert.run(project2, row.listName, canonicalJson(row.fields), new Date(now).toISOString(), now).lastInsertRowid));
+      flushInstalledFeedIndex(db, deviceId);
       return { changed: entries.length, rowIds, batchId };
     } finally {
       insert.finalize();
@@ -29224,7 +29630,7 @@ function isTransientSqliteBusy(error62) {
 }
 
 // src/services/work-view/shared-ledger-adapter.mjs
-var digest2 = (value) => createHash9("sha256").update(canonicalJson(value ?? null)).digest("hex");
+var digest3 = (value) => createHash10("sha256").update(canonicalJson(value ?? null)).digest("hex");
 var MAX_FILE_BYTES = 8 * 1024 * 1024;
 var transientFileCodes = /* @__PURE__ */ new Set(["ENOSPC", "EDQUOT", "EBUSY", "EAGAIN", "EINTR", "EMFILE", "ENFILE"]);
 function isTransientFileFailure(error62) {
@@ -29245,10 +29651,10 @@ function load(path4) {
 }
 function observedFileHash(path4) {
   try {
-    return digest2(load(path4));
+    return digest3(load(path4));
   } catch (error62) {
     if (!(error62 instanceof SyntaxError)) throw error62;
-    return `unparsed:${createHash9("sha256").update(readFileSync11(path4)).digest("hex")}`;
+    return `unparsed:${createHash10("sha256").update(readFileSync11(path4)).digest("hex")}`;
   }
 }
 function writeTemporary(path4, value) {
@@ -29344,10 +29750,10 @@ function membershipSafeBatches(changes, shared, size) {
   return batches.filter((batch) => batch.length);
 }
 var SharedLedgerAdapter = class {
-  constructor(db, { directory, deviceId, project = "__my_work__", notify = () => {
+  constructor(db, { directory, deviceId, project: project2 = "__my_work__", notify = () => {
   }, onPendingMaterialization = () => {
   } }) {
-    Object.assign(this, { db, directory, deviceId, project, notify, onPendingMaterialization });
+    Object.assign(this, { db, directory, deviceId, project: project2, notify, onPendingMaterialization });
     this.errors = [];
     this.activity = null;
     this.copyHash = null;
@@ -29375,10 +29781,10 @@ var SharedLedgerAdapter = class {
     return this.sharedReader()();
   }
   tombstoneKeys(name, shared) {
-    const kinds = fileKinds(name);
-    return [...shared.records].filter(([, record2]) => record2.deleted && kinds.includes(record2.kind) && (record2.kind !== "progress" || record2.key === name.slice(9, -5)) && (record2.kind !== "refresh" || record2.key === this.deviceId)).map(([key]) => key);
+    const kinds2 = fileKinds(name);
+    return [...shared.records].filter(([, record2]) => record2.deleted && kinds2.includes(record2.kind) && (record2.kind !== "progress" || record2.key === name.slice(9, -5)) && (record2.kind !== "refresh" || record2.key === this.deviceId)).map(([key]) => key);
   }
-  remember(name, value, updates, shared, pending, pendingDelete = false) {
+  remember(name, value, updates, shared, pending2, pendingDelete = false) {
     value = redactJsonStrings(value);
     const prior = this.state(name);
     const keys = updates.map((update) => sharedRecordKey(update.kind, update.key));
@@ -29386,7 +29792,7 @@ var SharedLedgerAdapter = class {
     const bases = Object.fromEntries([...knownKeys].map((key) => [key, shared.records.get(key)?.hash ?? prior.bases[key] ?? null]));
     this.db.prepare(`INSERT INTO my_work_file_state(name, observed_hash, bases, keys_json, pending_json, pending_delete) VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET observed_hash=excluded.observed_hash, bases=excluded.bases,
-      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending ? JSON.stringify(value) : null, Number(pending && pendingDelete));
+      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending2 ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest3(value), JSON.stringify(bases), JSON.stringify(keys), pending2 ? JSON.stringify(value) : null, Number(pending2 && pendingDelete));
   }
   localLedger() {
     try {
@@ -29434,8 +29840,8 @@ var SharedLedgerAdapter = class {
     return JSON.stringify([dataVersion, captureActivity, files]);
   }
   updatesForFile(name, value) {
-    const kinds = fileKinds(name);
-    if (!kinds.length) return [];
+    const kinds2 = fileKinds(name);
+    if (!kinds2.length) return [];
     const object4 = (item) => item !== null && typeof item === "object" && !Array.isArray(item);
     if (value !== null && !object4(value)) throw new TypeError("Shared My Work file must contain an object");
     if (name === "request-groups.json" && value !== null && (!object4(value.groups) || !object4(value.conversations) || value.ignored !== void 0 && !object4(value.ignored) || value.suggestions !== void 0 && !object4(value.suggestions))) {
@@ -29454,12 +29860,12 @@ var SharedLedgerAdapter = class {
       if (value == null) delete ledger.progress[id];
       else ledger.progress[id] = value;
     }
-    return buildSharedProjectionUpdates(this.db, { ledger, deviceId: this.deviceId }).filter((update) => kinds.includes(update.kind) && (kinds[0] !== "progress" || update.key === name.slice(9, -5)));
+    return buildSharedProjectionUpdates(this.db, { ledger, deviceId: this.deviceId }).filter((update) => kinds2.includes(update.kind) && (kinds2[0] !== "progress" || update.key === name.slice(9, -5)));
   }
   /** The shared record keys a write may not overwrite without an explicit resolution: the conflicts `shared` holds. */
   conflictedKeys(shared) {
     const { diagnostics } = applySharedProjection(this.db, shared, { ledger: this.localLedger(), deviceId: this.deviceId });
-    return new Set(diagnostics.conflicts.flatMap((entry) => entry.kind === "group-membership" ? entry.groups.map((group) => sharedRecordKey("group", group)) : [sharedRecordKey(entry.kind, entry.key)]));
+    return new Set(diagnostics.conflicts.flatMap((entry2) => entry2.kind === "group-membership" ? entry2.groups.map((group) => sharedRecordKey("group", group)) : [sharedRecordKey(entry2.kind, entry2.key)]));
   }
   /**
    * Stage canonical rows and their recovery intent without touching files or notifying observers.
@@ -29477,7 +29883,7 @@ var SharedLedgerAdapter = class {
    * older value replaced the newer one (an owner's Join saved while a CLI apply waited). Each base is the record's hash as
    * this file last held it, so the base check alone cannot see a write that also updated the bases.
    */
-  stageFile(name, value, { resolveKeys = [], resolutionBaseline, readHash } = {}) {
+  stageFile(name, value, { resolveKeys = [], resolutionBaseline, readHash, captureProgressCommit = false } = {}) {
     if (!fileKinds(name).length) return null;
     value = redactJsonStrings(value);
     const updates = this.updatesForFile(name, value);
@@ -29534,19 +29940,28 @@ var SharedLedgerAdapter = class {
           if (!Object.hasOwn(prior.bases, key) && existing && sharedValueHash(change.kind, change.key, change.value, change.deleted) === (existing.valueHash ?? existing.hash)) change.expectedHash = existing.hash;
         }
         const reader = this.sharedReader();
-        let published = 0;
+        let published = 0, progressBatch = null;
         for (const [index, batch] of membershipSafeBatches(changes, shared, SHARED_WORK_MAX_UPDATES).entries()) {
-          published += publishSharedRecords(this.db, {
+          const result = publishSharedRecords(this.db, {
             deviceId: this.deviceId,
             project: this.project,
             updates: batch,
             validateValue: isSharedProjectionValue,
             reader,
             ...index === 0 ? { readState: shared } : {}
-          }).changed;
+          });
+          published += result.changed;
+          if (captureProgressCommit && batch.length === 1 && batch[0].kind === "progress" && !batch[0].deleted) {
+            progressBatch = result.batchId;
+          }
         }
-        this.remember(name, value, updates, this.shared(), true, value === null);
+        const after = this.shared();
+        this.remember(name, value, updates, after, true, value === null);
         if (published) changed = { rules: changes.some((change) => change.kind === "story") };
+        if (progressBatch) {
+          const head = after.records.get(sharedRecordKey("progress", value.groupId));
+          if (head?.batchId === progressBatch) changed.progressReview = { key: head.key, revision: head.revision };
+        }
       }).immediate();
     } catch (error62) {
       if (!isTransientSqliteBusy(error62)) throw error62;
@@ -29584,7 +29999,7 @@ var SharedLedgerAdapter = class {
           if (temporary) renameSync3(temporary, path4);
           else removeFile(path4);
         }
-        this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, pending_json = NULL, pending_delete = 0 WHERE name = ?").run(digest2(value), stage.name);
+        this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, pending_json = NULL, pending_delete = 0 WHERE name = ?").run(digest3(value), stage.name);
       }).immediate();
       return { materialization: "complete" };
     } catch (error62) {
@@ -29630,10 +30045,16 @@ var SharedLedgerAdapter = class {
    * Replace the file and clear the receipt only if `value` is still the pending
    * intent. The write lock is held throughout, so a writer on another connection
    * commits fully before this check or after this commit, never in between.
+   * `staged` (a projection's stageProjection result) also refuses to replace an external edit this pass has not read.
+   * External writers do not take the write lock, so the file is checked here, right before it is replaced.
    */
-  completePending(name, value, updates, shared) {
+  completePending(name, value, updates, shared, staged) {
     return this.db.transaction(() => {
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest3(null))) {
+        this.restoreState(name, staged.captured);
+        return false;
+      }
       if (value === null) {
         try {
           unlinkSync2(join12(this.directory, name));
@@ -29645,21 +30066,43 @@ var SharedLedgerAdapter = class {
       return true;
     }).immediate();
   }
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash3) {
+    try {
+      return observedFileHash(join12(this.directory, name)) === hash3;
+    } catch {
+      return false;
+    }
+  }
+  restoreState(name, row) {
+    if (!row) {
+      this.db.prepare("DELETE FROM my_work_file_state WHERE name = ?").run(name);
+      return;
+    }
+    this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, bases = ?, keys_json = ?, pending_json = ?, pending_delete = ? WHERE name = ?").run(row.observed_hash, row.bases, row.keys_json, row.pending_json, row.pending_delete, name);
+  }
   /**
-   * Record the intent to materialize a projection. Skips when a writer on another
+   * Record the intent to materialize a projection. Returns null when a writer on another
    * connection owns the file or has changed its records since `shared` was read;
    * that writer's newer value wins and the next reconcile projects from it.
+   * Otherwise returns the file's state from before the intent, for completePending.
    */
   stageProjection(name, value, updates, shared, pendingDelete = false) {
     const recordHashes = (source) => {
-      const kinds = fileKinds(name);
-      return JSON.stringify([...source.records].filter(([, record2]) => kinds.includes(record2.kind)).map(([key, record2]) => [key, record2.hash]).sort());
+      const kinds2 = fileKinds(name);
+      return JSON.stringify([...source.records].filter(([, record2]) => kinds2.includes(record2.kind)).map(([key, record2]) => [key, record2.hash]).sort());
     };
     return this.db.transaction(() => {
-      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return null;
+      const captured = this.db.prepare("SELECT * FROM my_work_file_state WHERE name = ?").get(name) ?? null;
       this.remember(name, value, updates, shared, true, pendingDelete);
-      return true;
+      return { captured };
     }).immediate();
+  }
+  /** Write a projection to its file. False when a newer record, another writer or an external edit came first. */
+  materializeProjection(name, value, updates, shared, pendingDelete = false) {
+    const staged = this.stageProjection(name, value, updates, shared, pendingDelete);
+    return staged !== null && this.completePending(name, value, updates, shared, staged);
   }
   /** Finish an interrupted write. Runs under the write lock so it always finishes the newest intent. */
   finishPendingFile(name) {
@@ -29668,17 +30111,17 @@ var SharedLedgerAdapter = class {
       const current = load(join12(this.directory, name));
       if (prior.pending_json === null) return current;
       const originallyPending = JSON.parse(prior.pending_json);
-      const pending = redactJsonStrings(originallyPending);
-      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending)) throw new Error("Local file changed during an unfinished shared write");
+      const pending2 = redactJsonStrings(originallyPending);
+      if (current !== void 0 && digest3(current) !== prior.observed_hash && digest3(current) !== digest3(originallyPending) && digest3(current) !== digest3(pending2)) throw new Error("Local file changed during an unfinished shared write");
       if (prior.pending_delete) {
         try {
           unlinkSync2(join12(this.directory, name));
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
         }
-      } else rawWrite(join12(this.directory, name), pending);
-      this.remember(name, pending, this.updatesForFile(name, pending), this.shared(), false);
-      return pending;
+      } else rawWrite(join12(this.directory, name), pending2);
+      this.remember(name, pending2, this.updatesForFile(name, pending2), this.shared(), false);
+      return pending2;
     }).immediate();
   }
   /** Called when a writer replaces its file: commits the shared records, and returns the finish that writes the file
@@ -29697,7 +30140,7 @@ var SharedLedgerAdapter = class {
   publish(updates) {
     let changed = 0;
     const shared = this.shared();
-    const conflicted = new Set(shared.diagnostics.conflicts.map((entry) => sharedRecordKey(entry.kind, entry.key)));
+    const conflicted = new Set(shared.diagnostics.conflicts.map((entry2) => sharedRecordKey(entry2.kind, entry2.key)));
     if (updates.some((update) => conflicted.has(sharedRecordKey(update.kind, update.key)))) {
       throw new Error("Shared My Work has a conflicting decision; retained the previous complete state");
     }
@@ -29754,9 +30197,9 @@ var SharedLedgerAdapter = class {
     for (const name of names) {
       try {
         const current = this.state(name).pending_json !== null ? this.finishPendingFile(name) : load(join12(this.directory, name));
-        if ((current !== void 0 || this.state(name).observed_hash !== null) && digest2(current) !== this.state(name).observed_hash) {
+        if ((current !== void 0 || this.state(name).observed_hash !== null) && digest3(current) !== this.state(name).observed_hash) {
           const finish = this.beforeWrite(name, current ?? null);
-          const finished = finish?.({ writeFile: digest2(current) !== digest2(finish.value) });
+          const finished = finish?.({ writeFile: digest3(current) !== digest3(finish.value) });
           if (finished?.materialization === "pending") {
             finishPending = true;
             this.errors.push({ file: name, message: `Saved; recording the local file is pending: ${finished.reason}` });
@@ -29781,9 +30224,9 @@ var SharedLedgerAdapter = class {
     for (const [id, progress] of Object.entries(ledger.progress)) materialized[`progress/${id}.json`] = progress;
     for (const [name, value] of Object.entries(materialized)) {
       if (value == null || this.errors.some((error62) => error62.file === name)) continue;
-      const kinds = fileKinds(name);
-      if (!shared.records.size || ![...shared.records.values()].some((record2) => kinds.includes(record2.kind))) continue;
-      if (digest2(load(join12(this.directory, name))) === digest2(value)) {
+      const kinds2 = fileKinds(name);
+      if (!shared.records.size || ![...shared.records.values()].some((record2) => kinds2.includes(record2.kind))) continue;
+      if (digest3(load(join12(this.directory, name))) === digest3(value)) {
         const prior = this.state(name);
         if (this.tombstoneKeys(name, shared).some((key) => prior.bases[key] !== shared.records.get(key).hash)) {
           this.remember(name, value, this.updatesForFile(name, value), shared, false);
@@ -29791,7 +30234,7 @@ var SharedLedgerAdapter = class {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (!this.stageProjection(name, value, updates, shared) || !this.completePending(name, value, updates, shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record2 of shared.records.values()) {
       if (!record2.deleted) continue;
@@ -29801,14 +30244,14 @@ var SharedLedgerAdapter = class {
         if (this.state(name).bases[sharedRecordKey(record2.kind, record2.key)] !== record2.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (!this.stageProjection(name, null, [], shared, true) || !this.completePending(name, null, [], shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, null, [], shared, true)) projectionSuperseded = true;
     }
     const activity = captureActivity ? activitySignature(this.db) : null;
     let copies = {}, copyHash = null;
     if (captureActivity) {
       try {
         copies = load(join12(this.directory, "human-copy.json"))?.entries ?? {};
-        copyHash = digest2(copies);
+        copyHash = digest3(copies);
       } catch (error62) {
         this.errors.push({ file: "human-copy.json", message: String(error62.message) });
       }
@@ -29887,15 +30330,15 @@ function ensureLocalDeviceIdentity(db, settingsPath, configuredId = "") {
     if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_work_view_identity'").get()) return null;
     const pinned = pinnedIdentity(db);
     if (!pinned) return null;
-    const { settingsId, identity } = recordedIdentities(db, settingsPath, configuredId, pinned);
-    return settingsId === pinned && identity === pinned ? pinned : null;
+    const { settingsId, identity: identity2 } = recordedIdentities(db, settingsPath, configuredId, pinned);
+    return settingsId === pinned && identity2 === pinned ? pinned : null;
   })();
   if (confirmed) return confirmed;
   return db.transaction(() => {
     db.exec("CREATE TABLE IF NOT EXISTS local_work_view_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL)");
     const pinned = pinnedIdentity(db);
-    const { settingsId, identity } = recordedIdentities(db, settingsPath, configuredId, pinned);
-    const deviceId = identity ?? randomUUID4();
+    const { settingsId, identity: identity2 } = recordedIdentities(db, settingsPath, configuredId, pinned);
+    const deviceId = identity2 ?? randomUUID4();
     if (settingsId !== deviceId) {
       const result = updateSettingsDocument(settingsPath, { CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: deviceId }, SettingsDefaultsManager.getAllDefaults());
       if (result.status === "refused") {
@@ -29936,6 +30379,27 @@ var localDeviceId = settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? "";
 var sharedDatabase = null;
 var stopSharedWriter = null;
 var writes = [];
+var committed = false;
+var rulesChanged = false;
+var pending = false;
+var progressReview;
+async function wakeLocalWorker() {
+  if (!committed && !pending) return;
+  try {
+    const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
+    if (!connection) return;
+    const { baseUrl: base, auth } = connection;
+    await fetch(base + "/api/work-view/shared-ledger/wake", withHarnessAuth({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ committed, rulesChanged, progressReview }),
+      // Bound the one live notification. Reconciliation covers the saved ledger only.
+      signal: AbortSignal.timeout(1e3),
+      redirect: "error"
+    }, auth));
+  } catch {
+  }
+}
 var command = process.argv[2];
 var writesLedger = ["apply", "record-progress", "record-titles", "record-story"].includes(command) || command === "judge" && process.argv.includes("--apply");
 function openSharedWriter() {
@@ -29944,7 +30408,18 @@ function openSharedWriter() {
   let adapter;
   try {
     localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
-    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
+    adapter = new SharedLedgerAdapter(sharedDatabase, {
+      directory: join13(resolveDataDir(), "work-view"),
+      deviceId: localDeviceId,
+      notify: (change) => {
+        committed = true;
+        rulesChanged ||= Boolean(change?.rules);
+        if (change?.progressReview) progressReview = change.progressReview;
+      },
+      onPendingMaterialization: () => {
+        pending = true;
+      }
+    });
   } catch (error62) {
     if (!isTransientSqliteBusy(error62)) throw error62;
     throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error62 });
@@ -29952,7 +30427,7 @@ function openSharedWriter() {
   stopSharedWriter = registerSharedFileWriter(join13(resolveDataDir(), "work-view"), (name, value, options) => {
     let finish;
     try {
-      finish = adapter.beforeWrite(name, value, options);
+      finish = adapter.beforeWrite(name, value, { ...options, captureProgressCommit: command === "record-progress" });
     } catch (error62) {
       writes.push({ name, saved: false });
       throw error62;
@@ -29989,6 +30464,7 @@ try {
 } finally {
   stopSharedWriter?.();
   sharedDatabase?.close();
+  await wakeLocalWorker();
 }
 var notes = savedNotes(writes, process.exitCode === 1);
 if (notes) console.error(notes);

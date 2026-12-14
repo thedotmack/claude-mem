@@ -480,6 +480,8 @@ export function selectFailoverTarget<T extends FailoverTargetConfig>(
 export interface WithFailoverPoolOptions<T extends FailoverTargetConfig> {
   primary: T;
   initial: T;
+  /** Optional copy must remain on the confirmed observer turn's endpoint. */
+  allowFallback?: boolean;
   settings: SettingsDefaults;
   signal?: AbortSignal;
   keyPoolIdFor: (config: T) => string;
@@ -524,7 +526,7 @@ export async function withFailoverPool<T extends FailoverTargetConfig, R>(
     ordered.push(c);
   };
   enqueue(initial);
-  const configuredFallbacks = buildFailoverCandidates(primary, settings).slice(1);
+  const configuredFallbacks = opts.allowFallback === false ? [] : buildFailoverCandidates(primary, settings).slice(1);
   for (const c of configuredFallbacks) {
     enqueue(c);
   }

@@ -5,6 +5,8 @@ import { SHARED_WORK_MAX_UPDATES, sharedIdentity, sharedWriter, sharedValueHash,
 import { assertSharedMetadataRedactionSafe, readSharedRedactionReceipts, redactSharedValue, sharedReviewCardRepairClock } from './shared-redaction.mjs';
 import { isReviewStackImagePart } from './review-stack-schema.js';
 import { isReviewStackKind } from '../../shared/review-stack.js';
+import { isWorkFeedKind } from '../../shared/work-feed.js';
+import { flushInstalledFeedIndex, indexedFeedWriteState } from './feed-index-projector.js';
 import { logger } from '../../utils/logger.js';
 
 const compareText = (a, b) => a === b ? 0 : a < b ? -1 : 1;
@@ -122,7 +124,8 @@ export function foldPortableSharedRows(rows, validateValue) {
 function readShared(db, options, fillCacheFromOwnTransaction) {
   // Preloaded rows are already in memory and must not cost another query.
   if (options.rows) {
-    const context = { db, deviceId: options.deviceId, validateValue: options.validateValue, reviewStack: options.reviewStack, reread: row => row };
+    const context = { db, deviceId: options.deviceId, validateValue: options.validateValue, reviewStack: options.reviewStack, excludeFeed: options.excludeFeed ?? options.reviewStack === 'exclude', reread: row => row,
+      ...(options.includeSourceId ? { sourceId: summary => summary.source.id } : {}), receiptRowIds: options.rows.map(row => row.id) };
     return foldSharedRows(options.rows.map(row => summarizeRow(context, row, row)), context, options.includeHistory ?? false, new Map());
   }
   try { return scanShared(db, options, fillCacheFromOwnTransaction); }
@@ -135,7 +138,7 @@ function readShared(db, options, fillCacheFromOwnTransaction) {
   }
 }
 
-function scanShared(db, { deviceId, validateValue, includeHistory = false, reviewStack = 'full' }, fillCacheFromOwnTransaction) {
+function scanShared(db, { deviceId, validateValue, includeHistory = false, reviewStack = 'full', excludeFeed = reviewStack === 'exclude' }, fillCacheFromOwnTransaction) {
   // The value re-reads below must see the same rows as the scan, so both run in one read transaction.
   const read = () => {
     let scan, byId;
@@ -155,7 +158,7 @@ function scanShared(db, { deviceId, validateValue, includeHistory = false, revie
         summaries.values.clear();
         summaries.repairClock = repairClock;
       }
-      const context = { db, deviceId, validateValue, reviewStack, reread: id => byId.get(id) };
+      const context = { db, deviceId, validateValue, reviewStack, excludeFeed, reread: id => byId.get(id) };
       const seen = new Map();
       const items = [];
       for (const head of scan.iterate()) {
@@ -193,7 +196,7 @@ function emptySharedState(includeHistory) {
 function parseRow(context, row) {
   try { return parseSharedRow(row, context.deviceId); }
   catch {
-    context.redactionReceipts ??= readSharedRedactionReceipts(context.db);
+    context.redactionReceipts ??= readSharedRedactionReceipts(context.db, context.receiptRowIds);
     const receipt = context.redactionReceipts.get(String(row.id));
     if (!receipt) return INVALID_ROW;
     try { return parseSharedRow(row, context.deviceId, { redactionReceipt: receipt }); }
@@ -284,6 +287,7 @@ function foldSharedRows(items, context, includeHistory, values, previousValues =
       // Ordinary My Work and its sync projection never inspect cards. Still verify every member
       // and manifest above so invalid or mixed batches keep the same atomic visibility.
       if (context.reviewStack === 'exclude' && isReviewStackKind(entry.kind)) continue;
+      if (context.excludeFeed && isWorkFeedKind(entry.kind)) continue;
       const identity = sharedRecordKey(entry.kind, entry.key);
       if (!candidates.has(identity)) candidates.set(identity, []);
       candidates.get(identity).push(entry);
@@ -401,7 +405,7 @@ export function createSharedRecordReader(db, options) {
   };
   // lastInTransaction: what this reader returned inside the caller's open transaction and the database's writeMark then,
   // for publishSharedRecords' readState.
-  const reads = { db, deviceId: options.deviceId, validateValue: options.validateValue ?? null, reviewStack: options.reviewStack, lastInTransaction: null };
+  const reads = { db, deviceId: options.deviceId, validateValue: options.validateValue ?? null, reviewStack: options.reviewStack, excludeFeed: options.excludeFeed ?? options.reviewStack === 'exclude', lastInTransaction: null };
   const reader = () => {
     if (db.inTransaction) {
       const revision = revisionOf();
@@ -437,6 +441,9 @@ export function publishSharedRecords(db, { deviceId, project, updates, now = Dat
     if (!reads || reads.db !== db || reads.deviceId !== deviceId || reads.validateValue !== (validateValue ?? null)) {
       throw new TypeError('Shared My Work: the reader reads another database, device or validator');
     }
+    if (reads.excludeFeed && Array.isArray(updates) && updates.some(update => isWorkFeedKind(update.kind))) {
+      throw new TypeError('Shared My Work: the reader excludes feed updates');
+    }
     if (reads.reviewStack === 'exclude' && Array.isArray(updates) && updates.some(update => isReviewStackKind(update.kind))) {
       throw new TypeError('Shared My Work: the reader excludes review stack updates');
     }
@@ -453,7 +460,9 @@ export function publishSharedRecords(db, { deviceId, project, updates, now = Dat
   if (!Array.isArray(updates) || updates.length > SHARED_WORK_MAX_UPDATES) throw new RangeError('Shared My Work: too many updates');
   if (!Number.isSafeInteger(now) || now < 0 || !Number.isFinite(new Date(now).getTime())) throw new TypeError('Shared My Work: invalid timestamp');
   return db.transaction(() => {
-    const state = readState ?? (reader ? reader() : readSharedRecords(db, { deviceId, validateValue, reviewStack: 'metadata' }));
+    const state = readState ?? indexedFeedWriteState(db, deviceId, updates, validateValue)
+      ?? (reader ? reader() : readSharedRecords(db, { deviceId, validateValue, reviewStack: 'metadata',
+        excludeFeed: !updates.some(update => isWorkFeedKind(update.kind)) }));
     const batchId = randomUUID();
     const entries = [], seen = new Set();
     for (const update of updates) {
@@ -465,12 +474,21 @@ export function publishSharedRecords(db, { deviceId, project, updates, now = Dat
       const deleted = update.deleted === true;
       const value = deleted ? null : redactSharedValue(update.value);
       if (validateValue && validateValue(update.kind, update.key, value, deleted, deviceId) !== true) throw new TypeError('Shared My Work: invalid object value');
+      // A seen position is the greatest entry revision this reader opened.
+      // Its envelope revision is that exact decimal, so concurrent devices
+      // converge during the ordinary shared fold, independently of arrival.
+      let revision;
+      if (update.kind === 'feed-seen') {
+        if (deleted || !value) throw new TypeError('Shared My Work: invalid seen position');
+        revision = value.seenRevision;
+        if (previous && compareCanonicalDecimals(revision, previous.revision) <= 0) continue;
+      }
       const conflicted = state.diagnostics.conflicts.some(conflict => sharedRecordKey(conflict.kind, conflict.key) === identity);
       if (!conflicted && (previous?.valueHash ?? previous?.hash) === sharedValueHash(update.kind, update.key, value, deleted)) continue;
       if (!previous && deleted) continue;
       if (conflicted && !Object.hasOwn(update, 'expectedHash')) throw new Error('Shared My Work: unresolved conflict requires expectedHash');
       entries.push(createSharedEntry({ batchId, writer: deviceId, kind: update.kind, key: update.key,
-        revision: incrementCanonicalDecimal(previous?.revision ?? '0'), base: previous?.hash ?? null, value, deleted }));
+        revision: revision ?? incrementCanonicalDecimal(previous?.revision ?? '0'), base: previous?.hash ?? null, value, deleted }));
     }
     if (!entries.length) return { changed: 0, rowIds: [], batchId: null };
     const rows = createSharedBatch(entries, { batchId, writer: deviceId });
@@ -478,6 +496,7 @@ export function publishSharedRecords(db, { deviceId, project, updates, now = Dat
     const insert = db.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at, created_at_epoch) VALUES (?, ?, ?, ?, ?)');
     try {
       const rowIds = rows.map(row => Number(insert.run(project, row.listName, canonicalJson(row.fields), new Date(now).toISOString(), now).lastInsertRowid));
+      flushInstalledFeedIndex(db, deviceId);
       return { changed: entries.length, rowIds, batchId };
     } finally { insert.finalize(); }
   })();

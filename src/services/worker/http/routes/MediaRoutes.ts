@@ -118,6 +118,7 @@ export class MediaRoutes extends BaseRouteHandler {
     private readonly getStore: () => Pick<MediaStore, 'getMetadata' | 'readVariant' | 'ownerSourceDetails'>,
     /** Lazily downloads and verifies a second-device replica before any read. */
     private readonly resolveReplica: (id: string) => Promise<void> = async () => {},
+    private readonly canReadOriginal: (id: string) => boolean = () => true,
   ) { super(); }
 
   setupRoutes(app: express.Application): void {
@@ -140,11 +141,17 @@ export class MediaRoutes extends BaseRouteHandler {
     next();
   };
 
+  private requireSource(id: string): void {
+    if (!this.canReadOriginal(id)) throw new MediaError('media_not_found');
+  }
+
   // Async handlers make both synchronous database errors and asynchronous I/O
   // use the bounded error response below, never BaseRouteHandler's raw error.
   private getMetadata = this.wrapHandler(async (req, res): Promise<void> => {
     const id = assertMediaId(req.params.id);
+    this.requireSource(id);
     await this.resolveReplica(id);
+    this.requireSource(id);
     // Generic metadata never reads provenance: polls stay cheap and a bad
     // provenance row cannot break readiness. Source details are /details only.
     const metadata = this.getStore().getMetadata(id);
@@ -164,7 +171,7 @@ export class MediaRoutes extends BaseRouteHandler {
     const ids = statusIds(req.query.ids);
     await Promise.all(ids.map(async id => {
       try {
-        await this.resolveReplica(id);
+        if (this.canReadOriginal(id)) await this.resolveReplica(id);
       } catch (error) {
         // The replica stays a placeholder and reads as pending; the gallery
         // rechecks on its bounded schedule. Only the bounded code is logged.
@@ -175,6 +182,7 @@ export class MediaRoutes extends BaseRouteHandler {
     const store = this.getStore();
     const attachments = ids.map(id => {
       try {
+        this.requireSource(id);
         const metadata = store.getMetadata(id);
         return { id, state: metadata.id === id ? statusOf(metadata.state) : 'deleted' };
       } catch (error) {
@@ -192,6 +200,7 @@ export class MediaRoutes extends BaseRouteHandler {
    */
   private getOwnerDetails = this.wrapHandler(async (req, res): Promise<void> => {
     const id = assertMediaId(req.params.id);
+    this.requireSource(id);
     const store = this.getStore();
     const metadata = store.getMetadata(id);
     if (metadata.id !== id || metadata.state === 'deleted') throw new MediaError('media_not_found');
@@ -206,7 +215,9 @@ export class MediaRoutes extends BaseRouteHandler {
     const id = assertMediaId(req.params.id);
     const variant = req.params.variant;
     if (variant !== 'viewer' && variant !== 'llm') throw new MediaError('invalid_manifest');
+    this.requireSource(id);
     await this.resolveReplica(id);
+    this.requireSource(id);
     const store = this.getStore();
     const metadata = store.getMetadata(id);
     if (metadata.id !== id || metadata.state === 'deleted') throw new MediaError('media_not_found');
@@ -214,6 +225,7 @@ export class MediaRoutes extends BaseRouteHandler {
     const bytes = await store.readVariant(id, variant);
     // Recheck after I/O so a deletion that won while the read was pending
     // cannot return a now-tombstoned attachment.
+    this.requireSource(id);
     const current = store.getMetadata(id);
     if (current.id !== id || current.state === 'deleted') throw new MediaError('media_not_found');
     if (current.state !== 'ready') throw new MediaError('media_not_ready');

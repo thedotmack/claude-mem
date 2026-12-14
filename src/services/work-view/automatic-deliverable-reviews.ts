@@ -104,7 +104,7 @@ function stackReader(db: Database, deviceId: string): SharedRecordReader {
   if (existing?.deviceId === deviceId) return existing.reader;
   const reader = createSharedRecordReader(db, {
     deviceId,
-    reviewStack: 'metadata',
+    reviewStack: 'metadata', excludeFeed: true,
     validateValue: isSharedProjectionValue,
   });
   readers.set(db, { deviceId, reader });
@@ -217,7 +217,7 @@ export function backfillDeliverableReviews(store: SessionStore, settings: Settin
       const rows = store.db
         .query<DeliverableRow, [number]>(
           `SELECT * FROM deliverables
-      WHERE id > COALESCE((SELECT last_id FROM deliverable_review_backfill WHERE singleton=1),0)
+      WHERE bucket_path IS NOT NULL AND id > COALESCE((SELECT last_id FROM deliverable_review_backfill WHERE singleton=1),0)
       ORDER BY id LIMIT ?`,
         )
         .all(batchSize);

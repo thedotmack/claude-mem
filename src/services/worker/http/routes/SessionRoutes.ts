@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { ingestObservation, ingestSummarize, ingestSessionEnd, logDeletedSessionSkip, type IngestContext } from '../shared.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
+import { isLocalhost, hasLoopbackHostHeader, hasForwardedClientHeaders } from '../../../../server/middleware/request-auth-helpers.js';
+import { plausibleLiveOwnerPrompt } from '../../../work-view/live-feed-owner-prompt.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
 import { stripMemoryTags, isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../../../utils/tag-stripping.js';
@@ -1132,10 +1134,16 @@ export class SessionRoutes extends BaseRouteHandler {
     // A native slash-only ask is still a real turn. Keep its cleaned text
     // when SDK normalization would erase it; legacy normalization is unchanged.
     const sdkPrompt = nativePromptId ? normalizedSdkPrompt || cleanedPrompt : normalizedSdkPrompt;
+    const liveOwnerInput = req.body.interactiveHumanOrigin === true && (!nativePromptId || /^live-claude:[a-zA-Z0-9_-]{1,128}$/.test(nativePromptId))
+      && !telemetryAttribution.agentId && !telemetryAttribution.agentType
+      && (platformSource === 'claude' || platformSource === 'antigravity-cli')
+      && isLocalhost(req) && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req) && !req.header('origin')
+      && typeof telemetryAttribution.enqueuedAtEpochMs === 'number' && Math.abs(Date.now()-telemetryAttribution.enqueuedAtEpochMs)<60_000
+      && plausibleLiveOwnerPrompt(cleanedPrompt);
     let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
     if (nativePromptId) {
       try {
-        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER);
+        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, liveOwnerInput ? {liveOwnerInput:true} : undefined);
       } catch (error) {
         if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
           res.status(409).json({ error: error.message });
@@ -1237,11 +1245,12 @@ export class SessionRoutes extends BaseRouteHandler {
       store.reopenCompletedSession(sessionDbId);
       savedUserPromptId = store.saveUserPrompt(
         contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, undefined,
-        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
+        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID, liveOwnerInput,
       );
     }
 
     recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);
+    if (liveOwnerInput) this.dbManager.liveFeed?.ownerDirection(savedUserPromptId);
 
     // Fire-and-forget cloud sync nudge, beside the write itself so every
     // saved prompt nudges — including cursor sessions, which skip the

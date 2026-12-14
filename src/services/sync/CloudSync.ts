@@ -782,6 +782,8 @@ export class CloudSync {
     return this.isConfigured() && this.hubUrl !== '' ? this.hubUrl : null;
   }
 
+  get configuredUserId(): string { return this.userId; }
+
   workspaceSyncAccount(): string { return workspaceSyncDestinationAccount(this.hubUrl, this.userId); }
 
   recoveryFlags(): SyncQueueFlags {

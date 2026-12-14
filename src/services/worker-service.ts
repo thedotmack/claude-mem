@@ -136,6 +136,9 @@ import { adoptMergedWorktrees, adoptMergedWorktreesForAllKnownRepos, formatAdopt
 import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
+import { AppError } from './server/ErrorHandler.js';
+import { LiveFeedOrigin } from './work-view/live-feed-origin.js';
+import { WorkFeedReader, type FeedPrincipal } from './work-view/feed-reader.js';
 import { InitPhaseTracker } from './server/init-phase.js';
 import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
@@ -206,7 +209,7 @@ import { TimelineService } from './worker/TimelineService.js';
 import { SessionEventBroadcaster } from './worker/events/SessionEventBroadcaster.js';
 import { SessionCompletionHandler } from './worker/session/SessionCompletionHandler.js';
 import { startDeliverableReviewMaintenance } from './work-view/automatic-deliverable-reviews.js';
-import { setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
+import { ingestDeliverables, setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
 import { DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, expandHomePath, scopeNativeHookBackedCodexWatches, loadTranscriptWatchConfig } from './transcripts/config.js';
 import { TranscriptWatcher } from './transcripts/watcher.js';
 import { runMemoryCommand } from './memory/cli.js';
@@ -1132,6 +1135,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new MediaRoutes(
       () => this.dbManager.getMediaStore(),
       id => this.dbManager.getMediaReplicaResolver().resolve(id),
+      id => new WorkFeedReader(this.dbManager.getConnection(), this.workFeedPrincipal()).canReadOriginal({ attachmentId: id }),
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
@@ -1284,6 +1288,22 @@ export class WorkerService implements WorkerRef {
     });
   }
 
+  private workFeedPrincipal(): FeedPrincipal {
+    const deviceId = this.dbManager.getSessionStore().getLocalSyncDeviceId();
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const owner = process.env.VIEWER_OWNER_USER_ID?.trim();
+    const account = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID.trim();
+    const active = this.dbManager.getCloudSync();
+    const workspaceAccount = active?.workspaceSyncAccount();
+    // Never reuse the previous account's connection or the dedicated replica's
+    // database as another signed-in owner while settings changes settle.
+    if ((owner && owner !== account) || (active && active.configuredUserId !== account)) {
+      throw new AppError('Reconnect this viewer to its owner account.',403);
+    }
+    return {deviceId,readerId:owner || account || 'local-' + deviceId,workspaceAccount,
+      excludedProjects:settings.CLAUDE_MEM_EXCLUDED_PROJECTS};
+  }
+
   private notifyReviewStackChanged(): void {
     this.workViewRoutes?.publishReviewStackChanged();
     this.dbManager.getCloudSync()?.notify();
@@ -1383,11 +1403,32 @@ export class WorkerService implements WorkerRef {
         // or starts its successor.
         processRegistry: getSupervisor().getRegistry(),
       });
+      const feedWritesEnabled = () => settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true'
+        && SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
+      if (feedWritesEnabled() && !process.env.VIEWER_OWNER_USER_ID?.trim()) {
+        this.dbManager.liveFeed = new LiveFeedOrigin(this.dbManager.getConnection(), () =>
+          feedWritesEnabled() ? this.workFeedPrincipal() : null, () => this.dbManager.getCloudSync()?.notify());
+      }
       this.workViewRoutes = new WorkViewRoutes({
+        workFeed: {
+          db: this.dbManager.getConnection(),
+          principal: () => this.workFeedPrincipal(),
+          sharedWritesEnabled: feedWritesEnabled,
+          liveDeliverables: async payload => {
+            const origin = this.dbManager.liveFeed;
+            if (!origin) return;
+            let committed: number[] = [];
+            ingestDeliverables(payload, this.dbManager, {}, ids => { committed = ids; });
+            for (const id of committed) await origin.verifiedDeliverable(id);
+          },
+          notifySeen: () => this.dbManager.getCloudSync()?.notify(),
+          readImage: id => this.dbManager.getMediaStore().readVariant(id,'viewer'),
+        },
         ...(settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true' ? {
           persistSharedCopy: (requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => this.sharedWorkSync!.persistCopy(requestId, entry),
           saveSharedLedgerFile: (name: string, value: unknown) => this.sharedWorkSync!.saveFile(name, value),
           wakeSharedLedger: (committed, rulesChanged) => this.sharedWorkSync!.wakeExternalWriter(committed, rulesChanged),
+          onLiveProgressReview: ({ key, revision }) => this.dbManager.liveFeed?.progressReview(key, revision),
           saveSharedReview: input => this.sharedWorkSync!.saveReview(input),
           prepareSharedOwnerAction: () => this.sharedWorkSync!.prepareOwnerAction(),
           answerSharedSuggestion: (conversationKey, action, expectedHash) => this.sharedWorkSync!.answerSuggestion(conversationKey, action, expectedHash),
@@ -1406,7 +1447,11 @@ export class WorkerService implements WorkerRef {
         setupScan: new SetupScan({
           getStore: () => this.dbManager.getSessionStore(),
           // The refresh runner checks the configured agent when the scan has work to organize.
-          saveAgentWrittenPromptIds: promptIds => writeJsonAtomic(path.join(DATA_DIR, 'work-view', AGENT_WRITTEN_PROMPTS_FILE), { promptIds, updatedAt: new Date().toISOString() }),
+          saveAgentWrittenPromptIds: promptIds => {
+            this.dbManager.getSessionStore().db.query(`UPDATE user_prompts SET live_owner_input=0
+              WHERE live_owner_input=1 AND id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(promptIds));
+            writeJsonAtomic(path.join(DATA_DIR, 'work-view', AGENT_WRITTEN_PROMPTS_FILE), { promptIds, updatedAt: new Date().toISOString() });
+          },
         }),
         // Finish Setup's history upload to CMEM Pro, with the setup token checkout saved.
         historyImport: new HistoryImport({

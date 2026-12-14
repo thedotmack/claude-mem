@@ -98,7 +98,7 @@ function exactKeys(object, keys, label) {
   if (!object || typeof object !== 'object' || Array.isArray(object) || Object.keys(object).length !== keys.length || keys.some((key) => !Object.hasOwn(object, key))) throw new TypeError(`${label} has an invalid shape.`);
 }
 
-function copyText(value, limit, label, empty = false) {
+export function copyText(value, limit, label, empty = false) {
   if (typeof value !== 'string' || (!empty && !value.trim()) || value.length > limit) throw new TypeError(`${label} must be ${empty ? '0' : '1'}–${limit} characters.`);
   return value.trim();
 }

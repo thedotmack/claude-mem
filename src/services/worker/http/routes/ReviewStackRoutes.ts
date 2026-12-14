@@ -32,7 +32,7 @@ export class ReviewStackRoutes extends BaseRouteHandler {
   constructor(private readonly db: Database, private readonly deviceId: string, private readonly notify: () => void,
     private readonly readWork?: () => Promise<WorkViewSnapshot>) {
     super();
-    this.readRecords = createSharedRecordReader(db, { deviceId, validateValue: validateReviewValue, reviewStack: 'metadata' });
+    this.readRecords = createSharedRecordReader(db, { deviceId, validateValue: validateReviewValue, reviewStack: 'metadata', excludeFeed: true });
   }
 
   setupRoutes(app: Application): void {

@@ -32,6 +32,7 @@ import {
 import { recycleObserverConversation } from '../session/recycle-conversation.js';
 import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.js';
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
+import type { LiveFeedCompose } from '../../work-view/live-feed-origin.js';
 import { isClaimedBatchOutOfPaidSends } from '../paid-send-budget.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -391,6 +392,7 @@ function mergeFileLists(primary: string[], secondary: string[]): string[] {
 }
 
 export interface ResponseContext {
+  selectFeedComposer?: (model: string) => LiveFeedCompose | null;
   project: string;
   promptNumber: number;
   pendingAgentId: string | null;
@@ -1258,6 +1260,9 @@ export async function processAgentResponse(
   // Storage is the irreversible step: confirm the batch at once, before the
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
+  const feedBudget = !session.isTransientRecovery && context.selectFeedComposer && session.paidSendBudget
+    && session.paidSendBudget.batchHeadMessageId === session.claimedMessageIds[0]
+    ? session.paidSendBudget : undefined;
   await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
@@ -1463,6 +1468,9 @@ export async function processAgentResponse(
     if (!session.isTransientRecovery) {
       sessionManager.deliverRequestedSessionWrapup?.(session.sessionDbId);
     }
+  }
+  if (feedBudget) {
+    await dbManager.liveFeed?.observerCommit(session, context, result, feedBudget, projectRoot);
   }
   return result;
 }

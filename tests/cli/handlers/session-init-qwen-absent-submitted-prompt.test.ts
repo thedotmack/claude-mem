@@ -189,6 +189,9 @@ describe('Qwen session prompts through the real session routes', () => {
         { prompt_number: 2, prompt_text: 'now fix it' },
       ]);
 
+      expect(store.db.query('SELECT live_owner_input FROM user_prompts WHERE content_session_id=? ORDER BY prompt_number').all('qwen-session'))
+        .toEqual([{live_owner_input:0},{live_owner_input:1}]);
+
       // Claude Code sets no QWEN_PROJECT_DIR, and an empty prompt there is a
       // real image-only turn (#928).
       hookEnvironment = {};

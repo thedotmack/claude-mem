@@ -233,6 +233,20 @@ export function spoolHookEvent<K extends HookSpoolKind>(kind: K, payload: HookSp
       ...payload, platformSource: normalizePlatformSource(payload.platformSource),
     }, enqueuedAtEpochMs: Date.now() } as import('../shared/hook-spool.js').HookSpoolEntry);
   }
+  if (kind === 'deliverables') {
+    const settings = loadFromFileOnce();
+    if (settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true'
+        && !usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)) {
+      // A separate, one-shot indication from the hook that just verified these bytes.
+      // The metadata spool remains sufficient to register the copies when the worker is down.
+      const sent = workerHttpRequest('/api/work-view/feed/live-deliverables', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({protocolVersion:REMOTE_SPOOL_PROTOCOL_VERSION,
+          entry:{kind,payload,enqueuedAtEpochMs:Date.now()}}), timeoutMs:SPOOL_NUDGE_TIMEOUT_MS,
+      }).then(response => response.body?.cancel()).catch(() => {});
+      nudgesInFlight.add(sent);
+      void sent.finally(() => nudgesInFlight.delete(sent));
+    }
+  }
   const entryPath = new HookSpool().enqueue(kind as DurableHookSpoolKind, payload as HookSpoolPayloadByKind[DurableHookSpoolKind]);
   logger.debug('HOOK', 'Hook event spooled for the worker', { kind, entryPath });
   void nudgeWorkerToDrainHookSpool();
