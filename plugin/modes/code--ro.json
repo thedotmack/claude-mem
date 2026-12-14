@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Ce s-a explorat până acum? Ce s-a revizuit?]",
     "xml_summary_learned_placeholder": "[Ce ai învățat despre modul în care funcționează lucrurile?]",
     "xml_summary_completed_placeholder": "[Ce muncă a fost finalizată până acum? Ce a fost livrat sau modificat?]",
-    "xml_summary_next_steps_placeholder": "[La ce lucrezi activ sau plănuiești să lucrezi în continuare în această sesiune?]",
+    "xml_summary_next_steps_placeholder": "[Ce acțiuni consemnate au rămas nefinalizate? Lasă gol dacă nu există niciuna.]",
     "xml_summary_notes_placeholder": "[Informații suplimentare sau observații despre progresul curent]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in română",
