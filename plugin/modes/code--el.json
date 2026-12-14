@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Τι έχει εξερευνηθεί μέχρι στιγμής; Τι έχει εξεταστεί;]",
     "xml_summary_learned_placeholder": "[Τι έχετε μάθει για το πώς λειτουργούν τα πράγματα;]",
     "xml_summary_completed_placeholder": "[Ποια εργασία έχει ολοκληρωθεί μέχρι στιγμής; Τι έχει παραδοθεί ή αλλάξει;]",
-    "xml_summary_next_steps_placeholder": "[Σε τι εργάζεστε ενεργά ή σχεδιάζετε να εργαστείτε στη συνέχεια σε αυτή τη συνεδρία;]",
+    "xml_summary_next_steps_placeholder": "[Ποιες καταγεγραμμένες ενέργειες εκκρεμούν ακόμη; Αφήστε το κενό αν δεν υπάρχει καμία.]",
     "xml_summary_notes_placeholder": "[Πρόσθετες γνώσεις ή παρατηρήσεις σχετικά με την τρέχουσα πρόοδο]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in ελληνικά",
