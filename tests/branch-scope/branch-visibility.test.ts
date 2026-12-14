@@ -1,0 +1,121 @@
+// Branch-scoped memory (#1246, #2038): a checkout hides memories made on
+// commits of other live local branches that its own history lacks, and shows
+// everything whenever it can't tell.
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { Database } from 'bun:sqlite';
+import { resolveBranchScope, branchScopeSql, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
+
+let root: string;
+const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf-8', env }).trim();
+}
+function commit(cwd: string, name: string): string {
+  writeFileSync(path.join(cwd, `${name}.txt`), name);
+  git(cwd, 'add', '.');
+  git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', name);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+function repo(): { dir: string; base: string; feature: string; mainOnly: string } {
+  const dir = path.join(root, 'repo');
+  execFileSync('mkdir', ['-p', dir]);
+  git(dir, 'init', '-q', '-b', 'main');
+  const base = commit(dir, 'base');
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  const feature = commit(dir, 'feature-work');
+  git(dir, 'checkout', '-q', 'main');
+  const mainOnly = commit(dir, 'main-work');
+  return { dir, base, feature, mainOnly };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), 'cm-branch-vis-'));
+  resetBranchScopeCacheForTests();
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('resolveBranchScope', () => {
+  it('hides the other live branch and shows this branch and shared history', async () => {
+    const r = repo();
+    const onMain = await resolveBranchScope(r.dir);
+    expect(onMain?.branch).toBe('main');
+    expect(onMain?.hiddenCommitShas).toEqual([r.feature]);
+
+    git(r.dir, 'checkout', '-q', 'feature');
+    resetBranchScopeCacheForTests();
+    const onFeature = await resolveBranchScope(r.dir);
+    // main's newer commit is not in feature's history; the shared base is.
+    expect(onFeature?.hiddenCommitShas).toEqual([r.mainOnly]);
+  });
+
+  it('shows a branch once it is merged into this one', async () => {
+    const r = repo();
+    git(r.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-edit', 'feature');
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  it('shows a deleted branch (the usual end of a squash merge)', async () => {
+    const r = repo();
+    git(r.dir, 'branch', '-q', '-D', 'feature');
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  it('shows a kept local branch whose upstream was deleted after a merge', async () => {
+    const r = repo();
+    const remote = path.join(root, 'remote.git');
+    git(root, 'init', '-q', '--bare', remote);
+    git(r.dir, 'remote', 'add', 'origin', remote);
+    git(r.dir, 'push', '-q', '-u', 'origin', 'feature');
+    expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([r.feature]);
+
+    git(remote, 'branch', '-q', '-D', 'feature');
+    git(r.dir, 'fetch', '-q', '--prune', 'origin');
+    resetBranchScopeCacheForTests();
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  it('keeps only commits that some memory was stamped with', async () => {
+    const r = repo();
+    expect(await resolveBranchScope(r.dir, { stamped: () => new Set(['f'.repeat(40)]) })).toBeNull();
+    expect((await resolveBranchScope(r.dir, { stamped: () => new Set([r.feature]) }))?.hiddenCommitShas).toEqual([r.feature]);
+  });
+
+  it('shows everything when off, detached, shallow, outside git, or with no cwd', async () => {
+    const r = repo();
+    expect(await resolveBranchScope(r.dir, { setting: 'false' })).toBeNull();
+    expect(await resolveBranchScope(undefined)).toBeNull();
+    expect(await resolveBranchScope(path.join(root))).toBeNull();
+
+    git(r.dir, 'checkout', '-q', '--detach', r.base);
+    resetBranchScopeCacheForTests();
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+    git(r.dir, 'checkout', '-q', 'main');
+
+    const shallow = path.join(root, 'shallow');
+    git(root, 'clone', '-q', '--depth', '1', '--no-single-branch', `file://${r.dir}`, shallow);
+    git(shallow, 'branch', '-q', 'feature', 'origin/feature');
+    expect(await resolveBranchScope(shallow)).toBeNull();
+  });
+});
+
+describe('branchScopeSql', () => {
+  it('keeps unstamped rows and rows not on a hidden commit', () => {
+    const db = new Database(':memory:');
+    try {
+      db.run('CREATE TABLE o (id INTEGER, commit_sha TEXT)');
+      db.run("INSERT INTO o VALUES (1, NULL), (2, 'aaa'), (3, 'bbb')");
+      const clause = branchScopeSql('o.commit_sha', { repoRoot: '/r', branch: 'main', headSha: 'h', hiddenCommitShas: ['bbb'] })!;
+      const ids = db.query(`SELECT id FROM o WHERE ${clause.sql} ORDER BY id`).all(...clause.params);
+      expect(ids).toEqual([{ id: 1 }, { id: 2 }]);
+      expect(branchScopeSql('o.commit_sha', null)).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+});
