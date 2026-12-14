@@ -6,6 +6,8 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { WORKER_JSON_BODY_LIMIT_BYTES } from '../../../../src/shared/worker-http-limits.js';
+import { noteTextMaxBytes } from '../../../../src/shared/setup-note-limits.js';
 import { normalizeExplicitProject } from '../../../../src/utils/project-name.js';
 import { applyImport, planImport, saveRequestBody } from '../../../../src/npx-cli/commands/import-memory.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
@@ -45,7 +47,7 @@ describe('normalizeExplicitProject', () => {
 });
 
 interface SaveRouteHarness {
-  save(body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  save(body: Record<string, unknown>, options?: { handoff?: boolean; status?: number }): Promise<Record<string, unknown>>;
   observationCount(): number;
   firstRow(): { project: string; metadata: string };
   close(): Promise<void>;
@@ -63,7 +65,7 @@ async function startSaveRoute(exclusions?: string): Promise<SaveRouteHarness> {
 
   const store = new SessionStore(':memory:');
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: WORKER_JSON_BODY_LIMIT_BYTES }));
   new MemoryRoutes({
     getSessionStore: () => store,
     getConnection: () => store.db,
@@ -74,13 +76,13 @@ async function startSaveRoute(exclusions?: string): Promise<SaveRouteHarness> {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/memory/save`;
 
   return {
-    save: async (body: Record<string, unknown>): Promise<Record<string, unknown>> => {
-      const response = await fetch(url, {
+    save: async (body: Record<string, unknown>, { handoff = false, status = 200 } = {}): Promise<Record<string, unknown>> => {
+      const response = await fetch(handoff ? url + '?setupHandoff=true' : url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(status);
       return response.json() as Promise<Record<string, unknown>>;
     },
     observationCount: () => (store.db.query('SELECT COUNT(*) AS count FROM observations').get() as { count: number }).count,
@@ -99,6 +101,65 @@ async function startSaveRoute(exclusions?: string): Promise<SaveRouteHarness> {
 }
 
 describe('POST /api/memory/save project normalization', () => {
+  test('setup handoffs honor project exclusions when the form sends a project name without a checkout', async () => {
+    const route = await startSaveRoute('secret,client-*');
+    const note = { title: 'Handoff cmem123', text: 'Next step' };
+    try {
+      for (const project of ['secret', '  secret  ', 'client-north', 'acme/client-south']) {
+        const result = await route.save({ ...note, project }, { handoff: true });
+        expect(result).toEqual({ success: false, skipped: true, reason: 'project_excluded' });
+      }
+      expect(route.observationCount()).toBe(0);
+      expect((await route.save({ ...note, project: 'public' }, { handoff: true })).success).toBe(true);
+      // Existing integrations can still use a label independently of the checkout they send.
+      expect((await route.save({ ...note, project: 'secret', cwd: '/tmp/public' })).success).toBe(true);
+    } finally {
+      await route.close();
+    }
+  });
+
+  test('setup checks excluded checkout paths even with trailing separators and before reducing to a name', async () => {
+    const route = await startSaveRoute('/tmp/internal/checkout,C:/work/client,//server/share/repo,//server/private');
+    try {
+      for (const project of [
+        '//tmp/internal/checkout', '/tmp/internal/checkout///', '/tmp/internal//checkout', '/tmp/internal/./checkout', '/tmp/other/../internal/checkout',
+        'C:\\work\\client\\', 'C:/work/./client/', '//server/private/', '\\\\server\\share\\repo\\', '\\\\server\\share\\.\\repo',
+      ]) {
+        const result = await route.save({ text: 'Next step', project }, { handoff: true });
+        expect(result.reason).toBe('project_excluded');
+      }
+      expect(route.observationCount()).toBe(0);
+      expect((await route.save({ text: 'Next step', project: '/tmp/public/checkout/' }, { handoff: true })).success).toBe(true);
+    } finally {
+      await route.close();
+    }
+  });
+
+  test('setup handoffs check exclusions on the full path and search limits on the resolved identity', async () => {
+    const route = await startSaveRoute('secret');
+    const path = '/deep'.repeat(55);
+    const note = { title: 'Handoff cmem123', text: 'Next step' };
+    const handoff = { handoff: true };
+    try {
+      const refused = await route.save({ ...note, project: path + '/secret' }, handoff);
+      expect(refused.reason).toBe('project_excluded');
+      const tooLong = { ...note, project: path + '/' + '日'.repeat(86) };
+      await route.save(tooLong, { ...handoff, status: 400 });
+      // A long checkout path is not part of the synced record. Its resolved project occurs twice.
+      const max = noteTextMaxBytes({ title: note.title, project: 'my-app' });
+      const fits = { ...note, project: path + '/my-app', text: 'x'.repeat(max) };
+      await route.save({ ...fits, text: fits.text + 'x' }, { ...handoff, status: 400 });
+      expect(route.observationCount()).toBe(0);
+      const saved = await route.save(fits, handoff);
+      expect(saved.success).toBe(true);
+      expect(route.firstRow().project).toBe('my-app');
+      // Other save clients retain their existing contract.
+      expect((await route.save(tooLong)).success).toBe(true);
+    } finally {
+      await route.close();
+    }
+  });
+
   test('refuses an excluded absolute project without cwd and normalizes metadata.project', async () => {
     const route = await startSaveRoute('secret');
     try {
@@ -156,8 +217,11 @@ describe('POST /api/memory/save project normalization', () => {
     process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([
       { name: 'platform-env', patterns: [`${root.replace(/\\/g, '/')}/**`] },
     ]);
-    const route = await startSaveRoute();
+    const route = await startSaveRoute('platform-env');
     try {
+      const refused = await route.save({ text: 'env note', project: checkout }, { handoff: true });
+      expect(refused.reason).toBe('project_excluded');
+      expect(route.observationCount()).toBe(0);
       const saved = await route.save({ text: 'env note', project: checkout });
       expect(saved.success).toBe(true);
       expect(saved.project).toBe('platform-env');

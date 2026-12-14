@@ -247,6 +247,11 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
         cancel() { streams.delete(own); },
       }), { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
     }
+    if (route === 'POST /api/memory/save') {
+      if (new URL(request.url).searchParams.get('setupHandoff') !== 'true') return Response.json({ error: 'Missing handoff validation' }, { status: 400 });
+      if (body.project.endsWith('/excluded/path')) return Response.json({ success: false, skipped: true, reason: 'project_excluded' });
+      return Response.json({ success: true, id: 17 });
+    }
     if (route === 'GET /api/setup/state') return Response.json(state());
     if (route === 'GET /api/setup/scan') return Response.json({ agents: [{ id: 'claude-code', label: 'Claude Code', detected: true, prompts: 3 }], percent: 100, phase: 'done', done: true, error: null, improveProduct: true, uploadedAgents: [], ...scanChanges });
     if (route === 'GET /api/setup/telemetry') return Response.json({ context: { setup_flow_id: '0f8fad5b-d9cb-469f-a165-70867728950e', already_pro: true } });
@@ -282,6 +287,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     /** The page's POSTs other than telemetry, in order. */
     posts: () => requests.filter((entry) => entry.method === 'POST' && entry.path !== '/api/setup/telemetry').map((entry) => entry.path),
     telemetry: () => requests.filter((entry) => entry.method === 'POST' && entry.path === '/api/setup/telemetry').map((entry) => entry.body),
+    notes: () => requests.filter(entry => entry.path === '/api/memory/save').map(entry => entry.body),
     choices: () => requests.filter((entry) => entry.method === 'POST' && entry.path === '/api/setup/choice').map((entry) => entry.body),
   };
 }
@@ -842,3 +848,94 @@ async function toFinishSetup(page: SetupWalk) {
   }, worker);
 // About 8s: no scan to wait for, two imports of under a second each; 60s allows a slow shared runner.
 }, 60_000);
+
+for (const branch of ['home', 'go']) {
+  (chromeExecutablePath ? it : it.skip)(`a fresh ${branch} workspace saves an explicit handoff and copies only the lookup prompt`, async () => {
+    const worker = fakeWorker(uploadRun({ state: 'idle' }), {
+      history: null, alreadyPro: branch === 'go', choice: { branch, memoryBilling: 'existing' },
+      installer: { stage: branch === 'go' ? 'go-kept-existing-pro' : 'home-ready' },
+    }, { agents: [] });
+    await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
+      await page.atStep('finish-setup');
+      await page.press('input[name="finish-tools"][value="claude-code"]');
+      await page.browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await page.press('.setup-actions .primary', 'Finish setup');
+      await page.atStep('workspace');
+      await page.press('.workspace-handoff summary');
+      const read = (selector: string) => page.browser.evaluate(`document.querySelector('.workspace-handoff ${selector}').value`);
+      const fill = (selector: string, value: string) => page.browser.evaluate(`(() => {
+        const field = document.querySelector('.workspace-handoff ${selector}');
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      expect(await read('textarea')).toBe('');
+      expect(await read('input')).toBe('');
+      expect(await page.browser.evaluate('window.measure().short')).toEqual([]);
+      // The worker needs the full checkout path to check exclusions and resolve the stored project.
+      const excluded = '/deep'.repeat(55) + '/excluded/path';
+      await fill('input', excluded);
+      await fill('textarea', '日'.repeat(90_000));
+      await page.until(`document.querySelector('.workspace-handoff button').disabled && !!document.querySelector('.workspace-handoff [role=alert]')`, 'oversized draft warning');
+      await fill('textarea', 'Private decision. Next step.');
+      const revisit = async () => {
+        await page.press('.setup-back');
+        await page.atStep('finish-setup');
+        await page.press('.setup-actions .primary', 'Finish setup');
+        await page.atStep('workspace');
+        expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').open`)).toBe(true);
+      };
+      await revisit();
+      expect(await read('input')).toBe(excluded);
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      expect(worker.posts()).toEqual([]);
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      await page.press('.workspace-handoff button', 'Save');
+      await page.until(`!!document.querySelector('.workspace-handoff [role=alert]')`, 'refusal');
+      const refusal = await page.browser.evaluate(`document.querySelector('.workspace-handoff [role=alert]').textContent`);
+      expect(refusal).toContain('This project is excluded. You can finish setup without saving a note.');
+      expect(refusal).not.toContain('reload');
+      expect(worker.notes()[0].project).toBe(excluded);
+      await revisit();
+      expect(await read('input')).toBe(excluded);
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff code')`)).toBe(false);
+      // The search index accepts 256 raw UTF-8 bytes. The quote costs one byte here but two in the sync JSON.
+      const project = 'private-project' + (branch === 'home' ? 'a'.repeat(240) : '日'.repeat(80)) + '"';
+      expect(Buffer.byteLength(project, 'utf8')).toBe(256);
+      await fill('input', project + 'x');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(true);
+      expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff [role=alert]')`)).toBe(true);
+      await page.browser.evaluate(`document.querySelector('.workspace-handoff form').requestSubmit()`);
+      await page.browser.settle();
+      expect(worker.notes()).toHaveLength(1);
+      expect(await read('input')).toBe(project + 'x');
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      await fill('input', '  ' + project + '  ');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      const checkout = branch === 'home' ? '/deep'.repeat(55) + '/private-project' : 'C:' + '\\deep'.repeat(55) + '\\private-project';
+      await fill('input', '  ' + checkout + '  ');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      await page.browser.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } })`);
+      await page.browser.evaluate(`(() => { const form = document.querySelector('.workspace-handoff form'); form.requestSubmit(); form.requestSubmit(); })()`);
+      await page.until(`!!document.querySelector('.workspace-handoff code')`, 'lookup prompt');
+      expect(worker.notes()).toHaveLength(2);
+      expect(worker.notes()[1]).toEqual({ title: expect.stringMatching(/^Handoff cmem[a-f0-9]{12}$/), project: checkout, text: 'Private decision. Next step.' });
+      await page.press('.workspace-handoff button', 'Copy prompt');
+      const copy = await page.browser.evaluate('window.copied');
+      expect(copy).toContain(worker.notes()[1].title.split(' ')[1]);
+      expect(copy).toContain('cite its source');
+      expect(copy).not.toMatch(/private|next step/i);
+      await revisit();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff code')?.textContent`)).toBe(copy);
+      expect(JSON.stringify(worker.telemetry())).not.toMatch(/private|cmem[a-f0-9]{12}/i);
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').textContent.includes('After sync')`)).toBe(branch === 'go');
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').textContent.includes('Open My Work')`)).toBe(branch === 'go');
+      expect(await page.browser.evaluate(`!!document.querySelector('.handoff-agents a[href="https://chatgpt.com/"]')`)).toBe(branch === 'go');
+      expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
+      expect(worker.posts()).toEqual(['/api/memory/save', '/api/memory/save']);
+    }, worker);
+  }, 30_000);
+}
