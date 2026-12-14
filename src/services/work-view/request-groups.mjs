@@ -305,10 +305,7 @@ export function writeJsonAtomic(path, value, { readHash } = {}) {
 
 const emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
 
-/** Merge decisions into the stored ledger. Conversations listed in a decision
- * move to that group; others keep their previous group. `projectOf` maps a
- * conversation key to its project: a group holds one project root only, unless
- * the decision names the request's `projectRoot` itself. */
+/** The stored conversations of each group, so a caller reading many groups walks the ledger once. */
 function conversationsByGroup(conversations) {
   const byGroup = new Map();
   for (const [key, groupId] of Object.entries(conversations)) {
@@ -319,6 +316,10 @@ function conversationsByGroup(conversations) {
   return byGroup;
 }
 
+/** Merge decisions into the stored ledger. Conversations listed in a decision
+ * move to that group; others keep their previous group. `projectOf` maps a
+ * conversation key to its project: a group holds one project root only, unless
+ * the decision names the request's `projectRoot` itself. */
 export function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError('Decisions need a groups array.');
   const next = structuredClone(stored ?? emptyGroups());
