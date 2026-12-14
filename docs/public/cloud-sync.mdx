@@ -166,6 +166,44 @@ or a TeamBrain seat. Choose one and sign in: the installer accepts your
 account's sync connection and its plan (`CLAUDE_MEM_PRO_PLAN`), does not write
 hosted memory credentials, and keeps your current memory provider.
 
+### Connect from your 2026 review
+
+You can watch your local recap and save the cards without connecting anything.
+To continue on another computer, open **Cloud Sync** at the end of your recap
+and sign in. If you do not already have access, check the terms before choosing
+to start a trial. Opening the page or signing in does not start a trial.
+
+1. On a computer running Claude-Mem, copy the connection command from the
+   signed-in page. It looks like `npx claude-mem@latest sync connect --account <account-id>`.
+   Use the command from your own account and keep it out of shared screenshots.
+2. Run it in Terminal. Check the account and approve this computer with the
+   code shown in Terminal. Approval allows queued records, full prompts,
+   observations, summaries and Work View data to sync. With **Keep images**
+   enabled, saved screenshots and images can sync too. This command leaves
+   capture and model settings alone and does not scan transcripts.
+3. Save a decision you are comfortable syncing. Return to Cloud Sync to check
+   for a memory. Registering a device alone does not confirm delivery.
+4. Choose **Connect another computer** and repeat on the other installation.
+   Open the **Local memory viewer** URL printed by `sync connect` after a
+   successful connection or repeat check on that computer. It ends in `/viewer`.
+   If you use a local API token, use your usual authenticated viewer link instead.
+5. Search for the synced observation and open it. Choose **Add to Trial in Review**
+   to include this handoff in your [private review](https://cmem.ai/account).
+   This separate confirmation sends only the record and device IDs and sync
+   version to cmem.ai. Opening a memory alone never adds it to your review.
+
+During a trial, choose a memory saved within that trial. If sync is still
+catching up, wait for the next update and choose **Try again**. Each memory
+counts once, on the day you first added it. Clearing the review leaves your
+memories intact.
+
+An already-connected computer checks the current connection without pairing
+again. For an expired code, rerun the same command. For an older worker, run
+`npx claude-mem@latest update` and retry. For a new computer, install Claude-Mem
+first. If you manage your own worker, restart it after approval and run the
+command again to verify it. A different account or custom sync server must be
+resolved before connecting.
+
 ## Settings
 
 | Key | Default | Meaning |

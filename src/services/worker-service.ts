@@ -1584,7 +1584,11 @@ export class WorkerService implements WorkerRef {
       // because it reads dbManager.getCloudSync(), which exists only after
       // dbManager.initialize() above — and unconditionally, so an
       // unconfigured install answers {configured: false} instead of 404.
-      this.server.registerRoutes(new CloudSyncRoutes(this.dbManager, this.viewerSync));
+      this.server.registerRoutes(new CloudSyncRoutes(this.dbManager, this.viewerSync, async () => {
+        const client = this.syncClient;
+        if (!client || this.dbManager.getCloudSync() !== cloudSyncForPull) return false;
+        return await client.acknowledgeReview() && client === this.syncClient;
+      }));
       this.server.registerRoutes(new SyncRecoveryRoutes(this.dbManager));
       this.observerRecoveryRunner = new ObserverRecoveryRunner({
         dbManager: this.dbManager,

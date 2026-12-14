@@ -147,6 +147,45 @@ describe('SyncClient', () => {
     expect(state.requests[0].headers['X-Sync-Capabilities']).toBe('quarantine-unknown-kinds');
   });
 
+  it('acknowledges an immediate handoff with the received cursor and no more than one change', async () => {
+    const { state, impl } = makeHub({ epoch: '1', ops: [hubOp(1, '11')] });
+    const client = makeClient(impl, { minPullGapMs: 60_000 });
+    await client.pullOnce({ force: true });
+    state.ops.push(hubOp(2, '12'), hubOp(3, '13'));
+    expect(await client.acknowledgeReview()).toBe(true);
+    expect(state.requests.map(({ since, limit }) => [since, limit])).toEqual([[0, 500], [1, 1]]);
+    expect(apply.getCursor()).toBe('2');
+    client.stop();
+    expect(await client.acknowledgeReview()).toBe(false);
+    expect(state.requests).toHaveLength(2);
+  });
+
+  it('stops waiting on a stalled review pull at the configured request deadline', async () => {
+    const { state, impl } = makeHub({ epoch: '1', ops: [] });
+    state.hang = true;
+    const client = makeClient(impl, { requestTimeoutMs: 20, backoffInitialMs: 60_000, backoffMaxMs: 60_000 });
+    expect(await client.acknowledgeReview()).toBe(false);
+    expect(await client.acknowledgeReview()).toBe(false);
+    expect(state.requests).toHaveLength(1);
+  }, 2_000);
+
+  it('review acknowledgements respect in-flight work, auth pauses and failure backoff', async () => {
+    for (const status of [401, 403, 502]) {
+      let requests = 0;
+      const impl = (async () => {
+        requests++;
+        await sleep(5);
+        return new Response('temporarily unavailable', { status });
+      }) as typeof fetch;
+      const client = makeClient(impl, { backoffInitialMs: 60_000, backoffMaxMs: 60_000, authPauseMs: 60_000 });
+      const pending = client.pullOnce();
+      expect(await client.acknowledgeReview()).toBe(false);
+      await pending;
+      expect(await client.acknowledgeReview()).toBe(false);
+      expect(requests).toBe(1);
+    }
+  });
+
   it('loops while more=true, presenting the advanced cursor each page', async () => {
     const ops: HubOp[] = [];
     for (let i = 1; i <= 5; i++) ops.push(hubOp(i, String(10 + i)));

@@ -69,6 +69,8 @@ import { decodeLegacyListValue } from './string-list-field.js';
 import { SyncHistoryScopeReader } from './SyncHistoryScopeReader.js';
 import { SyncQueueEvidenceReader, type SyncQueueEvidenceSnapshot, type SyncQueueFlags } from './SyncQueueEvidence.js';
 import { SyncRecovery, type RecoveryItem } from './SyncRecovery.js';
+import { TrialReview } from './TrialReview.js';
+import { planAllowsSyncSetup } from '../../shared/cloud-sync-plans.js';
 import { reservedRepair } from './SyncRepairReservation.js';
 import { affectedByMutationSql, FROZEN_SCOPE, HEAD_MUTATION_SQL, mutationPrerequisiteSql, nativeScope, PENDING_MUTATIONS_SQL, type MutationBlockage } from './SyncScheduling.js';
 import {
@@ -631,6 +633,7 @@ function hubUrlForLog(raw: string): { scheme: string | null; host: string | null
 
 export class CloudSync {
   readonly recovery: SyncRecovery;
+  readonly trialReview: TrialReview;
   private readonly db: Database;
   private readonly token: string;
   private readonly userId: string;
@@ -766,6 +769,19 @@ export class CloudSync {
       logger.warn('CLOUD_SYNC', `${this.hubUrlRefusal}; nothing is sent until CLAUDE_MEM_CLOUD_SYNC_HUB_URL is fixed, and queued uploads stay on this device`,
         hubUrlForLog(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? ''));
     }
+    this.trialReview = new TrialReview(db, () => {
+      const account = this.workspaceSyncAccount();
+      if (!account || !this.isActive() || this.stopped || this.authFailure) return null;
+      // The currently approved account can change before this worker restarts.
+      const latest = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true, warn: () => {} });
+      // Legacy connections predate the plan marker. The server still checks
+      // active sync access for every confirmation, including these accounts.
+      const plan = latest.CLAUDE_MEM_PRO_PLAN;
+      if (workspaceSyncDestinationAccount(latest.CLAUDE_MEM_CLOUD_SYNC_HUB_URL, latest.CLAUDE_MEM_CLOUD_SYNC_USER_ID) !== account
+        || latest.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID !== this.deviceId || latest.CLAUDE_MEM_CLOUD_SYNC_TOKEN !== this.token
+        || (plan !== '' && !planAllowsSyncSetup(plan))) return null;
+      return { account, device: this.deviceId, token: this.token };
+    }, this.fetchImpl);
     this.recovery = new SyncRecovery(db, this.deviceId, {
       snapshotNative: (kind, id) => getNativeContentOperation(db, kind, id, this.deviceId, undefined, this.workspaceSyncAccount()),
       flags: () => this.recoveryFlags(),

@@ -567,6 +567,19 @@ export class SyncClient {
   }
 
   /**
+   * The hub acknowledges a device's cursor on its *next* changes request.
+   * A reader can open a new arrival before the next poll. A consent click can
+   * skip the successful-pull gap, never backoff, an auth pause or another pull.
+   * Use one page of at most one change and the normal apply/validation path.
+   */
+  async acknowledgeReview(): Promise<boolean> {
+    const now = this.now();
+    if (this.stopped || this.pulling || this.transientRetryAt > now || this.authPausedUntil > now) return false;
+    await this.pullCycle(now + 2_500, 1, 1);
+    return !this.stopped && this.lastPullError === null && this.lastSuccessAt !== null;
+  }
+
+  /**
    * Session-start pull (plan Phase 3 task 4): one bounded catch-up cycle.
    * Hard deadline — a dead network cannot stall context injection past
    * timeoutMs. Never throws; failure = the caller proceeds with local data.
@@ -715,7 +728,7 @@ export class SyncClient {
    * over the response cap is asked for again from the same cursor with half as
    * many ops. Never throws.
    */
-  private async pullCycle(deadlineMs: number): Promise<void> {
+  private async pullCycle(deadlineMs: number, pageLimit = this.pageLimit, maxPages = this.maxPagesPerCycle): Promise<void> {
     if (this.pulling) return;
     // Auth pause (401/403): every lane waits it out, including forced and
     // session-start pulls — the same credentials cannot succeed sooner.
@@ -730,7 +743,6 @@ export class SyncClient {
     let hitPageCap = false;
     try {
       let pages = 0;
-      let pageLimit = this.pageLimit;
       for (;;) {
         if (this.stopped) return;
         const remaining = deadlineMs - this.now();
@@ -790,7 +802,7 @@ export class SyncClient {
         if (result.epochReset) {
           // applyOps discarded the page and reset the cursor to 0; loop to
           // re-pull from the start (apply is idempotent by design).
-          if (pages >= this.maxPagesPerCycle) {
+          if (pages >= maxPages) {
             succeeded = true;
             hitPageCap = true;
             return;
@@ -813,7 +825,7 @@ export class SyncClient {
           return;
         }
         if (decodedOps.length === 0) return; // anomalous empty `more` page: next tick retries
-        if (pages >= this.maxPagesPerCycle) {
+        if (pages >= maxPages) {
           hitPageCap = true;
           return;
         }

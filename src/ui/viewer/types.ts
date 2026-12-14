@@ -1,6 +1,8 @@
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 
 export interface Observation {
+  /** Opaque, local version of an applied Cloud Sync replica, absent on native rows. */
+  reviewVersion?: string;
   id: number;
   memory_session_id: string;
   content_session_id: string;

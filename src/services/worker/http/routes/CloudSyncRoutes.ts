@@ -1,5 +1,5 @@
 
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import { importWorkspacePrompts } from '../../../prompt-import/workspace-sync.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
@@ -10,6 +10,20 @@ import { logger } from '../../../../utils/logger.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import type { ViewerSyncService } from '../../../sync/ViewerSyncService.js';
+
+const opened = z.object({ id: z.number().int().positive().safe(), version: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const confirmed = opened.extend({ consent: z.literal(true), confirmation: z.string().uuid() });
+
+// Only the worker's own browser page can submit a review. The other setup
+// routes also accept native CLI requests, which have no Origin.
+function viewerOnly(req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.get('origin') !== 'http://' + req.get('host')) {
+    res.status(403).json({ recorded: false });
+    return;
+  }
+  next();
+}
 
 /**
  * Cloud sync status endpoint (cmem.ai Pro).
@@ -22,15 +36,47 @@ import type { ViewerSyncService } from '../../../sync/ViewerSyncService.js';
 export class CloudSyncRoutes extends BaseRouteHandler {
   private importing: { workspace: string; account: string; result: ReturnType<typeof importWorkspacePrompts> } | null = null;
 
-  constructor(private dbManager: DatabaseManager, private viewerSync?: Pick<ViewerSyncService, 'statusWithProbe'>) {
+  constructor(
+    private dbManager: DatabaseManager,
+    private viewerSync?: Pick<ViewerSyncService, 'statusWithProbe'>,
+    private acknowledgeReview?: () => Promise<boolean>,
+  ) {
     super();
   }
 
   setupRoutes(app: express.Application): void {
     app.get('/api/sync/status', this.handleGetStatus.bind(this));
+    app.post('/api/sync/trial-review/prepare', workViewLoopbackOnly, requireWorkViewOrigin, viewerOnly, this.prepareReview);
+    app.post('/api/sync/trial-review', workViewLoopbackOnly, requireWorkViewOrigin, viewerOnly, this.confirmReview);
     app.post('/api/sync/setup/verify', workViewLoopbackOnly, requireWorkViewOrigin, this.verifyConnection);
     app.post('/api/sync/setup/import-prompts', workViewLoopbackOnly, requireWorkViewOrigin, this.importPrompts);
   }
+
+  private prepareReview = this.wrapHandler((req, res) => {
+    const input = opened.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ confirmation: null });
+      return;
+    }
+    const { id, version } = input.data;
+    const review = this.acknowledgeReview && this.dbManager.getCloudSync()?.trialReview;
+    res.json({ confirmation: review?.prepare(id, version) ?? null });
+  });
+
+  private confirmReview = this.wrapHandler(async (req, res) => {
+    const input = confirmed.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ recorded: false });
+      return;
+    }
+    const { id, version, confirmation } = input.data;
+    const sync = this.dbManager.getCloudSync();
+    const status = sync && this.acknowledgeReview
+      ? await sync.trialReview.record(id, version, confirmation, this.acknowledgeReview,
+        () => this.dbManager.getCloudSync() === sync && !res.destroyed)
+      : 412;
+    res.status(status).json({ recorded: status === 200 });
+  });
 
   // The public status probe deliberately omits the account. Check the running
   // worker against the signed-in account without exposing its ID or importing.
