@@ -869,6 +869,8 @@ export const myworkTr: Record<string, string> = {
   // Request drawer fix round: plain failures, names that say which conversation, earlier exchanges (Phase 5, fix agent 1)
   'Could not read this conversation.': 'Bu görüşme okunamadı.',
   'Your reply was not sent.': 'Yanıtınız gönderilmedi.',
+  'Your reply may already have been sent. Check the conversation before sending it again.': 'Yanıtınız zaten gönderilmiş olabilir. Tekrar göndermeden önce görüşmeyi kontrol edin.',
+  'Send as a new turn': 'Yeni bir tur olarak gönder',
   'Could not stop this turn.': 'Bu tur durdurulamadı.',
   'Could not open this conversation in its app.': 'Bu görüşme kendi uygulamasında açılamadı.',
   'Your reply to {conversation}': 'Yanıtınız: {conversation}',

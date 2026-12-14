@@ -891,6 +891,8 @@ export const myworkFr: Record<string, string> = {
   // Request drawer fix round: plain failures, names that say which conversation, earlier exchanges (Phase 5, fix agent 1)
   'Could not read this conversation.': 'Impossible de lire cette conversation.',
   'Your reply was not sent.': 'Votre réponse n’a pas été envoyée.',
+  'Your reply may already have been sent. Check the conversation before sending it again.': 'Votre réponse a peut-être déjà été envoyée. Vérifiez la conversation avant de la renvoyer.',
+  'Send as a new turn': 'Envoyer dans un nouveau tour',
   'Could not stop this turn.': 'Impossible d’arrêter ce tour.',
   'Could not open this conversation in its app.': 'Impossible d’ouvrir cette conversation dans son application.',
   'Your reply to {conversation}': 'Votre réponse à {conversation}',

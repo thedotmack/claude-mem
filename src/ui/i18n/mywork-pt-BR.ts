@@ -861,6 +861,8 @@ export const myworkPtBr: Record<string, string> = {
   '{tool} conversation': 'Conversa em {tool}',
   'Could not read this conversation.': 'Não foi possível ler esta conversa.',
   'Your reply was not sent.': 'Sua resposta não foi enviada.',
+  'Your reply may already have been sent. Check the conversation before sending it again.': 'Sua resposta pode já ter sido enviada. Confira a conversa antes de enviá-la novamente.',
+  'Send as a new turn': 'Enviar como uma nova rodada',
   'Could not stop this turn.': 'Não foi possível interromper esta rodada.',
   'Could not open this conversation in its app.': 'Não foi possível abrir esta conversa no aplicativo de origem.',
   'Your reply to {conversation}': 'Sua resposta a {conversation}',

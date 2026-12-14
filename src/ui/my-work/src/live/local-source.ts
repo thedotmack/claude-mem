@@ -15,7 +15,8 @@ import { toWorkModel } from './to-work-model.ts'
 import type { ConversationContinuationEvent, MappedWorkModel, RuleSaveResult, WorkDataSource, WorkModel } from './work-data-source.ts'
 import { applySseFrame } from './parse-sse-frame.ts'
 import {
-  conversationRouteFailureSentence, readConversationContinuationAnswer, readConversationContinuationNotice, readConversationExchangeAnswer,
+  ConversationSendRefusedError, conversationRouteFailureSentence, isConversationSendRefusal,
+  readConversationContinuationAnswer, readConversationContinuationNotice, readConversationExchangeAnswer,
   readOpenedInAppAnswer, unreachableWorkerSentence, unreadableAnswerSentence,
 } from './conversation-continuation.ts'
 import { RefreshNotStartedError, SaveRefusedError } from '../data.ts'
@@ -320,10 +321,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
       }
     }
   }
-  /**
-   * Set once the event stream has opened. A notice sent while the stream was closed is lost, so after every open but the
-   * first (the browser reconnecting it, or a new stream), each row showing a continued conversation reads it again.
-   */
+  /** True after the first successful open, including across replacement streams. */
   let eventStreamHasOpened = false
 
   /**
@@ -340,7 +338,13 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     }
     let body: unknown = null
     try { body = await response.json() } catch { /* Not JSON, such as Express's own error page: the status is worded instead. */ }
-    if (!response.ok) throw new Error(conversationRouteFailureSentence(response, body, attemptedAction))
+    if (!response.ok) {
+      const reason = conversationRouteFailureSentence(response, body, attemptedAction)
+      if (url === WORK_VIEW_CONTINUE_CONVERSATION_URL && isConversationSendRefusal(response.status, body)) {
+        throw new ConversationSendRefusedError(reason)
+      }
+      throw new Error(reason)
+    }
     const answer = readAnswer(body)
     if (answer === null) throw new Error(unreadableAnswerSentence(response.status))
     return answer
@@ -353,8 +357,8 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     loadConversationContinuation: (platform, conversationSessionId) => callConversationRoute(
       `${WORK_VIEW_CONVERSATION_CONTINUATION_URL}?${new URLSearchParams({ platform, conversationSessionId })}`,
       { cache: 'no-store' }, 'read this conversation', readConversationContinuationAnswer),
-    continueConversation: (platform, conversationSessionId, ownerMessage) => callConversationRoute(WORK_VIEW_CONTINUE_CONVERSATION_URL,
-      postToConversationRoute({ platform, conversationSessionId, ownerMessage }), 'send your message', readConversationExchangeAnswer),
+    continueConversation: (platform, conversationSessionId, ownerMessage, send) => callConversationRoute(WORK_VIEW_CONTINUE_CONVERSATION_URL,
+      postToConversationRoute({ platform, conversationSessionId, ownerMessage, send }), 'send your message', readConversationExchangeAnswer),
     stopConversationContinuation: (platform, conversationSessionId) => callConversationRoute(WORK_VIEW_STOP_CONVERSATION_CONTINUATION_URL,
       postToConversationRoute({ platform, conversationSessionId }), 'stop this turn', readConversationExchangeAnswer),
     subscribeToConversationContinuations(listener) {
@@ -603,11 +607,10 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
           reportConnection()
           const reopened = eventStreamHasOpened
           eventStreamHasOpened = true
-          // Notices may have been missed while the stream was closed, so every row showing a continued conversation reads it again.
-          if (reopened) {
-            tellConversationContinuationListeners('live-updates-reconnected')
-            notifyReviewStackChanged()
-          }
+          // The HTTP fallback can show a running turn before the first stream opens. The opening overview
+          // has no replies, so ask any open conversation to read once for a notice it may have missed.
+          if (reopened || latestModel !== null) tellConversationContinuationListeners('live-updates-reconnected')
+          if (reopened) notifyReviewStackChanged()
         }
         if (sharedOwner) {
           // The stream's cookie was captured when it opened. A fresh owner-pinned request
