@@ -1649,15 +1649,19 @@
     .mem-types-item .menu-item-hint { font-family: var(--font-terminal); font-size: 13px; }
 
     /* The welcome panel and the Cloud Sync offer, above the toolbar (Codex's .welcome). */
-    .mem-welcome, .mem-gift { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 16px; padding: 18px 20px; }
+    .mem-welcome, .mem-gift { display: flex; align-items: flex-start; gap: 18px; margin: 0 0 25px; }
+    .mem-welcome { gap: 14px; margin-bottom: 16px; padding: 18px 20px; }
     .mem-welcome:focus { outline: none; }
     .mem-welcome:focus-visible { outline: 3px solid var(--color-accent-focus); outline-offset: 4px; }
     .mem-welcome-body, .mem-gift-body { flex: 1; min-width: 0; }
-    .mem-welcome-title, .mem-gift-title { margin: 0 0 4px; color: var(--color-text-primary); font-size: 18px; font-weight: 575; line-height: 1.25; letter-spacing: -0.02em; }
-    .mem-welcome-text, .mem-gift-text { max-width: 65ch; margin: 0; color: var(--color-text-secondary); font-size: 15px; line-height: 1.5; }
+    .mem-welcome-title { margin: 0 0 4px; color: var(--color-text-primary); font-size: 18px; font-weight: 575; line-height: 1.25; letter-spacing: -0.02em; }
+    .mem-gift-title { margin: 0 0 5px; color: var(--color-text-primary); font-size: 24px; font-weight: 575; line-height: 1.2; letter-spacing: -0.043em; }
+    .mem-welcome-text { max-width: 65ch; margin: 0; color: var(--color-text-secondary); font-size: 15px; line-height: 1.5; }
+    .mem-gift-text { max-width: 65ch; margin: 0; color: var(--color-text-secondary); font-size: 16px; line-height: 1.53; }
     .mem-welcome-actions { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; }
-    .mem-gift-body .mem-textbtn { margin-top: 2px; }
-    .mem-welcome > .mem-iconbtn, .mem-gift > .mem-iconbtn { margin: -8px -8px 0 auto; }
+    .mem-gift-body .mem-textbtn { margin-top: 6px; }
+    .mem-welcome > .mem-iconbtn { margin: -8px -8px 0 auto; }
+    .mem-gift > .mem-iconbtn { margin: -6px -8px 0 auto; }
 
     /* A day's heading over its rows; the first says how many memories are loaded. */
     .mem-record-day { margin: 34px 0 0; padding-bottom: 15px; border-bottom: 1px solid var(--color-border-primary); }
@@ -1737,7 +1741,7 @@
       .mem-toolbar .project-picker, .mem-toolbar .menu-button { min-width: 0; }
       .mem-welcome, .mem-gift { gap: 11px; }
       .mem-welcome > .mem-mark { display: none; }
-      .mem-welcome-title, .mem-gift-title { font-size: 22px; }
+      .mem-gift-title { font-size: 22px; }
       .mem-welcome-actions { flex-direction: column; align-items: flex-start; gap: 4px; }
       .mem-record-day { margin-top: 22px; padding-bottom: 9px; }
       .mem-record-day--first { margin-top: 4px; }

@@ -169,7 +169,7 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
   ],
 };
 
-/** The categories that show observer usage: a compact readout on Start, the full one next to the provider. */
+/** The categories that show observer usage, below their fields: a compact readout on Start, the full one on Record and summarize. */
 function showsObserverUsage(section: SettingsSection): boolean {
   return section === 'start' || section === 'record-and-summarize';
 }
