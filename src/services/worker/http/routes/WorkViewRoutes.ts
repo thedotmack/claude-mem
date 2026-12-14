@@ -704,6 +704,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.focusSharePublisher = this.focusShares
       ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), background: options.backgroundFocusShares })
       : null;
+    if (this.focusSharePublisher) this.humanCopy?.subscribeCopyAvailable(() => this.focusSharePublisher?.wake());
     if (this.autoRefresh) this.setupScan?.setLocalExtractor(async () => {
       const result = await this.autoRefresh!.runNow({ reason: 'setup-scan' });
       if (result === 'ok' || result === 'idle') return true;

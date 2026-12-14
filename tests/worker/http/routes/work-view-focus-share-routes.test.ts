@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 
 // The share list and comments hold secret links: only the viewer's own page may read them.
 let directory: string;
@@ -64,3 +65,51 @@ describe('focus share routes', () => {
     expect(body).toEqual({ connected: true, shares: { 'area-1': { url: entry.url, sharedAt: entry.sharedAt, publishedAt: null, publishError: null } } });
   });
 });
+
+it('publishes newly generated copy without a viewer or another work-state change', async () => {
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  const first = { ...fixture.humanRequests[0], focusAreaId: 'area-1' };
+  const view = { ...fixture, humanRequests: [first], focusAreas: [{
+    focusAreaId: 'area-1', name: 'Launch', goal: null, status: 'kept', priorityRank: null, ownerRank: null,
+    source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+  }] };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const humanCopy = new HumanCopyWorker({ quietMs: 0, minIntervalMs: 0, provider: async (input: any) => {
+    await gate;
+    return { output: { title: 'A fresh public title', summary: 'A useful new summary.', next: '',
+      workstreams: input.workstreams.map((stream: { id: string }) => ({ id: stream.id, title: 'Work', summary: 'Recorded work.' })) } };
+  } });
+  const pages: any[] = [];
+  let resolveFirst!: () => void;
+  let resolveSecond!: () => void;
+  const firstPage = new Promise<void>(resolve => { resolveFirst = resolve; });
+  const secondPage = new Promise<void>(resolve => { resolveSecond = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath: join(directory, 'source.db'), reviewPath: join(directory, 'background-review.db'),
+    humanCopy, ledgerDir: null, setupStatePath: join(directory, 'setup-state.json'),
+    focusShares: { ...fakeShares, publish: async (_id: string, page: unknown) => {
+      pages.push(page);
+      if (pages.length === 1) resolveFirst();
+      else resolveSecond();
+      return { entry, sent: true };
+    } },
+  });
+  // Supply an authoritative fixture at the snapshot boundary while keeping the actual route-owned
+  // worker, subscription, publisher, privacy mapper and scheduled change delivery.
+  (background as any).snapshot = async () => humanCopy.observe(view);
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing push publication')), 2000); });
+  try {
+    await Promise.race([firstPage, deadline]);
+    expect(pages[0].requests[0].title).not.toBe('A fresh public title');
+    release();
+    await Promise.race([secondPage, deadline]);
+    expect(pages[1].requests[0].title).toBe('A fresh public title');
+    expect(pages[1].requests[0].summary).toBe('A useful new summary.');
+  } finally {
+    clearTimeout(timeout!);
+    release();
+    background.close();
+  }
+}, 5000);

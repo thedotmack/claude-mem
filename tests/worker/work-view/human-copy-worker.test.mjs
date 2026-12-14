@@ -618,3 +618,25 @@ test('a reply body that is not JSON keeps the flat retry, since that is a transp
   assert.equal(instance.failures.get(source.id).outputRejectionAttempts, 0);
   assert.equal(instance.failures.get(source.id).waitForChange, false);
 });
+
+test('copy availability notifies after valid cache publication, without another observation or timer', async () => {
+  const pending = deferred();
+  const source = request();
+  let calls = 0;
+  const instance = worker(async input => ++calls === 1 ? pending.promise : { output: copy(input) });
+  disposals.push(() => instance.close());
+  const titles = [];
+  const unsubscribe = instance.subscribeCopyAvailable(() => {
+    titles.push(instance.observe(view(source)).humanRequests[0].humanCopy.title);
+  });
+  instance.observe(view(source));
+  assert.deepEqual(titles, []);
+  pending.resolve({ output: copy(createHumanCopyInput(source)) });
+  await waitForWorker(instance);
+  assert.deepEqual(titles, ['See work clearly']);
+  unsubscribe();
+  instance.observe(view(request('another-request')));
+  await waitForWorker(instance);
+  assert.equal(instance.status().cached, 2);
+  assert.equal(titles.length, 1);
+});
