@@ -86,5 +86,6 @@ export function loadContextConfig(): ContextConfig {
     showLastMessage: settings.CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE === 'true',
     mainAgentOnly: settings.CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY !== 'false',
     reinforcementAlpha: parseReinforcementAlpha(settings.CLAUDE_MEM_REINFORCE_ALPHA),
+    branchScopedMemory: settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY !== 'false',
   };
 }

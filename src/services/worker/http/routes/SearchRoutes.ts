@@ -54,6 +54,8 @@ interface ContextInjectRequest {
   standingRules?: RuleSectionInput;
   /** A compaction note in place of the open work-state lists, and the length the whole block may have with it. */
   compactionNote?: { text: string; maxBodyChars: number };
+  /** The asking checkout's branch, as its hook read it; null shows every branch's memory. */
+  branchHead: BranchHead | null;
 }
 
 interface ContextInjectRender {
@@ -102,6 +104,7 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
+import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../../../shared/conversation-observation-types.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
@@ -543,6 +546,9 @@ export class SearchRoutes extends BaseRouteHandler {
         session_id: 'preview-' + Date.now(),
         cwd: cwd,
         projects: [projectName],
+        // The preview cwd is made up from the request, so it never picks a
+        // branch: no git runs for it and every memory shows.
+        branchScope: null,
         ...(platformSource ? { platformSource } : {})
       },
       true,
@@ -583,6 +589,10 @@ export class SearchRoutes extends BaseRouteHandler {
     // Repeated `project=` values arrive as an array; each one is an exact key.
     let projectsParam: unknown = req.query.projects || (req.query.project ? [req.query.project].flat() : undefined);
     const hostCwd = typeof req.query.cwd === 'string' ? req.query.cwd : '';
+    // Branch-scoped memory follows the head the hook read, never this worker's
+    // view of the cwd: the worker may be on another machine, and the cache key
+    // must match what the hook looks up.
+    const branchHead = parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha, req.query.headRefs);
     // "Include last message" picks the prior session's reply by excluding the
     // session that asks, so only then is its id used, and that answer stays live.
     const showLastMessage = this.showLastMessageEnabled();
@@ -664,7 +674,7 @@ export class SearchRoutes extends BaseRouteHandler {
     });
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -707,7 +717,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
+        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
@@ -753,6 +763,7 @@ export class SearchRoutes extends BaseRouteHandler {
       forHuman: keys.colors,
       full: false,
       includePriorMessage: false,
+      branchHead: keys.branchHead ?? null,
     });
     return { body: rendered.body, cacheable: rendered.cacheable, ...(rendered.readKeys ? { readKeys: rendered.readKeys } : {}) };
   }
@@ -836,6 +847,7 @@ export class SearchRoutes extends BaseRouteHandler {
       reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
+      branchHead: request.branchHead,
     }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
@@ -949,6 +961,9 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
+        // As in searchArgsFromRequest: another browser page never picks the
+        // checkout that `git` runs in.
+        ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
       }, undefined, {
         recencyWindow: true,
         ...(req.body.budgetMs === undefined ? {} : {
@@ -1125,8 +1140,18 @@ export class SearchRoutes extends BaseRouteHandler {
    * A search route's arguments: the query string, with the platform source
    * (from the query or a header) and `projects` parsed into a list.
    */
+  /** Removes the caller's checkout head, so a search runs with no branch scope. */
+  private static dropBranchHead(args: Record<string, any>): void {
+    for (const key of ['headRepo', 'headBranch', 'headSha', 'headRefs', 'branchScope']) delete args[key];
+  }
+
   private searchArgsFromRequest(req: Request): Record<string, any> {
     const searchArgs: Record<string, any> = { ...(req.query as Record<string, any>) };
+    // Branch-scoped memory runs `git` in the head's checkout, so another
+    // browser page must not choose that directory, even with a no-cors fetch
+    // that sends no Origin. Its search still answers, with no branch scope;
+    // hooks, the CLI and the MCP tool send no browser headers.
+    if (isForeignBrowserRead(req)) SearchRoutes.dropBranchHead(searchArgs);
     SearchRoutes.assertValidDateBounds(searchArgs);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     if (platformSource) {

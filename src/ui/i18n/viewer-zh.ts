@@ -322,4 +322,5 @@ export const viewerZh: Record<string, string> = {
   'Tool error ({count} validation issue)': '工具错误（{count} 项校验问题）',
   'Tool error ({count} validation issues)': '工具错误（{count} 项校验问题）',
   'Tool errors': '工具错误',
+  'Learned on branch {branch}': '记录于分支 {branch}',
 };

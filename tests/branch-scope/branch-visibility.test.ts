@@ -1,0 +1,199 @@
+// Branch-scoped memory (#1246, #2038): a checkout hides memories made on
+// commits of other live local branches that its own history lacks, and shows
+// everything whenever it can't tell.
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
+import { Database } from 'bun:sqlite';
+import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
+import { parseBranchHead, readBranchHead } from '../../src/utils/git-head.js';
+
+let root: string;
+const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf-8', env }).trim();
+}
+function commit(cwd: string, name: string): string {
+  writeFileSync(path.join(cwd, `${name}.txt`), name);
+  git(cwd, 'add', '.');
+  git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', name);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+function repo(): { dir: string; base: string; feature: string; mainOnly: string } {
+  const dir = path.join(root, 'repo');
+  execFileSync('mkdir', ['-p', dir]);
+  git(dir, 'init', '-q', '-b', 'main');
+  const base = commit(dir, 'base');
+  git(dir, 'checkout', '-q', '-b', 'feature');
+  const feature = commit(dir, 'feature-work');
+  git(dir, 'checkout', '-q', 'main');
+  const mainOnly = commit(dir, 'main-work');
+  return { dir, base, feature, mainOnly };
+}
+
+beforeEach(() => {
+  root = mkdtempSync(path.join(tmpdir(), 'cm-branch-vis-'));
+  resetBranchScopeCacheForTests();
+});
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe('resolveBranchScope', () => {
+  it('hides the other live branch and shows this branch and shared history', async () => {
+    const r = repo();
+    const onMain = await resolveBranchScope(r.dir);
+    expect(onMain?.branch).toBe('main');
+    expect(onMain?.hiddenCommitShas).toEqual([r.feature]);
+
+    git(r.dir, 'checkout', '-q', 'feature');
+    resetBranchScopeCacheForTests();
+    const onFeature = await resolveBranchScope(r.dir);
+    // main's newer commit is not in feature's history; the shared base is.
+    expect(onFeature?.hiddenCommitShas).toEqual([r.mainOnly]);
+  });
+
+  it('shows a branch once it is merged into this one', async () => {
+    const r = repo();
+    git(r.dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-edit', 'feature');
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  it('shows a deleted branch (the usual end of a squash merge)', async () => {
+    const r = repo();
+    git(r.dir, 'branch', '-q', '-D', 'feature');
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  it('shows a kept local branch whose upstream was deleted after a merge', async () => {
+    const r = repo();
+    const remote = path.join(root, 'remote.git');
+    git(root, 'init', '-q', '--bare', remote);
+    git(r.dir, 'remote', 'add', 'origin', remote);
+    git(r.dir, 'push', '-q', '-u', 'origin', 'feature');
+    expect((await resolveBranchScope(r.dir))?.hiddenCommitShas).toEqual([r.feature]);
+
+    git(remote, 'branch', '-q', '-D', 'feature');
+    git(r.dir, 'fetch', '-q', '--prune', 'origin');
+    resetBranchScopeCacheForTests();
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+  });
+
+  it('keeps only commits that some memory was stamped with', async () => {
+    const r = repo();
+    expect(await resolveBranchScope(r.dir, { stamped: () => new Set(['f'.repeat(40)]) })).toBeNull();
+    expect((await resolveBranchScope(r.dir, { stamped: () => new Set([r.feature]) }))?.hiddenCommitShas).toEqual([r.feature]);
+  });
+
+  it('shows everything when off, detached, shallow, outside git, or with no cwd', async () => {
+    const r = repo();
+    expect(await resolveBranchScope(r.dir, { setting: 'false' })).toBeNull();
+    expect(await resolveBranchScope(undefined)).toBeNull();
+    expect(await resolveBranchScope(path.join(root))).toBeNull();
+
+    git(r.dir, 'checkout', '-q', '--detach', r.base);
+    resetBranchScopeCacheForTests();
+    expect(await resolveBranchScope(r.dir)).toBeNull();
+    git(r.dir, 'checkout', '-q', 'main');
+
+    const shallow = path.join(root, 'shallow');
+    git(root, 'clone', '-q', '--depth', '1', '--no-single-branch', `file://${r.dir}`, shallow);
+    git(shallow, 'branch', '-q', 'feature', 'origin/feature');
+    expect(await resolveBranchScope(shallow)).toBeNull();
+  });
+});
+
+describe('branchScopeSql', () => {
+  it('keeps unstamped rows and rows not on a hidden commit', () => {
+    const db = new Database(':memory:');
+    try {
+      db.run('CREATE TABLE o (id INTEGER, commit_sha TEXT)');
+      db.run("INSERT INTO o VALUES (1, NULL), (2, 'aaa'), (3, 'bbb')");
+      const clause = branchScopeSql('o.commit_sha', { repoRoot: '/r', branch: 'main', headSha: 'h', hiddenCommitShas: ['bbb'] })!;
+      const ids = db.query(`SELECT id FROM o WHERE ${clause.sql} ORDER BY id`).all(...clause.params);
+      expect(ids).toEqual([{ id: 1 }, { id: 2 }]);
+      expect(branchScopeSql('o.commit_sha', null)).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('resolveBranchScope with a head from the asking hook', () => {
+  it('scopes to the given head, not to what the checkout has now', async () => {
+    const r = repo();
+    const mainHead = readBranchHead(r.dir)!;
+    expect(mainHead).toMatchObject({ repoRoot: r.dir, branch: 'main', headSha: r.mainOnly });
+    git(r.dir, 'checkout', '-q', 'feature');
+    const scope = await resolveBranchScope(null, { head: mainHead });
+    expect(scope?.branch).toBe('main');
+    expect(scope?.hiddenCommitShas).toEqual([r.feature]);
+  });
+
+  it('shows everything for a null head or an unreadable repository', async () => {
+    const r = repo();
+    expect(await resolveBranchScope(r.dir, { head: null })).toBeNull();
+    expect(await resolveBranchScope(null, {
+      head: { repoRoot: path.join(root, 'elsewhere'), branch: 'main', headSha: r.mainOnly },
+    })).toBeNull();
+  });
+
+  it('cuts the hidden list to stamped commits', () => {
+    const scope = { repoRoot: '/r', branch: 'main', headSha: 'c'.repeat(40), hiddenCommitShas: ['a'.repeat(40), 'b'.repeat(40)] };
+    expect(cutBranchScopeToStamped(scope, () => new Set(['b'.repeat(40)]))?.hiddenCommitShas).toEqual(['b'.repeat(40)]);
+    expect(cutBranchScopeToStamped(scope, () => new Set())).toBeNull();
+    expect(cutBranchScopeToStamped(null, () => new Set(['a'.repeat(40)]))).toBeNull();
+  });
+});
+
+describe('refs fingerprint for cached startup memory', () => {
+  it('changes when another branch is deleted or moves, and not otherwise', () => {
+    const r = repo();
+    const first = readBranchHead(r.dir)!.refsDigest;
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(readBranchHead(r.dir)!.refsDigest).toBe(first);
+
+    git(r.dir, 'branch', '-D', 'feature');
+    const afterDelete = readBranchHead(r.dir)!.refsDigest;
+    expect(afterDelete).not.toBe(first);
+
+    git(r.dir, 'branch', 'other', r.base);
+    expect(readBranchHead(r.dir)!.refsDigest).not.toBe(afterDelete);
+  });
+
+  it('falls back to a per-minute value when packed-refs holds too many branch refs', async () => {
+    const { readRefsDigest } = await import('../../src/utils/git-head.js');
+    const { mkdtempSync, writeFileSync, mkdirSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const now = 90 * 60_000;
+    const line = (i: number) => `${'c'.repeat(40)} refs/heads/b${i}`;
+
+    const few = mkdtempSync(join(tmpdir(), 'refs-few-'));
+    mkdirSync(join(few, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(few, 'packed-refs'), Array.from({ length: 10 }, (_, i) => line(i)).join('\n'));
+    expect(readRefsDigest(few, now)).toMatch(/^[0-9a-f]{16}$/);
+
+    const many = mkdtempSync(join(tmpdir(), 'refs-many-'));
+    writeFileSync(join(many, 'packed-refs'), Array.from({ length: 2001 }, (_, i) => line(i)).join('\n'));
+    expect(readRefsDigest(many, now)).toBe('t90');
+
+    const huge = mkdtempSync(join(tmpdir(), 'refs-huge-'));
+    writeFileSync(join(huge, 'packed-refs'), `# pack-refs\n${'x'.repeat(600 * 1024)}`);
+    expect(readRefsDigest(huge, now)).toBe('t90');
+  });
+
+  it('keys the context cache on it, and drops a malformed one without losing the head', async () => {
+    const { contextCacheKeys, contextCacheVariantId, isValidCachedBranchHead } = await import('../../src/shared/context-cache.js');
+    const head = { repoRoot: '/r', branch: 'main', headSha: 'a'.repeat(40) };
+    const a = contextCacheVariantId(contextCacheKeys(['p'], undefined, false, undefined, { ...head, refsDigest: '0123456789abcdef' }));
+    const b = contextCacheVariantId(contextCacheKeys(['p'], undefined, false, undefined, { ...head, refsDigest: 'fedcba9876543210' }));
+    const none = contextCacheVariantId(contextCacheKeys(['p'], undefined, false, undefined, head));
+    expect(new Set([a, b, none]).size).toBe(3);
+    expect(parseBranchHead('/r', 'main', 'a'.repeat(40), 'not a digest')).toEqual(head);
+    expect(isValidCachedBranchHead({ ...head, refsDigest: '0123456789abcdef' })).toBe(true);
+    expect(isValidCachedBranchHead({ ...head, refsDigest: 'bad digest' })).toBe(false);
+  });
+});
