@@ -104,7 +104,7 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
-import { parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
+import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
 
@@ -955,6 +955,7 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
+        ...branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha)),
       }, undefined, {
         recencyWindow: true,
         ...(req.body.budgetMs === undefined ? {} : {

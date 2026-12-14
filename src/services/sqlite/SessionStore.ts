@@ -81,6 +81,7 @@ import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { asMs } from '../telemetry/common.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
 import type { DocKind } from '../vector/doc-kind.js';
+import { branchScopeSql, type BranchScope } from '../git/branch-visibility.js';
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
@@ -5388,13 +5389,14 @@ export class SessionStore {
     depthAfter: number = 10,
     project?: string,
     platformSource?: string,
-    projects?: string[]
+    projects?: string[],
+    branchScope?: BranchScope | null,
   ): {
     observations: any[];
     sessions: any[];
     prompts: any[];
   } {
-    return this.getTimelineAroundObservation(null, anchorEpoch, depthBefore, depthAfter, project, platformSource, projects);
+    return this.getTimelineAroundObservation(null, anchorEpoch, depthBefore, depthAfter, project, platformSource, projects, branchScope);
   }
 
   getTimelineAroundObservation(
@@ -5404,7 +5406,8 @@ export class SessionStore {
     depthAfter: number = 10,
     project?: string,
     platformSource?: string,
-    projects?: string[]
+    projects?: string[],
+    branchScope?: BranchScope | null,
   ): {
     observations: any[];
     sessions: any[];
@@ -5412,9 +5415,17 @@ export class SessionStore {
   } {
     const normalizedPlatformSource = platformSource ? normalizePlatformSource(platformSource) : undefined;
     const readProjects = scopedProjects({ project, projects });
-    const buildScope = (rowAlias: string, sessionAlias: string, includeMergedProject: boolean = false): { clause: string; params: any[] } => {
+    const buildScope = (rowAlias: string, sessionAlias: string, includeMergedProject: boolean = false, stamped: boolean = false): { clause: string; params: any[] } => {
       const conditions: string[] = [];
       const params: any[] = [];
+
+      // Branch-scoped memory: rows made on another branch's unmerged commits.
+      // Prompts carry no commit and are never hidden.
+      const branchFilter = stamped ? branchScopeSql(`${rowAlias}.commit_sha`, branchScope) : null;
+      if (branchFilter) {
+        conditions.push(branchFilter.sql);
+        params.push(...branchFilter.params);
+      }
 
       if (readProjects.length > 0) {
         const scope = projectScopeSql(rowAlias, readProjects, { includeMerged: includeMergedProject });
@@ -5432,8 +5443,8 @@ export class SessionStore {
         params
       };
     };
-    const observationScope = buildScope('o', 'src', true);
-    const summaryScope = buildScope('ss', 'src', true);
+    const observationScope = buildScope('o', 'src', true, true);
+    const summaryScope = buildScope('ss', 'src', true, true);
     const promptScope = buildScope('s', 's');
 
     let startEpoch: number;

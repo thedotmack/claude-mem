@@ -177,3 +177,8 @@ export function branchHeadQuery(head: BranchHead | null | undefined): string {
   if (!head) return '';
   return `&headRepo=${encodeURIComponent(head.repoRoot)}&headBranch=${encodeURIComponent(head.branch)}&headSha=${head.headSha}`;
 }
+
+/** The same head as JSON body fields; {} for none, so old body shapes stay unchanged. */
+export function branchHeadBody(head: BranchHead | null | undefined): { headRepo?: string; headBranch?: string; headSha?: string } {
+  return head ? { headRepo: head.repoRoot, headBranch: head.branch, headSha: head.headSha } : {};
+}

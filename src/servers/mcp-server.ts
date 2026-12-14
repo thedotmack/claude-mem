@@ -78,6 +78,7 @@ import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
 import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
+import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
 import { buildWorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
@@ -95,6 +96,17 @@ function currentCheckout(): ProjectContext {
     checkoutByCwd.set(cwd, checkout);
   }
   return checkout;
+}
+
+/**
+ * Branch-scoped memory: the checkout's branch head for worker reads, so the
+ * worker can leave out what was learned on another branch's unmerged commits.
+ * Always sets all three keys (undefined when there is no branch), so a head
+ * in the tool's own arguments never reaches the worker.
+ */
+function branchHeadQuery(): { headRepo?: string; headBranch?: string; headSha?: string } {
+  const head = readBranchHead(getRequestCwd());
+  return { headRepo: head?.repoRoot, headBranch: head?.branch, headSha: head?.headSha };
 }
 
 let mcpServerDirResolutionFailed = false;
@@ -469,6 +481,7 @@ async function handleSessionStartContext(
       ...(args.platformSource !== undefined ? { platformSource: normalizeMcpPlatformSource(args.platformSource) } : {}),
       ...(args.full !== undefined ? { full: args.full } : {}),
       ...(args.colors !== undefined ? { colors: args.colors } : {}),
+      ...branchHeadQuery(),
     },
     text: true,
   });
@@ -785,7 +798,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         }));
       }
       return workerProjectIdRefusal('search', args)
-        ?? await callWorker('/api/search', { query: withCheckoutProjects(args ?? {}, currentCheckout()) });
+        ?? await callWorker('/api/search', { query: { ...withCheckoutProjects(args ?? {}, currentCheckout()), ...branchHeadQuery() } });
     }
   },
   {
@@ -816,7 +829,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         }));
       }
       return workerProjectIdRefusal('timeline', args)
-        ?? await callWorker('/api/timeline', { query: withCheckoutProjects(args ?? {}, currentCheckout()) });
+        ?? await callWorker('/api/timeline', { query: { ...withCheckoutProjects(args ?? {}, currentCheckout()), ...branchHeadQuery() } });
     }
   },
   {

@@ -32,6 +32,10 @@ import { isCategoryRequested, type SearchCategory, type SearchFallbackReason } f
 import { MeaningSearchUnavailableError } from './search/errors.js';
 import { projectReadKeysFor, requestedSearchProjects } from './search/project-where-filter.js';
 import { hydrateViewerSearchRows } from './PaginationHelper.js';
+import { parseBranchHead, type BranchHead } from '../../utils/git-head.js';
+import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas, type BranchScope } from '../git/branch-visibility.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { paths } from '../../shared/paths.js';
 
 /**
  * Ceiling for `depth_before` / `depth_after` on the timeline route. Every unit
@@ -116,7 +120,7 @@ export class SearchManager {
   }
 
   private async searchTimelineByMeaning(
-    query: string, scope: { project?: string; platformSource?: string; projects?: string[] }, limit: number,
+    query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null }, limit: number,
   ): Promise<ObservationSearchResult[]> {
     if (!this.vectorSearch) return [];
     try {
@@ -133,7 +137,7 @@ export class SearchManager {
 
   /** The best matches to anchor a timeline on: by meaning, else by keyword. */
   private async searchTimelineAnchors(
-    query: string, scope: { project?: string; platformSource?: string; projects?: string[] }, limit: number,
+    query: string, scope: { project?: string; platformSource?: string; projects?: string[]; branchScope?: BranchScope | null }, limit: number,
   ): Promise<{ results: ObservationSearchResult[]; keywordFallback: boolean }> {
     const semantic = await this.searchTimelineByMeaning(query, scope, limit);
     if (semantic.length > 0) return { results: semantic, keywordFallback: false };
@@ -318,7 +322,28 @@ export class SearchManager {
       delete normalized.hasToolError;
     }
 
+    // Branch-scoped memory: only the head the client read comes in; the
+    // scope itself is worked out here and never taken from a request.
+    const branchHead = parseBranchHead(normalized.headRepo, normalized.headBranch, normalized.headSha);
+    delete normalized.headRepo;
+    delete normalized.headBranch;
+    delete normalized.headSha;
+    delete normalized.branchScope;
+    if (branchHead) normalized.branchHead = branchHead;
+    else delete normalized.branchHead;
+
     return normalized;
+  }
+
+  /**
+   * Which commits a search from this head leaves out, or null to show
+   * everything (no head, the setting off, or git can't tell).
+   */
+  private async branchScopeFor(head: BranchHead | undefined): Promise<BranchScope | null> {
+    if (!head) return null;
+    const setting = SettingsDefaultsManager.loadFromFile(paths.settings()).CLAUDE_MEM_BRANCH_SCOPED_MEMORY;
+    const scope = await resolveBranchScope(null, { setting, head });
+    return cutBranchScopeToStamped(scope, () => stampedCommitShas(this.sessionStore.db));
   }
 
   /**
@@ -437,7 +462,7 @@ export class SearchManager {
     const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, vectorDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, branchHead: _branchHead, ...options } = normalized;
     const { effectiveObsType } = this.resolveTypeFilters(type, obs_type);
     // Existing search has no session/tool predicate. Do not silently discard a
     // filter that the raw tier cannot apply with the same observation semantics.
@@ -476,7 +501,10 @@ export class SearchManager {
     vectorDeadlineMs?: number
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, branchHead, ...options } = normalized;
+    // The viewer is not a checkout: it always lists every branch's memory.
+    const branchScope = viewer ? null : await this.branchScopeFor(branchHead);
+    if (branchScope) options.branchScope = branchScope;
     // Match the timeline's direct project scope in the viewer. Checkout
     // searches read historical keys too, so they can reach pre-re-key rows.
     const projects = viewer ? requestedSearchProjects(options.project, options.projects)
@@ -881,7 +909,8 @@ export class SearchManager {
 
   async timeline(args: any): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { anchor, query, depth_before, depth_after, project, projects, platformSource } = normalized;
+    const { anchor, query, depth_before, depth_after, project, projects, platformSource, branchHead } = normalized;
+    const branchScope = await this.branchScopeFor(branchHead);
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
     const scope = { project, projects: readKeys, platformSource };
     // A record anchor supplies the default project for its surrounding context.
@@ -939,7 +968,7 @@ export class SearchManager {
     let keywordFallback = false;
 
     if (query) {
-      const search = await this.searchTimelineAnchors(query, { project, projects, platformSource }, 1);
+      const search = await this.searchTimelineAnchors(query, { project, projects, platformSource, ...(branchScope && { branchScope }) }, 1);
       const { results } = search;
       keywordFallback = search.keywordFallback;
 
@@ -957,7 +986,7 @@ export class SearchManager {
       anchorId = topResult.id;
       anchorEpoch = topResult.created_at_epoch;
       logger.debug('SEARCH', 'Query mode: Using observation as timeline anchor', { observationId: topResult.id });
-      timelineData = this.sessionStore.getTimelineAroundObservation(topResult.id, topResult.created_at_epoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(topResult.project));
+      timelineData = this.sessionStore.getTimelineAroundObservation(topResult.id, topResult.created_at_epoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(topResult.project), branchScope);
     }
     // MODE 2: Anchor-based timeline
     else if (anchorAsNumber !== null) {
@@ -973,7 +1002,7 @@ export class SearchManager {
       }
       anchorId = anchorAsNumber;
       anchorEpoch = obs.created_at_epoch;
-      timelineData = this.sessionStore.getTimelineAroundObservation(anchorAsNumber, anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(obs.project));
+      timelineData = this.sessionStore.getTimelineAroundObservation(anchorAsNumber, anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(obs.project), branchScope);
     } else if (typeof anchor === 'string') {
       if (anchor.startsWith('S') || anchor.startsWith('#S')) {
         const sessionMatch = /^#?S(\d+)$/.exec(anchor);
@@ -993,7 +1022,7 @@ export class SearchManager {
         }
         anchorEpoch = sessions[0].created_at_epoch;
         anchorId = `S${sessionNum}`;
-        timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project));
+        timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
         const date = new Date(anchor);
         if (isNaN(date.getTime())) {
@@ -1007,7 +1036,7 @@ export class SearchManager {
         }
         anchorEpoch = date.getTime();
         anchorId = anchor;
-        timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeys);
+        timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeys, branchScope);
       }
     } else {
       return {

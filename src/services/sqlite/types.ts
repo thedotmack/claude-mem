@@ -1,3 +1,4 @@
+import type { BranchScope } from '../git/branch-visibility.js';
 
 export interface ObservationRow {
   id: number;
@@ -63,6 +64,8 @@ export interface SearchFilters {
   files?: string | string[];
   dateRange?: DateRange;
   hasToolError?: boolean;
+  /** Leave out observations and summaries made on another branch's unmerged commits. */
+  branchScope?: BranchScope | null;
 }
 
 export interface SearchOptions extends SearchFilters {
