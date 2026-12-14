@@ -416,10 +416,19 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
     }),
   ].filter((source, index, all) => all.findIndex((other) => other.href === source.href) === index)
   const focusAreaId = resolveArea(raw.focusAreaId)
-  const title = generatedTitle ? raw.title.trim() || null : copyReady && copy.title?.trim() ? copy.title.trim() : null
+  // A provider switch can leave no copy writer: the person switched the primary provider away from OpenRouter and did
+  // not select another summary provider, or turned copy off ("recorded wording only"). Then no title is being written,
+  // so show the recorded title rather than the "title being written" placeholder forever. While copy is pending the
+  // placeholder is true, and with no recorded title there is still nothing to show.
+  const recordedTitle = !generatedTitle && copy?.state === 'unavailable' ? raw.title.trim() || null : null
+  const title = generatedTitle ? raw.title.trim() || null
+    : copyReady && copy.title?.trim() ? copy.title.trim()
+    : recordedTitle
   // Checked against the full prompts here, since the card's quotes are cut to 400 characters.
   const ownerWords = [raw.original, ...raw.scopeUpdates].map((prompt) => prompt.text ?? '')
-  const titleRepeatsPrompt = !!title && repeatsOwnerWords(title, ownerWords)
+  // A recorded title is always the owner's wording, whether or not these prompts hold it (it can come from an agent's
+  // recorded request text), so a shared page never carries it.
+  const titleRepeatsPrompt = !!recordedTitle || (!!title && repeatsOwnerWords(title, ownerWords))
   const summary = raw.groupId && recordedReview ? (reviewCounts ? recordedReview.summary?.trim() || null : null) : copyReady && copy.summary?.trim() ? copy.summary.trim() : null
   const summaryRepeatsPrompt = !!summary && repeatsOwnerWords(summary, ownerWords)
   // Checked against the recorded text alone, whatever kind of step it is (a blocked request's included).
