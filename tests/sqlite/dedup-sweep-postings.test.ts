@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import { backfillProjectDedup, sweepProjectCandidates } from '../../src/services/sqlite/dedup-store.js';
+import { backfillProjectDedup, recordTier1Candidates, sweepProjectCandidates } from '../../src/services/sqlite/dedup-store.js';
+import { classifyPair } from '../../src/services/dedup/nearDuplicate.js';
+import { buildIdfFn, idf } from '../../src/services/dedup/idf.js';
+import { tokenizeWs } from '../../src/services/dedup/normalize.js';
 
 const cfg = { cosineThreshold: 0.1, idfVetoDf: 10, minSharedTokens: 2, maxScan: 2000, maxBackfillRows: 50000 };
 
@@ -56,4 +59,79 @@ describe('full dedup sweep across overlapping postings', () => {
       store.close();
     }
   });
+
+  it('matches classifyPair across exact, code-identifier, unicode, veto, and cosine-zero boundaries', () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('content-parity', 'parity', 'prompt');
+      store.updateMemorySessionId(session, 'memory-parity');
+      const insert = store.db.prepare(`INSERT INTO observations
+        (memory_session_id, project, type, title, created_at, created_at_epoch)
+        VALUES ('memory-parity', 'parity', 'discovery', ?, '2026-01-01T00:00:00.000Z', ?)`);
+      const titles = [
+        'Fix C++ parser crash',
+        'Fix C# parser crash',
+        'Fix C++ parser crash!',
+        'café auth token refresh',
+        'cafe\u0301 auth token refresh',
+        'token auth refresh cache',
+        'auth token cache refresh',
+        'auth token unique-veto-1',
+        'auth token unique-veto-2',
+        '!!! ??? ---',
+        '*** /// ===',
+      ];
+      const ids = titles.map((title, idx) => Number(insert.run(title, 1_700_000_000_000 + idx).lastInsertRowid));
+      backfillProjectDedup(store.db, 'parity');
+
+      const dfRows = store.db.prepare('SELECT token, df FROM token_df WHERE project = ?').all('parity') as { token: string; df: number }[];
+      const dfMap = new Map(dfRows.map(r => [r.token, r.df]));
+      const idfFn = buildIdfFn(t => dfMap.get(t) ?? 0, titles.length);
+      const parityCfg = { cosineThreshold: 0.5, idfVetoDf: 1, minSharedTokens: 2, maxScan: 2000, maxBackfillRows: 50000 };
+      const thresholds = {
+        cosineThreshold: parityCfg.cosineThreshold,
+        vetoThetaIdf: idf(parityCfg.idfVetoDf + 1, titles.length),
+        minSharedTokens: parityCfg.minSharedTokens,
+      };
+
+      const expectedSweep: Array<{ obsId: number; dupId: number; score: number }> = [];
+      for (let i = 0; i < titles.length; i++) {
+        const setI = new Set(tokenizeWs(titles[i]));
+        for (let j = i + 1; j < titles.length; j++) {
+          const setJ = new Set(tokenizeWs(titles[j]));
+          let sh = 0;
+          for (const t of setI) if (setJ.has(t)) sh++;
+          if (sh < parityCfg.minSharedTokens) continue;
+          const verdict = classifyPair(titles[i], titles[j], idfFn, thresholds);
+          if (verdict.tier === 'candidate') {
+            expectedSweep.push({ obsId: ids[j], dupId: ids[i], score: verdict.score });
+          }
+        }
+      }
+      expectedSweep.sort((a, b) => a.obsId - b.obsId || a.dupId - b.dupId);
+
+      sweepProjectCandidates(store.db, 'parity', parityCfg);
+      const actualSweep = store.db.prepare(`SELECT observation_id AS obsId, duplicate_of_id AS dupId, score
+        FROM observation_dedup_candidates ORDER BY observation_id, duplicate_of_id`).all() as Array<{ obsId: number; dupId: number; score: number }>;
+      expect(actualSweep).toEqual(expectedSweep);
+
+      // Verify recordTier1Candidates parity on a fresh probe title against all stored rows.
+      store.db.exec('DELETE FROM observation_dedup_candidates');
+      const probeTitle = 'cache refresh auth token';
+      const probeId = Number(insert.run(probeTitle, 1_700_000_000_999).lastInsertRowid);
+      const expectedLive = titles
+        .map((t, idx) => ({ dupId: ids[idx], verdict: classifyPair(probeTitle, t, idfFn, thresholds) }))
+        .filter(x => x.verdict.tier === 'candidate')
+        .map(x => ({ obsId: probeId, dupId: x.dupId, score: x.verdict.score }))
+        .sort((a, b) => a.dupId - b.dupId);
+
+      recordTier1Candidates(store.db, 'parity', probeId, probeTitle, parityCfg);
+      const actualLive = store.db.prepare(`SELECT observation_id AS obsId, duplicate_of_id AS dupId, score
+        FROM observation_dedup_candidates ORDER BY duplicate_of_id`).all() as Array<{ obsId: number; dupId: number; score: number }>;
+      expect(actualLive).toEqual(expectedLive);
+    } finally {
+      store.close();
+    }
+  });
 });
+
