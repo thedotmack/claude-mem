@@ -548,6 +548,9 @@ export interface SettingsDefaults {
   CLAUDE_MEM_HINDSIGHT_URL: string;
   CLAUDE_MEM_HINDSIGHT_API_KEY: string;
   CLAUDE_MEM_HINDSIGHT_BANK_ID: string;
+  CLAUDE_MEM_GBRAIN_ENABLED: string;
+  CLAUDE_MEM_GBRAIN_BIN: string;
+  CLAUDE_MEM_GBRAIN_SLUG_PREFIX: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -927,6 +930,12 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_HINDSIGHT_URL: 'http://localhost:8888',
     CLAUDE_MEM_HINDSIGHT_API_KEY: '',
     CLAUDE_MEM_HINDSIGHT_BANK_ID: 'claude-mem',
+    // Optional gbrain export: each new observation is written as a page in the
+    // gbrain brain the local `gbrain` command already uses. Off by default.
+    // File/env only (not in the viewer schema, so POST /api/settings ignores them).
+    CLAUDE_MEM_GBRAIN_ENABLED: 'false',
+    CLAUDE_MEM_GBRAIN_BIN: 'gbrain',
+    CLAUDE_MEM_GBRAIN_SLUG_PREFIX: 'claude-mem',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',

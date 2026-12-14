@@ -4750,7 +4750,7 @@ export class SessionStore {
       skipTitleDedup?: boolean;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
     } = {}
-  ): { id: number; createdAtEpoch: number; mergedIntoExisting: boolean } {
+  ): { id: number; createdAtEpoch: number; mergedIntoExisting: boolean; inserted: boolean } {
     // storeObservations skips empty-title rows, which would leave no id to return here.
     // This wrapper stores exactly one observation, so require a title up front rather than
     // returning an undefined id.
@@ -4770,10 +4770,12 @@ export class SessionStore {
       options
     );
 
+    const id = result.observationIds[0];
     return {
-      id: result.observationIds[0],
+      id,
       createdAtEpoch: result.createdAtEpoch,
       mergedIntoExisting: result.mergedIntoExisting[0] ?? false,
+      inserted: result.insertedObservationIds.includes(id),
     };
   }
 

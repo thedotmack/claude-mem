@@ -3,6 +3,7 @@ import { logger } from '../../utils/logger.js';
 import { notifyGrokBotIndex } from '../integrations/GrokBotIndexWriter.js';
 import { notifyNotion } from '../integrations/NotionExporter.js';
 import { notifyHindsight } from '../integrations/HindsightExporter.js';
+import { notifyGbrain } from '../integrations/GbrainExporter.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY } from '../../shared/memory-save-replay.js';
@@ -27,7 +28,7 @@ const REDACTION_IDENTITY_METADATA_KEYS = new Set(['sourceFingerprint', 'platform
 export function saveMemory(dbManager: DatabaseManager, defaultProject: string, input: SaveMemoryInput) {
   // Redaction runs here, before the transaction and before storage, so every
   // channel that consumes the stored row or the in-memory observation (cloud
-  // sync, GrokBot index, search index, Notion) only ever sees the cleaned copy.
+  // sync, GrokBot index, search index, Notion, gbrain) only ever sees the cleaned copy.
   // Disabled (the default) is the identity: redactSensitive/redactJsonStrings
   // return their input untouched.
   const config = getRedactionConfig();
@@ -113,6 +114,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   notifyGrokBotIndex();
   if (!result.mergedIntoExisting) notifyNotion({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   if (!result.mergedIntoExisting) notifyHindsight({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
+  if (result.inserted) notifyGbrain({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   return { success: true, id: result.id, title: observation.title, project,
     message: result.mergedIntoExisting ? `Memory matches existing observation #${result.id} (counted as a repeat)` : `Memory saved as observation #${result.id}` };
 }

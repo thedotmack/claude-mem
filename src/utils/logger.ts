@@ -43,6 +43,7 @@ export type Component =
   | 'HTTP'
   | 'IMPORT'
   | 'INGEST'
+  | 'GBRAIN'
   | 'HINDSIGHT'
   | 'NOTION'
   | 'OAUTH'
