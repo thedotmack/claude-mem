@@ -9,8 +9,8 @@
  * The MCP server goes into `~/.kiro/settings/mcp.json`, shared with the user's
  * other servers: strict parse, one backup per day, atomic write.
  *
- * Wired triggers: SessionStart, UserPromptSubmit, PostToolUse. Kiro's Stop has
- * no assistant text or transcript, SessionEnd did not fire in a live probe,
+ * Stop supplies only a session id. Its Library handler verifies the IDE’s own
+ * session log. SessionEnd did not fire in a live probe,
  * and PreToolUse output can deny or rewrite tool calls (#5085). No `start`
  * hook: Kiro would add its JSON status line to the model context, and the
  * context handler starts the worker itself.
@@ -67,13 +67,14 @@ export function buildKiroHooksFile(bunPath: string, workerPath: string): KiroHoo
       hook('SessionStart', 'context', 60),
       hook('UserPromptSubmit', 'session-init', 15),
       hook('PostToolUse', 'observation', 120),
+      hook('Stop', 'library-output', 15),
     ],
   };
 }
 
 // Ours only in the exact shape buildKiroHooksFile writes: a quoted Bun runtime,
 // the quoted plugin worker, then one of our subcommands.
-const OWN_COMMAND = /^"(?:[^"]*[\\/])?bun(?:\.exe)?" "[^"]*[\\/]scripts[\\/]worker-service\.cjs" hook kiro (?:context|session-init|observation)$/;
+const OWN_COMMAND = /^"(?:[^"]*[\\/])?bun(?:\.exe)?" "[^"]*[\\/]scripts[\\/]worker-service\.cjs" hook kiro (?:context|session-init|observation|library-output)$/;
 
 export function isClaudeMemKiroHooksFile(json: unknown): boolean {
   if (!json || typeof json !== 'object' || Array.isArray(json)) return false;

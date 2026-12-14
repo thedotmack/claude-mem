@@ -30,6 +30,10 @@ import { WORK_STATE_WRITE_TOOL } from './work-state-tool.js';
  */
 export const DELIVERABLE_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
 
+export function isDeliverablesCaptureEnabled(value: string | undefined): boolean {
+  return String(value ?? '').trim().toLowerCase() !== 'false';
+}
+
 /** Tools whose call names the file they wrote: `file_path` (Write, Edit, MultiEdit) or `notebook_path` (NotebookEdit). */
 const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 export type ReturnedImage = MediaCandidate & { failureCode?: MediaErrorCode };

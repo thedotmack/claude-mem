@@ -49,7 +49,7 @@ interface SessionState {
   cwd?: string;
   project?: string;
   lastUserMessage?: string;
-  libraryTurn?: {at: number; receiver: string};
+  libraryTurn?: {at: number; receiver: string; serverGrant?:import('../../cli/types.js').ServerLibraryGrant};
   lastAssistantMessage?: string;
   pendingTools?: Map<string, PendingTool>;
   isSubagent?: boolean;
@@ -497,9 +497,9 @@ export class TranscriptEventProcessor {
         prompt,
         platform: session.platformSource,
         eventOccurredAtEpochMs,
-      }, at => {
+      }, (at,_native,serverGrant) => {
         if (eventOccurredAtEpochMs === at && prompt.trim() && !isPrivatePrompt(prompt) && !session.isSubagent) {
-          session.libraryTurn = {at, receiver:libraryReceiverScope()};
+          session.libraryTurn = {at, receiver:serverGrant?.receiver ?? libraryReceiverScope(), serverGrant};
         }
       });
     } catch (error: unknown) {
@@ -648,7 +648,7 @@ export class TranscriptEventProcessor {
       try {
         await captureCompletedToolOutput({sessionId:session.sessionId,cwd:payload.cwd,platform:session.platformSource,
           toolName,nativeToolName:rawToolName,toolInput,toolResponse:payload.toolResponse,toolUseId:payload.toolUseId,agentId:payload.agentId,
-          eventOccurredAtEpochMs,requestStartedAtEpoch:session.libraryTurn.at});
+          eventOccurredAtEpochMs,requestStartedAtEpoch:session.libraryTurn.at,serverLibraryGrant:session.libraryTurn.serverGrant});
       } catch { logger.warn('TRANSCRIPT','Library registration was unavailable'); }
     };
     if (this.observationTransport === 'spool') {

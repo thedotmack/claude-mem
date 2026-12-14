@@ -26,6 +26,8 @@ on:
       - 'scripts/build-worker-binary.js'
       - '.github/workflows/npm-publish.yml'
       - 'scripts/smoke-media-binary.cjs'
+      - 'plugin/library-cmap-probe.pdf'
+      - 'docker/claude-mem/Dockerfile'
       - 'plugin/package.json'
       - 'plugin/bunfig.toml'
       - 'plugin/server-runtime/package.json'
@@ -92,7 +94,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qpdf ffmpeg libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation poppler-utils
+          sudo apt-get install -y --no-install-recommends qpdf ffmpeg libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation poppler-utils poppler-data
       - name: Install macOS packaging inputs
         if: runner.os == 'macOS'
         run: |
@@ -130,6 +132,22 @@ jobs:
           fi
           cd "$GITHUB_WORKSPACE"
           node scripts/media/smoke-native-installer.mjs "$RUNNER_TEMP"/library-release/*.tgz
+      - name: Check the Linux installer reports missing system character maps
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cli="$RUNNER_TEMP/library-install/node_modules/claude-mem/dist/npx-cli/index.js"
+          # A private mount hides the runner's data. The empty PATH and isolated
+          # network prevent package-manager repairs during this negative probe.
+          sudo unshare --mount --propagation private --net /bin/bash -eu -c '
+            mount -t tmpfs tmpfs /usr/share/poppler
+            if result=$(HOME="$1" PATH=/empty "$2" "$3" install --library-converters 2>&1); then
+              echo "Installer accepted a reader without its character maps"
+              exit 1
+            fi
+            [[ "$result" == *"Library converters unavailable: Poppler character maps"* ]]
+            [[ "$result" == *"poppler-data"* ]]
+          ' bash "$HOME" "$(command -v node)" "$cli"
       - name: Save the tested native distribution
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

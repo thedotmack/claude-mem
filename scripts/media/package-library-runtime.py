@@ -208,8 +208,9 @@ def windows(runtime):
         binary_dir = runtime / 'poppler/bin' if name == 'pdftotext' else runtime / 'bin'
         if name == 'pdftotext':
             resources = src.parent.parent / 'share/poppler'
-            if resources.is_dir():
-                copy(resources, runtime / 'poppler/share/poppler')
+            if not all((resources / item).is_file() for item in ['cMap/Adobe-Japan1/90ms-RKSJ-H', 'cidToUnicode/Adobe-Japan1']):
+                raise RuntimeError(f'Missing Poppler character maps in {resources}')
+            copy(resources, runtime / 'poppler/share/poppler')
         copy(src, binary_dir / (name + '.exe'))
         for dll in src.parent.glob('*.dll'):
             dest = binary_dir / dll.name

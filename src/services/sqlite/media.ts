@@ -73,6 +73,22 @@ const QUEUE_CLEANUP_FOR_DELETED_EVENT = queueCleanupForUnreferencedAttachmentsSq
   observationLinksBeingRemovedSql: '0',
 });
 
+// SQLite validates triggers even when a migration renames an unrelated table.
+// A partially rebuilt database can have delete triggers on surviving prompts,
+// observations or sessions after the media tables they reference are gone.
+export function repairIncompleteMediaSchema(db: Database): void {
+  const needsRepair = db.query(`
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger'
+      AND name IN ('media_library_prompt_delete', 'media_observation_delete', 'media_session_delete'))
+      AND EXISTS (
+        VALUES ('media_events'), ('media_attachments'), ('media_event_refs'), ('observation_media_links'),
+               ('media_cleanup_jobs'), ('media_event_results'), ('media_cloud_deletions')
+        EXCEPT SELECT name FROM sqlite_master WHERE type='table'
+      )
+  `).get();
+  if (needsRepair) ensureMediaSchema(db);
+}
+
 export function ensureMediaSchema(db: Database): void {
   // Same transactional version bookkeeping as SessionStore v60.
   // https://bun.com/docs/runtime/sqlite#transactions

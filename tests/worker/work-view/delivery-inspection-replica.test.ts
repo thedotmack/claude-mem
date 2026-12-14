@@ -1,7 +1,8 @@
-import { expect, it } from 'bun:test';
+import { expect, it, spyOn } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { createFeedIndexSchema } from '../../../src/services/sqlite/feed-index-schema.js';
 import { buildContentOperation } from '../../../src/services/sync/CanonicalContent.js';
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
@@ -10,10 +11,12 @@ import type { LibraryOutputsPayload } from '../../../src/shared/library-outputs.
 import { attachLibraryRepresentation, registerLibraryOutputs } from '../../../src/services/work-view/library-registration.js';
 import { LiveFeedOrigin } from '../../../src/services/work-view/live-feed-origin.js';
 import { authorRecordedFeedChange } from '../../../src/services/work-view/live-feed-author.js';
+import { forYouSignals } from '../../../src/services/work-view/live-feed-intent.js';
 import { listFeedRecords } from '../../../src/services/work-view/feed-index.js';
 import { WorkFeedReader } from '../../../src/services/work-view/feed-reader.js';
 import { libraryReviewCards } from '../../../src/services/work-view/automatic-deliverable-reviews.js';
 import { prepareReviewStackWrite, renderReviewStack } from '../../../src/services/work-view/review-stack.js';
+import { workFeedEntryId } from '../../../src/services/work-view/shared-records.mjs';
 import { publishSharedRecords, readSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 
@@ -38,7 +41,28 @@ function openReplica(deviceId: string) {
     const record = new WorkFeedReader(store.db, principal).get('feed-asset', key);
     return record?.kind === 'feed-asset' ? record.value : undefined;
   };
-  return { store, principal, feed, deck, asset, reviewOptions, records };
+  const rankedPage = (before?: string | null) => {
+    const reader = new WorkFeedReader(store.db, principal);
+    return listFeedRecords(store.db, { ...reader.options('feed-entry'), limit: 1, before,
+      rankSignals: () => forYouSignals(store.db, principal, reader, 100) });
+  };
+  const live = new LiveFeedOrigin(store.db, () => principal, () => {});
+  const submit = async (file: 'research' | 'revision', at: number, slot: string, turn: string) => {
+    const bytes = readFixture(file);
+    const policy = { principal: principal, share: true, capture: true, media: true };
+    const payload: LibraryOutputsPayload = {
+      originDeviceId: 'render-host', platformSource: 'claude', contentSessionId: 'lake', requestNativeId: 'live-claude:' + turn,
+      files: [{ name: 'storage.pdf', contentHash: digest(file), assetType: 'pdf', signal: 'attachment', declared: true,
+        sourceEventId: 'attachment-' + at, outputSlot: slot, version: file, availability: 'origin-only', occurredAtEpoch: at,
+        representation: { mimeType: 'application/pdf', extension: 'pdf', recipe: 'library-qpdf-v1', sha256: digest(bytes), bytes: bytes.length } }],
+    };
+    expect(registerLibraryOutputs(store, payload, policy).registered).toBe(1);
+    const attached = attachLibraryRepresentation(store, payload, bytes, policy);
+    expect(attached?.inserted).toBe(true);
+    await live.completedLibraryOutput(attached!.id, bytes);
+    return libraryOutputIdentity(payload, payload.files[0], principal.deviceId).id;
+  };
+  return { store, principal, feed, deck, asset, reviewOptions, records, rankedPage, submit };
 }
 
 type Replica = ReturnType<typeof openReplica>;
@@ -80,24 +104,8 @@ it('keeps approval and findings attached to their actual request and output acro
     const session = store.createSDKSession('lake', 'survey', 'Survey request');
     const first = store.saveNativeUserPrompt('lake', session, 'live-claude:first', originalAsk, originalAsk,
       { createdAtEpoch: 10, liveOwnerInput: true }).id;
-    const live = new LiveFeedOrigin(store.db, () => writer.principal, () => {});
-    const submit = async (file: 'research' | 'revision', at: number, slot: string, turn: string) => {
-      const bytes = readFixture(file);
-      const policy = { principal: writer.principal, share: true, capture: true, media: true };
-      const payload: LibraryOutputsPayload = {
-        originDeviceId: 'render-host', platformSource: 'claude', contentSessionId: 'lake', requestNativeId: 'live-claude:' + turn,
-        files: [{ name: 'storage.pdf', contentHash: digest(file), assetType: 'pdf', signal: 'attachment', declared: true,
-          sourceEventId: 'attachment-' + at, outputSlot: slot, version: file, availability: 'origin-only', occurredAtEpoch: at,
-          representation: { mimeType: 'application/pdf', extension: 'pdf', recipe: 'library-qpdf-v1', sha256: digest(bytes), bytes: bytes.length } }],
-      };
-      expect(registerLibraryOutputs(store, payload, policy).registered).toBe(1);
-      const attached = attachLibraryRepresentation(store, payload, bytes, policy);
-      expect(attached?.inserted).toBe(true);
-      await live.completedLibraryOutput(attached!.id, bytes);
-      return libraryOutputIdentity(payload, payload.files[0], writer.principal.deviceId).id;
-    };
 
-    const firstFile = await submit('research', 20, 'draft-directory', 'first');
+    const firstFile = await writer.submit('research', 20, 'draft-directory', 'first');
     syncRecords(writer, replica);
     const remoteId = replica.store.db.query<{id: number}, [string]>(
       "SELECT id FROM user_prompts WHERE origin_device_id='office' AND origin_local_id=?").get(String(first))!.id;
@@ -117,36 +125,73 @@ it('keeps approval and findings attached to their actual request and output acro
     });
     expect(update.changed).toBeGreaterThan(0);
     syncRecords(writer, replica);
-    for (const host of [writer, replica]) {
-      expect(host.feed().find(entry => entry.id === delivery.id)?.ownerAction?.approvalBy).toBe('reviewer');
-    }
-
+    const newer = writer.feed().find(entry => entry.headline === 'Calculations checked')!;
+    const checkOrder = (open: boolean) => {
+      for (const host of [writer, replica]) {
+        const first = host.rankedPage();
+        expect(first.items.map(item => item.key)).toEqual([open ? delivery.id : newer.id]);
+        expect(first.nextCursor).toBeString();
+        const second = host.rankedPage(first.nextCursor);
+        expect(second.items.map(item => item.key)).toEqual([open ? newer.id : delivery.id]);
+        expect(second.nextCursor).toBeNull();
+        const record = (open ? first : second).items[0];
+        expect(record.kind === 'feed-entry' && record.value.ownerAction?.approvalBy).toBe(open ? 'reviewer' : undefined);
+      }
+    };
+    checkOrder(true);
     const card = writer.deck().cards[0];
     expect(card.id).toBe(replica.deck().cards[0].id);
-    const mutation = prepareReviewStackWrite(writer.records().values(), 'action',
-      { action: 'approve', cardId: card.id, expectedReviewId: null }, randomUUID(), 23,
-      { ...writer.reviewOptions(), reviewerId: writer.principal.readerId });
-    publishSharedRecords(store.db, { deviceId: writer.principal.deviceId, project: '__my_work__',
-      updates: mutation.updates, validateValue: isSharedProjectionValue });
+    const review = (input: Parameters<typeof prepareReviewStackWrite>[2], at: number, reviewerId = writer.principal.readerId) => {
+      const id = randomUUID();
+      const mutation = prepareReviewStackWrite(writer.records().values(), 'action', input, id, at,
+        { ...writer.reviewOptions(), reviewerId });
+      publishSharedRecords(store.db, { deviceId: writer.principal.deviceId, project: '__my_work__',
+        updates: mutation.updates, validateValue: isSharedProjectionValue });
+      syncRecords(writer, replica);
+      return id;
+    };
+    const seen = review({ action: 'seen', cardId: card.id, expectedReviewId: null }, 22);
+    checkOrder(true);
+    const other = review({ action: 'approve', cardId: card.id, expectedReviewId: seen }, 23, 'other-reviewer');
+    checkOrder(true);
+    review({ action: 'undo', cardId: card.id, reviewId: other }, 24);
+    const approval = review({ action: 'approve', cardId: card.id, expectedReviewId: null }, 25);
+    checkOrder(false);
+    review({ action: 'undo', cardId: card.id, reviewId: approval }, 26);
+    checkOrder(true);
+    review({ action: 'approve', cardId: card.id, expectedReviewId: null }, 27);
+    checkOrder(false);
+
+    const separateSession = store.createSDKSession('other-report', 'another-project', 'Prepare another report.');
+    const separatePrompt = store.saveUserPrompt('other-report', 1, 'Prepare another report.', separateSession);
+    const cause = 'different-request-same-approved-file';
+    const key = workFeedEntryId(delivery.originDeviceId, cause, delivery.purpose);
+    const misattributed = {
+      ...delivery, id:key, cause, request:{kind:'prompt',device:writer.principal.deviceId,row:String(separatePrompt)},
+      scopes:{...delivery.scopes,projectIds:['another-project']},
+    };
+    expect(publishSharedRecords(store.db, {deviceId:writer.principal.deviceId,project:'__my_work__',
+      updates:[{kind:'feed-entry',key,value:misattributed}],validateValue:isSharedProjectionValue}).changed).toBe(1);
     syncRecords(writer, replica);
-    expect(replica.deck().reviews).toMatchObject([{ cardId: card.id, action: 'approve', reviewerId: 'reviewer' }]);
     for (const host of [writer, replica]) {
-      expect(host.feed().find(entry => entry.id === delivery.id)?.ownerAction).toBeUndefined();
+      expect(new WorkFeedReader(host.store.db,host.principal).get('feed-entry',key)).toBeNull();
     }
 
     // Replacing the sole requested, named file from a different folder changes
     // the producer's path-based outputSlot. It is still a revision of this ask.
-    const replacement = await submit('revision', 30, 'final-directory', 'first');
+    const replacement = await writer.submit('revision', 30, 'final-directory', 'first');
     syncRecords(writer, replica);
     for (const host of [writer, replica]) {
       expect(host.asset(replacement)?.inspection?.findings.at(-1)?.result).toBe('unmet');
+      const ranked = host.rankedPage().items[0];
+      expect(ranked.kind === 'feed-entry' && ranked.value).toMatchObject({assetIds:[replacement],ownerAction:{approvalBy:'reviewer'}});
       expect(host.feed().some(entry => entry.body.includes('All requested files'))).toBe(false);
       expect(host.deck().reviews).toMatchObject([{ cardId: card.id }]);
     }
 
     const second = store.saveNativeUserPrompt('lake', session, 'live-claude:second', revisedAsk, revisedAsk,
       { createdAtEpoch: 40, liveOwnerInput: true }).id;
-    const next = await submit('revision', 50, 'final-directory', 'second');
+    const next = await writer.submit('revision', 50, 'final-directory', 'second');
     syncRecords(writer, replica);
     for (const host of [writer, replica]) {
       const report = host.asset(next)?.inspection;
@@ -171,4 +216,47 @@ it('keeps approval and findings attached to their actual request and output acro
     writer.store.close();
     replica.store.close();
   }
+});
+
+it('reads one ranked page without loading the history of approved entries or replaying reviews', async () => {
+  const host = openReplica('office');
+  const { store, principal } = host;
+  try {
+    const session = store.createSDKSession('lake', 'survey', 'Survey request');
+    store.saveNativeUserPrompt('lake', session, 'live-claude:first', originalAsk, originalAsk,
+      { createdAtEpoch: 10, liveOwnerInput: true });
+    await host.submit('research', 20, 'draft', 'first');
+    const [entry] = host.feed();
+    const [card] = host.deck().cards;
+    const publish = (updates: Parameters<typeof publishSharedRecords>[1]['updates']) =>
+      publishSharedRecords(store.db, { deviceId: principal.deviceId, project: '__my_work__', updates, validateValue: isSharedProjectionValue });
+    publish(prepareReviewStackWrite(host.records().values(), 'action', {action:'approve',cardId:card.id,expectedReviewId:null},
+      randomUUID(), 21, {...host.reviewOptions(),reviewerId:principal.readerId}).updates);
+    const update = (n:number, action = true) => {
+      const cause = 'delivery-update-' + n;
+      const key = workFeedEntryId(principal.deviceId,cause,entry.purpose);
+      const value = {...entry,id:key,cause,createdAt:21+n};
+      if (!action) delete value.ownerAction;
+      return {kind:'feed-entry',key,value};
+    };
+    for (let start=0; start<400; start+=40) publish(Array.from({length:40},(_,i)=>update(start+i)));
+    const latest=update(400,false);
+    publish([latest]);
+
+    // Upgrade a populated pre-approval index using only the already committed heads.
+    store.db.exec(`DROP VIEW work_feed_attention; DROP TABLE work_feed_delivery_reviews;
+      ALTER TABLE work_feed_requests DROP COLUMN approval_asset; ALTER TABLE work_feed_requests DROP COLUMN approval_by`);
+    createFeedIndexSchema(store.db);
+    expect(host.rankedPage().items.map(item=>item.key)).toEqual([latest.key]);
+    const reader=new WorkFeedReader(store.db,principal);
+    const options=reader.options('feed-entry');
+    const authorize=spyOn(options,'authorize');
+    const query=spyOn(store.db,'query');
+    try {
+      const page=listFeedRecords(store.db,{...options,limit:1,rankSignals:()=>forYouSignals(store.db,principal,reader,100)});
+      expect(page.items.map(item=>item.key)).toEqual([latest.key]);
+      expect(authorize).toHaveBeenCalledTimes(2); // returned head and its lookahead
+      expect(query.mock.calls.filter(([sql])=>sql.includes('work_feed_review_cards'))).toHaveLength(0);
+    } finally { query.mockRestore(); authorize.mockRestore(); }
+  } finally { store.close(); }
 });

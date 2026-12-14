@@ -17,43 +17,43 @@ export function createLibraryReferenceIndex(db: Database): void {
       CREATE INDEX library_source_unindexed ON library_source_refs(asset_id) WHERE asset_id IS NULL;
       INSERT INTO library_source_refs(deliverable_id) SELECT id FROM deliverables;
       INSERT INTO library_source_refs(attachment_id) SELECT DISTINCT attachment_id FROM observation_media_links;
-
-      CREATE TRIGGER library_deliverable_insert AFTER INSERT ON deliverables BEGIN
+    `);
+    // Rebuilding a source table drops its triggers even if the index survived.
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS library_deliverable_insert AFTER INSERT ON deliverables BEGIN
         INSERT INTO library_source_refs(deliverable_id) VALUES(NEW.id);
       END;
-      CREATE TRIGGER library_deliverable_update AFTER UPDATE OF occurred_at_epoch ON deliverables BEGIN
+      CREATE TRIGGER IF NOT EXISTS library_deliverable_update AFTER UPDATE OF occurred_at_epoch ON deliverables BEGIN
         UPDATE library_source_refs SET event_at=NEW.occurred_at_epoch WHERE deliverable_id=NEW.id;
       END;
-      CREATE TRIGGER library_deliverable_delete AFTER DELETE ON deliverables BEGIN
+      CREATE TRIGGER IF NOT EXISTS library_deliverable_delete AFTER DELETE ON deliverables BEGIN
         DELETE FROM library_source_refs WHERE deliverable_id=OLD.id;
       END;
-      CREATE TRIGGER library_media_link_insert AFTER INSERT ON observation_media_links BEGIN
+      CREATE TRIGGER IF NOT EXISTS library_media_link_insert AFTER INSERT ON observation_media_links BEGIN
         INSERT INTO library_source_refs(attachment_id) VALUES(NEW.attachment_id)
           ON CONFLICT(attachment_id) DO UPDATE SET asset_id=NULL;
-      END;
-      CREATE TRIGGER library_media_link_delete AFTER DELETE ON observation_media_links BEGIN
-        DELETE FROM library_source_refs WHERE attachment_id=OLD.attachment_id
-          AND NOT EXISTS(SELECT 1 FROM observation_media_links WHERE attachment_id=OLD.attachment_id);
-        UPDATE library_source_refs SET asset_id=NULL WHERE attachment_id=OLD.attachment_id;
       END;
     `);
     // A retained event can own the same attachment independently of a saved observation.
     // Its prompt identity was pinned at original capture. Older events are never inferred.
     const hasEventSource = `EXISTS(SELECT 1 FROM media_event_refs m JOIN media_events e ON e.event_key=m.event_key
       WHERE m.attachment_id=OLD.attachment_id AND e.state='retained' AND e.library_prompt_id IS NOT NULL)`;
-    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='library_media_event_insert'").get()) db.exec(`
-      DROP TRIGGER IF EXISTS library_media_link_delete;
-      CREATE TRIGGER library_media_link_delete AFTER DELETE ON observation_media_links BEGIN
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='library_media_event_insert'").get()) {
+      // Replace the link-only delete rule from before Library prompt ownership.
+      db.exec('DROP TRIGGER IF EXISTS library_media_link_delete');
+    }
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS library_media_link_delete AFTER DELETE ON observation_media_links BEGIN
         DELETE FROM library_source_refs WHERE attachment_id=OLD.attachment_id AND NOT ${hasEventSource}
           AND NOT EXISTS(SELECT 1 FROM observation_media_links WHERE attachment_id=OLD.attachment_id);
         UPDATE library_source_refs SET asset_id=NULL WHERE attachment_id=OLD.attachment_id;
       END;
-      CREATE TRIGGER library_media_event_insert AFTER INSERT ON media_event_refs
+      CREATE TRIGGER IF NOT EXISTS library_media_event_insert AFTER INSERT ON media_event_refs
       WHEN EXISTS(SELECT 1 FROM media_events WHERE event_key=NEW.event_key AND state='retained' AND library_prompt_id IS NOT NULL)
       BEGIN
         INSERT INTO library_source_refs(attachment_id) VALUES(NEW.attachment_id) ON CONFLICT DO NOTHING;
       END;
-      CREATE TRIGGER library_media_event_delete AFTER DELETE ON media_event_refs BEGIN
+      CREATE TRIGGER IF NOT EXISTS library_media_event_delete AFTER DELETE ON media_event_refs BEGIN
         DELETE FROM library_source_refs WHERE attachment_id=OLD.attachment_id AND NOT ${hasEventSource}
           AND NOT EXISTS(SELECT 1 FROM observation_media_links WHERE attachment_id=OLD.attachment_id);
       END;

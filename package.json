@@ -59,6 +59,7 @@
     "plugin/package.json",
     "plugin/bun.lock",
     "plugin/library-distributions.json",
+    "plugin/library-cmap-probe.pdf",
     "plugin/bunfig.toml",
     "plugin/server-runtime/package.json",
     "plugin/hooks",

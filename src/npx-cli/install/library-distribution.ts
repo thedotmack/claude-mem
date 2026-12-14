@@ -81,6 +81,8 @@ export async function installLibraryDistribution(message: (text: string) => void
   const complete = (root: string) =>
     LIBRARY_NATIVE_TOOLS.every(tool => existsSync(packagedToolPath(root, tool))) &&
     existsSync(join(root, 'node_modules/sharp/package.json')) &&
+    (process.platform !== 'win32' || ['cMap/Adobe-Japan1/90ms-RKSJ-H', 'cidToUnicode/Adobe-Japan1']
+      .every(file => existsSync(join(root, 'poppler/share/poppler', file)))) &&
     (process.platform !== 'linux' || existsSync(join(root, 'tools/library-office-render')));
   if (complete(destination)) return;
   const plugin = npmPackagePluginDirectory();

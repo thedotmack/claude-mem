@@ -146,14 +146,14 @@ export const summarizeHandler: EventHandler = {
       clearInjected(sessionId);
     }
 
-    const requestStartedAtEpoch = currentLibraryRequest(input);
+    const binding = currentLibraryRequest(input);
     closeLibraryTurn(input);
     // Dispatch the live summary before spending this hook's bounded capture
     // budget. Both paths finish before the host releases the producer process.
     const summary = dispatchSummary(input, sessionId, transcriptPath);
     const capture = (hasIdentifiedLibraryTurn(input.platform)
-      ? requestStartedAtEpoch && input.lastAssistantMessage
-        ? captureOfferedLibraryFiles({...input, requestStartedAtEpoch}) : Promise.resolve()
+      ? binding && input.lastAssistantMessage
+        ? captureOfferedLibraryFiles({...input,...binding}) : Promise.resolve()
       : captureDeliverables(input)).catch(() => {
       logger.warn('HOOK', 'Library registration was unavailable', { sessionId });
     });

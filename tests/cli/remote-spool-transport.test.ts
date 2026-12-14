@@ -79,7 +79,7 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
-async function child(action: 'portable-and-existing' | 'metadata' | 'nudged_metadata' | 'stop' | 'flush' | 'poison' | 'post_run_command' | 'post_cascade_response', token: string = 'test-ingest-token', workerUrl = '', transport = 'http', hostAndPortFallback: string = String(port)) {
+async function child(action: 'portable-and-existing' | 'metadata' | 'nudged_metadata' | 'stop' | 'flush' | 'settle' | 'poison' | 'post_run_command' | 'post_cascade_response', token: string = 'test-ingest-token', workerUrl = '', transport = 'http', hostAndPortFallback: string = String(port)) {
   const source = `
     const { spyOn } = await import('bun:test');
     const childProcess = await import('child_process');
@@ -120,7 +120,8 @@ async function child(action: 'portable-and-existing' | 'metadata' | 'nudged_meta
       }));
       await settleHookSpoolNudges();
     }
-    await uploadRemoteHookSpool();
+    if (${JSON.stringify(action)} === 'settle') await settleHookSpoolNudges();
+    else await uploadRemoteHookSpool();
     console.log(JSON.stringify({ elapsedMs: performance.now() - started, entries: (await new HookSpool().entries()), spawnedArguments }));
   `;
   const proc = Bun.spawn([process.execPath, '-e', source], {
@@ -189,8 +190,12 @@ describe('remote hook spool forwarding', () => {
   });
 
   it('keeps the event queued for an insecure worker URL instead of falling back to host and port', async () => {
-    const result = await child('metadata', 'test-ingest-token', 'http://worker.example:37777', 'auto');
+    const url = 'http://worker.example:37777';
+    const result = await child('metadata', 'test-ingest-token', url, 'auto');
     expect(result.entries).toHaveLength(1);
+    const settled = await child('settle', 'test-ingest-token', url, 'auto');
+    expect(settled.entries).toEqual(result.entries);
+    expect(settled.spawnedArguments).toEqual([]);
     expect(requestPaths).toEqual([]);
   });
 

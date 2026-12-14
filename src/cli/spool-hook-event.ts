@@ -8,7 +8,9 @@ import { basename, dirname, join } from 'path';
 import { resolveDataDir } from '../shared/paths.js';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
-import { remoteLibraryOutputs, type LibraryOutputsPayload } from '../shared/library-outputs.js';
+import { formatHostForUrl, normalizeWorkerBaseUrl, InvalidWorkerUrlError } from '../shared/worker-url.js';
+import { InvalidWorkerPortError, parseWorkerPortValue } from '../shared/install-port.js';
+import { remoteLibraryOutputs, serverLibraryRegistration, type LibraryOutputsPayload } from '../shared/library-outputs.js';
 import { isServerClientError } from '../services/hooks/server-client.js';
 import { buildServerContext, selectRuntime, type ServerRuntimeContext } from '../services/hooks/runtime-selector.js';
 import { REMOTE_SPOOL_PROTOCOL_VERSION, REMOTE_SPOOL_TIMEOUT_MS, REMOTE_SPOOL_REQUEST_TIMEOUT_MS, REMOTE_SPOOL_MAX_ENTRIES,
@@ -28,12 +30,47 @@ let remoteUploadInFlight = false;
 let remoteUploadAgain = false;
 
 const serverEntries = (name: string) => name.startsWith('server_library_outputs-');
+/** The address and token come from the same producer configuration. The live
+ * sender checks this address again at dispatch, after worker readiness. */
+export function libraryWorkerTransport(settings = loadFromFileOnce()) {
+  const host = settings.CLAUDE_MEM_WORKER_HOST;
+  const url = settings.CLAUDE_MEM_WORKER_URL;
+  const port = parseWorkerPortValue(settings.CLAUDE_MEM_WORKER_PORT);
+  const baseUrl = normalizeWorkerBaseUrl(url) || `http://${formatHostForUrl(host)}:${port}`;
+  // A legacy host/port may still deliver ordinary metadata on a trusted LAN.
+  // A submit receipt is a credential and requires HTTPS or an actual loopback URL.
+  let inspectionAllowed = false;
+  try {
+    const target = new URL(normalizeWorkerBaseUrl(baseUrl));
+    inspectionAllowed = !!url.trim() || (port !== null && target.pathname === '/' &&
+      target.hostname.toLowerCase() === formatHostForUrl(host).toLowerCase());
+  } catch { /* Ordinary worker capture retains its existing transport policy. */ }
+  return {
+    inspectionAllowed, baseUrl,
+    remote: usesRemoteHookSpool(getWorkerHost(), 'auto', url) || usesRemoteHookSpool(host, 'auto', url) ||
+      usesRemoteHookSpool(host, settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, url),
+    token: remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN),
+  };
+}
+
 export function workerLibraryScope(): string {
   const settings = loadFromFileOnce();
   const token = remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
   return createHmac('sha256', token).update(JSON.stringify([
     getWorkerBaseUrl(), settings.CLAUDE_MEM_EXCLUDED_PROJECTS, settings.CLAUDE_MEM_SKIP_TOOLS,
   ])).digest('hex');
+}
+
+function workerUploadScope(): string | undefined {
+  try {
+    return workerLibraryScope();
+  } catch (error) {
+    if (!(error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError)) throw error;
+    logger.warn('HOOK', 'Remote hook capture remains queued until the worker address is corrected', {
+      setting: error instanceof InvalidWorkerUrlError ? 'CLAUDE_MEM_WORKER_URL' : 'CLAUDE_MEM_WORKER_PORT',
+    });
+    return undefined;
+  }
 }
 
 export function spoolWorkerLibraryOutputs(payload: LibraryOutputsPayload, remote: boolean): void {
@@ -59,7 +96,7 @@ function currentServerEntries(runtime: ServerRuntimeContext) {
 }
 
 export function retainServerLibraryOutputs(runtime: ServerRuntimeContext, payload: LibraryOutputsPayload): void {
-  const metadata = remoteLibraryOutputs.parse(payload);
+  const metadata = serverLibraryRegistration.parse(payload);
   new HookSpool().enqueue('server_library_outputs', {...metadata, serverScope:serverScope(runtime)});
 }
 
@@ -104,7 +141,8 @@ export async function uploadRemoteHookSpool(): Promise<void> {
   let deadline: number | null = null;
   let attempted = 0;
   let failed = false;
-  const scope = workerLibraryScope();
+  const scope = workerUploadScope();
+  if (!scope) return;
   const canContinue = () => {
     // Queue discovery runs in the uploader, outside the hook's latency budget.
     deadline ??= Date.now() + REMOTE_SPOOL_TIMEOUT_MS;
@@ -124,7 +162,7 @@ export async function uploadRemoteHookSpool(): Promise<void> {
       try {
         const response = await workerHttpRequest('/api/spool/ingest', {
           method: 'POST',
-          ...(entry.kind === 'library_outputs' && {redirect:'error' as const}),
+          ...(entry.kind === 'library_outputs' && {redirect:'error' as const,expectedBaseUrl:libraryWorkerTransport(settings).baseUrl}),
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ protocolVersion: REMOTE_SPOOL_PROTOCOL_VERSION, entry }),
           timeoutMs: REMOTE_SPOOL_REQUEST_TIMEOUT_MS,
@@ -292,9 +330,9 @@ export async function settleHookSpoolNudges(): Promise<void> {
     if (runtime && new HookSpool().hasEntries(currentServerEntries(runtime))) void scheduleRemoteHookSpoolUpload();
   } else if (!pendingNudge && !remoteUploadRequested && selectRuntime() === 'worker') {
     const settings = loadFromFileOnce();
-    if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
-      && new HookSpool().hasEntries(workerUploadFilenames(workerLibraryScope()))) {
-      void nudgeWorkerToDrainHookSpool();
+    if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)) {
+      const scope = workerUploadScope();
+      if (scope && new HookSpool().hasEntries(workerUploadFilenames(scope))) void nudgeWorkerToDrainHookSpool();
     }
   }
   await Promise.all([...nudgesInFlight]);

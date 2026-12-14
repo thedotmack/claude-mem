@@ -159,6 +159,9 @@ describe('server beta postgres observation storage', () => {
   it('upgrades populated Library tables without reassigning a legacy cross-project output', async () => {
     const { project, session } = await createFixtureScope(storage);
     const other = await storage.projects.create({ teamId: project.teamId, name: 'Sibling' });
+    await client.query('DROP TABLE library_native_requests');
+    await client.query('ALTER TABLE library_turn_permissions DROP COLUMN request_text,DROP COLUMN request_key_id,DROP COLUMN request_proof,DROP COLUMN requires_binding');
+    await client.query('ALTER TABLE library_outputs DROP COLUMN inspection,DROP COLUMN bound_request_digest,DROP COLUMN explicit_request');
     await client.query(`ALTER TABLE library_outputs DROP COLUMN request_started_at, DROP CONSTRAINT library_outputs_project_session_fk,
       ADD CONSTRAINT library_outputs_server_session_id_fkey FOREIGN KEY (server_session_id)
         REFERENCES server_sessions(id) ON DELETE CASCADE`);
@@ -168,6 +171,9 @@ describe('server beta postgres observation storage', () => {
     await bootstrapServerPostgresSchema(client);
     const bindings = await client.query('SELECT asset_id, request_started_at::integer FROM library_outputs ORDER BY asset_id');
     expect(bindings.rows).toEqual([{asset_id:'ambiguous',request_started_at:null},{asset_id:'late',request_started_at:null},{asset_id:'valid',request_started_at:10}]);
+    expect((await client.query('SELECT 1 FROM library_outputs WHERE explicit_request OR inspection IS NOT NULL OR bound_request_digest IS NOT NULL')).rows).toEqual([]);
+    expect((await client.query('SELECT 1 FROM library_turn_permissions WHERE requires_binding OR request_key_id IS NOT NULL OR request_text IS NOT NULL OR request_proof IS NOT NULL')).rows).toEqual([]);
+    expect((await client.query('SELECT 1 FROM library_native_requests')).rows).toEqual([]);
     await expect(client.query("UPDATE library_outputs SET project_id=$1 WHERE asset_id='valid'", [other.id]))
       .rejects.toMatchObject({code:'23503',constraint:'library_outputs_project_session_fk'});
     // The old session still owns erasure of both rows.

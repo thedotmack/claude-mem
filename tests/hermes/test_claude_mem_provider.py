@@ -886,8 +886,10 @@ class LibraryTurnTest(unittest.TestCase):
                         if len(starts) == 1:
                             send_start.set()
                             time.sleep(0.35)
-                        return json.dumps({"session": {"id": "accepted"}, "requestStartedAtEpoch":
-                                           body["turnStartedAtEpoch"] if body["bindLibraryRequest"] else None}).encode()
+                        return json.dumps({"session": {"id":"accepted","projectId":"alpha","contentSessionId":"s","platformSource":"hermes"},
+                                           "nativePromptId":body.get("nativePromptId") if len(starts)<3 else "wrong",
+                                           "submittedAtEpoch":body["turnStartedAtEpoch"],"serverRequestProof":"a"*64,
+                                           "requestStartedAtEpoch":body["turnStartedAtEpoch"] if body["bindLibraryRequest"] else None}).encode()
                     return b'{"session":{"id":"accepted"}}'
 
                 @staticmethod
@@ -912,6 +914,9 @@ class LibraryTurnTest(unittest.TestCase):
                 answer = json.loads(dispatches()[0].kwargs["input"])
                 self.assertEqual(answer["turnId"], "1")
                 self.assertEqual(answer["requestStartedAtEpoch"], starts[0]["turnStartedAtEpoch"])
+                self.assertEqual(answer["serverLibraryGrant"]["proof"], "a"*64)
+                self.assertEqual(answer["serverLibraryGrant"]["at"], starts[0]["turnStartedAtEpoch"])
+                self.assertRegex(answer["serverLibraryGrant"]["receiver"], r"^native-server:[a-f0-9]{64}$")
                 self.assertGreaterEqual(answer["eventOccurredAtEpochMs"], starts[0]["turnStartedAtEpoch"])
                 provider.on_turn_start(2, "<private>do not send this</private>")
                 provider.sync_turn("Prepare a table", "[Late](/tmp/secret.csv)", session_id="s")
@@ -919,6 +924,9 @@ class LibraryTurnTest(unittest.TestCase):
                 self.assertEqual(starts[1]["metadata"], {})
                 self.assertGreater(starts[1]["turnStartedAtEpoch"], starts[0]["turnStartedAtEpoch"])
                 self.assertNotIn("do not send", str(starts))
+                provider.on_turn_start(3, "A different table")
+                provider.sync_turn("A different table", "[Wrong receipt](/tmp/wrong.csv)", session_id="s")
+                self.assertTrue(client.flush(1))
                 self.assertEqual(len(dispatches()), 1)
 
     def test_worker_without_a_matching_receipt_still_records_tools(self):

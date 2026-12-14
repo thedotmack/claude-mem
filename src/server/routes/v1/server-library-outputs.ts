@@ -1,6 +1,6 @@
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { serverLibraryReceipt } from '../../../shared/library-output-identity.js';
-import { remoteLibraryOutputs } from '../../../shared/library-outputs.js';
+import { serverLibraryRegistration } from '../../../shared/library-outputs.js';
 import { LIBRARY_REPRESENTATION_MAX_BYTES } from '../../../shared/library-representation.js';
 import { LibraryVersionConflict, PostgresLibraryOutputs, type LibraryScope } from '../../../storage/postgres/library-outputs.js';
 import { libraryUploadManifest, LibraryUploadReceiver } from '../../../services/media/library-upload.js';
@@ -10,7 +10,7 @@ function scopeFor(req: Request, project: unknown): LibraryScope | null {
   const auth = req.authContext;
   if (!auth?.teamId || typeof project !== 'string' || !project || project.length > 256 ||
       (auth.projectId && auth.projectId !== project)) return null;
-  return { projectId: project, teamId: auth.teamId };
+  return { projectId: project, teamId: auth.teamId, apiKeyId: auth.apiKeyId };
 }
 
 function uploadEnabled() {
@@ -28,7 +28,7 @@ export function serverLibraryOutputs(pool: PostgresPool, readAuth: RequestHandle
     const scope = scopeFor(req, req.body?.projectId);
     if (!scope) { res.sendStatus(403); return; }
     if (process.env.CLAUDE_MEM_DELIVERABLES_ENABLED === 'false') { res.sendStatus(403); return; }
-    const parsed = remoteLibraryOutputs.safeParse(req.body?.payload);
+    const parsed = serverLibraryRegistration.safeParse(req.body?.payload);
     if (!parsed.success || (prepare && (parsed.data.files.length !== 1 || !parsed.data.files[0].representation))) {
       res.status(400).json({error:'Invalid Library registration'}); return;
     }
@@ -51,7 +51,7 @@ export function serverLibraryOutputs(pool: PostgresPool, readAuth: RequestHandle
   router.put('/content/:sha256', writeAuth, route(async (req,res) => {
     const scope = scopeFor(req,req.query.projectId);
     if (!scope || !uploadEnabled()) { res.sendStatus(403); return; }
-    const payload = libraryUploadManifest(req);
+    const payload = libraryUploadManifest(req,serverLibraryRegistration);
     const declared = payload?.files[0].representation;
     if (!payload || !declared || req.params.sha256 !== declared.sha256) { res.sendStatus(400); return; }
     if (!(await store.expectsBytes(scope, payload))) { res.sendStatus(404); return; }
@@ -84,6 +84,13 @@ export function serverLibraryOutputs(pool: PostgresPool, readAuth: RequestHandle
     const item = await store.detail(scope,String(req.params.id));
     if (!item) { res.sendStatus(404); return; }
     res.json(item);
+  }));
+  router.get('/:id/request', route(async (req,res) => {
+    const scope = scopeFor(req,req.query.projectId);
+    if (!scope) { res.sendStatus(403); return; }
+    const source = await store.request(scope,String(req.params.id));
+    if (!source) { res.sendStatus(404); return; }
+    res.json(source);
   }));
   router.get('/:id/content', route(async (req,res) => {
     const scope = scopeFor(req,req.query.projectId);

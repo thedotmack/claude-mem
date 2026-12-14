@@ -4328,9 +4328,9 @@ function createSharedBatch(entries, { batchId, writer }) {
   let groupBytes = 2;
   for (const entry2 of entries) {
     if (entry2.batch !== batchId || entry2.writer !== writer) fail("entry belongs to another batch");
-    const identity2 = sharedIdentity(entry2.kind, entry2.key);
-    if (identities.has(identity2)) fail("duplicate logical object in batch");
-    identities.add(identity2);
+    const identity3 = sharedIdentity(entry2.kind, entry2.key);
+    if (identities.has(identity3)) fail("duplicate logical object in batch");
+    identities.add(identity3);
     const ref = sharedEntryRef(entry2);
     const refBytes = bytes(canonicalJson(ref));
     if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
@@ -4415,11 +4415,11 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
   if (fields.record === "commit") {
     exact(fields, ["version", "record", "batch", "writer", "count", "payload", "hash"]);
     if (!Number.isInteger(fields.count) || fields.count < 1 || fields.count > SHARED_WORK_MAX_UPDATES || typeof fields.payload !== "string" || bytes(fields.payload) > SHARED_WORK_MAX_MANIFEST_BYTES) fail("invalid commit");
-    const parts = JSON.parse(fields.payload);
-    if (!Array.isArray(parts) || !parts.length || parts.length > SHARED_WORK_MAX_PARTS || canonicalJson(parts) !== fields.payload) fail("invalid commit parts");
-    parts.forEach(hash);
+    const parts2 = JSON.parse(fields.payload);
+    if (!Array.isArray(parts2) || !parts2.length || parts2.length > SHARED_WORK_MAX_PARTS || canonicalJson(parts2) !== fields.payload) fail("invalid commit parts");
+    parts2.forEach(hash);
     if (sha256Base64Url(fields.payload) !== fields.hash) fail("commit hash mismatch");
-    return { ...fields, parts };
+    return { ...fields, parts: parts2 };
   }
   fail("unknown record type");
 }
@@ -4428,9 +4428,9 @@ var init_shared_records = __esm({
   "src/services/work-view/shared-records.mjs"() {
     "use strict";
     init_CanonicalContent();
-    digest = (parts) => createHash5("sha256").update(canonicalJson(parts)).digest("hex");
+    digest = (parts2) => createHash5("sha256").update(canonicalJson(parts2)).digest("hex");
     originPrefix = (kind, origin) => kind + "_" + digest([kind, origin]).slice(0, 32);
-    originId = (kind, origin, parts) => originPrefix(kind, origin) + digest(parts).slice(0, 32);
+    originId = (kind, origin, parts2) => originPrefix(kind, origin) + digest(parts2).slice(0, 32);
     workFeedEntryId = (origin, cause, purpose) => originId("entry", origin, [cause, purpose]);
     workFeedAssetId = (origin, sourceEventId, outputSlot, version2) => originId("asset", origin, [sourceEventId, outputSlot, version2]);
     workFeedSeenKey = (readerId, entryId2) => "seen_" + digest([readerId, entryId2]);
@@ -5338,10 +5338,10 @@ var init_gemini_error_details = __esm({
 
 // src/shared/api-key-pool.ts
 function parseApiKeyList(raw) {
-  const parts = Array.isArray(raw) ? raw.flatMap((entry2) => typeof entry2 === "string" ? splitKeyString(entry2) : []) : typeof raw === "string" ? splitKeyString(raw) : [];
+  const parts2 = Array.isArray(raw) ? raw.flatMap((entry2) => typeof entry2 === "string" ? splitKeyString(entry2) : []) : typeof raw === "string" ? splitKeyString(raw) : [];
   const seen2 = /* @__PURE__ */ new Set();
   const keys = [];
-  for (const part of parts) {
+  for (const part of parts2) {
     if (seen2.has(part)) continue;
     seen2.add(part);
     keys.push(part);
@@ -6929,8 +6929,8 @@ function validateFocusAnswer(answer, input2, ledger, { other = false } = {}) {
     ignored.set(entry2.anchor, boundedText(entry2.reason, 200, `${label}.reason`));
   }
   if (!other) {
-    const missing = [...listed.keys()].filter((anchor2) => !placed.has(anchor2) && !ignored.has(anchor2));
-    if (missing.length) throw new TypeError(`Place every request asked about; missing ${missing.join(", ")}.`);
+    const missing2 = [...listed.keys()].filter((anchor2) => !placed.has(anchor2) && !ignored.has(anchor2));
+    if (missing2.length) throw new TypeError(`Place every request asked about; missing ${missing2.join(", ")}.`);
   }
   const held = /* @__PURE__ */ new Set();
   const proposals = answer.proposals.map((proposal, index) => {
@@ -7091,9 +7091,9 @@ function validateSubFocusAnswer(answer, input2, { coerce = false, recordPass = t
     else placements.push(...anchors.map((anchor2) => ({ anchorConversationKey: anchor2, subFocusId })));
   }
   ungrouped.push(...take(answer.ungrouped, "ungrouped"));
-  const missing = [...listed].filter((anchor2) => !decided.has(anchor2));
-  if (missing.length && !coerce) throw new TypeError(`Decide every request asked about, in a sub focus or in "ungrouped"; missing ${missing.join(", ")}.`);
-  ungrouped.push(...missing);
+  const missing2 = [...listed].filter((anchor2) => !decided.has(anchor2));
+  if (missing2.length && !coerce) throw new TypeError(`Decide every request asked about, in a sub focus or in "ungrouped"; missing ${missing2.join(", ")}.`);
+  ungrouped.push(...missing2);
   const unchanged = new Set(input2.alreadyUngrouped);
   return {
     placements: [],
@@ -7219,8 +7219,8 @@ function applyDecisions(stored, decisions, { database, now = Date.now(), exclude
   const touchedGroups = new Set(touched.map((key) => groupIdFor(key)));
   const existing = Object.entries(stored?.conversations ?? {}).filter(([, id]) => touchedGroups.has(id)).map(([key]) => key);
   const next = applyGroupDecisions(stored, decisions, now, { projectOf: readConversationProjects(database, [...touched, ...existing]) });
-  const missing = Object.entries(next.groups).filter(([id, group]) => !group.anchorAsk && (enrichGroupIds === null || enrichGroupIds.includes(id))).map(([, group]) => group.anchor);
-  const anchors = new Map(readCandidates(database, { conversationKeys: missing, excludedPromptIds }).map((candidate) => [candidate.conversationKey, candidate.original]));
+  const missing2 = Object.entries(next.groups).filter(([id, group]) => !group.anchorAsk && (enrichGroupIds === null || enrichGroupIds.includes(id))).map(([, group]) => group.anchor);
+  const anchors = new Map(readCandidates(database, { conversationKeys: missing2, excludedPromptIds }).map((candidate) => [candidate.conversationKey, candidate.original]));
   for (const group of Object.values(next.groups)) if (!group.anchorAsk && anchors.has(group.anchor)) group.anchorAsk = anchors.get(group.anchor);
   return next;
 }
@@ -7657,7 +7657,7 @@ import { existsSync as existsSync13 } from "node:fs";
 init_request_groups();
 import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
-import { createHash as createHash11, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash12, randomUUID as randomUUID3 } from "node:crypto";
 
 // src/services/work-view/agent-view.mjs
 init_request_projection();
@@ -8476,6 +8476,7 @@ function isSharedReviewValue(kind, key, value, deleted = false) {
 
 // src/shared/review-stack.ts
 var REVIEW_STACK_VERDICTS = ["seen", "skip", "approve"];
+var isCompletedReview = (action) => action === "seen" || action === "approve";
 var REVIEW_STACK_ACTIONS = [
   ...REVIEW_STACK_VERDICTS,
   "undo",
@@ -8497,6 +8498,7 @@ var recordKinds = new Set(REVIEW_STACK_RECORD_KINDS);
 var isReviewStackKind = (kind) => recordKinds.has(kind);
 var REVIEW_STACK_IMPORT_LIMIT = 12;
 var REVIEW_STACK_IMAGE_BYTES = 160 * 1024;
+var reviewStackFocusKey = (focus2) => focus2.normalize("NFKC").toLowerCase();
 
 // src/services/work-view/review-stack-schema.ts
 import { createHash as createHash9 } from "node:crypto";
@@ -11481,10 +11483,10 @@ var $ZodCIDRv4 = /* @__PURE__ */ $constructor("$ZodCIDRv4", (inst, def) => {
   $ZodStringFormat.init(inst, def);
 });
 function isValidCIDRv6(value) {
-  const parts = value.split("/");
-  if (parts.length !== 2)
+  const parts2 = value.split("/");
+  if (parts2.length !== 2)
     return false;
-  const [address, prefix] = parts;
+  const [address, prefix] = parts2;
   if (!prefix)
     return false;
   const prefixNum = Number(prefix);
@@ -23941,10 +23943,10 @@ function _readonly(Class2, innerType) {
   });
 }
 // @__NO_SIDE_EFFECTS__
-function _templateLiteral(Class2, parts, params) {
+function _templateLiteral(Class2, parts2, params) {
   return new Class2({
     type: "template_literal",
-    parts,
+    parts: parts2,
     ...normalizeParams(params)
   });
 }
@@ -24357,15 +24359,15 @@ function foldObjects(members3) {
     for (const key in object4.properties) {
       if (Object.prototype.hasOwnProperty.call(properties, key))
         continue;
-      const parts = [];
+      const parts2 = [];
       for (const other of objects) {
         const part = other.properties?.[key] ?? undeclaredConstraint(other);
         if (part === null || part === void 0)
           continue;
-        if (!parts.some((seen2) => JSON.stringify(seen2) === JSON.stringify(part)))
-          parts.push(part);
+        if (!parts2.some((seen2) => JSON.stringify(seen2) === JSON.stringify(part)))
+          parts2.push(part);
       }
-      const merged = parts.length === 1 ? parts[0] : foldObjects(parts) ?? { allOf: parts };
+      const merged = parts2.length === 1 ? parts2[0] : foldObjects(parts2) ?? { allOf: parts2 };
       assignProp(properties, key, merged);
     }
     for (const key of object4.required ?? [])
@@ -27097,10 +27099,10 @@ var ZodTemplateLiteral = /* @__PURE__ */ $constructor("ZodTemplateLiteral", (ins
   ZodType.init(inst, def);
   inst._zod.processJSONSchema = (ctx, json2, params) => templateLiteralProcessor(inst, ctx, json2, params);
 });
-function templateLiteral(parts, params) {
+function templateLiteral(parts2, params) {
   return new ZodTemplateLiteral({
     type: "template_literal",
-    parts,
+    parts: parts2,
     ...util_exports.normalizeParams(params)
   });
 }
@@ -27440,24 +27442,24 @@ function canonicalKey(value, seen2) {
   seen2.add(value);
   try {
     if (Array.isArray(value)) {
-      const parts2 = [];
+      const parts3 = [];
       for (const item of value) {
         const key = canonicalKey(item, seen2);
         if (key === null)
           return null;
-        parts2.push(key);
+        parts3.push(key);
       }
-      return `a${parts2.length}:[${parts2.join(",")}]`;
+      return `a${parts3.length}:[${parts3.join(",")}]`;
     }
     const keys = Object.keys(value).sort();
-    const parts = [];
+    const parts2 = [];
     for (const k of keys) {
       const key = canonicalKey(value[k], seen2);
       if (key === null)
         return null;
-      parts.push(`${k.length}:${k}=${key}`);
+      parts2.push(`${k.length}:${k}=${key}`);
     }
-    return `o${parts.length}:{${parts.join(",")}}`;
+    return `o${parts2.length}:{${parts2.join(",")}}`;
   } finally {
     seen2.delete(value);
   }
@@ -28220,6 +28222,13 @@ function date4(params) {
 
 // src/services/work-view/review-stack-schema.ts
 init_shared_records();
+var ReviewStackError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
 var hexDigest = (value) => createHash9("sha256").update(value).digest("hex");
 var cardId = (key) => "weekly-" + hexDigest(key);
 var cardIdPattern = /^weekly-[a-f0-9]{64}$/;
@@ -28232,6 +28241,8 @@ var time3 = safeInt.max(864e13);
 var text5 = (max) => external_exports.string().trim().min(1).max(max).refine((s) => !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(s), "Use readable text.");
 var words = (min, max, charLimit, label) => text5(charLimit).transform((s) => s.split(/\s+/u).join(" ")).refine((s) => s.split(" ").length >= min && s.split(" ").length <= max, label + " needs " + min + "\u2013" + max + " words.");
 var focus = text5(64).transform((s) => s.split(/\s+/u).join(" "));
+var focusKey = reviewStackFocusKey;
+var focusIdFor = (label) => "focus-" + hexDigest(focusKey(label));
 var focusId = external_exports.string().regex(/^focus-[a-f0-9]{64}$/);
 var url2 = external_exports.string().trim().max(4096).refine((s) => {
   if (!s.startsWith("https://") || /[\s\x00-\x1f\x7f\\]/u.test(s)) return false;
@@ -28256,6 +28267,13 @@ var MAX_EXCERPT_PARTS = 4;
 var GROUP_CHUNK = 200;
 var imageTypes = ["image/png", "image/jpeg", "image/webp"];
 var inlineImage = external_exports.string().max(4 * Math.ceil(REVIEW_STACK_IMAGE_BYTES / 3) + 40);
+function decodeImage(mimeType, encoded) {
+  if (!encoded || encoded.length > 4 * Math.ceil(REVIEW_STACK_IMAGE_BYTES / 3) || encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return null;
+  const bytes2 = Buffer.from(encoded, "base64");
+  if (bytes2.length > REVIEW_STACK_IMAGE_BYTES || bytes2.toString("base64") !== encoded) return null;
+  const valid = mimeType === "image/png" ? bytes2.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) : mimeType === "image/jpeg" ? bytes2.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex")) : bytes2.toString("ascii", 0, 4) === "RIFF" && bytes2.toString("ascii", 8, 12) === "WEBP";
+  return valid ? bytes2 : null;
+}
 var importCard = external_exports.strictObject({ ...metadata, imageData: inlineImage.optional(), excerpt: text5(16e3).optional() }).refine((c) => Boolean(c.source || c.preview || c.imageData || c.excerpt), "Include the original source, preview or an excerpt.");
 var importBody = external_exports.strictObject({ cards: external_exports.array(importCard).min(1).max(REVIEW_STACK_IMPORT_LIMIT) });
 var cardFields = external_exports.strictObject({
@@ -28363,8 +28381,8 @@ var MAX_PROTOCOL_PAYLOAD_CODE_UNITS = 256 * 1024;
 
 // src/services/work-view/inspection-privacy.ts
 var marker = new RegExp("</?(?:" + TAG_NAMES.join("|") + ")(?![A-Za-z0-9_-])", "iu");
-function containsPrivateMarker(parts) {
-  const text6 = parts.join("\n");
+function containsPrivateMarker(parts2) {
+  const text6 = parts2.join("\n");
   return marker.test(text6.replace(/\s+/gu, "")) || marker.test(text6);
 }
 
@@ -28389,8 +28407,8 @@ var definitionId = external_exports.string().regex(/^definition_[a-f0-9]{64}$/);
 var groupId = external_exports.string().regex(/^g_[a-f0-9]{12}$/);
 var conversation = external_exports.string().max(440).refine((s) => {
   try {
-    const parts = JSON.parse(s);
-    return Array.isArray(parts) && parts.length === 3 && parts[0] === "conversation" && opaque.safeParse(parts[1]).success && opaque.safeParse(parts[2]).success && JSON.stringify(parts) === s;
+    const parts2 = JSON.parse(s);
+    return Array.isArray(parts2) && parts2.length === 3 && parts2[0] === "conversation" && opaque.safeParse(parts2[1]).success && opaque.safeParse(parts2[2]).success && JSON.stringify(parts2) === s;
   } catch {
     return false;
   }
@@ -28579,13 +28597,13 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (!knownKey) return false;
   if (writer !== void 0 && kind === "refresh" && key !== writer) return false;
   if (writer !== void 0 && kind === "exclusion") {
-    let identity2;
+    let identity3;
     try {
-      identity2 = JSON.parse(key);
+      identity3 = JSON.parse(key);
     } catch {
       return false;
     }
-    if (!originRef(identity2) || identity2.kind !== "prompt" || identity2.device !== writer) return false;
+    if (!originRef(identity3) || identity3.kind !== "prompt" || identity3.device !== writer) return false;
   }
   if (deleted) return true;
   if (!safeTree(value)) return false;
@@ -28596,13 +28614,13 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
-    let identity2;
+    let identity3;
     try {
-      identity2 = JSON.parse(key);
+      identity3 = JSON.parse(key);
     } catch {
       return false;
     }
-    return originRef(value.ref) && value.ref.kind === "prompt" && ["kind", "device", "row"].every((field) => identity2?.[field] === value.ref[field]) && (value.conversation == null || conversation2(value.conversation)) && (value.opening == null || typeof value.opening === "boolean");
+    return originRef(value.ref) && value.ref.kind === "prompt" && ["kind", "device", "row"].every((field) => identity3?.[field] === value.ref[field]) && (value.conversation == null || conversation2(value.conversation)) && (value.opening == null || typeof value.opening === "boolean");
   }
   if (kind === "provenance") return conversationKey(value.session) === key && object3(value.session) && ["project", "platform_source", "content_session_id", "memory_session_id", "custom_title", "status"].every((key2) => optional2(value.session[key2], (text6) => string4(text6, 2e3))) && optional2(value.session.user_prompt, (prompt) => string4(prompt, 1200)) && ["started_at_epoch", "completed_at_epoch"].every((key2) => optional2(value.session[key2], epoch)) && list(value.attributions, (item) => object3(item) && originRef(item.work) && item.work.kind === "work-state" && optional2(item.agentId, (id) => string4(id, 256)) && optional2(item.agentType, (type) => string4(type, 256)) && optional2(item.promptNumber, (number4) => Number.isInteger(number4) && number4 >= 0) && optional2(item.atEpoch, epoch)) && list(value.products, (item) => sharedProduct(item) && (item.availability !== "origin-only" || writer === void 0 || item.originDeviceId === writer)) && list(value.launches, (item) => object3(item) && string4(item.agent_id, 256) && optional2(item.status, (status) => string4(status, 80)) && optional2(item.is_async, (flag) => typeof flag === "boolean" || flag === 0 || flag === 1) && optional2(item.description, (text6) => string4(text6, 160)) && optional2(item.created_at_epoch, epoch)) && list(value.activity, (item) => object3(item) && optional2(item.agent_id, (id) => string4(id, 256)) && optional2(item.last_epoch, epoch));
   if (kind === "copy") {
@@ -28676,12 +28694,12 @@ function fileProductIdentity(database, product, deviceId) {
 }
 function localFileMetadata(database, product, deviceId) {
   if (!product.path && !product.bucketPath) return null;
-  const identity2 = fileProductIdentity(database, product, deviceId);
-  if (!identity2) return null;
+  const identity3 = fileProductIdentity(database, product, deviceId);
+  if (!identity3) return null;
   return {
     kind: product.kind,
     title: basename7(product.path ?? product.bucketPath),
-    ...identity2,
+    ...identity3,
     availability: "origin-only",
     atEpoch: product.atEpoch ?? null
   };
@@ -28988,7 +29006,7 @@ function applySharedProjection(database, shared, { ledger = null, records: recor
 }
 function decorateSharedView(view, { database = null, deviceId = "", records: records2 = {}, copyEntries = /* @__PURE__ */ new Map() } = {}) {
   const agents = new Map((view.agents ?? []).map((agent) => [agent.id, agent]));
-  const identity2 = (value) => {
+  const identity3 = (value) => {
     if (!value || !database) return;
     const kind = SOURCE_KINDS[value.source] ?? value.kind;
     value.stableIdentity = value.sourceIdentity ?? value.identity ?? stableEvidenceRef(database, kind, value.sourceId ?? value.id, deviceId);
@@ -29006,16 +29024,16 @@ function decorateSharedView(view, { database = null, deviceId = "", records: rec
       if (!previous || previous.availability === "origin-only" && next.availability !== "origin-only") products.set(key, next);
     }
     request.workProduct = [...products.values()];
-    identity2(request.original);
-    for (const update of request.scopeUpdates ?? []) identity2(Object.assign(update, { source: "user-prompt" }));
+    identity3(request.original);
+    for (const update of request.scopeUpdates ?? []) identity3(Object.assign(update, { source: "user-prompt" }));
     for (const stream of request.workstreams ?? []) {
       if (stream.id === stream.items?.[0]?.listId) stream.stableId = stream.id;
       else {
         const agent = agents.get(stream.agentIds?.[0]);
         stream.stableId = JSON.stringify(["agent-session", agent?.platformSource ?? "", agent?.contentSessionId ?? "", agent?.agentId ?? ""]);
       }
-      for (const item of stream.items ?? []) for (const ref of item.sourceRefs ?? []) identity2(ref);
-      for (const activity of stream.activity ?? []) identity2(activity.sourceRef);
+      for (const item of stream.items ?? []) for (const ref of item.sourceRefs ?? []) identity3(ref);
+      for (const activity of stream.activity ?? []) identity3(activity.sourceRef);
     }
     const copy = copyEntries.get(request.id);
     if (copy?.deleted) request.sharedHumanCopyDisabled = true;
@@ -29040,9 +29058,9 @@ function assertSharedMetadataRedactionSafe(fields, project2 = void 0) {
   if (project2 !== void 0 && redactJsonStrings(project2, config2) !== project2) {
     throw new TypeError("Shared My Work: redaction would change a project identity");
   }
-  const identity2 = { ...fields };
-  delete identity2.payload;
-  if (canonicalJson(redactJsonStrings(identity2, config2)) !== canonicalJson(identity2)) {
+  const identity3 = { ...fields };
+  delete identity3.payload;
+  if (canonicalJson(redactJsonStrings(identity3, config2)) !== canonicalJson(identity3)) {
     throw new TypeError("Shared My Work: redaction would change a protocol identity");
   }
   if (fields.record !== "entry" && canonicalJson(redactJsonStrings(JSON.parse(fields.payload), config2)) !== fields.payload) {
@@ -29087,11 +29105,385 @@ function feedRequestKey(ref) {
   return canonicalJson(ref.kind === "group" ? { kind: ref.kind, key: ref.key } : ref);
 }
 
+// src/services/work-view/review-stack.ts
+import { createHash as createHash11 } from "node:crypto";
+init_CanonicalContent();
+init_shared_records();
+
+// src/ui/my-work/src/live/status-normalization.ts
+var STALE_AFTER_MS = 6 * 60 * 60 * 1e3;
+
+// src/services/work-view/automatic-review-cards.ts
+var sourceToken = (id) => hexDigest(JSON.stringify(["review-request", id])).slice(0, 30);
+function historyCardResolver(sources) {
+  const current = new Map(sources.map((source) => [sourceToken(source.id), source]));
+  return (id, at) => {
+    const parts2 = /^weekly-(a[12])([a-f0-9]{30})[a-f0-9]{32}$/.exec(id);
+    const source = parts2 && current.get(parts2[2]);
+    if (!source) return;
+    const decision = parts2[1] === "a1";
+    return {
+      id,
+      key: id,
+      historical: true,
+      requestId: source.id,
+      createdAt: at,
+      ...decision && { category: "decision" },
+      title: source.title || (decision ? "Decision" : "Deliverable"),
+      focus: source.focus,
+      focusId: focusIdFor(source.focus),
+      context: source.focus,
+      what: decision ? "This decision is no longer waiting for review." : "This link is no longer listed on the request."
+    };
+  };
+}
+
+// src/services/work-view/review-stack.ts
+var cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+var identity2 = (kind, key) => kind + "/" + key;
+var partKey2 = (id, contentId, type, n) => id + ":" + contentId + ":" + type + ":" + n;
+var stale = () => new ReviewStackError(409, "This review changed. Refresh the stack and try again.");
+var missing = () => new ReviewStackError(404, "This item is no longer in your review stack.");
+function reviewStackWinners(records2) {
+  const winners = /* @__PURE__ */ new Map();
+  for (const record2 of records2) {
+    if (!isReviewStackKind(record2.kind)) continue;
+    const imageHead = record2.valueOmitted === true && record2.kind === "stack-part" && isReviewStackImagePart(record2.key);
+    if (!imageHead && !isReviewStackValue(record2.kind, record2.key, record2.value, record2.deleted)) continue;
+    const key = identity2(record2.kind, record2.key);
+    const prior = winners.get(key);
+    if (!prior || (compareCanonicalDecimals(record2.revision, prior.revision) || cmp(record2.writer ?? "", prior.writer ?? "") || cmp(record2.batchId ?? "", prior.batchId ?? "")) > 0) {
+      winners.set(key, record2);
+    }
+  }
+  return [...winners.values()];
+}
+function indexRecords(records2) {
+  const winners = reviewStackWinners(records2);
+  const rows = new Map(winners.map((r) => [identity2(r.kind, r.key), r]));
+  const get2 = (kind, key) => {
+    const row = rows.get(identity2(kind, key));
+    return row && !row.deleted ? row.value : void 0;
+  };
+  return { winners, rows, get: get2 };
+}
+function parts(index, id, card, type) {
+  const values2 = [];
+  const count2 = type === "image" ? card.imageParts : card.excerptParts;
+  for (let n = 0; n < count2; n++) {
+    const part = index.get("stack-part", partKey2(id, card.contentId, type, n));
+    if (typeof part !== "string") return null;
+    values2.push(part);
+  }
+  return values2;
+}
+function readCard(index, id, meta3, options) {
+  const { contentId, excerptParts, imageParts: partCount, imageType, imageHash, ...fields } = meta3;
+  const card = { ...fields, id, focusId: meta3.focusId ?? focusIdFor(meta3.focus) };
+  if (excerptParts) {
+    const text6 = parts(index, id, meta3, "excerpt");
+    if (!text6) return null;
+    card.excerpt = text6.join("");
+  }
+  if (partCount && imageType && imageHash) {
+    if (options.thumbnailUrl) {
+      for (let n = 0; n < partCount; n++) {
+        const head = index.rows.get(identity2("stack-part", partKey2(id, contentId, "image", n)));
+        if (!head || head.deleted) return null;
+      }
+      card.preview = options.thumbnailUrl(id, imageHash);
+    } else {
+      const chunks = parts(index, id, meta3, "image");
+      if (!chunks) return null;
+      const encoded = chunks.join("");
+      if (hexDigest(encoded) !== imageHash || !decodeImage(imageType, encoded)) return null;
+      card.imageData = "data:" + imageType + ";base64," + encoded;
+    }
+  }
+  return card;
+}
+function discloseCard(card, id, redactText, generatedPreview = false) {
+  if (!redactText) return card;
+  const copy = {
+    ...card,
+    key: redactText(card.key) === card.key ? card.key : id,
+    focus: redactText(card.focus),
+    title: redactText(card.title),
+    what: redactText(card.what),
+    context: redactText(card.context)
+  };
+  if (card.excerpt !== void 0) copy.excerpt = redactText(card.excerpt);
+  if (card.source !== void 0 && redactText(card.source) !== card.source) delete copy.source;
+  if (!generatedPreview && card.preview !== void 0 && redactText(card.preview) !== card.preview) delete copy.preview;
+  return copy;
+}
+function emptyState() {
+  return {
+    cards: /* @__PURE__ */ new Map(),
+    reviews: /* @__PURE__ */ new Map(),
+    bookmarks: /* @__PURE__ */ new Map(),
+    followUps: /* @__PURE__ */ new Map(),
+    groups: /* @__PURE__ */ new Map(),
+    clock: 0
+  };
+}
+function groupReviewId(group, id) {
+  const hex3 = hexDigest(group + ":" + id);
+  return hex3.slice(0, 8) + "-" + hex3.slice(8, 12) + "-4" + hex3.slice(13, 16) + "-8" + hex3.slice(17, 20) + "-" + hex3.slice(20, 32);
+}
+function changeReview(state, id, incoming) {
+  const old = state.reviews.get(id);
+  if (old?.groupId) {
+    const group = state.groups.get(old.groupId);
+    if (group) group.summary.activeCount--;
+  }
+  if (incoming) state.reviews.set(id, incoming);
+  else state.reviews.delete(id);
+}
+function applyAction(state, id, input2, at, members3, groupFocusId, replay = false, reviewerId) {
+  if (input2.action !== "seen-group" && "cardId" in input2 && !state.cards.has(input2.cardId)) throw missing();
+  switch (input2.action) {
+    case "approve":
+    case "seen":
+    case "skip": {
+      if (!replay && state.cards.get(input2.cardId)?.historical) throw missing();
+      const current = state.reviews.get(input2.cardId);
+      if (input2.action === "approve" && (!reviewerId || !state.cards.get(input2.cardId)?.canApprove)) throw missing();
+      if ((current?.id ?? null) !== input2.expectedReviewId || current?.action === "approve" || current?.action === "seen" && input2.action !== "approve") throw stale();
+      changeReview(state, input2.cardId, { id, cardId: input2.cardId, action: input2.action, createdAt: at, ...reviewerId && { reviewerId } });
+      break;
+    }
+    case "undo": {
+      if (state.reviews.get(input2.cardId)?.id !== input2.reviewId) throw stale();
+      changeReview(state, input2.cardId);
+      break;
+    }
+    case "bookmark": {
+      const current = state.bookmarks.get(input2.cardId);
+      if ((current?.revision ?? 0) !== input2.revision) throw stale();
+      if (current?.saved !== input2.saved) state.bookmarks.set(input2.cardId, {
+        cardId: input2.cardId,
+        saved: input2.saved,
+        revision: input2.revision + 1
+      });
+      break;
+    }
+    case "follow-up":
+      state.followUps.set(id, { id, cardId: input2.cardId, body: input2.body, createdAt: at, closedAt: null, revision: 1 });
+      break;
+    case "set-follow-up": {
+      const note = state.followUps.get(input2.followUpId);
+      if (!note || note.cardId !== input2.cardId) throw missing();
+      if (note.revision !== input2.revision) throw stale();
+      if (note.closedAt !== null !== input2.closed) {
+        state.followUps.set(note.id, { ...note, closedAt: input2.closed ? at : null, revision: note.revision + 1 });
+      }
+      break;
+    }
+    case "seen-group": {
+      const displaced = /* @__PURE__ */ new Map();
+      const firstMatch = groupFocusId ? void 0 : members3.map((m) => state.cards.get(m.cardId)).find((card) => card && focusKey(card.focus) === focusKey(input2.focus));
+      const focusId2 = groupFocusId ?? firstMatch?.focusId ?? focusIdFor(input2.focus);
+      let label = input2.focus;
+      for (const member of members3) {
+        const card = state.cards.get(member.cardId);
+        const old = state.reviews.get(member.cardId);
+        if (!card || card.focusId !== focusId2 && !(replay && card.requestId && groupFocusId) || (old?.id ?? null) !== member.previous || isCompletedReview(old?.action)) continue;
+        if (groupFocusId && card.focusId === focusId2) label = card.focus;
+        displaced.set(card.id, old);
+        changeReview(state, card.id, { id: groupReviewId(id, card.id), cardId: card.id, groupId: id, action: "seen", createdAt: at });
+      }
+      if (replay && members3.length && members3.every((member) => !state.cards.has(member.cardId))) break;
+      state.groups.set(id, {
+        summary: { id, focus: label, focusId: focusId2, createdAt: at, count: displaced.size, activeCount: displaced.size },
+        displaced
+      });
+      break;
+    }
+    case "undo-group": {
+      const group = state.groups.get(input2.groupId);
+      if (!group) throw stale();
+      for (const [card, old] of group.displaced) {
+        if (state.reviews.get(card)?.groupId === input2.groupId) changeReview(state, card, old);
+      }
+      state.groups.delete(input2.groupId);
+      break;
+    }
+  }
+}
+function readState(index, options) {
+  const state = emptyState();
+  const events = [];
+  for (const row of index.winners) {
+    if (row.deleted) continue;
+    if (row.kind === REVIEW_STACK_CARD_KIND) {
+      const card = readCard(index, row.key, row.value, options);
+      if (card) state.cards.set(card.id, card);
+    } else if (row.kind === "stack-event") events.push({ id: row.key, value: row.value });
+  }
+  for (const card of options.automaticCards ?? []) {
+    if (index.rows.get(identity2(REVIEW_STACK_CARD_KIND, card.id))?.deleted) continue;
+    const stored = state.cards.get(card.id);
+    state.cards.set(card.id, stored ? {
+      ...stored,
+      ...card.requestId && { requestId: card.requestId },
+      ...card.localSource && { localSource: card.localSource },
+      ...card.localPreview && { localPreview: card.localPreview }
+    } : card);
+  }
+  const historyCard = historyCardResolver((options.automaticSources ?? []).filter(
+    (source) => !options.redactText || options.redactText(source.id) === source.id
+  ));
+  const historical = /* @__PURE__ */ new Set();
+  function restoreActedCard(id, at) {
+    if (state.cards.has(id) || index.rows.has(identity2(REVIEW_STACK_CARD_KIND, id))) return;
+    const card = historyCard(id, at);
+    if (card) {
+      state.cards.set(id, card);
+      historical.add(id);
+    }
+  }
+  events.sort((a, b) => a.value.order - b.value.order || cmp(a.id, b.id));
+  for (const { id, value } of events) {
+    state.clock = Math.max(state.clock, value.order);
+    const members3 = [];
+    let complete = true;
+    for (let n = 0; n < value.parts; n++) {
+      const part = index.get("stack-group-part", id + ":" + n);
+      if (!part) {
+        complete = false;
+        break;
+      }
+      members3.push(...part);
+    }
+    if (!complete) continue;
+    if ("cardId" in value.input && value.input.cardId) restoreActedCard(value.input.cardId, value.createdAt);
+    for (const member of members3) restoreActedCard(member.cardId, value.createdAt);
+    try {
+      applyAction(state, id, value.input, value.createdAt, members3, value.focusId, true, value.reviewerId);
+    } catch (error62) {
+      if (!(error62 instanceof ReviewStackError)) throw error62;
+    }
+  }
+  const noted = new Set([...state.followUps.values()].map((note) => note.cardId));
+  for (const id of historical) {
+    if (!state.reviews.has(id) && !state.bookmarks.get(id)?.saved && !noted.has(id)) state.cards.delete(id);
+  }
+  return state;
+}
+function renderReviewStack(records2, options = {}) {
+  const index = indexRecords(records2);
+  const state = readState(index, options);
+  const revision2 = createHash11("sha256");
+  for (const row of [...index.winners].sort((a, b) => cmp(a.kind, b.kind) || cmp(a.key, b.key))) {
+    revision2.update(canonicalJson([row.kind, row.key, row.hash, row.revision, row.valueHash ?? row.hash]));
+  }
+  const newest = (a, b) => b.createdAt - a.createdAt || cmp(a.id, b.id);
+  const cards = [...state.cards.values()].sort(newest).map((card) => {
+    const meta3 = index.get(REVIEW_STACK_CARD_KIND, card.id);
+    const disclosed = discloseCard(card, card.id, options.redactText, !!options.thumbnailUrl && !!meta3?.imageParts);
+    if (options.redactText) {
+      for (const field of ["requestId", "localSource", "localPreview"]) {
+        const value = disclosed[field];
+        if (value && options.redactText(value) !== value) delete disclosed[field];
+      }
+    }
+    return disclosed;
+  });
+  const followUps = [...state.followUps.values()].sort(newest).map((note) => options.redactText ? { ...note, body: options.redactText(note.body) } : note);
+  const groups = [...state.groups.values()].map((g) => g.summary).sort(newest).map((group) => options.redactText ? { ...group, focus: options.redactText(group.focus) } : group);
+  for (const { imageData, preview, ...metadata2 } of cards) {
+    const manifest = index.get(REVIEW_STACK_CARD_KIND, metadata2.id);
+    const authoredPreview = manifest?.imageParts ? manifest.preview : preview;
+    if (authoredPreview !== void 0 && (!options.redactText || options.redactText(authoredPreview) === authoredPreview)) {
+      revision2.update(canonicalJson(authoredPreview));
+    }
+    revision2.update(canonicalJson(metadata2));
+  }
+  for (const note of followUps) revision2.update(canonicalJson([note.id, note.body]));
+  for (const group of groups) revision2.update(canonicalJson([group.id, group.focus]));
+  return {
+    revision: revision2.digest("hex"),
+    cards,
+    reviews: [...state.reviews.values()].sort(newest),
+    bookmarks: [...state.bookmarks.values()].sort((a, b) => cmp(a.cardId, b.cardId)),
+    followUps,
+    groups
+  };
+}
+var PAGE_BYTES = 512 * 1024;
+
+// src/services/work-view/delivery-review-card.ts
+function deliveryReviewCard(asset3) {
+  const fact = asset3.inspection;
+  const key = "auto-file:" + asset3.id + (fact ? ":" + fact.requestRevision + ":" + fact.requestHash : "");
+  const focus2 = asset3.scopes.projectIds[0] ?? "My Work";
+  return {
+    id: cardId(key),
+    key,
+    title: asset3.title,
+    focus: focus2,
+    focusId: focusIdFor(focus2),
+    what: "A verified viewing copy is ready for review.",
+    context: "Captured during this request.",
+    createdAt: asset3.eventAt,
+    ...fact && { canApprove: true, findings: fact.findings }
+  };
+}
+function deliveryReviewer(db, asset3) {
+  const card = deliveryReviewCard(asset3);
+  if (db.query("SELECT 1 FROM work_feed_heads WHERE kind='stack-card' AND key=?").get(card.id)) return;
+  const rows = db.query(`
+    WITH groups(id) AS MATERIALIZED (
+      SELECT DISTINCT substr(key,1,36) FROM work_feed_review_cards WHERE target=? AND kind='stack-group-part'
+    ), related(kind,key) AS (
+      SELECT kind,key FROM work_feed_review_cards WHERE target=? AND kind='stack-event'
+      UNION SELECT 'stack-event',id FROM groups
+      UNION SELECT r.kind,r.key FROM groups g JOIN work_feed_review_cards r ON r.target=g.id AND r.kind='stack-event'
+      UNION SELECT h.kind,h.key FROM groups g JOIN work_feed_heads h ON h.kind='stack-group-part'
+        AND h.key>=g.id||':' AND h.key<g.id||';'
+    )
+    SELECT h.kind,h.key,e.fields FROM related r JOIN work_feed_heads h ON h.kind=r.kind AND h.key=r.key
+      JOIN work_state_entries e ON e.id=h.source_id WHERE h.deleted=0`).all(card.id, card.id);
+  const records2 = rows.map((row) => {
+    const { payload, revision: revision2, hash: hash3 } = JSON.parse(row.fields);
+    return { kind: row.kind, key: row.key, value: JSON.parse(payload), hash: hash3, revision: revision2, deleted: false };
+  });
+  return renderReviewStack(records2, { automaticCards: [card] }).reviews.find((r) => r.cardId === card.id && r.action === "approve")?.reviewerId;
+}
+
 // src/services/work-view/feed-index-projector.ts
 var indexedKind = (kind) => isWorkFeedKind(kind) || indexedOtherKinds.includes(kind);
+function markReviewTargets(db, kind, key) {
+  db.query(`INSERT OR IGNORE INTO temp.work_feed_changed_reviews SELECT target FROM work_feed_review_cards
+    WHERE kind=? AND key=?`).run(kind, key);
+  db.query("INSERT OR IGNORE INTO temp.work_feed_changed_reviews VALUES(?)").run(kind === "stack-group-part" ? key.split(":")[0] : key);
+}
+function refreshDeliveryReviews(db) {
+  db.exec(`INSERT OR IGNORE INTO temp.work_feed_changed_reviews
+    SELECT p.target FROM temp.work_feed_changed_reviews g JOIN work_feed_review_cards p
+    ON p.kind='stack-group-part' AND p.key>=g.target||':' AND p.key<g.target||';'`);
+  const assets = db.prepare(`SELECT d.asset,json_extract(e.fields,'$.payload') AS payload
+    FROM temp.work_feed_changed_reviews t CROSS JOIN work_feed_delivery_reviews d ON d.card=t.target
+    JOIN work_feed_heads h ON h.kind='feed-asset' AND h.key=d.asset JOIN work_state_entries e ON e.id=h.source_id`);
+  const update = db.query("UPDATE work_feed_delivery_reviews SET reviewer=? WHERE asset=?");
+  try {
+    for (const row of assets.iterate()) update.run(deliveryReviewer(db, JSON.parse(row.payload)) ?? null, row.asset);
+  } finally {
+    assets.finalize();
+  }
+  db.exec("DELETE FROM temp.work_feed_changed_reviews");
+}
 function rebuildHead(db, kind, key) {
-  if (kind === "stack-event" || kind === "stack-group-part") db.query("DELETE FROM work_feed_review_cards WHERE kind=? AND key=?").run(kind, key);
-  if (kind === "feed-asset") db.query("DELETE FROM work_feed_asset_turns WHERE key=?").run(key);
+  if (kind === "stack-event" || kind === "stack-group-part") {
+    markReviewTargets(db, kind, key);
+    db.query("DELETE FROM work_feed_review_cards WHERE kind=? AND key=?").run(kind, key);
+  }
+  if (kind === "stack-card") db.query("INSERT OR IGNORE INTO temp.work_feed_changed_reviews VALUES(?)").run(key);
+  if (kind === "feed-asset") {
+    db.query("DELETE FROM work_feed_delivery_reviews WHERE asset=?").run(key);
+    db.query("DELETE FROM work_feed_asset_turns WHERE key=?").run(key);
+  }
   if (kind === "group") db.query("DELETE FROM work_feed_group_members WHERE key=?").run(key);
   if (kind === "feed-entry") db.query("DELETE FROM work_feed_requests WHERE key=?").run(key);
   db.query("DELETE FROM work_feed_scopes WHERE kind=? AND key=?").run(kind, key);
@@ -29106,8 +29498,14 @@ function rebuildHead(db, kind, key) {
     const refs2 = kind === "stack-event" ? [value.input.cardId ?? value.input.groupId] : value.map((m) => m.cardId);
     const insert = db.query("INSERT OR IGNORE INTO work_feed_review_cards(kind,key,target) VALUES(?,?,?)");
     for (const ref of refs2) if (ref) insert.run(kind, key, ref);
+    markReviewTargets(db, kind, key);
   }
   if (kind === "feed-asset" && !deleted) {
+    if (value.inspection) {
+      const card = deliveryReviewCard(value);
+      db.query("INSERT INTO work_feed_delivery_reviews(asset,card) VALUES(?,?)").run(key, card.id);
+      db.query("INSERT OR IGNORE INTO temp.work_feed_changed_reviews VALUES(?)").run(card.id);
+    }
     const insert = db.query("INSERT INTO work_feed_asset_turns(key,request,slot,event_at,name_digest) VALUES(?,?,?,?,?)");
     for (const ref of value.provenance) if (ref.kind === "prompt") insert.run(key, feedRequestKey(ref), value.outputSlot, value.eventAt, deliveryNameHash(value.title));
   }
@@ -29116,7 +29514,11 @@ function rebuildHead(db, kind, key) {
     for (const member of value.members) insert.run(key, member);
   }
   if (kind === "feed-entry" && !deleted) {
-    db.query("INSERT INTO work_feed_requests(key,request,purpose,event_at,attention) VALUES(?,?,?,?,?)").run(key, feedRequestKey(value.request), value.purpose, value.createdAt, value.ownerAction ? 1 : 0);
+    const entry2 = value;
+    const action = entry2.ownerAction;
+    const asset3 = action?.evidence.find((ref) => ref.kind === "asset")?.key;
+    const approvalAsset = entry2.deliveryFacts?.some((f) => f.assetId === asset3) ? asset3 : null;
+    db.query("INSERT INTO work_feed_requests(key,request,purpose,event_at,attention,approval_asset,approval_by) VALUES(?,?,?,?,?,?,?)").run(key, feedRequestKey(entry2.request), entry2.purpose, entry2.createdAt, action ? 1 : 0, approvalAsset ?? null, action?.approvalBy ?? null);
   }
   db.query(`INSERT INTO work_feed_heads(kind,key,writer,revision,source_id,deleted,event_at,owner,asset_type)
     VALUES(?,?,?,?,?,?,?,?,?)`).run(
@@ -29170,6 +29572,7 @@ function projectBatch(db, deviceId, { writer, batch }) {
 function flushFeedIndex(db, deviceId) {
   if (!db.query("SELECT 1 FROM work_feed_dirty LIMIT 1").get()) return;
   db.exec("CREATE TEMP TABLE IF NOT EXISTS work_feed_changed(kind TEXT,key TEXT,PRIMARY KEY(kind,key)) WITHOUT ROWID");
+  db.exec("CREATE TEMP TABLE IF NOT EXISTS work_feed_changed_reviews(target TEXT PRIMARY KEY) WITHOUT ROWID");
   const dirty = db.query("SELECT writer,batch FROM work_feed_dirty LIMIT 64");
   const remove = db.query("DELETE FROM work_feed_dirty WHERE writer=? AND batch=?");
   let batches;
@@ -29187,6 +29590,7 @@ function flushFeedIndex(db, deviceId) {
       db.query("DELETE FROM temp.work_feed_changed WHERE kind=? AND key=?").run(kind, key);
     }
   }
+  refreshDeliveryReviews(db);
 }
 function flushInstalledFeedIndex(db, deviceId) {
   if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='work_feed_dirty'").get()) {
@@ -29459,12 +29863,12 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
     for (const entry2 of entries) {
       if (context.reviewStack === "exclude" && isReviewStackKind(entry2.kind)) continue;
       if (context.excludeFeed && isWorkFeedKind(entry2.kind)) continue;
-      const identity2 = sharedRecordKey(entry2.kind, entry2.key);
-      if (!candidates.has(identity2)) candidates.set(identity2, []);
-      candidates.get(identity2).push(entry2);
+      const identity3 = sharedRecordKey(entry2.kind, entry2.key);
+      if (!candidates.has(identity3)) candidates.set(identity3, []);
+      candidates.get(identity3).push(entry2);
     }
   }
-  for (const [identity2, entries] of [...candidates].sort(([a], [b]) => compareText(a, b))) {
+  for (const [identity3, entries] of [...candidates].sort(([a], [b]) => compareText(a, b))) {
     entries.sort((a, b) => compareCanonicalDecimals(a.revision, b.revision) || compareText(a.writer, b.writer) || compareText(a.batch, b.batch));
     const latest = entries.at(-1);
     const sameRevision = entries.filter((entry2) => entry2.revision === latest.revision);
@@ -29499,10 +29903,10 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
       };
     };
     const currentHeads = sameRevision.map(recordOf);
-    heads.set(identity2, currentHeads);
+    heads.set(identity3, currentHeads);
     if (history && latest.kind === "group") {
       const earlier = entries.slice(0, -currentHeads.length).map(recordOf);
-      history.set(identity2, earlier.concat(currentHeads.map((head) => ({ ...head }))));
+      history.set(identity3, earlier.concat(currentHeads.map((head) => ({ ...head }))));
     }
     if (new Set(sameRevision.map((entry2) => entry2.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
@@ -29512,7 +29916,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         writers: [...new Set(sameRevision.map((entry2) => entry2.writer))].sort()
       });
     }
-    records2.set(identity2, { ...currentHeads.at(-1) });
+    records2.set(identity3, { ...currentHeads.at(-1) });
   }
   diagnostics.conflicts.sort((a, b) => compareText(sharedRecordKey(a.kind, a.key), sharedRecordKey(b.kind, b.key)));
   const revision2 = sha256Base64Url(canonicalJson([...records2].sort(([a], [b]) => compareText(a, b)).map(([key, record2]) => [
@@ -29599,7 +30003,7 @@ function createSharedRecordReader(db, options) {
   sharedRecordReaders.set(reader, reads);
   return reader;
 }
-function publishSharedRecords(db, { deviceId, project: project2, updates, now = Date.now(), validateValue, reader, readState }) {
+function publishSharedRecords(db, { deviceId, project: project2, updates, now = Date.now(), validateValue, reader, readState: readState2 }) {
   sharedWriter(deviceId);
   if (reader !== void 0) {
     const reads = sharedRecordReaders.get(reader);
@@ -29613,17 +30017,17 @@ function publishSharedRecords(db, { deviceId, project: project2, updates, now = 
       throw new TypeError("Shared My Work: the reader excludes review stack updates");
     }
   }
-  if (readState !== void 0) {
+  if (readState2 !== void 0) {
     const reads = reader === void 0 ? null : sharedRecordReaders.get(reader);
     const last = reads?.lastInTransaction;
-    if (!last || !db.inTransaction || readState !== last.state || writeMark(db) !== last.mark) throw new TypeError("Shared My Work: readState must be what this reader returned in the open transaction, with nothing written since");
+    if (!last || !db.inTransaction || readState2 !== last.state || writeMark(db) !== last.mark) throw new TypeError("Shared My Work: readState must be what this reader returned in the open transaction, with nothing written since");
     reads.lastInTransaction = null;
   }
   if (typeof project2 !== "string" || !project2.trim() || project2.length > 1024) throw new TypeError("Shared My Work: invalid project");
   if (!Array.isArray(updates) || updates.length > SHARED_WORK_MAX_UPDATES) throw new RangeError("Shared My Work: too many updates");
   if (!Number.isSafeInteger(now) || now < 0 || !Number.isFinite(new Date(now).getTime())) throw new TypeError("Shared My Work: invalid timestamp");
   return db.transaction(() => {
-    const state = readState ?? indexedFeedWriteState(db, deviceId, updates, validateValue) ?? (reader ? reader() : readSharedRecords(db, {
+    const state = readState2 ?? indexedFeedWriteState(db, deviceId, updates, validateValue) ?? (reader ? reader() : readSharedRecords(db, {
       deviceId,
       validateValue,
       reviewStack: "metadata",
@@ -29632,10 +30036,10 @@ function publishSharedRecords(db, { deviceId, project: project2, updates, now = 
     const batchId = randomUUID2();
     const entries = [], seen2 = /* @__PURE__ */ new Set();
     for (const update of updates) {
-      const identity2 = sharedIdentity(update.kind, update.key);
-      if (seen2.has(identity2)) throw new TypeError("Shared My Work: duplicate update");
-      seen2.add(identity2);
-      const previous = state.records.get(identity2);
+      const identity3 = sharedIdentity(update.kind, update.key);
+      if (seen2.has(identity3)) throw new TypeError("Shared My Work: duplicate update");
+      seen2.add(identity3);
+      const previous = state.records.get(identity3);
       if (Object.hasOwn(update, "expectedHash") && update.expectedHash !== (previous?.hash ?? null)) throw new Error("Shared My Work: changed since read");
       const deleted = update.deleted === true;
       const value = deleted ? null : redactSharedValue(update.value);
@@ -29646,7 +30050,7 @@ function publishSharedRecords(db, { deviceId, project: project2, updates, now = 
         revision2 = value.seenRevision;
         if (previous && compareCanonicalDecimals(revision2, previous.revision) <= 0) continue;
       }
-      const conflicted = state.diagnostics.conflicts.some((conflict) => sharedRecordKey(conflict.kind, conflict.key) === identity2);
+      const conflicted = state.diagnostics.conflicts.some((conflict) => sharedRecordKey(conflict.kind, conflict.key) === identity3);
       if (!conflicted && (previous?.valueHash ?? previous?.hash) === sharedValueHash(update.kind, update.key, value, deleted)) continue;
       if (!previous && deleted) continue;
       if (conflicted && !Object.hasOwn(update, "expectedHash")) throw new Error("Shared My Work: unresolved conflict requires expectedHash");
@@ -29689,7 +30093,7 @@ function isTransientSqliteBusy(error62) {
 }
 
 // src/services/work-view/shared-ledger-adapter.mjs
-var digest3 = (value) => createHash11("sha256").update(canonicalJson(value ?? null)).digest("hex");
+var digest3 = (value) => createHash12("sha256").update(canonicalJson(value ?? null)).digest("hex");
 var MAX_FILE_BYTES = 8 * 1024 * 1024;
 var transientFileCodes = /* @__PURE__ */ new Set(["ENOSPC", "EDQUOT", "EBUSY", "EAGAIN", "EINTR", "EMFILE", "ENFILE"]);
 function isTransientFileFailure(error62) {
@@ -29713,7 +30117,7 @@ function observedFileHash(path4) {
     return digest3(load(path4));
   } catch (error62) {
     if (!(error62 instanceof SyntaxError)) throw error62;
-    return `unparsed:${createHash11("sha256").update(readFileSync11(path4)).digest("hex")}`;
+    return `unparsed:${createHash12("sha256").update(readFileSync11(path4)).digest("hex")}`;
   }
 }
 function writeTemporary(path4, value) {
@@ -30389,15 +30793,15 @@ function ensureLocalDeviceIdentity(db, settingsPath, configuredId = "") {
     if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_work_view_identity'").get()) return null;
     const pinned = pinnedIdentity(db);
     if (!pinned) return null;
-    const { settingsId, identity: identity2 } = recordedIdentities(db, settingsPath, configuredId, pinned);
-    return settingsId === pinned && identity2 === pinned ? pinned : null;
+    const { settingsId, identity: identity3 } = recordedIdentities(db, settingsPath, configuredId, pinned);
+    return settingsId === pinned && identity3 === pinned ? pinned : null;
   })();
   if (confirmed) return confirmed;
   return db.transaction(() => {
     db.exec("CREATE TABLE IF NOT EXISTS local_work_view_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL)");
     const pinned = pinnedIdentity(db);
-    const { settingsId, identity: identity2 } = recordedIdentities(db, settingsPath, configuredId, pinned);
-    const deviceId = identity2 ?? randomUUID4();
+    const { settingsId, identity: identity3 } = recordedIdentities(db, settingsPath, configuredId, pinned);
+    const deviceId = identity3 ?? randomUUID4();
     if (settingsId !== deviceId) {
       const result = updateSettingsDocument(settingsPath, { CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: deviceId }, SettingsDefaultsManager.getAllDefaults());
       if (result.status === "refused") {

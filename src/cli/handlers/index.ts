@@ -6,7 +6,7 @@ import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { isWorkerUnavailableError } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { noteSubagentStart } from '../library-request.js';
-import { captureCompletedToolOutput, captureOfferedLibraryFiles } from '../deliverables-capture.js';
+import { captureDeliverables, captureCompletedToolOutput, captureOfferedLibraryFiles } from '../deliverables-capture.js';
 import { contextHandler } from './context.js';
 import { savedRulesForFiles, sessionInitHandler } from './session-init.js';
 import { hasInjected, markInjected } from '../../shared/kimi-context-gate.js';
@@ -186,6 +186,10 @@ export const sessionInitWithAntigravityTurnsHandler: EventHandler = {
 
 const handlers: Record<EventType, EventHandler> = {
   'library-output': { async execute(input) {
+    if (input.platform === 'kiro' && input.hookEventName === 'Stop') {
+      await captureDeliverables(input);
+      return { continue:true, suppressOutput:true, exitCode:HOOK_EXIT_CODES.SUCCESS };
+    }
     if (!Number.isSafeInteger(input.requestStartedAtEpoch) || (input.requestStartedAtEpoch ?? 0) <= 0) {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }

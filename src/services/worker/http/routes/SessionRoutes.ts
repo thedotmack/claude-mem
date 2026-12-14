@@ -5,6 +5,9 @@ import { ingestObservation, ingestSummarize, ingestSessionEnd, logDeletedSession
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isLocalhost, hasLoopbackHostHeader, hasForwardedClientHeaders } from '../../../../server/middleware/request-auth-helpers.js';
+import { requestTextHash } from '../../../work-view/delivery-criteria.js';
+import { privateInspectionText } from '../../../work-view/inspection-privacy.js';
+import { trustedLibraryBinding } from './LibraryMediaRoutes.js';
 import { plausibleLiveOwnerPrompt } from '../../../work-view/live-feed-owner-prompt.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
@@ -956,7 +959,8 @@ export class SessionRoutes extends BaseRouteHandler {
     // return, so its first observation/summary bills the same login. A session
     // that already exists (retry, duplicate) is updated on the live object.
     // With the opt-in off the marker is dropped here, as ingest drops it.
-    const observerClaudeConfigDir = observerUsesSessionAccount(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))
+    const workerSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const observerClaudeConfigDir = observerUsesSessionAccount(workerSettings)
       ? normalizeSessionObserverConfigDir(SessionRoutes.observerClaudeConfigDirFromBody(req.body))
       : undefined;
 
@@ -1250,6 +1254,21 @@ export class SessionRoutes extends BaseRouteHandler {
         contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, requestStartedAtEpoch,
         telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID, liveOwnerInput,
       );
+    }
+
+    // A trusted live submit may authorize inspection of its own delivered version.
+    // This receipt carries no owner-direction or reader privileges.
+    if (req.body.inspectionRequest === true && typeof req.body.inspectionBinding === 'string' &&
+        /^[a-f0-9]{64}$/.test(req.body.inspectionBinding) && requestStartedAtEpoch &&
+        Math.abs(Date.now()-requestStartedAtEpoch) < 60_000 && ['windsurf','kiro','atomcode'].includes(platformSource) &&
+        (platformSource !== 'windsurf' || /^hook-turn:[a-f0-9]{64}$/.test(nativePromptId ?? '')) &&
+        !telemetryAttribution.agentId && !telemetryAttribution.agentType &&
+        workerSettings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && workerSettings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' &&
+        plausibleLiveOwnerPrompt(cleanedPrompt) && typeof rawPrompt === 'string' && rawPrompt.trim() === cleanedPrompt
+        && !privateInspectionText([rawPrompt])) {
+      const binding=trustedLibraryBinding(req,workerSettings.CLAUDE_MEM_WORKER_INGEST_TOKEN,req.body.inspectionBinding);
+      if (binding) store.db.query('INSERT OR IGNORE INTO library_inspection_requests(prompt_id,binding,request_hash) VALUES (?,?,?)')
+        .run(savedUserPromptId,requestTextHash(binding),requestTextHash(cleanedPrompt));
     }
 
     recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);

@@ -6,7 +6,6 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { syncablePromptSql, workspaceAccountSql } from '../prompt-import/transcript-origin.mjs';
 import { readEvidence } from './agent-view.mjs';
 import { getFeedRecord, getIndexedEvidenceHead, getPinnedEvidence, type FeedIndexKind, type FeedIndexOptions, type FeedIndexRecord } from './feed-index.js';
-import { deliveryReviewer } from './delivery-review-card.js';
 import { hasNewerDelivery } from '../sqlite/feed-index-schema.js';
 import { inspectionDigest, requestTextHash } from './delivery-criteria.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
@@ -117,16 +116,9 @@ export class WorkFeedReader {
       if (record.kind==='feed-entry' && record.value.deliveryFacts?.some(f=>{
         const asset=this.get('feed-asset',f.assetId);
         if (asset?.kind!=='feed-asset' || !asset.value.inspection || inspectionDigest(asset.value.inspection)!==f.digest) return true;
-        return hasNewerDelivery(this.db,canonicalJson(asset.value.inspection.request),asset.value);
+        const inspectedRequest = canonicalJson(asset.value.inspection.request);
+        return inspectedRequest !== canonicalJson(record.value.request) || hasNewerDelivery(this.db,inspectedRequest,asset.value);
       })) return false;
-      if (record.kind==='feed-entry' && record.value.deliveryFacts && record.value.ownerAction?.approvalBy) {
-        const action=record.value.ownerAction;
-        const target=action.evidence.find(ref=>ref.kind==='asset');
-        const asset=target && this.get('feed-asset',target.key);
-        if (asset?.kind==='feed-asset' && asset.value.inspection) {
-          if (deliveryReviewer(this.db,asset.value)===action.approvalBy) delete record.value.ownerAction;
-        }
-      }
       if (!currentDisclosure(record.value) || record.value.scopes.projectIds.some(p => this.excluded(p))) return false;
       if (record.kind === 'feed-asset' && !this.assetSourceAllowed(record)) return false;
       if (record.kind === 'feed-entry' && record.value.definitionGrants?.some(grant => {

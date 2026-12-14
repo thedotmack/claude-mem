@@ -1,21 +1,51 @@
 import type { Database } from 'bun:sqlite';
-import { isWorkFeedKind, type FeedScopes } from '../../shared/work-feed.js';
+import { isWorkFeedKind, type FeedAsset, type FeedEntry, type FeedScopes } from '../../shared/work-feed.js';
 import { indexedOtherKinds, deliveryNameHash, batchPart, feedBatchLists, indexedKindsSql } from '../sqlite/feed-index-schema.js';
 import { isSharedProjectionValue } from './shared-projection.mjs';
 import { sharedRecordKey, sharedValueHash, sharedKindResolvesConflict, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, SHARED_WORK_MAX_ROW_BYTES } from './shared-records.mjs';
 import { readSharedRecords, type SharedWorkRow } from './shared-record-store.mjs';
 import { feedRequestKey } from './feed-index-query.js';
+import { deliveryReviewCard, deliveryReviewer } from './delivery-review-card.js';
 
 const indexedKind = (kind: string) => isWorkFeedKind(kind) || indexedOtherKinds.includes(kind);
 interface Identity { kind: string; key: string }
 interface BatchId { writer: string; batch: string }
 type Candidate = BatchId & Identity & { revision: string; source_id: number; fields: string };
 
+// A part can invalidate a sibling's approval by making their group incomplete.
+// Keep old and new targets until every changed head in this transaction is current.
+function markReviewTargets(db:Database,kind:string,key:string):void {
+  db.query(`INSERT OR IGNORE INTO temp.work_feed_changed_reviews SELECT target FROM work_feed_review_cards
+    WHERE kind=? AND key=?`).run(kind,key);
+  db.query('INSERT OR IGNORE INTO temp.work_feed_changed_reviews VALUES(?)').run(kind==='stack-group-part' ? key.split(':')[0] : key);
+}
+
+function refreshDeliveryReviews(db:Database):void {
+  db.exec(`INSERT OR IGNORE INTO temp.work_feed_changed_reviews
+    SELECT p.target FROM temp.work_feed_changed_reviews g JOIN work_feed_review_cards p
+    ON p.kind='stack-group-part' AND p.key>=g.target||':' AND p.key<g.target||';'`);
+  const assets=db.prepare<{asset:string;payload:string},[]>(`SELECT d.asset,json_extract(e.fields,'$.payload') AS payload
+    FROM temp.work_feed_changed_reviews t CROSS JOIN work_feed_delivery_reviews d ON d.card=t.target
+    JOIN work_feed_heads h ON h.kind='feed-asset' AND h.key=d.asset JOIN work_state_entries e ON e.id=h.source_id`);
+  const update=db.query('UPDATE work_feed_delivery_reviews SET reviewer=? WHERE asset=?');
+  try {
+    for (const row of assets.iterate()) update.run(deliveryReviewer(db,JSON.parse(row.payload) as FeedAsset) ?? null,row.asset);
+  } finally { assets.finalize(); }
+  db.exec('DELETE FROM temp.work_feed_changed_reviews');
+}
+
 // The only persistent payload is the original work_state entry. These tables
 // keep validated pointers and search keys, so erasure never leaves a prose copy.
 function rebuildHead(db: Database, kind: string, key: string): void {
-  if (kind==='stack-event' || kind==='stack-group-part') db.query('DELETE FROM work_feed_review_cards WHERE kind=? AND key=?').run(kind,key);
-  if (kind==='feed-asset') db.query('DELETE FROM work_feed_asset_turns WHERE key=?').run(key);
+  if (kind==='stack-event' || kind==='stack-group-part') {
+    markReviewTargets(db,kind,key);
+    db.query('DELETE FROM work_feed_review_cards WHERE kind=? AND key=?').run(kind,key);
+  }
+  if (kind==='stack-card') db.query('INSERT OR IGNORE INTO temp.work_feed_changed_reviews VALUES(?)').run(key);
+  if (kind==='feed-asset') {
+    db.query('DELETE FROM work_feed_delivery_reviews WHERE asset=?').run(key);
+    db.query('DELETE FROM work_feed_asset_turns WHERE key=?').run(key);
+  }
   if (kind === 'group') db.query('DELETE FROM work_feed_group_members WHERE key=?').run(key);
   if (kind === 'feed-entry') db.query('DELETE FROM work_feed_requests WHERE key=?').run(key);
   db.query('DELETE FROM work_feed_scopes WHERE kind=? AND key=?').run(kind,key);
@@ -30,8 +60,14 @@ function rebuildHead(db: Database, kind: string, key: string): void {
     const refs=kind==='stack-event' ? [value.input.cardId ?? value.input.groupId] : value.map((m:{cardId:string})=>m.cardId);
     const insert=db.query('INSERT OR IGNORE INTO work_feed_review_cards(kind,key,target) VALUES(?,?,?)');
     for (const ref of refs) if (ref) insert.run(kind,key,ref);
+    markReviewTargets(db,kind,key);
   }
   if (kind==='feed-asset' && !deleted) {
+    if (value.inspection) {
+      const card=deliveryReviewCard(value);
+      db.query('INSERT INTO work_feed_delivery_reviews(asset,card) VALUES(?,?)').run(key,card.id);
+      db.query('INSERT OR IGNORE INTO temp.work_feed_changed_reviews VALUES(?)').run(card.id);
+    }
     const insert=db.query('INSERT INTO work_feed_asset_turns(key,request,slot,event_at,name_digest) VALUES(?,?,?,?,?)');
     for (const ref of value.provenance) if (ref.kind==='prompt') insert.run(key,feedRequestKey(ref),value.outputSlot,value.eventAt,deliveryNameHash(value.title));
   }
@@ -40,8 +76,12 @@ function rebuildHead(db: Database, kind: string, key: string): void {
     for (const member of value.members) insert.run(key,member);
   }
   if (kind === 'feed-entry' && !deleted) {
-    db.query('INSERT INTO work_feed_requests(key,request,purpose,event_at,attention) VALUES(?,?,?,?,?)')
-      .run(key,feedRequestKey(value.request),value.purpose,value.createdAt,value.ownerAction ? 1 : 0);
+    const entry:FeedEntry=value;
+    const action=entry.ownerAction;
+    const asset=action?.evidence.find(ref=>ref.kind==='asset')?.key;
+    const approvalAsset=entry.deliveryFacts?.some(f=>f.assetId===asset) ? asset : null;
+    db.query('INSERT INTO work_feed_requests(key,request,purpose,event_at,attention,approval_asset,approval_by) VALUES(?,?,?,?,?,?,?)')
+      .run(key,feedRequestKey(entry.request),entry.purpose,entry.createdAt,action ? 1 : 0,approvalAsset ?? null,action?.approvalBy ?? null);
   }
   db.query(`INSERT INTO work_feed_heads(kind,key,writer,revision,source_id,deleted,event_at,owner,asset_type)
     VALUES(?,?,?,?,?,?,?,?,?)`).run(kind,key,winner.writer,winner.revision,winner.source_id,+deleted,
@@ -97,6 +137,7 @@ function projectBatch(db: Database, deviceId: string, { writer, batch }: BatchId
 export function flushFeedIndex(db: Database, deviceId: string): void {
   if (!db.query('SELECT 1 FROM work_feed_dirty LIMIT 1').get()) return;
   db.exec('CREATE TEMP TABLE IF NOT EXISTS work_feed_changed(kind TEXT,key TEXT,PRIMARY KEY(kind,key)) WITHOUT ROWID');
+  db.exec('CREATE TEMP TABLE IF NOT EXISTS work_feed_changed_reviews(target TEXT PRIMARY KEY) WITHOUT ROWID');
   const dirty = db.query('SELECT writer,batch FROM work_feed_dirty LIMIT 64');
   const remove = db.query('DELETE FROM work_feed_dirty WHERE writer=? AND batch=?');
   let batches: BatchId[];
@@ -114,6 +155,7 @@ export function flushFeedIndex(db: Database, deviceId: string): void {
       db.query('DELETE FROM temp.work_feed_changed WHERE kind=? AND key=?').run(kind,key);
     }
   }
+  refreshDeliveryReviews(db);
 }
 
 /** Shared-record helpers also run against older/minimal fixtures. They can

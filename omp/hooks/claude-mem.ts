@@ -44,7 +44,7 @@
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, resolve, win32 } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
@@ -438,7 +438,7 @@ function libraryBridge(): LibraryBridge | undefined {
 }
 
 interface OmpSession {
-  library?: { id: string; cwd: string; requestStartedAtEpoch?: number; bridge?: LibraryBridge; calls?: LibraryCalls };
+  library?: { id: string; cwd: string; requestStartedAtEpoch?: number; serverLibraryGrant?:{at:number;receiver:string;proof:string}; bridge?: LibraryBridge; calls?: LibraryCalls };
   id: string;
   // Server-assigned UUID from POST /v1/sessions/start (server runtime only).
   serverSessionId?: string;
@@ -587,6 +587,7 @@ async function request(rt: RuntimeTarget, path: string, init: RequestInit = {}):
   }
   const r = await fetch(`${rt.baseUrl}${path}`, {
     ...init,
+    ...(rt.mode === 'server' && path === '/v1/sessions/start' && {redirect:'error'}),
     headers,
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
@@ -650,7 +651,7 @@ async function recordPrompt(
         contentSessionId: target.id,
         platformSource: "omp",
         turnStartedAtEpoch: telemetryPromptEpochMs,
-        ...(turn && {bindLibraryRequest: true}),
+        ...(turn && {bindLibraryRequest: true,nativePromptId:'hook-turn:'+createHash('sha256').update(turn.id).digest('hex')}),
       };
       const cleanPrompt = stripPrivateBlocks(prompt).trim();
       if (!cleanPrompt) {
@@ -670,7 +671,8 @@ async function recordPrompt(
       target.serverStartAttempted = true;
       target.runtime = rt;
       const r = await postJson(rt, "/v1/sessions/start", { ...boundary, metadata });
-      const reply = (await r.json()) as { session?: { id?: unknown }; requestStartedAtEpoch?: number } | null;
+      const reply = (await r.json()) as { session?: { id?: unknown; projectId?:string;contentSessionId?:string;platformSource?:string };
+        requestStartedAtEpoch?: number; submittedAtEpoch?:number; nativePromptId?:string; serverRequestProof?:string } | null;
       onOk();
       target.runtime = rt;
       if (typeof reply?.session?.id === "string" && reply.session.id) {
@@ -695,8 +697,13 @@ async function recordPrompt(
       };
       if (target.serverSessionId) promptEvent.serverSessionId = target.serverSessionId;
       await postJson(rt, "/v1/events?generate=false", promptEvent);
-      if (turn && reply?.requestStartedAtEpoch === telemetryPromptEpochMs && reply.session?.id) {
+      if (turn && reply?.requestStartedAtEpoch === telemetryPromptEpochMs && reply.submittedAtEpoch === telemetryPromptEpochMs &&
+          reply.nativePromptId === boundary.nativePromptId && reply.session?.id && reply.session.projectId === rt.projectId &&
+          reply.session.contentSessionId === target.id && reply.session.platformSource === 'omp' && typeof reply.serverRequestProof === 'string' &&
+          /^[a-f0-9]{64}$/.test(reply.serverRequestProof)) {
         turn.requestStartedAtEpoch = telemetryPromptEpochMs;
+        const receiver = 'native-server:'+createHmac('sha256',rt.apiKey).update(JSON.stringify([rt.baseUrl,rt.projectId,'native'])).digest('hex');
+        turn.serverLibraryGrant = {at:telemetryPromptEpochMs, receiver, proof:reply.serverRequestProof};
       }
       onOk();
       return true;
@@ -921,7 +928,8 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
         if (rt.mode === "worker" && ((rt.url && rt.url !== rt.baseUrl) || (rt.transport === "http" && !rt.ingestToken))) return;
         if (rt.mode === "server" ? serverExcludes(rt, turn.cwd) || serverSkipsTool(rt, toolName, nativeToolName) : !target.rulesAllowed) return;
         return turn.bridge!.captureNativeLibraryOutput({ sessionId: target.id, cwd: turn.cwd, platform: "omp",
-          turnId: turn.id, requestStartedAtEpoch: turn.requestStartedAtEpoch, toolUseId: event.toolCallId, toolName, nativeToolName, toolInput: event.input,
+          turnId: turn.id, requestStartedAtEpoch: turn.requestStartedAtEpoch, serverLibraryGrant:turn.serverLibraryGrant,
+          toolUseId: event.toolCallId, toolName, nativeToolName, toolInput: event.input,
           toolResponse: event.content, eventOccurredAtEpochMs: telemetryToolEpochMs }, rt);
       }).catch(() => {});
     }

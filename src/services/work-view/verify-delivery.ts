@@ -5,6 +5,7 @@ import type { DeliveryInspection, CriterionFinding } from '../../shared/delivery
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { validateLibraryRepresentation } from '../../shared/library-representation.js';
 import { WorkFeedReader, type FeedPrincipal } from './feed-reader.js';
+import { inspectionPrompt } from './inspection-prompt.js';
 import { trustedLiveOwnerPrompt } from './live-feed-owner-prompt.js';
 import { requestedFiles, requestTextHash, inspectionDigest, inspectCriteria } from './delivery-criteria.js';
 import { inspectDeliveryFile } from './inspect-delivery-file.js';
@@ -23,7 +24,7 @@ function capture(db:Database,p:FeedPrincipal,id:number) {
     JOIN library_source_refs r ON r.deliverable_id=o.deliverable_id WHERE o.deliverable_id=?
     AND o.request_revision=p.sync_rev`).get(id);
   if (!row || !db.query("SELECT 1 FROM work_feed_heads WHERE kind='feed-asset' AND key=? AND writer=? AND deleted=0").get(row.key,p.deviceId)) return null;
-  const ask=trustedLiveOwnerPrompt(db,row.prompt_id);
+  const ask=trustedLiveOwnerPrompt(db,row.prompt_id) ?? inspectionPrompt(db,row.prompt_id);
   if (!ask || privateInspectionText([ask.text]) || requestTextHash(ask.text)!==row.request_hash) return null;
   const reader=new WorkFeedReader(db,p);
   const asset=reader.get('feed-asset',row.key);

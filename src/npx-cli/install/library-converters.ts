@@ -1,7 +1,7 @@
-// Install and repair share this operation with the provision-only command used by marketplace installs.
-// Hooks invoke the native tools directly. Package managers only run in the installer.
+// Explicit `install --library-converters` operation. Hooks invoke the native tools directly.
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { npmPackagePluginDirectory } from '../utils/paths.js';
 import { installLibraryDistribution } from './library-distribution.js';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -16,10 +16,24 @@ async function runs(command: string, args: string[]): Promise<boolean> {
     return true;
   } catch { return false; }
 }
-async function missingTools(): Promise<LibraryNativeTool[]> {
+const characterMaps = 'Poppler character maps';
+type MissingRequirement = LibraryNativeTool | typeof characterMaps;
+
+async function missingTools(): Promise<MissingRequirement[]> {
   const probes = await Promise.all(LIBRARY_NATIVE_TOOLS.map(async tool =>
     await runs(libraryNativeTool(tool), [tool === 'pdftotext' ? '-v' : tool.startsWith('ff') ? '-version' : '--version']) ? null : tool));
-  return probes.filter((tool): tool is LibraryNativeTool => tool !== null);
+  const missing: MissingRequirement[] = probes.filter((tool): tool is LibraryNativeTool => tool !== null);
+  if (!missing.includes('pdftotext')) {
+    // A version probe succeeds even when Poppler emits a blank page for a CID
+    // font. This small PDF uses the external 90ms-RKSJ-H character map.
+    const probe = join(npmPackagePluginDirectory(), 'library-cmap-probe.pdf');
+    try {
+      const { stdout, stderr } = await run(libraryNativeTool('pdftotext'), ['-enc', 'UTF-8', '-layout', probe, '-'],
+        { timeout: 10_000, windowsHide: true, killSignal: 'SIGKILL' });
+      if (stderr || stdout.trim() !== '日本語') missing.push(characterMaps);
+    } catch { missing.push(characterMaps); }
+  }
+  return missing;
 }
 
 export async function provisionLibraryConverters(message: (text: string) => void): Promise<string[]> {
@@ -38,7 +52,9 @@ export async function provisionLibraryConverters(message: (text: string) => void
   if (failedDistribution) return ['verified native distribution', ...missing];
   if (!missing.length) return [];
   message('Missing Library converters: ' + missing.join(', '));
-  if (runtime) {
+  // Stock Unix pdftotext looks up encodings at its compiled-in system path.
+  // Windows distributions carry these files next to the reader.
+  if (runtime && (process.platform === 'win32' || missing.some(tool => tool !== characterMaps))) {
     message('Reinstall the native distribution to restore its Library converters.');
     return missing;
   }
@@ -47,14 +63,22 @@ export async function provisionLibraryConverters(message: (text: string) => void
   const av = missing.includes('ffmpeg') || missing.includes('ffprobe');
   const office = missing.includes('soffice');
   const packages = [...(pdf ? ['qpdf'] : []), ...(av ? ['ffmpeg'] : [])];
-  if (text) packages.push(process.platform === 'linux' && !existsSync('/sbin/apk') ? 'poppler-utils' : 'poppler');
+  const maps = text || missing.includes(characterMaps);
+  if (process.platform === 'linux') {
+    if (text) packages.push('poppler-utils');
+    if (maps) packages.push('poppler-data');
+  } else if (maps) {
+    // Homebrew's poppler formula supplies its data resource. Both Windows
+    // package managers install the complete upstream distribution.
+    packages.push('poppler');
+  }
   const commands: string[][] = [];
   if (process.platform === 'darwin') {
     if (packages.length) commands.push(['brew', 'install', ...packages]);
     if (office) commands.push(['brew', 'install', '--cask', 'libreoffice']);
   } else if (process.platform === 'win32') {
     if (await runs('winget', ['--version'])) {
-      for (const id of [...(pdf ? ['QPDF.QPDF'] : []), ...(text ? ['oschwartz10612.Poppler'] : []), ...(av ? ['Gyan.FFmpeg'] : []), ...(office ? ['TheDocumentFoundation.LibreOffice'] : [])]) {
+      for (const id of [...(pdf ? ['QPDF.QPDF'] : []), ...(maps ? ['oschwartz10612.Poppler'] : []), ...(av ? ['Gyan.FFmpeg'] : []), ...(office ? ['TheDocumentFoundation.LibreOffice'] : [])]) {
         commands.push(['winget', 'install', '--id', id, '--exact', '--silent', '--disable-interactivity',
           '--accept-package-agreements', '--accept-source-agreements']);
       }

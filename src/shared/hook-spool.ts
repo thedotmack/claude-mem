@@ -1,4 +1,4 @@
-import { remoteLibraryOutputs, localLibraryOutputs, type LibraryOutputsPayload } from './library-outputs.js';
+import { remoteLibraryOutputs, localLibraryOutputs, serverLibraryRegistration, type LibraryOutputsPayload } from './library-outputs.js';
 import { createHash, randomBytes } from 'crypto';
 import { link, mkdir, opendir, readdir, readFile, rename, unlink } from 'fs/promises';
 import { existsSync, mkdirSync, opendirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'fs';
@@ -340,7 +340,7 @@ function parseHookSpoolEntry(raw: string): HookSpoolEntry | { corruptReason: str
   }
   if (kind === 'server_library_outputs') {
     const {serverScope, ...safe} = payload;
-    if (typeof serverScope !== 'string' || !/^[a-f0-9]{64}$/.test(serverScope) || !remoteLibraryOutputs.safeParse(safe).success) {
+    if (typeof serverScope !== 'string' || !/^[a-f0-9]{64}$/.test(serverScope) || !serverLibraryRegistration.safeParse(safe).success) {
       return { corruptReason:'Invalid server Library metadata' };
     }
   }

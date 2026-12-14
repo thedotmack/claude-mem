@@ -820,6 +820,8 @@ export class ServerV1PostgresRoutes implements RouteHandler {
       z.object({
         projectId: z.string().min(1),
         bindLibraryRequest: z.boolean().optional(),
+        inspectionRequest: z.boolean().optional(),
+        nativePromptId: z.string().regex(/^(?:live-claude:[A-Za-z0-9_-]{1,128}|hook-turn:[a-f0-9]{64})$/).optional(),
         turnStartedAtEpoch: z.number().int().positive().max(8_640_000_000_000_000).optional(),
         externalSessionId: z.string().min(1).optional(),
         contentSessionId: z.string().min(1).nullable().optional(),
@@ -835,10 +837,15 @@ export class ServerV1PostgresRoutes implements RouteHandler {
         const repo = new PostgresServerSessionsRepository(this.options.pool);
         const platformSource = normalizePlatformSourceOrNull(body.platformSource);
         const startReceipt = async (session: PostgresServerSession) => {
-          const requestStartedAtEpoch = body.turnStartedAtEpoch === undefined ? undefined :
-            await new PostgresLibraryOutputs(this.options.pool).recordTurn({teamId,projectId:body.projectId},
-              session.id, body.turnStartedAtEpoch, body.metadata?.prompt, body.bindLibraryRequest);
-          return { session: serializeSessionWriteReceipt(req, session), ...(requestStartedAtEpoch && {requestStartedAtEpoch}) };
+          const grant = body.turnStartedAtEpoch === undefined ? undefined :
+            await new PostgresLibraryOutputs(this.options.pool).recordTurn({
+              teamId, projectId:body.projectId, apiKeyId:req.authContext?.apiKeyId,
+            }, session.id, body.turnStartedAtEpoch, body.metadata?.prompt, body.bindLibraryRequest,
+            body.inspectionRequest === true && !body.agentId && !body.agentType &&
+              ['claude','antigravity-cli','kiro','windsurf','atomcode'].includes(platformSource ?? ''),body.nativePromptId);
+          if (grant) res.setHeader('Cache-Control','private, no-store');
+          return { session: serializeSessionWriteReceipt(req, session), ...(grant &&
+            {...grant,submittedAtEpoch:body.turnStartedAtEpoch,nativeRetry:!!grant.nativePromptId && grant.requestStartedAtEpoch !== body.turnStartedAtEpoch}) };
         };
         try {
           if (body.externalSessionId) {

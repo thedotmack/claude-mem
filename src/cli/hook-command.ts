@@ -6,7 +6,7 @@
  * and the result goes back in the form that agent expects. A hook must never
  * stall or break the agent's session, so every failure path exits gracefully.
  */
-import { captureCompletedToolOutput, hasLibraryHookScope, hasNativeLibraryHook } from './deliverables-capture.js';
+import { closeLibraryTurn, captureCompletedToolOutput, hasLibraryHookScope, hasNativeLibraryHook } from './deliverables-capture.js';
 import { readJsonFromStdin } from './stdin-reader.js';
 import { getPlatformAdapter } from './adapters/index.js';
 import { AdapterRejectedInput } from './adapters/errors.js';
@@ -103,7 +103,11 @@ async function executeHookPipeline(
     ? buildNoOpResult(event) : await handler.execute(input);
   if (libraryTool) {
     try {
-      if (hasLibraryHookScope(input)) await captureCompletedToolOutput(event === 'file-edit' && input.filePath ? {
+      if (input.platform === 'windsurf' && input.hookEventName === 'post_cascade_response') {
+        // This markdown includes tool reads and planner text. It closes the
+        // execution but cannot identify a final offered attachment.
+        closeLibraryTurn(input);
+      } else if (hasLibraryHookScope(input)) await captureCompletedToolOutput(event === 'file-edit' && input.filePath ? {
         ...input, toolName:'Write',toolInput:{file_path:input.filePath},toolResponse:{success:true},
       } : input);
     } catch { logger.warn('HOOK', 'Library registration was unavailable'); }

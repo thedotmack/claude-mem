@@ -30,13 +30,22 @@ function readSnapshot<T>(db: Database, deviceId: string, read: () => T, library 
   return db.transaction(() => { project(); return read(); }).immediate();
 }
 
-type Selected = { kind: FeedIndexRecord['kind']; key: string; writer: string; revision: string; payload: string };
+type Selected = { kind: FeedIndexRecord['kind']; key: string; writer: string; revision: string; payload: string; attention?:number };
+type RankedCandidate = Omit<Selected,'payload'> & {source_id:number; rank:number};
 const columns = "h.kind,h.key,h.writer,h.revision,json_extract(e.fields,'$.payload') AS payload";
 const from = 'work_feed_heads h JOIN work_state_entries e ON e.id=h.source_id';
 function materialize(row: Selected): FeedIndexRecord {
   return { kind:row.kind, key:row.key, writer:row.writer, revision:row.revision, value:JSON.parse(row.payload) } as FeedIndexRecord;
 }
 const ownerScoped = (kind: string) => kind === 'feed-definition' || kind === 'feed-seen';
+
+function authorizeSelection(options: FeedIndexOptions, record: FeedIndexRecord, attention?:number): boolean {
+  if (!options.authorize(record)) return false;
+  if (record.kind==='feed-entry' && attention===0) delete record.value.ownerAction;
+  return true;
+}
+const attentionColumn = (kind:string) => kind==='feed-entry'
+  ? ',(SELECT attention FROM work_feed_attention WHERE key=h.key) AS attention' : '';
 
 function seenRevision(db: Database, options: FeedIndexOptions, record: FeedIndexRecord) {
   if (record.kind !== 'feed-entry' || !options.readerId) return;
@@ -77,17 +86,18 @@ function selected(db: Database, options: FeedIndexOptions, limit: number, ranks:
       params.push(dimension,dimension,JSON.stringify(options.matchingScopes[dimension]));
     }
   }
-  let query = `SELECT ${columns} FROM ${from} WHERE ${checks.join(' AND ')} ORDER BY h.event_at DESC,h.key DESC`;
+  let query = `SELECT ${columns}${attentionColumn(options.kind)} FROM ${from} WHERE ${checks.join(' AND ')} ORDER BY h.event_at DESC,h.key DESC`;
   if (signals) {
+    // Sort accepted head metadata. Only materialize and authorize entries
+    // as the reader reaches them in this snapshot's effective order.
     const rank = `max(coalesce(q.weight,0),coalesce((SELECT max(f.weight) FROM work_feed_scopes s
       JOIN focus f ON s.scope=f.id WHERE s.kind=h.kind AND s.key=h.key AND s.dimension='focusIds'),0)) + r.attention*100`;
     query = `WITH requests(id,weight) AS MATERIALIZED (SELECT key,value FROM json_each(?)),
       focus(id,weight) AS MATERIALIZED (SELECT key,value FROM json_each(?)),
-      eligible AS (SELECT h.key,h.event_at,${rank} AS rank FROM work_feed_heads h
-      JOIN work_feed_requests r ON r.key=h.key LEFT JOIN requests q ON q.id=r.request
+      eligible AS (SELECT h.kind,h.key,h.writer,h.revision,h.source_id,h.event_at,r.attention,${rank} AS rank FROM work_feed_heads h
+      JOIN work_feed_attention r ON r.key=h.key LEFT JOIN requests q ON q.id=r.request
       WHERE ${checks.join(' AND ')})
-      SELECT ${columns},v.rank FROM eligible v JOIN work_feed_heads h ON h.kind='feed-entry' AND h.key=v.key
-      JOIN work_state_entries e ON e.id=h.source_id
+      SELECT * FROM eligible v
       ${before ? 'WHERE (v.rank,v.event_at,v.key)<(?,?,?)' : ''}
       ORDER BY v.rank DESC,v.event_at DESC,v.key DESC`;
     params.unshift(JSON.stringify(signals.requests),JSON.stringify(signals.focus));
@@ -101,13 +111,15 @@ function selected(db: Database, options: FeedIndexOptions, limit: number, ranks:
   const statement = db.prepare(query);
   const page: FeedIndexRecord[] = [];
   try {
-    for (const row of statement.iterate(...params) as Iterable<Selected>) {
+    const payload = signals ? db.query<{payload:string},[number]>(
+      "SELECT json_extract(fields,'$.payload') AS payload FROM work_state_entries WHERE id=?") : null;
+    for (const row of statement.iterate(...params) as Iterable<Selected | RankedCandidate>) {
       options.visitCandidate?.(row.key);
-      const record = materialize(row);
-      if (!options.authorize(record)) continue;
+      const record = materialize('rank' in row ? {...row,...payload!.get(row.source_id)!} : row);
+      if (!authorizeSelection(options,record,row.attention)) continue;
+      if ('rank' in row) ranks.set(row.key,row.rank);
       seenRevision(db,options,record);
       page.push(record);
-      if (signals) ranks.set(row.key,(row as Selected & {rank:number}).rank);
       if (page.length === limit) break;
     }
     return page;
@@ -143,12 +155,12 @@ export function listFeedRecords(db: Database, options: FeedIndexOptions): FeedPa
 export function getFeedRecord(db: Database, options: FeedIndexOptions & {key:string}): FeedIndexRecord | null {
   if (!isWorkFeedKind(options.kind)) throw new TypeError('Invalid feed record kind');
   return readSnapshot(db,options.deviceId,() => {
-    const row = db.query(`SELECT ${columns},h.deleted,h.owner FROM ${from} WHERE h.kind=? AND h.key=?`)
+    const row = db.query(`SELECT ${columns}${attentionColumn(options.kind)},h.deleted,h.owner FROM ${from} WHERE h.kind=? AND h.key=?`)
       .get(options.kind,options.key) as Selected & {deleted:number;owner:string|null} | null;
     if (!row) return options.kind === 'feed-asset' ? getLegacyLibraryRecord(db,options) : null;
     if (row.deleted || (ownerScoped(row.kind) && (!options.readerId || options.readerId !== row.owner))) return null;
     const record = materialize(row);
-    if (!options.authorize(record)) return null;
+    if (!authorizeSelection(options,record,row.attention)) return null;
     seenRevision(db,options,record);
     return record;
   }, options.kind === 'feed-asset');

@@ -69,5 +69,9 @@ try {
   }), 0);
   const pages = (await readFile(extracted, 'utf8')).split('\f').map(page => page.trim()).filter(Boolean);
   assert.deepEqual(pages, ['Searchable request', 'Acceptance evidence']);
+  assert.equal(await run(reader, ['-enc', 'UTF-8', '-layout', join(source, 'plugin/library-cmap-probe.pdf'), extracted], {
+    env: installedEnv,
+  }), 0);
+  assert.equal((await readFile(extracted, 'utf8')).trim(), '日本語');
   console.log('Verified universal CLI checksum refusal, offline install, native PDF/TIFF conversion and Poppler text extraction.');
 } finally { await rm(scratch, { recursive: true, force: true }); }

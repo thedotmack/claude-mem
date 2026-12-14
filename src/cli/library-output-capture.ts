@@ -11,16 +11,16 @@ import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { isMediaErrorCode, MediaError } from '../shared/media-contract.js';
 import type { ReturnedImage } from '../shared/deliverables-transcript.js';
 import { decodeInlineCandidate } from '../shared/media-ingress.js';
-import { remoteHookSpoolToken, usesRemoteHookSpool } from '../shared/hook-spool-remote.js';
-import { getWorkerHost, workerHttpRequest } from '../shared/worker-utils.js';
+import { workerHttpRequest } from '../shared/worker-utils.js';
 import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { redactSensitive } from '../utils/redaction.js';
 import { readContainedFile } from '../services/media/files.js';
 import { resolveRuntimeContext, type RuntimeContext } from '../services/hooks/runtime-selector.js';
 import { LOCAL_MAX_SOURCE_BYTES as LIBRARY_SOURCE_MAX_BYTES } from '../services/media/converter.js';
 import { isServerClientError } from '../services/hooks/server-client.js';
-import { retainServerLibraryOutputs, spoolWorkerLibraryOutputs } from './spool-hook-event.js';
+import { libraryWorkerTransport, retainServerLibraryOutputs, serverScope, spoolWorkerLibraryOutputs } from './spool-hook-event.js';
 import type { NormalizedHookInput } from './types.js';
+import { acknowledgedNativeServerGrant, inspectionBinding, libraryReceiverScope } from './library-request.js';
 
 export interface LibraryCandidate {
   path: string;
@@ -29,6 +29,7 @@ export interface LibraryCandidate {
   toolUseId: string | null;
   signal: NonNullable<LibraryOutput['signal']>;
   inline?: ReturnedImage;
+  sourceBeforeEpoch?: number;
 }
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -87,7 +88,17 @@ function readSource(candidate: LibraryCandidate, roots: string[], maxBytes = LIB
   if (protectedLibraryPath(candidate.path) || protectedLibraryPath(real)) throw new MediaError('unauthorized_owner');
   const root = roots.find(dir => real.startsWith(dir.endsWith(sep) ? dir : dir + sep));
   if (!root || !statSync(real).isFile()) throw new MediaError('unauthorized_owner');
+  // A delayed hook must never read a later version from the same path.
+  // ctime also catches a replacement that preserved the modification time.
+  const unchanged = () => {
+    if (candidate.sourceBeforeEpoch === undefined) return;
+    if (resolve(candidate.path) !== real) throw new MediaError('unsupported_source');
+    const stat = statSync(real);
+    if (Math.max(stat.mtimeMs,stat.ctimeMs) >= candidate.sourceBeforeEpoch) throw new MediaError('checksum_mismatch');
+  };
+  unchanged();
   const bytes = readContainedFile(root, real, maxBytes);
+  unchanged();
   if (realpathSync(candidate.path) !== real) throw new MediaError('unsupported_source');
   return bytes;
 }
@@ -149,18 +160,18 @@ function permissions(remote: boolean) {
   return settings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' && (!remote || settings.CLAUDE_MEM_LIBRARY_REMOTE_UPLOAD_ENABLED === 'true');
 }
 
-async function attach(runtime: RuntimeContext, remote: boolean, payload: LibraryOutputsPayload, bytes: Buffer, deadline: number) {
+async function attach(runtime: RuntimeContext, destination: ReturnType<typeof libraryWorkerTransport> | undefined, remote: boolean, payload: LibraryOutputsPayload, bytes: Buffer, deadline: number) {
   const file = payload.files[0];
   if (!file.representation || !permissions(remote)) return false;
   const options = {timeoutMs: Math.max(1, Math.min(3000, deadline - Date.now()))};
-  const token = remoteHookSpoolToken(loadFromFileOnce().CLAUDE_MEM_WORKER_INGEST_TOKEN);
+  const token = destination?.token;
   const headers: Record<string,string> = remote && token ? {Authorization: 'Bearer ' + token} : {};
   let preflight;
   if (runtime.runtime === 'server') {
     preflight = await runtime.client.prepareLibraryOutput(runtime.projectId, payload, options);
   } else {
     if (remote && !token) return false;
-    const response = await workerHttpRequest('/api/library-media/prepare', {method:'POST', redirect:'error', ...options,
+    const response = await workerHttpRequest('/api/library-media/prepare', {method:'POST', redirect:'error', expectedBaseUrl:destination?.baseUrl, ...options,
       headers:{...headers,'Content-Type':'application/json'}, body:JSON.stringify({payload})});
     if (!response.ok) return false;
     preflight = await response.json() as {registered?:boolean; upload?:boolean; maxBytes?:number; available?:boolean};
@@ -173,7 +184,7 @@ async function attach(runtime: RuntimeContext, remote: boolean, payload: Library
     return true;
   }
   const response = await workerHttpRequest('/api/library-media/content/' + file.representation.sha256, {
-    method:'PUT', redirect:'error', ...options, headers:{...headers,'Content-Type':'application/octet-stream',
+    method:'PUT', redirect:'error', expectedBaseUrl:destination?.baseUrl, ...options, headers:{...headers,'Content-Type':'application/octet-stream',
       'Content-Length':String(bytes.length),'x-library-registration':Buffer.from(JSON.stringify(payload)).toString('base64url')},
     body:new Uint8Array(bytes),
   });
@@ -206,12 +217,26 @@ function pageResources(candidate: LibraryCandidate, bytes: Buffer, candidates: M
 export async function registerLibraryCandidates(input: NormalizedHookInput, candidates: Map<string,LibraryCandidate>, roots: string[], budgetMs = LIVE_CAPTURE_BUDGET_MS) {
   const settings = loadFromFileOnce();
   const runtime = resolveRuntimeContext();
-  const remote = runtime.runtime === 'server' || usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
-    || usesRemoteHookSpool(getWorkerHost(), 'auto', settings.CLAUDE_MEM_WORKER_URL);
+  const destination = runtime.runtime === 'server' ? undefined : libraryWorkerTransport(settings);
+  const remote = !destination || destination.remote;
+  if (input.nativeStopReceipt && input.nativeStopReceipt.receiver !== libraryReceiverScope()) return;
+  const grant = runtime.runtime === 'server' && input.requestNativeId
+    ? acknowledgedNativeServerGrant(input,input.requestNativeId) : input.serverLibraryGrant;
+  if (grant && (runtime.runtime !== 'server' || (grant.receiver !== 'server:'+serverScope(runtime) &&
+      grant.receiver !== 'native-server:'+runtime.client.libraryRegistrationScope(runtime.projectId,'native')) ||
+      (input.requestStartedAtEpoch !== undefined && grant.at !== input.requestStartedAtEpoch))) return;
+  if (runtime.runtime === 'server' && input.requestNativeId && !grant) return;
+  const requestStartedAtEpoch = grant?.at ?? input.requestStartedAtEpoch;
+  const workerBinding = destination?.inspectionAllowed && requestStartedAtEpoch
+    ? (input.nativeStopReceipt?.inspectionBinding ?? inspectionBinding(input,requestStartedAtEpoch)) : undefined;
   const base = {contentSessionId:input.sessionId, platformSource:normalizePlatformSource(input.platform),
+    ...(grant && {serverRequestProof:grant.proof}),
     ...(runtime.runtime!=='server' && input.requestNativeId ? {requestNativeId:input.requestNativeId} : {}),
-    ...(input.requestStartedAtEpoch ? {requestStartedAtEpoch:input.requestStartedAtEpoch} : {}),
+    ...(requestStartedAtEpoch ? {requestStartedAtEpoch,...(!remote && workerBinding && {inspectionBinding:workerBinding})} : {}),
     originDeviceId: producerId(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID), ...(safeId(input.agentId) ? {agentId:input.agentId} : {})};
+  // Durable metadata can arrive before the live attachment. Only the live
+  // prepare/content exchange carries the remote submit's inspection proof.
+  const liveBinding = destination?.remote && destination.token && permissions(true) ? workerBinding : undefined;
   let serverUnavailable = false;
   const deadline = Date.now() + budgetMs;
   const save: Register = async files => {
@@ -235,11 +260,11 @@ export async function registerLibraryCandidates(input: NormalizedHookInput, cand
       for (const file of files) {
         if ((!base.requestNativeId && !base.requestStartedAtEpoch) || !file.failureCode ||
             !['attachment','declaration','publish'].includes(file.signal ?? '') || Date.now()>=deadline) continue;
-        const token=remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
+        const token=destination?.token;
         if (remote && !token) continue;
-        const safe=pathlessLibraryOutputs({...base,files:[file]});
+        const safe=pathlessLibraryOutputs({...base,...(liveBinding && {inspectionBinding:liveBinding}),files:[file]});
         try {
-          await workerHttpRequest('/api/library-media/prepare',{method:'POST',redirect:'error',
+          await workerHttpRequest('/api/library-media/prepare',{method:'POST',redirect:'error',expectedBaseUrl:destination?.baseUrl,
             timeoutMs:Math.min(250,Math.max(1,deadline-Date.now())),headers:{'Content-Type':'application/json',
               ...(remote && token ? {Authorization:'Bearer '+token} : {})},body:JSON.stringify({payload:safe})});
         } catch { /* The metadata remains available through its ordinary registration. */ }
@@ -293,8 +318,8 @@ export async function registerLibraryCandidates(input: NormalizedHookInput, cand
       }
       const manifest = {sha256:converted.sha256,mimeType:converted.mimeType,recipe:converted.recipe,
         extension:converted.extension,bytes:converted.bytes.length};
-      const payload = pathlessLibraryOutputs({...base, files:[{...file,representation:manifest}]});
-      if (!await attach(runtime,remote,payload,converted.bytes,deadline)) {
+      const payload = pathlessLibraryOutputs({...base,...(liveBinding && {inspectionBinding:liveBinding}), files:[{...file,representation:manifest}]});
+      if (!await attach(runtime,destination,remote,payload,converted.bytes,deadline)) {
         updates.push({...file,availability:'unresolved',failureCode:'storage_unavailable'});
       }
     } catch (error) { updates.push({...file,...sourceFailure(error)}); }

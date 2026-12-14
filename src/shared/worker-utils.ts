@@ -104,7 +104,10 @@ export function isWorkerFetchVerboseEnabled(env: NodeJS.ProcessEnv = process.env
 }
 
 function withFetchDiagnostics(init: RequestInit): WorkerFetchInit {
-  if (!isWorkerFetchVerboseEnabled()) return init;
+  // Native verbose fetch dumps request headers, including private upload manifests.
+  if (!isWorkerFetchVerboseEnabled() || init.redirect === 'error') return init;
+  const headers = new Headers(init.headers);
+  if (headers.has('authorization') || headers.has('x-claude-mem-token')) return init;
   return { ...init, verbose: true };
 }
 
@@ -146,7 +149,7 @@ async function workerFetch(url: string, init: RequestInit = {}): Promise<Respons
   try {
     return await fetch(url, requestInit);
   } catch (err: unknown) {
-    if (isWorkerFetchVerboseEnabled()) {
+    if (requestInit.verbose) {
       logVerboseFetchFailure(url, init, err);
     }
     throw err;
@@ -590,6 +593,7 @@ export function workerHttpRequest(
     headers?: Record<string, string>;
     body?: RequestInit['body'];
     redirect?: RequestInit['redirect'];
+    expectedBaseUrl?: string;
     timeoutMs?: number;
     /**
      * Switch to a silence-based deadline (fetchWithIdleTimeout). The body is read
@@ -602,7 +606,19 @@ export function workerHttpRequest(
   const method = options.method ?? 'GET';
 
   const url = buildWorkerUrl(apiPath);
-  const baseInit: RequestInit = { method, redirect: options.redirect };
+  if (options.expectedBaseUrl !== undefined) {
+    // The submit may have waited for readiness, or the origin for conversion.
+    // Resolve fresh configuration before handing either credential to fetch.
+    if (url !== options.expectedBaseUrl + apiPath || getWorkerBaseUrl({readOnly:true}) !== options.expectedBaseUrl) {
+      throw new Error('Library request destination changed');
+    }
+    const authorization = options.headers?.Authorization;
+    if (authorization !== undefined) {
+      const token = SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(),true,{readOnly:true}).CLAUDE_MEM_WORKER_INGEST_TOKEN.trim();
+      if (!token || authorization !== 'Bearer ' + token) throw new Error('Library request credential changed');
+    }
+  }
+  const baseInit: RequestInit = { method, redirect: options.expectedBaseUrl === undefined ? options.redirect : 'error' };
   if (options.headers) {
     baseInit.headers = options.headers;
   }
@@ -2503,6 +2519,8 @@ export function isWorkerFallback<T>(result: WorkerCallResult<T>): result is Work
 }
 
 export interface WorkerFallbackOptions {
+  /** Bound to the live Library submit and never forwarded on a redirect. */
+  librarySubmit?: { baseUrl: string; token?: string };
   /**
    * With workerStartupTimeoutMs: the request timeout alone. Without it: ONE
    * budget for the whole call, spent by the worker check first and then by
@@ -2537,10 +2555,15 @@ export async function executeWithWorkerFallback<T = unknown>(
     return { continue: true, reason: 'worker_unreachable', [WORKER_FALLBACK_BRAND]: true };
   }
 
-  const init: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = { method };
+  const init: NonNullable<Parameters<typeof workerHttpRequest>[1]> = { method };
   if (body !== undefined) {
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
+  }
+  if (options.librarySubmit) {
+    if (url !== '/api/sessions/init' || method !== 'POST') throw new Error('Invalid Library submit endpoint');
+    init.expectedBaseUrl = options.librarySubmit.baseUrl;
+    if (options.librarySubmit.token) init.headers = {...init.headers, Authorization:'Bearer ' + options.librarySubmit.token};
   }
   if (options.timeoutMs !== undefined) {
     const requestTimeoutMs = boundedStartup
@@ -2571,7 +2594,7 @@ export async function executeWithWorkerFallback<T = unknown>(
     await resetWorkerFailureCounter();
     if (response.status === 429 || response.status >= 500) {
       logger.warn('SYSTEM', `Worker API ${method} ${url} returned ${response.status}; skipping hook API call`, {
-        body: text.substring(0, 200),
+        ...(!options.librarySubmit && {body: text.substring(0, 200)}),
       });
       return {
         continue: true,

@@ -1,14 +1,16 @@
 // Worker and PostgreSQL server receive the same pathless manifest and raw
 // derivative. The route checks its own session grant before reserving bytes.
 import type { Request, Response } from 'express';
-import { remoteLibraryOutputs } from '../../shared/library-outputs.js';
+import { remoteLibraryOutputs, serverLibraryRegistration } from '../../shared/library-outputs.js';
 import { LIBRARY_REPRESENTATION_MAX_BYTES } from '../../shared/library-representation.js';
 
-export function libraryUploadManifest(req: Request) {
+export function libraryUploadManifest(req: Request): ReturnType<typeof remoteLibraryOutputs.parse> | null;
+export function libraryUploadManifest(req: Request, schema:typeof serverLibraryRegistration): ReturnType<typeof serverLibraryRegistration.parse> | null;
+export function libraryUploadManifest(req: Request, schema:typeof remoteLibraryOutputs | typeof serverLibraryRegistration=remoteLibraryOutputs) {
   const raw = req.get('x-library-registration') ?? '';
   if (!/^[A-Za-z0-9_-]{1,12000}$/.test(raw) || !req.is('application/octet-stream') || req.get('content-encoding')) return null;
   try {
-    const parsed = remoteLibraryOutputs.safeParse(JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')));
+    const parsed = schema.safeParse(JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')));
     return parsed.success && parsed.data.files.length === 1 && parsed.data.files[0].representation ? parsed.data : null;
   } catch { return null; }
 }

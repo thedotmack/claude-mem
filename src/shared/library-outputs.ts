@@ -24,6 +24,7 @@ const output = z.strictObject({
 const payload = z.strictObject({
   contentSessionId: z.string().min(1).max(512), platformSource: z.string().min(1).max(128),
   requestNativeId: z.string().regex(/^live-claude:[A-Za-z0-9_-]{1,128}$/).optional(),
+  inspectionBinding: digest.optional(),
   requestStartedAtEpoch: z.number().int().positive().max(8_640_000_000_000_000).optional(),
   originDeviceId: opaque, agentId: opaque.optional(), files: z.array(output).min(1).max(50),
 });
@@ -31,12 +32,16 @@ function derived(file: z.infer<typeof output>) {
   return !file.representation || (!!file.contentHash && file.contentHash !== file.representation.sha256 && isLibraryRepresentationManifest(file.representation));
 }
 export const remoteLibraryOutputs = payload.refine(p => p.files.every(derived));
+export const serverRequestProof = digest;
+export const serverLibraryRegistration = payload.omit({inspectionBinding:true}).extend({
+  serverRequestProof:serverRequestProof.optional(),
+}).refine(p => p.files.every(derived));
 const localOutput = output.extend({
   sourcePath: z.string().min(1).max(4096).optional(),
   publishedUrl: z.url({ protocol: /^https?$/ }).max(4096).optional(),
 });
 export const localLibraryOutputs = payload.extend({files: z.array(localOutput).min(1).max(50)}).refine(p => p.files.every(derived));
-export type LibraryOutputsPayload = z.infer<typeof localLibraryOutputs>;
+export type LibraryOutputsPayload = z.infer<typeof localLibraryOutputs> & {serverRequestProof?:string};
 export type LibraryOutput = LibraryOutputsPayload['files'][number];
 
 const failureReasons: Record<MediaErrorCode,string> = {

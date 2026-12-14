@@ -31,6 +31,8 @@ import { settingsJa } from '../src/ui/i18n/settings-ja.ts';
 import { setupJa } from '../src/ui/i18n/setup-ja.ts';
 import { myworkJa } from '../src/ui/i18n/mywork-ja.ts';
 import { MEMORY_PLACE, MY_WORK_PLACES } from '../src/ui/app-places.ts';
+import { CRITERION_LABELS } from '../src/shared/delivery-inspection.ts';
+import { REVIEW_STACK_VERDICT_LABELS } from '../src/shared/review-stack.ts';
 
 const UI_ROOT = fileURLToPath(new URL('../src/ui/', import.meta.url));
 
@@ -167,6 +169,13 @@ describe('UI language catalogs', () => {
     const words = [...MY_WORK_PLACES.flatMap(place => [place.label, place.shortLabel]), MEMORY_PLACE.label];
     for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr, myworkJa })) {
       assert.deepEqual(words.filter(word => !(word in catalog)), [], name);
+    }
+  });
+
+  it('translates requirement checks and review verdicts in every My Work catalog', () => {
+    const labels = [...Object.values(CRITERION_LABELS), ...Object.values(REVIEW_STACK_VERDICT_LABELS)];
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr, myworkJa })) {
+      assert.deepEqual(labels.filter(label => !(label in catalog)), [], name);
     }
   });
 

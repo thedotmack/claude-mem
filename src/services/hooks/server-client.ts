@@ -71,7 +71,10 @@ export interface ServerRequestOptions {
 }
 
 export interface ServerStartSessionRequest {
+  nativePromptId?: string;
   turnStartedAtEpoch?: number;
+  bindLibraryRequest?: boolean;
+  inspectionRequest?: boolean;
   projectId: string;
   externalSessionId?: string | null;
   contentSessionId?: string | null;
@@ -82,6 +85,11 @@ export interface ServerStartSessionRequest {
 }
 
 export interface ServerStartSessionResponse {
+  serverRequestProof?: string;
+  submittedAtEpoch?: number;
+  nativeRetry?: boolean;
+  nativePromptId?: string;
+  requestStartedAtEpoch?: number;
   session: {
     id: string;
     projectId: string;
@@ -459,8 +467,13 @@ export class ServerClient {
   }
 
   buildStartSessionPayload(input: ServerStartSessionRequest): Record<string, unknown> {
+    const metadata = input.metadata && redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata));
     return {
       ...(input.turnStartedAtEpoch !== undefined ? { turnStartedAtEpoch: input.turnStartedAtEpoch } : {}),
+      ...(input.bindLibraryRequest && { bindLibraryRequest: true }),
+      ...(input.bindLibraryRequest && input.nativePromptId && {nativePromptId:input.nativePromptId}),
+      ...(input.inspectionRequest && typeof metadata?.prompt === 'string' &&
+        metadata.prompt === input.metadata?.prompt && { inspectionRequest: true }),
       projectId: input.projectId,
       ...(input.externalSessionId !== undefined ? { externalSessionId: input.externalSessionId } : {}),
       ...(input.contentSessionId !== undefined ? { contentSessionId: input.contentSessionId } : {}),
@@ -469,7 +482,7 @@ export class ServerClient {
       ...(input.platformSource !== undefined ? { platformSource: normalizePlatformSourceField(input.platformSource) } : {}),
       // The prompt rides in metadata. Apply the hook's redaction settings
       // before transport as well as removing explicitly private sections.
-      ...(input.metadata !== undefined ? { metadata: redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata)) } : {}),
+      ...(metadata && { metadata }),
     };
   }
 
@@ -505,7 +518,7 @@ export class ServerClient {
 
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
-      ...(path.startsWith('/v1/library/') ? {redirect:'error' as const} : {}),
+      ...(path.startsWith('/v1/library/') || path === '/v1/sessions/start' ? {redirect:'error' as const} : {}),
       method,
       headers: {
         'Content-Type': 'application/json',

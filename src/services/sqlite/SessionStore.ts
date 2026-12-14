@@ -70,7 +70,7 @@ import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchema
 import { streamRows } from './stream-rows.js';
 import { ensureObserverUsageSchema } from './observer-usage-store.js';
 import { createLibraryReferenceIndex, indexLibraryReferences } from './library-references.js';
-import { ensureMediaSchema } from './media.js';
+import { ensureMediaSchema, repairIncompleteMediaSchema } from './media.js';
 import { OBSERVATIONS_FTS_TRIGGERS_SQL, SESSION_SUMMARIES_FTS_TRIGGERS_SQL } from './SessionSearch.js';
 import { ensureSyncRecoverySchema } from '../sync/SyncRecovery.js';
 import {
@@ -339,6 +339,7 @@ export class SessionStore {
     // worker that stamped after the check above still refuses this one.
     claimSchemaWriter(this.db, LATEST_SCHEMA_VERSION);
 
+    repairIncompleteMediaSchema(this.db);
     this.initializeSchema();
 
     this.ensureWorkerPortColumn();

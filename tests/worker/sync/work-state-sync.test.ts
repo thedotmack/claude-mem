@@ -573,6 +573,22 @@ describe('work_state sync schema upgrade (v66, v67)', () => {
     db.close();
   });
 
+  it.each(['v65 rollback', 'missing link table'])('restores Library indexing after a %s', scenario => {
+    if (scenario === 'v65 rollback') rollBackWorkStateSyncSteps(db);
+    else db.run('DROP TABLE observation_media_links');
+    new SessionStore(db);
+
+    db.run(`INSERT INTO media_attachments (id, replay_key, provenance, recipe, state, created_at)
+      VALUES ('attachment', 'event:1', 'native', 'photo-v1', 'ready', 1)`);
+    db.run(`INSERT INTO observation_media_links (observation_id, attachment_id, event_key, label)
+      VALUES (1, 'attachment', 'event', 'photo')`);
+    const refs = db.query("SELECT attachment_id FROM library_source_refs WHERE attachment_id='attachment'");
+    expect(refs.all()).toEqual([{ attachment_id: 'attachment' }]);
+    db.run("DELETE FROM observation_media_links WHERE attachment_id='attachment'");
+    expect(refs.all()).toEqual([]);
+    expect(db.query("SELECT state FROM media_attachments WHERE id='attachment'").get()).toEqual({ state: 'ready' });
+  });
+
   it('applies both steps to a database that already ran v65, and never writes the v65 row', () => {
     rollBackWorkStateSyncSteps(db);
     db.run('PRAGMA user_version = 65'); // the writer stamp main leaves at v65

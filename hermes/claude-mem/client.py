@@ -18,11 +18,13 @@ from __future__ import annotations
 import copy
 from concurrent.futures import Future
 import hashlib
+import hmac
 import http.client
 import json
 import ntpath
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.error
@@ -327,6 +329,11 @@ class RequestFailed(Exception):
     pass
 
 
+class _UseOriginalServer(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Transport:
     """One bounded HTTP request at a time; a failure counts toward the breaker."""
 
@@ -344,7 +351,10 @@ class Transport:
             request.add_header("content-type", "application/json")
             for name, value in headers.items():
                 request.add_header(name, value)
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            open_request = urllib.request.urlopen
+            if headers and url.endswith("/v1/sessions/start"):
+                open_request = urllib.request.build_opener(_UseOriginalServer()).open
+            with open_request(request, timeout=timeout) as response:
                 payload = response.read()
         except urllib.error.HTTPError as error:
             # A 4xx is a permanent client error: the same request fails the same
@@ -541,7 +551,7 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> Optional[int]:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> Optional[int | Dict[str, Any]]:
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
@@ -552,6 +562,7 @@ class ClaudeMemClient:
         session.last_prompt_recorded = False
         try:
             if self.config.server:
+                submit_id = "hook-turn:" + secrets.token_hex(32)
                 reply = as_json(self.transport.server("POST", "/v1/sessions/start", {
                     "projectId": self.config.project_id,
                     "externalSessionId": session.id,
@@ -559,6 +570,7 @@ class ClaudeMemClient:
                     "platformSource": PLATFORM_SOURCE,
                     "turnStartedAtEpoch": occurred_at,
                     "bindLibraryRequest": bool(prompt),
+                    **({"nativePromptId": submit_id} if prompt else {}),
                     "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)} if prompt else {},
 
                 }))
@@ -602,6 +614,15 @@ class ClaudeMemClient:
         stamp = reply.get("requestStartedAtEpoch")
         if (type(stamp) is int and stamp == occurred_at and not reply.get("skipped") and not reply.get("reason")
                 and (not self.config.server or (isinstance(started, dict) and started.get("id")))):
+            if self.config.server:
+                proof = reply.get("serverRequestProof")
+                if (reply.get("submittedAtEpoch") != occurred_at or reply.get("nativePromptId") != submit_id
+                        or started.get("projectId") != self.config.project_id or started.get("contentSessionId") != session.id
+                        or started.get("platformSource") != PLATFORM_SOURCE or not isinstance(proof, str) or not re.fullmatch("[a-f0-9]{64}", proof)):
+                    return None
+                scope = json.dumps([self.config.server_url, self.config.project_id, "native"], ensure_ascii=False, separators=(",", ":"))
+                receiver = "native-server:" + hmac.new(self.config.api_key.encode(), scope.encode(), hashlib.sha256).hexdigest()
+                return {"at": stamp, "receiver": receiver, "proof": proof}
             return stamp
         return None
 

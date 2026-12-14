@@ -12,7 +12,7 @@ export const indexedKindsSql = '(' + [...WORK_FEED_KINDS,...indexedOtherKinds].m
 
 /** All tables are derived. The one-off seed reads identities, never evidence or asset bytes. */
 export function createFeedIndexSchema(db: Database): void {
-  if (db.query("SELECT count(*) FROM sqlite_master WHERE name IN ('work_feed_instruction_position','work_feed_group_members','work_feed_requests','work_feed_asset_names','work_feed_review_cards') HAVING count(*)=5").get()) return;
+  if (db.query("SELECT count(*) FROM sqlite_master WHERE name IN ('work_feed_instruction_position','work_feed_group_members','work_feed_requests','work_feed_asset_names','work_feed_review_cards','work_feed_attention') HAVING count(*)=6").get()) return;
   db.transaction(() => {
     if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_dirty'").get()) {
       installRequestIndex(db);
@@ -20,6 +20,7 @@ export function createFeedIndexSchema(db: Database): void {
       installInstructionPosition(db);
       installAssetTurns(db);
       installReviewRefs(db);
+      installDeliveryReviews(db);
       return;
     }
     db.exec(`
@@ -43,7 +44,22 @@ export function createFeedIndexSchema(db: Database): void {
     installInstructionPosition(db);
     installAssetTurns(db);
     installReviewRefs(db);
+    installDeliveryReviews(db);
   }).immediate();
+}
+
+function installDeliveryReviews(db:Database):void {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_attention'").get()) return;
+  db.exec(`CREATE TABLE work_feed_delivery_reviews(asset TEXT PRIMARY KEY,card TEXT NOT NULL UNIQUE,reviewer TEXT) WITHOUT ROWID;
+    ALTER TABLE work_feed_requests ADD COLUMN approval_asset TEXT;
+    ALTER TABLE work_feed_requests ADD COLUMN approval_by TEXT;
+    CREATE VIEW work_feed_attention AS SELECT r.key,r.request,
+      r.attention AND (r.approval_by IS NULL OR r.approval_by IS NOT d.reviewer) AS attention
+      FROM work_feed_requests r LEFT JOIN work_feed_delivery_reviews d ON d.asset=r.approval_asset;
+    INSERT OR IGNORE INTO work_feed_dirty(writer,batch)
+      SELECT c.writer,c.batch FROM work_feed_heads h JOIN work_feed_candidates c
+        ON c.kind=h.kind AND c.key=h.key AND c.source_id=h.source_id
+      WHERE h.kind IN ('feed-entry','feed-asset') AND h.deleted=0;`);
 }
 
 function installReviewRefs(db:Database):void {

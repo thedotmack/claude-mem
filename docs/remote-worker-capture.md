@@ -37,10 +37,16 @@ is set, including a loopback SSH port forward, and for non-loopback worker hosts
 Local hosts keep filesystem capture. Use `filesystem` only where both processes
 actually share the spool directory.
 
-The ingest token authenticates only `POST /api/spool/ingest`. It does not protect
-the rest of the worker API. Keep the worker reachable only over a network you
-trust, such as a private network or an authenticated tunnel; do not expose the
-worker directly to the public internet.
+The ingest token authenticates spool ingestion and Library uploads. For Kiro,
+AtomCode and Windsurf, a public live submit can also bind an inspection receipt
+to its exact request on the worker. The client sends this proof over HTTPS or
+loopback when media capture and remote Library upload are enabled. The worker
+checks the same credential and receipt when it inspects the delivered version.
+Rotating the token expires outstanding inspection receipts. Browser requests
+and requests with forwarding headers cannot establish or use these receipts.
+
+Other worker routes have their own access rules. Keep the worker on a trusted
+private network or behind an authenticated tunnel.
 
 ## Delivery and failures
 

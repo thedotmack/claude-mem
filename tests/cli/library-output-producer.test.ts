@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { captureCompletedToolOutput, captureDeliverables, closeLibraryTurn, hasLibraryHookScope, noteLibraryTurn } from '../../src/cli/deliverables-capture.js';
 import { devinAdapter } from '../../src/cli/adapters/devin.js';
 import { antigravityCliAdapter } from '../../src/cli/adapters/antigravity-cli.js';
+import { getPlatformAdapter } from '../../src/cli/adapters/index.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../helpers/temp-hook-spool.js';
 import { resetHookSettingsCacheForTesting } from '../../src/shared/hook-settings.js';
 import * as worker from '../../src/shared/worker-utils.js';
@@ -401,6 +402,46 @@ it('delivers retained Library metadata only to the worker and credential selecte
   expect(trace).toHaveLength(1);
   expect(JSON.parse(trace[0].body as string).entry.payload).toEqual(registration);
   expect(await spooledEntries('library_outputs')).toHaveLength(1);
+});
+
+it('retains a native server proof with its saved registration only for the original recipient', async () => {
+  const {captureOfferedLibraryFiles} = await import('../../src/cli/deliverables-capture.js');
+  const {uploadServerLibrarySpool} = await import('../../src/cli/spool-hook-event.js');
+  const serverBaseUrl='https://server.invalid';
+  const original={runtime:'server' as const,projectId:'project',serverBaseUrl,client:new ServerClient({serverBaseUrl,apiKey:'key'})};
+  const other={...original,client:new ServerClient({serverBaseUrl,apiKey:'second-key'})};
+  const selected=spyOn(runtimes,'resolveRuntimeContext').mockReturnValue(other);
+  hooks.push(selected);
+  let status=503;
+  hooks.push(spyOn(globalThis,'fetch').mockImplementation(async(url,init)=>{
+    const {projectId,payload} = JSON.parse(init!.body as string);
+    trace.push({path:String(url),method:init?.method,body:init?.body});
+    return Response.json({registered:status===200,receipt:serverLibraryReceipt(projectId,payload)},{status});
+  }));
+  process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED='false'; resetHookSettingsCacheForTesting();
+  const path=join(dir,'report.csv');
+  writeFileSync(path,'Department,Budget\nOps,25');
+  const at=Date.now();
+  const grant={at,receiver:'native-server:'+original.client.libraryRegistrationScope(original.projectId,'native'),proof:'b'.repeat(64)};
+  const parsed=getPlatformAdapter('hermes').normalizeInput({sessionId:'hermes-s',cwd:dir,turnId:'1',lastAssistantMessage:'[Table]('+path+')',
+    requestStartedAtEpoch:at,eventOccurredAtEpochMs:at,serverLibraryGrant:grant});
+  const input={...parsed,platform:'hermes'};
+  await captureOfferedLibraryFiles(input);
+  expect(trace).toBeEmpty();
+  selected.mockReturnValue(original);
+  await captureOfferedLibraryFiles(input);
+  const pending=await spooledEntries('server_library_outputs');
+  expect(pending).toHaveLength(1);
+  expect(pending[0].payload).toMatchObject({serverRequestProof:grant.proof,requestStartedAtEpoch:at});
+  expect(JSON.stringify(pending[0].payload)).not.toContain(path);
+  trace.length=0; status=200;
+  await uploadServerLibrarySpool(other);
+  expect(trace).toBeEmpty();
+  await uploadServerLibrarySpool(original);
+  expect(trace).toHaveLength(1);
+  expect(trace[0].path).toEndWith('/v1/library/outputs');
+  expect(JSON.parse(trace[0].body as string).payload.serverRequestProof).toBe(grant.proof);
+  expect(await spooledEntries('server_library_outputs')).toBeEmpty();
 });
 
 it('retains only pathless saved metadata on a server outage, binding a retry to the original grant', async () => {

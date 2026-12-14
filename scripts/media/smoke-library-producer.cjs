@@ -94,6 +94,14 @@ async function main() {
   const readerPath = packaged
     ? join(runtime, process.platform === 'win32' ? 'poppler/bin/pdftotext.exe' : 'bin/pdftotext')
     : 'pdftotext';
+  if (packaged) {
+    const extracted = spawnSync(readerPath, ['-enc', 'UTF-8', '-layout', join(plugin, 'library-cmap-probe.pdf'), '-'],
+      { encoding: 'utf8', timeout: 10_000 });
+    assert.equal(extracted.status, 0, extracted.error?.message || extracted.stderr);
+    assert.equal(extracted.stderr, '');
+    assert.equal(extracted.stdout.trim(), '日本語');
+    console.log('Poppler extracted Japanese text using an external character map.');
+  }
   // A mono PCM wave, for FFprobe's stream selection and FFmpeg's AAC encoder.
   const samples = 8_000;
   const audio = Buffer.alloc(44 + samples * 2);

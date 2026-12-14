@@ -61,6 +61,7 @@ export const atomcodeAdapter: PlatformAdapter = {
     return {
       ...input,
       cwd,
+      reason: input.hookEventName === 'Stop' ? stringOrUndefined(r.stop_reason) : input.reason,
       nativeToolName: mapped ? rawToolName : undefined,
     };
   },

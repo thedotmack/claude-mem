@@ -123,6 +123,10 @@ function initializeDeliverables(db: Database): void {
     CREATE TABLE IF NOT EXISTS library_representations (
       sha256 TEXT PRIMARY KEY, content BLOB NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS library_inspection_requests (
+      prompt_id INTEGER PRIMARY KEY REFERENCES user_prompts(id) ON DELETE CASCADE,
+      binding TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS library_output_details (
       deliverable_id INTEGER PRIMARY KEY REFERENCES deliverables(id) ON DELETE CASCADE,
       prompt_id INTEGER NOT NULL, producer TEXT NOT NULL, signal TEXT, published_url TEXT,

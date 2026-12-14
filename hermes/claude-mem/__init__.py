@@ -306,6 +306,9 @@ class ClaudeMemMemoryProvider(MemoryProvider):
             stamp = recorded.result(timeout=2 * WRITE_TIMEOUT_S)
         except FutureTimeout:
             return
+        if isinstance(stamp, dict) and self._client.config.server:
+            payload["serverLibraryGrant"] = stamp
+            stamp = stamp.get("at")
         if type(stamp) is not int or stamp != epoch or stamp <= 0:
             return
         payload["requestStartedAtEpoch"] = stamp

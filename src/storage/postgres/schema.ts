@@ -18,6 +18,7 @@ export const SERVER_POSTGRES_TABLES = [
   'server_sessions',
   'library_outputs',
   'library_turn_permissions',
+  'library_native_requests',
   'library_erased_outputs',
   'library_representations',
   'agent_events',
@@ -366,6 +367,19 @@ CREATE TABLE IF NOT EXISTS library_turn_permissions (
   PRIMARY KEY (server_session_id, starts_at)
 );
 ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS prompt_digest TEXT;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS request_key_id TEXT;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS request_proof TEXT;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS requires_binding BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS request_text TEXT;
+CREATE TABLE IF NOT EXISTS library_native_requests (
+  server_session_id TEXT NOT NULL,
+  request_key_id TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  starts_at BIGINT NOT NULL,
+  PRIMARY KEY(server_session_id,request_key_id,native_id),
+  FOREIGN KEY(server_session_id,starts_at) REFERENCES library_turn_permissions(server_session_id,starts_at) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS library_native_request_turn ON library_native_requests(server_session_id,starts_at);
 CREATE TABLE IF NOT EXISTS library_outputs (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   asset_id TEXT NOT NULL,
@@ -378,6 +392,11 @@ CREATE TABLE IF NOT EXISTS library_outputs (
   PRIMARY KEY (project_id, asset_id),
   FOREIGN KEY (project_id, representation_hash) REFERENCES library_representations(project_id, sha256)
 );
+-- A privacy interval inferred from the event time is never proof of the
+-- producing request. Leave these fields empty on existing rows.
+ALTER TABLE library_outputs ADD COLUMN IF NOT EXISTS bound_request_digest TEXT;
+ALTER TABLE library_outputs ADD COLUMN IF NOT EXISTS explicit_request BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE library_outputs ADD COLUMN IF NOT EXISTS inspection JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS server_sessions_project_session ON server_sessions(project_id, id);
 DO $$
 BEGIN

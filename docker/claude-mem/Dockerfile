@@ -20,6 +20,7 @@ RUN apt-get update \
       sqlite3 \
       qpdf \
       poppler-utils \
+      poppler-data \
       ffmpeg \
       libreoffice-writer \
       libreoffice-impress \
