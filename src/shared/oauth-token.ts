@@ -295,6 +295,27 @@ export async function readMacOsKeychain(
   return result;
 }
 
+// Tracks whether this worker process has ever succeeded reading a macOS
+// keychain item (#5250). When a long-running worker loses keychain access,
+// both lookups can start failing with exit code 44 even though the item exists;
+// on a fresh worker that never read the keychain, exit 44 means a missing entry
+// (e.g. logged out or another CLAUDE_CONFIG_DIR profile, #6319).
+let macOsKeychainEverRead = false;
+
+/** Reset in-process macOS keychain history (tests only). */
+export function resetMacOsKeychainReadHistoryForTests(): void {
+  macOsKeychainEverRead = false;
+}
+
+function isSecurityItemNotFound(
+  diagnostic: ReturnType<typeof getSecurityCommandDiagnostic>,
+  error: unknown,
+): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return diagnostic.exitCode === 44 ||
+    /could not be found in the keychain|item not found/i.test(`${diagnostic.stderr ?? ''}\n${message}`);
+}
+
 async function readMacOsKeychainAccount(
   serviceName: string,
   account: string,
@@ -314,11 +335,7 @@ async function readMacOsKeychainAccount(
     // explicitly before treating the credential as absent.
     const searchListError = error;
     const searchListDiagnostic = getSecurityCommandDiagnostic(searchListError);
-    const searchListMessage = error instanceof Error ? error.message : String(error);
-    const isItemNotFound =
-      searchListDiagnostic.exitCode === 44 ||
-      /could not be found in the keychain|item not found/i.test(`${searchListDiagnostic.stderr ?? ''}\n${searchListMessage}`);
-    if (!isItemNotFound) {
+    if (!isSecurityItemNotFound(searchListDiagnostic, searchListError)) {
       const err = error instanceof Error ? error : new Error(String(error));
       if (logFailure) {
         logger.warn('OAUTH', 'macOS keychain lookup failed', {
@@ -379,12 +396,19 @@ async function readMacOsKeychainAccount(
           searchListStderr: searchListDiagnostic.stderr,
         }, err);
       }
+      if (isSecurityItemNotFound(loginKeychainDiagnostic, loginKeychainError) && !macOsKeychainEverRead) {
+        return {
+          kind: 'absent',
+          reason: `No macOS keychain entry for service "${serviceName}" (account=${account}): ${err.message}`,
+        };
+      }
       return {
         kind: 'absent',
         reason: `macOS keychain lookup failed for service "${serviceName}" (account=${account}): ${err.message}`,
       };
     }
   }
+  macOsKeychainEverRead = true;
   // #6319: name the item that was read, so a user whose terminal reads a
   // different profile can see that from the reason alone.
   const item = `macOS keychain service "${serviceName}", account=${account}`;

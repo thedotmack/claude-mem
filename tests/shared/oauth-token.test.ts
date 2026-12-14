@@ -721,6 +721,46 @@ describe('readMacOsKeychain (#4037) — keychain -a account follows Claude Code 
     expect(calls).toHaveLength(2);
     expect(calls[1]).toContain(join(homedir(), 'Library', 'Keychains', 'login.keychain-db'));
   });
+
+  it('#5250: distinguishes genuinely missing entries from keychain access failures and post-read loss', async () => {
+    const { resetMacOsKeychainReadHistoryForTests } = await import('../../src/shared/oauth-token.js');
+    resetMacOsKeychainReadHistoryForTests();
+
+    const notFoundErr = () => Object.assign(new Error('Command failed: security find-generic-password'), {
+      code: 44,
+      stderr: 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.',
+    });
+    const accessDeniedErr = () => Object.assign(new Error('Command failed: security find-generic-password'), {
+      code: 36,
+      stderr: 'security: SecKeychainSearchCopyNext: User interaction is not allowed.',
+    });
+
+    type KeychainExec = Parameters<typeof readMacOsKeychain>[1];
+    // Fresh worker + exit 44 on both lookups => missing entry (#6319), not keychain access loss.
+    const missing = await readMacOsKeychain('Claude Code-credentials', mock(async () => { throw notFoundErr(); }) as unknown as KeychainExec, 'kirat');
+    expect(missing.kind).toBe('absent');
+    if (missing.kind === 'absent') {
+      expect(missing.reason).toContain('No macOS keychain entry');
+      expect(missing.reason).not.toContain('macOS keychain lookup failed');
+    }
+
+    // Non-44 access error => keychain lookup failure even on a fresh worker.
+    const denied = await readMacOsKeychain('Claude Code-credentials', mock(async () => { throw accessDeniedErr(); }) as unknown as KeychainExec, 'kirat');
+    expect(denied.kind).toBe('absent');
+    if (denied.kind === 'absent') {
+      expect(denied.reason).toContain('macOS keychain lookup failed');
+    }
+
+    // Once this worker has successfully read the keychain, subsequent exit-44 failures signal lost keychain access (#5250).
+    const ok = await readMacOsKeychain('Claude Code-credentials', mock(async () => ({ stdout: payload, stderr: '' })) as unknown as KeychainExec, 'kirat');
+    expect(ok.kind).toBe('present');
+    const lostAfterRead = await readMacOsKeychain('Claude Code-credentials', mock(async () => { throw notFoundErr(); }) as unknown as KeychainExec, 'kirat');
+    expect(lostAfterRead.kind).toBe('absent');
+    if (lostAfterRead.kind === 'absent') {
+      expect(lostAfterRead.reason).toContain('macOS keychain lookup failed');
+    }
+    resetMacOsKeychainReadHistoryForTests();
+  });
 });
 
 /**

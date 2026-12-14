@@ -937,7 +937,9 @@ export function renderObserverHealthWarning(
         '',
         `The memory observer has been signed out ${sinceText}: the worker could not access the macOS keychain for your Claude Code login.`,
         '',
-        ...renderFailureDetailLines(state, action),
+        // Suppress the restart-oriented saved action once a restart has already
+        // run during this outage so the notice never contradicts itself (#6946).
+        ...renderFailureDetailLines(state, restartedDuringOutageAtMs !== null ? null : action),
         '',
         ...(restartedDuringOutageAtMs !== null && !failedSinceRestart ? [] : [
           "Until that's fixed, nothing from this session — or any other — will be remembered.",

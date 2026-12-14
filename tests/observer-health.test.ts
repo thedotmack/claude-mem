@@ -1110,6 +1110,7 @@ describe('auth warning for a verdict read from an exit', () => {
     const afterUntestedRestart = renderObserverHealthWarning(base, started + 120_000, started + 30_000);
     expect(afterUntestedRestart).toContain('already restarted');
     expect(afterUntestedRestart).toContain('do NOT restart the worker again');
+    expect(afterUntestedRestart).not.toContain('npx claude-mem restart');
 
     const afterFailedRestart = renderObserverHealthWarning(
       { ...base, lastErrorAt: started + 120_000 },
@@ -1119,6 +1120,7 @@ describe('auth warning for a verdict read from an exit', () => {
     expect(afterFailedRestart).toContain('keychain lookup is still failing');
     expect(afterFailedRestart).toContain('do NOT restart the worker again');
     expect(afterFailedRestart).toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(afterFailedRestart).not.toContain('npx claude-mem restart');
   });
 });
 
