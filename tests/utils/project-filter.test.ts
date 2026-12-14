@@ -195,7 +195,7 @@ describe('Project Filter', () => {
       });
     });
 
-    describe.skipIf(process.platform === 'win32')('with symlinked paths (macOS /tmp -> /private/tmp)', () => {
+    describe('with symlinked paths (macOS /tmp -> /private/tmp)', () => {
       let root: string;
       let alias: string;
       let realDir: string;
@@ -204,8 +204,10 @@ describe('Project Filter', () => {
         root = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-project-filter-')));
         realDir = join(root, 'private-tmp');
         mkdirSync(join(realDir, 'scratch', 'nested'), { recursive: true });
+        mkdirSync(join(root, 'sibling', 'deep'), { recursive: true });
         alias = join(root, 'tmp');
-        symlinkSync(realDir, alias);
+        // A junction on Windows, which needs no extra rights there; a plain symlink elsewhere.
+        symlinkSync(realDir, alias, 'junction');
       });
 
       afterAll(() => {
@@ -222,11 +224,49 @@ describe('Project Filter', () => {
 
       it('excludes the symlink path when the pattern spells the resolved path', () => {
         expect(isProjectExcluded(join(alias, 'scratch'), `${realDir}/*`)).toBe(true);
+        expect(isProjectExcluded(alias, realDir)).toBe(true);
+        expect(matchesAnyGlob(join(alias, 'scratch'), [`${realDir}/*`])).toBe(true);
+      });
+
+      it('excludes the folder itself when the pattern is the symlink without a wildcard', () => {
+        expect(isProjectExcluded(realDir, alias)).toBe(true);
+        expect(isProjectExcluded(alias, alias)).toBe(true);
       });
 
       it('keeps wildcard directory boundaries when matching through the symlink', () => {
         expect(isProjectExcluded(join(realDir, 'scratch', 'nested'), `${alias}/*`)).toBe(false);
         expect(isProjectExcluded(realDir, `${alias}/*`)).toBe(false);
+      });
+
+      it('does not exclude a sibling of the symlink target', () => {
+        expect(isProjectExcluded(join(root, 'sibling'), `${alias}/*`)).toBe(false);
+        expect(isProjectExcluded(join(root, 'sibling', 'deep'), `${alias}/**`)).toBe(false);
+        expect(matchesAnyGlob(join(root, 'sibling', 'deep'), [`${alias}/**`])).toBe(false);
+      });
+
+      it('excludes a child of the symlink target that does not exist yet', () => {
+        expect(isProjectExcluded(join(realDir, 'gone'), `${alias}/*`)).toBe(true);
+      });
+
+      it('excludes nothing when neither the pattern nor the path exists', () => {
+        expect(isProjectExcluded(join(root, 'gone'), `${root}/nowhere/*`)).toBe(false);
+        expect(isProjectExcluded(join(root, 'gone'), `${root}/nowhere`)).toBe(false);
+      });
+
+      // Windows does not allow `?` or `*` in a folder name.
+      it.skipIf(process.platform === 'win32')('never reads a wildcard character in the symlink target as a wildcard', () => {
+        for (const [targetName, unrelatedName] of [['client?', 'clientA'], ['team*', 'teamwork']] as const) {
+          const target = join(root, targetName);
+          const unrelated = join(root, unrelatedName);
+          const link = join(root, `link-to-${unrelatedName}`);
+          mkdirSync(target);
+          mkdirSync(join(unrelated, 'project'), { recursive: true });
+          symlinkSync(target, link);
+
+          expect(isProjectExcluded(join(unrelated, 'project'), `${link}/*`)).toBe(false);
+          expect(isProjectExcluded(join(unrelated, 'project'), `${link}/**`)).toBe(false);
+          expect(isProjectExcluded(unrelated, link)).toBe(false);
+        }
       });
     });
   });

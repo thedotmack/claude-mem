@@ -15,7 +15,8 @@ function expandPattern(pattern: string): string {
 
 function realpathOrSelf(path: string): string {
   try {
-    return realpathSync(path);
+    // Windows returns backslashes; patterns and paths are compared with forward slashes.
+    return realpathSync(path).replace(/\\/g, '/');
   } catch {
     return path;
   }
@@ -26,20 +27,16 @@ function realpathOrSelf(path: string): string {
  * `/tmp` is a symlink to `/private/tmp`, so a `/tmp/*` exclusion must also
  * match the resolved `/private/tmp/<dir>` paths the hooks receive. Only
  * complete path segments before the first wildcard are resolved; the glob
- * itself keeps its meaning.
+ * itself keeps its meaning. A folder name that holds a `*` or `?` would turn
+ * into a wildcard here and match unrelated folders, so that target is not used.
  */
 function resolvePatternSymlinks(pattern: string): string {
-  const globIndex = pattern.search(/[*?]/);
-  if (globIndex === -1) {
-    return isAbsolute(pattern) ? realpathOrSelf(pattern.replace(/[\\/]+$/, '') || pattern) : pattern;
-  }
-  const literal = pattern.slice(0, globIndex);
-  const slashIndex = literal.lastIndexOf('/');
-  if (slashIndex <= 0) return pattern;
-  const prefix = literal.slice(0, slashIndex);
+  const wildcardIndex = pattern.search(/[*?]/);
+  const prefixEnd = wildcardIndex === -1 ? pattern.length : Math.max(0, pattern.lastIndexOf('/', wildcardIndex));
+  const prefix = pattern.slice(0, prefixEnd);
   if (!isAbsolute(prefix)) return pattern;
   const resolvedPrefix = realpathOrSelf(prefix);
-  return resolvedPrefix === prefix ? pattern : `${resolvedPrefix}${pattern.slice(slashIndex)}`;
+  return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
 }
 
 function globToRegex(pattern: string): RegExp {
