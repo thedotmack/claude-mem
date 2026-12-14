@@ -14,6 +14,16 @@ The installer uses a temporary home, a new project, a local marketplace and disa
 
 The fixture creates two local SQLite profiles. It checks a Free profile, a local trial marker, configured sync without a receipt, and a confirmed past sync. The real writer, downloader, apply logic and search use an in-memory test transport. Only the new synthetic decision and its prompt cross to the second store. Replay must leave one search hit. The receiving profile must not get credit for its imported record. Each render checks the unchanged database, private file modes, local link and excluded data. The optional title run calls the installed renderer with the literal `--with-titles` flag and checks that only selected moments contain the synthetic titles.
 
+## Optional Cloud Sync command checks on macOS
+
+Use the same local archive to test the exact executable that `npx claude-mem@latest sync connect --account …` would run after publication.
+
+```sh
+node tests/year-review-2026/e2e/connect.cjs "$run"/*.tgz
+```
+
+The runner unpacks the npm bin and manifest into a temporary directory. Each CLI process runs under `sandbox-exec` with networking and child processes disabled. A Node preload substitutes the worker, browser launcher and OAuth responses. The test checks the approval link, pending and expired codes, a bundled Pro account, wrong-account refusals, worker restart and verification, the local viewer URL, and an already-connected retry. A separate data directory tests that a worker URL override or an address change during approval stops the connection. Unexpected requests, provider changes and printed credentials fail the test. No account is enrolled and no local worker is contacted.
+
 ## Optional browser checks
 
 Use an existing Playwright installation with its matching Chromium. Set `PW` to the absolute path of the Playwright package if the module is outside the checkout. Then run the following command in the same shell.
