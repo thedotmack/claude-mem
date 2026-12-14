@@ -461,9 +461,6 @@ export const CLAUDE_LOGIN_UNREADABLE_CODE = 'claude_login_unreadable';
  */
 export const CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE = 'claude_keychain_lookup_failed';
 
-/** Prefix emitted by `oauth-token.ts` when macOS `security` keychain lookup fails. */
-export const MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX = 'macOS keychain lookup failed';
-
 /** True when the current outage is the provider refusing the observer's credential. */
 export function isAuthFailure(state: ObserverHealthState): boolean {
   return state.lastErrorKind === 'auth_invalid';

@@ -30,10 +30,10 @@ import {
   AMBIGUOUS_QUOTA_MESSAGE,
   CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
   CLAUDE_LOGIN_UNREADABLE_CODE,
-  MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX,
   recordObserverFailure,
   type ObserverQuotaReason,
 } from '../../../shared/observer-health.js';
+import { MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
 import { explainQuotaAbort, globalRateLimitStore } from '../RateLimitStore.js';
 import {
   CODEX_CLI_SETUP_REMEDIATION,
