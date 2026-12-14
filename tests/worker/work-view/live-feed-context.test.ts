@@ -15,7 +15,7 @@ import { workFeedEntryId, workFeedDefinitionId } from '../../../src/services/wor
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { nativeClaudeOwnerTurn } from '../../../src/cli/live-owner-submit.js';
-import type { FeedScopes } from '../../../src/shared/work-feed.js';
+import type { FeedEvidenceRef, FeedScopes } from '../../../src/shared/work-feed.js';
 
 const principal = {deviceId:'deviceA',readerId:'ownerA'};
 const scopes:FeedScopes = {projectIds:['checkout'],agentIds:['coder'],focusIds:[],instructionIds:[],personIds:[]};
@@ -38,10 +38,10 @@ function fixture() {
     VALUES('home',?,?,'now',?)`).run(list,JSON.stringify(fields),++clock).lastInsertRowid);
   const publish = (kind:string,key:string,value:unknown) => publishSharedRecords(db,{deviceId:principal.deviceId,project:'feed',
     validateValue:isSharedProjectionValue,updates:[{kind,key,value}]});
-  const entry = (request:number,cause:string,focus:string[]=[]) => {
+  const entry = (request:number,cause:string,focus:string[]=[],requestRef:FeedEvidenceRef=prompt(request)) => {
     const id = workFeedEntryId(principal.deviceId,cause,'general');
     publish('feed-entry',id,{id,cause,originDeviceId:principal.deviceId,purpose:'general',createdAt:++clock,headline:'Updated report',
-      body:'The report changed.',request:prompt(request),evidence:[prompt(request)],assetIds:[],scopes:{...scopes,focusIds:focus}});
+      body:'The report changed.',request:requestRef,evidence:[prompt(request)],assetIds:[],scopes:{...scopes,focusIds:focus}});
     return id;
   };
   return {db,store,turn,state,publish,entry};
@@ -97,6 +97,46 @@ test('For you pages on current evidenced repetition, urgency and owner order; a 
   expect(list().items[0].key).toBe(b);
   expect(list(list().nextCursor).items[0].key).toBe(a);
   expect(JSON.parse((db.query('SELECT fields FROM work_state_entries WHERE list_name=?').get('my-focus') as {fields:string}).fields).owner_rank).toBe(1);
+});
+
+test('For you lifts the prerequisite named by the owner until they redirect work, with manual order first',()=>{
+  const {db,turn,state,publish,entry} = fixture();
+  const seed = (session:number,key:string,ask:string,focus:string) => {
+    const first = turn(session,ask);
+    publish('group',key,{group:{title:ask,anchor:conversation(session)},members:[conversation(session)]});
+    return entry(first,focus,[focus],{kind:'group',key,revision:'1'});
+  };
+  const reportKey = 'g_abcdef123456';
+  const report = seed(1,reportKey,'Prepare the cost report','report');
+  const forecast = seed(2,'g_123456abcdef','Write the forecast','forecast');
+  const page = () => {
+    const reader = new WorkFeedReader(db,principal);
+    return listFeedRecords(db,{...reader.options('feed-entry'),rankSignals:()=>forYouSignals(db,principal,reader,at+1000)}).items;
+  };
+  const order = () => page().map(item=>item.key);
+  const reportRank = () => page().find(item=>item.key===report)?.rank;
+  const originalRank = reportRank();
+  const link = new URL('http://localhost:37777/');
+  link.searchParams.set('view','requests');
+  link.searchParams.set('request',JSON.stringify(['overall-request',reportKey]));
+  const wait = 'This request depends on '+link.href;
+  expect(order()).toEqual([forecast,report]);
+  turn(2,wait,false);
+  expect(order()).toEqual([forecast,report]);
+  turn(2,wait);
+  expect(order()).toEqual([report,forecast]);
+  turn(2,'Use /tmp/forecast.csv and proceed independently');
+  expect(order()).toEqual([forecast,report]);
+  expect(reportRank()).toBe(originalRank);
+  turn(2,'This request depends on https://example.com/work'+link.search);
+  expect(order()).toEqual([forecast,report]);
+  turn(2,'This request depends on https://cmem.ai/work'+link.search);
+  expect(order()).toEqual([report,forecast]);
+  state('my-focus',{task:'Focus area: forecast',focus_area_id:'forecast',status:'kept',decided_by:'owner',name:'Forecast',owner_rank:1});
+  expect(order()).toEqual([forecast,report]);
+  db.query('INSERT INTO private_prompt_turns(session_db_id,prompt_number,created_at_epoch) VALUES(2,1,1)').run();
+  expect(order()).toEqual([report]);
+  expect(reportRank()).toBe(originalRank);
 });
 
 test('custom comparison loads authorized work of a second agent with original refs',()=>{

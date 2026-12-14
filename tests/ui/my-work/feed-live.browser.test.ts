@@ -92,14 +92,14 @@ async function expectInView(page: DevToolsPage, selectors: string[]) {
   expect(obscured).toEqual([]);
 }
 
-async function capture(page: DevToolsPage, name: string) {
+async function capture(page: DevToolsPage, viewport: string, state: string) {
   const directory = process.env.CMEM_FEED_SCREENSHOTS;
   if (!directory) return;
   mkdirSync(directory, {recursive: true});
   await page.evaluate('document.fonts.ready.then(() => true)');
   await page.settle();
   const screenshot = await page.send('Page.captureScreenshot', {format: 'png'});
-  writeFileSync(join(directory, name + '.png'), Buffer.from(screenshot.data, 'base64'));
+  writeFileSync(join(directory, `feed-${viewport}-${state}.png`), Buffer.from(screenshot.data, 'base64'));
 }
 
 async function checkViewingCopyInvalidation(page: DevToolsPage, store: SessionStore, origin: string, dir: string, reads: string[]) {
@@ -222,12 +222,12 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       signInUrl:bridge.url.origin+'/login', posthogFetch:(async (_input: Parameters<typeof fetch>[0]) => new Response('{}')) as typeof fetch});
     const views: Array<{page: DevToolsPage; width: number; name: string}> = [];
     const localUrl = origin + '/', hostedUrl = bridge.url.origin + '/';
-    for (const [name, width] of [['desktop', 1366], ['mobile', 390]] as const) {
+    for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]] as const) {
       const browser = launchChrome('about:blank', {remoteDebugging:true, extraFlags:['--no-proxy-server', '--disable-dev-shm-usage']});
       browsers.push(browser);
       const page = await connectToPage(browser, 'about:blank');
       pages.push(page);
-      await page.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor:1, mobile: name === 'mobile'});
+      await page.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor:1, mobile: name === 'mobile'});
       if (name === 'mobile') {
         await page.send('Emulation.setTouchEmulationEnabled', {enabled:true, maxTouchPoints:5});
         expect(await page.evaluate("matchMedia('(pointer: coarse)').matches")).toBe(true);
@@ -252,7 +252,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
         expect(await page.evaluate(`Array.from(document.querySelectorAll('${nav} a')).filter(el => el.getClientRects().length).slice(0,4).map(el => el.textContent.trim())`))
           .toEqual(['Feed', 'Library', 'Focus', 'Review']);
         await expectInView(page, ['.wf-empty h2', '.wf-metadata > :first-child .wf-status', '.wf-metadata > :last-child .wf-status']);
-        await capture(page, name + '-ref-2-empty-' + (url === hostedUrl ? 'hosted' : 'local'));
+        await capture(page, name, url === hostedUrl ? 'empty-hosted' : 'empty');
       }
       expect(await page.evaluate("Array.from(document.querySelectorAll('[aria-label=\"Feed perspectives\"] a'), e => e.textContent.trim())"))
         .toEqual(['For you','Projects','People','Bots','Focus','Custom']);
@@ -274,11 +274,19 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await shows(page, 'main [role=status]', 'disconnected');
       expect(await page.evaluate("document.querySelectorAll('main [data-live=true]').length")).toBe(0);
       await expectInView(page, ['.wf-heading .wf-status', '.wf-metadata > :last-child .wf-status']);
-      await capture(page, name + '-ref-2-disconnected');
+      await capture(page, name, 'disconnected-empty');
     }
     upstreamLive = true;
     signalListeners.forEach(listener => listener());
-    publish([putEntry(routine), putEntry(decision), ...assets.map(value => ({kind:'feed-asset', key:value.id, value}))]);
+    publish([putEntry(routine)]);
+    for (const {page, name} of views) {
+      await shows(page, '.wf-feature', routine.headline);
+      await shows(page, '.wf-cta', 'Open update');
+      await waitFor(page, "document.querySelector('.wf-heading [data-live=true]') !== null");
+      await expectInView(page, ['.wf-feature h3', '.wf-cta']);
+      await capture(page, name, 'feed');
+    }
+    publish([putEntry(decision), ...assets.map(value => ({kind:'feed-asset', key:value.id, value}))]);
     for (const {page, width, name} of views) {
       await shows(page, '.wf-feature', decision.ownerAction!.text);
       await shows(page, '.wf-feature', '2 sources');
@@ -298,7 +306,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
         expect(Math.abs(bottomGap)).toBeLessThanOrEqual(1);
       }
       await expectInView(page, ['.wf-feature h3', '.wf-card-foot a:first-child', '.wf-cta']);
-      await capture(page, name + '-ref-3-attention');
+      await capture(page, name, 'attention');
     }
     upstreamLive = false;
     signalListeners.forEach(listener => listener());
@@ -306,7 +314,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await shows(page, '.wf-heading [role=status]', 'disconnected');
       await shows(page, '.wf-feature', decision.headline);
       await shows(page, '.wf-row', routine.headline);
-      await capture(page, name + '-ref-3-disconnected-with-updates');
+      await capture(page, name, 'disconnected');
     }
     upstreamLive = true;
     signalListeners.forEach(listener => listener());
@@ -357,7 +365,8 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
         document.querySelector(selector).getBoundingClientRect().toJSON())`);
       if (name === 'desktop') expect(bounds[0].right).toBeLessThanOrEqual(bounds[1].left);
       else expect(bounds[0].bottom).toBeLessThanOrEqual(bounds[1].top);
-      await capture(page,name + '-ref-4-entry');
+      await shows(page, '.wf-detail .wf-actions button:enabled', 'Mark reviewed');
+      await capture(page, name, 'detail');
     }
     expect(providerCalls).toBe(0);
     expect(seen).toHaveLength(0);
@@ -389,13 +398,13 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     const query = new URL(reads.findLast(url => url.startsWith(base+'assets?') && url.includes('type=spreadsheet'))!, origin).searchParams;
     expect(Object.fromEntries(query)).toMatchObject({project:'sales',person:'jules',agent:'codex',focus:'launch',type:'spreadsheet',
       since:expect.any(String),until:expect.any(String)});
-    await capture(phone, 'mobile-library');
+    await capture(phone, 'mobile', 'library-filtered');
     await phone.evaluate("document.querySelector('.wf-row').click()");
     await shows(phone,'h1',workbook.title);
     await shows(phone,'main','No saved updates mention this asset.');
     await clickText(phone,'#sources a','Observation');
     await shows(phone,'.wf-evidence-content',observationTitle);
-    await capture(phone, 'mobile-library-evidence');
+    await capture(phone, 'mobile', 'library-evidence');
     await clickText(phone,'.wf-back','Library');
     await shows(phone,'.wf-row',workbook.title);
     expect(await phone.evaluate("document.querySelectorAll('.wf-row').length")).toBe(1);
@@ -535,9 +544,16 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       else expect(request.headers.get('x-work-session')).toBe(owner);
     }
     store.db.query("UPDATE observations SET title=? WHERE id=8").run(observationTitle);
-    await phone.send('Page.navigate', {url: bridge.url.origin + '/work?view=library'});
-    await shows(phone, 'main h1', 'Library');
-    await shows(phone, '.wf-row', workbook.title);
+    for (const {page, name} of views) {
+      const library = name === 'mobile' ? bridge.url.origin + '/work?view=library' : origin + '/?view=library';
+      await page.send('Page.navigate', {url:library});
+      await shows(page, 'main h1', 'Library');
+      await shows(page, '.wf-row', workbook.title);
+      await waitFor(page, "document.querySelector('.wf-heading [data-live=true]') !== null");
+      if (name === 'mobile') await clickText(page, '.wf-filters[open] summary', 'Filters');
+      await expectInView(page, ['.wf-page h1', '.wf-rows .wf-row strong']);
+      await capture(page, name, 'library');
+    }
     await phone.evaluate("fetch('/logout', {method: 'POST', redirect: 'manual'}).then(() => window.dispatchEvent(new Event('focus')))");
     await waitFor(phone, "location.pathname === '/login' && document.body.innerText.includes('Sign in to continue.')");
     expect(await phone.evaluate('document.body.innerText')).not.toContain(workbook.title);

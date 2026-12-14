@@ -1,5 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { type FeedEvidenceRef } from '../../shared/work-feed.js';
+import { PRIVATE_WORK_VIEW_URL } from '../../shared/setup-funnel.js';
+import { isLoopbackHostname } from '../../shared/worker-url.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { WorkFeedReader, type FeedPrincipal } from './feed-reader.js';
 import { listFeedRecords } from './feed-index.js';
@@ -48,7 +50,29 @@ export function currentDecisions(db:Database,device:string,list:string): StateRo
 }
 
 export interface Direction extends OwnerTurn { ref:FeedEvidenceRef; conversation:string }
-export function ownerTurns(db:Database, principal:FeedPrincipal, reader:WorkFeedReader, sessionIds?:number[]):Direction[] {
+
+// Read a directly named request ID or a link copied from the owner's Work
+// View. Its location is never fetched or included in authored context.
+function namedPrerequisite(text:string):string|null {
+  if (text.length>2048) return null;
+  const target = /^(?:this (?:request|task) (?:depends on|is waiting for)|wait for) (\S+?)\.?$/i.exec(text.trim())?.[1];
+  if (!target) return null;
+  const groupId = /^g_[a-f0-9]{12}$/;
+  if (groupId.test(target)) return target;
+  if (!/^https?:\/\//i.test(target)) return null;
+  try {
+    const url = new URL(target);
+    const local = isLoopbackHostname(url.hostname) && url.pathname==='/';
+    const hosted = url.origin+url.pathname===PRIVATE_WORK_VIEW_URL;
+    if ((!local && !hosted) || url.username || url.password || url.searchParams.get('view')!=='requests' ||
+      url.searchParams.getAll('request').length!==1) return null;
+    const id:unknown = JSON.parse(url.searchParams.get('request')!);
+    return Array.isArray(id) && id.length===2 && id[0]==='overall-request' &&
+      typeof id[1]==='string' && groupId.test(id[1]) ? id[1] : null;
+  } catch { return null; }
+}
+
+function permittedDirections(db:Database, principal:FeedPrincipal, reader:WorkFeedReader, sessionIds?:number[]):Direction[] {
   const rows = db.query<OwnerTurn & {platform:string;conversationId:string},Array<string|number>>(`SELECT ${liveOwnerColumns},
       s.platform_source AS platform,s.content_session_id AS conversationId FROM user_prompts p
       JOIN sdk_sessions s ON s.id=p.session_db_id WHERE ${liveOwnerWhere} ${sessionIds ? 'AND p.session_db_id IN (SELECT value FROM json_each(?))' : ''}
@@ -56,11 +80,15 @@ export function ownerTurns(db:Database, principal:FeedPrincipal, reader:WorkFeed
   const turns:Direction[] = [];
   for (const row of rows) {
     const ref = localRef(db,principal.deviceId,'prompt',row.id);
-    if (ref && reader.evidence(ref,false) && plausibleLiveOwnerPrompt(row.text) && safeDisclosure(row.text)) {
+    if (ref && reader.evidence(ref,false) && plausibleLiveOwnerPrompt(row.text)) {
       turns.push({...row,ref,conversation:JSON.stringify(['conversation',row.platform,row.conversationId])});
     }
   }
   return turns;
+}
+
+export function ownerTurns(db:Database, principal:FeedPrincipal, reader:WorkFeedReader, sessionIds?:number[]):Direction[] {
+  return permittedDirections(db,principal,reader,sessionIds).filter(turn=>safeDisclosure(turn.text));
 }
 
 export function safeWords(...parts:unknown[]):string {
@@ -133,11 +161,11 @@ export function directionStrength(turns:Direction[], now:number):number {
 }
 
 export function forYouSignals(db:Database,principal:FeedPrincipal,reader:WorkFeedReader,now:number) {
-  const turns = ownerTurns(db,principal,reader);
+  const permitted = permittedDirections(db,principal,reader);
   // Shared prompt payloads intentionally omit hook-specific author fields. A
   // receiving replica can use the source only after a permitted entry from
   // that same origin attests the exact revision. Silent turns stay local.
-  const unique = new Set(turns.map(turn=>canonicalJson(turn.ref)));
+  const unique = new Set(permitted.map(turn=>canonicalJson(turn.ref)));
   for (const entry of listFeedRecords(db,{...reader.options('feed-entry'),limit:64,candidateLimit:128}).items) {
     if (entry.kind!=='feed-entry' || entry.writer===principal.deviceId) continue;
     for (const proof of entry.value.ownerDirections ?? []) {
@@ -148,15 +176,18 @@ export function forYouSignals(db:Database,principal:FeedPrincipal,reader:WorkFee
       const row = db.query<OwnerTurn & {platform:string;conversationId:string},[number,string]>(`SELECT ${liveOwnerColumns},
         s.platform_source AS platform,s.content_session_id AS conversationId FROM user_prompts p
         JOIN sdk_sessions s ON s.id=p.session_db_id WHERE p.id=? AND p.sync_rev=?`).get(id,proof.revision);
-      if (!row || !plausibleLiveOwnerPrompt(row.text) || !safeDisclosure(row.text)) continue;
+      if (!row || !plausibleLiveOwnerPrompt(row.text)) continue;
       unique.add(key);
-      turns.push({...row,ref,conversation:JSON.stringify(['conversation',row.platform,row.conversationId])});
+      permitted.push({...row,ref,conversation:JSON.stringify(['conversation',row.platform,row.conversationId])});
     }
   }
   // Tie-break on the origin identity, not row allocation on this replica.
-  turns.sort((a,b)=>b.at-a.at || canonicalJson(b.ref).localeCompare(canonicalJson(a.ref),'en'));
+  permitted.sort((a,b)=>b.at-a.at || canonicalJson(b.ref).localeCompare(canonicalJson(a.ref),'en'));
 
-  turns.splice(128);
+  const turns = permitted.filter(turn=>safeDisclosure(turn.text)).slice(0,128);
+  // A later authorized direction supersedes a wait even when its wording
+  // (e.g. a local file path) cannot enter an authored entry or a goal.
+  const current = permitted.slice(0,128);
   const bySession = new Map<string,Direction[]>();
   for (const turn of turns) {
     const previous = bySession.get(turn.conversation) ?? [];
@@ -169,7 +200,7 @@ export function forYouSignals(db:Database,principal:FeedPrincipal,reader:WorkFee
   const focusWeights = new Map([...areas].map(([id,area]) => [id,area.rank === null ? 0 : (manual.length-manual.indexOf(area.rank))*1000]));
   const requests = new Map<string,number>();
   const authorized = new Set<string>();
-  for (const conversation of new Set([...bySession.keys(),...placements.keys()])) {
+  for (const conversation of new Set([...bySession.keys(),...placements.keys(),...current.map(turn=>turn.conversation)])) {
     const sessionRef = {kind:'session' as const,conversation};
     if (!isFeedEvidenceRef(sessionRef) || !reader.evidence(sessionRef,false)) continue;
     authorized.add(conversation);
@@ -191,13 +222,27 @@ export function forYouSignals(db:Database,principal:FeedPrincipal,reader:WorkFee
     group.conversations.add(conversation);
     groups.set(key,group);
   }
+  const prerequisites = new Set<string>();
   for (const [key,{revision,conversations}] of groups) {
     const ref = {kind:'group' as const,key,revision};
     if (!reader.evidence(ref,false)) continue;
     const groupedTurns = turns.filter(turn=>conversations.has(turn.conversation));
+    const latest = current.find(turn=>conversations.has(turn.conversation));
+    const target = latest && namedPrerequisite(latest.text);
+    if (target && target!==key) prerequisites.add(target);
     const openGoal = goals.some(goal=>goal.conversations.some(conversation=>conversations.has(conversation)));
     const rank = Math.max(0,...[...conversations].map(c=>focusWeights.get(placements.get(c)?.area ?? '') ?? 0));
     requests.set(feedRequestKey(ref),directionStrength(groupedTurns,now) + (openGoal ? 24 : 0) + rank);
+  }
+  // One boost per prerequisite, even when several requests wait for it.
+  // Resolve current heads so a prerequisite can predate the recent turns.
+  for (const key of prerequisites) {
+    const head = db.query<{revision:string},[string]>("SELECT revision FROM work_feed_heads WHERE kind='group' AND key=? AND deleted=0").get(key);
+    if (!head) continue;
+    const ref = {kind:'group' as const,key,revision:head.revision};
+    if (!reader.evidence(ref,false)) continue;
+    const request = feedRequestKey(ref);
+    requests.set(request,(requests.get(request) ?? 0)+24);
   }
   return {requests:Object.fromEntries(requests),focus:Object.fromEntries(focusWeights)};
 }

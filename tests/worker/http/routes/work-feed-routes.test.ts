@@ -39,7 +39,7 @@ function worker(deviceId = writer, humanCopy: HumanCopyWorker | null = null) {
   const dir = mkdtempSync(join(tmpdir(),'feed-routes-'));
   const databasePath = join(dir,'source.db');
   const db = new Database(databasePath);
-  new SessionStore(db);
+  const store = new SessionStore(db);
   let readerId = owner, excludedProjects = '', sharedWrites = true;
   let wakes = 0,principalReads=0;
   const settingsPath=join(dir,'settings.json');
@@ -102,7 +102,7 @@ function worker(deviceId = writer, humanCopy: HumanCopyWorker | null = null) {
     cleanups.push(close);
     return {packets,waitFor,close,res};
   };
-  return {db,deviceId,databasePath,settingsPath,request,stream,publish,snapshot,principalReads:()=>principalReads,wakes:() => wakes, owner:(id:string) => {readerId=id;},
+  return {db,store,deviceId,databasePath,settingsPath,request,stream,publish,snapshot,principalReads:()=>principalReads,wakes:() => wakes, owner:(id:string) => {readerId=id;},
     exclude:(pattern:string) => {excludedProjects=pattern;}, writers:(on:boolean) => {sharedWrites=on;}};
 }
 
@@ -701,6 +701,35 @@ describe('Feed and Library page contracts', () => {
     await replay.waitFor(p=>p.data.page && p.data.upserts[0]?.key===prioritized.id);
     w.db.query("UPDATE observations SET title='<private>withdrawn</private>' WHERE id=8").run();
     await live.waitFor(p=>p.data.page?.nextCursor===null && p.data.upserts?.length===0);
+  });
+
+  it('pushes the prerequisite ahead of the request waiting for it and restores the page when the owner redirects',async () => {
+    const w=worker(); evidenceRows(w.db);
+    w.db.query(`INSERT INTO sdk_sessions(id,platform_source,content_session_id,memory_session_id,project,started_at,started_at_epoch)
+      VALUES(2,'codex','forecast','forecast-memory','work','now',1)`).run();
+    const forecastSession=JSON.stringify(['conversation','codex','forecast']);
+    const forecastKey='g_fedcba987654';
+    const now=Date.now();
+    w.store.saveUserPrompt('abc',2,'Prepare report',1,undefined,undefined,now,'',true);
+    const ask=w.store.saveUserPrompt('forecast',1,'Prepare forecast',2,undefined,undefined,now,'',true);
+    const report=entry('report',{request:{kind:'group',key:groupId,revision:'1'}});
+    const forecast=entry('forecast',{request:{kind:'group',key:forecastKey,revision:'1'},
+      evidence:[{kind:'prompt',device:writer,row:String(ask)}],createdAt:20});
+    w.publish([{kind:'group',key:groupId,value:{group:{title:'Cost report',anchor:session.conversation},members:[session.conversation]}},
+      {kind:'group',key:forecastKey,value:{group:{title:'Forecast',anchor:forecastSession},members:[forecastSession]}},
+      putEntry(report),putEntry(forecast)]);
+    const url=base+'/entries?order=for-you&limit=1';
+    const page=(await w.request(url)).data;
+    expect(page.items.map((r:any)=>r.key)).toEqual([forecast.id]);
+    const live=w.stream('collection=entries&order=for-you&limit=1&after='+page.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.store.saveUserPrompt('forecast',2,'This request depends on '+groupId,2,undefined,undefined,now+1,'',true);
+    const raised=await live.waitFor(p=>p.data.page && p.data.upserts[0]?.key===report.id);
+    expect(raised.data.upserts).toEqual((await w.request(url)).data.items);
+    expect((await w.request(url+'&before='+raised.data.page.nextCursor)).data.items[0].key).toBe(forecast.id);
+    w.store.saveUserPrompt('forecast',3,'Proceed using the previous quarter',2,undefined,undefined,now+2,'',true);
+    const restored=await live.waitFor(p=>p.data.page && p.data.upserts[0]?.key===forecast.id);
+    expect(restored.data.upserts).toEqual(page.items);
   });
 
   it('streams the same For You score as a fresh page when owner attention changes',async () => {

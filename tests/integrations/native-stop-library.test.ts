@@ -125,9 +125,42 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
     expect(asset.value.inspection?.deliveredToLibrary).toBe(platform!=='windsurf');
     expect(store.db.query('SELECT live_owner_input FROM user_prompts').get()).toEqual({live_owner_input:0});
     if (platform === 'kiro') {
-      // An offered link was captured independently of the write result.
-      await expect(verifyKiroTurn(store.db, {dataDir:spool.dataDir, cwd, prompt, file:name, text:'Test report\n'}))
-        .rejects.toThrow('request-bound native write');
+      const check = () => verifyKiroTurn(store.db, {dataDir:spool.dataDir, cwd, prompt, file:name, text:'Test report\n'});
+      const evidence = await check();
+      expect(evidence).toMatchObject({callId:'call-a', captureSignal:'attachment',
+        timing:{nativeWriteResultAt:at+3, nativeCaptureEventAt:at+4}});
+      const registeredAt = store.db.query('UPDATE deliverables SET created_at_epoch=? WHERE id=?');
+      registeredAt.run(evidence.timing.nativeCaptureEventAt, evidence.deliverableId);
+      await expect(check()).rejects.toThrow('Worker registration time');
+      registeredAt.run(evidence.timing.nativeTurnEndAt, evidence.deliverableId);
+      expect((await check()).timing.workerMetadataRegisteredAt).toBe(evidence.timing.nativeTurnEndAt);
+      registeredAt.run(evidence.timing.workerMetadataRegisteredAt, evidence.deliverableId);
+      const attach = store.db.query('UPDATE library_output_details SET request_hash=? WHERE deliverable_id=?');
+      attach.run(null,evidence.deliverableId);
+      await expect(check()).rejects.toThrow('request-bound native write');
+      attach.run(evidence.requestHash,evidence.deliverableId);
+      const records = kiroTurn(prompt,path,at,{writeText:'Test report\n'});
+      const saveLog = () => writeFileSync(log,records.map(r=>JSON.stringify(r)).join('\n')+'\n');
+      const answer = records.find(r=>r.payload.type==='assistant')!;
+      const answerId = answer.id;
+      for (const content of ['Done.', '[Other]('+join(cwd,'other.txt')+')', '<private>[Report]('+path+')</private>']) {
+        Object.assign(answer.payload,{content});
+        saveLog();
+        await expect(check()).rejects.toThrow('request-bound native write');
+      }
+      Object.assign(answer.payload,{content:'[Report]('+path+')'});
+      answer.id = 'another-answer';
+      saveLog();
+      await expect(check()).rejects.toThrow('request-bound native write');
+      answer.id = answerId;
+      answer.timestamp = new Date(at+5).toISOString();
+      saveLog();
+      await expect(check()).rejects.toThrow('request-bound native write');
+      answer.timestamp = new Date(at+4).toISOString();
+      Object.assign(records.find(r=>r.payload.type==='tool_call')!.payload,{args:{path,text:'Test report\nplus other bytes'}});
+      saveLog();
+      await expect(check()).rejects.toThrow('native write text');
+      snapshot(prompt,at,false,true);
     }
     const count=(await spooledEntries('library_outputs')).length;
     writeFileSync(path,'private replacement\n');
@@ -220,8 +253,8 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       const evidence = await check();
       expect(semanticReview).not.toHaveBeenCalled();
       expect(evidence.timing.nativeUserAt).toBeLessThan(evidence.timing.acknowledgedSubmitStartedAt);
-      expect(evidence).toMatchObject({session:sid, callId:'call-a', stopReceiptClosed:true,
-        timing:{nativeTurnStartAt:start+1, nativeWriteCallAt:start+2, nativeWriteResultAt:start+3, nativeTurnEndAt:start+5}});
+      expect(evidence).toMatchObject({session:sid, callId:'call-a', stopReceiptClosed:true, captureSignal:'write',
+        timing:{nativeTurnStartAt:start+1, nativeWriteCallAt:start+2, nativeWriteResultAt:start+3, nativeCaptureEventAt:start+3, nativeTurnEndAt:start+5}});
       expect(evidence.timing.workerInspectionRecordedAt).toBeGreaterThanOrEqual(evidence.timing.workerMetadataRegisteredAt);
       expect(evidence.timing.workerInspectionRecordedAt).toBeLessThanOrEqual(evidence.timing.verifiedAt);
       const inspection = store.db.query<{source_id:number; fact_id:number},[string]>(`

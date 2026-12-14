@@ -17,7 +17,7 @@ interface StopEvidence {
 
 // Complete private blocks are redacted first. A residual partial or
 // case-varied delimiter makes the rest of an assistant answer ambiguous.
-function offeredPaths(text: string): string[] {
+export function offeredPaths(text: string): string[] {
   const visible=stripMemoryTags(text);
   return containsPrivateMarker([visible]) ? [] : finalAnswerPaths(visible);
 }

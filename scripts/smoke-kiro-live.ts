@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { kiroRows, boundaryId } from '../src/cli/native-stop-log.js';
+import { offeredPaths } from '../src/cli/native-stop-outputs.js';
 import { readContainedFile } from '../src/services/media/files.js';
 import { inspectDeliveryFile } from '../src/services/work-view/inspect-delivery-file.js';
 import { libraryOutputIdentity } from '../src/shared/library-output-identity.js';
@@ -108,19 +109,39 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   const version = hash(source);
   const originDeviceId = readContainedFile(dataDir, join(dataDir, 'library-producer-id'), 160).toString('utf8');
   const outputSlot = hash(path);
-  const sourceEventId = hash(JSON.stringify([submit.sessionId, null, callId, submit.at]));
-  const identity = libraryOutputIdentity({originDeviceId, platformSource:'kiro', contentSessionId:submit.sessionId},
-    {sourceEventId, outputSlot, version});
-  const matches = db.query<{id:number; registered:number; writer:string; stored:string; body:Uint8Array; recipe:string}, Array<string|number>>(`
+  const registered = db.query<{id:number; registered:number; writer:string; stored:string; body:Uint8Array; recipe:string}, Array<string|number>>(`
     SELECT d.id, d.created_at_epoch registered, r.origin writer, o.stored_hash stored, b.content body, json_extract(o.manifest,'$.recipe') recipe
     FROM deliverables d JOIN library_output_details o ON o.deliverable_id=d.id
     JOIN library_source_refs r ON r.deliverable_id=d.id
     JOIN library_representations b ON b.sha256=o.stored_hash
     WHERE d.platform_source='kiro' AND d.content_session_id=? AND o.prompt_id=? AND o.request_revision=? AND o.request_hash=?
       AND d.title=? AND d.output_slot=? AND d.sha256=? AND d.asset_version=? AND d.occurred_at_epoch=?
-      AND d.source_event_id=? AND o.producer=? AND o.signal='write' AND length(b.content)<=65536 LIMIT 2`)
-    .all(submit.sessionId, submit.id, submit.revision, requestHash, file, outputSlot, version, version, nativeWriteResultAt,
-      identity.sourceEventId, originDeviceId);
+      AND d.source_event_id=? AND o.producer=? AND o.signal=? AND length(b.content)<=65536 LIMIT 2`);
+  const findCapture = (signal:'write'|'attachment', eventId:string, at:number) => {
+    const sourceEventId = hash(JSON.stringify([submit.sessionId, null, eventId, submit.at]));
+    const identity = libraryOutputIdentity({originDeviceId, platformSource:'kiro', contentSessionId:submit.sessionId},
+      {sourceEventId, outputSlot, version});
+    return registered.all(submit.sessionId, submit.id, submit.revision, requestHash, file, outputSlot, version, version, at,
+      identity.sourceEventId, originDeviceId, signal);
+  };
+  let captureSignal:'write'|'attachment' = 'write';
+  let nativeCaptureEventAt = nativeWriteResultAt;
+  let matches = findCapture(captureSignal,callId,nativeCaptureEventAt);
+  if (!matches.length) {
+    // A terminal Stop registers the final answer's attachment when it offers the same path.
+    // A later tool call invalidates a previous answer, just as it does in the native hook.
+    const last = turn.slice(turn.indexOf(result)+1,turn.indexOf(end)).filter(row =>
+      row.payload.type === 'tool_call' || (row.payload.type === 'assistant' && row.payload.operationType === 'Say')).at(-1);
+    const answerAt = Date.parse(last?.timestamp);
+    if (last?.payload.type === 'assistant' && last.payload.executionId === execution &&
+        typeof last.id === 'string' && last.id && turn.filter(row=>row.id===last.id).length===1 &&
+        nativeWriteResultAt <= answerAt && answerAt <= nativeTurnEndAt && typeof last.payload.content === 'string' &&
+        offeredPaths(last.payload.content).some(offered=>resolve(cwd,offered)===path)) {
+      captureSignal = 'attachment';
+      nativeCaptureEventAt = answerAt;
+      matches = findCapture(captureSignal,last.id,answerAt);
+    }
+  }
   if (matches.length !== 1) {
     throw Error('Missing exact request-bound native write and its viewing copy. ' + JSON.stringify({stopReceiptClosed, ...nativeTiming}));
   }
@@ -135,7 +156,8 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   const findings = inspectCriteria(items[0], undefined, content);
   if (!findings.length || findings.some(f => f.result !== 'met')) throw Error('Viewing copy does not meet every requested criterion');
   const expected = {request:{kind:'prompt' as const,device:saved.writer,row:String(submit.id)},requestHash,
-    requestRevision:submit.revision,assetVersion:version,inspectedHash:saved.stored,deliveredToLibrary:false,findings};
+    requestRevision:submit.revision,assetVersion:version,inspectedHash:saved.stored,
+    deliveredToLibrary:captureSignal==='attachment' && items[0].library,findings};
   // verifyLiveDelivery publishes the inspection and its delivery fact in one batch.
   // The feed's display time is the native event time. The work-state row records
   // when the worker published its finding, independently of this manual byte check.
@@ -153,16 +175,17 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   if (inspections.length !== 1) throw Error('Missing unique worker inspection of the request-bound viewing copy');
   const inspection = inspections[0];
   const verifiedAt = Date.now();
-  if (!Number.isSafeInteger(saved.registered) || saved.registered < nativeWriteResultAt || saved.registered > verifiedAt) {
-    throw Error('Worker registration time is outside the interval from write result to verification');
+  const firstPossibleRegistrationAt = captureSignal === 'attachment' ? nativeTurnEndAt : nativeWriteResultAt;
+  if (!Number.isSafeInteger(saved.registered) || saved.registered < firstPossibleRegistrationAt || saved.registered > verifiedAt) {
+    throw Error('Worker registration time is outside the interval from available native evidence to verification');
   }
   if (!Number.isSafeInteger(inspection.at) || inspection.at < saved.registered || inspection.at > verifiedAt) {
     throw Error('Worker inspection time is outside the interval from registration to probe verification');
   }
   return {session:submit.sessionId, execution, callId, promptId:submit.id, deliverableId:saved.id, workerInspectionEntry:inspection.entry,
-    requestHash, sourceSha256:version,
+    requestHash, sourceSha256:version, captureSignal,
     viewingCopySha256:saved.stored, stopReceiptClosed,
-    timing:{...nativeTiming, workerMetadataRegisteredAt:saved.registered, workerInspectionRecordedAt:inspection.at, verifiedAt}};
+    timing:{...nativeTiming, nativeCaptureEventAt, workerMetadataRegisteredAt:saved.registered, workerInspectionRecordedAt:inspection.at, verifiedAt}};
 }
 
 async function main() {
@@ -175,7 +198,6 @@ async function main() {
   try {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'kiro-library-')));
     const id = randomUUID(), file = 'report.txt', text = 'Kiro acceptance ' + id;
-    // An offered link has an independent capture path. The write must stand on its own.
     const prompt = kiroProbePrompt(file,text);
     console.error(`Open and trust this empty workspace in Kiro IDE: ${cwd}\nSubmit this public prompt in a fresh chat:\n${prompt}`);
     const terminal = createInterface({input:process.stdin, output:process.stderr});
