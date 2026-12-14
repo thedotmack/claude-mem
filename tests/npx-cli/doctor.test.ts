@@ -140,6 +140,20 @@ describe('npx doctor Bun runtime', () => {
     expect(bunRuntimeCheck('1.4.0', 'linux').status).toBe('ok');
     expect(bunRuntimeCheck(null, 'darwin').status).toBe('fail');
   });
+
+  it('warns on Windows when the Bun is older than the one measured steady (#7121)', () => {
+    const result = bunRuntimeCheck('1.3.14', 'win32');
+    expect(result).toMatchObject({ status: 'warn', required: true });
+    expect(result.detail).toContain('can keep growing on Bun older than 1.4.5');
+    expect(result.detail).toContain('bun upgrade');
+    expect(result.detail).toContain('npx claude-mem restart');
+  });
+
+  it('accepts Bun 1.4.5 on Windows and keeps the memory warning off other platforms', () => {
+    expect(bunRuntimeCheck('v1.4.5', 'win32')).toMatchObject({ status: 'ok', detail: 'v1.4.5' });
+    expect(bunRuntimeCheck('1.3.14', 'linux').status).toBe('ok');
+    expect(bunRuntimeCheck(null, 'win32').status).toBe('fail');
+  });
 });
 
 describe('npx doctor legacy shell alias', () => {
