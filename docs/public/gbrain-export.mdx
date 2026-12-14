@@ -56,7 +56,7 @@ These settings are file and environment only. The viewer does not write them.
 Two kinds of page, both `type: note`:
 
 - **One page per observation**, at `<prefix>/obs/<source id>/<observation id>`. The body is the title, subtitle, narrative, facts, file lists, concepts, and a line with the observation id, type, project, session id, and the time it was stored. A wikilink points at the project page, which is how gbrain records the link.
-- **One project page** per project, at `<prefix>/projects/<project>`, written the first time that project is exported. Its text does not change later. Observations link to it, so `gbrain backlinks` lists them.
+- **One project page** per project, at `<prefix>/projects/<name>-<8 hex characters>`, written the first time that project is exported. The hex is a hash of the project name, so `org/repo` and `org-repo` stay on different pages. Its text does not change later. Observations link to it, so `gbrain backlinks` lists them.
 
 The source id is a random id created in `~/.claude-mem/gbrain-export-source-id` the first time a write runs. Observation ids are local to each computer, so the source id keeps two computers that export into one brain from sharing a slug. It is not a secret and it is not tied to an account.
 
@@ -82,7 +82,7 @@ With the exporter enabled and the worker restarted, save or capture one observat
 ```bash
 gbrain search "a phrase from the observation"
 gbrain get claude-mem/obs/<source-id>/<observation-id>
-gbrain backlinks claude-mem/projects/<project>
+gbrain backlinks claude-mem/projects/<name>-<8 hex characters>
 ```
 
 Search should list the observation page. `backlinks` on the project page should list it once the project page exists (the export writes that page first). A keyless brain searches by keywords, so use words that appear in the page. The source id is the contents of `~/.claude-mem/gbrain-export-source-id`.

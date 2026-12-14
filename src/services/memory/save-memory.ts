@@ -114,7 +114,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   notifyGrokBotIndex();
   if (!result.mergedIntoExisting) notifyNotion({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   if (!result.mergedIntoExisting) notifyHindsight({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
-  if (!result.mergedIntoExisting) notifyGbrain({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
+  if (result.inserted) notifyGbrain({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   return { success: true, id: result.id, title: observation.title, project,
     message: result.mergedIntoExisting ? `Memory matches existing observation #${result.id} (counted as a repeat)` : `Memory saved as observation #${result.id}` };
 }

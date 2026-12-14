@@ -5,7 +5,7 @@ import type { ChildProcess } from 'node:child_process';
 import { ParsedObservation } from '../../sdk/parser.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { DATA_DIR, USER_SETTINGS_PATH, ensureDir } from '../../shared/paths.js';
-import { lookupWindowsCommandCandidates, spawnHidden } from '../../shared/spawn.js';
+import { commandInvocation, lookupWindowsCommand, spawnHidden, type CommandInvocation } from '../../shared/spawn.js';
 import { shouldEmitProjectRow } from '../../shared/should-track-project.js';
 import { logger } from '../../utils/logger.js';
 
@@ -171,9 +171,19 @@ function sourceSegment(sourceId: string): string {
   return gbrainRequestId(sourceId).replace(/-/g, '');
 }
 
+/**
+ * Project page segment. A short hash of the original name keeps two names
+ * that sanitize to the same text (`org/repo` and `org-repo`) on different pages.
+ */
+export function gbrainProjectSegment(project: string): string {
+  const readable = gbrainSlugSegment(project, 'project').slice(0, 71);
+  const suffix = createHash('sha256').update(`gbrain-project\0${project.normalize('NFKC')}`).digest('hex').slice(0, 8);
+  return `${readable}-${suffix}`;
+}
+
 /** The project page observations link to. Its body is stable, so a retry replays it. */
 export function buildGbrainProjectWrite(project: string, prefix: string): GbrainPageWrite {
-  const segment = gbrainSlugSegment(project);
+  const segment = gbrainProjectSegment(project);
   const slug = `${prefix}/projects/${segment}`;
   const title = oneLine(project, 200) || segment;
   const markdown = [
@@ -343,10 +353,16 @@ export function classifyGbrainPut(result: GbrainRunResult): GbrainPutOutcome {
   return { kind: 'skip', reason };
 }
 
-function resolveGbrainCommand(bin: string): string {
-  if (process.platform !== 'win32') return bin;
-  if (/^[A-Za-z]:[\\/]/.test(bin) || bin.startsWith('\\\\') || bin.includes('/') || bin.includes('\\')) return bin;
-  return lookupWindowsCommandCandidates(bin)[0] ?? bin;
+/** How to start gbrain. A Windows `.cmd`/`.bat` launcher goes through `cmd.exe`. */
+export function gbrainCommandPlan(
+  bin: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform,
+  lookup: (command: string) => string | null = lookupWindowsCommand,
+): CommandInvocation {
+  const absoluteWindows = /^[A-Za-z]:[\\/]/.test(bin) || bin.startsWith('\\\\') || bin.includes('/') || bin.includes('\\');
+  const resolved = platform === 'win32' && !absoluteWindows ? (lookup(bin) ?? bin) : bin;
+  return commandInvocation(resolved, args, platform);
 }
 
 /**
@@ -357,7 +373,11 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
   return new Promise(resolve => {
     let child: ChildProcess;
     try {
-      child = spawnHidden(resolveGbrainCommand(request.bin), request.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      const plan = gbrainCommandPlan(request.bin, request.args);
+      child = spawnHidden(plan.command, plan.args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        ...(plan.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       resolve({ exitCode: null, stdout: '', stderr: '', spawnCode: typeof code === 'string' ? code : 'spawn' });

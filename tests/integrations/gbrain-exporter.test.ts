@@ -9,6 +9,8 @@ import {
   buildGbrainObservationWrite,
   buildGbrainProjectWrite,
   classifyGbrainPut,
+  gbrainCommandPlan,
+  gbrainProjectSegment,
   gbrainPutArgs,
   gbrainRequestId,
   gbrainSlugSegment,
@@ -133,7 +135,7 @@ describe('gbrain page mapping', () => {
     expect(page.markdown).toContain('Files modified: src/b.ts, src/c.ts');
     expect(page.markdown).toContain('Concepts: retry, how-it-works');
     expect(page.markdown).toContain('Observation 42 · bugfix · claude-mem · mem-session-1 · 2026-10-15T12:00:00.000Z');
-    expect(page.markdown).toContain('[[claude-mem/projects/claude-mem]]');
+    expect(page.markdown).toContain(`[[claude-mem/projects/${gbrainProjectSegment('claude-mem')}]]`);
     expect(page.markdown).not.toContain('\nsource:');
     expect(page.reason).toBe('claude-mem observation 42');
   });
@@ -154,7 +156,9 @@ describe('gbrain page mapping', () => {
     const page = buildGbrainObservationWrite(record({ project: 'My Weird/Project:Name' }), 'source-a', 'claude-mem');
     const hub = buildGbrainProjectWrite('My Weird/Project:Name', 'claude-mem');
     expect(page.markdown).toContain(`[[${hub.slug}]]`);
-    expect(hub.slug).toBe('claude-mem/projects/my-weird-project-name');
+    expect(hub.slug).toBe(`claude-mem/projects/${gbrainProjectSegment('My Weird/Project:Name')}`);
+    expect(gbrainProjectSegment('org/repo')).not.toBe(gbrainProjectSegment('org-repo'));
+    expect(gbrainProjectSegment('org/repo')).toMatch(/^org-repo-[0-9a-f]{8}$/);
     expect(buildGbrainProjectWrite('My Weird/Project:Name', 'claude-mem').requestId).toBe(hub.requestId);
     expect(page.markdown).toContain('My Weird/Project:Name');
   });
@@ -176,11 +180,25 @@ describe('gbrain page mapping', () => {
         observation: { ...observation, narrative: 'x'.repeat(GBRAIN_MAX_CONTENT_CHARS + 50) },
       }), 'source-a', 'claude-mem', 500);
       expect(huge.markdown.length).toBeLessThanOrEqual(500);
-      expect(huge.markdown).toContain('[[claude-mem/projects/claude-mem]]');
+      expect(huge.markdown).toContain(`[[claude-mem/projects/${gbrainProjectSegment('claude-mem')}]]`);
       expect(warnSpy).toHaveBeenCalled();
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('starts a Windows .cmd launcher through cmd.exe', () => {
+    const wrapped = gbrainCommandPlan('C:\\Tools\\gbrain.cmd', ['put', 'claude-mem/obs/1'], 'win32', () => null);
+    expect(wrapped.windowsVerbatimArguments).toBe(true);
+    expect(wrapped.command.toLowerCase()).toMatch(/cmd\.exe$/);
+    expect(wrapped.args).toContain('/c');
+    const lookedUp = gbrainCommandPlan('gbrain', ['put', 'slug'], 'win32', () => 'C:\\npm\\gbrain.cmd');
+    expect(lookedUp.windowsVerbatimArguments).toBe(true);
+    expect(gbrainCommandPlan('gbrain', ['put', 'slug'], 'linux')).toEqual({
+      command: 'gbrain',
+      args: ['put', 'slug'],
+      windowsVerbatimArguments: false,
+    });
   });
 
   it('puts the page body on stdin and never passes --force', () => {
@@ -250,14 +268,14 @@ describe('gbrain exporter', () => {
 
     const slugs = calls.map(call => call.args[1]);
     expect(slugs).toEqual([
-      'claude-mem/projects/claude-mem',
+      `claude-mem/projects/${gbrainProjectSegment('claude-mem')}`,
       'claude-mem/obs/source-a/1',
-      'claude-mem/projects/other',
+      `claude-mem/projects/${gbrainProjectSegment('other')}`,
       'claude-mem/obs/source-a/2',
     ]);
     expect(calls.every(call => !call.args.includes('--force'))).toBe(true);
     expect(calls[1].stdin).toContain('Fixed retry loop');
-    expect(calls[1].stdin).toContain('[[claude-mem/projects/claude-mem]]');
+    expect(calls[1].stdin).toContain(`[[claude-mem/projects/${gbrainProjectSegment('claude-mem')}]]`);
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
@@ -295,7 +313,7 @@ describe('gbrain exporter', () => {
     await exporter.idle();
 
     expect(calls.map(call => call.args[1])).toEqual([
-      'claude-mem/projects/claude-mem',
+      `claude-mem/projects/${gbrainProjectSegment('claude-mem')}`,
       'claude-mem/obs/source-a/42',
       'claude-mem/obs/source-a/42',
     ]);
@@ -369,7 +387,7 @@ describe('gbrain exporter', () => {
 
     const withFlags = calls.filter(call => call.args.includes('--content-origin'));
     expect(withFlags.map(call => call.args[1])).toEqual([
-      'claude-mem/projects/claude-mem',
+      `claude-mem/projects/${gbrainProjectSegment('claude-mem')}`,
       'claude-mem/obs/source-a/42',
     ]);
     const firstObservation = calls.filter(call => call.args[1].endsWith('/42'));
@@ -389,7 +407,7 @@ describe('gbrain exporter', () => {
     await exporter.idle();
 
     expect(calls.map(call => call.args[1])).toEqual([
-      'claude-mem/projects/claude-mem',
+      `claude-mem/projects/${gbrainProjectSegment('claude-mem')}`,
       'claude-mem/obs/source-a/42',
     ]);
     expect(errorSpy.mock.calls[0][1]).toContain('project page was not written');

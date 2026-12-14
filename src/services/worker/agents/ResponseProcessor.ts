@@ -1433,11 +1433,22 @@ export async function processAgentResponse(
     createdAtEpoch: result.createdAtEpoch,
   });
 
-  // Optional gbrain export (off unless CLAUDE_MEM_GBRAIN_ENABLED). Queues and
-  // returns; page writes run in the background and never fail capture.
+  // Optional gbrain export (off unless CLAUDE_MEM_GBRAIN_ENABLED). Only rows
+  // this turn inserted: an exact duplicate reuses an earlier id and is not a
+  // new observation. Queues and returns; page writes never fail capture.
+  const insertedObservationIds = new Set(result.insertedObservationIds ?? []);
+  const gbrainObservations: typeof fresh.observations = [];
+  const gbrainObservationIds: number[] = [];
+  fresh.observations.forEach((observation, index) => {
+    const observationId = fresh.observationIds[index];
+    if (observationId === undefined) return;
+    if (result.insertedObservationIds && !insertedObservationIds.has(observationId)) return;
+    gbrainObservations.push(observation);
+    gbrainObservationIds.push(observationId);
+  });
   notifyGbrain({
-    observations: fresh.observations,
-    observationIds: fresh.observationIds,
+    observations: gbrainObservations,
+    observationIds: gbrainObservationIds,
     project: context.project,
     memorySessionId: registeredMemorySessionId,
     createdAtEpoch: result.createdAtEpoch,
