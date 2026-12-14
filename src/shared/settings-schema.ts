@@ -5,6 +5,7 @@ import {
   CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
+import { WORK_VIEW_AGENT_OPTIONS } from './work-view-agent-options.js';
 
 export const SETTINGS_GROUPS = ['start', 'next-session', 'record-and-summarize', 'search', 'privacy', 'backups', 'appearance', 'advanced'] as const;
 export type SettingsGroup = typeof SETTINGS_GROUPS[number];
@@ -112,6 +113,8 @@ export const SETTINGS_SCHEMA = {
     'Generate new observations and session summaries with the selected AI provider. Turn this off to stop those capture calls; existing memories, search, and SessionStart context remain available.', boolean),
   CLAUDE_MEM_PROVIDER: field('record-and-summarize', 'AI Provider',
     'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint', { kind: 'select', options: SELECTABLE_PROVIDERS.map(value => ({ value, label: PROVIDER_LABELS[value] })) }),
+  CLAUDE_MEM_WORK_VIEW_AGENT: field('record-and-summarize', 'My Work refresh agent',
+    'Choose which agent runs My Work refreshes. Follow the AI provider uses the provider above; choose Codex to run refreshes with your Codex login without requiring Claude Code. This setting is separate from the provider that generates memory observations. Trying other agents after failure can use their quotas.', { kind: 'select', options: WORK_VIEW_AGENT_OPTIONS }),
   CLAUDE_MEM_PROVIDER_BY_SOURCE: field('record-and-summarize', "Provider by source",
     "Map session sources to providers in JSON. Leave blank to use the selected provider for every source.", text),
   CLAUDE_MEM_MODEL: field('record-and-summarize', 'Claude Model',

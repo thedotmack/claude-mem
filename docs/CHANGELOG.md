@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- **Choose the My Work refresh agent in Settings.** Use Codex for My Work refreshes without requiring Claude Code, separately from the AI provider that generates memory observations. The cross-agent fallback option warns that it may use another agent's quota.
+
 ## [17.5.0] - 2026-12-14
 
 ## Critical fix
