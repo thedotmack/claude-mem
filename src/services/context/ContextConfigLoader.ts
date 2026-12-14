@@ -53,9 +53,17 @@ export function filterToActiveModeIds(settingKey: string, raw: string | undefine
 /**
  * `filterToActiveModeIds` for several modes at once: each mode keeps the
  * configured ids it has, or its full list when the setting names none of
- * them. With one mode this is exactly `filterToActiveModeIds`.
+ * them. A mode whose ids all belong to another mode in the list (`code` beside
+ * `code--gstack`) is narrowed by that wider mode instead, so a filter naming
+ * only the wider mode's extra ids still excludes the rest. With one mode this
+ * is exactly `filterToActiveModeIds`.
  */
 export function filterEachModeToItsIds(settingKey: string, raw: string | undefined, idsByMode: string[][]): Set<string> {
+  const sets = idsByMode.map(ids => new Set(ids));
+  const isCoveredBy = (a: Set<string>, b: Set<string>) => a.size <= b.size && [...a].every(id => b.has(id));
+  idsByMode = idsByMode.filter((_, i) =>
+    !sets.some((other, j) => j !== i && isCoveredBy(sets[i], other) && (sets[i].size < other.size || j < i)),
+  );
   if (idsByMode.length <= 1) return filterToActiveModeIds(settingKey, raw, idsByMode[0] ?? []);
   const configuredIds = parseCsvSetting(raw);
   const allIds = new Set(idsByMode.flat());

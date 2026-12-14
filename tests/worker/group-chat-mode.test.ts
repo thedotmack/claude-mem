@@ -108,5 +108,13 @@ describe('group-chat mode for iMessage sessions', () => {
     expect(filterEachModeToItsIds('TYPES', '', [chat, code]).size).toBe(5);
     // One mode: the same as before.
     expect([...filterEachModeToItsIds('TYPES', 'bugfix,nope', [code])]).toEqual(['bugfix']);
+    // A mode inside a wider one (code beside code--gstack) is narrowed by the
+    // wider one, so naming only the wider mode's extra id still excludes the rest.
+    const gstack = [...code, 'shipped'];
+    expect([...filterEachModeToItsIds('TYPES', 'shipped', [code, gstack])]).toEqual(['shipped']);
+    expect([...filterEachModeToItsIds('TYPES', 'shipped', [gstack, code])]).toEqual(['shipped']);
+    expect(filterEachModeToItsIds('TYPES', '', [code, gstack]).size).toBe(gstack.length);
+    // Two modes with the same ids act as one.
+    expect([...filterEachModeToItsIds('TYPES', 'bugfix', [code, [...code]])]).toEqual(['bugfix']);
   });
 });
