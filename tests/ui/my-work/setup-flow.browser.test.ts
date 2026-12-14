@@ -891,6 +891,9 @@ for (const branch of ['home', 'go']) {
       expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
       await page.press('.workspace-handoff button', 'Save');
       await page.until(`!!document.querySelector('.workspace-handoff [role=alert]')`, 'refusal');
+      const refusal = await page.browser.evaluate(`document.querySelector('.workspace-handoff [role=alert]').textContent`);
+      expect(refusal).toContain('This project is excluded. You can finish setup without saving a note.');
+      expect(refusal).not.toContain('reload');
       expect(worker.notes()[0].project).toBe(excluded);
       await revisit();
       expect(await read('input')).toBe(excluded);

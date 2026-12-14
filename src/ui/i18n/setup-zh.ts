@@ -388,6 +388,7 @@ export const setupZh: Record<string, string> = {
   '{done} of {total}': '{done} / {total}',
   'Keep this page open. When the import finishes, you return to Finish Setup.': '请保持此页面打开。导入完成后会回到“完成设置”。',
   'Couldn’t search your memory.': '无法搜索您的记忆。',
+  'This project is excluded. You can finish setup without saving a note.': '此项目已被排除。你可以直接完成设置，无需保存笔记。',
   'Couldn’t save the note.': '无法保存笔记。',
   'Note saved, but its earlier copy is still in your memory.': '笔记已保存，但其早期副本仍在您的记忆中。',
   'Removed from this page. The note stays saved in your memory.': '已从此页面移除。该笔记仍保存在您的记忆中。',

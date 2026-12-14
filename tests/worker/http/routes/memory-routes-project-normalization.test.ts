@@ -101,6 +101,40 @@ async function startSaveRoute(exclusions?: string): Promise<SaveRouteHarness> {
 }
 
 describe('POST /api/memory/save project normalization', () => {
+  test('setup handoffs honor project exclusions when the form sends a project name without a checkout', async () => {
+    const route = await startSaveRoute('secret,client-*');
+    const note = { title: 'Handoff cmem123', text: 'Next step' };
+    try {
+      for (const project of ['secret', '  secret  ', 'client-north', 'acme/client-south']) {
+        const result = await route.save({ ...note, project }, { handoff: true });
+        expect(result).toEqual({ success: false, skipped: true, reason: 'project_excluded' });
+      }
+      expect(route.observationCount()).toBe(0);
+      expect((await route.save({ ...note, project: 'public' }, { handoff: true })).success).toBe(true);
+      // Existing integrations can still use a label independently of the checkout they send.
+      expect((await route.save({ ...note, project: 'secret', cwd: '/tmp/public' })).success).toBe(true);
+    } finally {
+      await route.close();
+    }
+  });
+
+  test('setup checks excluded checkout paths even with trailing separators and before reducing to a name', async () => {
+    const route = await startSaveRoute('/tmp/internal/checkout,C:/work/client,//server/share/repo,//server/private');
+    try {
+      for (const project of [
+        '//tmp/internal/checkout', '/tmp/internal/checkout///', '/tmp/internal//checkout', '/tmp/internal/./checkout', '/tmp/other/../internal/checkout',
+        'C:\\work\\client\\', 'C:/work/./client/', '//server/private/', '\\\\server\\share\\repo\\', '\\\\server\\share\\.\\repo',
+      ]) {
+        const result = await route.save({ text: 'Next step', project }, { handoff: true });
+        expect(result.reason).toBe('project_excluded');
+      }
+      expect(route.observationCount()).toBe(0);
+      expect((await route.save({ text: 'Next step', project: '/tmp/public/checkout/' }, { handoff: true })).success).toBe(true);
+    } finally {
+      await route.close();
+    }
+  });
+
   test('setup handoffs check exclusions on the full path and search limits on the resolved identity', async () => {
     const route = await startSaveRoute('secret');
     const path = '/deep'.repeat(55);
@@ -183,8 +217,11 @@ describe('POST /api/memory/save project normalization', () => {
     process.env.CLAUDE_MEM_PROJECT_ENVIRONMENTS = JSON.stringify([
       { name: 'platform-env', patterns: [`${root.replace(/\\/g, '/')}/**`] },
     ]);
-    const route = await startSaveRoute();
+    const route = await startSaveRoute('platform-env');
     try {
+      const refused = await route.save({ text: 'env note', project: checkout }, { handoff: true });
+      expect(refused.reason).toBe('project_excluded');
+      expect(route.observationCount()).toBe(0);
       const saved = await route.save({ text: 'env note', project: checkout });
       expect(saved.success).toBe(true);
       expect(saved.project).toBe('platform-env');

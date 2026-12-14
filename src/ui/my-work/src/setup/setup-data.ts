@@ -1,3 +1,4 @@
+import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.ts'
 import { SETUP_TOOLS, type SetupTool } from './agent-connections'
 // What the funnel screens show. Every screen reads it through props; nothing here is made up.
 // The live source fills it from the worker (prompt scan, extraction, setup state); `?source=sample` loads
@@ -85,6 +86,7 @@ export class SetupRequestError extends Error {
   kind: SetupFailureKind
   /** The worker's HTTP status when it answered and refused. */
   status?: number
+  noteRefusal?: MemorySaveRefusalReason
   constructor(kind: SetupFailureKind, message: string, status?: number) {
     super(message)
     this.name = 'SetupRequestError'
@@ -94,14 +96,15 @@ export class SetupRequestError extends Error {
 }
 
 /** A failure as a screen shows it: plain words chosen by `kind`, and the raw `detail` folded under Details. */
-export interface SetupFailure { kind: SetupFailureKind; detail: string }
+export interface SetupFailure { kind: SetupFailureKind; detail: string; noteRefusal?: MemorySaveRefusalReason }
 
 /**
  * Anything thrown while talking to the worker. Only a request that says so is "unreachable" or "refused"; any other
  * error came from the page itself, so its words never claim that claude-mem answered.
  */
 export function toSetupFailure(error: unknown): SetupFailure {
-  return { kind: error instanceof SetupRequestError ? error.kind : 'page', detail: error instanceof Error ? error.message : String(error) }
+  if (error instanceof SetupRequestError) return { kind: error.kind, detail: error.message, noteRefusal: error.noteRefusal }
+  return { kind: 'page', detail: error instanceof Error ? error.message : String(error) }
 }
 
 export type { MemoryResult } from './setup-search'
@@ -296,7 +299,9 @@ async function saveNote(note: ReturnType<typeof noteFor>, handoff = false): Prom
   const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>(url, note, signal)
   // A project exclusion can return HTTP 200. Only a local observation receipt confirms a save.
   if (saved.success !== true || typeof saved.id !== 'number' || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
-    throw new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
+    const error = new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
+    if (handoff && isMemorySaveRefusalReason(saved.reason)) error.noteRefusal = saved.reason
+    throw error
   }
   return saved.id
 }

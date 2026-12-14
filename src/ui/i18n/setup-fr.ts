@@ -388,6 +388,7 @@ export const setupFr: Record<string, string> = {
   '{done} of {total}': '{done} sur {total}',
   'Keep this page open. When the import finishes, you return to Finish Setup.': 'Gardez cette page ouverte. À la fin de l’importation, vous revenez à « Terminer la configuration ».',
   'Couldn’t search your memory.': 'Impossible de rechercher dans votre mémoire.',
+  'This project is excluded. You can finish setup without saving a note.': 'Ce projet est exclu. Vous pouvez terminer la configuration sans enregistrer de note.',
   'Couldn’t save the note.': 'Impossible d’enregistrer la note.',
   'Note saved, but its earlier copy is still in your memory.': 'Note enregistrée, mais sa version précédente est toujours dans votre mémoire.',
   'Removed from this page. The note stays saved in your memory.': 'Retirée de cette page. La note reste enregistrée dans votre mémoire.',

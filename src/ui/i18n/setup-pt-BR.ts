@@ -360,6 +360,7 @@ export const setupPtBr: Record<string, string> = {
   '{done} of {total}': '{done} de {total}',
   'Keep this page open. When the import finishes, you return to Finish Setup.': 'Mantenha esta página aberta. Quando a importação terminar, você voltará à etapa Concluir configuração.',
   'Couldn’t search your memory.': 'Não foi possível buscar nas suas memórias.',
+  'This project is excluded. You can finish setup without saving a note.': 'Este projeto está excluído. Você pode concluir a configuração sem salvar uma nota.',
   'Couldn’t save the note.': 'Não foi possível salvar a nota.',
   'Note saved, but its earlier copy is still in your memory.': 'A nota foi salva, mas a cópia anterior continua nas suas memórias.',
   'Removed from this page. The note stays saved in your memory.': 'Removida desta página. A nota continua salva nas suas memórias.',

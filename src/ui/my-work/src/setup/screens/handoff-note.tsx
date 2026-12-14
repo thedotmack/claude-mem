@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { PRIMARY_TRIAL_CLIENTS } from '@/live/cloud-trial-clients'
+import type { MemorySaveRefusalReason } from '../../../../../shared/memory-save-refusal.ts'
 import { isAbsoluteFilesystemPath } from '../../../../../shared/project-path.ts'
 import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../../shared/setup-note-limits.ts'
 import { toSetupFailure, type SetupFailure, type SetupSource } from '../setup-data'
@@ -8,6 +9,9 @@ import type { MemoryBranch } from '../setup-flow'
 import { CopyText, SetupButton, SetupError } from './shared'
 
 const utf8 = new TextEncoder()
+const NOTE_REFUSAL: Record<MemorySaveRefusalReason, string> = {
+  project_excluded: 'This project is excluded. You can finish setup without saving a note.',
+}
 
 /** A search term, never a credential. Local observation ids need not match the ids on a second device. */
 function handoffKey() {
@@ -87,7 +91,8 @@ export function HandoffNote({ branch, save, saving, setSaving, handoff }: {
             {projectTooLong && <> {t('Project name')} · {projectBytes} / {PROJECT_MAX_UTF8_BYTES} B (UTF-8)</>}
           </p>}
           <SetupButton type="submit" look="outline" busy={saving} busyLabel={t('Saving…')} disabled={tooLong || !text.trim() || !projectName}>{t('Save')}</SetupButton>
-          {failure && <SetupError title={t('Couldn’t save the note.')} failure={failure} />}
+          {failure && <SetupError title={t('Couldn’t save the note.')} failure={failure}
+            check={failure.noteRefusal && t(NOTE_REFUSAL[failure.noteRefusal])} />}
         </form>
       )}
     </details>

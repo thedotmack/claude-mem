@@ -357,6 +357,7 @@ export const setupJa: Record<string, string> = {
   '{done} of {total}': '{total}件中{done}件',
   'Keep this page open. When the import finishes, you return to Finish Setup.': 'このページを開いたままにしてください。インポートが終わると「設定を完了」に戻ります。',
   'Couldn’t search your memory.': '記憶を検索できませんでした。',
+  'This project is excluded. You can finish setup without saving a note.': 'このプロジェクトは除外されています。メモを保存せずにセットアップを完了できます。',
   'Couldn’t save the note.': 'メモを保存できませんでした。',
   'Note saved, but its earlier copy is still in your memory.': 'メモを保存しました。以前のメモも記憶に残っています。',
   'Removed from this page. The note stays saved in your memory.': 'このページから取り除きました。メモは記憶に残っています。',

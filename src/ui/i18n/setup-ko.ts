@@ -365,6 +365,7 @@ export const setupKo: Record<string, string> = {
   '{done} of {total}': '{total}개 중 {done}개',
   'Keep this page open. When the import finishes, you return to Finish Setup.': '이 페이지를 열어 두세요. 가져오기가 끝나면 설정 마무리로 돌아갑니다.',
   'Couldn’t search your memory.': '메모리를 검색하지 못했습니다.',
+  'This project is excluded. You can finish setup without saving a note.': '이 프로젝트는 제외되어 있습니다. 메모를 저장하지 않고 설정을 마칠 수 있습니다.',
   'Couldn’t save the note.': '메모를 저장하지 못했습니다.',
   'Note saved, but its earlier copy is still in your memory.': '메모를 저장했지만 이전 사본이 아직 메모리에 남아 있습니다.',
   'Removed from this page. The note stays saved in your memory.': '이 페이지에서 뺐습니다. 메모는 메모리에 그대로 저장되어 있습니다.',

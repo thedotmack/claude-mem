@@ -384,6 +384,7 @@ export const setupRu: Record<string, string> = {
   '{done} of {total}': '{done} из {total}',
   'Keep this page open. When the import finishes, you return to Finish Setup.': 'Не закрывайте эту страницу. Когда импорт завершится, вы вернётесь к «Завершению настройки».',
   'Couldn’t search your memory.': 'Не удалось выполнить поиск по памяти.',
+  'This project is excluded. You can finish setup without saving a note.': 'Этот проект исключён. Можно завершить настройку без сохранения заметки.',
   'Couldn’t save the note.': 'Не удалось сохранить заметку.',
   'Note saved, but its earlier copy is still in your memory.': 'Заметка сохранена, но её ранняя копия осталась в памяти.',
   'Removed from this page. The note stays saved in your memory.': 'Убрано с этой страницы. Заметка осталась сохранённой в памяти.',
