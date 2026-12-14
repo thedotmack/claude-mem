@@ -10,6 +10,7 @@ import {
   ensureServerStorageSchema
 } from '../../../src/storage/sqlite/index.js';
 import { parseJsonArray, parseJsonObject } from '../../../src/storage/sqlite/serde.js';
+import { parseJsonArray as parseSharedJsonArray } from '../../../src/shared/timeline-formatting.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { _resetRedactionConfigCache } from '../../../src/utils/redaction.js';
 import { logger } from '../../../src/utils/logger.js';
@@ -288,19 +289,64 @@ describe('server-owned sqlite storage boundary', () => {
     });
   });
 
-  it('degrades malformed JSON fields to empty values', () => {
+  it('agrees with the shared timeline parser that malformed JSON object fields stay empty', () => {
     expect(parseJsonObject('{not-json')).toEqual({});
-    expect(parseJsonArray('{not-json')).toEqual([]);
+  });
+
+  it('parses a plain-string list column as one entry, matching the shared timeline parser (#7079/#7080)', () => {
+    // #3423 legacy rows: a single file path or CJK fact stored verbatim.
+    expect(parseJsonArray('"src/plain.ts"')).toEqual(['src/plain.ts']);
+    expect(parseJsonArray('src/plain.ts')).toEqual(['src/plain.ts']);
+    expect(parseJsonArray('一个中文事实')).toEqual(['一个中文事实']);
+    expect(parseJsonArray('  ')).toEqual([]);
+    expect(parseJsonArray('null')).toEqual([]);
+    expect(parseJsonArray('42')).toEqual([]);
+    // Arrays keep string filtering; blank entries are dropped like the shared parser.
+    expect(parseJsonArray('["a", "b", 3, null, " "]')).toEqual(['a', 'b']);
+    expect(parseJsonArray('{"not":"an array"}')).toEqual([]);
+  });
+
+  it('agrees with the shared timeline parseJsonArray on every input shape (#7080)', () => {
+    const inputs = ['["a","b"]', '"plain"', 'plain', '', null, '   ', '{not-json', '[serde-secret]', '{"not":"array"}', 'null', '12', '["x", null, " "]'];
+    for (const input of inputs) {
+      expect(parseJsonArray(input)).toEqual(parseSharedJsonArray(input));
+    }
+  });
+
+  it('returns plain-string facts/files through the memory-item read path instead of dropping them (#7079 sibling)', () => {
+    withDb(db => {
+      const project = new ProjectsRepository(db).create({ name: 'Plain string lists' });
+      const memories = new MemoryItemsRepository(db);
+      const memory = memories.create({
+        projectId: project.id,
+        kind: 'observation',
+        type: 'learned',
+        title: 'Legacy plain-string lists',
+        facts: ['wrapped'],
+        filesRead: ['/tmp/note.md'],
+        filesModified: ['/tmp/edited.md']
+      });
+      // The writer behind #3423 stored some list columns verbatim, without the
+      // JSON-array wrapper. Server API reads must see the same values the
+      // (fixed) timeline sees, not empty lists.
+      db.prepare('UPDATE memory_items SET facts = ?, files_read = ?, files_modified = ? WHERE id = ?')
+        .run('一个未加引号的中文事实', '/tmp/note.md', '"/tmp/edited.md"', memory.id);
+
+      const row = memories.getById(memory.id);
+      expect(row?.facts).toEqual(['一个未加引号的中文事实']);
+      expect(row?.filesRead).toEqual(['/tmp/note.md']);
+      expect(row?.filesModified).toEqual(['/tmp/edited.md']);
+    });
   });
 
   it('does not log the malformed column value when JSON parsing fails', () => {
     const warnSpy = spyOn(logger, 'warn');
     try {
       expect(parseJsonObject('{"marker":"serde-secret"} trailing')).toEqual({});
-      expect(parseJsonArray('["serde-secret"] trailing')).toEqual([]);
+      expect(parseJsonArray('["serde-secret"] trailing')).toEqual(['["serde-secret"] trailing']);
       // Unquoted tokens end up in the parse error message itself.
       expect(parseJsonObject('{"marker": serde-secret}')).toEqual({});
-      expect(parseJsonArray('[serde-secret]')).toEqual([]);
+      expect(parseJsonArray('[serde-secret]')).toEqual(['[serde-secret]']);
       expect(warnSpy).toHaveBeenCalled();
       for (const call of warnSpy.mock.calls) {
         const logged = call

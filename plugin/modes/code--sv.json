@@ -14,7 +14,7 @@
     "xml_summary_investigated_placeholder": "[Vad har utforskats hittills? Vad har granskats?]",
     "xml_summary_learned_placeholder": "[Vad har du lärt dig om hur saker fungerar?]",
     "xml_summary_completed_placeholder": "[Vilket arbete har slutförts hittills? Vad har levererats eller ändrats?]",
-    "xml_summary_next_steps_placeholder": "[Vad arbetar du aktivt med eller planerar att arbeta med härnäst i denna session?]",
+    "xml_summary_next_steps_placeholder": "[Vilka registrerade åtgärder återstår fortfarande? Lämna tomt om det inte finns några.]",
     "xml_summary_notes_placeholder": "[Ytterligare insikter eller observationer om nuvarande framsteg]",
 
     "continuation_instruction": "IMPORTANT: Continue generating observations from tool use messages using the XML structure above.\n\nLANGUAGE REQUIREMENTS: Please write the observation data in svenska",
