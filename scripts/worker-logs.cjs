@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-const { closeSync, fstatSync, openSync, readSync, watch } = require('fs');
+const { closeSync, fstatSync, openSync, readSync, statSync, watch } = require('fs');
 const path = require('path');
 const { resolveDataDir } = require('./resolve-data-dir.cjs');
 
@@ -86,36 +86,95 @@ async function main() {
     } finally { reading = false; }
   }
 
-  let watcher;
+  const subscriptions = new Map();
   let failed = false;
+  function drop(scope) {
+    const current = subscriptions.get(scope);
+    subscriptions.delete(scope);
+    current?.watcher.close();
+  }
   function fail(error) {
     if (failed) return;
     failed = true;
     pending = false;
     console.error(`Cannot follow worker log ${logPath}: ${error.message}`);
     process.exitCode = 1;
-    watcher?.close();
+    for (const scope of subscriptions.keys()) drop(scope);
   }
   function scheduleDrain() {
     if (failed) return;
     pending = true;
     drain().catch(fail);
   }
-  // Subscribe to the containing directory, not the file's inode: replacement
-  // by rename/recreate must wake the same follower. An absent filename is
-  // permitted by fs.watch, so catch up rather than dropping that event.
+  const directory = path.dirname(logPath);
   const name = path.basename(logPath);
-  watcher = watch(path.dirname(logPath), (_event, filename) => {
-    if (filename && (process.platform === 'win32'
-      ? filename.toLowerCase() !== name.toLowerCase() : filename !== name)) return;
-    scheduleDrain();
-  });
-  watcher.on('error', fail);
-  watcher.on('close', () => fail(new Error('Log directory subscription closed')));
-  // An append while the snapshot was flushing may already be in the watcher's
-  // initial baseline. Re-open once after registration instead of waiting for
-  // some future append to reveal those bytes.
-  scheduleDrain();
+  const directoryName = path.basename(directory);
+  function matches(filename, target) {
+    return !filename || (process.platform === 'win32'
+      ? filename.toLowerCase() === target.toLowerCase() : filename === target);
+  }
+  function identity(target) {
+    try {
+      const { dev, ino, birthtimeNs } = statSync(target, { bigint: true });
+      return `${dev}:${ino}:${birthtimeNs}`;
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+  // Reuse the parent + child subscription pattern from SharedLedgerFileWatch:
+  // a watch follows an inode, not its replacement at the same pathname.
+  function ensure(scope, target, interested) {
+    const currentIdentity = identity(target);
+    const existing = subscriptions.get(scope);
+    if (existing && existing.identity === currentIdentity) return;
+    drop(scope);
+    if (currentIdentity === null) {
+      if (scope === 'parent') throw Error('Log data directory disappeared');
+      return;
+    }
+    let watcher;
+    try {
+      watcher = watch(target, (event, filename) => {
+        if (failed || subscriptions.get(scope)?.watcher !== watcher || !interested(event, filename)) return;
+        refreshAndDrain();
+      });
+    } catch (error) {
+      if (scope !== 'parent' && error.code === 'ENOENT') return;
+      throw error;
+    }
+    subscriptions.set(scope, { watcher, identity: currentIdentity });
+    const lost = error => {
+      if (failed || subscriptions.get(scope)?.watcher !== watcher) return;
+      try {
+        // Windows can report EPERM on directory deletion. A replaced or
+        // absent child is recovered by its parent; a genuine watch failure
+        // must be visible rather than leaving an apparently live follower.
+        if (scope !== 'parent' && identity(target) !== currentIdentity) {
+          drop(scope);
+          refreshAndDrain();
+        } else fail(error);
+      } catch (cause) { fail(cause); }
+    };
+    watcher.on('error', lost);
+    watcher.on('close', () => lost(Error('Log subscription closed')));
+  }
+  function refreshAndDrain() {
+    if (failed) return;
+    try {
+      ensure('parent', path.dirname(directory), (_event, filename) => matches(filename, directoryName));
+      ensure('directory', directory, (event, filename) => matches(filename, name)
+        || (event === 'rename' && matches(filename, directoryName)));
+      // Node uses FSEvents for macOS directories and kqueue for files.
+      // The former can become active asynchronously: a direct file watch
+      // bridges the startup gap and is rearmed when the file rotates.
+      // https://nodejs.org/api/fs.html#availability
+      if (process.platform === 'darwin') ensure('file', logPath, () => true);
+      // Register before catching up, including when a directory is recreated.
+      scheduleDrain();
+    } catch (error) { fail(error); }
+  }
+  refreshAndDrain();
 }
 
 main().catch(error => {
