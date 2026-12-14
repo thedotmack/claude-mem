@@ -314,7 +314,7 @@ async function reportAfterReady(ready: Promise<void>, result: Promise<unknown>, 
           push(); push();
           await waitFor(()=>!busy(clear));
           await waitFor(()=>[...document.querySelectorAll('.mem-log-message')].some(x=>x.textContent==='PUSHED_AFTER_CLEAR'));
-          await fetch('/result',{method:'POST',body:JSON.stringify({recovered:true,autoRefresh:autoRefreshOn()})});
+          await fetch('/result',{method:'POST',body:JSON.stringify({recovered:true,autoRefresh:autoRefreshOn(),unknown:document.querySelector('.mem-logs-error')?.textContent.includes('outcome is unknown')??false})});
         }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({failure:String(error)})})}})();
       `);
     server=Bun.serve({hostname:'127.0.0.1',port:0,fetch(request){
@@ -335,7 +335,7 @@ async function reportAfterReady(ready: Promise<void>, result: Promise<unknown>, 
     chrome=launchUnthrottledChrome(server.url.href,'claude-mem-clear-timeout-');
     const received=await reportAfterReady(ready,result,25000);
     expect(readsDuringClear).toBe(0);
-    expect(received).toEqual({recovered:true,autoRefresh:true});
+    expect(received).toEqual({recovered:true,autoRefresh:true,unknown:true});
     expect(readsAfterAbort).toBeGreaterThanOrEqual(2);
   }finally{
     await chrome?.close();server?.stop(true);
@@ -392,3 +392,91 @@ for(const scenario of ['reconciled','read-hung'] as const) {
 },80000);
 
 }
+
+// Use native EventSource rather than the controllable fixture: a real browser
+// must reconnect, read changes made while disconnected, and stop on HTTP refusal.
+(chromeExecutablePath ? it : it.skip)('native EventSource catches up after stream loss and turns auto-refresh off on refusal', async () => {
+  let chrome: OwnedChrome | undefined;
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let markReady!: () => void;
+  const ready = new Promise<void>(resolve => { markReady = resolve; });
+  let report!: (value: unknown) => void;
+  const result = new Promise(resolve => { report = resolve; });
+  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let connections = 0;
+  let reads = 0;
+  let message = 'BEFORE_RESTART';
+  try {
+    const bundle = compileBrowserFixture(`
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {LogsPage} from './src/ui/viewer/components/LogsPage';
+      ${CLEAR_IN_PAGE}
+      createRoot(document.getElementById('root')).render(<LogsPage/>);
+      async function waitFor(test) {
+        const end=Date.now()+12000;
+        while(!test()) {
+          if(Date.now()>end)throw Error('Browser state timeout');
+          await new Promise(r=>setTimeout(r,10));
+        }
+      }
+      const messages=()=>[...document.querySelectorAll('.mem-log-message')].map(row=>row.textContent);
+      (async()=>{try{
+        await fetch('/ready');
+        await waitFor(()=>messages().includes('BEFORE_RESTART'));
+        autoRefresh().click();
+        // Server waits until the initial stream and its catch-up read arrive.
+        await fetch('/disconnect');
+        await waitFor(()=>messages().includes('DURING_RESTART'));
+        const recovered=autoRefreshOn();
+        autoRefresh().click();
+        await waitFor(()=>!autoRefreshOn());
+        autoRefresh().click();
+        await waitFor(()=>!autoRefreshOn() && document.querySelector('.mem-logs-error')?.textContent.includes('Live log subscription interrupted'));
+        await fetch('/result',{method:'POST',body:JSON.stringify({recovered,autoRefresh:autoRefreshOn(),messages:messages()})});
+      }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({failure:String(error)})})}})();
+    `);
+    let initialRead!: () => void;
+    const caughtUp = new Promise<void>(resolve => { initialRead = resolve; });
+    server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (path === '/') return htmlResponse(FIXTURE_PAGE_HTML);
+      if (path === '/fixture.js') return scriptResponse(bundle);
+      if (path === '/ready') { markReady(); return new Response('ready'); }
+      if (path === '/api/logs') {
+        reads++;
+        if (connections === 1 && reads >= 2) initialRead();
+        return Response.json({logs: `[2026-10-05 12:00:00] [INFO ] [WORKER ] ${message}`});
+      }
+      if (path === '/api/logs/events') {
+        if (++connections === 3) return new Response('refused', {status:403});
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+            controller.enqueue(new TextEncoder().encode('retry: 100\ndata: changed\n\n'));
+          },
+          cancel() { stream = undefined; },
+        }), {headers:{'Content-Type':'text/event-stream','Cache-Control':'no-cache'}});
+      }
+      if (path === '/disconnect') {
+        await caughtUp;
+        stream!.close();
+        stream = undefined;
+        // The new line is written after the old connection ends, without a push to it.
+        message = 'DURING_RESTART';
+        return new Response('disconnected');
+      }
+      if (path === '/result') { report(await request.json()); return new Response('received'); }
+      return new Response('missing', {status:404});
+    }});
+    chrome = launchUnthrottledChrome(server.url.href, 'claude-mem-native-log-reconnect-');
+    expect(await reportAfterReady(ready,result,30000)).toEqual({
+      recovered:true, autoRefresh:false, messages:['DURING_RESTART'],
+    });
+    expect(connections).toBe(3);
+    expect(reads).toBe(3);
+  } finally {
+    await chrome?.close();
+    server?.stop(true);
+  }
+}, 80000);

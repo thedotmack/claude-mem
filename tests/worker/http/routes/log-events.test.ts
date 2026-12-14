@@ -24,6 +24,7 @@ it('pushes initial catch-up and file changes without idle events, then releases 
     const address = server.address() as { port: number };
     const response = await fetch(`http://127.0.0.1:${address.port}/api/logs/events`, { signal: controller.signal });
     expect(response.status).toBe(200);
+    expect(routes.getClientCount()).toBe(1);
     expect(response.headers.get('content-type')).toContain('text/event-stream');
     const reader = response.body!.getReader();
     const initial = await reader.read();
@@ -39,7 +40,18 @@ it('pushes initial catch-up and file changes without idle events, then releases 
     const state = routes as unknown as { logWatch: unknown; logClients: Set<unknown> };
     for (let n = 0; n < 100 && state.logClients.size; n++) await Bun.sleep(10);
     expect(state.logClients.size).toBe(0);
+    expect(routes.getClientCount()).toBe(0);
     expect(state.logWatch).toBeNull();
+
+    const reconnected = await fetch(`http://127.0.0.1:${address.port}/api/logs/events`);
+    const reconnectedReader = reconnected.body!.getReader();
+    expect(new TextDecoder().decode((await reconnectedReader.read()).value)).toContain('data: changed');
+    expect(routes.getClientCount()).toBe(1);
+    routes.close();
+    expect(routes.getClientCount()).toBe(0);
+    expect((await reconnectedReader.read()).done).toBe(true);
+    expect(state.logWatch).toBeNull();
+    expect((await fetch(`http://127.0.0.1:${address.port}/api/logs/events`)).status).toBe(503);
   } finally {
     controller.abort();
     server.closeAllConnections?.();

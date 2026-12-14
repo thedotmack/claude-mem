@@ -76,6 +76,18 @@ export class LogsRoutes extends BaseRouteHandler {
   private logWatch: LogFileWatch | null = null;
   private logClients = new Set<Response>();
   private pendingClients = new Set<Response>();
+  private closed = false;
+
+  getClientCount(): number { return this.logClients.size; }
+
+  close(): void {
+    this.closed = true;
+    this.logWatch?.close();
+    this.logWatch = null;
+    for (const client of this.logClients) client.end();
+    this.logClients.clear();
+    this.pendingClients.clear();
+  }
 
   // Do not use the general SSE broadcaster here: its diagnostic log writes
   // would themselves generate log events. Keep these invalidations data-free.
@@ -101,6 +113,7 @@ export class LogsRoutes extends BaseRouteHandler {
       res.status(403).json({ error: "Logs are only available to the worker's own viewer" });
       return;
     }
+    if (this.closed) { res.status(503).json({ error: 'Log subscription unavailable' }); return; }
     if (!this.logWatch) {
       const watch = new LogFileWatch(dirname(this.getLogFilePath()), () => this.notifyLogClients(), () => {
         this.logWatch = null;

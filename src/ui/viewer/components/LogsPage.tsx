@@ -110,7 +110,10 @@ export function LogsPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [askingClear, setAskingClear] = useState(false);
-  const [error, setError] = useState<UiMessage | string | null>(null);
+  const [readError, setError] = useState<UiMessage | string | null>(null);
+  // Automatic reads must not erase an explicit clear failure or unknown acknowledgment.
+  const [clearError, setClearError] = useState<UiMessage | string | null>(null);
+  const error = clearError ?? readError;
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [query, setQuery] = useState('');
   const [severity, setSeverity] = useState<LogSeverity>('all');
@@ -180,6 +183,7 @@ export function LogsPage() {
         setReadFailed(false);
         setReadAt(Date.now());
         setError(null);
+        if (!isAutoRefreshTick) setClearError(null);
       }
     } catch (err) {
       // Replaced by Refresh or Clear, or stopped because the page closed: nothing to say.
@@ -216,7 +220,7 @@ export function LogsPage() {
       const response = await fetch('/api/logs/clear', { method: 'POST', signal: controller.signal });
       if (!response.ok) {
         const reason = await describeRefusedResponse(response);
-        if (request === requestSeqRef.current) setError(uiMessage('Failed to clear logs: {reason}', { reason }));
+        if (request === requestSeqRef.current) setClearError(uiMessage('Failed to clear logs: {reason}', { reason }));
         return;
       }
       if (request === requestSeqRef.current) {
@@ -226,6 +230,7 @@ export function LogsPage() {
         setReadFailed(false);
         setReadAt(Date.now());
         setOpenKey(null);
+        setClearError(null);
         setError(null);
       }
     } catch (err) {
@@ -245,18 +250,18 @@ export function LogsPage() {
             setFacts(readFacts(data));
             setHasRead(true);
             setReadAt(Date.now());
-            setError(uiMessage('Clear request timed out; its outcome is unknown. Displaying current logs.'));
+            setClearError(uiMessage('Clear request timed out; its outcome is unknown. Displaying current logs.'));
           }
         } catch {
           if (request === requestSeqRef.current) {
-            setError(uiMessage('Clear request timed out; its outcome is unknown and current logs could not be refreshed. Try Refresh.'));
+            setClearError(uiMessage('Clear request timed out; its outcome is unknown and current logs could not be refreshed. Try Refresh.'));
           }
         } finally {
           clearTimeout(reconciliationTimeout);
           if (readRef.current === reconciliation) readRef.current = null;
         }
       } else if (request === requestSeqRef.current) {
-        setError(err instanceof Error ? err.message : uiMessage('Unknown error'));
+        setClearError(err instanceof Error ? err.message : uiMessage('Unknown error'));
       }
     } finally {
       clearTimeout(timeout);
