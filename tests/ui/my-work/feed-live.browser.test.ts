@@ -376,8 +376,13 @@ browserTest('opens every saved evidence kind directly from a packed entry and a 
   });
   const app = express();
   const workReads: string[] = [];
+  const workWrites: Array<{method: string; url: string; body: unknown}> = [];
+  app.use(express.json());
   app.use((req, _res, next) => {
-    if (req.path.startsWith('/api/work-view')) workReads.push(req.originalUrl);
+    if (req.path.startsWith('/api/work-view')) {
+      if (req.method === 'GET') workReads.push(req.originalUrl);
+      else workWrites.push({method: req.method, url: req.originalUrl, body: req.body});
+    }
     next();
   });
   const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
@@ -416,7 +421,13 @@ browserTest('opens every saved evidence kind directly from a packed entry and a 
         }
       }
     }
-    expect(workReads.every(url => url.startsWith(base) || url === '/api/work-view/session')).toBe(true);
+    expect(workReads.filter(url => !url.startsWith(base) && url !== '/api/work-view/session')).toEqual([]);
+    // The local shell counts the page opened in each document. Opening saved
+    // evidence may produce only those anonymous page counts, never a work write.
+    for (const request of workWrites) {
+      expect(request).toEqual({method: 'POST', url: '/api/work-view/usage',
+        body: {event: 'opened', view: expect.stringMatching(/^(feed|library)$/)}});
+    }
     expect(store.db.query('SELECT count(*) AS n FROM work_feed_spent_causes').get()).toEqual({n:0});
     expect(humanCopy.status()).toMatchObject({queued:0, generating:0});
     expect(providerCalls).toBe(0);

@@ -81,8 +81,8 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
     ...windsurfHook('post_write_code',sid,id,at,{file_path:path,edits:[]}),...identity});
   const summarize=()=>hook('observation',windsurfHook('post_cascade_response',sid,execution,Date.now(),{response:'*Read [Secret](/tmp/secret.pdf)*'}));
   const rows=()=>store.db.query('SELECT * FROM library_output_details').all();
-  const snapshot=(text:string,at:number,duplicate=false,large=false)=>{
-    const turn=platform==='kiro'?kiroTurn(text,path,at):atomTurn(text,path,at);
+  const snapshot=(text:string,at:number,duplicate=false,large=false,rewriteAt?:number)=>{
+    const turn=platform==='kiro'?kiroTurn(text,path,at,undefined,rewriteAt):atomTurn(text,path,at,1,rewriteAt);
     const previousAt = duplicate ? at-2 : at-1000;
     const previous=platform==='kiro'?kiroTurn(text,path,previousAt,'other-exec'):atomTurn(text,path,previousAt,0);
     const header=platform==='kiro'?[{id:'start',timestamp:new Date(at-1000).toISOString(),payload:{type:'session_start'}}]:[{header:{version:15,id:sid,cwd,created_at:at-100,inherited:0}}];
@@ -153,6 +153,26 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       .flatMap(p=>p.files).filter(f=>f.failureCode==='checksum_mismatch');
     expect(failed.length).toBeGreaterThan(0);
     expect(failed.every(f=>!f.contentHash && !f.representation)).toBe(true);
+
+    if (platform !== 'windsurf') {
+      const rewritePrompt = 'Revise the report twice.';
+      await submit(rewritePrompt);
+      writeFileSync(path,'First draft');
+      await Bun.sleep(5);
+      const firstAt = Date.now();
+      await Bun.sleep(10);
+      writeFileSync(path,'Finished report');
+      await Bun.sleep(5);
+      const finishedAt = Date.now();
+      await Bun.sleep(10);
+      snapshot(rewritePrompt,firstAt,false,false,finishedAt);
+      await stop();
+      const finished = (await spooledEntries('library_outputs')).flatMap(entry => (entry.payload as LibraryOutputsPayload).files)
+        .find(file => file.occurredAtEpoch === finishedAt);
+      expect(finished).toMatchObject({signal:'write',contentHash:createHash('sha256').update('Finished report').digest('hex')});
+      const detail = store.db.query('SELECT o.stored_hash FROM library_output_details o JOIN deliverables d ON d.id=o.deliverable_id WHERE d.occurred_at_epoch=?').get(finishedAt);
+      expect(detail).toMatchObject({stored_hash:expect.stringMatching(/^[a-f0-9]{64}$/)});
+    }
   } finally {
     incoming.mockRestore();dispatch.mockRestore();setSessionInitDependenciesForTesting();
     for (const row of store.db.query('SELECT id FROM sdk_sessions').all() as {id:number}[]) manager.removeSessionImmediate(row.id);

@@ -188,14 +188,16 @@ def linux(runtime):
 
 
 def mac(runtime):
+    conda = os.environ.get('CMEM_PACKAGE_CONDA_PREFIX')
+    prefix = Path(conda or run('brew', '--prefix')).resolve(strict=True)
     # A signed framework relies on its Versions/Current and Resources links.
     # npm omits symlinks; keep the original signed bundle in a regular tar file
     # until the explicit installer can expand it in its private staging tree.
     app = Path('/Applications/LibreOffice.app')
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', app], check=True)
     subprocess.run(['/usr/bin/tar', '-cf', runtime / 'LibreOffice.app.tar', '-C', app.parent, app.name], check=True)
-    brew = Path(run('brew', '--prefix'))
-    queue = [(executable(name), runtime / 'bin' / name) for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']]
+    queue = [((prefix / 'bin' / name).resolve(strict=True), runtime / 'bin' / name)
+             for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']]
     installed = {}
     while queue:
         source, dest = queue.pop()
@@ -207,21 +209,25 @@ def mac(runtime):
         copy(source, dest)
         dest.chmod(0o755)
         edits = []
-        for line in run('otool', '-L', source).splitlines()[1:]:
+
+        def expand(path):
+            return Path(path.replace('@loader_path', str(source.parent)).replace('@executable_path', str(prefix / 'bin')))
+
+        dependencies = run('otool', '-L', source)
+        rpaths = (re.findall(r'cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset', run('otool', '-l', source))
+                  if '@rpath/' in dependencies else [])
+        for line in dependencies.splitlines()[1:]:
             dep = line.strip().split(' (compatibility version')[0]
             if dep.startswith(('/usr/lib/', '/System/Library/')):
                 continue
-            # Homebrew bottles use their opt prefix; @loader_path is common
-            # for siblings in the same bottle.
-            original = Path(dep.replace('@loader_path', str(source.parent)))
+            original = expand(dep)
             if original == source or (original.exists() and original.resolve() == source):
                 continue
             if dep.startswith('@rpath/'):
                 suffix = dep[len('@rpath/'):]
-                rpaths = re.findall(r'cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset', run('otool', '-l', source))
-                options = [Path(r.replace('@loader_path', str(source.parent))) / suffix for r in rpaths] + [source.parent / suffix, brew / 'lib' / suffix]
+                options = [expand(r) / suffix for r in rpaths] + [source.parent / suffix, prefix / 'lib' / suffix]
                 original = next((p for p in options if p.is_file()), original)
-            if not original.is_file() or not original.resolve().is_relative_to(brew):
+            if not original.is_file() or not original.resolve().is_relative_to(prefix):
                 raise RuntimeError(f'Unresolved dependency {source}: {dep}')
             if original.resolve() == source:
                 continue
@@ -233,6 +239,29 @@ def mac(runtime):
         if edits:
             subprocess.run(['install_name_tool', *edits, dest], check=True)
         subprocess.run(['codesign', '--force', '--sign', '-', dest], check=True)
+    if conda:
+        copy(prefix / 'share/poppler', runtime / 'share/poppler')
+        sources = runtime / 'sources/pdftotext'
+        copy(prefix / 'share/pdftotext-source.tar.xz', sources / 'poppler.tar.xz')
+        for name in ['pdftotext-macos-data.patch', 'install-macos-intel-inputs.sh']:
+            copy(Path(__file__).with_name(name), sources / name)
+        copied = {path.relative_to(prefix).as_posix() for path in installed.values()}
+        packages = []
+        for manifest in sorted((prefix / 'conda-meta').glob('*.json')):
+            record = json.loads(manifest.read_text())
+            if record['name'] != 'poppler-data' and copied.isdisjoint(record['files']):
+                continue
+            info = Path(record['link']['source']) / 'info'
+            if not info.is_dir():
+                raise RuntimeError(f'Missing conda package metadata and licenses for {record["name"]}: {info}')
+            licenses = info / 'licenses'
+            if record['name'] in ('qpdf', 'poppler', 'poppler-data', 'ffmpeg') and not licenses.is_dir():
+                raise RuntimeError(f'Missing conda license files for {record["name"]}: {licenses}')
+            if licenses.is_dir():
+                copy(licenses, runtime / 'licenses' / record['name'])
+            packages.append(f"{record['name']} {record['version']} {record['build']} {record.get('license', '')} {record['url']} {record['sha256']}")
+        (runtime / 'packages.txt').write_text('\n'.join(packages) + '\n')
+        return
     cellar = Path(run('brew', '--cellar'))
     formulae = {p.relative_to(cellar).parts[:2] for p in installed.values() if p.is_relative_to(cellar)}
     for name, version in formulae:
@@ -264,9 +293,9 @@ def windows(runtime):
     office = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'LibreOffice'
     for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']:
         src = Path(os.environ.get('CMEM_PACKAGE_' + name.upper(), '') or executable(name)).resolve()
-        # Poppler's Windows distribution has its own DLL versions and
-        # resolves share/poppler relative to its executable.
-        binary_dir = runtime / 'poppler/bin' if name == 'pdftotext' else runtime / 'bin'
+        # The Windows release uses conda-forge's windows-data.patch. Its DLL
+        # removes both Library and bin before appending share/poppler.
+        binary_dir = runtime / 'poppler/Library/bin' if name == 'pdftotext' else runtime / 'bin'
         if name == 'pdftotext':
             resources = windows_poppler_data(src)
             if resources is None:
@@ -302,6 +331,8 @@ def main():
     repo = Path(__file__).resolve().parents[2]
     platform, arch = run('node', '-p', 'process.platform+" "+process.arch').split()
     target = f'{platform}-{arch}'
+    if target == 'darwin-x64' and not os.environ.get('CMEM_PACKAGE_CONDA_PREFIX'):
+        raise RuntimeError('Intel macOS packaging requires CMEM_PACKAGE_CONDA_PREFIX from scripts/media/install-macos-intel-inputs.sh')
     build = {'linux': linux, 'darwin': mac, 'win32': windows}[platform]
     dest = opts.directory.resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -311,6 +342,15 @@ def main():
         runtime = Path(work) / 'library-runtime'
         runtime.mkdir()
         build(runtime)
+        if platform == 'win32' or target == 'darwin-x64':
+            reader = runtime / ('poppler/Library/bin/pdftotext.exe' if platform == 'win32' else 'bin/pdftotext')
+            probe = repo / 'plugin/library-cmap-probe.pdf'
+            extraction = subprocess.run([reader, '-enc', 'UTF-8', '-layout', probe, '-'],
+                                        capture_output=True, timeout=10, cwd=work,
+                                        env={**os.environ, 'PATH': ''})
+            if extraction.returncode or extraction.stdout.strip() != '日本語'.encode() or extraction.stderr:
+                raise RuntimeError(f'Packaged Poppler character-map probe failed (exit {extraction.returncode}): '
+                                   f'{extraction.stdout!r} {extraction.stderr!r}')
         sharp(runtime, repo, target)
         runtime.rename(dest)
     print(f'Packaged {target} Library runtime at {dest}')

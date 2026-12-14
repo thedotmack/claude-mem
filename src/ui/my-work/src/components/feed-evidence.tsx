@@ -1,3 +1,4 @@
+import { t } from '@/lib/i18n'
 import { useEffect, useState } from 'react'
 import { ChevronRightIcon, FileTextIcon } from 'lucide-react'
 import type { FeedEvidenceRef } from '../../../../shared/work-feed'
@@ -19,18 +20,18 @@ function textField(value: unknown, keys: string[]) {
 
 function SourceContent({source}: {source: FeedSource}) {
   const result = useFeedRead<Evidence>(source.href)
-  if (!result) return <p role="status">Reading source…</p>
-  if (result.failed) return <p role="alert">This source is unavailable.</p>
+  if (!result) return <p role="status">{t('Reading source…')}</p>
+  if (result.failed) return <p role="alert">{t('This source is unavailable.')}</p>
   const value = result.value?.value
   const title = textField(value, ['title', 'custom_title', 'criterion', 'task'])
   const body = textField(value, ['prompt_text', 'narrative', 'summary', 'completed', 'user_prompt', 'request', 'what', 'text', 'evidence'])
   return <div className="wf-evidence-content">{title && <strong>{title}</strong>}{body && <p>{body}</p>}
-    <details open={!title && !body || undefined}><summary>Recorded fields</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>
+    <details open={!title && !body || undefined}><summary>{t('Recorded fields')}</summary><pre>{JSON.stringify(value, null, 2)}</pre></details>
   </div>
 }
 export function Sources({sources, hash}: {sources: FeedSource[]; hash: string}) {
-  return <section id="sources" className="wf-sources"><h2>Sources <small>{sources.length}</small></h2>
-    {sources.length === 0 && <p>No linked sources.</p>}
+  return <section id="sources" className="wf-sources"><h2>{t('Sources')} <small>{sources.length}</small></h2>
+    {sources.length === 0 && <p>{t('No linked sources.')}</p>}
     {sources.map((source, n) => <SourceRow key={source.href} source={source} n={n + 1} hash={hash}/>)}
   </section>
 }
@@ -39,13 +40,13 @@ function SourceRow({source, n, hash}: {source: FeedSource; n: number; hash: stri
   const targeted = hash === '#' + id
   const [open, setOpen] = useState(targeted)
   useEffect(() => { if (targeted) setOpen(true) }, [targeted])
-  const label = evidenceLabel(source.ref)
+  const label = t(evidenceLabel(source.ref))
   return <div className="wf-source" id={id}><a href={'#' + id} onClick={e => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return
     if (targeted) { e.preventDefault(); setOpen(v => !v) } else setOpen(true)
   }} aria-expanded={open}><FileTextIcon size={16} aria-hidden="true"/>{label}<ChevronRightIcon size={14} aria-hidden="true"/></a>
     {open && (source.ref.kind === 'asset'
-      ? <a className="wf-text-link" href={feedHref(new URL(window.location.href), 'library', {id: source.ref.key})}>Open deliverable in Library</a>
+      ? <a className="wf-text-link" href={feedHref(new URL(window.location.href), 'library', {id: source.ref.key})}>{t('Open deliverable in Library')}</a>
       : <SourceContent source={source}/>)}
   </div>
 }

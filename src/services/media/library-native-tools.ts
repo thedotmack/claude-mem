@@ -41,7 +41,7 @@ export type LibraryNativeTool = typeof LIBRARY_NATIVE_TOOLS[number];
 export function packagedToolPath(runtime: string, tool: LibraryNativeTool): string {
   if (tool === 'soffice' && process.platform === 'win32') return join(runtime, 'office', 'program', 'soffice.com');
   if (tool === 'soffice' && process.platform === 'darwin') return join(runtime, 'LibreOffice.app', 'Contents', 'MacOS', 'soffice');
-  if (tool === 'pdftotext' && process.platform === 'win32') return join(runtime, 'poppler', 'bin', 'pdftotext.exe');
+  if (tool === 'pdftotext' && process.platform === 'win32') return join(runtime, 'poppler', 'Library', 'bin', 'pdftotext.exe');
   return join(runtime, 'bin', process.platform === 'win32' ? tool + '.exe' : tool);
 }
 

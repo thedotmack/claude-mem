@@ -38,6 +38,27 @@ describe('Producer registrations', () => {
   });
   afterEach(()=>store.close());
   const read=(input:LibraryOutputsPayload)=>new WorkFeedReader(store.db,policy.principal).get('feed-asset',idFor(input));
+  it('keeps completed Library grant checks across SyncHub resets and device identity changes', () => {
+    expect(registerLibraryOutputs(store,payload,policy).registered).toBe(1);
+    // An older worker recorded grant checks for its current and former identities beside the pull cursor.
+    store.db.exec(`DROP TABLE library_prompt_grant_checks;
+      INSERT INTO sync_state(k,v) VALUES ('library_prompt_grants_checked:worker','1'),
+        ('library_prompt_grants_checked:former','1'),('epoch','old-hub'),('cursor','42');`);
+    new SessionStore(store.db);
+    const checked = () => store.db.query('SELECT device_id FROM library_prompt_grant_checks ORDER BY device_id').all();
+    expect(checked()).toEqual([{device_id:'former'},{device_id:'worker'}]);
+    expect(store.db.query('SELECT k,v FROM sync_state ORDER BY k').all()).toEqual([
+      {k:'cursor',v:'42'},{k:'epoch',v:'old-hub'},
+    ]);
+
+    store.db.run('DELETE FROM schema_versions WHERE version=47');
+    new SessionStore(store.db);
+    expect(store.db.query('SELECT k FROM sync_state').all()).toEqual([]);
+    expect(checked()).toEqual([{device_id:'former'},{device_id:'worker'}]);
+    expect(read(payload)).not.toBeNull();
+    store.setLocalSyncDeviceId('replacement');
+    expect(checked()).toEqual([{device_id:'former'},{device_id:'replacement'},{device_id:'worker'}]);
+  });
   it('requires the exact public request boundary across delayed delivery and same-millisecond collisions', () => {
     const bound = {...payload, requestStartedAtEpoch:10};
     expect(registerLibraryOutputs(store,bound,policy).registered).toBe(1);
@@ -81,7 +102,7 @@ describe('Producer registrations', () => {
       } else if (boundary === 'pre-upgrade private') {
         // The old writer recorded only the private anchor. Reopening upgrades the same saved database.
         store.db.query('INSERT INTO private_prompt_turns (session_db_id,prompt_number,created_at_epoch) VALUES (?,2,20)').run(session);
-        store.db.query("DELETE FROM sync_state WHERE k='library_prompt_grants_checked:worker'").run();
+        store.db.query("DELETE FROM library_prompt_grant_checks WHERE device_id='worker'").run();
         new SessionStore(store.db);
       } else {
         const remoteSession = replica.findSessionDbIdByContentSessionId('work','claude')!;

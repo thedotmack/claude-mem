@@ -144,7 +144,17 @@ function initializeDeliverables(db: Database): void {
       singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL
     );
     INSERT OR IGNORE INTO library_local_identity VALUES (1, 'local-' || lower(hex(randomblob(16))));
+    CREATE TABLE IF NOT EXISTS library_prompt_grant_checks (device_id TEXT PRIMARY KEY);
   `);
+  // Earlier workers stored completed Library grant checks beside the Cloud Sync
+  // cursor. Move only those keys, including checks made after a rollback.
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='sync_state' AND type='table'").get()) {
+    const prefix = 'library_prompt_grants_checked:';
+    db.query(`INSERT OR IGNORE INTO library_prompt_grant_checks(device_id)
+      SELECT substr(k, ?) FROM sync_state WHERE k GLOB ? AND v='1'`)
+      .run(prefix.length + 1, prefix + '*');
+    db.query("DELETE FROM sync_state WHERE k GLOB ? AND v='1'").run(prefix + '*');
+  }
   const columns = db.query<{name:string},[]>('PRAGMA table_info(library_output_details)').all();
   if (!columns.some(c=>c.name==='request_revision')) {
     db.exec('ALTER TABLE library_output_details ADD COLUMN request_revision TEXT');

@@ -4327,6 +4327,12 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         await installPluginDependencies(cacheDir, bunPath);
         message('Provisioning the tree-sitter CLI…');
         await provisionTreeSitterCli(cacheDir, ErrorSeverity.ABORT, summary);
+        const { installedLibraryRuntime } = await import('../../services/media/library-native-tools.js');
+        if (existsSync(installedLibraryRuntime())) {
+          const { provisionLibraryConverters } = await import('../install/library-converters.js');
+          const missing = await provisionLibraryConverters(message);
+          if (missing.length) throw new Error('Library converters unavailable: ' + missing.join(', '));
+        }
         writeInstallMarker(cacheDir, version, bunVersion, uvVersion);
         message('Placing the claude-mem hook launcher on PATH…');
         const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);

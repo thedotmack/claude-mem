@@ -966,11 +966,13 @@ it.skipIf(!chromeExecutablePath)('Team view on Requests: one line for a board of
 }, TEST_LIMIT_MS);
 
 /**
- * Where Team rows are measured: three columns from 768px (md:grid-cols-3, 202px each at 768), 1024 and 1280 (the widths
- * the tool-name test above skipped; titles were 0px at 768-1024 and 26-116px at 1280-1440 with the name, the mark and
- * the status beside them), 1440, and a 390px touch phone (one column).
+ * Measure the board beside the desktop navigation rail and in its single column on a touch phone. A 768px window
+ * with the rail used to squeeze the three columns until "Done, not checked" wrapped onto a second line.
  */
-const TEAM_WIDTHS: { width: number; touch?: boolean }[] = [{ width: 768 }, { width: 1024 }, { width: 1280 }, { width: 1440 }, { width: 390, touch: true }];
+const TEAM_WIDTHS: { width: number; columns: number; touch?: boolean }[] = [
+  { width: 768, columns: 2 }, { width: 1024, columns: 3 }, { width: 1280, columns: 3 },
+  { width: 1440, columns: 3 }, { width: 390, columns: 1, touch: true },
+];
 
 /** Resizes the open page, as a window or a touch phone, and lets it lay out again. */
 async function resize(width: number, touch = false) {
@@ -1000,8 +1002,10 @@ it.skipIf(!chromeExecutablePath)(`Team columns at 768, 1024, 1280, 1440 and on a
     for (const locale of ['en', 'ko'] as const) {
       await page!.evaluate(`window.setLocale(${JSON.stringify(locale)})`);
       await page!.settle();
-      for (const { width, touch = false } of TEAM_WIDTHS) {
+      for (const { width, columns, touch = false } of TEAM_WIDTHS) {
         await resize(width, touch);
+        const columnCount = await page!.evaluate(`new Set([...document.querySelectorAll('[data-team-column]')].map(column => column.getBoundingClientRect().left)).size`);
+        expect({ width, columnCount }).toEqual({ width, columnCount: columns });
         const rows: { title: string; state: string; widths: object; titleAsWideAsRow: boolean; titleWhole: boolean; badge: object; name: { text: string; whole: boolean } | null; height: number }[] = await page!.evaluate(`${teamRows}.map(window.rowLayout)`);
         // The sample's open rows: Alex's two working ones and his "Done, not checked", and Priya's "Your move".
         expect(rows.map((row) => row.state).sort()).toEqual(['needs-check', 'working', 'working', 'your-move']);

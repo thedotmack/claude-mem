@@ -1,3 +1,4 @@
+import { myworkJa } from '../../../src/ui/i18n/mywork-ja';
 import { afterAll, beforeAll, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -219,7 +220,7 @@ beforeAll(async () => {
     };
     window.bottomBarControls = () => controlsIn(document.querySelector('[data-slot="bottom-bar"]'));
     // The sample-data strip above the bar (G7): its switch items, Use my data and its close.
-    const strip = () => document.querySelector('[data-slot="app-bar"]')?.previousElementSibling;
+    const strip = () => document.querySelector('[data-slot="sticky-banner"]');
     window.stripControls = () => {
       const element = strip();
       return element ? [...element.querySelectorAll('button, a[href]')].filter(visible).map((control) => ({ name: nameOf(control).slice(0, 40), height: control.getBoundingClientRect().height, width: control.getBoundingClientRect().width })) : null;
@@ -267,6 +268,14 @@ beforeAll(async () => {
     const owner = path === '/work' ? '<meta name="cmem-work-owner" content="owner-fixture">' : '';
     if (path === '/' || path === '/work') return htmlResponse(`<!doctype html>${owner}<meta name="viewport" content="width=device-width,initial-scale=1"><script>${THEME_PRE_PAINT_SCRIPT}</script><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/fixture.js"></script>`);
     if (path.startsWith('/api/work-view/')) apiReads.push(path);
+    if (path === '/api/work-view/feed/entries' && new URL(request.url).searchParams.get('project') === 'locale-fixture') {
+      const source = { kind: 'prompt', device: 'test-device', row: '1' };
+      const item = { key: 'locale-entry', revision: '1', kind: 'feed-entry', value: {
+        id: 'locale-entry', createdAt: 1, headline: 'Open update', body: 'Filters', request: source,
+        evidence: [source], assetIds: [], scopes: { projectIds: ['locale-fixture'], personIds: [], agentIds: [], focusIds: [], instructionIds: [] },
+      } };
+      return Response.json({ items: [item], watermark: 'test.1', nextCursor: null });
+    }
     if (/^\/api\/work-view\/feed\/(entries|assets|definitions)$/.test(path)) {
       return Response.json({ items: [], watermark: 'test.1', nextCursor: null });
     }
@@ -338,8 +347,12 @@ for (const path of ['/', '/work']) {
       await waitFor("document.querySelector('main h1')?.textContent.includes('Feed')", 'the Feed');
       await waitFor("performance.getEntriesByType('resource').some(r => new URL(r.name).pathname === '/api/work-view/feed/entries')", 'the Feed bootstrap');
       const primary = MY_WORK_PLACES.map(place => place.shortLabel);
-      const navigation = await page!.evaluate(`[...document.querySelectorAll('[data-slot="app-bar"] nav a')].slice(0, ${primary.length}).map(a => a.textContent.trim())`);
-      expect(navigation).toEqual(primary);
+      const navigation = await page!.evaluate(`[...document.querySelectorAll('[data-slot="app-bar"] nav a')].slice(0, ${primary.length}).map(a => ({
+        label: a.textContent.trim(), view: new URL(a.href).searchParams.get('view'), current: a.getAttribute('aria-current'),
+      }))`);
+      expect(navigation).toEqual(MY_WORK_PLACES.map(place => ({
+        label: place.shortLabel, view: place.id === 'feed' ? null : place.id, current: place.id === 'feed' ? 'page' : null,
+      })));
       expect(await page!.evaluate(`document.querySelector('[data-slot="app-bar"]').getBoundingClientRect().right <= document.querySelector('main').getBoundingClientRect().left`)).toBe(true);
       if (path === '/work') expect(await page!.evaluate(`document.querySelector('[data-slot="app-bar"]').textContent`)).toContain('owner-fixture');
       expect(await page!.evaluate("window.store.getState().work.sourceKind")).toBeNull();
@@ -349,6 +362,7 @@ for (const path of ['/', '/work']) {
       const href: string = await page!.evaluate(`[...document.querySelectorAll('[data-slot="bottom-bar"] a')].find(a => a.textContent.trim() === 'Library').href`);
       await page!.send('Page.navigate', { url: href });
       await waitFor("document.querySelector('main h1')?.textContent.includes('Library')", 'the Library');
+      expect(currentPlace(await page!.evaluate('window.bottomBarControls()'))).toEqual(['Library']);
       expect(await page!.evaluate("window.store.getState().work.sourceKind")).toBeNull();
       await waitFor("document.querySelector('main')?.innerText.includes('No assets')", 'the empty Library');
       expect(apiReads).toContain('/api/work-view/feed/entries');
@@ -358,6 +372,29 @@ for (const path of ['/', '/work']) {
     } finally { await closeShell(); }
   }, 30_000);
 }
+
+(chromeExecutablePath ? it : it.skip)('Feed and Library switch language while saved text and filter values stay verbatim', async () => {
+  await openShell({ base: new URL('/?wfProject=locale-fixture', server!.url).href });
+  try {
+    await waitFor("document.querySelector('.wf-feature')?.innerText.includes('1 source')", 'the saved update');
+    await page!.evaluate("window.setLocale('ja')");
+    await waitFor("document.querySelector('main h1')?.textContent === 'フィード'", 'the Japanese Feed');
+    expect(await page!.evaluate("document.querySelector('.wf-feature h3').textContent")).toBe('Open update');
+    expect(await page!.evaluate("document.querySelector('.wf-feature p').textContent")).toBe('Filters');
+    expect(await page!.evaluate("document.querySelector('.wf-feature .wf-card-foot a').textContent")).toBe(myworkJa['{count} source'].replace('{count}', '1'));
+    expect(await page!.evaluate("document.querySelector('.wf-source-aside a').textContent.trim()")).toBe(myworkJa['Original request']);
+    await page!.send('Page.navigate', { url: new URL('/?view=library&wfProject=locale-fixture', server!.url).href });
+    await waitFor("document.querySelector('main h1')?.textContent === 'ライブラリ'", 'the Japanese Library');
+    expect(await page!.evaluate("document.querySelector('input[name=project]').value")).toBe('locale-fixture');
+    expect(await page!.evaluate("document.querySelector('input[name=project]').placeholder")).toBe(myworkJa['Any project']);
+    expect(await page!.evaluate("document.querySelector('option[value=spreadsheet]').textContent")).toBe(myworkJa.Spreadsheet);
+    await page!.send('Page.navigate', { url: new URL('/?wfPerspective=custom', server!.url).href });
+    await waitFor("document.querySelector('.wf-section-head button')?.textContent === " + JSON.stringify(myworkJa['New instruction']), 'the custom feed');
+    await page!.evaluate("document.querySelector('.wf-section-head button').click()");
+    await waitFor("Boolean(document.querySelector('.wf-editor textarea'))", 'the instruction editor');
+    expect(await page!.evaluate("document.querySelector('.wf-editor textarea').placeholder")).toBe(myworkJa['What should future updates look for?']);
+  } finally { await closeShell(); }
+}, 30_000);
 
 (chromeExecutablePath ? it : it.skip)('sample Feed and Library links on a signed-in host never read real work', async () => {
   for (const view of ['feed', 'library']) {
@@ -922,7 +959,7 @@ const ARTWORK_DONE = `[...document.querySelectorAll('main img')].every((image) =
     // Hide banner: the strip leaves the page and focus goes on to the bar's first control.
     await tabTo((focus) => focus.name === 'Hide banner', 'Hide banner');
     await press('Enter');
-    await waitFor('window.stripControls()?.length === 0', 'the strip to leave');
+    await waitFor('window.stripControls() === null', 'the strip to leave');
     const next = await focused();
     expect([next.name, next.inBar]).toEqual(['claude-mem', true]);
     expect(fixtureErrors).toEqual([]);
@@ -962,7 +999,7 @@ const ARTWORK_DONE = `[...document.querySelectorAll('main img')].every((image) =
     // Every frame for 20 frames after the scroll (about 330ms, longer than the strip's 0.3s fade): the strip is shown
     // or gone, never in between, and the bar keeps its size at the top of the window.
     const scrolled = await page!.evaluate(`new Promise((resolve) => {
-      const strip = document.querySelector('[data-slot="app-bar"]').previousElementSibling;
+      const strip = document.querySelector('[data-slot="sticky-banner"]');
       const bar = document.querySelector('[data-slot="app-bar"]');
       const boxes = new Set(), opacities = new Set();
       let frames = 0;

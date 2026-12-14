@@ -7,7 +7,7 @@ import { isProjectExcluded } from '../../utils/project-filter.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { syncablePromptSql, workspaceAccountSql } from '../prompt-import/transcript-origin.mjs';
 import { readEvidence } from './agent-view.mjs';
-import { getFeedRecord, getIndexedEvidenceHead, getPinnedEvidence, type FeedIndexKind, type FeedIndexOptions, type FeedIndexRecord } from './feed-index.js';
+import { getFeedRecord, getIndexedEvidenceHead, getPinnedEvidence, materializeFeedRecord, type FeedIndexKind, type FeedIndexOptions, type FeedIndexRecord } from './feed-index.js';
 import { hasNewerDelivery } from '../sqlite/feed-index-schema.js';
 import { inspectionDigest, requestTextHash } from './delivery-criteria.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
@@ -64,14 +64,15 @@ export class WorkFeedReader {
   replay(kind:Exclude<FeedIndexKind,'feed-seen'>, ref:{key:string;revision:string|null;source_id:number|null;operation:string}):FeedIndexRecord|null {
     const current=this.get(kind,ref.key);
     if (!current || ref.operation!=='upsert' || !ref.source_id || !ref.revision || ref.revision===current.revision) return current;
-    const historical=this.db.query<{writer:string;payload:string},[string,string,string,number,string,string]>(`
-      SELECT c.writer,json_extract(e.fields,'$.payload') payload FROM work_feed_candidates c JOIN work_state_entries e ON e.id=c.source_id
+    const historical=this.db.query<{writer:string;payload:string;ledgerHash:string},[string,string,string,number,string,string]>(`
+      SELECT c.writer,json_extract(e.fields,'$.payload') payload,json_extract(e.fields,'$.hash') ledgerHash
+      FROM work_feed_candidates c JOIN work_state_entries e ON e.id=c.source_id
       WHERE c.kind=? AND c.key=? AND c.revision=? AND c.source_id=? AND c.writer=?
         AND NOT EXISTS (SELECT 1 FROM work_feed_candidates w JOIN work_state_entries r ON r.id=w.source_id
           WHERE w.kind=c.kind AND w.key=c.key AND (length(w.revision),w.revision)>=(length(c.revision),?)
           AND json_extract(r.fields,'$.deleted')=1)`).get(kind,ref.key,ref.revision,ref.source_id,current.writer,ref.revision);
     if (!historical) return current;
-    const previous={...current,revision:ref.revision,writer:historical.writer,value:JSON.parse(historical.payload)} as FeedIndexRecord;
+    const previous={...current,...materializeFeedRecord({kind,key:ref.key,revision:ref.revision,...historical})} as FeedIndexRecord;
     if (!this.authorized(previous)) return current;
     // Attention, approved delivery and seen markers are current derived state.
     if (previous.kind==='feed-entry' && previous.value.ownerAction) return current;

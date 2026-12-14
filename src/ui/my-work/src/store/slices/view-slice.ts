@@ -229,6 +229,7 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
   for (const key of [...next.searchParams.keys()]) {
     if (key === 'entry' || key === 'asset' || key.startsWith('wf')) next.searchParams.delete(key)
   }
+  if (view.section !== 'review-stack' || view.openRequest) next.searchParams.delete('card')
   set('focus', view.section === 'work' ? view.focusChoice : null)
   const requests = requestsDetailsShown(view.section, view.focusChoice, view)
   set('status', requests.requestsStatus)

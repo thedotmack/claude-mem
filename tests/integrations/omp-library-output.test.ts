@@ -37,6 +37,7 @@ test('the installed OMP hook binds each successful result to its current public 
     Object.assign(process.env, { CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_DATA_DIR: root,
       CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: '43876', CLAUDE_MEM_WORKER_INGEST_TOKEN: 'first-token' });
     const accepted = new Map<string, number>();
+    const serverProof = 'b'.repeat(64);
     let hold: (() => void) | undefined;
     globalThis.fetch = (async (url: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body));
@@ -46,7 +47,13 @@ test('the installed OMP hook binds each successful result to its current public 
       if (prompt === 'older worker') return Response.json({sessionDbId:1});
       if (prompt === 'conflicting receipt') return Response.json({sessionDbId:1, requestStartedAtEpoch:stamp+1});
       if (body.bindLibraryRequest === true) accepted.set(prompt,stamp);
-      return Response.json({ sessionDbId: 1, session: { id: 'server-session' }, requestStartedAtEpoch: accepted.get(prompt) });
+      if (url.endsWith('/v1/sessions/start') && body.bindLibraryRequest === true) {
+        return Response.json({
+          session: { id: 'server-session', projectId: body.projectId, contentSessionId: body.contentSessionId, platformSource: body.platformSource },
+          requestStartedAtEpoch: stamp, submittedAtEpoch: stamp, nativePromptId: body.nativePromptId, serverRequestProof: serverProof,
+        });
+      }
+      return Response.json({ sessionDbId: 1, requestStartedAtEpoch: accepted.get(prompt) });
     }) as typeof fetch;
     const { default: register } = await import(pathToFileURL(join(pre, 'claude-mem.ts')).href);
     const handlers = new Map<string, Function>();
@@ -107,6 +114,9 @@ test('the installed OMP hook binds each successful result to its current public 
     expect(calls.map(c => c.input.toolUseId)).toEqual(['public', 'server']);
     expect(calls[0].input.requestStartedAtEpoch).toBe(accepted.get('write the review'));
     expect(calls[1].input.requestStartedAtEpoch).toBe(accepted.get('server turn'));
+    expect(calls[1].input.serverLibraryGrant).toEqual({
+      at: accepted.get('server turn'), proof: serverProof, receiver: expect.stringMatching(/^native-server:[0-9a-f]{64}$/),
+    });
     expect([...accepted.values()].every(Number.isSafeInteger)).toBe(true);
     expect(calls[0].target).toMatchObject({ mode: 'worker', host: '127.0.0.1', port: 43876, url: '', ingestToken: 'first-token', dataDir: root });
     expect(calls[1].target).toMatchObject({ mode: 'server', baseUrl: 'https://initial.invalid', apiKey: 'initial-key', projectId: 'initial-project', dataDir: root });

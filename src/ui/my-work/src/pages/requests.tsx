@@ -322,8 +322,7 @@ export function ByAgentView({ requests, words = '', empty, onOpen }: { requests:
 // ---------- Team view ----------
 
 /**
- * How many columns the Team board has from 768px (md:grid-cols-3): the review found one person using one of the three
- * (c-work-team-board), so the others are dashed places for teammates.
+ * The board has room for up to three columns. With one person on it, the other two places invite teammates.
  */
 const TEAM_COLUMNS = 3
 
@@ -339,7 +338,7 @@ export function TeamBoard({ requests, grouped, onOpen }: { requests: Request[]; 
   const { sourceKind, people } = useWorkModel()
   return (
     <Req ids={['R9.2', 'R9.1', 'R9.3']}>
-      <div className="space-y-4">
+      <div className="@container space-y-4">
         {sourceKind === 'sample' && (
           <Alert className="border-attention-border bg-attention text-attention-foreground">
             <TriangleAlertIcon />
@@ -354,7 +353,8 @@ export function TeamBoard({ requests, grouped, onOpen }: { requests: Request[]; 
             <Button asChild variant="outline" size="sm"><a href={TEAMBRAIN_START_URL} target="_blank" rel="noreferrer">{t('Start team plan')}<ExternalLinkIcon aria-hidden="true" /></a></Button>
           </div>
         )}
-        <div className="grid items-start gap-4 md:grid-cols-3">
+        {/* Fit 12rem per column plus the gaps, including when the navigation rail shares the window. */}
+        <div className="grid items-start gap-4 @min-[25rem]:grid-cols-2 @min-[38rem]:grid-cols-3">
           {people.map((person) => {
             const asked = requests.filter((request) => request.askedBy === person)
             return (
@@ -371,7 +371,7 @@ export function TeamBoard({ requests, grouped, onOpen }: { requests: Request[]; 
             )
           })}
           {Array.from({ length: Math.max(0, TEAM_COLUMNS - people.length) }, (_, place) => (
-            <div key={place} data-team-place="" className="hidden min-h-40 items-start gap-2 rounded-xl border border-dashed border-control-edge p-4 text-sm text-muted-foreground md:flex">
+            <div key={place} data-team-place="" className="hidden min-h-40 items-start gap-2 rounded-xl border border-dashed border-control-edge p-4 text-sm text-muted-foreground @min-[25rem]:flex">
               <PlusIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />{t('When a teammate joins, their requests show here.')}
             </div>
           ))}

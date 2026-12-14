@@ -12,6 +12,11 @@ import { deliveryReviewCard } from '../../../../src/services/work-view/delivery-
 import { prepareReviewStackWrite } from '../../../../src/services/work-view/review-stack.js';
 import type { FeedAsset } from '../../../../src/shared/work-feed.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { buildContentOperation } from '../../../../src/services/sync/CanonicalContent.js';
+import { SyncApply } from '../../../../src/services/sync/SyncApply.js';
+import { decodeChanges } from '../../../../src/services/sync/SyncClient.js';
+import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
+import { _resetRedactionConfigCache } from '../../../../src/utils/redaction.js';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 import { publishSharedRecords } from '../../../../src/services/work-view/shared-record-store.mjs';
@@ -96,7 +101,7 @@ function worker(deviceId = writer, humanCopy: HumanCopyWorker | null = null) {
     cleanups.push(close);
     return {packets,waitFor,close,res};
   };
-  return {db,databasePath,settingsPath,request,stream,publish,snapshot,principalReads:()=>principalReads,wakes:() => wakes, owner:(id:string) => {readerId=id;},
+  return {db,deviceId,databasePath,settingsPath,request,stream,publish,snapshot,principalReads:()=>principalReads,wakes:() => wakes, owner:(id:string) => {readerId=id;},
     exclude:(pattern:string) => {excludedProjects=pattern;}, writers:(on:boolean) => {sharedWrites=on;}};
 }
 
@@ -388,6 +393,80 @@ it('resets an expired cursor and refuses a cursor from a different database',asy
 });
 
 describe('Feed and Library page contracts', () => {
+  function sync(source:ReturnType<typeof worker>,target:ReturnType<typeof worker>,after=0) {
+    const rows = source.db.query<{id:number;list_name:string;fields:string;sync_rev:string;project:string;created_at:string;created_at_epoch:number},[number]>(
+      'SELECT * FROM work_state_entries WHERE origin_device_id IS NULL AND id>? ORDER BY id').all(after);
+    const receiver = new SyncApply(target.db,{deviceId:target.deviceId});
+    const first = Number(receiver.getCursor()) + 1;
+    const packets = rows.map((row,index) => ({...buildContentOperation({kind:'work_state',originDeviceId:source.deviceId,
+      originLocalId:String(row.id),entityRev:row.sync_rev,payload:{project:row.project,list_name:row.list_name,
+        fields:JSON.parse(row.fields),created_at:row.created_at,created_at_epoch:String(row.created_at_epoch)}}),seq:String(first+index)}));
+    expect(receiver.applyOps(decodeChanges(packets)).quarantined).toBe(0);
+    return rows.at(-1)!.id;
+  }
+
+  for (const resolution of ['edit','delete','same value'] as const) {
+    it(`resolves concurrent owner instruction writes on two replicas (${resolution})`, async () => {
+      const a = worker('device-a'), b = worker('device-b'), url = base+'/definitions';
+      const create = {instruction:'Track deliveries.',scopes};
+      const {id} = (await a.request(url,create)).data;
+      const read = async (w:typeof a) => {
+        const record = (await w.request(url+'/'+id)).data.record;
+        return {id,revision:record.revision,editToken:record.editToken};
+      };
+      const created = sync(a,b);
+      const original = await read(a);
+      expect(original.editToken).toMatch(/^[\w-]{43}$/);
+      expect(await read(b)).toEqual(original);
+      const editA = {...create,...original,instruction:'Show completed work.'};
+      const editB = {...editA,instruction: resolution === 'same value' ? editA.instruction : 'Show new work.'};
+      expect((await a.request(url,editA)).status).toBe(200);
+      expect((await b.request(url,editB)).status).toBe(200);
+      const displayedA = await read(a), displayedB = await read(b);
+      expect(displayedA.revision).toBe(displayedB.revision);
+      const edited = sync(a,b,created);
+      sync(b,a);
+      expect(await read(a)).toEqual(displayedB);
+      if (resolution === 'same value') {
+        expect(displayedA).toEqual(displayedB);
+        const wakes = a.wakes();
+        expect((await a.request(url,{...editA,...displayedA})).data.revision).toBe('2');
+        expect(a.wakes()).toBe(wakes);
+        return;
+      }
+      expect((await a.request(url,{...editA,...displayedA})).status).toBe(409);
+      expect((await a.request(url,{...displayedA,remove:true})).status).toBe(409);
+      expect((await a.request(url,{id,revision:'2',remove:true})).status).toBe(409);
+      const current = (await a.request(url)).data.items[0];
+      const update = resolution === 'edit' ? {instruction:editB.instruction,scopes} : {remove:true};
+      a.owner('other-owner');
+      expect((await a.request(url,{...displayedB,...update})).status).toBe(404);
+      a.owner(owner);
+      expect((await a.request(url,{id,revision:current.revision,editToken:current.editToken,...update})).data).toEqual({id,revision:'3'});
+      sync(a,b,edited);
+      expect((await b.request(url,{...editB,...displayedB})).status).toBe(409);
+      if (resolution === 'delete') expect((await b.request(url+'/'+id)).status).toBe(404);
+      else expect(await read(b)).toEqual(await read(a));
+    });
+  }
+
+  it('keeps an origin edit token from granting writes on a replica that withheld the definition',async () => {
+    const a = worker('device-a'), b = worker('device-b'), url = base+'/definitions';
+    const {id} = (await a.request(url,{instruction:'Follow Project Comet.',scopes})).data;
+    const version = (await a.request(url+'/'+id)).data.record;
+    const settings = spyOn(SettingsDefaultsManager,'loadFromFile').mockImplementation(() => ({
+      ...SettingsDefaultsManager.getAllDefaults(),CLAUDE_MEM_REDACT_ENABLED:'true',
+      CLAUDE_MEM_REDACT_CUSTOM_PATTERNS:JSON.stringify([{name:'project',regex:'Comet'}]),
+    }));
+    _resetRedactionConfigCache();
+    cleanups.push(() => { settings.mockRestore(); _resetRedactionConfigCache(); });
+    sync(a,b);
+    expect((await b.request(url+'/'+id)).status).toBe(404);
+    const precondition = {id,revision:version.revision,editToken:version.editToken};
+    expect((await b.request(url,{...precondition,instruction:'Follow new projects.',scopes})).status).toBe(404);
+    expect((await b.request(url,{...precondition,remove:true})).status).toBe(404);
+  });
+
   it('replays a lost instruction-create response once per owner without rewriting a changed or removed instruction',async () => {
     const w=worker(), url=base+'/definitions';
     const create={instruction:'Report completed projects.',scopes};

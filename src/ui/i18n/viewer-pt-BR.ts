@@ -273,6 +273,8 @@ export const viewerPtBr: Record<string, string> = {
   'Focus': 'Foco',
   'Review': 'Revisão',
   'Memory': 'Memória',
+  'Feed': 'Feed',
+  'Library': 'Biblioteca',
   'Find work': 'Buscar trabalho',
   'Review Stack': 'Pilha de revisão',
   'Memory views': 'Visualizações da memória',

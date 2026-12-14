@@ -81,15 +81,21 @@ export function useFeedRead<T>(href: string | null) {
   return read?.href === href ? read : null
 }
 
+export class FeedSaveError extends Error {}
+
+export function feedSaveFailure(error: unknown) {
+  return error instanceof FeedSaveError ? error.message : 'Could not save this change.'
+}
+
 export async function postFeed(path: string, body: unknown) {
   const response = await fetch('/api/work-view/feed/' + path, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body),
   })
   if (!response.ok) {
-    if (response.status === 409) throw new Error('This item changed. Open the current version and try again.')
-    if (response.status === 403) throw new Error('You do not have permission to save this change.')
-    throw new Error('Could not save this change.')
+    if (response.status === 409) throw new FeedSaveError('This item changed. Open the current version and try again.')
+    if (response.status === 403) throw new FeedSaveError('You do not have permission to save this change.')
+    throw new FeedSaveError('Could not save this change.')
   }
   return await response.json() as {id?: string; revision?: string; seenRevision?: string}
 }

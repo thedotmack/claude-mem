@@ -49,6 +49,7 @@ export const StickyBanner = ({
 
   return (
     <motion.div
+      data-slot="sticky-banner"
       ref={bannerRef}
       // Local fix: while slid away its controls leave the Tab order, so focus never lands on something off screen.
       inert={!open}

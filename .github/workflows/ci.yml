@@ -41,6 +41,10 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      - name: Install dependencies for the plugin bundles
+        working-directory: plugin
+        run: bun install --frozen-lockfile --ignore-scripts
+
       - name: Install shell and Library fidelity test tools
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends fish ripgrep qpdf ffmpeg poppler-utils libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation

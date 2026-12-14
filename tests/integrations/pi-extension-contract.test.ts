@@ -198,10 +198,12 @@ describe('native Pi capture', () => {
     const recovered = await request();
     expect(calls.filter(call => call.route === '/api/sessions/native-prompt-capability')).toHaveLength(2);
     expect(inits()).toHaveLength(2);
-    expect(inits().map(call => call.body)).toEqual([
-      { contentSessionId: 'real-session-id', cwd: '/work/project', prompt: 'Stable native prompt', platformSource: 'pi', nativePromptId: 'recovered-entry', telemetryPromptEpochMs: acceptedEntry.message.timestamp },
-      { contentSessionId: 'real-session-id', cwd: '/work/project', prompt: 'Stable native prompt', platformSource: 'pi', nativePromptId: 'recovered-entry', telemetryPromptEpochMs: acceptedEntry.message.timestamp },
-    ]);
+    const expectedInit = {
+      contentSessionId: 'real-session-id', cwd: '/work/project', prompt: 'Stable native prompt',
+      platformSource: 'pi', nativePromptId: 'recovered-entry', bindLibraryRequest: true,
+      telemetryPromptEpochMs: acceptedEntry.message.timestamp, eventOccurredAtEpochMs: acceptedEntry.message.timestamp,
+    };
+    expect(inits().map(call => call.body)).toEqual([expectedInit, expectedInit]);
     expect(recovered.messages[0].content).toContain('Useful project memory');
     expect(recovered.messages[1]).toBe(acceptedEntry.message);
     expect(messages[0].content).toBe('Base prompt');

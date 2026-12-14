@@ -110,7 +110,7 @@ To enable Library previews, run `npx claude-mem@<installed-version> install --li
 
 The command works for npm and marketplace installations. It puts the verified runtime under the Claude-Mem data directory. For an offline converter install, set `CLAUDE_MEM_LIBRARY_ARCHIVE` to the matching release file, named `claude-mem-<version>-<platform>-<arch>.tgz`, before running the same command with a locally installed CLI. The platform-specific npm tarball also includes the runtime beside the plugin. The Docker image installs its converters and character maps when the image is built.
 
-Some Chinese, Japanese and Korean PDFs use external character maps. The Windows archive includes those maps. On Linux, the Poppler reader uses the system’s `poppler-data` package. On macOS it uses the character maps installed by Homebrew’s `poppler` formula. The converter install command checks that it can extract Japanese text and provisions missing system data through the package manager. For an offline install, install the required system data on the host beforehand.
+Some Chinese, Japanese and Korean PDFs use external character maps. The Windows and Intel macOS archives include those maps. On Linux, the Poppler reader uses the system’s `poppler-data` package. On Apple Silicon it uses the character maps installed by Homebrew’s `poppler` formula. The converter install command checks that it can extract Japanese text and provisions missing system data through the package manager. For an offline install, install the required system data on the host beforehand.
 
 ## Use Claude-Mem with Codex
 

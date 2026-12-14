@@ -21,6 +21,7 @@ export interface FeedRecordDetail {
 export type FeedIndexKind = keyof FeedValues;
 export type FeedIndexRecord = {
   [K in FeedIndexKind]: {kind: K; key: string; writer: string; revision: string; value: FeedValues[K]; seenRevision?: string; rank?: number; detail?: FeedRecordDetail}
+    & (K extends 'feed-definition' ? {editToken?: string} : {})
 }[FeedIndexKind];
 
 export const FEED_COLLECTIONS = {entries: 'feed-entry', assets: 'feed-asset', definitions: 'feed-definition'} as const;

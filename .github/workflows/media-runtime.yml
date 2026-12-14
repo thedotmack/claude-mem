@@ -95,8 +95,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qpdf ffmpeg libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation poppler-utils poppler-data
-      - name: Install macOS packaging inputs
-        if: runner.os == 'macOS'
+      - name: Install Intel macOS binary packaging inputs
+        if: matrix.runner == 'macos-15-intel'
+        run: bash scripts/media/install-macos-intel-inputs.sh
+      - name: Install Apple Silicon macOS packaging inputs
+        if: matrix.runner == 'macos-15'
         run: |
           brew install qpdf ffmpeg poppler
           brew install --cask libreoffice
@@ -138,6 +141,11 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/library-install"
           npm run pack:library-runtime -- "$RUNNER_TEMP/library-release"
+          if [[ -n "${CMEM_PACKAGE_CONDA_PREFIX:-}" ]]; then
+            # Prove the installed tools work after the original dylibs and
+            # character maps have disappeared from their build-time locations.
+            mv "$CMEM_PACKAGE_CONDA_PREFIX" "$CMEM_PACKAGE_CONDA_PREFIX.hidden"
+          fi
           cd "$RUNNER_TEMP/library-install"
           npm install "$RUNNER_TEMP"/library-release/*.tgz --ignore-scripts --no-audit --no-fund
           node node_modules/claude-mem/dist/npx-cli/index.js install --library-converters
@@ -171,6 +179,15 @@ jobs:
           path: ${{ runner.temp }}/library-release/*.tgz
           compression-level: 0
           if-no-files-found: error
+      - name: Expose Intel tools for the generic plugin smoke
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          mv "$CMEM_PACKAGE_CONDA_PREFIX.hidden" "$CMEM_PACKAGE_CONDA_PREFIX"
+          mkdir "$RUNNER_TEMP/media-path"
+          for tool in qpdf ffmpeg ffprobe pdftotext; do
+            ln -s "$CMEM_PACKAGE_CONDA_PREFIX/bin/$tool" "$RUNNER_TEMP/media-path/$tool"
+          done
+          echo "$RUNNER_TEMP/media-path" >> "$GITHUB_PATH"
       - name: Convert through fresh plugin and installed npm tarball
         # The script installs in fresh temp directories and invokes media-smoke
         # from the shipped worker. It also boots with Sharp removed and flags off.

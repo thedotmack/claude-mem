@@ -26,6 +26,14 @@ export function acceptsLibraryEventVersion(platform: string, session: string, ev
   return readFileSync(path, 'utf8') === version;
 }
 
+/** Legacy producers accept only the exact version digest they recorded. Race
+ * their original hard-link claim before switching an unbound declaration to a
+ * call-based ID. This non-digest value blocks even a byte-identical replay
+ * after rollback. If the legacy producer won, retain its erasure identity. */
+export function claimDeclarationCallIdentity(platform: string, session: string, legacyEvent: string): boolean {
+  return acceptsLibraryEventVersion(platform, session, legacyEvent, 'call-based-declaration');
+}
+
 export function eraseLibraryEventReceipts(platform: string, session: string): void {
   rmSync(directory(platform, session), { recursive: true, force: true });
 }

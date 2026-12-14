@@ -1,0 +1,18 @@
+--- a/utils/pdftotext.cc
++++ b/utils/pdftotext.cc
+@@ -44,2 +44,5 @@
+ #include "config.h"
+ #include <poppler-config.h>
++#include <mach-o/dyld.h>
++#include <filesystem>
++#include <limits.h>
+@@ -214,1 +217,8 @@
+-    globalParams = std::make_unique<GlobalParams>();
++    char executable[PATH_MAX];
++    uint32_t size = sizeof(executable);
++    if (_NSGetExecutablePath(executable, &size) != 0) {
++        return 1;
++    }
++    const auto root = std::filesystem::canonical(executable).parent_path().parent_path();
++    const auto data = root / "share/poppler";
++    globalParams = std::make_unique<GlobalParams>(data.string());

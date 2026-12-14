@@ -3,7 +3,6 @@ import { rmSync } from 'fs';
 import { join } from 'path';
 import { installScriptedClaudeSdk, type FakeSdk } from '../fixtures/worker/scripted-claude-sdk.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
-import type { ActiveSession } from '../../src/services/worker-types.js';
 
 // What happens after a batch has used both of its paid sends, through the real
 // routes, runner, providers and buffer. Only the Claude SDK and fetch are faked.
@@ -28,10 +27,11 @@ const { paths } = await import('../../src/shared/paths.js');
 const healthPath = join(paths.dataDir(), 'observer-health.json');
 const SKIP_REPLY = '<skip_summary reason="noise" />';
 const ENV_KEYS = ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_API_KEY',
-  'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER', 'CLAUDE_MEM_TIER_ROUTING_ENABLED', 'CLAUDE_MEM_OBSERVE_BARE_PROMPTS'] as const;
+  'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER', 'CLAUDE_MEM_TIER_ROUTING_ENABLED', 'CLAUDE_MEM_OBSERVE_BARE_PROMPTS',
+  'CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE'] as const;
 
 let savedEnv: Record<string, string | undefined>;
-let liveSessions: ActiveSession[];
+let sessionManagers: InstanceType<typeof SessionManager>[];
 let nextSessionId = 8100;
 const realFetch = globalThis.fetch;
 
@@ -39,16 +39,19 @@ beforeEach(() => {
   savedEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
   rmSync(healthPath, { force: true });
   process.env.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+  process.env.CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE = '1';
   process.env.CLAUDE_MEM_TIER_ROUTING_ENABLED = 'false';
   sdkFixture.currentSdk = null;
-  liveSessions = [];
+  sessionManagers = [];
   resetQuotaCooldownsForTesting();
   resetDependencyStatusesForTesting();
   resetQuotaFallbackStateForTesting();
 });
 
-afterEach(() => {
-  for (const session of liveSessions) session.abortController.abort();
+afterEach(async () => {
+  // A generator that already exited can still have an output retry scheduled.
+  // End its session before the next test installs a different SDK responder.
+  for (const manager of sessionManagers) await manager.shutdownAll();
   globalThis.fetch = realFetch;
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -80,8 +83,8 @@ function build() {
     getCloudSync: () => null,
   } as never;
   const sessionManager = new SessionManager(dbManager);
+  sessionManagers.push(sessionManager);
   const session = sessionManager.initializeSession(sessionDbId, 'go', 1);
-  liveSessions.push(session);
   const routes = new SessionRoutes(
     sessionManager, dbManager,
     new ClaudeProvider(dbManager, sessionManager) as never,
@@ -205,8 +208,11 @@ describe('a batch whose paid sends are spent', () => {
       await h.capture();
       await until(() => h.session.generatorPromise === null && claude.prompts.length === 1, 'the first generation ended');
       await h.capture();
-      await until(() => readObserverHealth(healthPath)?.consecutiveFailures === 1, 'the failure recorded');
-      expect(claude.prompts.filter(prompt => prompt.includes('step 0 end'))).toHaveLength(2);
+      await until(() => h.pending() === 0, 'both failed batches dropped');
+      expect(readObserverHealth(healthPath)?.consecutiveFailures).toBe(2);
+      expect(claude.prompts.map(prompt => prompt.match(/step \d+ end/g))).toEqual([
+        ['step 0 end'], ['step 0 end'], ['step 1 end'], ['step 1 end'],
+      ]);
     } finally {
       claude.stop();
     }
@@ -227,7 +233,9 @@ describe('a batch whose paid sends are spent', () => {
       await h.capture();
       await until(() => h.pending() === 0, 'the batch answered after the recycle');
       expect(h.parked()).toBe(0);
-      expect(claude.prompts.filter(prompt => prompt.includes('step 0 end'))).toHaveLength(3);
+      expect(claude.prompts.map(prompt => prompt.match(/step \d+ end/g))).toEqual([
+        ['step 0 end'], ['step 0 end'], ['step 0 end'], ['step 1 end'],
+      ]);
     } finally {
       claude.stop();
     }

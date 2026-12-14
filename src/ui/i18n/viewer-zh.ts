@@ -278,6 +278,8 @@ export const viewerZh: Record<string, string> = {
   'Focus': '焦点',
   'Review': '复盘',
   'Memory': '记忆',
+  'Feed': '动态',
+  'Library': '资料库',
   'Find work': '查找工作',
   'Review Stack': '审阅卡组',
   'Memory views': '记忆视图',

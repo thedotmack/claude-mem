@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -50,6 +50,25 @@ try {
     env: { ...installedEnv, CLAUDE_MEM_LIBRARY_ARCHIVE: join(scratch, 'absent.tgz') },
   }), 0, 'a repeated installation must work offline without the archive');
 
+  // A present Sharp manifest and converter executable can mask a missing
+  // native module or a broken binary. The same command must restore each.
+  const sharpLib = join(installed, 'node_modules', '@img', 'sharp-' + target, 'lib');
+  const nativeModule = (await readdir(sharpLib)).find(name => name.endsWith('.node'));
+  assert.ok(nativeModule);
+  await rm(join(sharpLib, nativeModule));
+  assert.equal(await run(process.execPath, cli, { env: installedEnv }), 0, 'restore the missing Sharp native module');
+  await access(join(sharpLib, nativeModule));
+  const qpdf = join(installed, 'bin', process.platform === 'win32' ? 'qpdf.exe' : 'qpdf');
+  await writeFile(qpdf, 'corrupt binary');
+  assert.equal(await run(process.execPath, cli, { env: installedEnv }), 0, 'restore a broken converter');
+  if (process.platform === 'win32' || target === 'darwin-x64') {
+    const cmap = join(installed, process.platform === 'win32' ? 'poppler' : '', 'share/poppler/cMap/Adobe-Japan1/90ms-RKSJ-H');
+    const originalMap = await readFile(cmap);
+    await writeFile(cmap, 'invalid character map');
+    assert.equal(await run(process.execPath, cli, { env: installedEnv }), 0, 'restore a broken Poppler character map');
+    assert.deepEqual(await readFile(cmap), originalMap);
+  }
+
   // The installed universal producer and marketplace copies resolve this
   // versioned directory outside their own package, even with no host tools.
   const check = join(scratch, 'verify.cjs');
@@ -69,7 +88,7 @@ try {
     })().catch(e => { console.error(e); process.exitCode = 1; });`);
   assert.equal(await run(process.execPath, [check, join(source, 'plugin/scripts/library-producer.cjs'), fixtures],
     { env: installedEnv }), 0);
-  const reader = process.platform === 'win32' ? join(installed, 'poppler/bin/pdftotext.exe') : join(installed, 'bin/pdftotext');
+  const reader = process.platform === 'win32' ? join(installed, 'poppler/Library/bin/pdftotext.exe') : join(installed, 'bin/pdftotext');
   const extracted = join(scratch, 'report.txt');
   const reportPages = ['Searchable request', 'Acceptance evidence'];
   for (const [file, expected] of [

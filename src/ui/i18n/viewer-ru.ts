@@ -278,6 +278,8 @@ export const viewerRu: Record<string, string> = {
   'Focus': 'Фокус',
   'Review': 'Проверка',
   'Memory': 'Память',
+  'Feed': 'Лента',
+  'Library': 'Библиотека',
   'Find work': 'Найти работу',
   'Review Stack': 'Стопка проверки',
   'Memory views': 'Виды памяти',

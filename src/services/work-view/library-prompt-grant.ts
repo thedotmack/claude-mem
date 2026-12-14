@@ -53,11 +53,10 @@ export function withdrawLibraryAtBoundary(db: Database, sessionId: number | null
  * upgrade, recheck that writer's saved registrations once, before sync starts. */
 export function withdrawStaleLibraryHeads(db: Database): void {
   const device = db.query<{device_id:string},[]>('SELECT device_id FROM library_local_identity WHERE singleton=1').get()!;
-  const key = 'library_prompt_grants_checked:' + device.device_id;
-  const checked = db.query('SELECT 1 FROM sync_state WHERE k=?');
-  if (checked.get(key)) return;
+  const checked = db.query('SELECT 1 FROM library_prompt_grant_checks WHERE device_id=?');
+  if (checked.get(device.device_id)) return;
   db.transaction(() => {
-    if (checked.get(key)) return;
+    if (checked.get(device.device_id)) return;
     const page = db.query<SharedAsset & {id:number; prompt:number; at:number; session:number},[string,number,number]>(`
       SELECT h.key,h.writer,d.id,o.prompt_id AS prompt,r.event_at AS at,s.id AS session
       FROM library_output_details o JOIN deliverables d ON d.id=o.deliverable_id
@@ -72,6 +71,6 @@ export function withdrawStaleLibraryHeads(db: Database): void {
       withdrawSharedAssets(db,rows.filter(row => !libraryPromptCoversEvent(db,row.prompt,row.at,row.session)));
       cursor = rows[rows.length - 1].id;
     }
-    db.query("INSERT INTO sync_state (k,v) VALUES (?,'1')").run(key);
+    db.query('INSERT INTO library_prompt_grant_checks(device_id) VALUES (?)').run(device.device_id);
   }).immediate();
 }

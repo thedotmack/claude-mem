@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, expect, it, spyOn } from 'bun:test';
 import { IncomingMessage, ServerResponse, createServer } from 'node:http';
 import { Socket } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { FEED_STREAM_EVENTS, type FeedIndexRecord, type FeedStreamPage } from '../../src/shared/work-feed-stream.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
@@ -10,6 +11,7 @@ import { WorkFeedRoutes } from '../../src/services/worker/http/routes/WorkFeedRo
 import { publishSharedRecords } from '../../src/services/work-view/shared-record-store.mjs';
 import { workFeedEntryId } from '../../src/services/work-view/shared-records.mjs';
 import { isSharedProjectionValue } from '../../src/services/work-view/shared-projection.mjs';
+import { readSseEvents } from '../../src/shared/sse-reader.js';
 
 const deviceId = 'scale-fixture';
 const base = '/api/work-view/feed/';
@@ -19,6 +21,7 @@ const app = express();
 const expected: {id:string; body:string; project:string; bot:string}[] = [];
 let store: SessionStore;
 let resumeFrom: string;
+let initialWatermark: string;
 
 type Read = (path:string, options?:RequestInit) => Promise<Response>;
 
@@ -69,8 +72,9 @@ beforeAll(async () => {
     const session = store.createSDKSession(conversation,project,'Prepare report',undefined,'claude');
     return store.saveUserPrompt(conversation,1,'Prepare report',session);
   });
+  initialWatermark = (await (await dispatch(base+'entries?limit=1')).json() as FeedStreamPage).watermark;
   for (let start=0;start<20_000;) {
-    if (start===19_000) resumeFrom = (await (await dispatch(base+'entries?limit=50')).json()).watermark;
+    if (start===19_000) resumeFrom = (await (await dispatch(base+'entries?limit=50')).json() as FeedStreamPage).watermark;
     // Publish the measured changes separately so the fixture independently
     // knows the commit sequence as well as the expected content.
     const count = start < 19_000 ? 100 : 1;
@@ -123,54 +127,49 @@ it('pages 20,000 authorized entries within 150 ms with and without intersecting 
       if (filtered) expect(plan.match(/SEARCH s (?:EXISTS )?USING (?:COVERING INDEX|PRIMARY KEY)/g)).toHaveLength(2);
     } finally { statements.mockRestore(); }
     await budget(filtered ? 'Project and bot' : 'First page',150,async () => {
-      const page: FeedStreamPage = await (await dispatch(url)).json();
+      const page = await (await dispatch(url)).json() as FeedStreamPage;
       expect(page.items.map(record=>record.key)).toEqual(ids);
       expect(page.nextCursor).toBeString();
     });
   }
 },30_000);
 
-async function replay(read:Read) {
+async function* replayBatches(read: Read, after: string, timeoutMs = 5000) {
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(5000)]);
+  const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(timeoutMs)]);
   try {
     // The older URL cursor must lose to the browser's Last-Event-ID.
     const response = await read(base+'events?collection=entries&after=stale',{
-      headers:{'Last-Event-ID':resumeFrom},signal});
+      headers:{'Last-Event-ID':after},signal});
     expect(response.headers.get('Content-Type')).toContain('text/event-stream');
-    const reader = response.body!.getReader();
-    const decoder = new TextDecoder();
-    const applied = new Map<string,string>();
-    let buffer = '';
-    for (;;) {
-      const {value,done} = await reader.read();
-      if (done) throw new Error('Replay closed before catching up');
-      buffer += decoder.decode(value,{stream:true});
-      for (let end; (end=buffer.indexOf('\n\n'))>=0;) {
-        const lines = buffer.slice(0,end).split('\n');
-        buffer = buffer.slice(end+2);
-        const event = lines.find(line=>line.startsWith('event:'))?.slice(6).trim();
-        if (event===FEED_STREAM_EVENTS.ready) {
-          expect([...applied]).toEqual(expected.slice(-1000).map(row=>[row.id,row.body]));
-          return;
-        }
-        if (event===FEED_STREAM_EVENTS.reset) throw new Error('Valid cursor was reset');
-        if (event!==FEED_STREAM_EVENTS.batch) continue;
-        const batch = JSON.parse(lines.find(line=>line.startsWith('data:'))!.slice(5));
-        expect(batch.upserts.length + batch.removed.length).toBeLessThanOrEqual(100);
-        for(const row of batch.upserts as FeedIndexRecord[]) {
-          if(row.kind!=='feed-entry') throw new Error('Wrong collection');
-          applied.set(row.key,row.value.body);
-        }
-      }
+    for await (const frame of readSseEvents(response.body!)) {
+      if (frame.event===FEED_STREAM_EVENTS.ready) return;
+      if (frame.event!==FEED_STREAM_EVENTS.batch) throw new Error('Unexpected replay event: '+frame.event);
+      const batch = JSON.parse(frame.data);
+      expect(batch.upserts.length + batch.removed.length).toBeLessThanOrEqual(100);
+      expect(batch.removed).toHaveLength(0);
+      yield batch.upserts as FeedIndexRecord[];
     }
+    throw new Error('Replay closed before catching up');
   } finally { controller.abort(); }
+}
+
+async function replay(read:Read) {
+  const applied: [string,string][] = [];
+  for await (const batch of replayBatches(read,resumeFrom)) {
+    for (const row of batch) {
+      if (row.kind!=='feed-entry') throw new Error('Wrong collection');
+      applied.push([row.key,row.value.body]);
+    }
+  }
+  expect(applied).toEqual(expected.slice(-1000).map(row=>[row.id,row.body]));
 }
 
 it('applies 1,000 committed changes within one second through worker SSE', async () => {
   // Inspect the SQL actually issued during replay. A small wire frame could
   // otherwise hide a reader materializing thousands of references at once.
   const queries = spyOn(store.db, 'query');
+  let replaySql: string;
   try {
     await replay(dispatch);
     const reads = queries.mock.calls.map(([sql]) => sql)
@@ -181,65 +180,152 @@ it('applies 1,000 committed changes within one second through worker SSE', async
       expect(limit).not.toBeNull();
       expect(Number(limit![1])).toBeLessThanOrEqual(100);
     }
+    replaySql = reads[0];
   } finally { queries.mockRestore(); }
+  const journalRead = spyOn(store.db.query(replaySql),'all');
+  try {
+    await replay(dispatch);
+    const counts = journalRead.mock.results.map(result => (result.value as unknown[]).length);
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(1000);
+    const peak = Math.max(...counts);
+    expect(peak).toBeLessThanOrEqual(100);
+    console.info(`Journal replay: ${counts.length} reads, ${peak} maximum references per read`);
+  } finally { journalRead.mockRestore(); }
   await budget('Worker SSE replay',1000,() => replay(dispatch));
 },65_000);
 
-it('applies 1,000 committed changes within one second over loopback',async () => {
-  let batchWrites = 0;
-  let largestBatchBytes = 0;
-  let peakBufferedBytes = 0;
-  let peakPendingBatches = 0;
-  let writesWhileBlocked = 0;
-  const server = createServer((req, res) => {
-    const write = res.write.bind(res);
-    const pendingBatchSizes: number[] = [];
-    let pendingPayloadBytes = 0;
-    let blocked = false;
-    res.on('drain', () => { blocked = false; });
-    res.write = ((chunk: string | Buffer, ...args: unknown[]) => {
-      // Adding a completion callback changes when Bun flushes and returns
-      // false. Observe the original write and its real HTTP writable buffer.
-      const bufferedBefore = res.writableLength;
-      const accepted: boolean = Reflect.apply(write, res, [chunk, ...args]);
-      if (typeof chunk === 'string' && chunk.startsWith('event: '+FEED_STREAM_EVENTS.batch+'\n')) {
-        if (blocked) writesWhileBlocked++;
-        batchWrites++;
-        const size = Buffer.byteLength(chunk);
-        const wireBytes = size + size.toString(16).length + 4; // HTTP chunk size and CRLFs
-        // The writable is FIFO. Drop a preceding batch only if all remaining
-        // bytes fit in the payloads queued after it. Excluding framing bytes
-        // from those sizes conservatively includes any partly flushed batch.
-        while (pendingBatchSizes.length && pendingPayloadBytes - pendingBatchSizes[0] >= bufferedBefore) {
-          pendingPayloadBytes -= pendingBatchSizes.shift()!;
-        }
-        pendingBatchSizes.push(size);
-        pendingPayloadBytes += size;
-        peakPendingBatches = Math.max(peakPendingBatches, pendingBatchSizes.length);
-        largestBatchBytes = Math.max(largestBatchBytes, wireBytes);
-        peakBufferedBytes = Math.max(peakBufferedBytes, res.writableLength);
+function observeWrites(res: ServerResponse) {
+  const stats = {batchWrites:0, largestBatchBytes:0, peakBufferedBytes:0, peakPendingBatches:0, writesWhileBlocked:0, blockedAt:0};
+  const write = res.write.bind(res);
+  const pendingBatchSizes: number[] = [];
+  let pendingPayloadBytes = 0;
+
+  res.on('drain', () => { stats.blockedAt = 0; });
+  res.write = ((chunk: string | Buffer, ...args: unknown[]) => {
+    // Adding a completion callback changes when Bun flushes and returns
+    // false. Observe the original write and its real HTTP writable buffer.
+    const bufferedBefore = res.writableLength;
+    if (stats.blockedAt) stats.writesWhileBlocked++;
+    const accepted: boolean = Reflect.apply(write, res, [chunk, ...args]);
+    if (typeof chunk === 'string' && chunk.startsWith('event: '+FEED_STREAM_EVENTS.batch+'\n')) {
+      stats.batchWrites++;
+      const size = Buffer.byteLength(chunk);
+      const wireBytes = size + size.toString(16).length + 4; // HTTP chunk size and CRLFs
+      // The writable is FIFO. Drop a preceding batch only if all remaining
+      // bytes fit in the payloads queued after it. Excluding framing bytes
+      // from those sizes conservatively includes any partly flushed batch.
+      while (pendingBatchSizes.length && pendingPayloadBytes - pendingBatchSizes[0] >= bufferedBefore) {
+        pendingPayloadBytes -= pendingBatchSizes.shift()!;
       }
-      if (!accepted) blocked = true;
-      return accepted;
-    }) as typeof res.write;
+      pendingBatchSizes.push(size);
+      pendingPayloadBytes += size;
+      stats.peakPendingBatches = Math.max(stats.peakPendingBatches, pendingBatchSizes.length);
+      stats.largestBatchBytes = Math.max(stats.largestBatchBytes, wireBytes);
+      stats.peakBufferedBytes = Math.max(stats.peakBufferedBytes, res.writableLength);
+    }
+    if (!accepted && !stats.blockedAt) stats.blockedAt = performance.now();
+    return accepted;
+  }) as typeof res.write;
+  return stats;
+}
+
+function checkBuffer(stats: ReturnType<typeof observeWrites>) {
+  expect(stats.batchWrites).toBeGreaterThan(0);
+  expect(stats.writesWhileBlocked).toBe(0);
+  expect(stats.peakPendingBatches).toBeLessThanOrEqual(2);
+  expect(stats.peakBufferedBytes).toBeGreaterThan(0);
+  expect(stats.peakBufferedBytes).toBeLessThanOrEqual(2 * stats.largestBatchBytes);
+}
+
+async function listen(server: ReturnType<typeof createServer>) {
+  await new Promise<void>((resolve,reject) => {
+    server.once('error',reject);
+    server.listen(0,'127.0.0.1',resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address==='string') throw new Error('Expected TCP listener');
+  return 'http://127.0.0.1:'+address.port;
+}
+
+it('disconnects a paused TCP reader and resumes exactly after its consumed batch', async () => {
+  const closed = Promise.withResolvers<{ stats: ReturnType<typeof observeWrites>; blockedMs: number; destroyed: boolean }>();
+  const server = createServer((req, res) => {
+    if (req.url?.includes('after='+initialWatermark)) {
+      const stats = observeWrites(res);
+      res.once('close', () => closed.resolve({
+        stats,
+        blockedMs: stats.blockedAt ? performance.now() - stats.blockedAt : 0,
+        destroyed: res.destroyed,
+      }));
+    }
+    app(req,res);
+  });
+  let client: ReturnType<typeof Bun.spawn> | undefined;
+  let deadline: NodeJS.Timeout | undefined;
+  try {
+    const origin = await listen(server);
+    const path = base+'events?collection=entries&after='+initialWatermark;
+    const fixture = fileURLToPath(new URL('./fixtures/paused-feed-reader.cjs',import.meta.url));
+    const slow = Bun.spawn(['node',fixture,origin+path],{stdout:'pipe',stderr:'inherit'});
+    client = slow;
+    // Read the child's output concurrently. It stays connected to the server
+    // until the real drain deadline expires or our test times out.
+    const received = new Response(slow.stdout).text();
+    const timeout = new Promise<never>((_,reject) => {
+      deadline = setTimeout(() => reject(new Error('Paused socket remained connected')),15_000);
+    });
+    const {stats,blockedMs,destroyed} = await Promise.race([closed.promise,timeout]);
+    slow.kill();
+    expect(destroyed).toBe(true);
+    expect(blockedMs).toBeGreaterThanOrEqual(4900);
+    checkBuffer(stats);
+
+    const outstanding = new Map(expected.map(row => [row.id,row.body]));
+    function apply(records: FeedIndexRecord[]) {
+      for (const row of records) {
+        if (row.kind!=='feed-entry' || outstanding.get(row.key)!==row.value.body) {
+          throw new Error('Unexpected or duplicate feed entry '+row.key);
+        }
+        outstanding.delete(row.key);
+      }
+    }
+    const first = readSseEvents(new Response(await received).body!);
+    const frames = [];
+    for await (const frame of first) frames.push(frame);
+    expect(frames).toHaveLength(1);
+    expect(frames[0].event).toBe(FEED_STREAM_EVENTS.batch);
+    const firstBatch = JSON.parse(frames[0].data);
+    expect(firstBatch.upserts).toHaveLength(100);
+    apply(firstBatch.upserts);
+    expect(frames[0].id).toBeString();
+    for await (const batch of replayBatches((url,init)=>fetch(origin+url,init),frames[0].id!,15_000)) apply(batch);
+    expect(outstanding.size).toBe(0);
+    console.info(`Paused reader disconnected after ${Math.round(blockedMs)} ms blocked with ${stats.peakPendingBatches} peak pending batches; resumed ${expected.length - firstBatch.upserts.length} entries`);
+  } finally {
+    clearTimeout(deadline);
+    client?.kill();
+    if (client) await client.exited;
+    server.closeAllConnections();
+    server.close();
+  }
+},45_000);
+
+it('applies 1,000 committed changes within one second over loopback',async () => {
+  const connections: ReturnType<typeof observeWrites>[] = [];
+  const server = createServer((req, res) => {
+    connections.push(observeWrites(res));
     app(req, res);
   });
   try {
-    await new Promise<void>((resolve,reject) => {
-      server.once('error',reject);
-      server.listen(0,'127.0.0.1',resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address==='string') throw new Error('Expected TCP listener');
-    const origin = 'http://127.0.0.1:'+address.port;
+    const origin = await listen(server);
     await budget('Loopback SSE replay',1000,() => replay((path,init)=>fetch(origin+path,init)));
-    expect(batchWrites).toBeGreaterThan(0);
-    expect(writesWhileBlocked).toBe(0);
-    expect(peakPendingBatches).toBeLessThanOrEqual(2);
-    expect(peakBufferedBytes).toBeGreaterThan(0);
-    expect(peakBufferedBytes).toBeLessThanOrEqual(2 * largestBatchBytes);
+    expect(connections).toHaveLength(31);
+    for (const stats of connections) checkBuffer(stats);
+    const batches = Math.max(...connections.map(stats=>stats.peakPendingBatches));
+    const bytes = Math.max(...connections.map(stats=>stats.peakBufferedBytes));
+    const largest = Math.max(...connections.map(stats=>stats.largestBatchBytes));
+    console.info(`Loopback SSE per connection: ${batches} peak pending batches, ${bytes} peak buffered bytes, ${largest} bytes in the largest batch`);
   } finally {
-    if (server.listening) console.info(`Loopback SSE per connection: ${peakPendingBatches} peak pending batches, ${peakBufferedBytes} peak buffered bytes, ${largestBatchBytes} bytes in the largest batch`);
     server.closeAllConnections();
     server.close();
   }

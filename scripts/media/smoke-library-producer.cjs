@@ -92,7 +92,7 @@ async function main() {
   const packaged = existsSync(runtime);
   if (packaged) process.env.PATH = join(plugin, 'empty-path');
   const readerPath = packaged
-    ? join(runtime, process.platform === 'win32' ? 'poppler/bin/pdftotext.exe' : 'bin/pdftotext')
+    ? join(runtime, process.platform === 'win32' ? 'poppler/Library/bin/pdftotext.exe' : 'bin/pdftotext')
     : 'pdftotext';
   if (packaged) {
     const extracted = spawnSync(readerPath, ['-enc', 'UTF-8', '-layout', join(plugin, 'library-cmap-probe.pdf'), '-'],

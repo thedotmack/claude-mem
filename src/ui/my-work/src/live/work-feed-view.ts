@@ -14,9 +14,11 @@ export const PERSPECTIVE_LABELS: Record<Perspective, string> = {
   'for-you': 'For you', projects: 'Projects', people: 'People', bots: 'Bots', focus: 'Focus', custom: 'Custom',
 }
 export const DIMENSIONS = {
-  project: {label: 'Project', scope: 'projectIds'}, person: {label: 'Person', scope: 'personIds'},
-  agent: {label: 'Bot', scope: 'agentIds'}, focus: {label: 'Focus area', scope: 'focusIds'},
-} as const satisfies Record<string, {label: string; scope: keyof FeedScopes}>
+  project: {label: 'Project', any: 'Any project', choose: 'Choose a project', scope: 'projectIds'},
+  person: {label: 'Person', any: 'Any person', choose: 'Choose a person', scope: 'personIds'},
+  agent: {label: 'Bot', any: 'Any bot', choose: 'Choose a bot', scope: 'agentIds'},
+  focus: {label: 'Focus area', any: 'Any focus area', choose: 'Choose a focus area', scope: 'focusIds'},
+} as const satisfies Record<string, {label: string; any: string; choose: string; scope: keyof FeedScopes}>
 export type Dimension = keyof typeof DIMENSIONS
 export const perspectiveDimension: Partial<Record<Perspective, Dimension>> = {
   projects: 'project', people: 'person', bots: 'agent', focus: 'focus',
@@ -117,8 +119,8 @@ export function evidenceLabel(ref: FeedEvidenceRef) {
   return evidenceLabels[ref.kind]
 }
 
-export function shortTime(epoch: number) {
+export function shortTime(epoch: number, locale: string) {
   const d = new Date(epoch)
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' · '
-    + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  return d.toLocaleDateString(locale, { month: 'short', day: 'numeric' }) + ' · '
+    + d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })
 }

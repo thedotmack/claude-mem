@@ -408,6 +408,17 @@ describe('usage counts', () => {
 })
 
 describe('where the person is', () => {
+  it('leaves a linked Review Stack card in its own history entry', () => {
+    const linked = 'http://localhost/?view=review-stack&card=one&theme=dark'
+    const { store, urls, back } = testStore({ href: linked })
+    store.getState().goToPage('focus')
+    assert.deepEqual(urls.at(-1), { href: 'http://localhost/?view=focus&theme=dark', replace: false })
+    store.getState().goToPage('review-stack')
+    assert.equal(urls.at(-1)?.href, 'http://localhost/?view=review-stack&theme=dark')
+    back(linked)
+    assert.equal(writeRoute(new URL(linked), store.getState().view).href, linked)
+  })
+
   it('opens a deferred installation in setup and returns to My Work when complete', () => {
     const { store, urls } = testStore({ href: 'http://localhost/?view=rules' })
     store.getState().startSetup()

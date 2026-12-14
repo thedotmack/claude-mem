@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { type LibraryOutput, type LibraryOutputsPayload } from '../shared/library-outputs.js';
-import { acceptsLibraryEventVersion } from '../shared/library-output-receipts.js';
+import { acceptsLibraryEventVersion, claimDeclarationCallIdentity } from '../shared/library-output-receipts.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { resolveDataDir, USER_SETTINGS_PATH } from '../shared/paths.js';
 import { isSensitiveFilePath } from '../shared/sensitive-file-path.js';
@@ -118,14 +118,28 @@ function versionWithResources(contentHash: string, resources?: ReadonlyMap<strin
   return hash(JSON.stringify([contentHash, members]));
 }
 
+function receiptKey(input: NormalizedHookInput, candidate: LibraryCandidate, sourceEventId: string, outputSlot: string) {
+  return JSON.stringify([safeId(input.agentId) ? input.agentId : null, sourceEventId, outputSlot,
+    candidate.toolUseId ?? input.turnId ?? candidate.occurredAtEpoch]);
+}
+
 function registration(input: NormalizedHookInput, candidate: LibraryCandidate, roots: string[], local: boolean, candidates: Map<string, LibraryCandidate>, scan?: ResourceScanner): LibraryOutput {
   const publication = candidate.signal === 'publish';
   const filename = candidate.inline ? candidate.title! : basename(candidate.path);
   const name = safeName(publication || local ? candidate.title ?? filename : filename);
   const outputSlot = hash(candidate.path);
-  const anchor = candidate.signal === 'declaration' ? outputSlot : candidate.toolUseId ?? input.turnId ?? outputSlot;
   const requestKey = input.requestNativeId ?? input.requestStartedAtEpoch;
-  const sourceEventId = hash(JSON.stringify([input.sessionId, input.agentId ?? null, anchor, ...(requestKey ? [requestKey] : [])]));
+  const eventId = (anchor: string) => hash(JSON.stringify([input.sessionId, input.agentId ?? null, anchor, ...(requestKey ? [requestKey] : [])]));
+  const call = candidate.signal === 'declaration' ? candidate.toolUseId || input.turnId : candidate.toolUseId ?? input.turnId;
+  let sourceEventId = eventId(call ?? outputSlot);
+  if (candidate.signal === 'declaration') {
+    const previous = eventId(outputSlot);
+    // A bound request already distinguishes turns. Only claim a legacy slot
+    // when this unbound call would actually have a different identity.
+    if (requestKey || (sourceEventId !== previous && !claimDeclarationCallIdentity(
+      normalizePlatformSource(input.platform), input.sessionId, receiptKey(input,candidate,previous,outputSlot),
+    ))) sourceEventId = previous;
+  }
   const occurredAtEpoch = candidate.occurredAtEpoch > 0 ? candidate.occurredAtEpoch : Date.now();
   const file: LibraryOutput = {
     name, sourceEventId, outputSlot, version:hash(JSON.stringify([sourceEventId, candidate.toolUseId])), occurredAtEpoch,
@@ -280,7 +294,7 @@ export async function registerLibraryCandidates(input: NormalizedHookInput, cand
   for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
     const files = entries.slice(i,i+CHUNK_SIZE).flatMap(candidate => {
       const file = registration(input,candidate,roots,!remote,candidates,scanner);
-      const event = JSON.stringify([base.agentId, file.sourceEventId, file.outputSlot, candidate.toolUseId ?? input.turnId ?? candidate.occurredAtEpoch]);
+      const event = receiptKey(input,candidate,file.sourceEventId,file.outputSlot);
       if (!acceptsLibraryEventVersion(base.platformSource, input.sessionId, event, file.version)) return [];
       if (!file.failureCode && file.contentHash && settings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true') pending.push({candidate,file});
       return [file];

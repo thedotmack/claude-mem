@@ -34,10 +34,12 @@ class WindowsPopplerData(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
         packager['windows'](self.runtime)
-        reader = self.runtime / 'poppler/bin/pdftotext.exe'
+        reader = self.runtime / 'poppler/Library/bin/pdftotext.exe'
         self.assertTrue(reader.is_file())
+        # The conda-forge DLL strips bin and Library from its own location.
+        data = reader.parents[2] / 'share/poppler'
         for name in files:
-            self.assertEqual((reader.parent.parent / 'share/poppler' / name).read_text(), name)
+            self.assertEqual((data / name).read_text(), name)
 
     def test_reader_prefix(self):
         self.assert_installed(self.prefix / 'share/poppler')

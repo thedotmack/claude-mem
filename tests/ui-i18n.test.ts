@@ -31,6 +31,8 @@ import { settingsJa } from '../src/ui/i18n/settings-ja.ts';
 import { setupJa } from '../src/ui/i18n/setup-ja.ts';
 import { myworkJa } from '../src/ui/i18n/mywork-ja.ts';
 import { MEMORY_PLACE, MY_WORK_PLACES } from '../src/ui/app-places.ts';
+import { FEED_ASSET_AVAILABILITY_LABELS, FEED_ASSET_TYPE_LABELS } from '../src/shared/work-feed.ts';
+import { DIMENSIONS, PERSPECTIVE_LABELS } from '../src/ui/my-work/src/live/work-feed-view.ts';
 import { CRITERION_LABELS } from '../src/shared/delivery-inspection.ts';
 import { REVIEW_STACK_VERDICT_LABELS } from '../src/shared/review-stack.ts';
 
@@ -167,6 +169,17 @@ describe('UI language catalogs', () => {
   // search cannot see: every My Work catalog, Turkish included, has them.
   it('every place in the bar has its words in every My Work catalog', () => {
     const words = [...MY_WORK_PLACES.flatMap(place => [place.label, place.shortLabel]), MEMORY_PLACE.label];
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr, myworkJa })) {
+      assert.deepEqual(words.filter(word => !(word in catalog)), [], name);
+    }
+  });
+
+  it('translates Feed perspectives, filter prompts and Library asset labels in every My Work catalog', () => {
+    const words = [
+      ...Object.values(PERSPECTIVE_LABELS),
+      ...Object.values(DIMENSIONS).flatMap(({ label, choose, any }) => [label, choose, any]),
+      ...Object.values(FEED_ASSET_TYPE_LABELS), ...Object.values(FEED_ASSET_AVAILABILITY_LABELS),
+    ];
     for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr, myworkJa })) {
       assert.deepEqual(words.filter(word => !(word in catalog)), [], name);
     }

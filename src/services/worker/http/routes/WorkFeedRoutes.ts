@@ -60,7 +60,7 @@ const streamQuery = scopeQuery.extend({
   after:z.string().max(128).optional(), token:z.string().max(1024).optional(),
 }).refine(orderedDates).refine(validCursor).refine(q => q.order || (!q.limit && !q.before)).refine(q => collectionFilters(collections[q.collection],q));
 const seenBody = z.strictObject({entryId:z.string().regex(idChecks['feed-entry']),revision});
-const definitionVersion = {id:z.string().regex(idChecks['feed-definition']),revision};
+const definitionVersion = {id:z.string().regex(idChecks['feed-definition']),revision,editToken:z.string().regex(/^[\w-]{43}$/).optional()};
 const definitionBody = z.union([feedInstructionFields,feedInstructionFields.extend(definitionVersion),
   z.strictObject({...definitionVersion,remove:z.literal(true)})]);
 const none = z.strictObject({});
@@ -232,12 +232,21 @@ export class WorkFeedRoutes extends BaseRouteHandler {
       const value = 'remove' in input ? null : {id,ownerId:principal.readerId,instruction:input.instruction,scopes:input.scopes};
       const result = db.transaction(() => {
         const reader = new WorkFeedReader(db,principal);
+        let expectedHash: string | undefined;
         if ('id' in input || createKey) {
           if (!workFeedIdBelongsTo('definition',id,principal.readerId)) return 'unavailable';
           const previous = reader.get(kind,id);
           if (previous) {
             if ('id' in input) {
-              if (previous.revision !== input.revision) return 'stale';
+              if (previous.kind !== kind || previous.revision !== input.revision) return 'stale';
+              if (input.editToken !== undefined) {
+                if (previous.editToken !== input.editToken) return 'stale';
+                // The authorized displayed version matched inside this write transaction.
+                // Publish against the canonical hash, including on a redacted replica.
+                expectedHash = db.query<{hash:string},[string]>(`SELECT json_extract(e.fields,'$.hash') AS hash
+                  FROM work_feed_heads h JOIN work_state_entries e ON e.id=h.source_id
+                  WHERE h.kind='feed-definition' AND h.key=?`).get(id)!.hash;
+              }
             } else {
               return previous.revision === '1' && canonicalJson(previous.value) === canonicalJson(value)
                 ? {revision:previous.revision,changed:0} : 'stale';
@@ -253,9 +262,10 @@ export class WorkFeedRoutes extends BaseRouteHandler {
         let write;
         try {
           write = publishSharedRecords(db,{deviceId:principal.deviceId,project:'__my_work__',validateValue:isSharedProjectionValue,
-            updates:[{kind,key:id,value,deleted:value===null}]});
+            updates:[{kind,key:id,value,deleted:value===null,...(expectedHash === undefined ? {} : {expectedHash})}]});
         } catch (error) {
-          if (error instanceof Error && error.message==='Shared My Work: unresolved conflict requires expectedHash') return 'stale';
+          if (error instanceof Error && (error.message==='Shared My Work: unresolved conflict requires expectedHash'
+              || error.message==='Shared My Work: changed since read')) return 'stale';
           throw error;
         }
         const head = db.query<{revision:string},[string]>("SELECT revision FROM work_feed_heads WHERE kind='feed-definition' AND key=?").get(id)!;

@@ -77,15 +77,16 @@ async function fetchArchive(spec: Asset, scratch: string): Promise<string> {
 
 /** Publish a complete tree with a same-filesystem rename. Concurrent installs
  * converge on one version and a failed download never becomes executable. */
-export async function installLibraryDistribution(message: (text: string) => void): Promise<void> {
+export async function installLibraryDistribution(message: (text: string) => void, runnable: (runtime: string) => Promise<boolean>): Promise<void> {
   const destination = installedLibraryRuntime();
-  const complete = (root: string) =>
+  const complete = async (root: string) =>
     LIBRARY_NATIVE_TOOLS.every(tool => existsSync(packagedToolPath(root, tool))) &&
     existsSync(join(root, 'node_modules/sharp/package.json')) &&
     (process.platform !== 'win32' || ['cMap/Adobe-Japan1/90ms-RKSJ-H', 'cidToUnicode/Adobe-Japan1']
       .every(file => existsSync(join(root, 'poppler/share/poppler', file)))) &&
-    (process.platform !== 'linux' || existsSync(join(root, 'tools/library-office-render')) || existsSync(join(root, 'tools/library-office-cli')));
-  if (complete(destination)) return;
+    (process.platform !== 'linux' || existsSync(join(root, 'tools/library-office-render')) || existsSync(join(root, 'tools/library-office-cli'))) &&
+    await runnable(root);
+  if (await complete(destination)) return;
   const plugin = npmPackagePluginDirectory();
   const packaged = join(plugin, 'library-runtime');
   const manifest = join(plugin, 'library-distributions.json');
@@ -119,8 +120,8 @@ export async function installLibraryDistribution(message: (text: string) => void
       await run('/usr/bin/codesign', ['--verify', '--deep', join(staged, 'LibreOffice.app')]);
       await rm(join(staged, 'LibreOffice.app.tar'));
     }
-    if (!complete(staged)) throw new Error('Incomplete Library distribution');
-    if (complete(destination)) return;
+    if (!await complete(staged)) throw new Error('Incomplete Library distribution');
+    if (await complete(destination)) return;
     const previous = join(scratch, 'previous');
     if (existsSync(destination)) {
       try { await rename(destination, previous); }
@@ -128,7 +129,7 @@ export async function installLibraryDistribution(message: (text: string) => void
     }
     try { await rename(staged, destination); }
     catch (error) {
-      if (complete(destination)) return;
+      if (await complete(destination)) return;
       if (existsSync(previous) && !existsSync(destination)) await rename(previous, destination);
       throw error;
     }

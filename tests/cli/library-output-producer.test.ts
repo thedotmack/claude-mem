@@ -11,6 +11,9 @@ import { spooledEntries, useTempHookSpoolDataDir } from '../helpers/temp-hook-sp
 import { resetHookSettingsCacheForTesting } from '../../src/shared/hook-settings.js';
 import * as worker from '../../src/shared/worker-utils.js';
 import * as runtimes from '../../src/services/hooks/runtime-selector.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { registerLibraryOutputs } from '../../src/services/work-view/library-registration.js';
+import { acceptsLibraryEventVersion } from '../../src/shared/library-output-receipts.js';
 import { serverLibraryReceipt } from '../../src/shared/library-output-identity.js';
 import { remoteLibraryOutputs, type LibraryOutputsPayload } from '../../src/shared/library-outputs.js';
 import { readLibraryZip } from '../../src/services/media/library-archive.js';
@@ -172,6 +175,51 @@ it('pins a replay to its original version, permits a later real write, and exclu
   resetHookSettingsCacheForTesting();
   await captureDeliverables(write('skipped'));
   expect(await outputs()).toHaveLength(2);
+});
+
+it.each([true,false])('keeps erased declarations denied across upgrades and rollbacks (legacy producer first: %p)', async legacyFirst => {
+  process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED='false'; resetHookSettingsCacheForTesting();
+  intercept(false);
+  const path = join(dir,'report.txt');
+  const declared = (call: string, at: number) => stop([user('Deliver the report'),
+    {...assistant(call,'work_state_write',{fields:{work_product:path}}),timestamp:new Date(at).toISOString()},result(call,'ok')]);
+  const capture = async (call: string, at: number) => {
+    await captureDeliverables(declared(call,at));
+    const entries = (await spooledEntries('library_outputs')).map(e=>e.payload as LibraryOutputsPayload);
+    return entries.find(p=>p.files[0].occurredAtEpoch===at)!;
+  };
+  const store = new SessionStore(':memory:');
+  try {
+    const session = store.createSDKSession('s1','project','Deliver the report',undefined,'claude');
+    const prompt = store.saveUserPrompt('s1',1,'Deliver the report',session,undefined,undefined,10);
+    const policy = {principal:{deviceId:'worker',readerId:'owner'},capture:true,share:false,media:false};
+    writeFileSync(path,'first');
+    // An installation upgraded in place already has this path-based event
+    // and immutable version receipt for its original tool call.
+    const slot = hash(Buffer.from(path));
+    const oldEvent = hash(Buffer.from(JSON.stringify(['s1',null,slot])));
+    const key = JSON.stringify([null,oldEvent,slot,'call-one']);
+    const firstVersion = hash(Buffer.from('first'));
+    if (legacyFirst) expect(acceptsLibraryEventVersion('claude','s1',key,firstVersion)).toBe(true);
+    const old = await capture('call-one',20);
+    expect(old.files[0].sourceEventId === oldEvent).toBe(legacyFirst);
+    expect(registerLibraryOutputs(store,old,policy).registered).toBe(1);
+    store.db.query('DELETE FROM user_prompts WHERE id=?').run(prompt);
+    store.saveUserPrompt('s1',2,'Deliver a new revision',session,undefined,undefined,30);
+    writeFileSync(path,'finished');
+    // A rolled-back producer uses exactly this path-based receipt before it
+    // can enqueue a registration, even if it redates the call on redelivery.
+    expect(acceptsLibraryEventVersion('claude','s1',key,firstVersion)).toBe(legacyFirst);
+    expect(acceptsLibraryEventVersion('claude','s1',key,hash(Buffer.from('finished')))).toBe(false);
+    await captureDeliverables(declared('call-one',20));
+    expect((await outputs()).filter(f=>f.contentHash===hash(Buffer.from('finished')))).toHaveLength(0);
+    const later = await capture('call-two',40);
+    expect(registerLibraryOutputs(store,later,policy).registered).toBe(1);
+    expect(later.files[0].sourceEventId).not.toBe(oldEvent);
+    await captureDeliverables(declared('call-two',40));
+    expect(new Set((await outputs()).filter(f=>f.occurredAtEpoch===40).map(f=>f.sourceEventId))).toEqual(new Set([later.files[0].sourceEventId]));
+    expect(registerLibraryOutputs(store,{...old,files:[{...old.files[0],occurredAtEpoch:41}]},policy).registered).toBe(0);
+  } finally { store.close(); }
 });
 
 it('pins page resources to the receipt and versions a new declaration after a resource change', async () => {

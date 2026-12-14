@@ -320,10 +320,10 @@ async function captureActivity(input: NormalizedHookInput, activity: TranscriptF
     if (!path) continue;
     const offered = write.toolName === 'final_answer';
     const prior = candidates.get(path);
-    // The final answer may attach a file written earlier in this very turn.
-    // Its handoff has a later event identity and stronger evidence than a write.
-    if (prior && !(offered && prior.signal==='write')) continue;
-    if (!offered && !isInferredLibraryOutput(path, cwd, repositoryCache)) continue;
+    // A later successful write owns the finished bytes. A declaration or
+    // explicit handoff still takes precedence over an inferred write.
+    if (prior && prior.signal !== 'write') continue;
+    if (!prior && !offered && !isInferredLibraryOutput(path, cwd, repositoryCache)) continue;
     candidates.set(path, { path, signal: offered ? 'attachment' : 'write', occurredAtEpoch: write.occurredAtEpoch, toolUseId: write.toolUseId });
   }
   for (const product of activity.publications ?? []) {

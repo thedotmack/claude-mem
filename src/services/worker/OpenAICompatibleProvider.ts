@@ -797,7 +797,8 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       await processAgentResponse(
         obsResponse.content || '', session, this.dbManager, this.sessionManager,
         worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, obsResponse.servedModel ?? config.model,
-        {...responseContext,selectFeedComposer: obsResponse.usedFallbackTarget ? undefined : model => this.feedComposer(session, config, model)}
+        {...responseContext,selectFeedComposer: obsResponse.usedFallbackTarget ? undefined
+          : model => this.feedComposer(session, config, model || obsResponse.servedModel)}
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} observation response, leaving queue intact`, {
@@ -813,8 +814,8 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     return model === config.model ? config : null;
   }
 
-  protected feedComposer(session: ActiveSession, primary: TConfig, model: string): import('../work-view/live-feed-origin.js').LiveFeedCompose | null {
-    const config = model ? this.configForFeedModel(primary, model) : primary;
+  protected feedComposer(session: ActiveSession, primary: TConfig, model?: string): import('../work-view/live-feed-origin.js').LiveFeedCompose | null {
+    const config = this.configForFeedModel(primary, model || primary.model);
     if (!config) return null;
     return async (prompt, budget, signal) => {
       const reply = await this.query([{ role: 'user', content: prompt }], { ...config, plainText: true }, signal,
@@ -895,7 +896,8 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       await processAgentResponse(
         summaryResponse.content || '', session, this.dbManager, this.sessionManager,
         worker, tokensUsed, originalTimestamp, this.providerName, lastCwd, summaryResponse.servedModel ?? summaryConfig.model,
-        {...responseContext,selectFeedComposer: summaryResponse.usedFallbackTarget ? undefined : model => this.feedComposer(session, summaryConfig, model)}
+        {...responseContext,selectFeedComposer: summaryResponse.usedFallbackTarget ? undefined
+          : model => this.feedComposer(session, summaryConfig, model || summaryResponse.servedModel)}
       );
     } else {
       logger.warn('SDK', `Empty ${this.providerName} summary response, leaving queue intact`, {

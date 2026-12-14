@@ -1,3 +1,4 @@
+import { t } from '@/lib/i18n'
 import { useEffect, useState } from 'react'
 import { Button } from './ui/button'
 import { useFeedRead } from '@/live/use-feed-page'
@@ -26,24 +27,24 @@ export function AssetContent({href, title}: {href: string; title: string}) {
     return () => { controller.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl) }
   }, [href, open, title])
   return <div className="wf-media">
-    {!open && <Button size="sm" onClick={() => setOpen(true)}>Open viewing copy</Button>}
-    {open && !failed && !content && <p role="status">Opening viewing copy…</p>}
-    {failed && <p role="alert">The viewing copy is unavailable.</p>}
+    {!open && <Button size="sm" onClick={() => setOpen(true)}>{t('Open viewing copy')}</Button>}
+    {open && !failed && !content && <p role="status">{t('Opening viewing copy…')}</p>}
+    {failed && <p role="alert">{t('The viewing copy is unavailable.')}</p>}
     {content && <>{content.mime === 'image/webp' && <img src={content.url} alt={title}/>}
       {content.mime === 'video/mp4' && <video src={content.url} controls aria-label={title}/>}
       {content.mime === 'audio/mp4' && <audio src={content.url} controls aria-label={title}/>}
       {content.mime === 'application/pdf' && <iframe sandbox="" src={content.url} title={title}/>}
-      <a className="wf-text-link" href={content.url} download={content.name}>Download viewing copy</a>
+      <a className="wf-text-link" href={content.url} download={content.name}>{t('Download viewing copy')}</a>
     </>}
   </div>
 }
 export function AssetOrigin({href}: {href: string}) {
   const [open, setOpen] = useState(false)
   const read = useFeedRead<{sourcePath?: string; publishedUrl?: string}>(open ? href : null)
-  if (!open) return <Button size="sm" variant="outline" onClick={() => setOpen(true)}>Show original location</Button>
-  if (!read) return <p role="status">Reading original location…</p>
+  if (!open) return <Button size="sm" variant="outline" onClick={() => setOpen(true)}>{t('Show original location')}</Button>
+  if (!read) return <p role="status">{t('Reading original location…')}</p>
   if (read.value?.publishedUrl && /^https?:\/\//i.test(read.value.publishedUrl)) {
-    return <a className="wf-text-link" href={read.value.publishedUrl} target="_blank" rel="noreferrer">Open published original</a>
+    return <a className="wf-text-link" href={read.value.publishedUrl} target="_blank" rel="noreferrer">{t('Open published original')}</a>
   }
-  return read.value?.sourcePath ? <p>On the source device <code>{read.value.sourcePath}</code></p> : <p>Original location unavailable.</p>
+  return read.value?.sourcePath ? <p>{t('On the source device')} <code>{read.value.sourcePath}</code></p> : <p>{t('Original location unavailable.')}</p>
 }

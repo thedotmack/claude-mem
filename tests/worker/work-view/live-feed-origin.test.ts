@@ -66,7 +66,7 @@ function worker() {
     return processAgentResponse(xml,session,deps,manager,undefined,10,null,'OpenRouter',undefined,undefined,
       {...snapshotResponseContext(session),selectFeedComposer});
   }
-  return {store,db,origin,manager,session,sid,first,content,settings,entries,answer};
+  return {store,db,deps,origin,manager,session,sid,first,content,settings,entries,answer};
 }
 
 describe('fresh origin commits', () => {
@@ -115,6 +115,54 @@ describe('fresh origin commits', () => {
     await w.answer(xml('Regression suite complete'),fail);
     expect(calls).toBe(2);
   });
+
+  for (const providerName of ['openrouter','openai-compatible'] as const) {
+    for (const servedModel of [undefined,'test/served']) {
+      it(`pins the optional ${providerName} request to ${servedModel ?? 'the primary model'} without an override`,async () => {
+        const w = worker();
+        const config = {apiKey:'fixture',apiKeys:['fixture'],model:'test/primary'};
+        const fallback = 'test/secondary';
+        const routerUrl = 'https://openrouter.ai/api/v1/chat/completions';
+        const compatUrl = 'https://test.invalid/v1/chat/completions';
+        class Router extends OpenRouterProvider {
+          protected getConfig() { return {...config,apiUrl:routerUrl,fallbackModels:[fallback]}; }
+        }
+        class Compat extends OpenAICompatProvider {
+          protected getConfig() { return {...resolveOpenAICompatConfig(),...config,apiUrl:compatUrl}; }
+        }
+        w.settings.CLAUDE_MEM_PROVIDER = providerName;
+        w.settings.CLAUDE_MEM_OBSERVE_BARE_PROMPTS = 'false';
+        w.settings.CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW = '100000';
+        w.settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = fallback;
+        w.settings.CLAUDE_MEM_WORK_VIEW_COPY_MODEL = '';
+        w.session.currentProvider = providerName;
+        const provider = providerName === 'openrouter' ? new Router(w.deps,w.manager) : new Compat(w.deps,w.manager);
+        const messages = w.manager.getMessageIterator(w.sid);
+        const iterator = spyOn(w.manager,'getMessageIterator').mockImplementation(async function*() {
+          for await (const message of messages) { yield message; return; }
+        });
+        cleanup.push(() => iterator.mockRestore());
+        const requests:Array<{url:string;model?:string;models?:string[]}> = [];
+        const fetchStub = spyOn(globalThis,'fetch').mockImplementation((async (url:unknown, init:RequestInit) => {
+          const body = JSON.parse(String(init.body));
+          requests.push({url:String(url),model:body.model,models:body.models});
+          const answer = requests.length > 1 ? '{}' : servedModel
+            ? '<observation><type>bugfix</type><title>Reconciled the refund ledger</title></observation>'
+            : '<summary><request>Audit checkout</request><completed>Reconciled the refund ledger</completed></summary>';
+          return Response.json({model:servedModel,choices:[{message:{content:answer},finish_reason:'stop'}]});
+        }) as typeof fetch);
+        cleanup.push(() => fetchStub.mockRestore());
+        if (servedModel) w.manager.queueObservation(w.sid,{tool_name:'Write',tool_input:{},tool_response:'Fixed refunds',prompt_number:1});
+        else w.manager.queueSummarize(w.sid,'Refunds fixed',1);
+        await provider.startSession(w.session);
+        const url = providerName === 'openrouter' ? routerUrl : compatUrl;
+        expect(requests).toEqual([
+          providerName === 'openrouter' ? {url,models:[config.model,fallback],model:undefined} : {url,model:config.model,models:undefined},
+          {url,model:servedModel ?? config.model,models:undefined},
+        ]);
+      });
+    }
+  }
 
   it('honors an explicit provider and pinned model before claiming a cause, including tier aliases and fallback routes',async () => {
     const w = worker();
