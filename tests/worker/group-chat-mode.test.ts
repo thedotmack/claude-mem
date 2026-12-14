@@ -1,0 +1,76 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { logger } from '../../src/utils/logger.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
+import { platformModeId, resolveSessionMode } from '../../src/services/worker/session/session-mode.js';
+import { parseAgentXml } from '../../src/sdk/parser.js';
+import { buildInitPrompt, buildObserverSystemPrompt } from '../../src/sdk/prompts.js';
+
+/**
+ * The iMessage observer watches group chats, not coding work. Its sessions use
+ * the group-chat mode unless a project or GStack mode applies, and the
+ * worker-wide mode stays as it was.
+ */
+
+let spies: ReturnType<typeof spyOn>[] = [];
+
+beforeAll(() => {
+  ModeManager.getInstance().loadMode('code');
+});
+
+beforeEach(() => {
+  spies = (['info', 'debug', 'warn', 'error'] as const).map(level => spyOn(logger, level).mockImplementation(() => {}));
+});
+
+afterEach(() => {
+  spies.forEach(spy => spy.mockRestore());
+});
+
+describe('group-chat mode for iMessage sessions', () => {
+  it('maps the iMessage platform to group-chat and nothing else', () => {
+    expect(platformModeId('imessage')).toBe('group-chat');
+    expect(platformModeId('claude')).toBeNull();
+    expect(platformModeId('codex')).toBeNull();
+    expect(platformModeId('constructor')).toBeNull();
+    expect(platformModeId(undefined)).toBeNull();
+    expect(platformModeId('')).toBeNull();
+  });
+
+  it('gives an iMessage session the group-chat mode without changing the global mode', () => {
+    const mode = resolveSessionMode({ platformSource: 'imessage' });
+    expect(mode.id).toBe('group-chat');
+    expect(mode.observation_types.map(type => type.id)).toEqual(
+      ['decision', 'commitment', 'request', 'plan', 'idea', 'update', 'shared'],
+    );
+    expect(ModeManager.getInstance().getActiveModeId()).toBe('code');
+  });
+
+  it('lets a project or GStack mode win over the platform mode', () => {
+    expect(resolveSessionMode({ platformSource: 'imessage', modeOverride: 'code--chill' }).id).toBe('code--chill');
+  });
+
+  it('gives every other session the global mode', () => {
+    const global = ModeManager.getInstance().getActiveMode();
+    expect(resolveSessionMode({ platformSource: 'claude' })).toBe(global);
+    expect(resolveSessionMode({})).toBe(global);
+    expect(resolveSessionMode(null)).toBe(global);
+  });
+
+  it('prompts a group-chat session as a chat observer, keeping the skip contract', () => {
+    const mode = resolveSessionMode({ platformSource: 'imessage' });
+    const init = buildInitPrompt('agi-irl', 'chat-1', 'Group chat AGI IRL', mode);
+    expect(init).toContain('<type>[ decision | commitment | request | plan | idea | update | shared ]</type>');
+    expect(mode.prompts.skip_guidance).toContain('<skip_summary reason="noise" />');
+    expect(mode.prompts.skip_guidance).toContain('NEVER RECORD');
+    expect(buildObserverSystemPrompt(mode).length).toBeGreaterThan(0);
+  });
+
+  it('falls back to a group-chat type, not a code type, for an iMessage observation with no type', () => {
+    const xml = '<observation><title>Launch date set</title><narrative>Me: "We launch Friday."</narrative></observation>';
+    const asChat = parseAgentXml(xml, 'chat-1', resolveSessionMode({ platformSource: 'imessage' }));
+    const asCode = parseAgentXml(xml, 'chat-1');
+    expect(asChat.valid && asChat.observations[0].type).toBe('decision');
+    expect(asCode.valid && asCode.observations[0].type).toBe(
+      ModeManager.getInstance().getActiveMode().observation_types[0].id,
+    );
+  });
+});

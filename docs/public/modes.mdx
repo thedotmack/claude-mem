@@ -173,6 +173,20 @@ A specialized mode for analyzing email dumps (e.g., FOIA releases, corporate arc
 - `anomaly`: Suspicious pattern or irregularity
 - `conclusion`: Investigative finding or determination
 
+### Group Chat Mode
+Used automatically for sessions from the [iMessage group chat observer](https://github.com/thedotmack/claude-mem/blob/main/docs/imessage-group-observer.md), whatever `CLAUDE_MEM_MODE` is set to; coding sessions keep the configured mode. A mode picked in `.claude-mem.json` still wins. It records what a group decided, promised and asked for, with who said it, and never records members' private details.
+
+**ID:** `group-chat`
+
+**Observation Types:**
+- `decision`: Something the group agreed on or chose
+- `commitment`: Someone promised to do something
+- `request`: Someone asked the group or a person for something
+- `plan`: Something the group intends to do that has no single owner yet
+- `idea`: A proposal nobody has agreed to yet
+- `update`: News reported to the group: something shipped, broke or moved
+- `shared`: A link, document or file someone shared
+
 ## Mode Inheritance
 
 The system supports inheritance using the `--` separator. For example, `code--es` means:
