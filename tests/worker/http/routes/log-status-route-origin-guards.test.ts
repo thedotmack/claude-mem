@@ -102,6 +102,17 @@ describe('GET /api/logs origin guard', () => {
   }
 });
 
+describe('GET /api/logs/events origin guard', () => {
+  for (const [label, headers] of FOREIGN_BROWSER_HEADERS) {
+    it(`refuses log subscriptions from ${label}`, async () => {
+      const captured = captureResponse();
+      captureGetHandler(new LogsRoutes(), '/api/logs/events')(request({}, headers), captured.res);
+      await captured.done;
+      expect(captured.statusCode()).toBe(403);
+    });
+  }
+});
+
 const searchRoutes = () => new SearchRoutes({
   getMeaningSearchStatus: async () => ({ state: 'off', model: null, indexed: 0, total: 0 }),
 } as any);
