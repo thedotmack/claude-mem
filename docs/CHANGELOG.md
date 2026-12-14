@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Full or focused:** ask for the whole turn, or only the parts that match what you're looking for. Separate passages are marked with `[…]` so they never read as one quote.
   - **Stays on your machine:** the words are kept only locally. Private turns and excluded projects are never kept, and deleting a session, prompt or summary deletes its words too.
   - **It's on by default.** To stop keeping the words, turn off **Keep conversation transcripts** under **Settings → Budget and capture filters**, or set `CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED=false`.
-  - **Long turns are capped** at 200,000 characters each.
+  - **Long turns are capped** at 200,000 characters per speaker per turn.
 
 ## TITANS: notes about the conversation itself
 
