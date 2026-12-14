@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { SharedLedgerFileWatch } from '../../../src/services/work-view/SharedLedgerFileWatch.js';
 
-const disposals: Array<() => void> = [];
-afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
+const disposals: Array<() => void | Promise<void>> = [];
+afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
 
 for (const event of ['error', 'close'] as const) {
   test(`a watcher ${event} re-arms before the next external edit without a sweep`, async () => {
@@ -86,4 +86,28 @@ test('direct file subscriptions re-arm after replacement and close with the dire
   expect(subscriptions.get(key)?.watcher).not.toBe(replacement);
   watch.close();
   expect(subscriptions.size).toBe(0);
+});
+
+test('a parent directory metadata change does not wake unchanged ledger inputs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-parent-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  let wakes = 0;
+  const watch = new SharedLedgerFileWatch(directory, () => { wakes++; }, name => name === 'source.db', false);
+  disposals.push(() => watch.close());
+  watch.refresh();
+  const subscriptions = (watch as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  const original = subscriptions.get('ledger')!.watcher;
+  const parentChanged = (name?: string) => (watch as unknown as { parentChanged(name?: string): boolean }).parentChanged(name);
+  // Windows may notify the parent that the directory itself changed when a child
+  // (including the excluded share registry) is written.
+  expect(parentChanged('work-view')).toBe(false);
+  expect(parentChanged()).toBe(false);
+  expect(subscriptions.get('ledger')!.watcher).toBe(original);
+  // A genuinely replaced directory must still wake and bind its new inode.
+  renameSync(directory, join(root, 'old'));
+  mkdirSync(directory);
+  expect(parentChanged('work-view')).toBe(true);
+  expect(subscriptions.get('ledger')!.watcher).not.toBe(original);
 });

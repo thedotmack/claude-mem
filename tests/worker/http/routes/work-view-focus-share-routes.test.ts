@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdtempSync, readFileSync, rmSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { removeTempDir } from '../../../helpers/temp-dir.js';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { LocalReviewStore, contentFingerprint } from '../../../../src/services/work-view/review-store.js';
 import { focusAreaRowFields } from '../../../../src/services/work-view/my-focus.mjs';
@@ -48,7 +51,7 @@ beforeEach(async () => {
 afterEach(async () => {
   routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  rmSync(directory, { recursive: true, force: true });
+  await removeTempDir(directory);
 });
 
 describe('focus share routes', () => {
@@ -144,10 +147,39 @@ it('wakes a disconnected share when an external process atomically updates setti
   } finally { clearTimeout(timeout!); background.close(); }
 }, 5000);
 
+// A truly external Bun process holds its WAL connection open across writes.
+// The child acknowledges SQL over stdout, never notifies the product itself.
+async function externalWriter(databasePath: string, initialSql: string) {
+  const child = spawn(process.execPath, ['-e', `
+    import { Database } from 'bun:sqlite';
+    import { createInterface } from 'node:readline';
+    const database = new Database(process.argv[1]);
+    for await (const line of createInterface({ input: process.stdin })) {
+      try { database.exec(JSON.parse(line)); console.log('committed'); }
+      catch (error) { console.log('error: ' + String(error)); }
+    }
+    database.close();
+  `, databasePath], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const exit = new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error('External writer exited: ' + code)));
+  });
+  // Keep early child termination handled; callers still await exit on cleanup.
+  void exit.catch(() => {});
+  async function exec(sql: string) {
+    child.stdin.write(JSON.stringify(sql) + '\n');
+    const response = await lines.next();
+    if (response.done || response.value !== 'committed') throw new Error('External writer: ' + response.value);
+  }
+  async function close() { child.stdin.end(); await exit; }
+  try { await exec(initialSql); } catch (error) { await close(); throw error; }
+  return { exec, close };
+}
+
 it('wakes for external SQLite WAL commits without idle or registry-write feedback', async () => {
   const databasePath = join(directory, 'external.db');
-  const writer = new Database(databasePath);
-  writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE title (value TEXT); INSERT INTO title VALUES ('Before')");
+  const writer = await externalWriter(databasePath, "PRAGMA journal_mode=WAL; CREATE TABLE title (value TEXT); INSERT INTO title VALUES ('Before')");
   const reader = new Database(databasePath, { readonly: true });
   const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
   const pages: string[] = [];
@@ -180,24 +212,23 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     await Promise.race([firstPage, deadline]);
     await Bun.sleep(100);
     expect(pages).toEqual(['Before']);
-    writer.exec("UPDATE title SET value = 'After'");
+    await writer.exec("UPDATE title SET value = 'After'");
     await Promise.race([secondPage, deadline]);
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After']);
     // The same writer remains open: no file close or unrelated change can wake this.
-    writer.exec("UPDATE title SET value = 'Again'");
+    await writer.exec("UPDATE title SET value = 'Again'");
     await Promise.race([thirdPage, deadline]);
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After', 'Again']);
-  } finally { clearTimeout(timeout!); background.close(); reader.close(); writer.close(); }
+  } finally { clearTimeout(timeout!); background.close(); reader.close(); await writer.close(); }
 }, 8500);
 
 // The native watcher test above isolates file events; this one also exercises
 // the real read worker, SQLite data_version, focus reducer, and share mapper.
 it('publishes an external focus row through the real reader with no viewer connected', async () => {
   const databasePath = join(directory, 'real-source.db');
-  const writer = new Database(databasePath);
-  writer.exec(`PRAGMA journal_mode=WAL;
+  const writer = await externalWriter(databasePath, `PRAGMA journal_mode=WAL;
     CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER,
       origin_device_id TEXT, origin_local_id TEXT);
     CREATE TABLE sdk_sessions (id INTEGER PRIMARY KEY, project TEXT, platform_source TEXT,
@@ -210,10 +241,11 @@ it('publishes an external focus row through the real reader with no viewer conne
     const fields = focusAreaRowFields({ focusAreaId: 'area-1', name, goal: null,
       status: 'kept', priorityRank: null, ownerRank: null, source: 'owner', mergedInto: null,
       evidence: null, decidedBy: 'owner' });
-    writer.prepare("INSERT INTO work_state_entries (id, project, list_name, fields, created_at_epoch) VALUES (?, 'home', 'my-focus', ?, ?)")
-      .run(id, JSON.stringify(fields), now + id);
+    const escaped = JSON.stringify(fields).replaceAll("'", "''");
+    return writer.exec(`INSERT INTO work_state_entries (id, project, list_name, fields, created_at_epoch)
+      VALUES (${id}, 'home', 'my-focus', '${escaped}', ${now + id})`);
   }
-  saveArea(1, 'Before');
+  await saveArea(1, 'Before');
   const pages: string[] = [];
   let first!: () => void, second!: () => void;
   const firstPage = new Promise<void>(resolve => { first = resolve; });
@@ -234,14 +266,14 @@ it('publishes an external focus row through the real reader with no viewer conne
   try {
     await Promise.race([firstPage, deadline]);
     expect(background.getClientCount()).toBe(0);
-    saveArea(2, 'After');
+    await saveArea(2, 'After');
     await Promise.race([secondPage, deadline]);
     await Bun.sleep(100);
     const settled = pages.length;
     await Bun.sleep(1_100);
     expect(pages.length).toBe(settled);
     expect(pages.at(-1)).toBe('After');
-  } finally { clearTimeout(timeout!); background.close(); writer.close(); }
+  } finally { clearTimeout(timeout!); background.close(); await writer.close(); }
 }, 6000);
 
 it('publishes external local review changes without requiring another memory write', async () => {

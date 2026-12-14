@@ -51,6 +51,16 @@ export class SharedLedgerFileWatch {
     previous?.watcher.close();
   }
 
+  /** The parent only tracks directory creation/replacement. A notification
+   * about an unchanged directory is not evidence that a watched child changed. */
+  private parentChanged(name?: string): boolean {
+    const normalize = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
+    if (name && normalize(name) !== normalize(basename(this.directory))) return false;
+    const previous = this.subscriptions.get('ledger')?.watcher;
+    this.refresh();
+    return previous !== this.subscriptions.get('ledger')?.watcher;
+  }
+
   private ensure(scope: Scope, path: string): void {
     try {
       const stat = statSync(path);
@@ -64,13 +74,7 @@ export class SharedLedgerFileWatch {
         this.recovering.delete(scope);
         const name = filename?.toString();
         if (scope === 'parent') {
-          if (name && name !== basename(this.directory)) return;
-          if (!name || event === 'rename') {
-            this.drop('ledger');
-            this.drop('progress');
-            for (const file of this.directFiles) this.drop(`file:${file}`);
-          }
-          this.refresh();
+          if (!this.parentChanged(name)) return;
         } else if (scope === 'ledger') {
           if (this.watchProgress && (!name || name === 'progress')) {
             if (!name || event === 'rename') {
