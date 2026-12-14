@@ -455,6 +455,21 @@ describe('SessionStore migrations', () => {
     store = undefined;
   });
 
+  it('initializes a fresh database on SQLite without JSON arrow operators', () => {
+    using db = new Database(':memory:');
+    const query = db.query.bind(db);
+    db.query = (sql) => {
+      // Monterey's SQLite rejects these operators when it prepares a statement, even for an empty table.
+      if (/->>?/.test(sql)) throw new Error('SQLite 3.37 cannot prepare JSON arrow operators');
+      return query(sql);
+    };
+
+    new SessionStore(db);
+
+    expect(db.query('SELECT version FROM schema_versions WHERE version = 78').get()).toEqual({ version: 78 });
+    expect(db.query('SELECT * FROM history_replay_projects').all()).toEqual([]);
+  });
+
   it('preserves legacy NULL content_hash rows, dedupes non-NULL duplicates, and creates the UNIQUE index (v29)', () => {
     const db = new Database(':memory:');
     try {
