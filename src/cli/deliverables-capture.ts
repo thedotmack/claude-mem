@@ -4,6 +4,7 @@ import { finalAnswerPaths } from '../shared/codex-deliverables-transcript.js';
 // never process.stdout.write / console.* / process.exit. Errors are caught by
 // the caller and never fail the hook.
 import { isProjectExcluded } from '../utils/project-filter.js';
+import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'child_process';
 import { realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
@@ -16,7 +17,8 @@ import { DELIVERABLE_ERRORS_PER_EVENT } from '../shared/hook-spool.js';
 import { fileKind, isWorkProductField, isPublicationTool, productsFromToolUse } from '../services/work-view/work-product.mjs';
 import { extractToolErrorQualificationFromToolResponse } from '../shared/tool-error-qualification.js';
 import { WORK_STATE_WRITE_TOOL } from '../shared/work-state-tool.js';
-import { sessionMarkerFiles } from '../shared/session-marker-files.js';
+import { currentLibraryRequest, hasIdentifiedLibraryTurn, subagentRequest, transcriptLibraryRequest } from './library-request.js';
+export { closeLibraryTurn, noteLibraryTurn } from './library-request.js';
 import { readTranscriptTail } from '../shared/advisor-transcript.js';
 import { contentToText } from '../shared/transcript-parser.js';
 import { geminiTypedText, readGeminiMessageLog } from '../shared/gemini-chat.js';
@@ -250,6 +252,8 @@ export async function captureDeliverables(input: NormalizedHookInput, options: C
   // that turn. A prompt that cannot be read (no session transcript, none in it) decides nothing, and nothing is copied.
   const turn = transcriptPath ? extractTranscriptFileActivity(transcriptPath, {
     skipTools: settings.CLAUDE_MEM_SKIP_TOOLS, currentTurnOnly: true, codexTurnId: input.turnId,
+    claudeFinalAnswer: input.platform === 'claude-code' && !options.subagentTranscriptPath && input.lastAssistantMessage
+      ? {sessionId, text:input.lastAssistantMessage} : undefined,
     codexFinalAnswer: input.platform === 'codex' && input.lastAssistantMessage
       ? { text: input.lastAssistantMessage, at: Date.now() } : undefined,
   }) : null;
@@ -261,11 +265,19 @@ export async function captureDeliverables(input: NormalizedHookInput, options: C
     logger.debug('HOOK', 'Deliverables are not captured for a private turn', { sessionId });
     return;
   }
-  const activity = options.subagentTranscriptPath
-    ? extractTranscriptFileActivity(options.subagentTranscriptPath, { currentTurnOnly: false, includeSidechain: true, skipTools: settings.CLAUDE_MEM_SKIP_TOOLS })
-    : turn;
-  if (!activity || (!options.subagentTranscriptPath && activity.privateTurn)) return;
-  await captureActivity(input, activity);
+  if (options.subagentTranscriptPath) {
+    const grant = subagentRequest(input);
+    if (!grant || !input.agentId) return;
+    const activity = extractTranscriptFileActivity(options.subagentTranscriptPath, {
+      currentTurnOnly:false, includeSidechain:true, skipTools:settings.CLAUDE_MEM_SKIP_TOOLS,
+      childLaunch:{sessionId, agentId:input.agentId, at:grant.launchedAt},
+    });
+    if (activity.promptSeen && !activity.privateTurn) {
+      await captureActivity({...input, requestStartedAtEpoch:grant.at}, activity);
+    }
+    return;
+  }
+  await captureActivity({...input, requestNativeId:turn.nativeOwnerPromptId}, turn);
 }
 
 // Generated documents and media are routinely committed. Ordinary source
@@ -299,8 +311,12 @@ async function captureActivity(input: NormalizedHookInput, activity: TranscriptF
   for (const write of activity.writes) {
     if (isToolSkipped(write.toolName, loadFromFileOnce().CLAUDE_MEM_SKIP_TOOLS)) continue;
     const path = candidatePath(write.path, cwd);
-    if (!path || candidates.has(path)) continue;
+    if (!path) continue;
     const offered = write.toolName === 'final_answer';
+    const prior = candidates.get(path);
+    // The final answer may attach a file written earlier in this very turn.
+    // Its handoff has a later event identity and stronger evidence than a write.
+    if (prior && !(offered && prior.signal==='write')) continue;
     if (!offered && !isInferredLibraryOutput(path, cwd, repositoryCache)) continue;
     candidates.set(path, { path, signal: offered ? 'attachment' : 'write', occurredAtEpoch: write.occurredAtEpoch, toolUseId: write.toolUseId });
   }
@@ -320,45 +336,35 @@ async function captureActivity(input: NormalizedHookInput, activity: TranscriptF
 
 // These hosts identify the same turn at submit and tool completion. Only the
 // marker for that exact public turn can authorize a subsequent hook.
-const publicTurns = sessionMarkerFiles('library-public-turn', 'library-public-turn');
-const identifiedTurns = new Set(['devin','muse-code','mcode','zcode','cursor']);
-const turnKey = (input: NormalizedHookInput) => JSON.stringify([input.platform,input.sessionId,input.agentId,input.cwd,input.turnId]);
-export const hasNativeLibraryHook = (platform?: string) => !!platform && (identifiedTurns.has(platform)
-  || platform === 'antigravity-cli' || platform === 'antigravity' || platform === 'kimi');
+export const hasNativeLibraryHook = (platform?: string) => hasIdentifiedLibraryTurn(platform)
+  || platform === 'antigravity-cli' || platform === 'antigravity' || platform === 'kimi';
 
-export function noteLibraryTurn(input: NormalizedHookInput, prompt: string) {
-  if (!identifiedTurns.has(input.platform ?? '') || !input.turnId) return;
-  const key = turnKey(input);
-  if (isPrivatePrompt(prompt)) publicTurns.clear(key);
-  else publicTurns.mark(key);
-}
-
-export function closeLibraryTurn(input: NormalizedHookInput) {
-  if (identifiedTurns.has(input.platform ?? '') && input.turnId) publicTurns.clear(turnKey(input));
-}
-
-function kimiToolInPublicTurn(input: NormalizedHookInput): boolean {
-  if (!input.transcriptPath || !input.toolUseId) return false;
-  const {text} = readTranscriptTail(input.transcriptPath,2*1024*1024);
-  let publicPrompt = false, matched = false;
+function kimiToolRequest(input: NormalizedHookInput): number | undefined {
+  if (!input.transcriptPath || !input.toolUseId) return;
+  const {text} = readTranscriptTail(input.transcriptPath, 2*1024*1024);
+  let request: number | undefined;
+  let matched = false;
   for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
     let record;
-    try { record = JSON.parse(line); } catch { continue; }
+    try { record = JSON.parse(line); } catch { return; }
     if (record.type === 'context.append_message' && record.message?.role === 'user') {
       const prompt = contentToText(record.message.content);
-      publicPrompt = !!prompt?.trim() && !isPrivatePrompt(prompt);
+      request = prompt ? transcriptLibraryRequest(input, prompt) : undefined;
       matched = false;
     } else if (record.type === 'context.append_loop_event' && record.event?.type === 'tool.call'
         && record.event.callId === input.toolUseId) {
-      matched = publicPrompt;
+      if (matched) return;
+      matched = !!request && Number.isSafeInteger(record.time) && record.time > request
+        && record.event.toolName === input.toolName && isDeepStrictEqual(record.event.input, input.toolInput);
     }
   }
-  return matched;
+  return matched ? request : undefined;
 }
 
 export function hasLibraryHookScope(input: NormalizedHookInput): boolean {
-  if (identifiedTurns.has(input.platform ?? '')) return !!input.turnId && publicTurns.has(turnKey(input));
-  if (input.platform === 'kimi') return kimiToolInPublicTurn(input);
+  if (hasIdentifiedLibraryTurn(input.platform)) return currentLibraryRequest(input) !== undefined;
+  if (input.platform === 'kimi') return kimiToolRequest(input) !== undefined;
   return (input.platform === 'antigravity-cli' || input.platform === 'antigravity') && !!input.submittedPrompt?.trim() && !isPrivatePrompt(input.submittedPrompt);
 }
 
@@ -379,6 +385,11 @@ export async function captureCompletedToolOutput(input: NormalizedHookInput): Pr
   const settings = loadFromFileOnce();
   if (!input.cwd || !input.sessionId || !isDeliverablesCaptureEnabled(settings.CLAUDE_MEM_DELIVERABLES_ENABLED)
       || isProjectExcluded(input.cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
+  if (hasIdentifiedLibraryTurn(input.platform) || input.platform === 'kimi') {
+    const at = input.platform === 'kimi' ? kimiToolRequest(input) : currentLibraryRequest(input);
+    if (!at) return;
+    input = {...input, requestStartedAtEpoch:at};
+  }
   const activity = completedToolActivity(input);
   if (activity) await captureActivity(input,activity,1200);
 }
@@ -421,17 +432,19 @@ async function captureGeminiOutputs(input: NormalizedHookInput, path: string) {
   if (document.sessionId !== input.sessionId || !Array.isArray(messages)) return;
   let publicTurn = false;
   let currentPrompt: string | null = null;
+  let requestStartedAtEpoch: number | undefined;
   let activity: TranscriptFileActivity = {writes:[], workStateWrites:[], promptSeen:false, privateTurn:false};
   for (const message of messages) {
     if (message.type === 'user') {
       const prompt = geminiTypedText(message);
       currentPrompt = prompt;
       // Automatic continuations have no typed text. They cannot authorize more reads.
-      publicTurn = !!prompt && !isPrivatePrompt(prompt);
+      requestStartedAtEpoch = prompt ? transcriptLibraryRequest(input, prompt) : undefined;
+      publicTurn = !!requestStartedAtEpoch;
       activity = {writes:[], workStateWrites:[], promptSeen:!!prompt, privateTurn:!publicTurn};
     } else if (message.type === 'gemini' && publicTurn && Array.isArray(message.toolCalls)) {
       const at = Date.parse(message.timestamp);
-      if (!Number.isFinite(at)) continue;
+      if (!requestStartedAtEpoch || !Number.isFinite(at) || at <= requestStartedAtEpoch) continue;
       for (const call of message.toolCalls) {
         if (!call || typeof call.id !== 'string' || typeof call.name !== 'string' || !Array.isArray(call.result)) continue;
         const result = call.result.find((part: any) => part?.functionResponse?.name === call.name)?.functionResponse;
@@ -448,5 +461,5 @@ async function captureGeminiOutputs(input: NormalizedHookInput, path: string) {
       }
     }
   }
-  if (publicTurn && (!input.prompt || input.prompt.trim() === currentPrompt)) await captureActivity(input, activity);
+  if (publicTurn && (!input.prompt || input.prompt.trim() === currentPrompt)) await captureActivity({...input,requestStartedAtEpoch}, activity);
 }

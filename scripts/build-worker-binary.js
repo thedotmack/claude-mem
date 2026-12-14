@@ -2,6 +2,7 @@
 
 import { execFileSync } from 'child_process';
 import fs from 'fs';
+import { join } from 'node:path';
 
 const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf-8'));
 const version = packageJson.version;
@@ -45,18 +46,18 @@ try {
     './plugin/scripts/embedding-host.cjs',
     '--outfile', `${outDir}/worker-service-v${version}-win-x64.exe`,
   ], { stdio: 'inherit' });
-  fs.writeFileSync(`${outDir}/package.json`, JSON.stringify({
-    name: 'claude-mem-worker-native-runtime', private: true,
-    dependencies: { sharp: packageJson.dependencies.sharp },
-  }, null, 2) + '\n');
-  execFileSync(npm, ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], {
-    cwd: outDir, stdio: 'inherit', shell: process.platform === 'win32',
-  });
-  fs.writeFileSync(`${outDir}/README-media-runtime.txt`,
-    'Install the locked native sidecar on the target Windows host before enabling media:\n' +
-    'npm ci --ignore-scripts --no-audit --no-fund\n' +
-    'Keep package.json, package-lock.json and node_modules next to the executable.\n' +
-    'Run the executable with media-smoke to verify both WebP variants.\n');
+  if (process.platform === 'win32' && process.arch === 'x64') {
+    const temporary = fs.mkdtempSync(join(outDir, 'stage-'));
+    try {
+      execFileSync('python', ['scripts/media/package-library-runtime.py', join(temporary, 'library-runtime')], { stdio: 'inherit' });
+      fs.rmSync(join(outDir, 'library-runtime'), { recursive: true, force: true });
+      fs.renameSync(join(temporary, 'library-runtime'), join(outDir, 'library-runtime'));
+    } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+    fs.writeFileSync(join(outDir, 'README-media-runtime.txt'),
+      'Keep the library-runtime directory beside the executable. Run media-smoke to verify the shipped Sharp decoder.\n');
+  } else {
+    console.log('Cross-compiled executable. Place library-runtime from the Windows x64 native distribution next to it.');
+  }
   console.log(`\nBuilt: ${outDir}/worker-service-v${version}-win-x64.exe`);
 } catch (error) {
   console.error('Failed to build Windows binary:', error.message);

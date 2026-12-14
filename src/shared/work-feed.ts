@@ -52,8 +52,10 @@ export interface FeedEntry {
   /** Definitions visible during authorship, independent of which instruction matched. */
   /** Verified interactive prompts at this entry's origin, pinned to their source revisions. */
   ownerDirections?: Array<{source:{kind:'prompt';device:string;row:string};revision:string}>;
+  /** Exact immutable inspection facts supporting this delivery update. */
+  deliveryFacts?: Array<{assetId:string; digest:string}>;
   definitionGrants?: Array<{ id: string; revision: string; valueHash: string }>;
-  ownerAction?: { text: string; evidence: FeedEvidenceRef[] };
+  ownerAction?: { approvalBy?:string; text: string; evidence: FeedEvidenceRef[] };
   continuation?: FeedEvidenceRef;
 }
 
@@ -75,6 +77,7 @@ export interface FeedAsset {
   availability: FeedAssetAvailability;
   failureReason?: string;
   inspectionRefs: FeedEvidenceRef[];
+  inspection?: import('./delivery-inspection.js').DeliveryInspection;
 }
 
 export interface FeedDefinition { id: string; ownerId: string; instruction: string; scopes: FeedScopes }

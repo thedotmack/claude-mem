@@ -155,8 +155,8 @@ export class DatabaseManager {
   }
 
   async close(): Promise<void> {
-    this.liveFeed = undefined;
     await this.stopMeaningSearch();
+    this.liveFeed = undefined;
     // Stop any index build in flight, then arm a fresh signal: a busy init
     // retry (db-init-retry.ts) calls initialize() again on this manager.
     this.searchIndexAbort.abort();

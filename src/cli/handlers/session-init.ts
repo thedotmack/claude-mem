@@ -2,7 +2,7 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
-import { noteLibraryTurn } from '../deliverables-capture.js';
+import { beginLibraryTurn, libraryNativePromptId } from '../library-request.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
   executeWithWorkerFallback as defaultExecuteWithWorkerFallback,
@@ -37,6 +37,9 @@ interface SessionInitResponse {
   promptNumber: number;
   skipped?: boolean;
   reason?: string;
+  requestStartedAtEpoch?: number;
+  nativePromptId?: string;
+  nativePromptCurrent?: boolean;
   contextInjected?: boolean;
 }
 
@@ -107,8 +110,8 @@ export const sessionInitHandler: EventHandler = {
  * prompt. Deliberate skips (excluded project, internal or private prompt)
  * still return normally.
  */
-export function recordSessionPrompt(input: NormalizedHookInput): Promise<HookResult> {
-  return sessionInit.run(input, true);
+export function recordSessionPrompt(input: NormalizedHookInput, onPublicRequest?: (at: number) => void): Promise<HookResult> {
+  return sessionInit.run(input, true, onPublicRequest);
 }
 
 const PRIVATE_TAG = /<private\b/i;
@@ -185,7 +188,7 @@ export async function savedRulesForFiles(input: NormalizedHookInput, filePaths: 
 }
 
 const sessionInit = {
-  async run(input: NormalizedHookInput, requireRecordedPrompt: boolean): Promise<HookResult> {
+  async run(input: NormalizedHookInput, requireRecordedPrompt: boolean, onPublicRequest?: (at: number) => void): Promise<HookResult> {
     // Count recent Grok Bot lines using their original timestamps. Imports
     // and older transcript replays are not evidence of a live connection.
     const now = Date.now();
@@ -197,6 +200,9 @@ const sessionInit = {
     // timestamp, so a deleted session takes only prompts made after deletion.
     const eventOccurredAtEpochMs = input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs;
     const { sessionId, prompt: rawPrompt, submittedPrompt } = input;
+    const nativeSubmit = input.hookEventName === 'UserPromptSubmit' || input.hookEventName === 'beforeSubmitPrompt'
+      || (input.platform === 'gemini' && input.hookEventName === 'BeforeAgent');
+    const confirmLibraryRequest = nativeSubmit ? beginLibraryTurn(input) : onPublicRequest;
     const cwd = input.cwd ?? process.cwd();  
 
     if (!sessionId) {
@@ -277,7 +283,6 @@ const sessionInit = {
     const effectivePrompt = submittedPrompt ?? rawPrompt;
     const prompt = (!effectivePrompt || !effectivePrompt.trim()) ? '[media prompt]' : effectivePrompt;
 
-    if (input.hookEventName === 'UserPromptSubmit' || input.hookEventName === 'beforeSubmitPrompt') noteLibraryTurn(input, prompt);
     const projectContext = getProjectContext(cwd);
     const project = projectContext.primary;
     const platformSource = normalizePlatformSource(input.platform);
@@ -295,7 +300,7 @@ const sessionInit = {
       try {
         await startServerSession(
           runtime,
-          input,
+          {...input, eventOccurredAtEpochMs},
           sessionId,
           platformSource,
           project,
@@ -305,6 +310,9 @@ const sessionInit = {
             Math.floor(sessionInitTimeoutMs / SESSION_INIT_SERVER_TIMEOUT_DIVISOR),
           ),
         );
+        if (effectivePrompt?.trim() && stripMemoryTags(effectivePrompt).trim() && eventOccurredAtEpochMs) {
+          confirmLibraryRequest?.(eventOccurredAtEpochMs);
+        }
         if (semanticInject && prompt.length >= SEMANTIC_CONTEXT_MIN_QUERY_CHARS && prompt !== '[media prompt]') {
           const additionalContext = await fetchServerSemanticContext(
             runtime,
@@ -359,6 +367,7 @@ const sessionInit = {
     const liveMainThread = !requireRecordedPrompt && !input.agentId && !input.agentType;
     const nativeOwner = liveMainThread && platformSource === 'claude' && !submittedPrompt
       ? nativeClaudeOwnerTurn(input.transcriptPath, sessionId, prompt, now) : undefined;
+    const libraryPromptId = nativeSubmit ? libraryNativePromptId(input) : undefined;
     const confirmedSubmit = liveMainThread && typeof submittedPrompt === 'string'
       && (platformSource === 'antigravity-cli' || isQwenCodeHookEvent(input.transcriptPath, dependencies.readHookEnvironment()));
     const initResult = await dependencies.executeWithWorkerFallback<SessionInitResponse>(
@@ -372,8 +381,9 @@ const sessionInit = {
         telemetryPlatformSource: workStatePlatform(input.platform),
         telemetryPromptEpochMs,
         ...(nativeOwner ? { nativePromptId:nativeOwner, interactiveHumanOrigin:true }
-          : confirmedSubmit ? { interactiveHumanOrigin:true } : {}),
+          : confirmedSubmit ? { interactiveHumanOrigin:true } : libraryPromptId ? {nativePromptId:libraryPromptId} : {}),
         eventOccurredAtEpochMs,
+        ...(confirmLibraryRequest ? {bindLibraryRequest:true} : {}),
         agentId: input.agentId,
         agentType: input.agentType,
         // Where `project` was resolved from and how, so the worker can record
@@ -430,6 +440,14 @@ const sessionInit = {
         sessionId: sessionDbId
       });
       return { continue: true, suppressOutput: true };
+    }
+
+    const acknowledged = initResult.requestStartedAtEpoch;
+    const retryOfCurrentTurn = !!libraryPromptId && initResult.reason === 'duplicate'
+      && initResult.nativePromptId === libraryPromptId && initResult.nativePromptCurrent === true;
+    if (acknowledged && ((!initResult.skipped && acknowledged === eventOccurredAtEpochMs) || retryOfCurrentTurn)
+        && effectivePrompt?.trim() && stripMemoryTags(effectivePrompt).trim() && runtime.runtime === 'worker') {
+      confirmLibraryRequest?.(acknowledged);
     }
 
     let additionalContext = '';

@@ -91,7 +91,10 @@ export class ReviewStackRoutes extends BaseRouteHandler {
       app.post(`${stackPath}/${operation}`, workViewLoopbackOnly, requireWorkViewOrigin, this.stackHandler(async (req, res) => {
         const id = req.get('Idempotency-Key');
         if (!id) { this.badRequest(res, 'Include an Idempotency-Key for this review change.'); return; }
-        const work = operation === 'action' ? await this.readWork?.() : undefined;
+        if (operation==='action' && req.body?.action==='approve' && (!req.get('origin') || !this.principal)) {
+          res.status(403).json({error:'Open this version in your Review Stack to approve it.'}); return;
+        }
+        const work = operation === 'action' && req.body?.action!=='approve' ? await this.readWork?.() : undefined;
         const automaticCards = work ? automaticReviewCards(work, { localFiles: true }) : [];
         const automaticSources = work ? automaticReviewSources(work) : [];
         this.readRecords();
@@ -99,6 +102,7 @@ export class ReviewStackRoutes extends BaseRouteHandler {
         const { result, changed } = this.db.transaction(() => {
           if (operation==='action' && this.principal) automaticCards.push(...libraryReviewCards(this.db,this.principal()));
           const write = prepareReviewStackWrite(this.readRecords().records.values(), operation, req.body, id, Date.now(), {
+            reviewerId:operation==='action' && req.body?.action==='approve' ? this.principal?.().readerId : undefined,
             automaticCards, automaticSources, redactText: stripMemoryTags,
           });
           const { changed } = publishSharedRecords(this.db, {

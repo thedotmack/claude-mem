@@ -819,6 +819,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
     app.post('/v1/sessions/start', writeAuth, this.handleCreate(
       z.object({
         projectId: z.string().min(1),
+        bindLibraryRequest: z.boolean().optional(),
         turnStartedAtEpoch: z.number().int().positive().max(8_640_000_000_000_000).optional(),
         externalSessionId: z.string().min(1).optional(),
         contentSessionId: z.string().min(1).nullable().optional(),
@@ -833,11 +834,11 @@ export class ServerV1PostgresRoutes implements RouteHandler {
         if (!this.ensureProjectAllowed(req, res, body.projectId)) return;
         const repo = new PostgresServerSessionsRepository(this.options.pool);
         const platformSource = normalizePlatformSourceOrNull(body.platformSource);
-        const recordTurn = async (sessionId: string) => {
-          if (body.turnStartedAtEpoch !== undefined) {
+        const startReceipt = async (session: PostgresServerSession) => {
+          const requestStartedAtEpoch = body.turnStartedAtEpoch === undefined ? undefined :
             await new PostgresLibraryOutputs(this.options.pool).recordTurn({teamId,projectId:body.projectId},
-              sessionId, body.turnStartedAtEpoch, body.metadata?.prompt);
-          }
+              session.id, body.turnStartedAtEpoch, body.metadata?.prompt, body.bindLibraryRequest);
+          return { session: serializeSessionWriteReceipt(req, session), ...(requestStartedAtEpoch && {requestStartedAtEpoch}) };
         };
         try {
           if (body.externalSessionId) {
@@ -848,8 +849,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
               platformSource,
             });
             if (existing) {
-              await recordTurn(existing.id);
-              res.status(200).json({ session: serializeSessionWriteReceipt(req, existing) });
+              res.status(200).json(await startReceipt(existing));
               return;
             }
           }
@@ -883,16 +883,15 @@ export class ServerV1PostgresRoutes implements RouteHandler {
                 platformSource,
               });
               if (racedRow) {
-                await recordTurn(racedRow.id);
-                res.status(200).json({ session: serializeSessionWriteReceipt(req, racedRow) });
+                res.status(200).json(await startReceipt(racedRow));
                 return;
               }
             }
             throw error;
           }
-          await recordTurn(session.id);
+          const receipt = await startReceipt(session);
           await this.auditWrite(req, 'session.write', session.id, session.projectId);
-          res.status(201).json({ session: serializeSessionWriteReceipt(req, session) });
+          res.status(201).json(receipt);
         } catch (error) {
           this.handleDbError(error, res, 'session.write');
         }

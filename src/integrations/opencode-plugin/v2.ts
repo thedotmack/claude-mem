@@ -51,7 +51,7 @@ import {
   normalizeSchema,
   renderKeyList,
 } from "./tool-call-guidance.js";
-import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { createCore, libraryTarget, openCodePromptId, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
 import { parseValidationIssues, type ValidationIssue } from "../tool-call-issues.js";
 import { REAL_OPENCODE_V2_EVENT_TYPES } from "./contract.js";
 import {
@@ -94,6 +94,7 @@ export interface V2ToolExecuteBeforeEvent {
 }
 
 export interface V2PromptEvent {
+  messageID?: string;
   sessionID: string;
   prompt: { text?: string };
 }
@@ -590,7 +591,7 @@ export async function setupV2(
       registrations.push(await hook("execute.before", async (event: V2ToolExecuteBeforeEvent) => {
         // Trace only: never enrich or mutate the event at this hook.
         if (!event?.sessionID) return;
-        library.begin(event.sessionID, event.id);
+        library.begin(event.sessionID, event.id, event.info?.name ?? event.tool);
         const named = event.info?.name ?? event.tool;
         if (!isClaudeMemTool(event.tool) && !WORK_STATE_WRITE_TOOL.test(named ?? "")) return;
         const input = (event.input ?? {}) as Record<string, unknown>;
@@ -647,16 +648,17 @@ export async function setupV2(
           event.status === "error"
             ? errorMessage(event.error ?? "")
             : extractResultText(result);
-        const matched = library.complete(sessionID, event.id);
+        const matched = library.complete(sessionID, event.id, named);
+        const requestStartedAtEpoch = library.requestStartedAt(sessionID);
         const observation = core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
           toolUseId: event.id,
           ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
         });
-        const capture = matched && event.status === 'completed' ? captureNativeLibraryOutput({
+        const capture = libraryTarget && requestStartedAtEpoch && matched && !event.codemode && event.status === 'completed' ? captureNativeLibraryOutput({
           platform:'opencode', sessionId:sessionID, cwd:ctx.directory, toolUseId:event.id,
           toolName:canonicalCaptureToolName(tool), nativeToolName:event.tool, toolInput:args, toolResponse:result,
-          eventOccurredAtEpochMs:Date.now(),
-        }) : undefined;
+          requestStartedAtEpoch, eventOccurredAtEpochMs:Date.now(),
+        }, libraryTarget) : undefined;
         await Promise.all([observation, capture]);
         // The observation above holds the host's original result or error.
         // Only the event the model sees is annotated below, after capture.
@@ -708,7 +710,9 @@ export async function setupV2(
       hook<V2PromptEvent>("prompt", async (event) => {
         if (!event?.sessionID) return;
         const promptText = event?.prompt?.text?.trim();
-        library.prompt(event.sessionID, !!promptText && !!stripMemoryTags(promptText).trim());
+        const at = Date.now();
+        const nativeId = openCodePromptId(event.messageID);
+        const confirm = library.prompt(event.sessionID, !!nativeId && !!libraryTarget && !!promptText && !!stripMemoryTags(promptText).trim());
         if (!promptText) {
           core.forgetSemanticContext(event.sessionID);
           return;
@@ -721,7 +725,7 @@ export async function setupV2(
         // let core omit the key (the worker's global fallback applies). Never
         // send `providerID/model.id`: the provider id rides beside the model.
         const observer = await readObserverSelection(sessionDomain, event.sessionID);
-        await core.captureUserPrompt(event.sessionID, promptText, observer.model, observer.provider);
+        await core.captureUserPrompt(event.sessionID, promptText, observer.model, observer.provider, {at, confirm, nativeId});
         core.primeSemanticContext(event.sessionID, promptText);
       }),
     );
@@ -750,7 +754,10 @@ export async function setupV2(
     // compaction is summarized once.
     await register(() =>
       hook<V2CompactionEvent>("compaction", (event) => {
-        if (event?.sessionID) core.forgetMemoryContext(event.sessionID);
+        if (event?.sessionID) {
+          library.prompt(event.sessionID, false);
+          core.forgetMemoryContext(event.sessionID);
+        }
       }),
     );
   }

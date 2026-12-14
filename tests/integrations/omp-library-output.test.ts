@@ -36,11 +36,17 @@ test('the installed OMP hook binds each successful result to its current public 
     delete process.env.CLAUDE_MEM_INTERNAL;
     Object.assign(process.env, { CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_DATA_DIR: root,
       CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: '43876', CLAUDE_MEM_WORKER_INGEST_TOKEN: 'first-token' });
+    const accepted = new Map<string, number>();
     let hold: (() => void) | undefined;
     globalThis.fetch = (async (url: string, init: RequestInit) => {
       const body = JSON.parse(String(init.body));
       if (url.endsWith('/init') && body.prompt === 'delayed public turn') await new Promise<void>(release => { hold = release; });
-      return Response.json({ sessionDbId: 1, session: { id: 'server-session' } });
+      const prompt = body.prompt ?? body.metadata?.prompt;
+      const stamp = body.eventOccurredAtEpochMs ?? body.turnStartedAtEpoch;
+      if (prompt === 'older worker') return Response.json({sessionDbId:1});
+      if (prompt === 'conflicting receipt') return Response.json({sessionDbId:1, requestStartedAtEpoch:stamp+1});
+      if (body.bindLibraryRequest === true) accepted.set(prompt,stamp);
+      return Response.json({ sessionDbId: 1, session: { id: 'server-session' }, requestStartedAtEpoch: accepted.get(prompt) });
     }) as typeof fetch;
     const { default: register } = await import(pathToFileURL(join(pre, 'claude-mem.ts')).href);
     const handlers = new Map<string, Function>();
@@ -65,7 +71,14 @@ test('the installed OMP hook binds each successful result to its current public 
     await result('failed', true);
     await call('mismatch');
     await result('mismatch', false, 'edit');
+    await result('mismatch');
+    await call('ambiguous');
+    await invoke('tool_call', {toolCallId:'ambiguous',toolName:'edit',input:{path:'ambiguous.pdf'}});
+    await result('ambiguous');
     await drain();
+    for (const text of ['older worker', 'conflicting receipt']) {
+      await prompt(text); await drain(); await call(text); await result(text); await drain();
+    }
     await call('prior');
     await prompt('<private>private turn</private>');
     await result('prior');
@@ -92,6 +105,9 @@ test('the installed OMP hook binds each successful result to its current public 
     await drain();
     const calls = readFileSync(captured, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls.map(c => c.input.toolUseId)).toEqual(['public', 'server']);
+    expect(calls[0].input.requestStartedAtEpoch).toBe(accepted.get('write the review'));
+    expect(calls[1].input.requestStartedAtEpoch).toBe(accepted.get('server turn'));
+    expect([...accepted.values()].every(Number.isSafeInteger)).toBe(true);
     expect(calls[0].target).toMatchObject({ mode: 'worker', host: '127.0.0.1', port: 43876, url: '', ingestToken: 'first-token', dataDir: root });
     expect(calls[1].target).toMatchObject({ mode: 'server', baseUrl: 'https://initial.invalid', apiKey: 'initial-key', projectId: 'initial-project', dataDir: root });
     expect(calls[0].input).toMatchObject({ platform: 'omp', cwd: root, toolName: 'Write', nativeToolName: 'write', toolInput: { path: 'public.pdf' } });
@@ -148,7 +164,8 @@ test('the installed producer delivers a local OMP file to the worker without an 
         const body = JSON.parse(String(init.body));
         const session = store.createSDKSession(body.contentSessionId, 'project', body.prompt, undefined, 'omp');
         store.saveUserPrompt(body.contentSessionId, 1, body.prompt, session, undefined, undefined, body.telemetryPromptEpochMs);
-        return Response.json({sessionDbId:session});
+        expect(body.bindLibraryRequest).toBe(true);
+        return Response.json({sessionDbId:session, requestStartedAtEpoch:body.eventOccurredAtEpochMs});
       }
       return Response.json({});
     }) as typeof fetch;
@@ -171,6 +188,7 @@ test('the installed producer delivers a local OMP file to the worker without an 
     expect(filename).toBeDefined();
     const entry = JSON.parse(readFileSync(join(spool,filename!), 'utf8'));
     expect(entry.payload.workerScope).toBeUndefined();
+    expect(entry.payload.requestStartedAtEpoch).toBe((store.db.query('SELECT created_at_epoch FROM user_prompts').get() as {created_at_epoch:number}).created_at_epoch);
     expect(entry.payload.files[0].sourcePath).toBe(source);
     expect(await ingestHookSpoolEntry(entry, () => {})).toBe(true);
     expect(store.db.query('SELECT title, source_path FROM deliverables').all()).toEqual([{title:'report.bin',source_path:source}]);

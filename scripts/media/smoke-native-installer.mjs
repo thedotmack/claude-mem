@@ -1,0 +1,73 @@
+// Exercise the universal npm CLI with the release archive already on disk.
+// This is also the offline installation path used by marketplace-only clients.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = fileURLToPath(new URL('../../', import.meta.url));
+const archive = resolve(process.argv[2]);
+const { version } = JSON.parse(await readFile(join(repo, 'package.json'), 'utf8'));
+const target = process.platform + '-' + process.arch;
+const scratch = await mkdtemp(join(tmpdir(), 'cmem-library-install-'));
+const source = join(scratch, 'package');
+const data = join(scratch, 'data');
+const installed = join(data, 'native-library', version, target);
+const env = { ...process.env, HOME: scratch, CLAUDE_MEM_DATA_DIR: data, CLAUDE_MEM_LIBRARY_ARCHIVE: archive,
+  CLAUDE_MEM_OBSERVER_ENABLED: 'false', CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false', NODE_PATH: '', DO_NOT_TRACK: '1' };
+
+async function run(command, args, options = {}) {
+  const child = spawn(command, args, { env, cwd: scratch, stdio: 'inherit', ...options });
+  return new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+}
+
+try {
+  const npmCli = process.env.npm_execpath;
+  const cmd = npmCli ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  assert.equal(await run(cmd, [...(npmCli ? [npmCli] : []), 'pack', '--silent', '--ignore-scripts', '--pack-destination', scratch],
+    { cwd: repo, shell: !npmCli && process.platform === 'win32' }), 0);
+  assert.equal(await run('tar', ['-xzf', join(scratch, `claude-mem-${version}.tgz`), '-C', scratch]), 0);
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of createReadStream(archive)) { size += chunk.length; hash.update(chunk); }
+  const manifest = join(source, 'plugin/library-distributions.json');
+  const catalog = sha256 => JSON.stringify({ version, targets: { [target]: { size, sha256 } } });
+  const cli = [join(source, 'dist/npx-cli/index.js'), 'install', '--library-converters'];
+  await writeFile(manifest, catalog('0'.repeat(64)));
+  assert.notEqual(await run(process.execPath, cli), 0, 'refuse a corrupt release even if tools exist on PATH');
+  await assert.rejects(access(installed), 'partial files must not be visible');
+  await writeFile(manifest, catalog(hash.digest('hex')));
+  const bin = join(scratch, 'empty-path');
+  await mkdir(bin);
+  const installedEnv = { ...env, PATH: bin };
+  assert.equal(await run(process.execPath, cli, { env: installedEnv }), 0);
+  assert.equal(await run(process.execPath, cli, {
+    env: { ...installedEnv, CLAUDE_MEM_LIBRARY_ARCHIVE: join(scratch, 'absent.tgz') },
+  }), 0, 'a repeated installation must work offline without the archive');
+
+  // The installed universal producer and marketplace copies resolve this
+  // versioned directory outside their own package, even with no host tools.
+  const check = join(scratch, 'verify.cjs');
+  await writeFile(check, `const fs = require('node:fs');
+    const { convertLibraryOutput } = require(process.argv[2]);
+    (async () => {
+      for (const [name, recipe] of [['report.pdf','library-qpdf-v1'],['page.tiff','library-image-sequence-v1']]) {
+        const result = await convertLibraryOutput(fs.readFileSync(require('node:path').join(process.argv[3], name)), name);
+        require('node:assert/strict').equal(result.recipe, recipe);
+      }
+    })().catch(e => { console.error(e); process.exitCode = 1; });`);
+  assert.equal(await run(process.execPath, [check, join(source, 'plugin/scripts/library-producer.cjs'),
+    join(repo, 'tests/media/fixtures/library')], { env: { ...env, PATH: bin } }), 0);
+  const reader = process.platform === 'win32' ? join(installed, 'poppler/bin/pdftotext.exe') : join(installed, 'bin/pdftotext');
+  const extracted = join(scratch, 'report.txt');
+  assert.equal(await run(reader, ['-layout', join(repo, 'tests/media/fixtures/library/report.pdf'), extracted], {
+    env: { ...env, PATH: bin },
+  }), 0);
+  const pages = (await readFile(extracted, 'utf8')).split('\f').map(page => page.trim()).filter(Boolean);
+  assert.deepEqual(pages, ['Searchable request', 'Acceptance evidence']);
+  console.log('Verified universal CLI checksum refusal, offline install, native PDF/TIFF conversion and Poppler text extraction.');
+} finally { await rm(scratch, { recursive: true, force: true }); }

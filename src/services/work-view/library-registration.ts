@@ -12,6 +12,8 @@ import { isFeedAssetTitle, isFeedEvidenceRef } from './work-feed-schema.js';
 import { getLegacyLibraryRecord } from './legacy-library.js';
 import { publishSharedRecords } from './shared-record-store.mjs';
 import { stableEvidenceRef, isSharedProjectionValue } from './shared-projection.mjs';
+import { trustedLiveOwnerPrompt } from './live-feed-owner-prompt.js';
+import { requestTextHash } from './delivery-criteria.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
 export interface LibraryPolicy {
@@ -40,6 +42,14 @@ function admitted(store: SessionStore, payload: LibraryOutputsPayload, file: Lib
   const prompt = store.db.query<{id:number; project:string},[number,number]>(`
     SELECT p.id,s.project FROM user_prompts p JOIN sdk_sessions s ON s.id=p.session_db_id
     WHERE p.session_db_id=? AND p.prompt_number=? AND length(trim(p.prompt_text))>0`).get(sessionId,number);
+  if (payload.requestStartedAtEpoch !== undefined) {
+    const at = payload.requestStartedAtEpoch;
+    const matches = store.db.query<{id:number},[number,number]>(
+      'SELECT id FROM user_prompts WHERE session_db_id=? AND created_at_epoch=? LIMIT 2').all(sessionId,at);
+    if (matches.length !== 1 || matches[0].id !== prompt?.id ||
+        store.db.query('SELECT 1 FROM private_prompt_turns WHERE session_db_id=? AND created_at_epoch=?').get(sessionId,at)) return null;
+  }
+  if (payload.requestNativeId && (!prompt || !store.db.query('SELECT 1 FROM user_prompts WHERE id=? AND native_prompt_id=?').get(prompt.id,payload.requestNativeId))) return null;
   if (!prompt) return null; // A recorded private turn has no user_prompts row.
   const reader = new WorkFeedReader(store.db,policy.principal);
   const ref = stableEvidenceRef(store.db,'prompt',prompt.id,policy.principal.deviceId);
@@ -49,8 +59,13 @@ function admitted(store: SessionStore, payload: LibraryOutputsPayload, file: Lib
 function publish(db: Database, key: string, reader: WorkFeedReader, policy: LibraryPolicy) {
   if (!policy.share) return;
   const record = getLegacyLibraryRecord(db,{...reader.options('feed-asset'),key});
-  if (record && record.writer===policy.principal.deviceId && record.value.provenance.length) publishSharedRecords(db,{deviceId:policy.principal.deviceId,
+  if (record && record.writer===policy.principal.deviceId && record.value.provenance.length) {
+    const current = reader.get('feed-asset',key);
+    if (current?.kind==='feed-asset' && current.value.inspection &&
+        current.value.representation?.id===record.value.representation?.id) record.value.inspection=current.value.inspection;
+    publishSharedRecords(db,{deviceId:policy.principal.deviceId,
     project:'__my_work__',validateValue:isSharedProjectionValue,updates:[{kind:'feed-asset',key,value:record.value}]});
+  }
 }
 
 /** A receipt admits metadata only. A producer's availability or hash claim never
@@ -78,15 +93,20 @@ export function registerLibraryOutputs(store: SessionStore, payload: LibraryOutp
         AND source_event_id=? AND output_slot=? AND asset_version=?`).get(grant.platform,payload.contentSessionId,
           identity.sourceEventId,identity.outputSlot,identity.version)!;
       if (existing.sha256 && file.contentHash && existing.sha256 !== file.contentHash) continue;
+      const owner = (payload.requestNativeId || payload.requestStartedAtEpoch) && trustedLiveOwnerPrompt(db,grant.prompt.id);
+      const pin = owner && db.query<{sync_rev:string;native_prompt_hash:string|null},[number]>(
+        'SELECT sync_rev,native_prompt_hash FROM user_prompts WHERE id=?').get(owner.id);
+      const digest = owner ? requestTextHash(owner.text) : null;
+      const bound = pin && pin.sync_rev==='1' && (!pin.native_prompt_hash || pin.native_prompt_hash===digest);
       const manifest = file.representation ? canonicalJson(file.representation) : null;
-      db.query(`INSERT INTO library_output_details (deliverable_id,prompt_id,producer,signal,published_url,failure_code,manifest)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(deliverable_id) DO UPDATE SET
+      db.query(`INSERT INTO library_output_details (deliverable_id,prompt_id,producer,signal,published_url,failure_code,manifest,request_revision,request_hash)
+        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(deliverable_id) DO UPDATE SET
           published_url=coalesce(library_output_details.published_url,excluded.published_url),
           manifest=coalesce(library_output_details.manifest,excluded.manifest),
           failure_code=coalesce(excluded.failure_code,library_output_details.failure_code)
         WHERE library_output_details.prompt_id=excluded.prompt_id
           AND (excluded.manifest IS NULL OR library_output_details.manifest IS NULL OR library_output_details.manifest=excluded.manifest)`).run(existing.id,grant.prompt.id,payload.originDeviceId,
-          file.signal ?? null,file.publishedUrl ?? null,file.failureCode ?? null,manifest);
+          file.signal ?? null,file.publishedUrl ?? null,file.failureCode ?? null,manifest,bound ? pin.sync_rev : null,bound ? digest : null);
       const details = db.query<{prompt_id:number;stored_hash:string|null;manifest:string|null},[number]>(
         'SELECT prompt_id,stored_hash,manifest FROM library_output_details WHERE deliverable_id=?').get(existing.id)!;
       if (details.prompt_id !== grant.prompt.id || (manifest && details.manifest !== manifest)) continue;

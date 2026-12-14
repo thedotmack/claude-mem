@@ -10,7 +10,7 @@ import { WORK_STATE_WRITE_TOOL } from '../shared/work-state-tool.js';
 import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { isPublicationTool } from '../services/work-view/work-product.mjs';
 
-type NativeWorkerTarget = {host:string;port:number;url:string;script?:string;dataDir?:string;ingestToken?:string;transport?:string};
+export type NativeWorkerTarget = {host:string;port:number;url:string;script?:string;dataDir?:string;ingestToken?:string;transport?:string};
 type NativeServerTarget = {mode:'server';baseUrl:string;apiKey:string;projectId:string;dataDir:string};
 
 /** OpenClaw posts directly to its plugin-configured HTTP endpoint. An explicitly
@@ -76,20 +76,34 @@ export async function captureNativeLibraryOutput(input: NormalizedHookInput, tar
 /** One live scope per host session. Forget a call on a new prompt, even when
  * the new prompt has the same text. A result after restart has no scope. */
 export class NativeLibraryTurns {
-  private readonly calls = new Map<string, Set<string>>();
-  prompt(session: string, publicPrompt: boolean): void {
-    this.calls.delete(session);
+  private readonly turns = new Map<string, {calls: Map<string, string | null>; stamp?: number}>();
+  prompt(session: string, publicPrompt: boolean): ((stamp: number) => void) | undefined {
+    this.turns.delete(session);
     if (!publicPrompt) return;
-    if (this.calls.size >= 1000) this.calls.delete(this.calls.keys().next().value!);
-    this.calls.set(session, new Set());
+    if (this.turns.size >= 1000) this.turns.delete(this.turns.keys().next().value!);
+    const turn: {calls: Map<string, string | null>; stamp?: number} = {calls: new Map()};
+    this.turns.set(session, turn);
+    // A delayed acknowledgement can only update the turn that sent the request.
+    return stamp => { turn.stamp = stamp; };
   }
-  begin(session: string, id?: string): void {
-    const calls = this.calls.get(session);
+  requestStartedAt(session: string): number | undefined {
+    return this.turns.get(session)?.stamp;
+  }
+  begin(session: string, id?: string, tool = ''): void {
+    const calls = this.turns.get(session)?.calls;
     if (!calls || !id) return;
-    if (calls.size >= 256) calls.delete(calls.values().next().value!);
-    calls.add(id);
+    if (calls.has(id)) {
+      calls.set(id, null);
+      return;
+    }
+    if (calls.size >= 256) calls.delete(calls.keys().next().value!);
+    calls.set(id, tool);
   }
-  complete(session: string, id?: string): boolean {
-    return !!id && this.calls.get(session)?.delete(id) === true;
+  complete(session: string, id?: string, tool = ''): boolean {
+    const calls = this.turns.get(session)?.calls;
+    if (!calls || !id) return false;
+    const matched = calls.get(id) === tool;
+    calls.delete(id);
+    return matched;
   }
 }

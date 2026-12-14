@@ -22,6 +22,9 @@ export interface NormalizedHookInput {
   lastAssistantMessage?: string;
   reason?: string;
   turnId?: string;
+  /** Confirmed source-time boundary of the public prompt that owns a Library output. */
+  requestStartedAtEpoch?: number;
+  requestNativeId?: string;
   /** Codex only; the Claude Code adapter deliberately leaves it unset (see claude-code.ts). */
   stopHookActive?: boolean;
   permissionMode?: string;

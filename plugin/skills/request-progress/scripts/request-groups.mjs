@@ -3508,7 +3508,7 @@ function findMarkerProjectRoot(dir) {
     if (parent === current) {
       return null;
     }
-    if (PROJECT_ROOT_MARKERS.some((marker) => existsSync10(path2.join(current, marker)))) {
+    if (PROJECT_ROOT_MARKERS.some((marker2) => existsSync10(path2.join(current, marker2)))) {
       return current;
     }
     current = parent;
@@ -6507,10 +6507,10 @@ function storyPieces(narrative) {
   const pieces = [""];
   let fence = null;
   for (const line of (typeof narrative === "string" ? narrative : "").split(/(?<=\n)/)) {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r?\n$/, ""));
+    const marker2 = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r?\n$/, ""));
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = null;
-    } else if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) fence = marker[1];
+      if (marker2 && marker2[1][0] === fence[0] && marker2[1].length >= fence.length && !marker2[2].trim()) fence = null;
+    } else if (marker2 && !(marker2[1][0] === "`" && marker2[2].includes("`"))) fence = marker2[1];
     else if (line.startsWith("## ")) pieces.push("");
     pieces[pieces.length - 1] += line;
   }
@@ -7657,7 +7657,7 @@ import { existsSync as existsSync13 } from "node:fs";
 init_request_groups();
 import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
-import { createHash as createHash10, randomUUID as randomUUID3 } from "node:crypto";
+import { createHash as createHash11, randomUUID as randomUUID3 } from "node:crypto";
 
 // src/services/work-view/agent-view.mjs
 init_request_projection();
@@ -8475,7 +8475,7 @@ function isSharedReviewValue(kind, key, value, deleted = false) {
 }
 
 // src/shared/review-stack.ts
-var REVIEW_STACK_VERDICTS = ["seen", "skip"];
+var REVIEW_STACK_VERDICTS = ["seen", "skip", "approve"];
 var REVIEW_STACK_ACTIONS = [
   ...REVIEW_STACK_VERDICTS,
   "undo",
@@ -28294,9 +28294,10 @@ var event = external_exports.strictObject({
   fingerprint: digest2,
   createdAt: time3,
   order: safeInt.min(1),
+  reviewerId: external_exports.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/).optional(),
   parts: safeInt.max(511),
   focusId: focusId.optional()
-}).refine((e) => e.parts === 0 && e.focusId === void 0 || e.input.action === "seen-group");
+}).refine((e) => e.input.action === "approve" === !!e.reviewerId).refine((e) => e.parts === 0 && e.focusId === void 0 || e.input.action === "seen-group");
 var members2 = external_exports.array(external_exports.strictObject({ cardId: asset, previous: uuid3.nullable() })).min(1).max(GROUP_CHUNK);
 var receipt = external_exports.strictObject({ fingerprint: digest2, added: safeInt, existing: safeInt, firstId: asset });
 var partKey = /^(weekly-[a-f0-9]{64}):[a-f0-9]{64}:(excerpt|image):([0-6])$/;
@@ -28341,6 +28342,34 @@ var LIBRARY_CAPTURE_SIGNALS = ["write", "declaration", "attachment", "publish"];
 var FEED_ASSET_TYPES = ["image", "pdf", "video", "audio", "slides", "document", "web", "text", "spreadsheet", "other"];
 var FEED_ASSET_AVAILABILITY = ["origin-only", "available", "missing", "denied", "unsupported", "failed", "unresolved"];
 var FEED_ROW_EVIDENCE_KINDS = ["observation", "summary", "prompt", "work-state"];
+
+// src/utils/tag-stripping.ts
+init_logger();
+init_redaction();
+var TAG_NAMES = [
+  "private",
+  "claude-mem-context",
+  "system_instruction",
+  "system-instruction",
+  "persisted-output",
+  "system-reminder"
+];
+var MEMORY_TAG_NAMES = new Set(TAG_NAMES);
+var PROTOCOL_ONLY_TAGS = ["task-notification"];
+var PROTOCOL_ONLY_REGEX = new RegExp(
+  `^\\s*<(${PROTOCOL_ONLY_TAGS.join("|")})\\b[^>]*>(?:(?!<\\1\\b|</\\1\\b)[\\s\\S])*</\\1>\\s*$`
+);
+var MAX_PROTOCOL_PAYLOAD_CODE_UNITS = 256 * 1024;
+
+// src/services/work-view/inspection-privacy.ts
+var marker = new RegExp("</?(?:" + TAG_NAMES.join("|") + ")(?![A-Za-z0-9_-])", "iu");
+function containsPrivateMarker(parts) {
+  const text6 = parts.join("\n");
+  return marker.test(text6.replace(/\s+/gu, "")) || marker.test(text6);
+}
+
+// src/shared/delivery-inspection.ts
+var CRITERION_RESULTS = ["met", "unmet", "inconclusive"];
 
 // src/services/work-view/work-feed-schema.ts
 init_redaction();
@@ -28404,10 +28433,11 @@ var entry = external_exports.strictObject({
   assetIds: identifiers(assetId),
   scopes,
   ownerDirections: external_exports.array(external_exports.strictObject({ source: external_exports.strictObject({ kind: external_exports.literal("prompt"), device: opaque, row: revision }), revision })).max(12).optional(),
+  deliveryFacts: external_exports.array(external_exports.strictObject({ assetId, digest: external_exports.string().regex(/^[a-f0-9]{64}$/) })).min(1).max(12).optional(),
   definitionGrants: external_exports.array(external_exports.strictObject({ id: definitionId, revision, valueHash: external_exports.string().regex(/^[A-Za-z0-9_-]{43}$/) })).max(16).refine((grants) => new Set(grants.map((g) => g.id)).size === grants.length).optional(),
-  ownerAction: external_exports.strictObject({ text: wording(480), evidence: refs(1) }).optional(),
+  ownerAction: external_exports.strictObject({ approvalBy: identity.optional(), text: wording(480), evidence: refs(1) }).optional(),
   continuation: evidence.optional()
-}).refine((v) => !v.ownerDirections || v.ownerDirections.every(({ source }) => source.device === v.originDeviceId && v.evidence.some((e) => e.kind === "prompt" && e.device === source.device && e.row === source.row))).refine((v) => v.purpose === "general" || v.scopes.instructionIds.includes(v.purpose));
+}).refine((v) => !v.ownerDirections || v.ownerDirections.every(({ source }) => source.device === v.originDeviceId && v.evidence.some((e) => e.kind === "prompt" && e.device === source.device && e.row === source.row))).refine((v) => !v.deliveryFacts || v.deliveryFacts.every((f) => v.assetIds.includes(f.assetId))).refine((v) => v.purpose === "general" || v.scopes.instructionIds.includes(v.purpose));
 var asset2 = external_exports.strictObject({
   id: assetId,
   originDeviceId: opaque,
@@ -28423,10 +28453,21 @@ var asset2 = external_exports.strictObject({
   scopes,
   contentHash: external_exports.string().regex(/^[a-f0-9]{64}$/).optional(),
   representation: external_exports.strictObject({ id: opaque, recipe: opaque }).optional(),
+  inspection: external_exports.strictObject({
+    request: external_exports.strictObject({ kind: external_exports.literal("prompt"), device: opaque, row: revision }),
+    requestRevision: revision,
+    requestHash: external_exports.string().regex(/^[a-f0-9]{64}$/),
+    assetVersion: opaque,
+    inspectedHash: external_exports.string().regex(/^[a-f0-9]{64}$/).optional(),
+    deliveredToLibrary: external_exports.boolean(),
+    findings: external_exports.array(external_exports.strictObject({ criterion: wording(240), result: external_exports.enum(CRITERION_RESULTS), evidence: wording(320) })).min(1).max(16)
+  }).optional(),
   availability: external_exports.enum(FEED_ASSET_AVAILABILITY),
   failureReason: wording(320).optional(),
   inspectionRefs: refs()
 }).refine((v) => {
+  const i = v.inspection;
+  if (i && (containsPrivateMarker(i.findings.flatMap((f) => [f.criterion, f.evidence])) || i.assetVersion !== v.version || i.request.device !== v.originDeviceId || !v.provenance.some((ref) => canonicalJson(ref) === canonicalJson(i.request)) || i.inspectedHash && i.inspectedHash !== v.representation?.id || !i.inspectedHash && (i.deliveredToLibrary || i.findings.some((f) => f.result === "met")))) return false;
   if (v.availability === "available" || v.availability === "origin-only") return v.failureReason === void 0;
   return v.representation === void 0 && (v.availability !== "failed" || v.failureReason !== void 0);
 });
@@ -29030,9 +29071,12 @@ function redactSharedValue(value) {
 }
 
 // src/services/sqlite/feed-index-schema.ts
+import { createHash as createHash10 } from "node:crypto";
 var feedBatchLists = "list_name IN ('__my_work_v1:entry','__my_work_v1:manifest','__my_work_v1:commit')";
 var batchPart = (field, prefix = "") => `CASE WHEN json_valid(${prefix}fields) THEN json_extract(${prefix}fields,'$.${field}') END`;
-var indexedKindsSql = "(" + [...WORK_FEED_KINDS, "group", "progress"].map((kind) => "'" + kind + "'").join(",") + ")";
+var indexedOtherKinds = ["group", "progress", "stack-event", "stack-group-part", "stack-card"];
+var indexedKindsSql = "(" + [...WORK_FEED_KINDS, ...indexedOtherKinds].map((kind) => "'" + kind + "'").join(",") + ")";
+var deliveryNameHash = (title) => createHash10("sha256").update(title).digest("hex");
 
 // src/services/work-view/feed-index-projector.ts
 init_shared_records();
@@ -29044,8 +29088,10 @@ function feedRequestKey(ref) {
 }
 
 // src/services/work-view/feed-index-projector.ts
-var indexedKind = (kind) => isWorkFeedKind(kind) || kind === "group" || kind === "progress";
+var indexedKind = (kind) => isWorkFeedKind(kind) || indexedOtherKinds.includes(kind);
 function rebuildHead(db, kind, key) {
+  if (kind === "stack-event" || kind === "stack-group-part") db.query("DELETE FROM work_feed_review_cards WHERE kind=? AND key=?").run(kind, key);
+  if (kind === "feed-asset") db.query("DELETE FROM work_feed_asset_turns WHERE key=?").run(key);
   if (kind === "group") db.query("DELETE FROM work_feed_group_members WHERE key=?").run(key);
   if (kind === "feed-entry") db.query("DELETE FROM work_feed_requests WHERE key=?").run(key);
   db.query("DELETE FROM work_feed_scopes WHERE kind=? AND key=?").run(kind, key);
@@ -29056,6 +29102,15 @@ function rebuildHead(db, kind, key) {
   if (!winner) return;
   const { deleted, payload } = JSON.parse(winner.fields);
   const value = JSON.parse(payload);
+  if (!deleted && (kind === "stack-event" || kind === "stack-group-part")) {
+    const refs2 = kind === "stack-event" ? [value.input.cardId ?? value.input.groupId] : value.map((m) => m.cardId);
+    const insert = db.query("INSERT OR IGNORE INTO work_feed_review_cards(kind,key,target) VALUES(?,?,?)");
+    for (const ref of refs2) if (ref) insert.run(kind, key, ref);
+  }
+  if (kind === "feed-asset" && !deleted) {
+    const insert = db.query("INSERT INTO work_feed_asset_turns(key,request,slot,event_at,name_digest) VALUES(?,?,?,?,?)");
+    for (const ref of value.provenance) if (ref.kind === "prompt") insert.run(key, feedRequestKey(ref), value.outputSlot, value.eventAt, deliveryNameHash(value.title));
+  }
   if (kind === "group" && !deleted) {
     const insert = db.query("INSERT INTO work_feed_group_members(key,conversation) VALUES(?,?)");
     for (const member of value.members) insert.run(key, member);
@@ -29634,7 +29689,7 @@ function isTransientSqliteBusy(error62) {
 }
 
 // src/services/work-view/shared-ledger-adapter.mjs
-var digest3 = (value) => createHash10("sha256").update(canonicalJson(value ?? null)).digest("hex");
+var digest3 = (value) => createHash11("sha256").update(canonicalJson(value ?? null)).digest("hex");
 var MAX_FILE_BYTES = 8 * 1024 * 1024;
 var transientFileCodes = /* @__PURE__ */ new Set(["ENOSPC", "EDQUOT", "EBUSY", "EAGAIN", "EINTR", "EMFILE", "ENFILE"]);
 function isTransientFileFailure(error62) {
@@ -29658,7 +29713,7 @@ function observedFileHash(path4) {
     return digest3(load(path4));
   } catch (error62) {
     if (!(error62 instanceof SyntaxError)) throw error62;
-    return `unparsed:${createHash10("sha256").update(readFileSync11(path4)).digest("hex")}`;
+    return `unparsed:${createHash11("sha256").update(readFileSync11(path4)).digest("hex")}`;
   }
 }
 function writeTemporary(path4, value) {

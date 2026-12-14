@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { WORK_FEED_KINDS } from '../../shared/work-feed.js';
 import type { Database } from 'bun:sqlite';
 
@@ -6,16 +7,19 @@ import type { Database } from 'bun:sqlite';
 export const feedBatchLists = "list_name IN ('__my_work_v1:entry','__my_work_v1:manifest','__my_work_v1:commit')";
 export const batchPart = (field: 'writer' | 'batch', prefix = '') =>
   `CASE WHEN json_valid(${prefix}fields) THEN json_extract(${prefix}fields,'$.${field}') END`;
-export const indexedKindsSql = '(' + [...WORK_FEED_KINDS,'group','progress'].map(kind => "'"+kind+"'").join(',') + ')';
+export const indexedOtherKinds=['group','progress','stack-event','stack-group-part','stack-card'];
+export const indexedKindsSql = '(' + [...WORK_FEED_KINDS,...indexedOtherKinds].map(kind => "'"+kind+"'").join(',') + ')';
 
 /** All tables are derived. The one-off seed reads identities, never evidence or asset bytes. */
 export function createFeedIndexSchema(db: Database): void {
-  if (db.query("SELECT count(*) FROM sqlite_master WHERE name IN ('work_feed_instruction_position','work_feed_group_members','work_feed_requests') HAVING count(*)=3").get()) return;
+  if (db.query("SELECT count(*) FROM sqlite_master WHERE name IN ('work_feed_instruction_position','work_feed_group_members','work_feed_requests','work_feed_asset_names','work_feed_review_cards') HAVING count(*)=5").get()) return;
   db.transaction(() => {
     if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_dirty'").get()) {
       installRequestIndex(db);
       installGroupMembers(db);
       installInstructionPosition(db);
+      installAssetTurns(db);
+      installReviewRefs(db);
       return;
     }
     db.exec(`
@@ -34,7 +38,23 @@ export function createFeedIndexSchema(db: Database): void {
         PRIMARY KEY(kind,key,dimension,scope)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS work_feed_by_scope ON work_feed_scopes(kind,dimension,scope,key);
     `);
-    const mark = (row: 'NEW' | 'OLD') => `INSERT OR IGNORE INTO work_feed_dirty(writer,batch)
+    installRequestIndex(db);
+    installGroupMembers(db);
+    installInstructionPosition(db);
+    installAssetTurns(db);
+    installReviewRefs(db);
+  }).immediate();
+}
+
+function installReviewRefs(db:Database):void {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_review_cards'").get()) return;
+  const upgrading=!!db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_insert'").get();
+  const seedKinds=upgrading ? "('stack-event','stack-group-part','stack-card')" : indexedKindsSql;
+  db.exec(`CREATE TABLE work_feed_review_cards(kind TEXT NOT NULL,key TEXT NOT NULL,target TEXT NOT NULL,
+    PRIMARY KEY(kind,key,target)) WITHOUT ROWID;
+    CREATE INDEX work_feed_reviews_by_target ON work_feed_review_cards(target,kind,key);
+    DROP TRIGGER IF EXISTS work_feed_insert; DROP TRIGGER IF EXISTS work_feed_delete; DROP TRIGGER IF EXISTS work_feed_replace;`);
+  const mark = (row: 'NEW' | 'OLD') => `INSERT OR IGNORE INTO work_feed_dirty(writer,batch)
       SELECT ${batchPart('writer',row+'.')},${batchPart('batch',row+'.')}
       WHERE ${row}.${feedBatchLists} AND typeof(${batchPart('writer',row+'.')})='text' AND typeof(${batchPart('batch',row+'.')})='text'
       AND (EXISTS (SELECT 1 FROM work_state_entries WHERE ${feedBatchLists}
@@ -42,18 +62,14 @@ export function createFeedIndexSchema(db: Database): void {
           AND list_name='__my_work_v1:entry' AND json_extract(fields,'$.kind') IN ${indexedKindsSql})
         OR EXISTS (SELECT 1 FROM work_feed_candidates WHERE writer=${batchPart('writer',row+'.')} AND batch=${batchPart('batch',row+'.')}))
       ON CONFLICT DO NOTHING;`;
-    db.exec(`CREATE TRIGGER IF NOT EXISTS work_feed_insert AFTER INSERT ON work_state_entries BEGIN ${mark('NEW')} END;
+  db.exec(`CREATE TRIGGER IF NOT EXISTS work_feed_insert AFTER INSERT ON work_state_entries BEGIN ${mark('NEW')} END;
       CREATE TRIGGER IF NOT EXISTS work_feed_delete AFTER DELETE ON work_state_entries BEGIN ${mark('OLD')} END;
       CREATE TRIGGER IF NOT EXISTS work_feed_replace AFTER UPDATE OF fields,list_name,origin_device_id,origin_local_id,sync_rev ON work_state_entries BEGIN ${mark('OLD')} ${mark('NEW')} END;
       INSERT OR IGNORE INTO work_feed_dirty(writer,batch)
         SELECT ${batchPart('writer')},${batchPart('batch')} FROM work_state_entries
         WHERE list_name='__my_work_v1:entry' AND json_valid(fields)
-        AND json_extract(fields,'$.kind') IN ${indexedKindsSql}
+        AND json_extract(fields,'$.kind') IN ${seedKinds}
         AND typeof(${batchPart('writer')})='text' AND typeof(${batchPart('batch')})='text';`);
-    installRequestIndex(db);
-    installGroupMembers(db);
-    installInstructionPosition(db);
-  }).immediate();
 }
 
 function installRequestIndex(db: Database): void {
@@ -93,4 +109,28 @@ function installInstructionPosition(db:Database):void {
   db.exec(`ALTER TABLE work_feed_spent_causes ADD COLUMN scope_digest TEXT;
     ALTER TABLE work_feed_spent_causes ADD COLUMN last_definition TEXT;
     CREATE UNIQUE INDEX work_feed_instruction_position ON work_feed_spent_causes(scope_digest) WHERE scope_digest IS NOT NULL`);
+}
+
+export const deliveryNameHash = (title:string) => createHash('sha256').update(title).digest('hex');
+
+export function hasNewerDelivery(db:Database, request:string, asset:{id:string;outputSlot:string;title:string;eventAt:number}):boolean {
+  return !!db.query(`SELECT 1 FROM work_feed_asset_turns WHERE request=? AND (slot=? OR name_digest=?) AND event_at>=? AND key<>? LIMIT 1`)
+    .get(request,asset.outputSlot,deliveryNameHash(asset.title),asset.eventAt,asset.id);
+}
+
+function installAssetTurns(db:Database):void {
+  if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_asset_names'").get()) return;
+  db.exec(`CREATE TABLE IF NOT EXISTS work_feed_asset_turns(key TEXT NOT NULL,request TEXT NOT NULL,slot TEXT NOT NULL,event_at INTEGER NOT NULL,
+    PRIMARY KEY(key,request)) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS work_feed_slot_versions ON work_feed_asset_turns(request,slot,event_at DESC);
+    ALTER TABLE work_feed_asset_turns ADD COLUMN name_digest TEXT;
+    CREATE INDEX work_feed_asset_names ON work_feed_asset_turns(request,name_digest,event_at DESC);`);
+  const rows=db.prepare<{key:string;request:string;slot:string;event_at:number;title:string},[]>(`
+    SELECT h.key,m.value AS request,json_extract(e.fields,'$.payload')->>'$.outputSlot' AS slot,h.event_at,
+      json_extract(e.fields,'$.payload')->>'$.title' AS title FROM work_feed_heads h JOIN work_state_entries e ON h.source_id=e.id,
+      json_each(json_extract(e.fields,'$.payload'),'$.provenance') m
+      WHERE h.kind='feed-asset' AND h.deleted=0 AND json_extract(m.value,'$.kind')='prompt'`);
+  const insert=db.query('INSERT OR REPLACE INTO work_feed_asset_turns(key,request,slot,event_at,name_digest) VALUES(?,?,?,?,?)');
+  try { for (const r of rows.iterate()) insert.run(r.key,r.request,r.slot,r.event_at,deliveryNameHash(r.title)); }
+  finally { rows.finalize(); }
 }

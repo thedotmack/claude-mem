@@ -145,20 +145,26 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       const contentSessionId = 'workbook-session';
       const turn = (turnStartedAtEpoch: number, prompt: string) =>
         authedFetch('/v1/sessions/start', {method:'POST', body:JSON.stringify({
-          projectId, externalSessionId:contentSessionId, contentSessionId, platformSource:'codex', agentId:'worker', turnStartedAtEpoch, metadata:{prompt},
+          projectId, externalSessionId:contentSessionId, contentSessionId, platformSource:'codex', agentId:'worker', turnStartedAtEpoch, bindLibraryRequest:true, metadata:{prompt},
         })});
-      expect((await turn(100,'')).status).toBe(201);
-      expect((await turn(1200,'Produce a budget')).status).toBe(200);
+      const hidden = await turn(100,'');
+      expect(hidden.status).toBe(201);
+      expect(await hidden.json()).not.toHaveProperty('requestStartedAtEpoch');
+      const confirmed = await turn(1200,'Produce a budget');
+      expect(confirmed.status).toBe(200);
+      expect(await confirmed.json()).toHaveProperty('requestStartedAtEpoch',1200);
+      expect(await (await turn(90,'Out of order')).json()).not.toHaveProperty('requestStartedAtEpoch');
       const source = Buffer.from('Department,Budget\nOps,25\n');
       const converted = await convertLibraryOutput(source, 'budget.csv');
       const file = {name:'budget.csv',assetType:'spreadsheet',sourceEventId:'write-1',outputSlot:'output-1',
         version:converted.sourceSha256,contentHash:converted.sourceSha256,occurredAtEpoch:1234,declared:false,
         availability:'origin-only',representation:{sha256:converted.sha256,bytes:converted.bytes.length,
           extension:converted.extension,mimeType:converted.mimeType,recipe:converted.recipe}};
-      const payload = {originDeviceId:'origin',platformSource:'codex',agentId:'subagent',contentSessionId,files:[file]};
+      const payload = {originDeviceId:'origin',platformSource:'codex',agentId:'subagent',contentSessionId,requestStartedAtEpoch:1200,files:[file]};
       const base = '/v1/library/outputs';
       const send = (path: string, data: unknown) => authedFetch(base + path, {method:'POST',body:JSON.stringify({projectId,payload:data})});
       expect((await send('',{...payload,files:[{...file,occurredAtEpoch:110}]})).status).toBe(404);
+      expect((await send('',{...payload,requestStartedAtEpoch:100})).status).toBe(404);
       const post = await send('',payload);
       expect(post.status).toBe(200);
       const id = (await post.json()).items[0].id;
@@ -183,7 +189,9 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       const served = await authedFetch(content);
       expect(served.headers.get('content-disposition')).toContain('attachment');
       expect(Buffer.from(await served.arrayBuffer())).toEqual(converted.bytes);
-      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items).toMatchObject([{id,availability:'available',agentId:'subagent'}]);
+      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items).toMatchObject([
+        {id,availability:'available',agentId:'subagent',requestStartedAtEpoch:1200},
+      ]);
       // Even a byte-identical second occurrence needs its own authorized upload.
       const other = {...payload,files:[{...file,sourceEventId:'write-2'}]};
       expect((await (await send('/prepare',other)).json()).upload).toBe(true);
@@ -197,15 +205,24 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       await turn(1240, '');
       expect((await send('',{...payload,files:[{...file,sourceEventId:'private',occurredAtEpoch:1243}]})).status).toBe(404);
       await turn(1400, 'Another public request');
-      const paged = {...payload,files:[{...file,sourceEventId:'paged',occurredAtEpoch:1430}]};
+      const paged = {...payload,requestStartedAtEpoch:1400,files:[{...file,sourceEventId:'paged',occurredAtEpoch:1430}]};
+      expect((await send('',{...paged,requestStartedAtEpoch:1200})).status).toBe(404);
       const newest = (await (await send('',paged)).json()).items[0].id;
       await send('',{...paged,files:[{...paged.files[0],occurredAtEpoch:1500}]});
       const first = await (await authedFetch(base+'?projectId='+projectId+'&limit=1')).json();
       expect(first.items[0]).toMatchObject({id:newest,occurredAtEpoch:1430});
       const next = await (await authedFetch(base+'?projectId='+projectId+'&limit=1&beforeAt='+first.nextCursor.at+'&beforeId='+first.nextCursor.id)).json();
       expect(next.items[0].id).not.toBe(newest);
-      await turn(1420, '');
+      // A late public turn also invalidates the old binding.
+      await turn(1420, 'Separate task');
       expect((await authedFetch(base+'/'+newest+'?projectId='+projectId)).status).toBe(404);
+      const latest = {...paged,requestStartedAtEpoch:1420,files:[{...paged.files[0],sourceEventId:'bound'}]};
+      const bound = (await (await send('',latest)).json()).items[0].id;
+      await turn(1420, 'Separate task');
+      expect((await authedFetch(base+'/'+bound+'?projectId='+projectId)).status).toBe(200);
+      expect(await (await turn(1420, 'Conflicting task at the same instant')).json()).not.toHaveProperty('requestStartedAtEpoch');
+      expect((await authedFetch(base+'/'+bound+'?projectId='+projectId)).status).toBe(404);
+      expect((await send('',latest)).status).toBe(404);
       expect((await authedFetch('/v1/projects/'+projectId+'/memory',{method:'DELETE'})).status).toBe(200);
       await turn(Date.now()+1,'Recreated session');
       expect((await send('',payload)).status).toBe(404);

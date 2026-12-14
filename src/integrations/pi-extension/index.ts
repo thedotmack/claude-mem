@@ -85,6 +85,7 @@ interface Session {
   pendingToolHints: Map<string, ValidationIssue[]>;
   capturedToolResults: Set<string>;
   libraryCalls: Map<string, string>;
+  requestStartedAtEpoch?: number;
   rules?: RuleQuery;
 }
 
@@ -323,6 +324,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         if (session.entryId !== entry.id) {
           session.rules = undefined;
           session.entryId = entry.id;
+          session.requestStartedAtEpoch = undefined;
           session.initialized = false;
           session.anchored = false;
           session.excluded = true;
@@ -343,11 +345,11 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         if (selectEntry()?.entry.id !== entry.id) return;
         const response = await worker.post('/api/sessions/init', {
           contentSessionId: session.id, cwd: session.cwd, prompt, platformSource: 'pi', nativePromptId: entry.id,
-          telemetryPromptEpochMs: entry.message!.timestamp,
+          telemetryPromptEpochMs: entry.message!.timestamp, eventOccurredAtEpochMs: entry.message!.timestamp, bindLibraryRequest: true,
         });
         const result = await response.json() as {
           skipped?: boolean; reason?: string; sessionDbId?: number;
-          nativePromptId?: string; nativePromptCurrent?: boolean;
+          nativePromptId?: string; nativePromptCurrent?: boolean; requestStartedAtEpoch?: number;
         };
         if (selectEntry()?.entry.id !== entry.id) return;
         if (result.skipped === true && result.reason !== 'duplicate') {
@@ -362,6 +364,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         session.initialized = true;
         // Older branch retries must not attach tools to a newer worker turn.
         session.anchored = result.nativePromptCurrent === true;
+        session.requestStartedAtEpoch = result.requestStartedAtEpoch === entry.message!.timestamp ? result.requestStartedAtEpoch : undefined;
         session.excluded = !session.anchored;
         session.needsSummary = session.anchored;
         if (capability.dynamicRules === 1 && session.anchored) {
@@ -412,7 +415,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
   });
 
   const activeLibraryEntry = (session: Session, ctx: PiContext): string | undefined => {
-    if (!session.entryId || !session.anchored || session.excluded || !ownsCapture(session,ctx)) return;
+    if (!session.entryId || !session.requestStartedAtEpoch || !session.anchored || session.excluded || !ownsCapture(session,ctx)) return;
     try {
       const user = [...(ctx.sessionManager.getBranch?.() ?? [])].reverse().find(entry => entry.type === 'message' && entry.message?.role === 'user');
       if (user?.id === session.entryId && stripMemoryTags(extractTextContent(user.message?.content)).trim()) return session.entryId;
@@ -462,7 +465,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         telemetryToolEpochMs,
       });
       const capture = !event.isError && turnId && activeLibraryEntry(session, ctx) === turnId
-        ? captureNativeLibraryOutput({sessionId: session.id, cwd: session.cwd, platform: 'pi', turnId,
+        ? captureNativeLibraryOutput({sessionId: session.id, cwd: session.cwd, platform: 'pi', turnId, requestStartedAtEpoch: session.requestStartedAtEpoch,
           toolName, nativeToolName: event.toolName, toolInput, toolResponse: event.content,
           toolUseId: toolCallId, eventOccurredAtEpochMs: telemetryToolEpochMs}) : undefined;
       await Promise.all([observation, capture]);

@@ -21,12 +21,12 @@ export function safePackageName(name: string): boolean {
 }
 
 /** Inspect without extracting. Check declared and actual expansion, file types, names and CRC of every part. */
-export async function readLibraryZip(bytes: Buffer): Promise<Map<string, Buffer>> {
+export async function readLibraryZip(bytes: Buffer, maxExpanded = MAX_PACKAGE_SIZE): Promise<Map<string, Buffer>> {
   const zip = await fromBufferPromise(bytes, { strictFileNames: true, validateEntrySizes: true });
   try {
     if (zip.entryCount > MAX_ENTRIES) throw new MediaError('source_too_large');
     const files = new Map<string, Buffer>();
-    let remaining = MAX_PACKAGE_SIZE;
+    let remaining = Math.min(maxExpanded, MAX_PACKAGE_SIZE);
     for await (const entry of zip.eachEntry()) {
       const kind = (entry.externalFileAttributes >>> 16) & 0xf000;
       if (entry.isEncrypted() || (kind && kind !== 0x8000 && kind !== 0x4000)) throw new MediaError('unsupported_source');

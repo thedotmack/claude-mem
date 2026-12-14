@@ -1,3 +1,4 @@
+import { libraryPromptCoversEvent } from './library-prompt-grant.js';
 import type { Database } from 'bun:sqlite';
 import { FEED_ROW_EVIDENCE_KINDS, type FeedEvidenceRef } from '../../shared/work-feed.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
@@ -5,6 +6,9 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { syncablePromptSql, workspaceAccountSql } from '../prompt-import/transcript-origin.mjs';
 import { readEvidence } from './agent-view.mjs';
 import { getFeedRecord, getIndexedEvidenceHead, getPinnedEvidence, type FeedIndexKind, type FeedIndexOptions, type FeedIndexRecord } from './feed-index.js';
+import { deliveryReviewer } from './delivery-review-card.js';
+import { hasNewerDelivery } from '../sqlite/feed-index-schema.js';
+import { inspectionDigest, requestTextHash } from './delivery-criteria.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { getLegacyLibraryRecord, canReadLegacyLibrarySource, type LibrarySource } from './legacy-library.js';
 import { MY_RULES_LIST } from './my-rules.mjs';
@@ -101,6 +105,28 @@ export class WorkFeedReader {
     if (this.checking.has(id) || this.checking.size >= 32) return false;
     this.checking.add(id);
     try {
+      if (record.kind==='feed-asset' && record.value.inspection) {
+        const fact=record.value.inspection;
+        const prompt=resolveEvidenceRef(this.db,fact.request,this.principal.deviceId);
+        const row=prompt && this.db.query<{sync_rev:string;prompt_text:string},[number]>(
+          'SELECT sync_rev,prompt_text FROM user_prompts WHERE id=?').get(prompt);
+        // Keep the captured file visible. Wording from an old ask cannot travel
+        // with the new revision, even when a remote changes a prompt in place.
+        if (!row || row.sync_rev!==fact.requestRevision || requestTextHash(row.prompt_text)!==fact.requestHash) delete record.value.inspection;
+      }
+      if (record.kind==='feed-entry' && record.value.deliveryFacts?.some(f=>{
+        const asset=this.get('feed-asset',f.assetId);
+        if (asset?.kind!=='feed-asset' || !asset.value.inspection || inspectionDigest(asset.value.inspection)!==f.digest) return true;
+        return hasNewerDelivery(this.db,canonicalJson(asset.value.inspection.request),asset.value);
+      })) return false;
+      if (record.kind==='feed-entry' && record.value.deliveryFacts && record.value.ownerAction?.approvalBy) {
+        const action=record.value.ownerAction;
+        const target=action.evidence.find(ref=>ref.kind==='asset');
+        const asset=target && this.get('feed-asset',target.key);
+        if (asset?.kind==='feed-asset' && asset.value.inspection) {
+          if (deliveryReviewer(this.db,asset.value)===action.approvalBy) delete record.value.ownerAction;
+        }
+      }
       if (!currentDisclosure(record.value) || record.value.scopes.projectIds.some(p => this.excluded(p))) return false;
       if (record.kind === 'feed-asset' && !this.assetSourceAllowed(record)) return false;
       if (record.kind === 'feed-entry' && record.value.definitionGrants?.some(grant => {
@@ -121,6 +147,12 @@ export class WorkFeedReader {
     // enrich that occurrence, but it cannot override a denied local linkage.
     if (!db.query("SELECT 1 FROM work_feed_heads WHERE kind='feed-asset' AND key=?").get(record.key)) return true;
     if (!db.query('SELECT 1 FROM library_source_refs WHERE asset_id=?').get(record.key)) {
+      if (record.value.producerId) {
+        const [prompt] = record.value.provenance;
+        if (prompt?.kind !== 'prompt') return false;
+        const id = resolveEvidenceRef(db,prompt,this.principal.deviceId);
+        return id !== null && libraryPromptCoversEvent(db,id,record.value.eventAt);
+      }
       return record.value.provenance.length > 0;
     }
     return !!getLegacyLibraryRecord(db,{...this.options('feed-asset'),key:record.key,

@@ -1,3 +1,4 @@
+import { libraryRuntimeDirectory } from './library-native-tools.js';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -98,6 +99,10 @@ export const LOCAL_MAX_SOURCE_BYTES = 96 * 1024 * 1024;
 declare const __CMEM_MEDIA_STANDALONE__: boolean;
 async function loadDecoder(): Promise<Decoder> {
   try {
+    const runtime = libraryRuntimeDirectory();
+    if (runtime) {
+      return createRequire(join(runtime, 'package.json'))(join(runtime, 'node_modules', 'sharp')) as Decoder;
+    }
     // A compiled worker resolves its native sidecar next to the executable,
     // independent of the current working directory or builder checkout.
     // https://bun.sh/docs/bundler#external

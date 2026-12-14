@@ -1,3 +1,4 @@
+import { withdrawLibraryAtBoundary, withdrawStaleLibraryHeads } from '../work-view/library-prompt-grant.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { Database, type SQLQueryBindings, type Statement } from 'bun:sqlite';
 import { createHash, randomUUID } from 'crypto';
@@ -416,6 +417,7 @@ export class SessionStore {
       DELETE FROM deliverables WHERE platform_source=OLD.platform_source AND content_session_id=OLD.content_session_id
         AND id IN (SELECT deliverable_id FROM library_output_details);
     END;`);
+    withdrawStaleLibraryHeads(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
   }
@@ -3779,6 +3781,7 @@ export class SessionStore {
     this.localSyncDeviceId = deviceId;
     if (deviceId) this.db.query('UPDATE library_local_identity SET device_id=? WHERE singleton=1 AND device_id<>?').run(deviceId,deviceId);
     indexLibraryReferences(this.db, deviceId);
+    withdrawStaleLibraryHeads(this.db);
   }
 
   getLocalSyncDeviceId(): string {
@@ -4196,6 +4199,7 @@ export class SessionStore {
       const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
       this.db.prepare('INSERT OR IGNORE INTO private_prompt_turns(session_db_id, prompt_number, created_at_epoch) VALUES (?, ?, ?)')
         .run(sessionDbId, promptNumber, at);
+      withdrawLibraryAtBoundary(this.db,sessionDbId,at);
       const row = this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as n FROM private_prompt_turns WHERE session_db_id = ?')
         .get(sessionDbId) as { n: number };
       return row.n;
@@ -4456,8 +4460,12 @@ export class SessionStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null, Number(liveOwnerInput));
-    const id = Number(result.lastInsertRowid);
+    const id = this.db.transaction(() => {
+      const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null, Number(liveOwnerInput));
+      const id = Number(result.lastInsertRowid);
+      withdrawLibraryAtBoundary(this.db,resolvedSessionDbId,nowEpoch,id);
+      return id;
+    }).immediate();
     this.promptCommitted('saveUserPrompt', resolvedSessionDbId, id);
     return id;
   }
@@ -6057,18 +6065,21 @@ export class SessionStore {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(
-      sessionDbId,
-      prompt.content_session_id,
-      prompt.prompt_number,
-      coerceBindValue(prompt.prompt_text),
-      prompt.created_at,
-      prompt.created_at_epoch,
-      prompt.native_prompt_id ?? null,
-      prompt.native_prompt_hash ?? null
-    );
-
-    const id = Number(result.lastInsertRowid);
+    const id = this.db.transaction(() => {
+      const result = stmt.run(
+        sessionDbId,
+        prompt.content_session_id,
+        prompt.prompt_number,
+        coerceBindValue(prompt.prompt_text),
+        prompt.created_at,
+        prompt.created_at_epoch,
+        prompt.native_prompt_id ?? null,
+        prompt.native_prompt_hash ?? null
+      );
+      const id = Number(result.lastInsertRowid);
+      withdrawLibraryAtBoundary(this.db,sessionDbId,prompt.created_at_epoch,id);
+      return id;
+    }).immediate();
     this.promptCommitted('importUserPrompt', sessionDbId, id);
     return { imported: true, id };
   }

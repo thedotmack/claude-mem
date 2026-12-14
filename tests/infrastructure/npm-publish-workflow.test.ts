@@ -3,16 +3,17 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 type Step = { name?: string; uses?: string; run?: string; with?: Record<string, unknown> };
-type Job = { needs?: string | string[]; steps: Step[]; permissions?: Record<string, string> };
+type Job = { uses?: string; needs?: string | string[]; steps: Step[]; permissions?: Record<string, string> };
 const workflow = Bun.YAML.parse(readFileSync(new URL('../../.github/workflows/npm-publish.yml', import.meta.url), 'utf8')) as {
   on: Record<string, unknown>; jobs: Record<string, Job>;
 };
 const attach = workflow.jobs['attach-messages'];
 const attachment = attach.steps.find(step => step.name?.startsWith('Attach the Mac app'))!.run!;
 const notesCommand = workflow.jobs['release-notes'].steps.find(step => step.name?.startsWith('Prepare notes'))!.run!;
-const scriptPath = new URL('../../scripts/github-tagged-release.mjs', import.meta.url).pathname;
+const scriptPath = fileURLToPath(new URL('../../scripts/github-tagged-release.mjs', import.meta.url));
 const sha = 'a'.repeat(40);
 // The workflow pins its actions to the commits their v4 tags named (#7031).
 const DOWNLOAD_ARTIFACT_V4 = 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093';
@@ -99,21 +100,54 @@ function fixture(tag = 'v17.0.0') {
   return { root, write, read, run, prepare, notes };
 }
 
-test('both publication triggers require the publicly verified Mac asset and an isolated write job', () => {
+test('both publication triggers require the verified Mac app, native distributions and an isolated write job', () => {
   expect(workflow.on).toHaveProperty('push');
   expect(workflow.on).toHaveProperty('workflow_dispatch');
   expect(workflow.jobs.publish.needs).toBe('attach-messages');
-  expect(attach.needs).toEqual(['messages', 'release-notes']);
+  expect(attach.needs).toEqual(['messages', 'release-notes', 'library-distributions']);
+  expect(workflow.jobs['library-distributions'].uses).toBe('./.github/workflows/media-runtime.yml');
+  expect(workflow.jobs['library-distributions'].permissions).toEqual({ contents: 'read' });
   expect(attach.permissions).toEqual({ contents: 'write' });
   expect(attach.steps.filter(step => step.uses).map(step => step.uses)).toEqual([
-    DOWNLOAD_ARTIFACT_V4, DOWNLOAD_ARTIFACT_V4,
+    DOWNLOAD_ARTIFACT_V4, DOWNLOAD_ARTIFACT_V4, DOWNLOAD_ARTIFACT_V4,
   ]);
+  expect(attach.steps.find(step => step.with?.pattern === 'library-distribution-*')?.with?.path).toBe('library-artifacts');
+  const publishSteps = workflow.jobs.publish.steps;
+  const pin = publishSteps.findIndex(step => step.run?.includes('library-release-manifest.mjs'));
+  expect(pin).toBeGreaterThan(-1);
+  expect(pin).toBeLessThan(publishSteps.findIndex(step => step.name === 'Publish'));
   expect(workflow.jobs['release-notes'].permissions).toEqual({ contents: 'read' });
   expect(workflow.jobs['release-notes'].steps[0].with?.ref).toBe('${{ github.sha }}');
   expect(workflow.jobs['release-notes'].steps.find(step => step.uses === UPLOAD_ARTIFACT_V4)?.with?.overwrite).toBe(true);
   const publishScript = workflow.jobs.publish.steps.find(step => step.name === 'Publish')!.run!;
   expect(publishScript).toContain('github-tagged-release.mjs publication-state');
   expect(publishScript).not.toContain('GITHUB_EVENT_NAME');
+});
+
+test('the universal npm package pins every published target to its tagged commit, size and digest', () => {
+  const f = fixture();
+  mkdirSync(join(f.root, 'plugin'));
+  f.write('package.json', '{"version":"17.0.0"}');
+  const script = fileURLToPath(new URL('../../scripts/media/library-release-manifest.mjs', import.meta.url));
+  const targets = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-x64'];
+  const assets = targets.map(target => ({
+    name: `claude-mem-17.0.0-${target}.tgz`, label: `Library producer ${target} (${sha})`,
+    state: 'uploaded', digest: 'sha256:' + '1'.repeat(64), size: 12345,
+  }));
+  const generate = (entries: typeof assets) => {
+    f.write('release.json', JSON.stringify({ tag_name: 'v17.0.0', assets: entries }));
+    return spawnSync(process.execPath, [script, 'release.json'], {
+      cwd: f.root, env: { ...process.env, GITHUB_SHA: sha }, encoding: 'utf8',
+    }).status;
+  };
+  expect(generate(assets.slice(1))).not.toBe(0);
+  expect(generate([{ ...assets[0], label: 'another commit' }, ...assets.slice(1)])).not.toBe(0);
+  expect(generate([{ ...assets[0], digest: '' }, ...assets.slice(1)])).not.toBe(0);
+  expect(existsSync(join(f.root, 'plugin/library-distributions.json'))).toBe(false);
+  expect(generate(assets)).toBe(0);
+  const manifest = JSON.parse(f.read('plugin/library-distributions.json'));
+  expect(Object.keys(manifest.targets).sort()).toEqual(targets);
+  expect(manifest.targets['win32-x64']).toEqual({ size: 12345, sha256: '1'.repeat(64) });
 });
 
 describe.skipIf(process.platform === 'win32' || !Bun.which('jq') || !Bun.which('bash'))('tagged Mac release shell', () => {

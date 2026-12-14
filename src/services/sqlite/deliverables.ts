@@ -141,6 +141,11 @@ function initializeDeliverables(db: Database): void {
     );
     INSERT OR IGNORE INTO library_local_identity VALUES (1, 'local-' || lower(hex(randomblob(16))));
   `);
+  const columns = db.query<{name:string},[]>('PRAGMA table_info(library_output_details)').all();
+  if (!columns.some(c=>c.name==='request_revision')) {
+    db.exec('ALTER TABLE library_output_details ADD COLUMN request_revision TEXT');
+    db.exec('ALTER TABLE library_output_details ADD COLUMN request_hash TEXT');
+  }
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS ux_deliverables_occurrence ON deliverables(platform_source, content_session_id, source_event_id, output_slot, asset_version) WHERE source_event_id IS NOT NULL');
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS ux_deliverables_session_copy ON deliverables(platform_source, content_session_id, bucket_path)');
   db.run('CREATE INDEX IF NOT EXISTS idx_deliverables_project ON deliverables(project COLLATE NOCASE, created_at_epoch)');

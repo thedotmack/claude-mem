@@ -1119,7 +1119,7 @@ export class WorkerService implements WorkerRef {
 
     this.server.registerRoutes(new LibraryMediaRoutes(() => this.dbManager.getSessionStore(),
       () => this.libraryPolicy(), () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORKER_INGEST_TOKEN,
-      () => this.dbManager.getCloudSync()?.notify(), id => { this.notifyReviewStackChanged(); this.dbManager.liveFeed?.verifiedLibraryOutput(id); }));
+      () => this.dbManager.getCloudSync()?.notify(), async (id,bytes) => { this.notifyReviewStackChanged(); await this.dbManager.liveFeed?.completedLibraryOutput(id,bytes); }));
     this.server.registerRoutes(new HookSpoolRoutes(
       this.hookSpool,
       () => hookSpoolConsumedMarkers(this.dbManager.getSessionStore()),

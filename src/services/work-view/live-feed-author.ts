@@ -54,13 +54,19 @@ const uniqueRefs = (refs: FeedEvidenceRef[]) => [...new Map(refs.map(ref => [can
 const object = (value: unknown): value is Record<string,unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
+// Only the exact Review Stack decision can close a requested human approval.
+function resolvableAction(entry: FeedEntry) {
+  return entry.ownerAction?.approvalBy ? undefined : entry.ownerAction;
+}
+
 function previousUpdate(db: Database, reader: WorkFeedReader, input: LiveInput, purpose: string, attention = false, writer?:string) {
   const rows = db.prepare<{key:string},[string,string]>(`SELECT key FROM work_feed_requests
     WHERE request=? AND purpose=? ${attention ? 'AND attention=1' : ''} ORDER BY event_at DESC,key DESC`);
   try {
     for (const row of rows.iterate(feedRequestKey(input.request),purpose)) {
       const head = reader.get('feed-entry',row.key);
-      if (head?.kind === 'feed-entry' && (!writer || head.writer === writer)) return head;
+      if (head?.kind === 'feed-entry' && (!writer || head.writer === writer)
+        && (!attention || resolvableAction(head.value))) return head;
     }
     return null;
   } finally { rows.finalize(); }
@@ -172,7 +178,7 @@ function snapshot(db: Database, principal: FeedPrincipal, input: LiveInput, clai
     const head = previousUpdate(db,reader,input,purpose);
     if (!head) continue;
     previous.set(purpose,head);
-    const open = head.value.ownerAction ? head : previousUpdate(db,reader,input,purpose,true);
+    const open = resolvableAction(head.value) ? head : previousUpdate(db,reader,input,purpose,true);
     for (const entry of open && open.key !== head.key ? [head,open] : [head]) {
       if (entry.value.definitionGrants?.some(g => !grants.some(current => canonicalJson(current) === canonicalJson(g)))) continue;
       if (entry.value.scopes.instructionIds.some(id => !grants.some(g => g.id === id))) continue;
@@ -180,9 +186,10 @@ function snapshot(db: Database, principal: FeedPrincipal, input: LiveInput, clai
       if (uniqueRefs([input.request,...input.evidence,...[...labels.values()].flat(),...refs]).length > WORK_FEED_MAX_EVIDENCE) continue;
       // Context used for comparison also contributes to the new copy's audience.
       labels.set((entry === head ? 'previous:' : 'attention:')+purpose,refs);
+      const action = resolvableAction(entry.value);
       earlier.push({purpose,headline:entry.value.headline,body:entry.value.body,
-        ...(entry.value.ownerAction ? {ownerAction:entry.value.ownerAction.text} : {})});
-      if (entry.value.ownerAction) shownActions.add(purpose);
+        ...(action ? {ownerAction:action.text} : {})});
+      if (action) shownActions.add(purpose);
     }
   }
   if (!grants.length && previous.size > 0 && [...previous.values()].every(head =>

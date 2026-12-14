@@ -43,6 +43,7 @@
   },
   "files": [
     "dist",
+    "!dist/binaries/library-runtime",
     ".agents/plugins/marketplace.json",
     ".claude-plugin",
     ".codex-plugin",
@@ -57,6 +58,7 @@
     "plugin/qoder.mcp.json",
     "plugin/package.json",
     "plugin/bun.lock",
+    "plugin/library-distributions.json",
     "plugin/bunfig.toml",
     "plugin/server-runtime/package.json",
     "plugin/hooks",
@@ -89,6 +91,7 @@
     "build-and-sync": "npm run build && npm run sync-marketplace && node scripts/restart-marketplace-worker.cjs",
     "sync-marketplace": "node scripts/sync-marketplace.cjs",
     "sync-marketplace:force": "node scripts/sync-marketplace.cjs --force",
+    "pack:library-runtime": "node scripts/media/pack-native-distribution.mjs",
     "build:binaries": "node scripts/build-worker-binary.js",
     "build:cli-binary": "bun scripts/build-native-worker.js --native",
     "worker:logs": "node scripts/worker-logs.cjs",

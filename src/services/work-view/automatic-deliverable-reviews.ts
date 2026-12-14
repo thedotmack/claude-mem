@@ -30,7 +30,8 @@ import { sharedRecordKey, SHARED_WORK_MAX_UPDATES } from './shared-records.mjs';
 import { prepareReviewStackWrite } from './review-stack.js';
 import { WorkFeedReader, type FeedPrincipal } from './feed-reader.js';
 import { flushFeedIndex } from './feed-index-projector.js';
-import { cardId, focusIdFor } from './review-stack-schema.js';
+import { deliveryReviewCard } from './delivery-review-card.js';
+import { cardId } from './review-stack-schema.js';
 import { fileKind, localProductId } from './work-product.mjs';
 
 const batchSize = 12;
@@ -263,13 +264,9 @@ export function libraryReviewCards(db: Database, principal: FeedPrincipal): Revi
     for (const candidate of candidates.iterate()) {
       const item = reader.get('feed-asset',candidate.key);
       if (item?.kind!=='feed-asset' || !item.value.producerId || !item.value.representation) continue;
-      const key = 'auto-file:' + item.key;
-      const focus = item.value.scopes.projectIds[0] ?? 'My Work';
       const localSource = candidate.localHash===item.value.representation.id
         ? '/api/work-view/feed/assets/'+item.key+'/content?revision='+item.revision : undefined;
-      cards.push({id:cardId(key),key,title:item.value.title,focus,focusId:focusIdFor(focus),
-        what:'A verified viewing copy is ready for review.',context:'Captured during this request.',
-        createdAt:item.value.eventAt,...(localSource && {localSource}),
+      cards.push({...deliveryReviewCard(item.value),...(localSource && {localSource}),
         ...(localSource && candidate.mime==='image/webp' && {localPreview:localSource})});
     }
     return cards;

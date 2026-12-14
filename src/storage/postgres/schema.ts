@@ -365,10 +365,11 @@ CREATE TABLE IF NOT EXISTS library_turn_permissions (
   permitted BOOLEAN NOT NULL,
   PRIMARY KEY (server_session_id, starts_at)
 );
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS prompt_digest TEXT;
 CREATE TABLE IF NOT EXISTS library_outputs (
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   asset_id TEXT NOT NULL,
-  server_session_id TEXT NOT NULL REFERENCES server_sessions(id) ON DELETE CASCADE,
+  server_session_id TEXT NOT NULL,
   producer_id TEXT NOT NULL,
   agent_id TEXT,
   event_at BIGINT NOT NULL,
@@ -377,6 +378,39 @@ CREATE TABLE IF NOT EXISTS library_outputs (
   PRIMARY KEY (project_id, asset_id),
   FOREIGN KEY (project_id, representation_hash) REFERENCES library_representations(project_id, sha256)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS server_sessions_project_session ON server_sessions(project_id, id);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='library_outputs'::regclass
+      AND attname='request_started_at' AND NOT attisdropped) THEN
+    ALTER TABLE library_outputs ADD COLUMN request_started_at BIGINT;
+    -- Older registrations recorded no request ID or arrival order. A single
+    -- public candidate can be recovered. A second boundary might have arrived
+    -- after registration, even if both prompts are public.
+    UPDATE library_outputs o SET request_started_at=(
+      SELECT min(t.starts_at) FROM library_turn_permissions t
+      WHERE t.server_session_id=o.server_session_id AND t.starts_at<=o.event_at
+      HAVING count(*)=1 AND bool_and(t.permitted))
+    WHERE EXISTS (SELECT 1 FROM server_sessions s
+      WHERE s.id=o.server_session_id AND s.project_id=o.project_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'library_outputs'::regclass
+      AND conname = 'library_outputs_project_session_fk') THEN
+    ALTER TABLE library_outputs ADD CONSTRAINT library_outputs_project_session_fk
+      FOREIGN KEY (project_id, server_session_id) REFERENCES server_sessions(project_id, id) ON DELETE CASCADE NOT VALID;
+  END IF;
+  -- Older schemas allowed a mismatched pair. Keep that row inaccessible via
+  -- the project/session join and retain its original erasure constraint.
+  -- New writes are checked immediately, even on a database awaiting repair.
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'library_outputs'::regclass
+      AND conname = 'library_outputs_project_session_fk' AND NOT convalidated)
+    AND NOT EXISTS (SELECT 1 FROM library_outputs o LEFT JOIN server_sessions s
+      ON s.id=o.server_session_id AND s.project_id=o.project_id WHERE s.id IS NULL) THEN
+    ALTER TABLE library_outputs VALIDATE CONSTRAINT library_outputs_project_session_fk;
+    ALTER TABLE library_outputs DROP CONSTRAINT IF EXISTS library_outputs_server_session_id_fkey;
+  END IF;
+END;
+$$;
 CREATE INDEX IF NOT EXISTS library_outputs_session ON library_outputs(server_session_id);
 CREATE INDEX IF NOT EXISTS library_outputs_newest ON library_outputs(project_id, event_at DESC, asset_id DESC);
 CREATE INDEX IF NOT EXISTS library_outputs_representation ON library_outputs(project_id, representation_hash)

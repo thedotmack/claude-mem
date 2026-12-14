@@ -237,7 +237,8 @@ it('Pi sends a confirmed result to its installed producer only for the currently
     if (path === '/api/sessions/init') {
       const body = JSON.parse(init?.body as string);
       return Response.json(body.prompt.includes('<private>') ? {skipped:true,reason:'private'} :
-        {sessionDbId:42,nativePromptId:body.nativePromptId,nativePromptCurrent:true});
+        {sessionDbId:42,nativePromptId:body.nativePromptId,nativePromptCurrent:true,
+          requestStartedAtEpoch:body.bindLibraryRequest && body.prompt !== 'Legacy reply' ? body.eventOccurredAtEpochMs : undefined});
     }
     return new Response('');
   }));
@@ -266,7 +267,12 @@ it('Pi sends a confirmed result to its installed producer only for the currently
   await start();
   await dispatch('tool_result',{toolCallId:'began-private',toolName:'write',input:{path},content:'written'});
   await dispatch('tool_result',{toolCallId:'unknown',toolName:'write',input:{path},content:'written'});
+  user = {...user,content:'Legacy reply',timestamp:890};
+  await start();
+  await dispatch('tool_call',{toolCallId:'unbound',toolName:'write',input:{path}});
+  await dispatch('tool_result',{toolCallId:'unbound',toolName:'write',input:{path},content:'written'});
   expect(calls).toHaveBeenCalledTimes(1);
+  expect(calls.mock.calls[0][0].requestStartedAtEpoch).toBe(123);
   expect((await outputs()).map(file => file.name)).toEqual(['cover.custom']);
 });
 
@@ -283,6 +289,7 @@ it.each(['json','jsonl'])('Gemini accepts paired native function responses in th
   const save = () => writeFileSync(transcriptPath,extension === 'json' ? JSON.stringify({...header,messages})
     : [header,...messages].map(value => JSON.stringify(value)).join('\n'));
   const input = {sessionId:header.sessionId,cwd:dir,transcriptPath,platform:'gemini'};
+  noteLibraryTurn(input, 'Build the demo', Date.parse('2026-11-23T13:59:59Z'));
   save(); await captureDeliverables(input);
   expect((await outputs()).map(row => row.name)).toEqual(['demo.special']);
   messages.push({type:'user',id:'later',content:[{text:'<private>new turn</private>'}]}, {...messages[1],id:'second'});
@@ -315,19 +322,30 @@ it('OpenCode pairs a successful completion with the tool that began in the same 
   process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED='false'; resetHookSettingsCacheForTesting();
   const native = await import('../../src/integrations/native-library-output.js');
   hooks.push(spyOn(native,'captureNativeLibraryOutput').mockImplementation(captureCompletedToolOutput));
-  hooks.push(spyOn(globalThis,'fetch').mockImplementation(async () => Response.json({})));
+  let publicStamp: number | undefined;
+  hooks.push(spyOn(globalThis,'fetch').mockImplementation(async (url, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    if (String(url).endsWith('/api/sessions/init') && body.nativePromptId === 'msg-public' && body.bindLibraryRequest === true) {
+      publicStamp = body.eventOccurredAtEpochMs;
+      return Response.json({nativePromptId:body.nativePromptId,nativePromptCurrent:true,requestStartedAtEpoch:publicStamp});
+    }
+    return Response.json({});
+  }));
   const {createV1Hooks} = await import('../../src/integrations/opencode-plugin/v1.js');
   const plugin = createV1Hooks({directory:dir});
   const path = join(dir,'model.special');
   writeFileSync(path,'model');
-  const prompt = (text:string) => plugin['chat.message']({sessionID:'oc'},{message:{role:'user',sessionID:'oc'},parts:[{type:'text',text}]});
+  const prompt = (text:string,id:string) => plugin['chat.message']({sessionID:'oc'},{message:{role:'user',sessionID:'oc',id},parts:[{type:'text',text}]});
   const begin = (callID:string) => plugin['tool.execute.before']({sessionID:'oc',tool:'write',callID});
   const done = (callID:string) => plugin['tool.execute.after']({sessionID:'oc',tool:'write',callID,args:{filePath:path}},
     {title:'Written',output:'written',metadata:{}});
-  await prompt('Build the model');
+  await prompt('Build the model','msg-public');
   begin('ok'); await done('ok');
-  begin('late'); await prompt('<private>Private revision</private>'); await done('late');
+  begin('late'); await prompt('<private>Private revision</private>','msg-private'); await done('late');
   begin('private'); await done('private');
+  expect(publicStamp).toBeGreaterThan(0);
+  const [entry] = await spooledEntries('library_outputs');
+  expect(entry.payload.requestStartedAtEpoch).toBe(publicStamp);
   expect((await outputs()).map(row=>row.name)).toEqual(['model.special']);
 });
 
@@ -454,4 +472,135 @@ it('retains only pathless saved metadata on a server outage, binding a retry to 
   await uploadServerLibrarySpool(original);
   expect(readdirSync(spool.corruptDirectory).length-before).toBe(16);
   expect(readdirSync(spool.directory).filter(name=>name.startsWith(prefix))).toHaveLength(2);
+});
+
+it.each(['devin','muse-code','mcode','zcode','cursor','dsh','grok-bot','kimi','gemini'])(
+  '%s stores a public completion on its acknowledged request and refuses a completion crossing requests', async platform => {
+  const { SessionRoutes } = await import('../../src/services/worker/http/routes/SessionRoutes.js');
+  const { SessionStore } = await import('../../src/services/sqlite/SessionStore.js');
+  const { registerLibraryOutputs } = await import('../../src/services/work-view/library-registration.js');
+  const { getPlatformAdapter } = await import('../../src/cli/adapters/index.js');
+  const { sessionInitHandler, setSessionInitDependenciesForTesting } = await import('../../src/cli/handlers/session-init.js');
+  const { summarizeHandler } = await import('../../src/cli/handlers/summarize.js');
+  const { TranscriptEventProcessor } = await import('../../src/services/transcripts/processor.js');
+  const { GROK_BOT_SCHEMA } = await import('../../src/services/integrations/GrokBotInstaller.js');
+  const schema = platform === 'dsh' ? (await import('../../dsh/transcript-schema.json')).default : GROK_BOT_SCHEMA;
+  const platformSource = platform;
+  const store = new SessionStore(':memory:');
+  store.setLocalSyncDeviceId('worker');
+  const dbManager = {getSessionStore:()=>store, getCloudSync:()=>undefined};
+  const manager = {getSession:()=>undefined, initializeSession:()=>undefined};
+  const routes = new SessionRoutes(manager as any, dbManager as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+  setSessionInitDependenciesForTesting({
+    shouldTrackProject:()=>true,
+    executeWithWorkerFallback: (path: string, _method:string, body: unknown) => {
+      if (path !== '/api/sessions/init') throw Error('Unexpected worker path: ' + path);
+      return new Promise((resolve,reject) => {
+        const res = {json:resolve,status:()=>res};
+        (routes as any).handleSessionInitByClaudeId({body,query:{},get:()=>undefined},res,reject);
+      });
+    },
+  });
+  process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED = 'false';
+  resetHookSettingsCacheForTesting();
+  intercept(false);
+  try {
+    const sessionId = 'producer-' + platform;
+    const expected = 'Produce an owner manual';
+    const file = join(dir, 'owner-manual.custom');
+    writeFileSync(file,'Owner manual');
+    const startAt = Date.now()-1000;
+    if (platform === 'dsh' || platform === 'grok-bot') {
+      const processor = new TranscriptEventProcessor('spool');
+      const watch = {name:platform,path:join(dir,'messages.jsonl'),schema,workspace:dir};
+      const step = (event:Record<string,unknown>, offset:number) =>
+        processor.processEntry({...event, timestamp:new Date(startAt + offset).toISOString()},watch as any,schema as any,sessionId);
+      const user = (value:string) => platform === 'dsh'
+        ? {type:'user/message',data:{source:{kind:'user'},content:[{type:'text',text:value}]}}
+        : {role:'user',message:{content:[{type:'text',text:value}]}};
+      const call = (id:string,path:string) => platform === 'dsh'
+        ? {type:'tool/call',data:{name:'write',callId:id,arguments:{file_path:path}}}
+        : {role:'assistant',message:{content:[{type:'tool_use',name:'Write',id,input:{file_path:path}}]}};
+      const result = (id:string) => platform === 'dsh'
+        ? {type:'tool/result',data:{message:{toolCallId:id,content:[{type:'text',text:'written'}]}}}
+        : {role:'tool',message:{content:[{toolUseId:id,name:'Write',text:'written'}]}};
+      await step(user(expected),0);
+      await step(call('good',file),1);
+      await step(result('good'),2);
+      await step(call('late',join(dir,'late.custom')),3);
+      await step(user('<private>private</private>'),4);
+      await step(result('late'),5);
+      await step(call('hidden',join(dir,'private.custom')),6);
+      await step(result('hidden'),7);
+    } else if (platform === 'kimi' || platform === 'gemini') {
+      const transcriptPath = join(dir,'transcript.jsonl');
+      const base = {sessionId,cwd:dir,platform,transcriptPath};
+      const prompt = (text:string, at:number) => sessionInitHandler.execute({...base, prompt:text,
+        hookEventName: platform === 'gemini' ? 'BeforeAgent' : 'UserPromptSubmit', eventOccurredAtEpochMs:at});
+      await prompt(expected,startAt);
+      if (platform === 'kimi') {
+        const args = {path:file};
+        const input = {...base,toolName:'Write',toolInput:args,toolUseId:'k1',toolResponse:'ok'};
+        writeFileSync(transcriptPath, [
+          {type:'context.append_message',message:{role:'user',content:[{type:'text',text:expected}]}},
+          {type:'context.append_loop_event',event:{type:'tool.call',toolName:'Write',callId:'k1',input:args},time:startAt+100},
+        ].map(row => JSON.stringify(row)).join('\n'));
+        await captureCompletedToolOutput(input);
+        await captureCompletedToolOutput({...input,toolUseId:'foreign'});
+        await prompt('<private>hidden</private>',Date.now()+1);
+        await captureCompletedToolOutput(input);
+      } else {
+        writeFileSync(transcriptPath, [
+          {sessionId}, {type:'user',id:'u',content:[{text:expected}]},
+          {type:'gemini',id:'a',timestamp:new Date(startAt+100).toISOString(),toolCalls:[{
+            id:'g1', name:'write_file', status:'success', args:{file_path:file},
+            result:[{functionResponse:{name:'write_file',id:'g1',response:{output:'written'}}}],
+          }]},
+        ].map(row => JSON.stringify(row)).join('\n'));
+        await captureDeliverables({...base,prompt:expected});
+        await captureDeliverables({...base,prompt:'different'});
+        await prompt('<private>hidden</private>',Date.now()+1);
+        await captureDeliverables({...base,prompt:expected});
+      }
+    } else {
+      const adapter = getPlatformAdapter(platform);
+      const input = (hook:string, turn:string, extra = {}) => ({...adapter.normalizeInput({
+        session_id:sessionId,cwd:dir,conversation_id:sessionId,workspace_roots:[dir],
+        hook_event_name:hook,turn_id:turn,prompt_id:turn,generation_id:turn,...extra,
+      }),platform});
+      const prompt = (turn:string,value:string,at:number) => sessionInitHandler.execute({
+        ...input(platform==='cursor'?'beforeSubmitPrompt':'UserPromptSubmit',turn,{prompt:value}),eventOccurredAtEpochMs:at,
+      });
+      await prompt('opening','Earlier request',startAt-100);
+      await prompt('manual',expected,startAt);
+      if (platform === 'cursor') {
+        const native = input('afterFileEdit','manual',{file_path:file,edits:[{new_string:'Owner manual'}]});
+        await captureCompletedToolOutput({...native,toolName:'Write',toolInput:{file_path:native.filePath},toolResponse:{success:true}});
+      } else {
+        await summarizeHandler.execute(input('Stop','manual',{last_assistant_message:'[Manual]('+file+')'}));
+      }
+      await prompt('private','<private>private</private>',Date.now()+1);
+      await captureCompletedToolOutput({...input('PostToolUse','manual'),toolName:'Write',toolInput:{file_path:join(dir,'late.custom')},toolResponse:'ok'});
+    }
+    const entries = await spooledEntries('library_outputs');
+    expect(entries).toHaveLength(1);
+    const payload = entries[0].payload as LibraryOutputsPayload;
+    expect(payload.requestStartedAtEpoch).toBe(startAt);
+    expect(payload.platformSource).toBe(platformSource);
+    expect(payload.files.map(item=>item.name)).toEqual(['owner-manual.custom']);
+    const admission = registerLibraryOutputs(store,payload,{principal:{deviceId:'worker',readerId:'owner'},capture:true,media:false,share:false});
+    expect(admission.registered).toBe(1);
+    expect(store.db.query('SELECT p.prompt_text AS request FROM library_output_details o JOIN user_prompts p ON p.id=o.prompt_id').get()).toEqual({request:expected});
+  } finally { setSessionInitDependenciesForTesting();store.close(); }
+});
+
+it('invalidates a native submit across directory and agent changes before a delayed receiver acknowledgement', async () => {
+  const { beginLibraryTurn, currentLibraryRequest } = await import('../../src/cli/library-request.js');
+  const input={sessionId:'turn-race',platform:'devin',cwd:dir,turnId:'one'};
+  const late = beginLibraryTurn(input)!;
+  noteLibraryTurn({...input, agentId:'child', cwd:join(dir,'other'), turnId:'two'},'<private>hidden</private>');
+  late(Date.now());
+  expect(currentLibraryRequest(input)).toBeUndefined();
+  await captureCompletedToolOutput({...input,toolUseId:'stale',toolName:'Write',toolInput:{file_path:join(dir,'undisclosed.pdf')},toolResponse:'ok'});
+  expect(await outputs()).toEqual([]);
 });

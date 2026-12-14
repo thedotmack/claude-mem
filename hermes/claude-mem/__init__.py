@@ -299,14 +299,17 @@ class ClaudeMemMemoryProvider(MemoryProvider):
                        "eventOccurredAtEpochMs": at, "lastAssistantMessage": strip_tags(assistant)}
         if "](" not in payload["lastAssistantMessage"]:
             return
-        if isinstance(receipt, tuple):
-            epoch, recorded = receipt
-            try:
-                if not recorded.result(timeout=2 * WRITE_TIMEOUT_S):
-                    return
-            except FutureTimeout:
-                return
-            payload["eventOccurredAtEpochMs"] = max(at, epoch)
+        if not isinstance(receipt, tuple) or len(receipt) != 2:
+            return
+        epoch, recorded = receipt
+        try:
+            stamp = recorded.result(timeout=2 * WRITE_TIMEOUT_S)
+        except FutureTimeout:
+            return
+        if type(stamp) is not int or stamp != epoch or stamp <= 0:
+            return
+        payload["requestStartedAtEpoch"] = stamp
+        payload["eventOccurredAtEpochMs"] = max(at, stamp)
         with self._library_lock:
             if self._library_turn is not scope:
                 return

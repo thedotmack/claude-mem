@@ -16,6 +16,7 @@ export const rawAdapter: PlatformAdapter = {
       toolInput: r.toolInput ?? r.tool_input,
       toolResponse: r.toolResponse ?? r.tool_response,
       turnId: r.turnId ?? r.turn_id,
+      requestStartedAtEpoch: Number.isSafeInteger(r.requestStartedAtEpoch) && r.requestStartedAtEpoch > 0 ? r.requestStartedAtEpoch : undefined,
       eventOccurredAtEpochMs: typeof r.eventOccurredAtEpochMs === 'number' ? r.eventOccurredAtEpochMs : undefined,
       nativeToolName: r.nativeToolName,
       toolUseId: r.toolUseId ?? r.tool_use_id,

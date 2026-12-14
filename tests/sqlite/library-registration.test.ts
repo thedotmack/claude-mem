@@ -16,6 +16,10 @@ import { WorkFeedReader } from '../../src/services/work-view/feed-reader.js';
 import { registerLibraryOutputs, attachLibraryRepresentation, libraryUploadTarget, withdrawLibraryPrompt,
   type LibraryPolicy } from '../../src/services/work-view/library-registration.js';
 
+import { buildContentOperation } from '../../src/services/sync/CanonicalContent.js';
+import { decodeChanges } from '../../src/services/sync/SyncClient.js';
+import { SyncApply } from '../../src/services/sync/SyncApply.js';
+
 const hash = (b:Buffer|string) => createHash('sha256').update(b).digest('hex');
 const bytes = readFileSync(new URL('../media/fixtures/library/report.pdf',import.meta.url));
 const representation = {mimeType:'application/pdf',extension:'pdf',recipe:'library-qpdf-v1',sha256:hash(bytes),bytes:bytes.length};
@@ -34,6 +38,67 @@ describe('Producer registrations', () => {
   });
   afterEach(()=>store.close());
   const read=(input:LibraryOutputsPayload)=>new WorkFeedReader(store.db,policy.principal).get('feed-asset',idFor(input));
+  it('requires the exact public request boundary across delayed delivery and same-millisecond collisions', () => {
+    const bound = {...payload, requestStartedAtEpoch:10};
+    expect(registerLibraryOutputs(store,bound,policy).registered).toBe(1);
+    expect(read(bound)?.value.provenance[0]).toMatchObject({kind:'prompt',row:String(prompt)});
+    store.saveUserPrompt('work',2,'Another public request.',session,undefined,undefined,20);
+    expect(read(bound)).toBeNull();
+    expect(registerLibraryOutputs(store,bound,policy).registered).toBe(0);
+    expect(libraryUploadTarget(store,bound,policy)).toBeNull();
+    const next = {...payload,requestStartedAtEpoch:20,files:[{...payload.files[0],sourceEventId:'next'}]};
+    expect(registerLibraryOutputs(store,next,policy).registered).toBe(1);
+    store.savePrivatePromptTurn('work',session,20);
+    store.saveUserPrompt('work',4,'Public prompt at the same time.',session,undefined,undefined,20);
+    expect(registerLibraryOutputs(store,next,policy).registered).toBe(0);
+    expect(libraryUploadTarget(store,next,policy)).toBeNull();
+  });
+  it.each(['private','public','pre-upgrade private'])('withdraws a shared asset from another device when a late %s turn splits its request', boundary => {
+    const replica = new SessionStore(':memory:');
+    replica.setLocalSyncDeviceId('replica');
+    try {
+      const apply = new SyncApply(replica.db,{deviceId:'replica'});
+      const promptOp = buildContentOperation({kind:'prompt',originDeviceId:'worker',originLocalId:String(prompt),entityRev:'1',
+        payload:{project:'project',platform_source:'claude',content_session_id:'work',memory_session_id:null,
+          prompt_number:'1',prompt_text:'Produce a report.',created_at:new Date(10).toISOString(),created_at_epoch:'10'}});
+      apply.applyOps(decodeChanges([{...promptOp,seq:'1'}]));
+      const replicateHeads = () => {
+        const rows = store.db.query<{id:number; project:string; list_name:string; fields:string; created_at:string;
+          created_at_epoch:number; sync_rev:string},[]>('SELECT * FROM work_state_entries ORDER BY id').all();
+        const cursor = Number(apply.getCursor());
+        return apply.applyOps(decodeChanges(rows.map((row,i) => ({seq:String(cursor+i+1),
+          ...buildContentOperation({kind:'work_state',originDeviceId:'worker',originLocalId:String(row.id),entityRev:row.sync_rev,
+            payload:{project:row.project,list_name:row.list_name,fields:JSON.parse(row.fields),
+              created_at:row.created_at,created_at_epoch:String(row.created_at_epoch)}})}))));
+      };
+      const key = idFor(payload);
+      const shared = () => new WorkFeedReader(replica.db,{deviceId:'replica',readerId:'reader'}).get('feed-asset',key);
+      expect(registerLibraryOutputs(store,{...payload,requestStartedAtEpoch:10},policy).registered).toBe(1);
+      replicateHeads();
+      expect(shared()?.value.provenance).toEqual([{kind:'prompt',device:'worker',row:String(prompt)}]);
+      if (boundary === 'private') {
+        store.savePrivatePromptTurn('work',session,20);
+      } else if (boundary === 'pre-upgrade private') {
+        // The old writer recorded only the private anchor. Reopening upgrades the same saved database.
+        store.db.query('INSERT INTO private_prompt_turns (session_db_id,prompt_number,created_at_epoch) VALUES (?,2,20)').run(session);
+        store.db.query("DELETE FROM sync_state WHERE k='library_prompt_grants_checked:worker'").run();
+        new SessionStore(store.db);
+      } else {
+        const remoteSession = replica.findSessionDbIdByContentSessionId('work','claude')!;
+        replica.saveUserPrompt('work',2,'Next turn',remoteSession,undefined,undefined,20);
+        // A prompt may sync to the replica first. Its own read must already deny the stale head.
+        expect(shared()).toBeNull();
+        store.importUserPrompt({content_session_id:'work',session_db_id:session,prompt_number:2,prompt_text:'Next turn',
+          created_at:new Date(20).toISOString(),created_at_epoch:20});
+      }
+      expect(read(payload)).toBeNull();
+      replicateHeads();
+      expect(replica.db.query("SELECT deleted FROM work_feed_heads WHERE kind='feed-asset' AND key=?").get(key))
+        .toEqual({deleted:1});
+      expect(shared()).toBeNull();
+      expect(replica.db.query('SELECT COUNT(*) AS n FROM private_prompt_turns').get()).toEqual({n:0});
+    } finally { replica.close(); }
+  });
   it('keeps the genuine source and detailed reason for every failed version with the writer disabled', () => {
     const files=Array.from({length:61},(_,i)=>({...payload.files[0],representation:undefined,contentHash:undefined,
       sourcePath:'/origin/private/'+i,outputSlot:String(i),availability:'failed' as const,failureCode:'decoder_unavailable' as const}));

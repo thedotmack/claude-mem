@@ -1,4 +1,5 @@
 import path from 'path';
+import { libraryReceiverScope } from '../../cli/library-request.js';
 import { captureCompletedToolOutput } from '../../cli/deliverables-capture.js';
 import { isPrivatePrompt } from '../../shared/deliverables-transcript.js';
 import { recordSessionPrompt } from '../../cli/handlers/session-init.js';
@@ -48,7 +49,7 @@ interface SessionState {
   cwd?: string;
   project?: string;
   lastUserMessage?: string;
-  libraryTurn?: symbol;
+  libraryTurn?: {at: number; receiver: string};
   lastAssistantMessage?: string;
   pendingTools?: Map<string, PendingTool>;
   isSubagent?: boolean;
@@ -138,7 +139,7 @@ export class TranscriptEventProcessor {
   private fileSessionKeys = new WeakMap<TranscriptFileContext, Set<string>>();
   registerFileContext(file: TranscriptFileContext): void { this.fileContexts.add(file); }
 
-  private libraryToolTurns = new WeakMap<PendingTool, symbol>();
+  private libraryToolTurns = new WeakMap<PendingTool, NonNullable<SessionState['libraryTurn']>>();
   private pendingToolOwners = new WeakMap<PendingTool, TranscriptFileContext>();
   /**
    * Session keys of confirmed subagent rollouts. Codex ends a session per
@@ -388,6 +389,7 @@ export class TranscriptEventProcessor {
           // continuation with no user request and the batch was dropped (#3653).
           const prompt = this.resolveMessageText(fields.message) ?? this.resolveMessageText(fields.prompt);
           if (prompt) await this.anchorUserPrompt(session, prompt, eventOccurredAtEpochMs);
+          else session.libraryTurn = undefined;
           break;
         }
         case 'assistant_message':
@@ -478,7 +480,7 @@ export class TranscriptEventProcessor {
    * transcript remains source evidence, not a backlog for later inference.
    */
   private async anchorUserPrompt(session: SessionState, prompt: string, eventOccurredAtEpochMs: number | null): Promise<void> {
-    session.libraryTurn = prompt.trim() && !isPrivatePrompt(prompt) ? Symbol() : undefined;
+    session.libraryTurn = undefined;
     if (prompt) {
       session.lastUserMessage = prompt;
     }
@@ -495,6 +497,10 @@ export class TranscriptEventProcessor {
         prompt,
         platform: session.platformSource,
         eventOccurredAtEpochMs,
+      }, at => {
+        if (eventOccurredAtEpochMs === at && prompt.trim() && !isPrivatePrompt(prompt) && !session.isSubagent) {
+          session.libraryTurn = {at, receiver:libraryReceiverScope()};
+        }
       });
     } catch (error: unknown) {
       logger.warn('TRANSCRIPT', 'Skipping user prompt after failed live handoff', { sessionId: session.sessionId }, error instanceof Error ? error : undefined);
@@ -574,7 +580,7 @@ export class TranscriptEventProcessor {
         toolInput,
         toolResponse,
         toolUseId: toolId,
-      }, eventOccurredAtEpochMs, !!pending && this.libraryToolTurns.get(pending) === session.libraryTurn);
+      }, eventOccurredAtEpochMs, !!pending && pending.toolName === toolName && this.libraryToolTurns.get(pending) === session.libraryTurn);
       if (toolId) {
         if (session.pendingTools && session.pendingTools.get(toolId) === pending) session.pendingTools.delete(toolId);
         const ownerTools = owner?.pendingTools?.[this.getSessionKey(watch, session.sessionId)];
@@ -634,13 +640,15 @@ export class TranscriptEventProcessor {
     // The file originally containing the tool may be gone on a watcher restart.
     // Only a result paired while a public prompt and source time are known can register it.
     const register = async () => {
-      if (!sameTurn || !session.libraryTurn || !eventOccurredAtEpochMs) return;
+      if (!sameTurn || !session.libraryTurn || !eventOccurredAtEpochMs || eventOccurredAtEpochMs < session.libraryTurn.at
+          || session.libraryTurn.receiver !== libraryReceiverScope()) return;
       // The watcher may catch up after a long absence. Today's bytes need not be the
       // bytes named by an old write. Only a fresh result authorizes a producer read.
       if (Math.abs(Date.now() - eventOccurredAtEpochMs) > 60_000) return;
       try {
         await captureCompletedToolOutput({sessionId:session.sessionId,cwd:payload.cwd,platform:session.platformSource,
-          toolName,toolInput,toolResponse:payload.toolResponse,toolUseId:payload.toolUseId,agentId:payload.agentId,eventOccurredAtEpochMs});
+          toolName,nativeToolName:rawToolName,toolInput,toolResponse:payload.toolResponse,toolUseId:payload.toolUseId,agentId:payload.agentId,
+          eventOccurredAtEpochMs,requestStartedAtEpoch:session.libraryTurn.at});
       } catch { logger.warn('TRANSCRIPT','Library registration was unavailable'); }
     };
     if (this.observationTransport === 'spool') {

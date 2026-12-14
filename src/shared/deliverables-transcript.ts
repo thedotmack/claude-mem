@@ -1,7 +1,7 @@
 import type { MediaErrorCode } from './media-contract.js';
 import { isToolSkipped } from './is-tool-skipped.js';
 import { existsSync } from 'fs';
-import { extractCodexFileActivity } from './codex-deliverables-transcript.js';
+import { extractCodexFileActivity, finalAnswerPaths } from './codex-deliverables-transcript.js';
 import { readTranscriptTail } from './advisor-transcript.js';
 import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 import { productsFromToolUse, isPublicationTool } from '../services/work-view/work-product.mjs';
@@ -56,6 +56,8 @@ export interface TranscriptWorkStateWrite {
 }
 
 export interface TranscriptFileActivity {
+  /** Main-thread human turn observed in the original Claude session transcript. */
+  nativeOwnerPromptId?: string;
   publications?: Array<{ url: string; title: string; toolUseId: string; occurredAtEpoch: number }>;
   attachments?: Array<{ media: ReturnedImage; toolUseId: string; occurredAtEpoch: number }>;
   /** One entry per path, the last write to it. */
@@ -74,6 +76,8 @@ export interface ExtractFileActivityOptions {
   codexTurnId?: string;
   /** The paired Stop payload can contain the final answer before Codex flushes that message to its rollout. */
   codexFinalAnswer?: { text: string; at: number };
+  /** Native Stop's final answer must also be the last public transcript message. */
+  claudeFinalAnswer?: {sessionId:string; text:string};
   maxTailBytes?: number;
   skipTools?: string;
   /**
@@ -83,6 +87,8 @@ export interface ExtractFileActivityOptions {
    * sets this when it scans the finished subagent's file.
    */
   includeSidechain?: boolean;
+  /** A native child transcript belongs to just this agent in this session. */
+  childLaunch?: {sessionId:string; agentId:string; at:number};
 }
 
 const NO_ACTIVITY: TranscriptFileActivity = { writes: [], workStateWrites: [], promptSeen: false, privateTurn: false };
@@ -132,6 +138,8 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
   const lines = content.split('\n');
   let lastUserLine = 0;
   let lastPrompt = '';
+  let nativeOwnerPromptId: string | undefined;
+  let offered: TranscriptFileWrite[] = [];
   // Completion belongs to the invocation seen before a result, not just its
   // ID: an interrupted call must not borrow an older result or file version.
   const privateTurns = new Set<number>();
@@ -153,6 +161,12 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
     } catch {
       continue;
     }
+    if (options.childLaunch) {
+      if (entry?.type !== 'user' && entry?.type !== 'assistant') continue;
+      if (entry.sessionId !== options.childLaunch.sessionId || entry.agentId !== options.childLaunch.agentId
+          || entry.isSidechain !== true) return NO_ACTIVITY;
+      if (entry.type === 'assistant' && (parseEpoch(entry.timestamp) ?? 0) < options.childLaunch.at) continue;
+    }
     if (['session_meta', 'turn_context', 'event_msg', 'response_item'].includes(entry?.type)) {
       return extractCodexFileActivity(lines.slice(i), currentTurnOnly, isPrivatePrompt, options.codexTurnId, options.codexFinalAnswer, options.skipTools);
     }
@@ -166,7 +180,7 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
         for (const block of msgContent) {
           if (block && typeof block === 'object' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
             const call = resultCalls.get(block.tool_use_id);
-            if (call && call.turn === lastUserLine && block.is_error !== true && !privateTurns.has(call.turn)) {
+            if (call && call.turn > 0 && call.turn === lastUserLine && block.is_error !== true && !privateTurns.has(call.turn)) {
               if (isPublicationTool(call.name)) {
                 for (const product of productsFromToolUse({ tool_name: call.name, tool_input: call.input, tool_response: block.content })) {
                   if (product.url) publications.push({ url: product.url, title: product.title, toolUseId: block.tool_use_id, occurredAtEpoch: call.at });
@@ -191,15 +205,30 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
       const hasMedia = Array.isArray(msgContent) && msgContent.some(block =>
         block && typeof block === 'object' && (block.type === 'image' || block.type === 'document'));
       if (text || hasMedia) {
+        offered = [];
         lastUserLine = i + 1;
         lastPrompt = text;
+        nativeOwnerPromptId = options.claudeFinalAnswer && entry.sessionId===options.claudeFinalAnswer.sessionId &&
+          entry.origin?.kind==='human' && !entry.isSidechain && ['cli','claude-desktop'].includes(entry.entrypoint) &&
+          /^[a-zA-Z0-9_-]{1,128}$/.test(entry.uuid ?? '') ? 'live-claude:'+entry.uuid : undefined;
         if (isPrivatePrompt(text)) privateTurns.add(lastUserLine);
         if (currentTurnOnly) { publications.length = 0; attachments.length = 0; }
       }
       continue;
     }
 
-    if (entryType !== 'assistant' || !Array.isArray(msgContent)) continue;
+    if (entryType !== 'assistant') continue;
+    offered = [];
+    const answer = options.claudeFinalAnswer;
+    if (answer && entry.sessionId === answer.sessionId && !entry.isSidechain && lastUserLine && !privateTurns.has(lastUserLine)
+        && typeof entry.uuid === 'string' && entry.uuid && textFromContent(msgContent).trim() === answer.text.trim()
+        && (!Array.isArray(msgContent) || !msgContent.some(block => block?.type === 'tool_use'))) {
+      const at = parseEpoch(entry.timestamp);
+      if (at) offered = finalAnswerPaths(answer.text).map(path => ({
+        path, toolName:'final_answer', toolUseId:entry.uuid, occurredAtEpoch:at,
+      }));
+    }
+    if (!Array.isArray(msgContent)) continue;
     const occurredAtEpoch = parseEpoch(entry.timestamp) ?? 0;
     for (const block of msgContent) {
       if (!block || typeof block !== 'object' || block.type !== 'tool_use' || typeof block.name !== 'string' || typeof block.id !== 'string') continue;
@@ -232,10 +261,11 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
   const lastWriteByPath = new Map<string, TranscriptFileWrite>();
   for (const { userTurnLine: _turn, ...write } of writes.filter(inTurn)) lastWriteByPath.set(write.path, write);
   return {
-    writes: [...lastWriteByPath.values()],
+    writes: [...lastWriteByPath.values(), ...offered],
     ...(publications.length ? { publications } : {}),
     ...(attachments.length ? { attachments } : {}),
     workStateWrites: workStateWrites.filter(inTurn).map(({ userTurnLine: _turn, ...write }) => write),
+    ...(nativeOwnerPromptId && {nativeOwnerPromptId}),
     promptSeen: lastUserLine > 0,
     privateTurn: isPrivatePrompt(lastPrompt),
   };

@@ -38,7 +38,7 @@ export function ReviewHistory({ snapshot, focus, disabled, onAction, onNote, onO
         <div className="flex flex-wrap items-baseline justify-between gap-2">{card.historical
           ? <span className="font-medium" dir="auto">{card.title}</span>
           : <Button variant="link" className="h-auto whitespace-normal p-0 text-left" onClick={() => onOpen(card)}>{card.title}</Button>}
-          <span className="text-xs text-muted-foreground">{[review && t(REVIEW_STACK_VERDICT_LABELS[review.action]), bookmark?.saved && t('Saved')].filter(Boolean).join(' · ')}</span></div>
+          <span className="text-xs text-muted-foreground">{[review && t(REVIEW_STACK_VERDICT_LABELS[review.action]), review?.reviewerId, bookmark?.saved && t('Saved')].filter(Boolean).join(' · ')}</span></div>
         {card.historical && <div className="space-y-1 text-sm"><p>{t(card.what)}</p>
           {card.requestId && <a className="stack-source" href={`?view=requests&request=${encodeURIComponent(card.requestId)}`}>{t('Open request')}</a>}</div>}
         {notes.get(card.id)?.map(note => <div key={note.id} className="space-y-1 border-l-2 pl-3"><p className="whitespace-pre-wrap break-words" dir="auto">{note.body}</p>

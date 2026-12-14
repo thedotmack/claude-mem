@@ -417,9 +417,9 @@ function onOk(): void {
 // OMP installs this TypeScript file by itself. Load the existing producer bundle only from
 // a host-supplied absolute plugin root or the installer's configured marketplace.
 interface LibraryCalls {
-  prompt(session: string, allowed: boolean): void;
-  begin(session: string, call: string): void;
-  complete(session: string, call: string): boolean;
+  prompt(session: string, allowed: boolean): ((at: number) => void) | undefined;
+  begin(session: string, call: string, tool: string): void;
+  complete(session: string, call: string, tool: string): boolean;
 }
 interface LibraryBridge {
   NativeLibraryTurns: new () => LibraryCalls;
@@ -438,7 +438,7 @@ function libraryBridge(): LibraryBridge | undefined {
 }
 
 interface OmpSession {
-  library?: { id: string; cwd: string; bridge?: LibraryBridge; calls?: LibraryCalls };
+  library?: { id: string; cwd: string; requestStartedAtEpoch?: number; bridge?: LibraryBridge; calls?: LibraryCalls };
   id: string;
   // Server-assigned UUID from POST /v1/sessions/start (server runtime only).
   serverSessionId?: string;
@@ -619,9 +619,10 @@ function post(rt: RuntimeTarget, path: string, body: unknown): Promise<void> {
  */
 function sendPrompt(target: OmpSession, cwd: string | undefined, prompt: string): void {
   const telemetryPromptEpochMs = Date.now();
+  const turn = target.library;
   if (cwd) target.cwd = cwd;
   target.lastInit = (target.lastInit ?? Promise.resolve(true)).then(
-    () => recordPrompt(target, cwd, prompt, telemetryPromptEpochMs),
+    () => recordPrompt(target, cwd, prompt, telemetryPromptEpochMs, turn),
   );
 }
 
@@ -633,6 +634,7 @@ async function recordPrompt(
   cwd: string | undefined,
   prompt: string,
   telemetryPromptEpochMs: number,
+  turn: OmpSession["library"],
 ): Promise<boolean> {
   if (target.excluded) return false;
   const rt = target.runtime ?? runtime();
@@ -648,6 +650,7 @@ async function recordPrompt(
         contentSessionId: target.id,
         platformSource: "omp",
         turnStartedAtEpoch: telemetryPromptEpochMs,
+        ...(turn && {bindLibraryRequest: true}),
       };
       const cleanPrompt = stripPrivateBlocks(prompt).trim();
       if (!cleanPrompt) {
@@ -667,7 +670,7 @@ async function recordPrompt(
       target.serverStartAttempted = true;
       target.runtime = rt;
       const r = await postJson(rt, "/v1/sessions/start", { ...boundary, metadata });
-      const reply = (await r.json()) as { session?: { id?: unknown } } | null;
+      const reply = (await r.json()) as { session?: { id?: unknown }; requestStartedAtEpoch?: number } | null;
       onOk();
       target.runtime = rt;
       if (typeof reply?.session?.id === "string" && reply.session.id) {
@@ -692,6 +695,9 @@ async function recordPrompt(
       };
       if (target.serverSessionId) promptEvent.serverSessionId = target.serverSessionId;
       await postJson(rt, "/v1/events?generate=false", promptEvent);
+      if (turn && reply?.requestStartedAtEpoch === telemetryPromptEpochMs && reply.session?.id) {
+        turn.requestStartedAtEpoch = telemetryPromptEpochMs;
+      }
       onOk();
       return true;
     }
@@ -699,10 +705,11 @@ async function recordPrompt(
     if (breakerOpen()) return false;
     const body: Record<string, unknown> = {
       contentSessionId: target.id, prompt, platformSource: "omp", telemetryPromptEpochMs,
+      eventOccurredAtEpochMs: telemetryPromptEpochMs, ...(turn && {bindLibraryRequest: true}),
     };
     if (cwd) body.cwd = cwd;
     const r = await postJson(rt, "/api/sessions/init", body);
-    const reply = (await r.json()) as { skipped?: boolean; reason?: unknown } | null;
+    const reply = (await r.json()) as { skipped?: boolean; reason?: unknown; requestStartedAtEpoch?: number } | null;
     target.rulesAllowed = reply?.reason !== "private" && (!reply?.skipped || reply.reason === "duplicate");
     onOk();
     target.runtime = rt;
@@ -710,6 +717,9 @@ async function recordPrompt(
     if (reply?.reason === "project_excluded") {
       target.excluded = true;
       return false;
+    }
+    if (turn && reply?.requestStartedAtEpoch === telemetryPromptEpochMs && !reply.skipped && !reply.reason) {
+      turn.requestStartedAtEpoch = telemetryPromptEpochMs;
     }
     target.anchored = true;
     return true;
@@ -864,10 +874,10 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   pi.on("before_agent_start", async (event, ctx) => {
     const prompt = typeof event?.prompt === "string" ? event.prompt : "";
     const target = session ?? newSession();
-    sendPrompt(target, ctx?.cwd, prompt);
     const q = stripPrivateBlocks(prompt).trim();
     target.library = q && ctx?.cwd && isAbsolute(ctx.cwd) && !target.excluded && process.env.CLAUDE_MEM_INTERNAL !== "1"
       ? { id: randomUUID(), cwd: ctx.cwd } : undefined;
+    sendPrompt(target, ctx?.cwd, prompt);
     target.rules = q && ctx?.cwd && !target.excluded && sendsSavedRules() && runtime().mode === "worker" ? { q } : undefined;
   });
 
@@ -878,10 +888,12 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     if (!turn.calls) {
       turn.bridge = libraryBridge();
       if (!turn.bridge) return;
-      turn.calls = new turn.bridge.NativeLibraryTurns();
-      turn.calls.prompt(target.id, true);
+      const calls = new turn.bridge.NativeLibraryTurns();
+      // Earlier bundles only matched call IDs and returned no receipt callback.
+      if (!calls.prompt(target.id, true)) return;
+      turn.calls = calls;
     }
-    turn.calls.begin(target.id, JSON.stringify([event.toolCallId, event.toolName]));
+    turn.calls.begin(target.id, event.toolCallId, event.toolName);
   });
 
   // tool_result: the observation pipeline. Fire-and-forget; handler returns void
@@ -898,18 +910,18 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     const toolName = CAPTURE_TOOL_NAMES.get(nativeToolName) ?? nativeToolName;
     const turn = target.library;
     if (turn?.calls && turn.cwd === ctx?.cwd && typeof event?.toolCallId === "string" && event.toolCallId &&
-        turn.calls.complete(target.id, JSON.stringify([event.toolCallId, nativeToolName])) &&
+        turn.calls.complete(target.id, event.toolCallId, nativeToolName) &&
         event.isError === false && !target.excluded) {
       // Claim synchronously, then recheck identity: an init response can arrive after a private
       // prompt, /clear, session switch, or shutdown. Each invalidates the prior completion.
       const init = target.lastInit;
       void init?.then(recorded => {
-        if (!recorded || session !== target || target.library !== turn || target.excluded) return;
+        if (!recorded || session !== target || target.library !== turn || target.excluded || !turn.requestStartedAtEpoch) return;
         const rt = target.runtime ?? runtime();
         if (rt.mode === "worker" && ((rt.url && rt.url !== rt.baseUrl) || (rt.transport === "http" && !rt.ingestToken))) return;
         if (rt.mode === "server" ? serverExcludes(rt, turn.cwd) || serverSkipsTool(rt, toolName, nativeToolName) : !target.rulesAllowed) return;
         return turn.bridge!.captureNativeLibraryOutput({ sessionId: target.id, cwd: turn.cwd, platform: "omp",
-          turnId: turn.id, toolUseId: event.toolCallId, toolName, nativeToolName, toolInput: event.input,
+          turnId: turn.id, requestStartedAtEpoch: turn.requestStartedAtEpoch, toolUseId: event.toolCallId, toolName, nativeToolName, toolInput: event.input,
           toolResponse: event.content, eventOccurredAtEpochMs: telemetryToolEpochMs }, rt);
       }).catch(() => {});
     }

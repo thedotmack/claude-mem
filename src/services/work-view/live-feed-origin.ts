@@ -1,3 +1,6 @@
+import { isMediaInferenceEnabled } from '../worker/media-capability.js';
+import { verifyLiveDelivery } from './verify-delivery.js';
+import { LiveDeliveryReview } from './live-delivery-review.js';
 import type { Database } from 'bun:sqlite';
 import type { FeedEvidenceRef, FeedScopes } from '../../shared/work-feed.js';
 import { getQuotaCooldown } from '../../shared/quota-cooldown.js';
@@ -40,7 +43,10 @@ const failure = () => logger.warn('WORKER','Live feed development skipped; origi
 /** Called solely from the origin's live write sites. It owns neither a queue nor a provider.
  * A standalone model call borrows the confirmed turn's remaining allowance and isolated context. */
 export class LiveFeedOrigin {
-  constructor(private db:Database, private principal:() => FeedPrincipal|null, private notify:() => void) {}
+  private readonly deliveryReview:LiveDeliveryReview;
+  constructor(private db:Database, private principal:() => FeedPrincipal|null, private notify:() => void) {
+    this.deliveryReview=new LiveDeliveryReview(db);
+  }
 
   /** Resolve only the current conversation's group. A conflict or revoked group
    * must not republish its context through a more permissive fallback. */
@@ -93,6 +99,26 @@ export class LiveFeedOrigin {
       if (!compose) return;
       const principal = this.principal();
       if (!principal) return;
+      const liveInspection=this.deliveryReview.get(session.sessionDbId,context.promptNumber);
+      if (liveInspection && isMediaInferenceEnabled()) {
+        const signal=AbortSignal.any([session.abortController.signal,AbortSignal.timeout(30_000)]);
+        await liveInspection.take(async prompt=>{
+          if (signal.aborted || !budget.hasRemainingPaidSend() || !isMediaInferenceEnabled() ||
+              !isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)) ||
+              this.principal()?.readerId!==principal.readerId || getQuotaCooldown(session.currentProvider!,{
+                sessionModel:session.observerModel,sessionProvider:session.observerProvider,hostCwd,claudeProfile:sessionObserverProfileKey(session),
+              })) return '';
+          const response=await compose(prompt,budget,signal);
+          if (!response.trimStart().startsWith('{')) {
+            if (isAuthFailureObserverOutput(response) || isAnthropicVerificationHoldObserverOutput(response))
+              throw new ClassifiedProviderError('Inspection provider refused its credential',{kind:'auth_invalid',cause:null});
+            if (isQuotaLimitedObserverOutput(response))
+              throw new ClassifiedProviderError('Inspection provider refused the allowance',{kind:'quota_exhausted',cause:null});
+          }
+          return signal.aborted ? '' : response;
+        });
+        if (!budget.hasRemainingPaidSend()) return;
+      }
       const fresh:FeedEvidenceRef[] = [];
       // Only newly inserted, non-merged observations can occasion a decision. Read-only
       // exploration and routine discoveries wait for the next actual checkpoint.
@@ -210,6 +236,12 @@ export class LiveFeedOrigin {
 
   /** Only the original verified binary upload invokes this. Metadata redelivery,
    * spool drains, content reads and sync apply never emit a development. */
+  async completedLibraryOutput(id:number,bytes?:Buffer):Promise<void> {
+    try {
+      if (await verifyLiveDelivery(this.db,this.principal,id,bytes,this.deliveryReview.inspect)) { this.notify(); return; }
+    } catch { failure(); return; }
+    if (bytes) this.verifiedLibraryOutput(id);
+  }
   verifiedLibraryOutput(id:number): void {
     this.recorded(principal => {
       const link = this.db.query<{asset_id:string;sessionId:number;number:number},[number]>(`

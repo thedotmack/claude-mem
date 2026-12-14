@@ -113,7 +113,8 @@ function registration(input: NormalizedHookInput, candidate: LibraryCandidate, r
   const name = safeName(publication || local ? candidate.title ?? filename : filename);
   const outputSlot = hash(candidate.path);
   const anchor = candidate.signal === 'declaration' ? outputSlot : candidate.toolUseId ?? input.turnId ?? outputSlot;
-  const sourceEventId = hash(JSON.stringify([input.sessionId, input.agentId ?? null, anchor]));
+  const requestKey = input.requestNativeId ?? input.requestStartedAtEpoch;
+  const sourceEventId = hash(JSON.stringify([input.sessionId, input.agentId ?? null, anchor, ...(requestKey ? [requestKey] : [])]));
   const occurredAtEpoch = candidate.occurredAtEpoch > 0 ? candidate.occurredAtEpoch : Date.now();
   const file: LibraryOutput = {
     name, sourceEventId, outputSlot, version:hash(JSON.stringify([sourceEventId, candidate.toolUseId])), occurredAtEpoch,
@@ -208,8 +209,11 @@ export async function registerLibraryCandidates(input: NormalizedHookInput, cand
   const remote = runtime.runtime === 'server' || usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
     || usesRemoteHookSpool(getWorkerHost(), 'auto', settings.CLAUDE_MEM_WORKER_URL);
   const base = {contentSessionId:input.sessionId, platformSource:normalizePlatformSource(input.platform),
+    ...(runtime.runtime!=='server' && input.requestNativeId ? {requestNativeId:input.requestNativeId} : {}),
+    ...(input.requestStartedAtEpoch ? {requestStartedAtEpoch:input.requestStartedAtEpoch} : {}),
     originDeviceId: producerId(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID), ...(safeId(input.agentId) ? {agentId:input.agentId} : {})};
   let serverUnavailable = false;
+  const deadline = Date.now() + budgetMs;
   const save: Register = async files => {
     if (!files.length) return;
     const payload = {...base, files};
@@ -224,10 +228,25 @@ export async function registerLibraryCandidates(input: NormalizedHookInput, cand
         }
       }
       retainServerLibraryOutputs(runtime,safe);
-    } else spoolWorkerLibraryOutputs(remote ? pathlessLibraryOutputs(payload) : payload, remote);
+    } else {
+      spoolWorkerLibraryOutputs(remote ? pathlessLibraryOutputs(payload) : payload, remote);
+      // The live notification may record an inconclusive inspection for a failed
+      // completed handoff. Durable metadata redelivery never calls this endpoint.
+      for (const file of files) {
+        if ((!base.requestNativeId && !base.requestStartedAtEpoch) || !file.failureCode ||
+            !['attachment','declaration','publish'].includes(file.signal ?? '') || Date.now()>=deadline) continue;
+        const token=remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
+        if (remote && !token) continue;
+        const safe=pathlessLibraryOutputs({...base,files:[file]});
+        try {
+          await workerHttpRequest('/api/library-media/prepare',{method:'POST',redirect:'error',
+            timeoutMs:Math.min(250,Math.max(1,deadline-Date.now())),headers:{'Content-Type':'application/json',
+              ...(remote && token ? {Authorization:'Bearer '+token} : {})},body:JSON.stringify({payload:safe})});
+        } catch { /* The metadata remains available through its ordinary registration. */ }
+      }
+    }
   };
   const entries = [...candidates.values()].filter(c => stripMemoryTags(c.path) === c.path.trim());
-  const deadline = Date.now() + budgetMs;
   let scanner: ResourceScanner | undefined;
   if (entries.some(candidate => /\.(?:html?|md|markdown)$/i.test(candidate.path))) {
     try { scanner = (await import('../services/media/library-producer.js')).libraryResourceNames; } catch { /* unavailable reader leaves the row visible */ }

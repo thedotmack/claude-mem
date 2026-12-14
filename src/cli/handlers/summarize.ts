@@ -20,7 +20,8 @@ import { isPrivatePrompt } from '../../shared/deliverables-transcript.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
-import { captureDeliverables, closeLibraryTurn } from '../deliverables-capture.js';
+import { currentLibraryRequest, hasIdentifiedLibraryTurn } from '../library-request.js';
+import { captureDeliverables, captureOfferedLibraryFiles, closeLibraryTurn } from '../deliverables-capture.js';
 
 // The ingest route accepts at most this many calls per request; one spool
 // entry carries at most the same.
@@ -145,11 +146,15 @@ export const summarizeHandler: EventHandler = {
       clearInjected(sessionId);
     }
 
+    const requestStartedAtEpoch = currentLibraryRequest(input);
     closeLibraryTurn(input);
     // Dispatch the live summary before spending this hook's bounded capture
     // budget. Both paths finish before the host releases the producer process.
     const summary = dispatchSummary(input, sessionId, transcriptPath);
-    const capture = captureDeliverables(input).catch(() => {
+    const capture = (hasIdentifiedLibraryTurn(input.platform)
+      ? requestStartedAtEpoch && input.lastAssistantMessage
+        ? captureOfferedLibraryFiles({...input, requestStartedAtEpoch}) : Promise.resolve()
+      : captureDeliverables(input)).catch(() => {
       logger.warn('HOOK', 'Library registration was unavailable', { sessionId });
     });
     const [result] = await Promise.all([summary, capture]);

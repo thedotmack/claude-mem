@@ -23,6 +23,8 @@ const output = z.strictObject({
 });
 const payload = z.strictObject({
   contentSessionId: z.string().min(1).max(512), platformSource: z.string().min(1).max(128),
+  requestNativeId: z.string().regex(/^live-claude:[A-Za-z0-9_-]{1,128}$/).optional(),
+  requestStartedAtEpoch: z.number().int().positive().max(8_640_000_000_000_000).optional(),
   originDeviceId: opaque, agentId: opaque.optional(), files: z.array(output).min(1).max(50),
 });
 function derived(file: z.infer<typeof output>) {

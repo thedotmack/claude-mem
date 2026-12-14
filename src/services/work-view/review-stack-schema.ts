@@ -108,7 +108,8 @@ export function assertMutationId(id: string) {
 }
 const storedAction = actionBody.or(z.strictObject({ action: z.literal('follow-up'), cardId: asset, body: redactedCopy() }));
 const event = z.strictObject({ input: storedAction, fingerprint: digest, createdAt: time, order: safeInt.min(1),
-  parts: safeInt.max(511), focusId: focusId.optional() })
+  reviewerId:z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/).optional(), parts: safeInt.max(511), focusId: focusId.optional() })
+  .refine(e => (e.input.action==='approve')===!!e.reviewerId)
   .refine(e => (e.parts === 0 && e.focusId === undefined) || e.input.action === 'seen-group');
 export type StoredEvent = z.infer<typeof event>;
 const members = z.array(z.strictObject({ cardId: asset, previous: uuid.nullable() })).min(1).max(GROUP_CHUNK);

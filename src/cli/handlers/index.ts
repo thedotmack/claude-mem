@@ -5,6 +5,7 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { isWorkerUnavailableError } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
+import { noteSubagentStart } from '../library-request.js';
 import { captureCompletedToolOutput, captureOfferedLibraryFiles } from '../deliverables-capture.js';
 import { contextHandler } from './context.js';
 import { savedRulesForFiles, sessionInitHandler } from './session-init.js';
@@ -31,6 +32,7 @@ export type EventType =
   | 'observation'
   | 'summarize'
   | 'session-end'
+  | 'subagent-start'
   | 'subagent-stop'
   | 'user-message'
   | 'file-edit'
@@ -184,6 +186,9 @@ export const sessionInitWithAntigravityTurnsHandler: EventHandler = {
 
 const handlers: Record<EventType, EventHandler> = {
   'library-output': { async execute(input) {
+    if (!Number.isSafeInteger(input.requestStartedAtEpoch) || (input.requestStartedAtEpoch ?? 0) <= 0) {
+      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    }
     if (['openclaw','hermes'].includes(input.platform ?? '')) {
       await captureOfferedLibraryFiles(input);
     } else if (input.sessionId && input.toolUseId && ['pi', 'omp', 'opencode'].includes(input.platform ?? '')) {
@@ -197,6 +202,10 @@ const handlers: Record<EventType, EventHandler> = {
   'observation': observationWithPendingTimelineHandler,
   'summarize': summarizeHandler,
   'session-end': sessionEndHandler,
+  'subagent-start': {async execute(input) {
+    noteSubagentStart(input);
+    return {continue:true, suppressOutput:true, exitCode:HOOK_EXIT_CODES.SUCCESS};
+  }},
   'subagent-stop': subagentStopHandler,
   'user-message': userMessageHandler,
   'file-edit': fileEditHandler,

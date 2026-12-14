@@ -1,7 +1,7 @@
 // This probe takes an installed plugin root. Only the fixture inputs come
 // from the checkout. Every recipe executes the installed JavaScript bundle.
 const assert = require('node:assert/strict');
-const { readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, symlinkSync, rmSync, readdirSync, copyFileSync } = require('node:fs');
+const { readFileSync, writeFileSync, mkdtempSync, mkdirSync, existsSync, symlinkSync, rmSync, readdirSync, copyFileSync, renameSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { join, resolve, delimiter } = require('node:path');
@@ -11,7 +11,16 @@ const { createHash } = require('node:crypto');
 // reason even when the tool or native module needed for this one file is absent.
 function checkMissingConverter(plugin, fixtures, missing, name) {
   const root = mkdtempSync(join(tmpdir(), 'library-missing-'));
+  const runtime = join(plugin, 'library-runtime');
+  const installed = join(runtime, missing === 'sharp' ? 'node_modules' : 'bin', missing);
+  let moved = false;
   try {
+    // Native packages resolve tools from their own runtime, even with an empty PATH.
+    // The clean-room worker check may already have removed Sharp in its parent process.
+    if (existsSync(installed)) {
+      renameSync(installed, installed + '.smoke-disabled');
+      moved = true;
+    }
     const bin = join(root, 'bin');
     mkdirSync(bin);
     for (const tool of ['qpdf', 'ffprobe', 'ffmpeg']) {
@@ -39,21 +48,31 @@ function checkMissingConverter(plugin, fixtures, missing, name) {
       input:JSON.stringify({session_id:'fixture',cwd:root,hook_event_name:'Stop',transcript_path:transcript})});
     assert.equal(run.status,0,run.error?.message || run.stderr);
     const records = [];
+    const original = readFileSync(file);
+    const originalBase64 = Buffer.from(original.toString('base64'));
     function readSaved(dir) {
       for (const entry of readdirSync(dir,{withFileTypes:true})) {
         const path = join(dir,entry.name);
         if (entry.isDirectory()) readSaved(path);
-        else if (entry.name.endsWith('.json')) {
-          const saved = JSON.parse(readFileSync(path,'utf8'));
-          if (saved.kind === 'library_outputs') records.push(...saved.payload.files);
+        else if (entry.isFile()) {
+          const contents = readFileSync(path);
+          assert.ok(!contents.includes(original) && !contents.includes(originalBase64),
+            'Missing ' + missing + ' stored original bytes in ' + entry.name);
+          if (entry.name.endsWith('.json')) {
+            const saved = JSON.parse(contents.toString('utf8'));
+            if (saved.kind === 'library_outputs') records.push(...saved.payload.files);
+          }
         }
       }
     }
     readSaved(data);
     assert.ok(records.some(row => row.name === name && row.failureCode === 'decoder_unavailable'),
       'Missing ' + missing + ' did not produce a visible failure record for ' + name);
-    console.log('Missing',missing,'retained',name,'with decoder_unavailable');
-  } finally { rmSync(root,{recursive:true,force:true}); }
+    console.log('Missing',missing,'recorded decoder_unavailable for',name);
+  } finally {
+    if (moved) renameSync(installed + '.smoke-disabled', installed);
+    rmSync(root,{recursive:true,force:true});
+  }
 }
 
 async function main() {
@@ -69,6 +88,12 @@ async function main() {
       checkMissingConverter(plugin, fixtures, missing, name);
     }
   }
+  const runtime = join(plugin, 'library-runtime');
+  const packaged = existsSync(runtime);
+  if (packaged) process.env.PATH = join(plugin, 'empty-path');
+  const readerPath = packaged
+    ? join(runtime, process.platform === 'win32' ? 'poppler/bin/pdftotext.exe' : 'bin/pdftotext')
+    : 'pdftotext';
   // A mono PCM wave, for FFprobe's stream selection and FFmpeg's AAC encoder.
   const samples = 8_000;
   const audio = Buffer.alloc(44 + samples * 2);
@@ -89,6 +114,15 @@ async function main() {
     assert.equal(result.sourceSha256, createHash('sha256').update(bytes).digest('hex'));
     assert.equal(result.sha256, createHash('sha256').update(result.bytes).digest('hex'));
     assert.notEqual(result.sha256, result.sourceSha256);
+    if (recipe === 'library-office-pdf-v1' && (packaged || process.platform === 'linux')) {
+      const pages = name === 'sample.docx' ? ['Request baseline', 'Second page'] : ['Initial scope', 'Acceptance evidence'];
+      const reader = spawnSync(readerPath, ['-layout', '-', '-'], {
+        input: result.bytes, encoding: 'utf8', timeout: 10_000,
+      });
+      assert.equal(reader.status, 0, reader.error?.message || reader.stderr);
+      assert.deepEqual(reader.stdout.trimEnd().split('\f').map(page => page.trim()), pages, name);
+      console.log('Poppler opened', name, 'PDF pages:', pages.join(' / '));
+    }
     console.log(name, result.recipe, result.bytes.length, 'bytes');
   }
 }

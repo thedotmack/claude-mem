@@ -27,6 +27,7 @@ import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { logger } from '../../../src/utils/logger.js';
 import { resolveDeliverablesDir } from '../../../src/shared/deliverables.js';
+import { noteLibraryTurn, noteSubagentStart } from '../../../src/cli/library-request.js';
 import { deliverableRoots } from '../../../src/cli/deliverables-capture.js';
 import { outsideTempDir } from '../../helpers/hermetic.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
@@ -290,13 +291,48 @@ describe('Stop hook deliverables capture', () => {
     });
     input.platform = 'claude-code';
 
+    const started = Date.now() - 10;
+    noteLibraryTurn({...input, agentId:undefined}, 'Have an agent make the launch report', started);
+    noteSubagentStart({...input, hookEventName:'SubagentStart'});
+    const child = readFileSync(transcriptPath, 'utf8').trim().split('\n').map(line =>
+      ({...JSON.parse(line), sessionId:input.sessionId, timestamp:new Date().toISOString()}));
+    writeFileSync(transcriptPath, child.map(row => JSON.stringify(row)).join('\n'));
     await subagentStopHandler.execute(input);
 
     expect(await spooledEntries('subagent_stop')).toHaveLength(1);
     const [entry] = (await spooledEntries('library_outputs'));
     const payload = entry.payload as LibraryOutputsPayload;
     expect(payload.agentId).toBe('agent-7');
+    expect(payload.requestStartedAtEpoch).toBe(started);
     expect(payload.files.map(file => file.name).sort()).toEqual(['Launch notes', 'report.html', 'slides.pdf']);
+
+    // An identically worded new parent request cannot adopt that old launch.
+    noteLibraryTurn({...input, agentId:undefined}, 'Have an agent make the launch report', started + 1);
+    await subagentStopHandler.execute(input);
+    expect(await registrations()).toHaveLength(1);
+    noteSubagentStart({...input, hookEventName:'SubagentStart'});
+    await subagentStopHandler.execute({...input, agentId:'unrelated'});
+    expect(await registrations()).toHaveLength(1);
+    noteLibraryTurn({...input, agentId:undefined, cwd:outside}, '<private>private</private>');
+    await subagentStopHandler.execute(input);
+    expect(await registrations()).toHaveLength(1);
+  });
+
+  it('checks Claude’s offered final answer against the latest public native message before reading files', async () => {
+    const input = stopInput();
+    const file = join(outside, 'offered.custom');
+    writeFileSync(file, 'The report');
+    const answer = '[Report](' + file + ')';
+    const rows = [user('Deliver the report'), assistant([{type:'text',text:answer}], {sessionId:input.sessionId,uuid:'answer-id'})];
+    writeFileSync(transcriptPath, rows.join('\n'));
+    const {captureDeliverables} = await import('../../../src/cli/deliverables-capture.js');
+    await captureDeliverables({...input,lastAssistantMessage:'[Other](/tmp/foreign)'});
+    expect(await registrations()).toHaveLength(0);
+    await captureDeliverables({...input,lastAssistantMessage:answer});
+    expect((await registrations())[0].files[0]).toMatchObject({signal:'attachment',name:'offered.custom'});
+    writeFileSync(transcriptPath, [...rows,user('<private>hidden</private>'),rows[1]].join('\n'));
+    await captureDeliverables({...input,lastAssistantMessage:answer});
+    expect(await registrations()).toHaveLength(1);
   });
 
   it('copies nothing for a private turn, at Stop and for the turn\'s subagents', async () => {

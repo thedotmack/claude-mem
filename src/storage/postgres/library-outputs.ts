@@ -15,7 +15,7 @@ type Session = { id: string; label: string; session_agent_id: string | null };
 export class LibraryVersionConflict extends Error {}
 type CatalogRow = QueryResultRow & {
   asset_id: string; server_session_id: string; producer_id: string;
-  event_at: string; agent_id: string | null; metadata: LibraryOutput; representation_hash: string | null;
+  event_at: string; request_started_at: string | null; agent_id: string | null; metadata: LibraryOutput; representation_hash: string | null;
 };
 const sessionColumns = `s.id, COALESCE(NULLIF(s.metadata->>'project',''),s.project_id) AS label,
     s.agent_id AS session_agent_id`;
@@ -35,6 +35,7 @@ function catalogItem(row: CatalogRow) {
   const { representation, ...metadata } = row.metadata;
   return { ...metadata, occurredAtEpoch: Number(row.event_at), id: row.asset_id, producerId: row.producer_id,
     serverSessionId: row.server_session_id, agentId: row.agent_id,
+    ...(row.request_started_at !== null && {requestStartedAtEpoch:Number(row.request_started_at)}),
     availability: row.representation_hash ? 'available' : metadata.availability === 'available' ? 'origin-only' : metadata.availability,
     ...(row.representation_hash && representation ? { representation } : {}),
     ...(metadata.failureCode ? {failureReason: libraryFailureReason(metadata.failureCode)} : {}) };
@@ -47,27 +48,37 @@ export class PostgresLibraryOutputs {
 
   /** Store only the turn boundary and its privacy decision, including private
    * submissions whose prompt text was stripped at the producer. */
-  async recordTurn(scope: LibraryScope, sessionId: string, startsAt: number, prompt: unknown) {
-    const permitted = typeof prompt === 'string' && Boolean(stripMemoryTags(prompt).trim());
-    await withPostgresTransaction(this.pool, async client => {
+  async recordTurn(scope: LibraryScope, sessionId: string, startsAt: number, prompt: unknown, bindRequest = false) {
+    const text = typeof prompt === 'string' ? stripMemoryTags(prompt).trim() : '';
+    const digest = text ? createHash('sha256').update(text).digest('hex') : null;
+    return withPostgresTransaction(this.pool, async client => {
       const project = await lockLibraryProject(client, scope);
       if (!project || (project.erased_at !== null && startsAt <= Number(project.erased_at))) return;
-      const session = await client.query(`SELECT id FROM server_sessions
-        WHERE id=$1 AND project_id=$2 AND team_id=$3 FOR UPDATE`, [sessionId,scope.projectId,scope.teamId]);
+      const session = await client.query<Session>(`SELECT ${sessionColumns} FROM server_sessions s
+        WHERE s.id=$1 AND s.project_id=$2 AND s.team_id=$3 FOR UPDATE`, [sessionId,scope.projectId,scope.teamId]);
       if (!session.rowCount) return;
       const turn = await client.query<{permitted:boolean}>(`INSERT INTO library_turn_permissions AS t
-        (server_session_id,starts_at,permitted) VALUES($1,$2,$3)
-        ON CONFLICT(server_session_id,starts_at) DO UPDATE SET permitted=t.permitted AND EXCLUDED.permitted
-        RETURNING permitted`, [sessionId,startsAt,permitted]);
-      if (!turn.rows[0].permitted) {
-        await client.query(`DELETE FROM library_outputs o WHERE server_session_id=$1 AND event_at >= $2
-          AND NOT EXISTS (SELECT 1 FROM library_turn_permissions t WHERE t.server_session_id=$1
-            AND t.starts_at > $2 AND t.starts_at <= o.event_at)`, [sessionId,startsAt]);
+        (server_session_id,starts_at,permitted,prompt_digest) VALUES($1,$2,$3,$4)
+        ON CONFLICT(server_session_id,starts_at) DO UPDATE SET
+          permitted=t.permitted AND EXCLUDED.permitted AND coalesce(t.prompt_digest=EXCLUDED.prompt_digest,false),
+          prompt_digest=coalesce(t.prompt_digest,EXCLUDED.prompt_digest)
+        RETURNING permitted`, [sessionId,startsAt,Boolean(text),digest]);
+      // An out-of-order start can invalidate the original request binding,
+      // including when both requests are public. Never reattribute that file.
+      await client.query(`DELETE FROM library_outputs o WHERE server_session_id=$1 AND event_at >= $2
+        AND (NOT $3::boolean OR o.request_started_at IS DISTINCT FROM $2)
+        AND NOT EXISTS (SELECT 1 FROM library_turn_permissions t WHERE t.server_session_id=$1
+          AND t.starts_at > $2 AND t.starts_at <= o.event_at)`, [sessionId,startsAt,turn.rows[0].permitted]);
+      if (bindRequest && turn.rows[0].permitted && readableSession(scope,session.rows[0])) {
+        const newer = await client.query('SELECT 1 FROM library_turn_permissions WHERE server_session_id=$1 AND starts_at>$2 LIMIT 1',
+          [sessionId,startsAt]);
+        if (!newer.rowCount) return startsAt;
       }
     });
   }
 
   async register(scope: LibraryScope, payload: LibraryOutputsPayload) {
+    if (payload.requestNativeId) return null; // This catalog authenticates timestamp-bound turns.
     return withPostgresTransaction(this.pool, async client => {
       const project = await lockLibraryProject(client, scope);
       if (!project) return null;
@@ -82,16 +93,18 @@ export class PostgresLibraryOutputs {
       const results: Array<{id: string; stored: boolean}> = [];
       for (const file of payload.files) {
         if (project.erased_at !== null && file.occurredAtEpoch <= Number(project.erased_at)) continue;
-        const turn = await client.query<{permitted:boolean}>(`SELECT permitted FROM library_turn_permissions
+        const turn = await client.query<{permitted:boolean; starts_at:string}>(`SELECT permitted,starts_at FROM library_turn_permissions
           WHERE server_session_id=$1 AND starts_at <= $2 ORDER BY starts_at DESC LIMIT 1`, [id,file.occurredAtEpoch]);
-        if (!turn.rows[0]?.permitted) continue;
+        const binding = turn.rows[0];
+        if (!binding?.permitted || (payload.requestStartedAtEpoch !== undefined &&
+          payload.requestStartedAtEpoch !== Number(binding.starts_at))) continue;
         const key = libraryOutputIdentity(payload, file).id;
         const erased = await client.query('SELECT 1 FROM library_erased_outputs WHERE project_id=$1 AND asset_id=$2',
           [scope.projectId,key]);
         if (erased.rowCount) continue;
         const row = await client.query<{representation_hash:string | null}>(`
-          INSERT INTO library_outputs AS o (project_id,asset_id,server_session_id,producer_id,agent_id,event_at,metadata)
-          VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
+          INSERT INTO library_outputs AS o (project_id,asset_id,server_session_id,producer_id,agent_id,event_at,metadata,request_started_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
           ON CONFLICT(project_id,asset_id) DO UPDATE SET metadata=CASE
             WHEN o.representation_hash IS NOT NULL THEN o.metadata
             WHEN EXCLUDED.metadata->>'failureCode' IS NULL AND EXCLUDED.metadata->'representation' IS NULL
@@ -100,12 +113,13 @@ export class PostgresLibraryOutputs {
               jsonb_strip_nulls(jsonb_build_object('representation',o.metadata->'representation',
                 'contentHash',o.metadata->'contentHash','occurredAtEpoch',o.event_at)) END
           WHERE o.server_session_id=EXCLUDED.server_session_id AND o.producer_id=EXCLUDED.producer_id
+            AND o.request_started_at=EXCLUDED.request_started_at
             AND (o.metadata->>'contentHash' IS NULL OR EXCLUDED.metadata->>'contentHash' IS NULL
               OR o.metadata->>'contentHash'=EXCLUDED.metadata->>'contentHash')
             AND (o.metadata->'representation' IS NULL OR EXCLUDED.metadata->'representation' IS NULL
               OR o.metadata->'representation'=EXCLUDED.metadata->'representation')
           RETURNING representation_hash`, [scope.projectId, key, id, payload.originDeviceId,
-          payload.agentId ?? session.session_agent_id, file.occurredAtEpoch, JSON.stringify(file)]);
+          payload.agentId ?? session.session_agent_id, file.occurredAtEpoch, JSON.stringify(file),binding.starts_at]);
         if (!row.rowCount) throw new LibraryVersionConflict('Inconsistent Library output version');
         results.push({id:key, stored:row.rows[0].representation_hash !== null});
       }
@@ -116,7 +130,7 @@ export class PostgresLibraryOutputs {
   private async visible(scope: LibraryScope, id: string) {
     const row = (await this.pool.query<CatalogRow & Session>(`SELECT o.*, ${sessionColumns} FROM library_outputs o
       JOIN server_sessions s ON s.id=o.server_session_id AND s.project_id=o.project_id
-      WHERE s.team_id=$1 AND o.project_id=$2 AND o.asset_id=$3`, [scope.teamId, scope.projectId, id])).rows[0];
+      WHERE s.team_id=$1 AND o.project_id=$2 AND o.asset_id=$3 AND o.request_started_at IS NOT NULL`, [scope.teamId, scope.projectId, id])).rows[0];
     return row && readableSession(scope, row) ? row : null;
   }
 
@@ -133,7 +147,8 @@ export class PostgresLibraryOutputs {
       const rows: (CatalogRow & Session)[] = (await this.pool.query<CatalogRow & Session>(`
         SELECT o.*, ${sessionColumns} FROM library_outputs o
         JOIN server_sessions s ON s.id=o.server_session_id AND s.project_id=o.project_id
-        WHERE o.project_id=$1 AND s.team_id=$2 AND ($3::bigint IS NULL OR (o.event_at,o.asset_id)<($3,$4))
+        WHERE o.project_id=$1 AND s.team_id=$2 AND o.request_started_at IS NOT NULL
+          AND ($3::bigint IS NULL OR (o.event_at,o.asset_id)<($3,$4))
         ORDER BY o.event_at DESC,o.asset_id DESC LIMIT $5`,
         [scope.projectId, scope.teamId, position?.at ?? null, position?.id ?? '', limit + 1])).rows;
       for (const row of rows) if (readableSession(scope, row)) items.push(catalogItem(row));
@@ -147,19 +162,23 @@ export class PostgresLibraryOutputs {
   }
 
   async expectsBytes(scope: LibraryScope, payload: LibraryOutputsPayload): Promise<boolean> {
+    if (payload.requestNativeId) return false; // This catalog authenticates timestamp-bound turns.
     const file = payload.files[0];
     const row = await this.visible(scope, libraryOutputIdentity(payload, file).id);
-    return !!row && this.matchesUpload(row, file);
+    return !!row && this.matchesUpload(row, file, payload.requestStartedAtEpoch);
   }
 
-  private matchesUpload(row: CatalogRow, file: LibraryOutput): boolean {
+  private matchesUpload(row: CatalogRow, file: LibraryOutput, requestStartedAt?: number): boolean {
     const expected = row.metadata.representation, offered = file.representation;
     return !!expected && !!offered && row.metadata.contentHash === file.contentHash
+      && Number(row.event_at) === file.occurredAtEpoch
+      && (requestStartedAt === undefined || Number(row.request_started_at) === requestStartedAt)
       && expected.sha256 === offered.sha256 && expected.bytes === offered.bytes
       && expected.recipe === offered.recipe && expected.mimeType === offered.mimeType && expected.extension === offered.extension;
   }
 
   async attach(scope: LibraryScope, payload: LibraryOutputsPayload, bytes: Buffer): Promise<boolean> {
+    if (payload.requestNativeId) return false; // This catalog authenticates timestamp-bound turns.
     const file = payload.files[0];
     const declared = file?.representation;
     if (!declared || bytes.length !== declared.bytes || createHash('sha256').update(bytes).digest('hex') !== declared.sha256
@@ -170,9 +189,9 @@ export class PostgresLibraryOutputs {
       // The session and metadata can change between prepare and PUT.
       const row = (await client.query<CatalogRow & Session>(`SELECT o.*, ${sessionColumns} FROM library_outputs o
         JOIN server_sessions s ON s.id=o.server_session_id AND s.project_id=o.project_id
-        WHERE o.project_id=$1 AND o.asset_id=$2 AND s.team_id=$3 FOR UPDATE OF o FOR SHARE OF s`,
+        WHERE o.project_id=$1 AND o.asset_id=$2 AND s.team_id=$3 AND o.request_started_at IS NOT NULL FOR UPDATE OF o FOR SHARE OF s`,
         [scope.projectId,key,scope.teamId])).rows[0];
-      if (!row || !readableSession(scope,row) || !this.matchesUpload(row,file)) return false;
+      if (!row || !readableSession(scope,row) || !this.matchesUpload(row,file,payload.requestStartedAtEpoch)) return false;
       if (!row.representation_hash) {
         const hash = file.representation!.sha256;
         await client.query(`INSERT INTO library_representations (project_id,sha256,content) VALUES ($1,$2,$3)
@@ -190,7 +209,7 @@ export class PostgresLibraryOutputs {
     const row = (await this.pool.query<CatalogRow & Session & {content:Buffer}>(`SELECT o.*, ${sessionColumns}, r.content
       FROM library_outputs o JOIN server_sessions s ON s.id=o.server_session_id AND s.project_id=o.project_id
       JOIN library_representations r ON r.project_id=o.project_id AND r.sha256=o.representation_hash
-      WHERE o.project_id=$1 AND s.team_id=$2 AND o.asset_id=$3`, [scope.projectId,scope.teamId,id])).rows[0];
+      WHERE o.project_id=$1 AND s.team_id=$2 AND o.asset_id=$3 AND o.request_started_at IS NOT NULL`, [scope.projectId,scope.teamId,id])).rows[0];
     if (!row || !readableSession(scope,row) || !row.metadata.representation) return null;
     return {bytes:row.content, representation:row.metadata.representation};
   }

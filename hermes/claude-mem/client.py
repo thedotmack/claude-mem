@@ -509,14 +509,13 @@ class ClaudeMemClient:
         def submit() -> None:
             session = self._session(session_id)
             try:
-                self._record_prompt(session, cwd, prompt, occurred_at)
-                recorded.set_result(session.last_prompt_recorded and not session.excluded)
+                recorded.set_result(self._record_prompt(session, cwd, prompt, occurred_at))
             finally:
                 if not recorded.done():
-                    recorded.set_result(False)
+                    recorded.set_result(None)
 
         if not self._enqueue(submit):
-            recorded.set_result(False)
+            recorded.set_result(None)
         return occurred_at, recorded
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
@@ -542,7 +541,7 @@ class ClaudeMemClient:
             return
         self._enqueue(lambda: self._save_note(self._session(session_id), cwd, text, title, metadata))
 
-    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> None:
+    def _record_prompt(self, session: Session, cwd: str, prompt: str, occurred_at: int) -> Optional[int]:
         # Notes Hermes was handed come back inside the user message; they are
         # not part of what the user asked.
         if session.excluded or self._excluded(cwd):
@@ -559,6 +558,7 @@ class ClaudeMemClient:
                     "contentSessionId": session.id,
                     "platformSource": PLATFORM_SOURCE,
                     "turnStartedAtEpoch": occurred_at,
+                    "bindLibraryRequest": bool(prompt),
                     "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)} if prompt else {},
 
                 }))
@@ -585,6 +585,7 @@ class ClaudeMemClient:
                     "platformSource": PLATFORM_SOURCE,
                     "eventOccurredAtEpochMs": occurred_at,
                     "telemetryPromptEpochMs": occurred_at,
+                    "bindLibraryRequest": bool(prompt),
                     "cwd": cwd,
                 }))
                 if not prompt:
@@ -598,6 +599,11 @@ class ClaudeMemClient:
             return
         session.anchored = True
         session.last_prompt_recorded = True
+        stamp = reply.get("requestStartedAtEpoch")
+        if (type(stamp) is int and stamp == occurred_at and not reply.get("skipped") and not reply.get("reason")
+                and (not self.config.server or (isinstance(started, dict) and started.get("id")))):
+            return stamp
+        return None
 
     def _record_tool(self, session: Session, cwd: str, tool_name: str, tool_input: Any,
                      tool_response: str, tool_use_id: str) -> None:

@@ -80,7 +80,9 @@ function checkMediaRuntime(pluginRoot, failures) {
   try {
     // Sharp0.35's exported entry is dist/index.cjs; anchor resolution in the
     // installed plugin/package rather than the checkout running this script.
-    decoder = path.dirname(path.dirname(require.resolve('sharp', { paths: [pluginRoot] })));
+    const bundledDecoder = path.join(pluginRoot, 'library-runtime', 'node_modules', 'sharp');
+    decoder = fs.existsSync(bundledDecoder) ? bundledDecoder :
+      path.dirname(path.dirname(require.resolve('sharp', { paths: [pluginRoot] })));
   } catch {
     failures.push('Installed plugin is missing its direct Sharp runtime');
     return;

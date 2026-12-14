@@ -1,0 +1,251 @@
+"""Assemble a native producer from installed release inputs. No downloads."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def run(*args):
+    return subprocess.check_output([str(arg) for arg in args], text=True).strip()
+
+
+def copy(src, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        shutil.copytree(src, dest, ignore=lambda directory, names: [
+            name for name in names if not (Path(directory) / name).exists()
+        ])
+    else:
+        shutil.copy2(src, dest)
+
+
+def executable(name):
+    path = shutil.which(name)
+    if not path:
+        raise RuntimeError(f"Install {name} on the build runner")
+    return Path(path).resolve()
+
+
+def sharp(runtime, repo, target):
+    modules = repo / 'node_modules'
+    native = '@img/sharp-' + target
+    packages = ['sharp', native]
+    copied = set()
+    while packages:
+        name = packages.pop()
+        if name in copied:
+            continue
+        copied.add(name)
+        source = modules / name
+        metadata = json.loads((source / 'package.json').read_text())
+        copy(source, runtime / 'node_modules' / name)
+        packages.extend(metadata.get('dependencies', {}))
+        if name == native:
+            packages.extend(metadata.get('optionalDependencies', {}))
+
+
+def elf(path):
+    if not path.is_file():
+        return False
+    with path.open('rb') as f:
+        return f.read(4) == b'\x7fELF'
+
+
+def linux(runtime):
+    office = executable('soffice').parent.parent
+    copy(office, runtime / 'office')
+    program = runtime / 'office/program'
+    # Debian moves the install root and its registry outside of the app.
+    # Resolve its resource links during copying and restore a relative root.
+    cfg = program / 'fundamentalrc'
+    cfg.write_text(re.sub(r'^BRAND_BASE_DIR=.*$', r'BRAND_BASE_DIR=${ORIGIN}/..', cfg.read_text(), flags=re.M))
+    if Path('/etc/libreoffice/sofficerc').is_file():
+        copy(Path('/etc/libreoffice/sofficerc'), program / 'system-sofficerc')
+        cfg = program / 'sofficerc'
+        cfg.write_text(cfg.read_text().replace('file:///etc/libreoffice/sofficerc', '${ORIGIN}/system-sofficerc'))
+
+    programs = {name: executable(name) for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']}
+    for name, path in programs.items():
+        copy(path, runtime / 'tools' / name)
+
+    # ldd includes the transitive closure. Also inspect Office's filter and
+    # UNO plug-ins, which are dlopen'ed only after loading a document.
+    inputs = [*programs.values(), *(f for f in office.rglob('*') if elf(f))]
+    libraries = {}
+    for binary in inputs:
+        output = run('ldd', binary)
+        for line in output.splitlines():
+            if '=> not found' in line:
+                raise RuntimeError(f'{binary}: {line}')
+            match = re.match(r'\s*(\S+) => (/.*?) \(0x', line)
+            if not match:
+                continue
+            soname, location = match.groups()
+            path = Path(location).resolve()
+            # The target supplies the base OS glibc and kernel ABI.
+            if path.is_relative_to(office) or re.fullmatch(
+                r'lib(c|m|pthread|dl|rt|resolv|util|anl|nss_(files|dns))\.so\.\d+', soname
+            ):
+                continue
+            if soname in libraries and libraries[soname] != path:
+                raise RuntimeError(f'Conflicting {soname} libraries in {binary}')
+            libraries[soname] = path
+    for soname, path in libraries.items():
+        copy(path, runtime / 'lib' / soname)
+
+    # Use only the bundled font set when rendering headlessly.
+    fonts = next(p for p in map(Path, ['/usr/share/fonts/truetype/liberation2', '/usr/share/fonts/truetype/liberation']) if p.is_dir())
+    copy(fonts, runtime / 'fonts')
+    aliases = {
+        'Liberation Sans': ['Calibri', 'Arial', 'Aptos', 'sans-serif'],
+        'Liberation Serif': ['Cambria', 'Times New Roman', 'serif'],
+        'Liberation Mono': ['Courier New', 'monospace'],
+    }
+    substitutions = ''.join(f'<alias binding="strong"><family>{family}</family>'
+                            f'<prefer><family>{replacement}</family></prefer></alias>'
+                            for replacement, families in aliases.items() for family in families)
+    (runtime / 'fonts.conf').write_text('<fontconfig><dir prefix="relative">fonts</dir>'
+                                       '<cachedir prefix="xdg">fontconfig</cachedir>' + substitutions + '</fontconfig>')
+
+    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    Path(__file__).with_name('library-office-render.c'), '-ldl', '-o',
+                    runtime / 'tools/library-office-render'], check=True)
+    for name in [*programs, 'soffice']:
+        dest = runtime / 'bin' / name
+        dest.parent.mkdir(exist_ok=True)
+        # Avoid PATH utilities. On POSIX the absolute command passed by the
+        # producer supplies the installation root even when cwd is scratch.
+        target = 'office/program/oosplash' if name == 'soffice' else 'tools/' + name
+        render = ('if [ "$1" = "--cmem-render" ]; then\n  shift\n'
+                  '  exec "$root/tools/library-office-render" "$root/office/program" "$@"\nfi\n') if name == 'soffice' else ''
+        dest.write_text('#!/bin/sh\nroot=${0%/bin/*}\nexport LD_LIBRARY_PATH="$root/lib"\n'
+                        'export FONTCONFIG_FILE="$root/fonts.conf"\n' + render + f'exec "$root/{target}" "$@"\n')
+        dest.chmod(0o755)
+
+    # Preserve the OS packages' copyright and licence files together with
+    # their versions, including the dynamically loaded libraries.
+    paths = [*libraries.values(), *programs.values(), *office.glob('program/lib*'), *fonts.glob('*.ttf')]
+    docs = Path('/usr/share/doc')
+    owners = set()
+    for n in range(0, len(paths), 100):
+        found = subprocess.run(['dpkg-query', '-S', *map(str, paths[n:n + 100])], capture_output=True, text=True)
+        owners.update(s.split(':', 1)[0] for s in found.stdout.splitlines())
+    owners.update(p.name for p in docs.glob('libreoffice*') if (p / 'copyright').is_file())
+    for name in sorted(owners):
+        notice = docs / name / 'copyright'
+        if notice.is_file():
+            copy(notice, runtime / 'licenses' / (name + '.txt'))
+    (runtime / 'packages.txt').write_text(run('dpkg-query', '-W', '-f=${Package} ${Version}\n', *sorted(owners)) + '\n')
+
+
+def mac(runtime):
+    # npm discards symlinks when unpacking packages, including framework
+    # Versions/Current. Materialize those links before signing the copy.
+    app = runtime / 'LibreOffice.app'
+    copy(Path('/Applications/LibreOffice.app'), app)
+    subprocess.run(['codesign', '--force', '--deep', '--sign', '-', app], check=True)
+    brew = Path(run('brew', '--prefix'))
+    queue = [(executable(name), runtime / 'bin' / name) for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']]
+    installed = {}
+    while queue:
+        source, dest = queue.pop()
+        if dest in installed:
+            if installed[dest] != source:
+                raise RuntimeError(f'Conflicting {dest.name} libraries')
+            continue
+        installed[dest] = source
+        copy(source, dest)
+        dest.chmod(0o755)
+        edits = []
+        for line in run('otool', '-L', source).splitlines()[1:]:
+            dep = line.strip().split(' (compatibility version')[0]
+            if dep.startswith(('/usr/lib/', '/System/Library/')):
+                continue
+            # Homebrew bottles use their opt prefix; @loader_path is common
+            # for siblings in the same bottle.
+            original = Path(dep.replace('@loader_path', str(source.parent)))
+            if original == source or (original.exists() and original.resolve() == source):
+                continue
+            if dep.startswith('@rpath/'):
+                suffix = dep[len('@rpath/'):]
+                rpaths = re.findall(r'cmd LC_RPATH\s+cmdsize \d+\s+path (.+?) \(offset', run('otool', '-l', source))
+                options = [Path(r.replace('@loader_path', str(source.parent))) / suffix for r in rpaths] + [source.parent / suffix, brew / 'lib' / suffix]
+                original = next((p for p in options if p.is_file()), original)
+            if not original.is_file() or not original.resolve().is_relative_to(brew):
+                raise RuntimeError(f'Unresolved dependency {source}: {dep}')
+            if original.resolve() == source:
+                continue
+            target = runtime / 'lib' / original.name
+            edits += ['-change', dep, '@loader_path/' + os.path.relpath(target, dest.parent)]
+            queue.append((original.resolve(), target))
+        if dest.parent.name == 'lib':
+            edits += ['-id', '@loader_path/' + dest.name]
+        if edits:
+            subprocess.run(['install_name_tool', *edits, dest], check=True)
+        subprocess.run(['codesign', '--force', '--sign', '-', dest], check=True)
+    cellar = Path(run('brew', '--cellar'))
+    formulae = {p.relative_to(cellar).parts[:2] for p in installed.values() if p.is_relative_to(cellar)}
+    for name, version in formulae:
+        for path in (cellar / name / version).iterdir():
+            if re.match('(?i)^(license|copying|notice|copyright)', path.name):
+                copy(path, runtime / 'licenses' / name / path.name)
+    (runtime / 'packages.txt').write_text(''.join(f'{n} {v}\n' for n, v in sorted(formulae)))
+
+
+def windows(runtime):
+    # Explicit paths select upstream distributions instead of Chocolatey or
+    # WinGet launcher shims, which resolve back to the builder's installation.
+    office = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'LibreOffice'
+    for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']:
+        src = Path(os.environ.get('CMEM_PACKAGE_' + name.upper(), '') or executable(name)).resolve()
+        # Poppler's Windows distribution has its own DLL versions and
+        # resolves share/poppler relative to its executable.
+        binary_dir = runtime / 'poppler/bin' if name == 'pdftotext' else runtime / 'bin'
+        if name == 'pdftotext':
+            resources = src.parent.parent / 'share/poppler'
+            if resources.is_dir():
+                copy(resources, runtime / 'poppler/share/poppler')
+        copy(src, binary_dir / (name + '.exe'))
+        for dll in src.parent.glob('*.dll'):
+            dest = binary_dir / dll.name
+            if dest.exists() and dest.read_bytes() != dll.read_bytes():
+                raise RuntimeError(f'Conflicting {dll.name} libraries')
+            if not dest.exists():
+                copy(dll, dest)
+        for folder in [src.parent, src.parent.parent]:
+            for path in folder.iterdir():
+                if re.match('(?i)^(license|copying|notice|copyright)', path.name):
+                    dest = runtime / 'licenses' / name / path.name
+                    if not dest.exists():
+                        copy(path, dest)
+    copy(office, runtime / 'office')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory', type=Path, help='new library-runtime output directory')
+    opts = parser.parse_args()
+    repo = Path(__file__).resolve().parents[2]
+    platform, arch = run('node', '-p', 'process.platform+" "+process.arch').split()
+    target = f'{platform}-{arch}'
+    build = {'linux': linux, 'darwin': mac, 'win32': windows}[platform]
+    dest = opts.directory.resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        raise ValueError(f'Output already exists: {dest}')
+    with tempfile.TemporaryDirectory(dir=dest.parent) as work:
+        runtime = Path(work) / 'library-runtime'
+        runtime.mkdir()
+        build(runtime)
+        sharp(runtime, repo, target)
+        runtime.rename(dest)
+    print(f'Packaged {target} Library runtime at {dest}')
+
+
+if __name__ == '__main__':
+    main()

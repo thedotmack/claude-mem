@@ -1,12 +1,12 @@
 import type { Database } from 'bun:sqlite';
 import { isWorkFeedKind, type FeedScopes } from '../../shared/work-feed.js';
-import { batchPart, feedBatchLists, indexedKindsSql } from '../sqlite/feed-index-schema.js';
+import { indexedOtherKinds, deliveryNameHash, batchPart, feedBatchLists, indexedKindsSql } from '../sqlite/feed-index-schema.js';
 import { isSharedProjectionValue } from './shared-projection.mjs';
 import { sharedRecordKey, sharedValueHash, sharedKindResolvesConflict, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, SHARED_WORK_MAX_ROW_BYTES } from './shared-records.mjs';
 import { readSharedRecords, type SharedWorkRow } from './shared-record-store.mjs';
 import { feedRequestKey } from './feed-index-query.js';
 
-const indexedKind = (kind: string) => isWorkFeedKind(kind) || kind === 'group' || kind === 'progress';
+const indexedKind = (kind: string) => isWorkFeedKind(kind) || indexedOtherKinds.includes(kind);
 interface Identity { kind: string; key: string }
 interface BatchId { writer: string; batch: string }
 type Candidate = BatchId & Identity & { revision: string; source_id: number; fields: string };
@@ -14,6 +14,8 @@ type Candidate = BatchId & Identity & { revision: string; source_id: number; fie
 // The only persistent payload is the original work_state entry. These tables
 // keep validated pointers and search keys, so erasure never leaves a prose copy.
 function rebuildHead(db: Database, kind: string, key: string): void {
+  if (kind==='stack-event' || kind==='stack-group-part') db.query('DELETE FROM work_feed_review_cards WHERE kind=? AND key=?').run(kind,key);
+  if (kind==='feed-asset') db.query('DELETE FROM work_feed_asset_turns WHERE key=?').run(key);
   if (kind === 'group') db.query('DELETE FROM work_feed_group_members WHERE key=?').run(key);
   if (kind === 'feed-entry') db.query('DELETE FROM work_feed_requests WHERE key=?').run(key);
   db.query('DELETE FROM work_feed_scopes WHERE kind=? AND key=?').run(kind,key);
@@ -24,6 +26,15 @@ function rebuildHead(db: Database, kind: string, key: string): void {
   if (!winner) return;
   const { deleted, payload } = JSON.parse(winner.fields);
   const value = JSON.parse(payload);
+  if (!deleted && (kind==='stack-event' || kind==='stack-group-part')) {
+    const refs=kind==='stack-event' ? [value.input.cardId ?? value.input.groupId] : value.map((m:{cardId:string})=>m.cardId);
+    const insert=db.query('INSERT OR IGNORE INTO work_feed_review_cards(kind,key,target) VALUES(?,?,?)');
+    for (const ref of refs) if (ref) insert.run(kind,key,ref);
+  }
+  if (kind==='feed-asset' && !deleted) {
+    const insert=db.query('INSERT INTO work_feed_asset_turns(key,request,slot,event_at,name_digest) VALUES(?,?,?,?,?)');
+    for (const ref of value.provenance) if (ref.kind==='prompt') insert.run(key,feedRequestKey(ref),value.outputSlot,value.eventAt,deliveryNameHash(value.title));
+  }
   if (kind === 'group' && !deleted) {
     const insert = db.query('INSERT INTO work_feed_group_members(key,conversation) VALUES(?,?)');
     for (const member of value.members) insert.run(key,member);

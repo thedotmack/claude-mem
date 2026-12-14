@@ -19,6 +19,7 @@ RUN apt-get update \
       uuid-runtime \
       sqlite3 \
       qpdf \
+      poppler-utils \
       ffmpeg \
       libreoffice-writer \
       libreoffice-impress \

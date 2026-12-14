@@ -277,7 +277,7 @@ async function runCommand(): Promise<void> {
         const { provisionLibraryConverters } = await import('./install/library-converters.js');
         const missing = await provisionLibraryConverters(console.log);
         if (missing.length) throw new Error('Library converters unavailable: ' + missing.join(', '));
-        console.log('Library converters ready: qpdf, ffmpeg, ffprobe and soffice.');
+        console.log('Library converters ready: qpdf, ffmpeg, ffprobe, soffice and pdftotext.');
         break;
       }
       const { runInstallCommand } = await import('./commands/install.js');

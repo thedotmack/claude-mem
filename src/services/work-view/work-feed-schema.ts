@@ -1,3 +1,5 @@
+import { containsPrivateMarker } from './inspection-privacy.js';
+import { CRITERION_RESULTS } from '../../shared/delivery-inspection.js';
 import { z } from 'zod';
 import {
   LIBRARY_CAPTURE_SIGNALS, FEED_ASSET_AVAILABILITY, FEED_ASSET_TYPES, FEED_ROW_EVIDENCE_KINDS,
@@ -65,19 +67,32 @@ const entry = z.strictObject({
   request: z.union([rowRef.refine(r => r.kind === 'prompt' || r.kind === 'summary' || r.kind === 'work-state'), sessionRef, groupRef]),
   evidence: refs(1), assetIds: identifiers(assetId), scopes,
   ownerDirections:z.array(z.strictObject({source:z.strictObject({kind:z.literal('prompt'),device:opaque,row:revision}),revision})).max(12).optional(),
+  deliveryFacts: z.array(z.strictObject({assetId, digest:z.string().regex(/^[a-f0-9]{64}$/)})).min(1).max(12).optional(),
   definitionGrants: z.array(z.strictObject({id:definitionId,revision,valueHash:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}))
     .max(16).refine(grants => new Set(grants.map(g => g.id)).size === grants.length).optional(),
-  ownerAction: z.strictObject({ text: wording(480), evidence: refs(1) }).optional(), continuation: evidence.optional(),
+  ownerAction: z.strictObject({ approvalBy:identity.optional(), text: wording(480), evidence: refs(1) }).optional(), continuation: evidence.optional(),
 }).refine(v => !v.ownerDirections || v.ownerDirections.every(({source}) => source.device===v.originDeviceId
   && v.evidence.some(e => e.kind==='prompt' && e.device===source.device && e.row===source.row)))
+  .refine(v => !v.deliveryFacts || v.deliveryFacts.every(f => v.assetIds.includes(f.assetId)))
   .refine(v => v.purpose === 'general' || v.scopes.instructionIds.includes(v.purpose)) satisfies z.ZodType<FeedEntry>;
 const asset = z.strictObject({
   id: assetId, originDeviceId: opaque, producerId: opaque.optional(), captureSignal: z.enum(LIBRARY_CAPTURE_SIGNALS).optional(), sourceEventId: opaque, outputSlot: opaque, version: opaque,
   title: wording(240), assetType: z.enum(FEED_ASSET_TYPES), eventAt: time, provenance: refs(), scopes,
   contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   representation: z.strictObject({ id: opaque, recipe: opaque }).optional(),
+  inspection:z.strictObject({
+    request:z.strictObject({kind:z.literal('prompt'),device:opaque,row:revision}),
+    requestRevision:revision,requestHash:z.string().regex(/^[a-f0-9]{64}$/),assetVersion:opaque,
+    inspectedHash:z.string().regex(/^[a-f0-9]{64}$/).optional(),deliveredToLibrary:z.boolean(),
+    findings:z.array(z.strictObject({criterion:wording(240),result:z.enum(CRITERION_RESULTS),evidence:wording(320)})).min(1).max(16),
+  }).optional(),
   availability: z.enum(FEED_ASSET_AVAILABILITY), failureReason: wording(320).optional(), inspectionRefs: refs(),
 }).refine(v => {
+  const i = v.inspection;
+  if (i && (containsPrivateMarker(i.findings.flatMap(f=>[f.criterion,f.evidence])) || i.assetVersion!==v.version || i.request.device!==v.originDeviceId ||
+      !v.provenance.some(ref=>canonicalJson(ref)===canonicalJson(i.request)) ||
+      (i.inspectedHash && i.inspectedHash!==v.representation?.id) ||
+      (!i.inspectedHash && (i.deliveredToLibrary || i.findings.some(f=>f.result==='met'))))) return false;
   if (v.availability === 'available' || v.availability === 'origin-only') return v.failureReason === undefined;
   return v.representation === undefined && (v.availability !== 'failed' || v.failureReason !== undefined);
 }) satisfies z.ZodType<FeedAsset>;

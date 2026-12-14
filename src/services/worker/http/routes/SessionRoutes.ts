@@ -1129,6 +1129,8 @@ export class SessionRoutes extends BaseRouteHandler {
       return;
     }
 
+    const requestStartedAtEpoch = req.body.bindLibraryRequest === true && eventOccurredAtEpochMs !== null &&
+      Number.isSafeInteger(eventOccurredAtEpochMs) && eventOccurredAtEpochMs > 0 ? eventOccurredAtEpochMs : undefined;
     const nativePromptId = req.body.nativePromptId as string | undefined;
     const normalizedSdkPrompt = cleanedPrompt.startsWith('/') ? cleanedPrompt.substring(1) : cleanedPrompt;
     // A native slash-only ask is still a real turn. Keep its cleaned text
@@ -1143,7 +1145,7 @@ export class SessionRoutes extends BaseRouteHandler {
     let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
     if (nativePromptId) {
       try {
-        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, liveOwnerInput ? {liveOwnerInput:true} : undefined);
+        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, {liveOwnerInput, createdAtEpoch:requestStartedAtEpoch});
       } catch (error) {
         if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
           res.status(409).json({ error: error.message });
@@ -1218,6 +1220,7 @@ export class SessionRoutes extends BaseRouteHandler {
         promptNumber: duplicatePrompt.prompt_number,
         skipped: true,
         reason: 'duplicate',
+        ...(requestStartedAtEpoch && nativeAnchor ? {requestStartedAtEpoch:store.getUserPromptById(nativeAnchor.id)?.created_at_epoch} : {}),
         ...(nativePromptId ? { nativePromptId, nativePromptCurrent:
           store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === duplicatePrompt.prompt_number
           && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? duplicatePrompt.prompt_number) === duplicatePrompt.prompt_number } : {}),
@@ -1244,7 +1247,7 @@ export class SessionRoutes extends BaseRouteHandler {
     } else {
       store.reopenCompletedSession(sessionDbId);
       savedUserPromptId = store.saveUserPrompt(
-        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, undefined,
+        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, requestStartedAtEpoch,
         telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID, liveOwnerInput,
       );
     }
@@ -1320,6 +1323,7 @@ export class SessionRoutes extends BaseRouteHandler {
       sessionDbId,
       promptNumber,
       skipped: false,
+      ...(requestStartedAtEpoch && requestStartedAtEpoch === savedUserPrompt?.created_at_epoch ? {requestStartedAtEpoch} : {}),
       ...(nativePromptId ? { nativePromptId, nativePromptCurrent:
         store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === promptNumber
         && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? promptNumber) === promptNumber } : {}),

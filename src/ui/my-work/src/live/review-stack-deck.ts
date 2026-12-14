@@ -1,5 +1,5 @@
 import type { ReviewStackCard, ReviewStackSnapshot } from '../../../../shared/review-stack.ts'
-import { reviewStackFocusKey } from '../../../../shared/review-stack.ts'
+import { isCompletedReview, reviewStackFocusKey } from '../../../../shared/review-stack.ts'
 
 export const GROUP_HOLD_MS = 3000
 export const XP_PER_SEEN = 10
@@ -39,7 +39,7 @@ export function reviewDeck(snapshot: ReviewStackSnapshot, focus: string, revisit
   for (const card of cards) {
     const review = reviews.get(card.id)
     if (!review) pending.push(card)
-    else if (review.action === 'seen') seen++
+    else if (isCompletedReview(review.action)) seen++
     else {
       skipped.push(review.id)
       if (revisit.has(review.id)) pending.push(card)

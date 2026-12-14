@@ -82,7 +82,8 @@ it.each(['openclaw','hermes'])('%s registers only files explicitly offered in th
       const ctx = {sessionKey:'session',channelId:'shared-channel',workspaceDir:workspace};
       fetch.mockImplementation(async (_url, options) => {
         const body = JSON.parse(String(options?.body ?? '{}'));
-        return Response.json({nativePromptId:body.nativePromptId,nativePromptCurrent:true});
+        return Response.json({nativePromptId:body.nativePromptId,nativePromptCurrent:true,
+          requestStartedAtEpoch:body.bindLibraryRequest ? body.eventOccurredAtEpochMs : undefined});
       });
       const start = (text:string,id:string)=>hooks.get('before_prompt_build')!(
         {prompt:'history',currentUserMessage:text,currentUserMessageId:id,messages:[]},ctx);
@@ -106,14 +107,17 @@ it.each(['openclaw','hermes'])('%s registers only files explicitly offered in th
       // Load the actual Python provider using its installed-plugin bootstrap.
       execFileSync('python3',['-c',`
 import json,sys
-from unittest.mock import Mock
 sys.path.insert(0, 'tests/hermes')
 from hermes_session_driver import install_hermes_stub,load_user_plugin
 install_hermes_stub()
 module=load_user_plugin('hermes/claude-mem')
 cwd,prompt,answer=json.load(sys.stdin)
-client=Mock()
-client.config=module.Config.resolve()
+class Transport:
+    def worker(self, method, path, body):
+        if path == "/api/sessions/init" and body.get("bindLibraryRequest"):
+            return json.dumps({"requestStartedAtEpoch":body["eventOccurredAtEpochMs"]}).encode()
+        return b"{}"
+client=module.ClaudeMemClient(module.Config.resolve(), Transport())
 provider=module.ClaudeMemMemoryProvider(client)
 provider.initialize("hermes-session",cwd=cwd)
 snap=[{"role":"user","content":prompt},{"role":"assistant","content":answer}]
@@ -137,7 +141,8 @@ provider.shutdown()
     expect(input.turnId).toBe(platform==='hermes'?'1':'one');
     expect(JSON.stringify(input)).not.toContain('private.pdf');
     const sid=store.createSDKSession(input.sessionId,'project',prompt,undefined,platform);
-    store.saveUserPrompt(input.sessionId,1,prompt,sid,undefined,undefined,input.eventOccurredAtEpochMs-1);
+    expect(input.requestStartedAtEpoch).toBeGreaterThan(0);
+    store.saveUserPrompt(input.sessionId,1,prompt,sid,undefined,undefined,input.requestStartedAtEpoch);
     await getEventHandler('library-output').execute({...input,platform});
     const files=(await spooledEntries('library_outputs')).flatMap(e=>(e.payload as LibraryOutputsPayload).files);
     expect(new Set(files.map(f=>f.name))).toEqual(new Set(['report.png','missing.pdf','denied.pdf']));
@@ -161,5 +166,26 @@ provider.shutdown()
     }
     resetHookSettingsCacheForTesting();
     rmSync(base,{recursive:true,force:true});
+  }
+});
+
+it('standalone Library hooks without a request receipt produce no file metadata', async () => {
+  const spool = useTempHookSpoolDataDir();
+  const enabled = process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
+  process.env.CLAUDE_MEM_DELIVERABLES_ENABLED = 'true';
+  resetHookSettingsCacheForTesting();
+  try {
+    const path = join(spool.dataDir, 'report.bin');
+    writeFileSync(path, 'original');
+    for (const platform of ['pi','omp','opencode','hermes','openclaw']) {
+      await getEventHandler('library-output').execute({sessionId:'s',cwd:spool.dataDir,platform,turnId:'one',
+        lastAssistantMessage:'[report]('+path+')',toolUseId:'call',toolName:'Write',toolInput:{path},toolResponse:'ok'});
+    }
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
+  } finally {
+    if (enabled === undefined) delete process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
+    else process.env.CLAUDE_MEM_DELIVERABLES_ENABLED = enabled;
+    resetHookSettingsCacheForTesting();
+    spool.restore();
   }
 });

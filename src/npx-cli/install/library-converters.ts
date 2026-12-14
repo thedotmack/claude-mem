@@ -1,13 +1,14 @@
 // Install and repair share this operation with the provision-only command used by marketplace installs.
 // Hooks invoke the native tools directly. Package managers only run in the installer.
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { installLibraryDistribution } from './library-distribution.js';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
-import { libraryNativeTool } from '../../services/media/library-native-tools.js';
+import { LIBRARY_NATIVE_TOOLS, libraryNativeTool, libraryRuntimeDirectory, type LibraryNativeTool } from '../../services/media/library-native-tools.js';
 
 const run = promisify(execFile);
-const tools = ['qpdf', 'ffmpeg', 'ffprobe', 'soffice'] as const;
-type Tool = typeof tools[number];
 
 async function runs(command: string, args: string[]): Promise<boolean> {
   try {
@@ -15,27 +16,45 @@ async function runs(command: string, args: string[]): Promise<boolean> {
     return true;
   } catch { return false; }
 }
-async function missingTools(): Promise<Tool[]> {
-  const probes = await Promise.all(tools.map(async tool =>
-    await runs(libraryNativeTool(tool), [tool.startsWith('ff') ? '-version' : '--version']) ? null : tool));
-  return probes.filter((tool): tool is Tool => tool !== null);
+async function missingTools(): Promise<LibraryNativeTool[]> {
+  const probes = await Promise.all(LIBRARY_NATIVE_TOOLS.map(async tool =>
+    await runs(libraryNativeTool(tool), [tool === 'pdftotext' ? '-v' : tool.startsWith('ff') ? '-version' : '--version']) ? null : tool));
+  return probes.filter((tool): tool is LibraryNativeTool => tool !== null);
 }
 
 export async function provisionLibraryConverters(message: (text: string) => void): Promise<string[]> {
+  let failedDistribution = false;
+  try { await installLibraryDistribution(message); }
+  catch (error) {
+    failedDistribution = true;
+    message('Library distribution installation failed: ' + (error instanceof Error ? error.message : String(error)));
+  }
   const missing = await missingTools();
+  const runtime = libraryRuntimeDirectory();
+  if (runtime) {
+    try { createRequire(join(runtime, 'package.json'))(join(runtime, 'node_modules', 'sharp')); }
+    catch { return [...missing, 'sharp']; }
+  }
+  if (failedDistribution) return ['verified native distribution', ...missing];
   if (!missing.length) return [];
   message('Missing Library converters: ' + missing.join(', '));
+  if (runtime) {
+    message('Reinstall the native distribution to restore its Library converters.');
+    return missing;
+  }
   const pdf = missing.includes('qpdf');
+  const text = missing.includes('pdftotext');
   const av = missing.includes('ffmpeg') || missing.includes('ffprobe');
   const office = missing.includes('soffice');
   const packages = [...(pdf ? ['qpdf'] : []), ...(av ? ['ffmpeg'] : [])];
+  if (text) packages.push(process.platform === 'linux' && !existsSync('/sbin/apk') ? 'poppler-utils' : 'poppler');
   const commands: string[][] = [];
   if (process.platform === 'darwin') {
     if (packages.length) commands.push(['brew', 'install', ...packages]);
     if (office) commands.push(['brew', 'install', '--cask', 'libreoffice']);
   } else if (process.platform === 'win32') {
     if (await runs('winget', ['--version'])) {
-      for (const id of [...(pdf ? ['QPDF.QPDF'] : []), ...(av ? ['Gyan.FFmpeg'] : []), ...(office ? ['TheDocumentFoundation.LibreOffice'] : [])]) {
+      for (const id of [...(pdf ? ['QPDF.QPDF'] : []), ...(text ? ['oschwartz10612.Poppler'] : []), ...(av ? ['Gyan.FFmpeg'] : []), ...(office ? ['TheDocumentFoundation.LibreOffice'] : [])]) {
         commands.push(['winget', 'install', '--id', id, '--exact', '--silent', '--disable-interactivity',
           '--accept-package-agreements', '--accept-source-agreements']);
       }

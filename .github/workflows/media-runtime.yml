@@ -10,6 +10,7 @@ on:
       - 'src/shared/media-contract.ts'
       - 'src/shared/library-representation.ts'
       - 'src/npx-cli/install/library-converters.ts'
+      - 'src/npx-cli/install/library-distribution.ts'
       - 'src/npx-cli/index.ts'
       - 'tests/media/**'
       - 'tests/fixtures/media-v1/**'
@@ -23,6 +24,7 @@ on:
       - 'scripts/check-postinstall-allowlist.js'
       - 'scripts/postinstall-allowlist.js'
       - 'scripts/build-worker-binary.js'
+      - '.github/workflows/npm-publish.yml'
       - 'scripts/smoke-media-binary.cjs'
       - 'plugin/package.json'
       - 'plugin/bunfig.toml'
@@ -32,6 +34,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 
 # A newer push to the same branch or PR cancels the older run: its result is
@@ -85,17 +88,55 @@ jobs:
         run: |
           npm run build
           npm run check:postinstall-allowlist
-      - name: Provision converters with the public command from a clean npm install
-        # Marketplace-only users run this same command. CI does not prime the OS with the tools.
-        # The OS package manager obtains any missing binaries, and the installer checks them again.
+      - name: Install Linux packaging inputs and independent PDF reader
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf ffmpeg libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation poppler-utils
+      - name: Install macOS packaging inputs
+        if: runner.os == 'macOS'
+        run: |
+          brew install qpdf ffmpeg poppler
+          brew install --cask libreoffice
+      - name: Install Windows packaging inputs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install qpdf ffmpeg poppler libreoffice-fresh --yes --no-progress
+          if ($LASTEXITCODE -notin @(0, 3010, 1641)) { exit $LASTEXITCODE }
+          $qpdf = Get-ChildItem "$env:ProgramFiles/qpdf*/bin/qpdf.exe", "$env:ChocolateyInstall/lib/qpdf*/tools/*/bin/qpdf.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$qpdf) { throw 'QPDF installation not found' }
+          "CMEM_PACKAGE_QPDF=$($qpdf.FullName)" >> $env:GITHUB_ENV
+          $reader = Get-ChildItem "$env:ChocolateyInstall/lib/poppler*/tools" -Filter pdftotext.exe -Recurse | Select-Object -First 1
+          if (!$reader) { throw 'Missing Poppler distribution' }
+          "CMEM_PACKAGE_PDFTOTEXT=$($reader.FullName)" >> $env:GITHUB_ENV
+          foreach ($tool in @('ffmpeg','ffprobe')) {
+            $file = Get-ChildItem "$env:ChocolateyInstall/lib/ffmpeg*/tools" -Filter "$tool.exe" -Recurse | Select-Object -First 1
+            if (!$file) { throw "Missing $tool distribution" }
+            "CMEM_PACKAGE_$($tool.ToUpper())=$($file.FullName)" >> $env:GITHUB_ENV
+          }
+      - name: Pack and install the native distribution
         shell: bash
         run: |
-          runtime="$RUNNER_TEMP/library-provision"
-          mkdir -p "$runtime/install"
-          npm pack --silent --pack-destination "$runtime"
-          cd "$runtime/install"
-          npm install ../claude-mem-*.tgz --ignore-scripts --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/library-install"
+          npm run pack:library-runtime -- "$RUNNER_TEMP/library-release"
+          cd "$RUNNER_TEMP/library-install"
+          npm install "$RUNNER_TEMP"/library-release/*.tgz --ignore-scripts --no-audit --no-fund
           node node_modules/claude-mem/dist/npx-cli/index.js install --library-converters
+          bun --no-install "$GITHUB_WORKSPACE/scripts/media/smoke-library-producer.cjs" node_modules/claude-mem/plugin
+          bun --no-install node_modules/claude-mem/plugin/scripts/worker-service.cjs media-smoke
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bun --no-install "$GITHUB_WORKSPACE/scripts/media/smoke-library-producer.cjs" node_modules/claude-mem/plugin --missing-sharp
+          fi
+          cd "$GITHUB_WORKSPACE"
+          node scripts/media/smoke-native-installer.mjs "$RUNNER_TEMP"/library-release/*.tgz
+      - name: Save the tested native distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: library-distribution-${{ matrix.runner }}
+          path: ${{ runner.temp }}/library-release/*.tgz
+          compression-level: 0
+          if-no-files-found: error
       - name: Convert through fresh plugin and installed npm tarball
         # The script installs in fresh temp directories and invokes media-smoke
         # from the shipped worker. It also boots with Sharp removed and flags off.

@@ -1,14 +1,24 @@
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { MediaError } from '../../shared/media-contract.js';
 import { libraryRepresentationType, type LibraryRecipe } from '../../shared/library-representation.js';
-import { libraryNativeTool } from './library-native-tools.js';
+import { libraryNativeTool, libraryRuntimeDirectory } from './library-native-tools.js';
 
 type Tool = Parameters<typeof libraryNativeTool>[0];
+
+export function officePdfArguments(profile: string, source: string) {
+  const profileUrl = pathToFileURL(profile).href;
+  if (process.platform === 'linux' && libraryRuntimeDirectory()) {
+    const output = join(dirname(source), parse(source).name + '.pdf');
+    return ['--cmem-render', profileUrl, pathToFileURL(source).href, pathToFileURL(output).href];
+  }
+  return ['-env:UserInstallation=' + profileUrl, '--headless', '--nologo', '--nodefault', '--norestore',
+    '--convert-to', 'pdf', '--outdir', dirname(source), source];
+}
 
 async function scratchSize(path: string): Promise<number> {
   const stat = await lstat(path);
@@ -136,8 +146,7 @@ export async function convertNative(bytes: Buffer, sourceExt: string, kind: 'off
         ['/org.openoffice.Office.Calc/Content/Update', 'Link', '0'],
       ].map(([path, key, value]) => '<item oor:path="' + path + '"><prop oor:name="' + key + '" oor:op="fuse"><value>' + value + '</value></prop></item>').join('');
       await writeFile(join(profile, 'user', 'registrymodifications.xcu'), '<oor:items xmlns:oor="http://openoffice.org/2001/registry">' + settings + '</oor:items>');
-      await run('soffice', ['-env:UserInstallation=' + pathToFileURL(profile).href, '--headless', '--nologo', '--nodefault',
-        '--norestore', '--convert-to', 'pdf', '--outdir', work, source]);
+      await run('soffice', officePdfArguments(profile, source));
       input = join(work, 'source.pdf');
       const info = await lstat(input).catch(() => null);
       if (!info?.isFile() || info.size === 0) throw new MediaError('media_not_ready');

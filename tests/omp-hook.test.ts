@@ -936,6 +936,7 @@ describe('OMP Claude Mem hook', () => {
         contentSessionId,
         platformSource: 'omp',
         turnStartedAtEpoch: requests[2]?.body.occurredAtEpoch,
+        bindLibraryRequest: true,
         metadata: {
           prompt: 'fix  bug',
           cwd,

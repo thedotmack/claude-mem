@@ -140,6 +140,7 @@ class ProviderTest(unittest.TestCase):
         self.assertIsInstance(timestamp, int)
         self.assertGreater(timestamp, 0)
         self.assertEqual(init.pop("eventOccurredAtEpochMs"), timestamp)
+        self.assertIs(init.pop("bindLibraryRequest"), True)
         self.assertEqual(init, {"contentSessionId": "sess-1", "prompt": "Fix the failing login test",
                                 "platformSource": "hermes", "cwd": self.cwd})
         self.assertEqual(observation["tool_name"], "terminal")
@@ -885,6 +886,8 @@ class LibraryTurnTest(unittest.TestCase):
                         if len(starts) == 1:
                             send_start.set()
                             time.sleep(0.35)
+                        return json.dumps({"session": {"id": "accepted"}, "requestStartedAtEpoch":
+                                           body["turnStartedAtEpoch"] if body["bindLibraryRequest"] else None}).encode()
                     return b'{"session":{"id":"accepted"}}'
 
                 @staticmethod
@@ -908,6 +911,7 @@ class LibraryTurnTest(unittest.TestCase):
                                   env["CLAUDE_MEM_SERVER_API_KEY"]), ("server", "https://alpha.invalid", "alpha", "fixture-alpha-key"))
                 answer = json.loads(dispatches()[0].kwargs["input"])
                 self.assertEqual(answer["turnId"], "1")
+                self.assertEqual(answer["requestStartedAtEpoch"], starts[0]["turnStartedAtEpoch"])
                 self.assertGreaterEqual(answer["eventOccurredAtEpochMs"], starts[0]["turnStartedAtEpoch"])
                 provider.on_turn_start(2, "<private>do not send this</private>")
                 provider.sync_turn("Prepare a table", "[Late](/tmp/secret.csv)", session_id="s")
@@ -916,6 +920,23 @@ class LibraryTurnTest(unittest.TestCase):
                 self.assertGreater(starts[1]["turnStartedAtEpoch"], starts[0]["turnStartedAtEpoch"])
                 self.assertNotIn("do not send", str(starts))
                 self.assertEqual(len(dispatches()), 1)
+
+    def test_worker_without_a_matching_receipt_still_records_tools(self):
+        for reply in ({}, {"requestStartedAtEpoch": 123}, {"requestStartedAtEpoch": True}):
+            transport = mock.Mock()
+            transport.worker.return_value = json.dumps(reply).encode()
+            client = client_module.ClaudeMemClient(client_module.Config("http://localhost:37777"), transport)
+            provider = claude_mem.ClaudeMemMemoryProvider(client)
+            provider.initialize("s", cwd="/work")
+            with mock.patch.object(claude_mem, "_send_library_answer") as capture:
+                provider.on_turn_start(1, "Export a table")
+                provider.record_tool_call("terminal", {}, "ok", "s", "id")
+                provider.sync_turn("Export a table", "[Table](/tmp/table.csv)", session_id="s")
+                self.assertTrue(client.flush(1))
+                capture.assert_not_called()
+                self.assertEqual([call.args[1] for call in transport.worker.call_args_list],
+                                 ["/api/sessions/init", "/api/sessions/observations"])
+            provider.shutdown()
 
     def test_failed_or_excluded_turn_cannot_run_library_producer(self):
         for exclude in ("", "excluded-folder"):

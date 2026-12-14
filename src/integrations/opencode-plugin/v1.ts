@@ -11,7 +11,7 @@ import { captureNativeLibraryOutput, NativeLibraryTurns } from '../native-librar
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
 import { z } from "zod";
-import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { createCore, libraryTarget, openCodePromptId, type ClaudeMemCore, type CoreContext } from "./core.js";
 import { type RealOpenCodeEventType } from "./contract.js";
 
 interface OpenCodeProject {
@@ -86,14 +86,15 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
   const library = new NativeLibraryTurns();
 
   return {
-    "tool.execute.before": (input: ToolExecuteAfterInput) => { library.begin(input.sessionID, input.callID); },
+    "tool.execute.before": (input: ToolExecuteAfterInput) => { library.begin(input.sessionID, input.callID, input.tool); },
     // Capture every tool execution as an observation. This is the primary
     // capture path (#2419).
     "tool.execute.after": async (
       input: ToolExecuteAfterInput,
       output: ToolExecuteAfterOutput,
     ): Promise<void> => {
-      const matched = library.complete(input.sessionID, input.callID);
+      const matched = library.complete(input.sessionID, input.callID, input.tool);
+      const requestStartedAtEpoch = library.requestStartedAt(input.sessionID);
       const observed = core.captureTool({
         tool: input.tool,
         sessionID: input.sessionID,
@@ -101,11 +102,11 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
         args: input.args,
         output: output.output || "",
       });
-      const capture = matched && output.output && !output.metadata?.error ? captureNativeLibraryOutput({
+      const capture = libraryTarget && requestStartedAtEpoch && matched && output.output && !output.metadata?.error ? captureNativeLibraryOutput({
         platform:'opencode', sessionId:input.sessionID, cwd:ctx.directory, toolUseId:input.callID,
         toolName:canonicalCaptureToolName(input.tool), nativeToolName:input.tool, toolInput:input.args,
-        toolResponse:output.output, eventOccurredAtEpochMs:Date.now(),
-      }) : undefined;
+        toolResponse:output.output, requestStartedAtEpoch, eventOccurredAtEpochMs:Date.now(),
+      }, libraryTarget) : undefined;
       await Promise.all([observed, capture]);
     },
 
@@ -124,7 +125,11 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           part.synthetic !== true || part.metadata?.opencodeComment !== undefined
         ) ?? [];
         const promptText = textOfParts(userParts).trim();
-        library.prompt(sessionID, !!stripMemoryTags(promptText).trim());
+        const at = Date.now();
+        const nativeId = openCodePromptId(output.message.id);
+        const sameSession = !input.sessionID || input.sessionID === sessionID;
+        if (!sameSession) library.prompt(input.sessionID!, false);
+        const confirm = library.prompt(sessionID, sameSession && !!nativeId && !!libraryTarget && !!stripMemoryTags(promptText).trim());
         if (promptText) {
           // Read the model and provider from this prompt's own hook input; no
           // cache, no system.transform handler. An absent or unreadable model
@@ -138,7 +143,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           const providerID = input.model?.providerID;
           const observerProvider =
             typeof providerID === "string" && providerID.trim() ? providerID.trim() : undefined;
-          await core.captureUserPrompt(sessionID, promptText, observerModel, observerProvider);
+          await core.captureUserPrompt(sessionID, promptText, observerModel, observerProvider, {at, confirm, nativeId});
           core.primeSemanticContext(sessionID, promptText);
         } else {
           core.forgetSemanticContext(sessionID);
@@ -157,6 +162,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
     "experimental.session.compacting": async (
       input: SessionCompactingInput,
     ): Promise<void> => {
+      library.prompt(input.sessionID, false);
       core.forgetMemoryContext(input.sessionID);
       await core.captureSummary(input.sessionID);
     },

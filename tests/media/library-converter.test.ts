@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
@@ -13,6 +13,7 @@ import { libraryResourceNames } from '../../src/services/media/library-page.js';
 import { writeLibraryZip } from '../../src/services/media/library-archive.js';
 import { validateLibraryRepresentation } from '../../src/shared/library-representation.js';
 import { libraryNativeTool } from '../../src/services/media/library-native-tools.js';
+import { officePdfArguments } from '../../src/services/media/library-native-conversion.js';
 
 const fixtures = fileURLToPath(new URL('./fixtures/library/', import.meta.url));
 const source = (name: string) => readFileSync(join(fixtures, name));
@@ -155,20 +156,26 @@ test('FFmpeg produces decodable H.264 video, AAC stereo and searchable captions 
 
 test('headless Office renders independently authored text and slide ordering; spreadsheet recalculates in a native reader', async (t) => {
   const dir = scratch(t);
-  for (const [name, expected] of [['sample.docx', /Request baseline[\s\S]*Second page/], ['sample.pptx', /Initial scope[\s\S]*Acceptance evidence/]] as const) {
+  for (const [name, expected, size] of [['sample.docx', ['Request baseline', 'Second page'], /612 x 792 pts/],
+    ['sample.pptx', ['Initial scope', 'Acceptance evidence'], /720 x 540 pts/]] as const) {
     const result = await convertLibraryOutput(source(name), name);
     assert.equal(result.recipe, 'library-office-pdf-v1');
     const file = join(dir, name + '.pdf');
     writeFileSync(file, result.bytes);
-    assert.match(execFileSync('pdfinfo', [file]).toString(), /Pages:\s+2\b/);
-    assert.match(execFileSync('pdftotext', [file, '-']).toString(), expected);
+    const info = execFileSync('pdfinfo', [file]).toString();
+    assert.match(info, /Pages:\s+2\b/);
+    assert.match(info, size);
+    const pages = execFileSync('pdftotext', ['-layout', file, '-']).toString().trimEnd().split('\f');
+    assert.deepEqual(pages.map(page => page.trim()), expected);
   }
   const result = await convertLibraryOutput(source('sample.xlsx'), 'sample.xlsx');
   const file = join(dir, 'check.xlsx');
   writeFileSync(file, (await unpack(result.bytes)).get('sample.xlsx')!);
-  execFileSync(libraryNativeTool('soffice'), ['-env:UserInstallation=' + pathToFileURL(join(dir, 'profile')).href,
-    '--headless', '--convert-to', 'csv', '--outdir', dir, file]);
-  assert.match(readFileSync(join(dir, 'check.csv'), 'utf8'), /6,12/);
+  execFileSync(libraryNativeTool('soffice'), officePdfArguments(join(dir, 'profile'), file), {
+    env: { ...process.env, XDG_CACHE_HOME: dir }, timeout: 30_000,
+  });
+  const sheet = execFileSync('pdftotext', ['-layout', join(dir, 'check.pdf'), '-']).toString();
+  assert.match(sheet, /Hours\s+Double\s+6\s+12\b/);
 });
 
 test('embedded content remains functional; corrupt, unknown, unavailable and timed-out inputs expose safe reasons', async () => {
@@ -189,4 +196,22 @@ test('embedded content remains functional; corrupt, unknown, unavailable and tim
     if (libraryNativeTool('qpdf') === 'qpdf') await assert.rejects(convertLibraryOutput(source('report.pdf'), 'missing-tool.pdf'), rejected('decoder_unavailable'));
   } finally { process.env.PATH = oldPath; }
   assert.equal(validateLibraryRepresentation(returned.bytes, { ...returned, mimeType: 'text/html' }), false);
+});
+
+test('documents with a macro part or an external relationship stay in their native package', async () => {
+  for (const marker of ['macro', 'external relationship']) {
+    const parts = await unpack(source('sample.docx'));
+    if (marker === 'macro') {
+      parts.set('word/vbaProject.bin', Buffer.from('inert fixture'));
+    } else {
+      const path = 'word/_rels/document.xml.rels';
+      const link = '<Relationship Id="rIdFixture" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" ' +
+        'Target="https://example.invalid/" TargetMode="External"/>';
+      parts.set(path, Buffer.from(parts.get(path)!.toString().replace('</Relationships>', link + '</Relationships>')));
+    }
+    const doc = await writeLibraryZip(parts, 1024 * 1024);
+    const result = await convertLibraryOutput(doc, 'reference.docx');
+    assert.equal(result.recipe, 'library-functional-v1', marker);
+    assert.deepEqual((await unpack(result.bytes)).get('reference.docx'), doc);
+  }
 });

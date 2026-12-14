@@ -142,6 +142,43 @@ describe('server beta postgres observation storage', () => {
     })).rejects.toThrow(/project_id must belong to team_id/);
   });
 
+  it('requires a Library output and its session to belong to the same project', async () => {
+    const { project, session } = await createFixtureScope(storage);
+    const other = await storage.projects.create({ teamId: project.teamId, name: 'Other project' });
+    const insert = (projectId: string) => client.query(
+      `INSERT INTO library_outputs (project_id, asset_id, server_session_id, producer_id, event_at, metadata)
+       VALUES ($1, 'asset', $2, 'producer', 1, '{}') RETURNING asset_id`,
+      [projectId, session.id],
+    );
+    expect((await insert(project.id)).rows).toEqual([{ asset_id: 'asset' }]);
+    await expect(insert(other.id)).rejects.toMatchObject({
+      code: '23503', constraint: 'library_outputs_project_session_fk',
+    });
+  });
+
+  it('upgrades populated Library tables without reassigning a legacy cross-project output', async () => {
+    const { project, session } = await createFixtureScope(storage);
+    const other = await storage.projects.create({ teamId: project.teamId, name: 'Sibling' });
+    await client.query(`ALTER TABLE library_outputs DROP COLUMN request_started_at, DROP CONSTRAINT library_outputs_project_session_fk,
+      ADD CONSTRAINT library_outputs_server_session_id_fkey FOREIGN KEY (server_session_id)
+        REFERENCES server_sessions(id) ON DELETE CASCADE`);
+    await client.query('INSERT INTO library_turn_permissions(server_session_id, starts_at, permitted) VALUES ($1, 10, true), ($1, 20, true)', [session.id]);
+    await client.query(`INSERT INTO library_outputs(project_id,server_session_id,asset_id,producer_id,event_at,metadata)
+      VALUES ($1,$3,'valid','origin',12,'{}'), ($2,$3,'ambiguous','origin',12,'{}'), ($1,$3,'late','origin',22,'{}')`, [project.id,other.id,session.id]);
+    await bootstrapServerPostgresSchema(client);
+    const bindings = await client.query('SELECT asset_id, request_started_at::integer FROM library_outputs ORDER BY asset_id');
+    expect(bindings.rows).toEqual([{asset_id:'ambiguous',request_started_at:null},{asset_id:'late',request_started_at:null},{asset_id:'valid',request_started_at:10}]);
+    await expect(client.query("UPDATE library_outputs SET project_id=$1 WHERE asset_id='valid'", [other.id]))
+      .rejects.toMatchObject({code:'23503',constraint:'library_outputs_project_session_fk'});
+    // The old session still owns erasure of both rows.
+    await client.query('DELETE FROM server_sessions WHERE id=$1', [session.id]);
+    expect((await client.query('SELECT asset_id FROM library_outputs')).rows).toEqual([]);
+    await bootstrapServerPostgresSchema(client);
+    const rule = await client.query(`SELECT convalidated FROM pg_constraint WHERE conrelid='library_outputs'::regclass
+      AND conname='library_outputs_project_session_fk'`);
+    expect(rule.rows).toEqual([{convalidated:true}]);
+  });
+
   it('stores agent events whose payload carries NUL bytes from binary tool output', async () => {
     const { project, session } = await createFixtureScope(storage);
     const event = await storage.agentEvents.create({

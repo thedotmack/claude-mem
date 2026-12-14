@@ -1,3 +1,4 @@
+import { libraryPromptCoversEvent } from './library-prompt-grant.js';
 import { isMediaErrorCode } from '../../shared/media-contract.js';
 import { libraryFailureReason } from '../../shared/library-outputs.js';
 import type { Database, SQLQueryBindings } from 'bun:sqlite';
@@ -67,6 +68,9 @@ function deliverable(db: Database, row: SourceRef, options: FeedIndexOptions): F
     stored_hash:string|null;recipe:string|null},[number]>(`SELECT prompt_id,producer,signal,failure_code,stored_hash,
       json_extract(manifest,'$.recipe') AS recipe FROM library_output_details WHERE deliverable_id=?`).get(row.deliverable_id!);
   if (registration) {
+    // Imported or delayed prompt boundaries can arrive after the receipt.
+    // A read must still resolve the same public request that registered it.
+    if (file.sessionId === null || !libraryPromptCoversEvent(db,registration.prompt_id,row.event_at,file.sessionId)) return null;
     const ref = stableEvidenceRef(db,'prompt',registration.prompt_id,options.deviceId);
     if (!isFeedEvidenceRef(ref)) return null;
     value.provenance.push(ref);

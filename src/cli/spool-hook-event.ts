@@ -28,7 +28,7 @@ let remoteUploadInFlight = false;
 let remoteUploadAgain = false;
 
 const serverEntries = (name: string) => name.startsWith('server_library_outputs-');
-function workerLibraryScope(): string {
+export function workerLibraryScope(): string {
   const settings = loadFromFileOnce();
   const token = remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
   return createHmac('sha256', token).update(JSON.stringify([
@@ -47,7 +47,7 @@ function workerUploadFilenames(scope: string) {
     return !serverEntries(name) && !name.startsWith('remote_library_outputs-');
   };
 }
-function serverScope(runtime: ServerRuntimeContext): string {
+export function serverScope(runtime: ServerRuntimeContext): string {
   const settings = loadFromFileOnce();
   return runtime.client.libraryRegistrationScope(runtime.projectId, JSON.stringify([
     settings.CLAUDE_MEM_EXCLUDED_PROJECTS, settings.CLAUDE_MEM_SKIP_TOOLS,

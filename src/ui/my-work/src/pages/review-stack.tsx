@@ -8,7 +8,7 @@ import { ImportReviewCards } from '@/components/review-stack-import'
 import { useI18n, interpolate } from '@/lib/i18n'
 import { milestoneCrossed, reviewAreaOptions, reviewDeck, XP_PER_SEEN } from '@/live/review-stack-deck'
 import { useReviewStack } from '@/live/use-review-stack'
-import { REVIEW_STACK_MODES, REVIEW_STACK_MODE_LABELS, type ReviewStackAction, type ReviewStackCard, type ReviewStackMode } from '../../../../shared/review-stack.ts'
+import { REVIEW_STACK_MODES, REVIEW_STACK_MODE_LABELS, type ReviewStackAction, type ReviewStackCard, type ReviewStackVerdict, type ReviewStackMode } from '../../../../shared/review-stack.ts'
 import './review-stack.css'
 
 export default function ReviewStack() {
@@ -69,7 +69,8 @@ export default function ReviewStack() {
     if (action.action === 'seen' || action.action === 'skip') {
       if (action.expectedReviewId) setRevisit(ids => { const rest = new Set(ids); rest.delete(action.expectedReviewId!); return rest })
       setNotice(action.action === 'seen' ? t('Marked as seen.') : t('Skipped for this pass.'))
-    } else if (action.action === 'seen-group') {
+    } else if (action.action==='approve') setNotice(t('Approved this version.'))
+    else if (action.action === 'seen-group') {
       const group = next?.groups.find(entry => entry.id === result.eventId && entry.activeCount > 0)
       if (group) { setUndoGroup(group.id); setNotice(interpolate(t('{count} marked seen in {focus}.'), { count: group.count, focus: group.focus })) }
     } else if (action.action === 'bookmark') setNotice(action.saved ? t('Saved to review history.') : t('Bookmark removed.'))
@@ -82,7 +83,7 @@ export default function ReviewStack() {
     }
     return true
   }
-  function advance(action: 'seen' | 'skip') {
+  function advance(action: ReviewStackVerdict) {
     if (!current) return
     void apply({ action, cardId: current.id, expectedReviewId: deck.reviews.get(current.id)?.id ?? null })
   }
@@ -121,6 +122,8 @@ export default function ReviewStack() {
         <span className="text-sm">{interpolate(t('{position} of {total}'), { position: browseIndex + 1, total: deck.cards.length })}</span>
         <Button size="sm" variant="outline" disabled={browseIndex >= deck.cards.length - 1} onClick={() => browse(1)}>{t('Next')}<ChevronRightIcon aria-hidden="true" /></Button></div>}
       <ReviewCard card={current} mode={mode} disabled={disabled || showImport || !!noteCard} onInteraction={setCardBusy} onSeen={() => advance('seen')} onGroup={seeGroup} onBrowse={browse}>
+        {current.canApprove && deck.reviews.get(current.id)?.action!=='approve' &&
+          <Button variant="outline" disabled={disabled} onClick={()=>advance('approve')}>{t('Approve this version')}</Button>}
         {mode === 'work' && <div className="stack-actions">
           <Button data-review-seen disabled={disabled} aria-describedby="review-stack-hold-hint" onClick={() => advance('seen')}><CheckIcon aria-hidden="true" />{t('Seen')}</Button>
           <Button variant="outline" disabled={disabled} aria-pressed={!!bookmark?.saved} onClick={toggleBookmark}><BookmarkIcon aria-hidden="true" fill={bookmark?.saved ? 'currentColor' : 'none'} />{bookmark?.saved ? t('Saved') : t('Save')}</Button>
