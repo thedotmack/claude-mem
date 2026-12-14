@@ -12,8 +12,20 @@ export const windsurfAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('invalid_cwd');
     }
 
+    // A hook payload names its session in `trajectory_id`, or in `execution_id`
+    // before the first trajectory exists. Neither one is not a session: every
+    // other host adapter rejects that payload, and without the rejection the
+    // empty id reaches the worker as a missing `contentSessionId`, which its
+    // ingest schema refuses with a 400 instead of a logged skip.
+    const sessionId = typeof r.trajectory_id === 'string' && r.trajectory_id.length > 0
+      ? r.trajectory_id
+      : typeof r.execution_id === 'string' && r.execution_id.length > 0 ? r.execution_id : undefined;
+    if (!sessionId) {
+      throw new AdapterRejectedInput('missing_session_id');
+    }
+
     const base: NormalizedHookInput = {
-      sessionId: r.trajectory_id ?? r.execution_id,
+      sessionId,
       cwd,
       platform: 'windsurf',
     };
