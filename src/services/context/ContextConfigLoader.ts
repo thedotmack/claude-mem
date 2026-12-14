@@ -5,6 +5,7 @@ import { ModeManager } from '../domain/ModeManager.js';
 import { logger } from '../../utils/logger.js';
 import type { ContextConfig } from './types.js';
 import { parseContextCountValue } from '../../shared/context-count.js';
+import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../shared/conversation-observation-types.js';
 
 /** Reinforcement weight; anything non-numeric or negative means off. */
 function parseReinforcementAlpha(raw: string | undefined): number {
@@ -60,7 +61,8 @@ export function loadContextConfig(): ContextConfig {
   const observationTypes = filterToActiveModeIds(
     'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES',
     settings.CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES,
-    mode.observation_types.map(t => t.id)
+    // TITANS rows (conversation types) belong to no mode but are injected too.
+    [...mode.observation_types.map(t => t.id), ...CONVERSATION_OBSERVATION_TYPE_IDS]
   );
   const observationConcepts = filterToActiveModeIds(
     'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS',

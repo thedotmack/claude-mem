@@ -10,6 +10,8 @@ import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
 import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
+import { keepTurnTranscript } from '../transcript-capture.js';
+import { observeConversationTurn, shouldObserveConversation } from '../conversation-observation.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
 import { getProjectContext } from '../../../utils/project-name.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
@@ -548,6 +550,11 @@ export async function ingestSummarize(
   const cleanedLastAssistantMessage = payload.lastAssistantMessage
     ? stripMemoryTags(String(payload.lastAssistantMessage))
     : payload.lastAssistantMessage;
+  // Layer 3: the reply is kept as evidence even when the summary below is
+  // skipped for age. A transcript is stored words, not a model call.
+  keepTurnTranscript(store.db, settings, {
+    sessionDbId, promptNumber, role: 'assistant', text: cleanedLastAssistantMessage,
+  });
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { status: 'skipped', reason: 'expired_live_capture' };
   }
@@ -565,6 +572,18 @@ export async function ingestSummarize(
   await ensureGeneratorRunning?.(sessionDbId, 'summarize');
 
   eventBroadcaster.broadcastSummarizeQueued();
+
+  // TITANS: one live conversation-observation request for this turn, never
+  // awaited, never queued. Its own gates skip it when off, busy or unhealthy.
+  if (shouldObserveConversation(settings)) {
+    void observeConversationTurn(
+      { store, settings, observer: sessionManager.getConversationObserver?.() },
+      { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage },
+    ).catch(error => {
+      logger.warn('SESSION', 'Conversation observation skipped after an error', { sessionId: sessionDbId },
+        error instanceof Error ? error : new Error(String(error)));
+    });
+  }
 
   return { status: 'accepted' };
 }

@@ -34,6 +34,7 @@ import { listingOffsetCapMessage, capListingPage } from '../../../../shared/list
 import { parseStringListField } from '../../../sync/string-list-field.js';
 import type { DocKind } from '../../../vector/doc-kind.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
+import { readTranscriptSegment } from '../../transcript-segment.js';
 import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
 
@@ -82,6 +83,18 @@ const observationsBatchSchema = z.object({
   ids: integerArrayLike.pipe(z.array(z.number().int()).max(OBSERVATIONS_BATCH_MAX_IDS)),
   orderBy: z.enum(['date_desc', 'date_asc']).optional(),
   limit: z.number().int().positive().optional(),
+  project: z.string().optional(),
+  projects: stringArrayLike.optional(),
+  platformSource: z.string().optional(),
+  platform_source: z.string().optional(),
+}).passthrough();
+
+// Layer 3 of progressive disclosure: the conversation behind one observation.
+// One observation id per call; `query` narrows the answer to the chunks of that
+// turn that mention it.
+const transcriptSegmentSchema = z.object({
+  observation_id: z.coerce.number().int().positive(),
+  query: z.string().max(500).optional(),
   project: z.string().optional(),
   projects: stringArrayLike.optional(),
   platformSource: z.string().optional(),
@@ -244,6 +257,7 @@ export class DataRoutes extends BaseRouteHandler {
     app.post('/api/sdk-sessions/batch', validateBody(sdkSessionsBatchSchema), this.handleGetSdkSessionsByIds.bind(this));
     app.get('/api/tool-uses', this.handleListToolUses.bind(this));
     app.post('/api/tool-uses/batch', validateBody(toolUsesBatchSchema), this.handleGetToolUsesByIds.bind(this));
+    app.post('/api/transcript/segment', validateBody(transcriptSegmentSchema), this.handleGetTranscriptSegment.bind(this));
     app.get('/api/prompt/:id', this.handleGetPromptById.bind(this));
     app.delete('/api/observation/:id', this.handleDeleteObservation.bind(this));
     app.delete('/api/summary/:id', this.handleDeleteSummary.bind(this));
@@ -436,6 +450,25 @@ export class DataRoutes extends BaseRouteHandler {
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     const readKeys = projectReadKeysFor(store, project, projects);
     res.json(store.getToolUsesByIds(ids, { limit, project, ...(readKeys.length ? { projects: readKeys } : {}), contentSessionId, platformSource }));
+  });
+
+  /**
+   * The words of the turn that produced one observation, kept on this device
+   * (transcript-segments.ts). The observation is looked up with the caller's
+   * project scope first, so a caller sees the conversation behind only the
+   * observations it may read.
+   */
+  private handleGetTranscriptSegment = this.wrapHandler((req: Request, res: Response): void => {
+    const { observation_id, query, project, projects } = req.body as z.infer<typeof transcriptSegmentSchema>;
+    const store = this.dbManager.getSessionStore();
+    const platformSource = this.getOptionalPlatformSourceFromRequest(req);
+    const readKeys = projectReadKeysFor(store, project, projects);
+    const [observation] = store.getObservationsByIds([observation_id], { limit: 1, project, projects: readKeys, platformSource });
+    if (!observation) {
+      this.notFound(res, `Observation #${observation_id} not found`);
+      return;
+    }
+    res.json(readTranscriptSegment(store.db, observation, query));
   });
 
   private handleGetSessionById = this.wrapHandler((req: Request, res: Response): void => {
