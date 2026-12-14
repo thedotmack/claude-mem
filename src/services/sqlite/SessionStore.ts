@@ -400,6 +400,22 @@ export class SessionStore {
     this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
     createLibraryReferenceIndex(this.db);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS library_erased_turns (
+      session_db_id INTEGER NOT NULL, created_at_epoch INTEGER NOT NULL,
+      PRIMARY KEY(session_db_id,created_at_epoch));
+    CREATE TABLE IF NOT EXISTS library_erased_events (event_digest TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS remember_library_erasure BEFORE DELETE ON user_prompts BEGIN
+      INSERT OR IGNORE INTO library_erased_turns VALUES(OLD.session_db_id,OLD.created_at_epoch);
+      INSERT OR IGNORE INTO library_erased_events SELECT d.source_event_id FROM library_output_details o
+        JOIN deliverables d ON d.id=o.deliverable_id WHERE o.prompt_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS forget_library_output_prompt AFTER DELETE ON user_prompts BEGIN
+      DELETE FROM deliverables WHERE id IN (SELECT deliverable_id FROM library_output_details WHERE prompt_id=OLD.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS forget_library_output_session AFTER DELETE ON sdk_sessions BEGIN
+      DELETE FROM deliverables WHERE platform_source=OLD.platform_source AND content_session_id=OLD.content_session_id
+        AND id IN (SELECT deliverable_id FROM library_output_details);
+    END;`);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
   }
@@ -3761,6 +3777,7 @@ export class SessionStore {
    */
   setLocalSyncDeviceId(deviceId: string): void {
     this.localSyncDeviceId = deviceId;
+    if (deviceId) this.db.query('UPDATE library_local_identity SET device_id=? WHERE singleton=1 AND device_id<>?').run(deviceId,deviceId);
     indexLibraryReferences(this.db, deviceId);
   }
 

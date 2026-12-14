@@ -1174,6 +1174,7 @@ var init_SettingsDefaultsManager = __esm({
         // transcripts have no total cap either. Images stay until their event is
         // deleted. Installs seeded with 'false' move once (CHANGED_SHIPPED_DEFAULTS).
         CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: "true",
+        CLAUDE_MEM_LIBRARY_REMOTE_UPLOAD_ENABLED: "false",
         CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: "false",
         // Stays off: sending images to the observer model is separate and paid.
         CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: "false",
@@ -28336,6 +28337,7 @@ init_progress_states();
 var WORK_FEED_KINDS = ["feed-entry", "feed-asset", "feed-definition", "feed-seen"];
 var kinds = new Set(WORK_FEED_KINDS);
 var isWorkFeedKind = (kind) => kinds.has(kind);
+var LIBRARY_CAPTURE_SIGNALS = ["write", "declaration", "attachment", "publish"];
 var FEED_ASSET_TYPES = ["image", "pdf", "video", "audio", "slides", "document", "web", "text", "spreadsheet", "other"];
 var FEED_ASSET_AVAILABILITY = ["origin-only", "available", "missing", "denied", "unsupported", "failed", "unresolved"];
 var FEED_ROW_EVIDENCE_KINDS = ["observation", "summary", "prompt", "work-state"];
@@ -28409,6 +28411,8 @@ var entry = external_exports.strictObject({
 var asset2 = external_exports.strictObject({
   id: assetId,
   originDeviceId: opaque,
+  producerId: opaque.optional(),
+  captureSignal: external_exports.enum(LIBRARY_CAPTURE_SIGNALS).optional(),
   sourceEventId: opaque,
   outputSlot: opaque,
   version: opaque,

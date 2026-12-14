@@ -298,6 +298,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OBSERVER_ACCOUNT: string;
   CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: string;
   CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: string;
+  CLAUDE_MEM_LIBRARY_REMOTE_UPLOAD_ENABLED: string;
   CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: string;
   CLAUDE_MEM_CODEX_MODEL: string;
   CLAUDE_MEM_CODEX_PATH: string;
@@ -665,6 +666,7 @@ export class SettingsDefaultsManager {
     // transcripts have no total cap either. Images stay until their event is
     // deleted. Installs seeded with 'false' move once (CHANGED_SHIPPED_DEFAULTS).
     CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'true',
+    CLAUDE_MEM_LIBRARY_REMOTE_UPLOAD_ENABLED: 'false',
     CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: 'false',
     // Stays off: sending images to the observer model is separate and paid.
     CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false',

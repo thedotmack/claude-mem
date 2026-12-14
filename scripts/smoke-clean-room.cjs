@@ -103,6 +103,12 @@ function checkMediaRuntime(pluginRoot, failures) {
     if (missing.error || missing.status !== 1 || missing.stderr.trim() !== '{"mediaRuntime":"failed","code":"decoder_unavailable"}') {
       failures.push('Missing installed decoder did not fail with bounded JSON and nonzero exit');
     }
+    if (process.platform === 'linux' && process.env.CMEM_VERIFY_LIBRARY_RUNTIME === '1') {
+      const check = spawnSync('bun', [path.join(__dirname,'media/smoke-library-producer.cjs'),pluginRoot,'--missing-sharp'],
+        {cwd:pluginRoot,env,encoding:'utf8',timeout:30_000});
+      if (check.status !== 0) failures.push('Missing Sharp lost its Library outcome: ' + (check.stderr || check.error));
+      else log(check.stdout.trim());
+    }
   } finally { fs.renameSync(decoder + '.disabled', decoder); }
   const result = spawnSync('bun', [worker, 'media-smoke'], {
     cwd: pluginRoot, env, encoding: 'utf8', timeout: 30_000,
@@ -111,6 +117,13 @@ function checkMediaRuntime(pluginRoot, failures) {
     failures.push(`Installed worker decoder invocation failed: ${result.stderr || result.stdout}`);
   } else {
     log(`  Installed worker decoded both WebP variants: ${result.stdout.trim()}`);
+  }
+  if (process.env.CMEM_VERIFY_LIBRARY_RUNTIME === '1') {
+    const library = spawnSync('bun', [path.join(__dirname, 'media/smoke-library-producer.cjs'), pluginRoot], {
+      cwd: pluginRoot, env, encoding: 'utf8', timeout: 180000,
+    });
+    if (library.status !== 0) failures.push(`Installed Library conversion failed: ${library.stderr || library.error}`);
+    else log(library.stdout.trim());
   }
 }
 

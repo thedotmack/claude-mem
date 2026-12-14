@@ -802,8 +802,25 @@ async function buildHooks() {
     console.log(`✓ worker-service built (${(workerStats.size / 1024).toFixed(2)} KB)`);
 
     console.log(`\n🔧 Building hook service...`);
+    const producerBundle = `${hooksDir}/library-producer.cjs`;
+    await build({
+      entryPoints: ['src/services/media/library-producer.ts'],
+      outfile: producerBundle,
+      bundle: true, platform: 'node', target: 'node18', format: 'cjs',
+      minify: true, external: ['sharp'], ...SOURCEMAP_OPTS, ...workerLocationOptions,
+    });
+    assertBundleIntegrity(producerBundle);
+    // Both short-lived producers load the same sibling once a write is confirmed.
+    const externalProducer = {
+      name: 'library-producer',
+      setup(builder) {
+        builder.onResolve({ filter: /\/services\/media\/library-producer\.js$/ }, () =>
+          ({ path: './library-producer.cjs', external: true }));
+      },
+    };
     await build({
       entryPoints: [HOOK_SERVICE.source],
+      plugins: [externalProducer],
       bundle: true,
       platform: 'node',
       target: 'node18',
@@ -1156,6 +1173,7 @@ async function buildHooks() {
     console.log(`\n🔧 Building transcript watcher...`);
     await build({
       entryPoints: [TRANSCRIPT_WATCHER.source],
+      plugins: [externalProducer],
       bundle: true,
       platform: 'node',
       target: 'node18',
@@ -1451,6 +1469,7 @@ async function buildHooks() {
       'plugin/hooks/qoder-repo-hooks.json',
       'plugin/scripts/bun-runner.js',
       'plugin/scripts/hook-service.cjs',
+      'plugin/scripts/library-producer.cjs',
       'plugin/scripts/context-read-worker.cjs',
       'plugin/scripts/context-read-worker.cjs.map',
       'plugin/scripts/work-view-read-worker.cjs',

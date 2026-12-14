@@ -7,6 +7,7 @@ export const isWorkFeedKind = (kind: string): kind is WorkFeedKind => kinds.has(
 export const WORK_FEED_SCOPE_KEYS = ['projectIds', 'agentIds', 'personIds', 'focusIds', 'instructionIds'] as const;
 export type FeedScopes = Record<typeof WORK_FEED_SCOPE_KEYS[number], string[]>;
 
+export const LIBRARY_CAPTURE_SIGNALS = ['write','declaration','attachment','publish'] as const;
 export const FEED_ASSET_TYPES = ['image', 'pdf', 'video', 'audio', 'slides', 'document', 'web', 'text', 'spreadsheet', 'other'] as const;
 export type FeedAssetType = typeof FEED_ASSET_TYPES[number];
 export const FEED_ASSET_TYPE_LABELS: Record<FeedAssetType, string> = {
@@ -60,6 +61,8 @@ export interface FeedAsset {
   id: string;
   originDeviceId: string;
   sourceEventId: string;
+  producerId?: string;
+  captureSignal?: typeof LIBRARY_CAPTURE_SIGNALS[number];
   outputSlot: string;
   version: string;
   title: string;

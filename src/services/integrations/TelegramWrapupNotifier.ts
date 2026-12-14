@@ -1,3 +1,4 @@
+import { isSensitiveFilePath } from '../../shared/sensitive-file-path.js';
 import { type SettingsDefaults, SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
@@ -113,28 +114,6 @@ export function resolveWrapupRoute(
   const separator = project.indexOf('/');
   if (separator < 0) return null;
   return resolveRouteEntry(config, project.slice(0, separator));
-}
-
-/**
- * Paths that name credential stores. A wrap-up leaves the machine for an
- * external model and then a chat, so these must never travel as text.
- */
-const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
-  /(^|\/)\.ssh\//i,
-  /(^|\/)\.aws\//i,
-  /(^|\/)\.gnupg\//i,
-  /(^|\/)\.env(\.[^/]*)?$/i,
-  /(^|\/)\.netrc$/i,
-  /(^|\/)\.npmrc$/i,
-  /(^|\/)\.pypirc$/i,
-  /(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/i,
-  /(^|\/)credentials$/i,
-  /\.(pem|p12|pfx|key)$/i,
-];
-
-function isSensitiveFilePath(filePath: string): boolean {
-  const normalizedPath = filePath.replace(/\\/g, '/');
-  return SENSITIVE_PATH_PATTERNS.some(pattern => pattern.test(normalizedPath));
 }
 
 /** Count the non-sensitive entries in a stored JSON file-path array. */

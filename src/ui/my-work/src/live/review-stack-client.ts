@@ -16,6 +16,7 @@ export function privateReviewThumbnail(cardId: string, candidate: string | undef
 
 /** An origin worker may resolve its own recorded file. Only its two guarded file routes can open here. */
 export function localReviewOriginal(value: string | undefined): string | undefined {
+  if (value && /^\/api\/work-view\/feed\/assets\/asset_[a-f0-9]{64}\/content\?revision=[1-9]\d{0,19}$/u.test(value)) return value
   if (!value || /[?#\\\s]/u.test(value)) return undefined
   if (/^\/api\/work-view\/file\/(?:work-state|observation)\/[1-9]\d*\/(?:0|[1-9]\d*)$/u.test(value)) return value
   const match = /^\/api\/deliverables\/[1-9]\d*\/([^/]+)$/u.exec(value)

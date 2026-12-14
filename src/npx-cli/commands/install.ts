@@ -1,4 +1,5 @@
 import * as p from '@clack/prompts';
+import { provisionLibraryConverters } from '../install/library-converters.js';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
 import { explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
@@ -3652,6 +3653,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
             }
             writeInstallMarker(cacheDir, version, bunVersion, uvVersion);
           }
+          if (process.env.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false') {
+            const missing = await provisionLibraryConverters(message);
+            if (missing.length) log.warn(`Library previews need these converters: ${missing.join(', ')}. Affected outputs show their conversion reason.`);
+          }
           // Installs run with lifecycle scripts suppressed, so tree-sitter-cli's
           // own download never ran (#2910). This runs before the sign-in/trial
           // step, so a failure only warns and a stalled download is cut off at
@@ -4325,6 +4330,10 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         message('Reinstalling plugin dependencies…');
         const { bunPath } = bun;
         await installPluginDependencies(cacheDir, bunPath);
+        if (process.env.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false') {
+          const missing = await provisionLibraryConverters(message);
+          if (missing.length) log.warn(`Library previews need these converters: ${missing.join(', ')}.`);
+        }
         message('Provisioning the tree-sitter CLI…');
         await provisionTreeSitterCli(cacheDir, ErrorSeverity.ABORT, summary);
         writeInstallMarker(cacheDir, version, bunVersion, uvVersion);

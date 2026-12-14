@@ -34,6 +34,9 @@
  * and read defensively: the plugin API is still beta and field shapes can move.
  */
 
+import { captureNativeLibraryOutput, NativeLibraryTurns } from '../native-library-output.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
 import { join } from "path";
 import { isEnrichAllToolsEnabled } from "../../shared/enrich-all-tools-setting.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
@@ -81,6 +84,8 @@ export interface V2ToolExecuteAfterEvent {
 
 /** The V2 `execute.before` envelope, before the host validates the tool input. */
 export interface V2ToolExecuteBeforeEvent {
+  /** Only builds that supply a call id on the synchronous before hook can bind a Library output. */
+  id?: string;
   tool: string;
   sessionID: string;
   agent: string;
@@ -542,6 +547,7 @@ export async function setupV2(
 
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);
   const core: ClaudeMemCore = createCore(ctx);
+  const library = new NativeLibraryTurns();
   const compactionSaveRequests = new CompactionSaveRequests();
   const dropped = createDroppedArgumentsTracker();
   const registrations: V2Registration[] = [];
@@ -584,6 +590,7 @@ export async function setupV2(
       registrations.push(await hook("execute.before", async (event: V2ToolExecuteBeforeEvent) => {
         // Trace only: never enrich or mutate the event at this hook.
         if (!event?.sessionID) return;
+        library.begin(event.sessionID, event.id);
         const named = event.info?.name ?? event.tool;
         if (!isClaudeMemTool(event.tool) && !WORK_STATE_WRITE_TOOL.test(named ?? "")) return;
         const input = (event.input ?? {}) as Record<string, unknown>;
@@ -640,10 +647,17 @@ export async function setupV2(
           event.status === "error"
             ? errorMessage(event.error ?? "")
             : extractResultText(result);
-        await core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
+        const matched = library.complete(sessionID, event.id);
+        const observation = core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
           toolUseId: event.id,
           ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
         });
+        const capture = matched && event.status === 'completed' ? captureNativeLibraryOutput({
+          platform:'opencode', sessionId:sessionID, cwd:ctx.directory, toolUseId:event.id,
+          toolName:canonicalCaptureToolName(tool), nativeToolName:event.tool, toolInput:args, toolResponse:result,
+          eventOccurredAtEpochMs:Date.now(),
+        }) : undefined;
+        await Promise.all([observation, capture]);
         // The observation above holds the host's original result or error.
         // Only the event the model sees is annotated below, after capture.
         // Code Mode nested calls stay silent for this feature even if a future
@@ -694,6 +708,7 @@ export async function setupV2(
       hook<V2PromptEvent>("prompt", async (event) => {
         if (!event?.sessionID) return;
         const promptText = event?.prompt?.text?.trim();
+        library.prompt(event.sessionID, !!promptText && !!stripMemoryTags(promptText).trim());
         if (!promptText) {
           core.forgetSemanticContext(event.sessionID);
           return;
@@ -793,6 +808,7 @@ export async function setupV2(
 
     switch (event.type) {
       case "session.deleted":
+        library.prompt(sessionID, false);
         replyBySessionId.delete(sessionID);
         compactionSaveRequests.forget(sessionID);
         dropped.forgetSession(sessionID);
@@ -813,6 +829,7 @@ export async function setupV2(
         return;
       // V1's session.idle: the turn finished.
       case "session.execution.succeeded":
+        library.prompt(sessionID, false);
         if (replyBySessionId.has(sessionID)) summarize(sessionID);
         return;
       // Only a successful compaction earns the save reminder.

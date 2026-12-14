@@ -8,6 +8,9 @@ on:
     paths:
       - 'src/services/media/**'
       - 'src/shared/media-contract.ts'
+      - 'src/shared/library-representation.ts'
+      - 'src/npx-cli/install/library-converters.ts'
+      - 'src/npx-cli/index.ts'
       - 'tests/media/**'
       - 'tests/fixtures/media-v1/**'
       - 'scripts/media/**'
@@ -57,10 +60,11 @@ jobs:
           # Matches windows.yml's VS2022/node-gyp compatibility requirement.
           - windows-2022
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'false'
       CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false'
+      CMEM_VERIFY_LIBRARY_RUNTIME: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -81,6 +85,17 @@ jobs:
         run: |
           npm run build
           npm run check:postinstall-allowlist
+      - name: Provision converters with the public command from a clean npm install
+        # Marketplace-only users run this same command. CI does not prime the OS with the tools.
+        # The OS package manager obtains any missing binaries, and the installer checks them again.
+        shell: bash
+        run: |
+          runtime="$RUNNER_TEMP/library-provision"
+          mkdir -p "$runtime/install"
+          npm pack --silent --pack-destination "$runtime"
+          cd "$runtime/install"
+          npm install ../claude-mem-*.tgz --ignore-scripts --no-audit --no-fund
+          node node_modules/claude-mem/dist/npx-cli/index.js install --library-converters
       - name: Convert through fresh plugin and installed npm tarball
         # The script installs in fresh temp directories and invokes media-smoke
         # from the shipped worker. It also boots with Sharp removed and flags off.

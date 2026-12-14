@@ -42,10 +42,11 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, dirname, join, normalize, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, resolve, win32 } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 
 // ---------------------------------------------------------------------------
@@ -155,10 +156,12 @@ type ServerTarget = {
   apiKey: string;
   projectId: string;
   excludedProjects: string;
+  dataDir: string;
   // Lower-cased CLAUDE_MEM_SKIP_TOOLS entries.
   skipTools: Set<string>;
 };
-type RuntimeTarget = { mode: "worker"; baseUrl: string } | ServerTarget;
+type WorkerTarget = { mode: "worker"; baseUrl: string; host: string; port: number; url: string; transport: string; dataDir: string; ingestToken: string };
+type RuntimeTarget = WorkerTarget | ServerTarget;
 
 /** CLAUDE_MEM_DATA_DIR (default ~/.claude-mem) with a leading ~ expanded, as src/shared/expand-home.ts does it. */
 function claudeMemDataDir(): string {
@@ -220,12 +223,18 @@ function defaultWorkerPort(): number {
   return 37700 + (createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100);
 }
 
-function resolveWorkerBase(settings: Record<string, unknown>): string {
+function resolveWorker(settings: Record<string, unknown>): WorkerTarget {
   const defaultPort = String(defaultWorkerPort());
   const port = setting(settings, "CLAUDE_MEM_WORKER_PORT", defaultPort);
   const host = setting(settings, "CLAUDE_MEM_WORKER_HOST", "127.0.0.1");
   const urlHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-  return `http://${urlHost}:${port}`;
+  // The OMP HTTP client addresses the configured host and port. Keep the same
+  // filesystem/HTTP transport choice when the installed producer reads settings.
+  const baseUrl = `http://${urlHost}:${port}`;
+  const url = setting(settings, "CLAUDE_MEM_WORKER_URL", "").trim().replace(/\/+$/, "");
+  const transport = url ? "http" : setting(settings, "CLAUDE_MEM_HOOK_SPOOL_TRANSPORT", "auto");
+  return { mode: "worker", baseUrl, host, port: Number(port), url, transport, dataDir: claudeMemDataDir(),
+    ingestToken: setting(settings, "CLAUDE_MEM_WORKER_INGEST_TOKEN", "") };
 }
 
 function resolveRuntime(): RuntimeTarget {
@@ -245,11 +254,12 @@ function resolveRuntime(): RuntimeTarget {
         apiKey,
         projectId,
         excludedProjects: setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", ""),
+        dataDir: claudeMemDataDir(),
         skipTools,
       };
     }
   }
-  return { mode: "worker", baseUrl: resolveWorkerBase(settings) };
+  return resolveWorker(settings);
 }
 
 /** Port of the worker's glob (src/utils/project-filter.ts globToRegex). Keep the two in step. */
@@ -404,10 +414,35 @@ function onOk(): void {
 // Session state (process-stable contentSessionId)
 // ---------------------------------------------------------------------------
 
+// OMP installs this TypeScript file by itself. Load the existing producer bundle only from
+// a host-supplied absolute plugin root or the installer's configured marketplace.
+interface LibraryCalls {
+  prompt(session: string, allowed: boolean): void;
+  begin(session: string, call: string): void;
+  complete(session: string, call: string): boolean;
+}
+interface LibraryBridge {
+  NativeLibraryTurns: new () => LibraryCalls;
+  captureNativeLibraryOutput(input: Record<string, unknown>, target: RuntimeTarget): Promise<void>;
+}
+function libraryBridge(): LibraryBridge | undefined {
+  const config = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+  const roots = [process.env.CLAUDE_PLUGIN_ROOT, join(config, "plugins", "marketplaces", "thedotmack", "plugin")];
+  for (const root of roots) {
+    if (!root || !isAbsolute(root)) continue;
+    try {
+      const bundle = createRequire(join(root, "package.json"))(join(root, "scripts", "library-producer.cjs"));
+      if (typeof bundle.NativeLibraryTurns === "function" && typeof bundle.captureNativeLibraryOutput === "function") return bundle;
+    } catch { /* Older installations have no producer capability. */ }
+  }
+}
+
 interface OmpSession {
+  library?: { id: string; cwd: string; bridge?: LibraryBridge; calls?: LibraryCalls };
   id: string;
   // Server-assigned UUID from POST /v1/sessions/start (server runtime only).
   serverSessionId?: string;
+  serverStartAttempted?: boolean;
   // Runtime pinned when this session was first anchored, so async finalize
   // finishes against the same target even after session_switch clears cache.
   runtime?: RuntimeTarget;
@@ -599,7 +634,7 @@ async function recordPrompt(
   prompt: string,
   telemetryPromptEpochMs: number,
 ): Promise<boolean> {
-  if (target.excluded || breakerOpen()) return false;
+  if (target.excluded) return false;
   const rt = target.runtime ?? runtime();
   try {
     if (rt.mode === "server") {
@@ -607,21 +642,31 @@ async function recordPrompt(
         target.excluded = true;
         return false;
       }
-      // A wholly private (or empty) prompt is not recorded, and neither are
-      // the tool calls that wait on it (resolving false drops them).
-      const cleanPrompt = stripPrivateBlocks(prompt).trim();
-      if (!cleanPrompt) return false;
-      const metadata: Record<string, unknown> = { prompt: cleanPrompt };
-      if (cwd) metadata.cwd = cwd;
-      const project = checkoutProject(cwd);
-      if (project) metadata.project = project;
-      const r = await postJson(rt, "/v1/sessions/start", {
+      const boundary = {
         projectId: rt.projectId,
         externalSessionId: target.id,
         contentSessionId: target.id,
         platformSource: "omp",
-        metadata,
-      });
+        turnStartedAtEpoch: telemetryPromptEpochMs,
+      };
+      const cleanPrompt = stripPrivateBlocks(prompt).trim();
+      if (!cleanPrompt) {
+        // Close the prior public interval even if its acknowledgement was lost.
+        // A session that has only private prompts has no interval to close.
+        if (target.serverStartAttempted) {
+          await postJson(rt, "/v1/sessions/start", boundary);
+          onOk();
+        }
+        return false;
+      }
+      if (breakerOpen()) return false;
+      const metadata: Record<string, unknown> = { prompt: cleanPrompt };
+      if (cwd) metadata.cwd = cwd;
+      const project = checkoutProject(cwd);
+      if (project) metadata.project = project;
+      target.serverStartAttempted = true;
+      target.runtime = rt;
+      const r = await postJson(rt, "/v1/sessions/start", { ...boundary, metadata });
       const reply = (await r.json()) as { session?: { id?: unknown } } | null;
       onOk();
       target.runtime = rt;
@@ -651,6 +696,7 @@ async function recordPrompt(
       return true;
     }
 
+    if (breakerOpen()) return false;
     const body: Record<string, unknown> = {
       contentSessionId: target.id, prompt, platformSource: "omp", telemetryPromptEpochMs,
     };
@@ -805,7 +851,10 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   // the same session is finalized later and its summary needs the last reply.
   pi.on("session_clear", async () => {
     ctxCache = null;
-    if (session) session.rules = undefined;
+    if (session) {
+      session.rules = undefined;
+      session.library = undefined;
+    }
   });
 
   // before_agent_start fires once per user prompt: record it, every time. The
@@ -817,7 +866,22 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
     const target = session ?? newSession();
     sendPrompt(target, ctx?.cwd, prompt);
     const q = stripPrivateBlocks(prompt).trim();
+    target.library = q && ctx?.cwd && isAbsolute(ctx.cwd) && !target.excluded && process.env.CLAUDE_MEM_INTERNAL !== "1"
+      ? { id: randomUUID(), cwd: ctx.cwd } : undefined;
     target.rules = q && ctx?.cwd && !target.excluded && sendsSavedRules() && runtime().mode === "worker" ? { q } : undefined;
+  });
+
+  pi.on("tool_call", (event, ctx) => {
+    const target = session;
+    const turn = target?.library;
+    if (!target || !turn || turn.cwd !== ctx?.cwd || target.excluded || typeof event?.toolCallId !== "string" || !event.toolCallId || typeof event.toolName !== "string" || !event.toolName) return;
+    if (!turn.calls) {
+      turn.bridge = libraryBridge();
+      if (!turn.bridge) return;
+      turn.calls = new turn.bridge.NativeLibraryTurns();
+      turn.calls.prompt(target.id, true);
+    }
+    turn.calls.begin(target.id, JSON.stringify([event.toolCallId, event.toolName]));
   });
 
   // tool_result: the observation pipeline. Fire-and-forget; handler returns void
@@ -830,14 +894,30 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   pi.on("tool_result", async (event, ctx) => {
     const telemetryToolEpochMs = Date.now();
     const nativeToolName = String(event?.toolName ?? "");
+    const target = session ?? newSession();
+    const toolName = CAPTURE_TOOL_NAMES.get(nativeToolName) ?? nativeToolName;
+    const turn = target.library;
+    if (turn?.calls && turn.cwd === ctx?.cwd && typeof event?.toolCallId === "string" && event.toolCallId &&
+        turn.calls.complete(target.id, JSON.stringify([event.toolCallId, nativeToolName])) &&
+        event.isError === false && !target.excluded) {
+      // Claim synchronously, then recheck identity: an init response can arrive after a private
+      // prompt, /clear, session switch, or shutdown. Each invalidates the prior completion.
+      const init = target.lastInit;
+      void init?.then(recorded => {
+        if (!recorded || session !== target || target.library !== turn || target.excluded) return;
+        const rt = target.runtime ?? runtime();
+        if (rt.mode === "worker" && ((rt.url && rt.url !== rt.baseUrl) || (rt.transport === "http" && !rt.ingestToken))) return;
+        if (rt.mode === "server" ? serverExcludes(rt, turn.cwd) || serverSkipsTool(rt, toolName, nativeToolName) : !target.rulesAllowed) return;
+        return turn.bridge!.captureNativeLibraryOutput({ sessionId: target.id, cwd: turn.cwd, platform: "omp",
+          turnId: turn.id, toolUseId: event.toolCallId, toolName, nativeToolName, toolInput: event.input,
+          toolResponse: event.content, eventOccurredAtEpochMs: telemetryToolEpochMs }, rt);
+      }).catch(() => {});
+    }
     if (
       !nativeToolName
       || nativeToolName.startsWith("memory_")
       || /^mcp__(?:plugin_claude[_-]mem_)?(?:claude[_-]mem|mcp[_-]search)_/i.test(nativeToolName)
     ) return; // avoid claude-mem recursion
-    const toolName = CAPTURE_TOOL_NAMES.get(nativeToolName) ?? nativeToolName;
-
-    const target = session ?? newSession();
     if (target.excluded) return;
     const response = stripPrivateBlocks(textFromContent(event?.content));
     const text = response.length > MAX_LEN ? response.slice(0, MAX_LEN) : response;
@@ -904,6 +984,7 @@ export default function claudeMemBridge(pi: ExtensionAPI): void {
   // agent_end: remember the last assistant message so summarize has an anchor.
   // (fires every prompt loop; just overwrites — cheap)
   pi.on("agent_end", async event => {
+    if (session) session.library = undefined;
     if (Array.isArray(event?.messages)) lastAssistant = lastMessageText(event.messages, "assistant");
   });
 

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  FEED_ASSET_AVAILABILITY, FEED_ASSET_TYPES, FEED_ROW_EVIDENCE_KINDS,
+  LIBRARY_CAPTURE_SIGNALS, FEED_ASSET_AVAILABILITY, FEED_ASSET_TYPES, FEED_ROW_EVIDENCE_KINDS,
   type FeedAsset, type FeedDefinition, type FeedEntry, type FeedEvidenceRef, type FeedScopes, type FeedSeen,
   type WorkFeedKind,
 } from '../../shared/work-feed.js';
@@ -72,7 +72,7 @@ const entry = z.strictObject({
   && v.evidence.some(e => e.kind==='prompt' && e.device===source.device && e.row===source.row)))
   .refine(v => v.purpose === 'general' || v.scopes.instructionIds.includes(v.purpose)) satisfies z.ZodType<FeedEntry>;
 const asset = z.strictObject({
-  id: assetId, originDeviceId: opaque, sourceEventId: opaque, outputSlot: opaque, version: opaque,
+  id: assetId, originDeviceId: opaque, producerId: opaque.optional(), captureSignal: z.enum(LIBRARY_CAPTURE_SIGNALS).optional(), sourceEventId: opaque, outputSlot: opaque, version: opaque,
   title: wording(240), assetType: z.enum(FEED_ASSET_TYPES), eventAt: time, provenance: refs(), scopes,
   contentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   representation: z.strictObject({ id: opaque, recipe: opaque }).optional(),

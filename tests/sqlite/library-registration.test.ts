@@ -1,0 +1,207 @@
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import express, { type RequestHandler } from 'express';
+import { IncomingMessage,ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
+import { LibraryMediaRoutes } from '../../src/services/worker/http/routes/LibraryMediaRoutes.js';
+import { ReviewStackRoutes } from '../../src/services/worker/http/routes/ReviewStackRoutes.js';
+import { WorkFeedRoutes } from '../../src/services/worker/http/routes/WorkFeedRoutes.js';
+import { createHash } from 'node:crypto';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { libraryOutputIdentity } from '../../src/shared/library-output-identity.js';
+import { remoteLibraryOutputs, type LibraryOutputsPayload } from '../../src/shared/library-outputs.js';
+import { LiveFeedOrigin } from '../../src/services/work-view/live-feed-origin.js';
+import { listFeedRecords } from '../../src/services/work-view/feed-index.js';
+import { WorkFeedReader } from '../../src/services/work-view/feed-reader.js';
+import { registerLibraryOutputs, attachLibraryRepresentation, libraryUploadTarget, withdrawLibraryPrompt,
+  type LibraryPolicy } from '../../src/services/work-view/library-registration.js';
+
+const hash = (b:Buffer|string) => createHash('sha256').update(b).digest('hex');
+const bytes = readFileSync(new URL('../media/fixtures/library/report.pdf',import.meta.url));
+const representation = {mimeType:'application/pdf',extension:'pdf',recipe:'library-qpdf-v1',sha256:hash(bytes),bytes:bytes.length};
+const payload:LibraryOutputsPayload = {originDeviceId:'producer',platformSource:'claude',contentSessionId:'work',
+  files:[{name:'Report',assetType:'pdf',signal:'write',declared:false,sourceEventId:'event',outputSlot:'slot',version:'one',
+    availability:'origin-only',contentHash:hash('original'),occurredAtEpoch:22,representation}]};
+const policy:LibraryPolicy = {principal:{deviceId:'worker',readerId:'reader'},capture:true,media:true,share:true};
+const idFor=(input:LibraryOutputsPayload)=>libraryOutputIdentity(input,input.files[0],'worker').id;
+describe('Producer registrations', () => {
+  let store:SessionStore, session:number, prompt:number;
+  beforeEach(() => {
+    store=new SessionStore(':memory:');
+    store.setLocalSyncDeviceId('worker');
+    session=store.createSDKSession('work','project','prompt');
+    prompt=store.saveUserPrompt('work',1,'Produce a report.',session,undefined,undefined,10);
+  });
+  afterEach(()=>store.close());
+  const read=(input:LibraryOutputsPayload)=>new WorkFeedReader(store.db,policy.principal).get('feed-asset',idFor(input));
+  it('keeps the genuine source and detailed reason for every failed version with the writer disabled', () => {
+    const files=Array.from({length:61},(_,i)=>({...payload.files[0],representation:undefined,contentHash:undefined,
+      sourcePath:'/origin/private/'+i,outputSlot:String(i),availability:'failed' as const,failureCode:'decoder_unavailable' as const}));
+    for (const chunk of [files.slice(0,50),files.slice(50)]) for(let i=0;i<2;i++)
+      expect(registerLibraryOutputs(store,{...payload,files:chunk},{...policy,share:false}).registered).toBe(chunk.length);
+    expect(store.db.query('SELECT count(*) AS n FROM deliverables').get()).toEqual({n:61});
+    expect(store.db.query('SELECT count(*) AS n FROM work_state_entries').get()).toEqual({n:0});
+    const result=read({...payload,files:[files[60]]});
+    expect(result?.value).toMatchObject({producerId:'producer',captureSignal:'write',availability:'failed',
+      failureReason:'The required converter is unavailable.',provenance:[{kind:'prompt',device:'worker',row:String(prompt)}]});
+    expect(JSON.stringify(result)).not.toContain('/origin');
+  });
+  it('admits only a verified derivative and shares metadata independently of representation bytes', () => {
+    expect(registerLibraryOutputs(store,payload,policy).registered).toBe(1);
+    expect(libraryUploadTarget(store,payload,{...policy,media:false})).toBeNull();
+    expect(attachLibraryRepresentation(store,payload,Buffer.from('original'),policy)).toBeNull();
+    expect(attachLibraryRepresentation(store,payload,bytes,policy)?.inserted).toBe(true);
+    expect(attachLibraryRepresentation(store,payload,bytes,policy)?.inserted).toBe(false);
+    const conflict = {...payload,files:[{...payload.files[0],representation:{...representation,sha256:hash(Buffer.from('another rendition'))}}]};
+    expect(registerLibraryOutputs(store,conflict,policy).registered).toBe(0);
+    expect(libraryUploadTarget(store,conflict,policy)).toBeNull();
+    expect(attachLibraryRepresentation(store,conflict,bytes,policy)).toBeNull();
+    expect(read(payload)?.value).toMatchObject({representation:{id:hash(bytes),recipe:representation.recipe},availability:'origin-only'});
+    const synced=JSON.stringify(store.db.query('SELECT fields FROM work_state_entries').all());
+    expect(synced).not.toContain('%PDF');
+    expect(synced).not.toContain(bytes.toString('base64'));
+    expect(remoteLibraryOutputs.safeParse({...payload,files:[{...payload.files[0],sourcePath:'/private'}]}).success).toBe(false);
+    expect(remoteLibraryOutputs.safeParse({...payload,files:[{...payload.files[0],contentHash:hash(bytes)}]}).success).toBe(false);
+  });
+  it('requires proof of possession for each reuse and deletes only the last referenced blob', () => {
+    const other={...payload,files:[{...payload.files[0],sourceEventId:'another-write'}]};
+    for (const p of [payload,other]) {
+      registerLibraryOutputs(store,p,policy);
+      expect((read(p)?.value as {representation?:unknown}).representation).toBeUndefined();
+      expect(attachLibraryRepresentation(store,p,bytes,policy)?.inserted).toBe(true);
+    }
+    expect(store.db.query('SELECT count(*) AS n FROM library_representations').get()).toEqual({n:1});
+    store.db.query('DELETE FROM deliverables WHERE id=(SELECT min(id) FROM deliverables)').run();
+    expect(read(other)?.value).toMatchObject({representation:{id:hash(bytes)}});
+    withdrawLibraryPrompt(store,String(prompt));
+    store.db.query('DELETE FROM user_prompts WHERE id=?').run(prompt);
+    expect(store.db.query('SELECT count(*) AS n FROM library_representations').get()).toEqual({n:0});
+    expect(read(other)).toBeNull();
+  });
+  it.each([false,true])('erased prompt boundaries refuse old receipts after a later public prompt when sharing is %s', share => {
+    const current={...policy,share};
+    const erased=store.saveUserPrompt('work',2,'Erase this turn',session,undefined,undefined,18);
+    registerLibraryOutputs(store,payload,current);
+    expect(attachLibraryRepresentation(store,payload,bytes,current)?.inserted).toBe(true);
+    if (share) withdrawLibraryPrompt(store,String(erased));
+    store.db.query('DELETE FROM user_prompts WHERE id=?').run(erased);
+    store.saveUserPrompt('work',3,'A later public request',session,undefined,undefined,30);
+    const late=(time:number,event:string)=>({...payload,files:[{...payload.files[0],occurredAtEpoch:time,sourceEventId:event}]});
+    for (const p of [payload,late(23,'not-yet-received'),late(31,payload.files[0].sourceEventId)]) {
+      expect(registerLibraryOutputs(store,p,current).registered).toBe(0);
+      expect(libraryUploadTarget(store,p,current)).toBeNull();
+      expect(attachLibraryRepresentation(store,p,bytes,current)).toBeNull();
+    }
+    expect(registerLibraryOutputs(store,late(31,'new-event'),current).registered).toBe(1);
+    expect(store.getUserPrompt('work',1,session)).toBe('Produce a report.');
+  });
+  it('retains the event image in the Library after its observation is deleted, until prompt erasure', () => {
+    const db=store.db;
+    const attachment='284f21cb-40dd-4385-a6d8-4d810aaad96f';
+    store.updateMemorySessionId(session,'memory');
+    db.query(`INSERT INTO media_attachments(id,replay_key,provenance,recipe,state,created_at)
+      VALUES(?,?,'{}','screenshot-v1','ready',20)`).run(attachment,attachment);
+    db.query(`INSERT INTO media_events(event_key,session_db_id,platform,event_identity,created_at,library_prompt_id)
+      VALUES('made-image',?,'claude','{}',20,?)`).run(session,prompt);
+    db.query("INSERT INTO media_event_refs VALUES('made-image',?,'image1')").run(attachment);
+    const reader=()=>new WorkFeedReader(db,policy.principal);
+    const assets=()=>listFeedRecords(db,reader().options('feed-asset')).items;
+    const [initial]=assets();
+    expect(initial.value).toMatchObject({provenance:[{kind:'prompt',row:String(prompt)}],representation:{id:attachment}});
+    const obs=db.query(`INSERT INTO observations(memory_session_id,project,type,title,created_at,created_at_epoch,prompt_number)
+      VALUES('memory','project','discovery','Generated an image','now',25,1)`).run().lastInsertRowid;
+    db.query("INSERT INTO observation_media_links VALUES(?,?,'made-image','image1','inspected')").run(obs,attachment);
+    expect(assets()[0].key).toBe(initial.key);
+    db.query('DELETE FROM observations WHERE id=?').run(obs);
+    expect(reader().get('feed-asset',initial.key)?.value).toMatchObject({representation:{id:attachment}});
+    expect(db.query('SELECT 1 FROM media_cleanup_jobs WHERE attachment_id=?').get(attachment)).toBeNull();
+    db.query('DELETE FROM user_prompts WHERE id=?').run(prompt);
+    expect(reader().get('feed-asset',initial.key)).toBeNull();
+    expect(db.query('SELECT 1 FROM media_cleanup_jobs WHERE attachment_id=?').get(attachment)).toBeTruthy();
+  });
+  it('keeps saved identities across a signer change and writes at most one ready update for a turn', () => {
+    const origin=new LiveFeedOrigin(store.db,()=>policy.principal,()=>{});
+    for (const sourceEventId of ['one','two','three']) {
+      const p={...payload,files:[{...payload.files[0],sourceEventId,name:'File '+sourceEventId}]};
+      registerLibraryOutputs(store,p,policy);
+      const result=attachLibraryRepresentation(store,p,bytes,policy)!;
+      origin.verifiedLibraryOutput(result.id);
+    }
+    expect(store.db.query("SELECT count(*) AS n FROM work_feed_heads WHERE kind='feed-entry'").get()).toEqual({n:1});
+    registerLibraryOutputs(store,payload,{...policy,share:false});
+    const newPrincipal={...policy.principal,deviceId:'new-worker'};
+    store.setLocalSyncDeviceId('new-worker');
+    const current={...policy,principal:newPrincipal,share:false};
+    registerLibraryOutputs(store,payload,current);
+    expect(attachLibraryRepresentation(store,payload,bytes,current)).toBeTruthy();
+    expect(new WorkFeedReader(store.db,newPrincipal).get('feed-asset',idFor(payload))?.value)
+      .toMatchObject({producerId:'producer',originDeviceId:'worker',representation:{id:hash(bytes)}});
+  });
+  it('negotiates a bounded byte transfer, then serves the derivative only through the current asset grant', async () => {
+    const app=express(), livePolicy={...policy,share:false};
+    new LibraryMediaRoutes(()=>store,()=>livePolicy,()=>'ingest',()=>{}).setupRoutes(app);
+    const pass:RequestHandler=(_req,_res,next)=>next();
+    new WorkFeedRoutes({db:store.db,principal:()=>livePolicy.principal,notifySeen:()=>{},sharedWritesEnabled:()=>false})
+      .setupRoutes(app,pass,pass,pass);
+    app.use('/api/work-view/review-stack',express.json());
+    new ReviewStackRoutes(store.db,'worker',()=>{},undefined,()=>livePolicy.principal).setupRoutes(app);
+    const request = (path:string,method='GET', data?:Buffer, headers:Record<string,string>={}) =>
+      new Promise<{status:number;body:Buffer;headers:ReturnType<ServerResponse['getHeaders']>}>((resolve,reject)=>{
+        const socket=new Socket();
+        Object.defineProperty(socket,'remoteAddress',{value:'127.0.0.1'});
+        const req=new IncomingMessage(socket);
+        req.method=method; req.url=path;
+        req.headers={host:'127.0.0.1:37777',...(data? {'content-length':String(data.length)}:{}),...headers};
+        // The HTTP body is streamed through the production PUT handler.
+        if(data) req.push(data);
+        req.push(null);
+        const res=new ServerResponse(req);
+        res.end=((chunk?:string|Buffer)=>{
+          resolve({status:res.statusCode,body:Buffer.from(chunk ?? ''),headers:res.getHeaders()});
+          res.emit('finish'); return res;
+        }) as typeof res.end;
+        (app as any).handle(req,res,(err:unknown)=>reject(err ?? Error('Missing route')));
+      });
+    const prepare=(extra:Record<string,string>={})=>request('/api/library-media/prepare','POST',
+      Buffer.from(JSON.stringify({payload})),{'content-type':'application/json',...extra});
+    const upload=()=>request('/api/library-media/content/'+representation.sha256,'PUT',bytes,
+      {'content-type':'application/octet-stream','x-library-registration':Buffer.from(JSON.stringify(payload)).toString('base64url')});
+    expect((await prepare({origin:'https://foreign.example'})).status).toBe(403);
+    expect((await prepare({'x-forwarded-for':'127.0.0.1'})).status).toBe(401);
+    expect(JSON.parse((await prepare({'x-forwarded-for':'127.0.0.1',authorization:'Bearer ingest'})).body.toString())).toMatchObject({upload:true});
+    livePolicy.media=false;
+    expect((await upload()).status).toBe(404);
+    livePolicy.media=true;
+    expect((await upload()).status).toBe(204);
+    expect(JSON.parse((await prepare()).body.toString())).toMatchObject({upload:false,available:true});
+    const detailPath='/api/work-view/feed/assets/'+idFor(payload);
+    const detail=JSON.parse((await request(detailPath)).body.toString());
+    const response=await request(detail.contentHref);
+    expect(response.headers['content-disposition']).toContain('attachment');
+    expect(response.headers['content-security-policy']).toContain('sandbox');
+    expect(response.body).toEqual(bytes);
+    const reviewPath='/api/work-view/review-stack';
+    const deck=async()=>JSON.parse((await request(reviewPath)).body.toString());
+    const review=(await deck()).cards[0];
+    expect(review).toMatchObject({title:'Report',localSource:detail.contentHref});
+    const seen=await request(reviewPath+'/action','POST',Buffer.from(JSON.stringify({action:'seen',cardId:review.id,expectedReviewId:null})),
+      {'content-type':'application/json','idempotency-key':'a0c2d9dc-2103-4607-b6bc-b0c341c48023'});
+    expect(seen.status).toBe(200);
+    expect((await deck()).reviews).toMatchObject([{cardId:review.id,action:'seen'}]);
+    expect((await request(review.localSource+'&token=local-test')).body).toEqual(bytes);
+    livePolicy.principal={...policy.principal,excludedProjects:'project'};
+    expect((await request(detail.contentHref)).status).toBe(404);
+    expect((await request(detailPath)).status).toBe(404);
+    expect(await deck()).toMatchObject({cards:[],reviews:[]});
+  });
+  it('rechecks exclusions, erased and private turns before admitting metadata or bytes', () => {
+    const hidden={...policy,principal:{...policy.principal,excludedProjects:'project'}};
+    expect(registerLibraryOutputs(store,payload,hidden).registered).toBe(0);
+    expect(registerLibraryOutputs(store,payload,policy).registered).toBe(1);
+    expect(attachLibraryRepresentation(store,payload,bytes,hidden)).toBeNull();
+    store.db.query('INSERT INTO private_prompt_turns VALUES(?,?,?)').run(session,2,21);
+    expect(registerLibraryOutputs(store,payload,policy).registered).toBe(0);
+    expect(libraryUploadTarget(store,payload,policy)).toBeNull();
+    expect(read(payload)).toBeNull();
+  });
+});

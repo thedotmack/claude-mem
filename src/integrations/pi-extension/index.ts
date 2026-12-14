@@ -8,6 +8,7 @@
  * comes from Pi's session manager: session_start carries a reason, not an ID.
  */
 import { Type, type TSchema } from 'typebox';
+import { captureNativeLibraryOutput } from '../native-library-output.js';
 import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
 import { createHarnessWorkerClient, readHarnessBooleanSetting } from '../harness-worker.js';
 import {
@@ -83,6 +84,7 @@ interface Session {
   initialized: boolean;
   pendingToolHints: Map<string, ValidationIssue[]>;
   capturedToolResults: Set<string>;
+  libraryCalls: Map<string, string>;
   rules?: RuleQuery;
 }
 
@@ -234,7 +236,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     const session: Session = {
       id, cwd: ctx.cwd, memory: '', anchored: false, excluded: false,
       queue: Promise.resolve(), lastAssistant: '', needsSummary: false, initialized: false,
-      pendingToolHints: new Map(), capturedToolResults: new Set(),
+      pendingToolHints: new Map(), capturedToolResults: new Set(), libraryCalls: new Map(),
     };
     current = session;
     notificationShown = false;
@@ -253,6 +255,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
   const resetTurn = (_event: PiEvent, ctx: PiContext): Promise<void> | undefined => {
     const session = current;
     if (!session || !ownsCapture(session, ctx)) return;
+    session.libraryCalls.clear();
     return enqueue(session, ctx, async () => {
       session.rules = undefined;
       session.entryId = undefined;
@@ -327,6 +330,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
           session.lastAssistant = '';
           session.pendingToolHints.clear();
           session.capturedToolResults.clear();
+          session.libraryCalls.clear();
         }
         if (session.initialized) return;
         // A legacy worker ignores unknown init fields. Probe without creating
@@ -407,6 +411,23 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     return { messages: injected };
   });
 
+  const activeLibraryEntry = (session: Session, ctx: PiContext): string | undefined => {
+    if (!session.entryId || !session.anchored || session.excluded || !ownsCapture(session,ctx)) return;
+    try {
+      const user = [...(ctx.sessionManager.getBranch?.() ?? [])].reverse().find(entry => entry.type === 'message' && entry.message?.role === 'user');
+      if (user?.id === session.entryId && stripMemoryTags(extractTextContent(user.message?.content)).trim()) return session.entryId;
+    } catch { /* A stale or unreadable branch cannot authorize a file read. */ }
+  };
+  pi.on('tool_call', (event, ctx) => {
+    const session = current;
+    const id = normalizeToolCallId(event.toolCallId);
+    if (!session || !id) return;
+    session.libraryCalls.delete(id);
+    const entry = activeLibraryEntry(session, ctx);
+    if (!entry) return;
+    if (session.libraryCalls.size >= MAX_CAPTURED_TOOL_RESULTS) session.libraryCalls.delete(session.libraryCalls.keys().next().value!);
+    session.libraryCalls.set(id, entry);
+  });
   pi.on('tool_result', (event, ctx) => {
     const telemetryToolEpochMs = Date.now();
     const session = current;
@@ -419,6 +440,8 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     const toolName = canonicalCaptureToolName(event.toolName);
     const toolInput = captureToolInput(event.toolName, event.input);
     const qualified = event.isError === true ? buildQualifiedToolError(text) : undefined;
+    const turnId = toolCallId ? session.libraryCalls.get(toolCallId) : undefined;
+    if (toolCallId) session.libraryCalls.delete(toolCallId);
     return enqueue(session, ctx, async () => {
       if (!session.anchored || session.excluded) return;
       if (session.rules && ['Read', 'Edit', 'Write'].includes(toolName)) {
@@ -430,7 +453,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       } else {
         session.pendingToolHints.delete(toolName);
       }
-      await worker.post('/api/sessions/observations', {
+      const observation = worker.post('/api/sessions/observations', {
         contentSessionId: session.id, cwd: session.cwd, platformSource: 'pi',
         tool_name: toolName, tool_input: toolInput,
         // Whole code points only: a lone surrogate has no UTF-8 form and lands as U+FFFD.
@@ -438,6 +461,11 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         tool_use_id: toolCallId,
         telemetryToolEpochMs,
       });
+      const capture = !event.isError && turnId && activeLibraryEntry(session, ctx) === turnId
+        ? captureNativeLibraryOutput({sessionId: session.id, cwd: session.cwd, platform: 'pi', turnId,
+          toolName, nativeToolName: event.toolName, toolInput, toolResponse: event.content,
+          toolUseId: toolCallId, eventOccurredAtEpochMs: telemetryToolEpochMs}) : undefined;
+      await Promise.all([observation, capture]);
     });
   });
   pi.on('message_end', (event, ctx) => {

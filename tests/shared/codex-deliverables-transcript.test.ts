@@ -78,3 +78,65 @@ describe('Codex native Stop deliverables', () => {
     expect(scan(fork,'child-turn').writes.map(w => w.path)).toEqual(['/tmp/child report.pdf']);
   });
 });
+
+const fn = (id: string, name: string, args: unknown, namespace?: string) =>
+  row('response_item',{type:'function_call',call_id:id,name,arguments:JSON.stringify(args),namespace});
+const reply = (id: string, output: unknown) => row('response_item',{type:'function_call_output',call_id:id,output});
+const mcpText = (text: string) => [{type:'input_text',text}];
+const stateTool = 'mcp__claude_mem__work_state_write';
+const publication = 'github_create_pull_request';
+const prInput = {repository_full_name:'example/project',title:'Report'};
+const prResult = {url:'https://github.com/example/project/pull/7',number:7,state:'open',head_sha:'a'.repeat(40)};
+const fields = {deliverable:'/workspace/report.pdf'};
+const declared = {list:'reports',fields};
+const receipt = 'Saved to "reports" in project. Nothing in it is open now.';
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZS8AAAAASUVORK5CYII=';
+const pngResult = [{type:'input_image',image_url:'data:image/png;base64,'+png}];
+
+describe('Codex output receipts', () => {
+  it('pairs MCP declarations and completed GitHub publications, once per call', () => {
+    const invocation = {server:'claude_mem',tool:'work_state_write',arguments:declared};
+    const data = scan([turn('my-turn'),user('Finish the report'),
+      fn('save',stateTool,declared),
+      row('event_msg',{type:'mcp_tool_call_begin',call_id:'save',invocation}),
+      row('event_msg',{type:'mcp_tool_call_end',call_id:'save',invocation,result:{Ok:{content:[{type:'text',text:receipt}]}}}),
+      reply('save',mcpText(receipt)),
+      fn('publish',publication,prInput,'mcp__codex_apps'), reply('publish',mcpText(JSON.stringify(prResult))),
+      fn('other',publication,prInput,'mcp__codex_apps'), reply('other',mcpText(JSON.stringify({...prResult,status:'awaiting_user_submission'}))),
+      fn('excluded',stateTool,declared),reply('excluded','Not saved: this project is excluded.'),
+      fn('wrong-list',stateTool,declared),reply('wrong-list',mcpText('Saved to "other" in project.')),
+      fn('error',stateTool,declared),reply('error',JSON.stringify({isError:true,content:[{type:'text',text:receipt}]})),
+      fn('absent',stateTool,declared), reply('unmatched',receipt),
+    ]);
+    expect(data.workStateWrites).toEqual([{list:'reports',fields,toolUseId:'save',occurredAtEpoch:Date.parse(timestamp)}]);
+    expect(data.publications).toMatchObject([{url:prResult.url,toolUseId:'publish'}]);
+  });
+
+  it('accepts completed native generated images and tool output image content only', () => {
+    const generation = (status: string) => row('response_item',{type:'image_generation_call',id:'gen',result:png,status});
+    const data = scan([turn('my-turn'),user('Generate an image'),generation('in_progress'),generation('completed'),generation('completed'),
+      fn('tool','imagegen',{}),reply('tool',pngResult),reply('tool',pngResult),
+      fn('read','view_image',{}),reply('read',pngResult),fn('rejected','imagegen',{}),
+      reply('rejected',JSON.stringify({isError:true,content:pngResult})),reply('unknown',pngResult)]);
+    expect(data.attachments?.map(result => [result.toolUseId,result.media.encoded])).toEqual([['gen',png],['tool',png]]);
+  });
+
+  it('drops skipped tools, cross-turn replies and private artifacts on both scan modes', () => {
+    const rows = [turn('first'),user('Make a report'),fn('old',stateTool,declared),
+      turn('hidden'),user('<private>Private request</private>'),fn('hidden',stateTool,declared),reply('hidden',receipt),
+      fn('hidden-pr',publication,prInput,'mcp__codex_apps'),reply('hidden-pr',mcpText(JSON.stringify(prResult))),
+      row('response_item',{type:'image_generation_call',id:'hidden-img',result:png,status:'completed'}),
+      turn('my-turn'),user('Public request'),reply('old',receipt),fn('save',stateTool,declared),reply('save',receipt),
+      fn('pr',publication,prInput,'mcp__codex_apps'),reply('pr',mcpText(JSON.stringify(prResult))),
+      fn('img','imagegen',{}),reply('img',pngResult),call('patch'),result('patch','Success. Updated the following files:\nA omit.pdf'),
+      row('event_msg',{type:'task_complete',turn_id:'hidden',last_agent_message:'[Hidden](/tmp/hidden.pdf)'})];
+    for (const currentTurnOnly of [true,false]) {
+      const activity = extractTranscriptFileActivityFromJsonl(rows.join('\n'),{currentTurnOnly,
+        skipTools:'apply_patch,work_state_write,mcp__codex_apps__github_create_pull_request,imagegen'});
+      expect(activity.writes).toEqual([]);
+      expect(activity.workStateWrites).toEqual([]);
+      expect(activity.attachments).toBeUndefined();
+      expect(activity.publications).toBeUndefined();
+    }
+  });
+});

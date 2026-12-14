@@ -119,6 +119,28 @@ function initializeDeliverables(db: Database): void {
   )`);
   db.run('CREATE INDEX IF NOT EXISTS idx_remote_deliverable_reviews_session ON remote_deliverable_reviews(platform_source, content_session_id)');
   db.exec(DELIVERABLE_TABLE);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS library_representations (
+      sha256 TEXT PRIMARY KEY, content BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS library_output_details (
+      deliverable_id INTEGER PRIMARY KEY REFERENCES deliverables(id) ON DELETE CASCADE,
+      prompt_id INTEGER NOT NULL, producer TEXT NOT NULL, signal TEXT, published_url TEXT,
+      failure_code TEXT, manifest TEXT,
+      stored_hash TEXT REFERENCES library_representations(sha256)
+    );
+    CREATE INDEX IF NOT EXISTS library_output_blob ON library_output_details(stored_hash);
+    CREATE INDEX IF NOT EXISTS library_output_prompt ON library_output_details(prompt_id);
+    CREATE TRIGGER IF NOT EXISTS library_remove_derivative AFTER DELETE ON library_output_details
+    WHEN OLD.stored_hash IS NOT NULL BEGIN
+      DELETE FROM library_representations WHERE sha256=OLD.stored_hash
+        AND NOT EXISTS (SELECT 1 FROM library_output_details WHERE stored_hash=OLD.stored_hash);
+    END;
+    CREATE TABLE IF NOT EXISTS library_local_identity (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO library_local_identity VALUES (1, 'local-' || lower(hex(randomblob(16))));
+  `);
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS ux_deliverables_occurrence ON deliverables(platform_source, content_session_id, source_event_id, output_slot, asset_version) WHERE source_event_id IS NOT NULL');
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS ux_deliverables_session_copy ON deliverables(platform_source, content_session_id, bucket_path)');
   db.run('CREATE INDEX IF NOT EXISTS idx_deliverables_project ON deliverables(project COLLATE NOCASE, created_at_epoch)');

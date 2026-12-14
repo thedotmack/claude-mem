@@ -7,6 +7,9 @@
  * ./v2.ts); the entry module serves both.
  */
 
+import { captureNativeLibraryOutput, NativeLibraryTurns } from '../native-library-output.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
 import { z } from "zod";
 import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
 import { type RealOpenCodeEventType } from "./contract.js";
@@ -80,21 +83,30 @@ function textOfParts(parts: Array<{ type: string; text?: string }>): string {
 export function createV1Hooks(ctx: OpenCodePluginContextV1) {
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);
   const core: ClaudeMemCore = createCore(ctx);
+  const library = new NativeLibraryTurns();
 
   return {
+    "tool.execute.before": (input: ToolExecuteAfterInput) => { library.begin(input.sessionID, input.callID); },
     // Capture every tool execution as an observation. This is the primary
     // capture path (#2419).
     "tool.execute.after": async (
       input: ToolExecuteAfterInput,
       output: ToolExecuteAfterOutput,
     ): Promise<void> => {
-      await core.captureTool({
+      const matched = library.complete(input.sessionID, input.callID);
+      const observed = core.captureTool({
         tool: input.tool,
         sessionID: input.sessionID,
         toolUseId: input.callID,
         args: input.args,
         output: output.output || "",
       });
+      const capture = matched && output.output && !output.metadata?.error ? captureNativeLibraryOutput({
+        platform:'opencode', sessionId:input.sessionID, cwd:ctx.directory, toolUseId:input.callID,
+        toolName:canonicalCaptureToolName(input.tool), nativeToolName:input.tool, toolInput:input.args,
+        toolResponse:output.output, eventOccurredAtEpochMs:Date.now(),
+      }) : undefined;
+      await Promise.all([observed, capture]);
     },
 
     // Capture each real user prompt with session init, and assistant messages
@@ -112,6 +124,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           part.synthetic !== true || part.metadata?.opencodeComment !== undefined
         ) ?? [];
         const promptText = textOfParts(userParts).trim();
+        library.prompt(sessionID, !!stripMemoryTags(promptText).trim());
         if (promptText) {
           // Read the model and provider from this prompt's own hook input; no
           // cache, no system.transform handler. An absent or unreadable model
@@ -172,6 +185,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
 
       switch (eventType) {
         case "session.idle": {
+          library.prompt(sessionID, false);
           // Best-effort summarize once a session goes idle. The platform
           // source must match the one session-init used, or the worker's
           // source-scoped session lookup misses and summarizes into a fresh,
@@ -180,6 +194,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           break;
         }
         case "session.deleted": {
+          library.prompt(sessionID, false);
           core.forgetSession(sessionID);
           break;
         }

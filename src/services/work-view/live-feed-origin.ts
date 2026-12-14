@@ -208,6 +208,27 @@ export class LiveFeedOrigin {
     });
   }
 
+  /** Only the original verified binary upload invokes this. Metadata redelivery,
+   * spool drains, content reads and sync apply never emit a development. */
+  verifiedLibraryOutput(id:number): void {
+    this.recorded(principal => {
+      const link = this.db.query<{asset_id:string;sessionId:number;number:number},[number]>(`
+        SELECT r.asset_id,p.session_db_id AS sessionId,p.prompt_number AS number
+        FROM library_output_details o JOIN library_source_refs r ON r.deliverable_id=o.deliverable_id
+        JOIN user_prompts p ON p.id=o.prompt_id WHERE o.deliverable_id=? AND o.stored_hash IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM library_output_details sibling WHERE sibling.prompt_id=o.prompt_id
+          AND sibling.deliverable_id<>o.deliverable_id AND sibling.stored_hash IS NOT NULL)`).get(id);
+      if (!link) return null;
+      const asset = new WorkFeedReader(this.db,principal).get('feed-asset',link.asset_id);
+      const ask = this.request(link.sessionId,link.number,principal);
+      if (asset?.kind!=='feed-asset' || !ask) return null;
+      const source:FeedEvidenceRef = {kind:'asset',key:asset.key};
+      return {request:ask.request,evidence:[source,ask.current],scopes:asset.value.scopes,createdAt:asset.value.eventAt,
+        ...(asset.value.scopes.agentIds.length===1 ? {authorId:asset.value.scopes.agentIds[0]} : {}),
+        headline:asset.value.title,body:'A verified viewing copy is available in the Library.',continuation:source};
+    });
+  }
+
   async verifiedDeliverable(id:number): Promise<void> {
     try {
       const principal = this.principal();

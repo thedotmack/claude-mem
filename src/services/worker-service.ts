@@ -1,3 +1,5 @@
+import { LibraryMediaRoutes } from './worker/http/routes/LibraryMediaRoutes.js';
+import { libraryDeviceId, type LibraryPolicy } from './work-view/library-registration.js';
 /**
  * The worker: the small local service that stores and serves memory.
  *
@@ -485,6 +487,7 @@ export class WorkerService implements WorkerRef {
       dbManager: this.dbManager,
       eventBroadcaster: this.sessionEventBroadcaster,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
+      libraryPolicy: () => this.libraryPolicy(),
     });
 
     this.sessionManager.setOnPendingMutate(() => this.broadcastProcessingStatus());
@@ -1114,6 +1117,9 @@ export class WorkerService implements WorkerRef {
       res.status(202).json({ status: 'draining' });
     });
 
+    this.server.registerRoutes(new LibraryMediaRoutes(() => this.dbManager.getSessionStore(),
+      () => this.libraryPolicy(), () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORKER_INGEST_TOKEN,
+      () => this.dbManager.getCloudSync()?.notify(), id => { this.notifyReviewStackChanged(); this.dbManager.liveFeed?.verifiedLibraryOutput(id); }));
     this.server.registerRoutes(new HookSpoolRoutes(
       this.hookSpool,
       () => hookSpoolConsumedMarkers(this.dbManager.getSessionStore()),
@@ -1288,8 +1294,16 @@ export class WorkerService implements WorkerRef {
     });
   }
 
+  private libraryPolicy(): LibraryPolicy {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    return { principal:this.workFeedPrincipal(),
+      capture:settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && !process.env.VIEWER_OWNER_USER_ID?.trim(),
+      media:settings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true',
+      share:settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true' && !!this.dbManager.getSessionStore().getLocalSyncDeviceId() };
+  }
+
   private workFeedPrincipal(): FeedPrincipal {
-    const deviceId = this.dbManager.getSessionStore().getLocalSyncDeviceId();
+    const deviceId = libraryDeviceId(this.dbManager.getSessionStore());
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const owner = process.env.VIEWER_OWNER_USER_ID?.trim();
     const account = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID.trim();
@@ -1463,9 +1477,10 @@ export class WorkerService implements WorkerRef {
       });
       this.server.registerRoutes(this.workViewRoutes);
       this.server.registerRoutes(new ReviewStackRoutes(
-        this.dbManager.getConnection(), this.dbManager.getSessionStore().getLocalSyncDeviceId(),
+        this.dbManager.getConnection(), libraryDeviceId(this.dbManager.getSessionStore()),
         () => this.notifyReviewStackChanged(),
         () => this.workViewRoutes!.readWorkSnapshot(),
+        () => this.workFeedPrincipal(),
       ));
       this.stopDeliverableReviewMaintenance = startDeliverableReviewMaintenance(
         this.dbManager.getSessionStore(), () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),

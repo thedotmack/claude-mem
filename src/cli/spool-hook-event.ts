@@ -1,5 +1,6 @@
-import { HookSpool, remoteHookSpoolReceipt, type HookSpoolKind, type DurableHookSpoolKind, type HookSpoolPayloadByKind } from '../shared/hook-spool.js';
-import { workerHttpRequest, getWorkerHost } from '../shared/worker-utils.js';
+import { HOOK_SPOOL_RETRY_WINDOW_MS, HookSpool, remoteHookSpoolReceipt, type HookSpoolKind, type DurableHookSpoolKind, type HookSpoolPayloadByKind } from '../shared/hook-spool.js';
+import { createHmac } from 'node:crypto';
+import { workerHttpRequest, getWorkerHost, getWorkerBaseUrl } from '../shared/worker-utils.js';
 import { resolveWorkerScriptPath } from '../shared/worker-utils.js';
 import { spawn } from 'child_process';
 import { existsSync } from 'fs';
@@ -7,7 +8,9 @@ import { basename, dirname, join } from 'path';
 import { resolveDataDir } from '../shared/paths.js';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
-import { selectRuntime } from '../services/hooks/runtime-selector.js';
+import { remoteLibraryOutputs, type LibraryOutputsPayload } from '../shared/library-outputs.js';
+import { isServerClientError } from '../services/hooks/server-client.js';
+import { buildServerContext, selectRuntime, type ServerRuntimeContext } from '../services/hooks/runtime-selector.js';
 import { REMOTE_SPOOL_PROTOCOL_VERSION, REMOTE_SPOOL_TIMEOUT_MS, REMOTE_SPOOL_REQUEST_TIMEOUT_MS, REMOTE_SPOOL_MAX_ENTRIES,
   usesRemoteHookSpool, remoteHookSpoolToken } from '../shared/hook-spool-remote.js';
 import { logger } from '../utils/logger.js';
@@ -24,7 +27,71 @@ let pendingRemoteUpload: Promise<void> | null = null;
 let remoteUploadInFlight = false;
 let remoteUploadAgain = false;
 
+const serverEntries = (name: string) => name.startsWith('server_library_outputs-');
+function workerLibraryScope(): string {
+  const settings = loadFromFileOnce();
+  const token = remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
+  return createHmac('sha256', token).update(JSON.stringify([
+    getWorkerBaseUrl(), settings.CLAUDE_MEM_EXCLUDED_PROJECTS, settings.CLAUDE_MEM_SKIP_TOOLS,
+  ])).digest('hex');
+}
+
+export function spoolWorkerLibraryOutputs(payload: LibraryOutputsPayload, remote: boolean): void {
+  spoolHookEvent('library_outputs', remote
+    ? {...remoteLibraryOutputs.parse(payload), workerScope: workerLibraryScope()} : payload);
+}
+
+function workerUploadFilenames(scope: string) {
+  return (name: string) => {
+    if (name.startsWith('library_outputs-')) return name.startsWith('library_outputs-' + scope + '-');
+    return !serverEntries(name) && !name.startsWith('remote_library_outputs-');
+  };
+}
+function serverScope(runtime: ServerRuntimeContext): string {
+  const settings = loadFromFileOnce();
+  return runtime.client.libraryRegistrationScope(runtime.projectId, JSON.stringify([
+    settings.CLAUDE_MEM_EXCLUDED_PROJECTS, settings.CLAUDE_MEM_SKIP_TOOLS,
+  ]));
+}
+function currentServerEntries(runtime: ServerRuntimeContext) {
+  const prefix = 'server_library_outputs-' + serverScope(runtime) + '-';
+  return (name: string) => name.startsWith(prefix);
+}
+
+export function retainServerLibraryOutputs(runtime: ServerRuntimeContext, payload: LibraryOutputsPayload): void {
+  const metadata = remoteLibraryOutputs.parse(payload);
+  new HookSpool().enqueue('server_library_outputs', {...metadata, serverScope:serverScope(runtime)});
+}
+
+/** Reuse the metadata uploader's bounded pass. The destination and authorization
+ * are derived anew; a changed account, project, host or exclusion cannot receive old rows. */
+export async function uploadServerLibrarySpool(runtime: ServerRuntimeContext): Promise<void> {
+  if (loadFromFileOnce().CLAUDE_MEM_DELIVERABLES_ENABLED === 'false') return;
+  const scope = serverScope(runtime);
+  const deadline = Date.now() + REMOTE_SPOOL_TIMEOUT_MS;
+  let failed = false;
+  await new HookSpool().drain(async entry => {
+    if (entry.kind !== 'server_library_outputs' || entry.payload.serverScope !== scope) return false;
+    if (Date.now() - entry.enqueuedAtEpochMs > HOOK_SPOOL_RETRY_WINDOW_MS) return 'expired';
+    const { serverScope: _localScope, ...payload } = entry.payload;
+    try {
+      await runtime.client.registerLibraryOutputs(runtime.projectId,payload,{timeoutMs:Math.max(1,deadline - Date.now())});
+      return true;
+    } catch (error) {
+      if (isServerClientError(error) && !error.isFallbackEligible() && error.kind === 'http_error') return 'rejected';
+      failed = true;
+      return false;
+    }
+  }, undefined, {includeFilename:currentServerEntries(runtime), maxEntries:REMOTE_SPOOL_MAX_ENTRIES,
+    independentReadDeadline:deadline, verifyUnchanged:true, shouldContinue:() => !failed && Date.now() < deadline});
+}
+
 export async function uploadRemoteHookSpool(): Promise<void> {
+  if (selectRuntime() === 'server') {
+    const runtime = buildServerContext();
+    if (runtime) await uploadServerLibrarySpool(runtime);
+    return;
+  }
   const settings = loadFromFileOnce();
   const token = remoteHookSpoolToken(settings.CLAUDE_MEM_WORKER_INGEST_TOKEN);
   if (!token) {
@@ -37,6 +104,7 @@ export async function uploadRemoteHookSpool(): Promise<void> {
   let deadline: number | null = null;
   let attempted = 0;
   let failed = false;
+  const scope = workerLibraryScope();
   const canContinue = () => {
     // Queue discovery runs in the uploader, outside the hook's latency budget.
     deadline ??= Date.now() + REMOTE_SPOOL_TIMEOUT_MS;
@@ -45,10 +113,18 @@ export async function uploadRemoteHookSpool(): Promise<void> {
   await new HookSpool().drain(async entry => {
       // Upgrade cleanup: old inference fragments are not an upload backlog.
       if (isLiveObserverEvent(entry.kind)) return true;
+      if (entry.kind === 'server_library_outputs') return false;
+      if (entry.kind === 'library_outputs') {
+        const {workerScope, ...payload} = entry.payload;
+        if (workerScope !== scope || settings.CLAUDE_MEM_DELIVERABLES_ENABLED === 'false') return false;
+        if (Date.now() - entry.enqueuedAtEpochMs > HOOK_SPOOL_RETRY_WINDOW_MS) return 'expired';
+        entry = {...entry, payload:remoteLibraryOutputs.parse(payload)};
+      }
       attempted++;
       try {
         const response = await workerHttpRequest('/api/spool/ingest', {
           method: 'POST',
+          ...(entry.kind === 'library_outputs' && {redirect:'error' as const}),
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ protocolVersion: REMOTE_SPOOL_PROTOCOL_VERSION, entry }),
           timeoutMs: REMOTE_SPOOL_REQUEST_TIMEOUT_MS,
@@ -85,7 +161,7 @@ export async function uploadRemoteHookSpool(): Promise<void> {
         });
         return false;
       }
-  }, undefined, { shouldContinue: canContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
+  }, undefined, { includeFilename: workerUploadFilenames(scope), shouldContinue: canContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
 }
 
 function scheduleRemoteHookSpoolUpload(): Promise<void> {
@@ -131,7 +207,7 @@ export function uploadSpoolEntrypoint(currentScript: string | undefined): string
 
 function startRemoteHookSpoolUpload(): void {
   const token = remoteHookSpoolToken(loadFromFileOnce().CLAUDE_MEM_WORKER_INGEST_TOKEN);
-  if (!token) {
+  if (!token && selectRuntime() !== 'server') {
     logger.warn('HOOK', 'Remote hook capture is queued locally; configure CLAUDE_MEM_WORKER_INGEST_TOKEN on the client and worker');
     return;
   }
@@ -211,10 +287,13 @@ export function nudgeWorkerToDrainHookSpool(): Promise<void> {
 /** Resolves once every nudge this process started has been delivered or timed out (≤ 250 ms). */
 export async function settleHookSpoolNudges(): Promise<void> {
   await settleLiveObserverEvents();
-  if (!pendingNudge && !remoteUploadRequested && selectRuntime() === 'worker') {
+  if (!pendingNudge && !remoteUploadRequested && selectRuntime() === 'server') {
+    const runtime = buildServerContext();
+    if (runtime && new HookSpool().hasEntries(currentServerEntries(runtime))) void scheduleRemoteHookSpoolUpload();
+  } else if (!pendingNudge && !remoteUploadRequested && selectRuntime() === 'worker') {
     const settings = loadFromFileOnce();
     if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
-      && new HookSpool().hasEntries()) {
+      && new HookSpool().hasEntries(workerUploadFilenames(workerLibraryScope()))) {
       void nudgeWorkerToDrainHookSpool();
     }
   }

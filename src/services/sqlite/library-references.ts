@@ -6,8 +6,7 @@ import { workFeedAssetId } from '../work-view/shared-records.mjs';
 // bytes stay in their original stores. No reference keeps its owner alive.
 export function createLibraryReferenceIndex(db: Database): void {
   db.transaction(() => {
-    if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_source_refs'").get()) return;
-    db.exec(`
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_source_refs'").get()) db.exec(`
       CREATE TABLE library_source_refs (
         deliverable_id INTEGER UNIQUE REFERENCES deliverables(id) ON DELETE CASCADE,
         attachment_id TEXT UNIQUE REFERENCES media_attachments(id) ON DELETE CASCADE,
@@ -38,6 +37,27 @@ export function createLibraryReferenceIndex(db: Database): void {
         UPDATE library_source_refs SET asset_id=NULL WHERE attachment_id=OLD.attachment_id;
       END;
     `);
+    // A retained event can own the same attachment independently of a saved observation.
+    // Its prompt identity was pinned at original capture. Older events are never inferred.
+    const hasEventSource = `EXISTS(SELECT 1 FROM media_event_refs m JOIN media_events e ON e.event_key=m.event_key
+      WHERE m.attachment_id=OLD.attachment_id AND e.state='retained' AND e.library_prompt_id IS NOT NULL)`;
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='library_media_event_insert'").get()) db.exec(`
+      DROP TRIGGER IF EXISTS library_media_link_delete;
+      CREATE TRIGGER library_media_link_delete AFTER DELETE ON observation_media_links BEGIN
+        DELETE FROM library_source_refs WHERE attachment_id=OLD.attachment_id AND NOT ${hasEventSource}
+          AND NOT EXISTS(SELECT 1 FROM observation_media_links WHERE attachment_id=OLD.attachment_id);
+        UPDATE library_source_refs SET asset_id=NULL WHERE attachment_id=OLD.attachment_id;
+      END;
+      CREATE TRIGGER library_media_event_insert AFTER INSERT ON media_event_refs
+      WHEN EXISTS(SELECT 1 FROM media_events WHERE event_key=NEW.event_key AND state='retained' AND library_prompt_id IS NOT NULL)
+      BEGIN
+        INSERT INTO library_source_refs(attachment_id) VALUES(NEW.attachment_id) ON CONFLICT DO NOTHING;
+      END;
+      CREATE TRIGGER library_media_event_delete AFTER DELETE ON media_event_refs BEGIN
+        DELETE FROM library_source_refs WHERE attachment_id=OLD.attachment_id AND NOT ${hasEventSource}
+          AND NOT EXISTS(SELECT 1 FROM observation_media_links WHERE attachment_id=OLD.attachment_id);
+      END;
+    `);
   }).immediate();
 }
 
@@ -63,6 +83,9 @@ export function indexLibraryReferences(db: Database, deviceId: string): void {
       SELECT o.created_at_epoch AS at FROM observation_media_links l
       JOIN observations o ON o.id=l.observation_id WHERE l.attachment_id=?
       ORDER BY o.created_at_epoch, o.id LIMIT 1`);
+    const captured = db.query<{at:number},[string]>(`SELECT e.created_at AS at FROM media_event_refs r
+      JOIN media_events e ON e.event_key=r.event_key WHERE r.attachment_id=? AND e.state='retained'
+      AND e.library_prompt_id IS NOT NULL ORDER BY e.created_at LIMIT 1`);
     const set = db.query(`UPDATE library_source_refs SET
       asset_id=?, origin=?, source_event=?, output_slot=?, version=?, event_at=? WHERE rowid=?`);
     let after = 0;
@@ -73,7 +96,7 @@ export function indexLibraryReferences(db: Database, deviceId: string): void {
         after = row.refId;
         let origin = deviceId, event: string, slot: string, version: string, at: number;
         if (row.attachment_id !== null) {
-          const source = firstSource.get(row.attachment_id);
+          const source = firstSource.get(row.attachment_id) ?? captured.get(row.attachment_id);
           if (!source) continue;
           // The v1 manifest carries the immutable producer-assigned UUID, but no
           // producing device. Observation links can change order, even across replicas.

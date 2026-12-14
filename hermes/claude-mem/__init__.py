@@ -19,12 +19,20 @@ the provider had nothing to say.
 
 from __future__ import annotations
 
+from concurrent.futures import TimeoutError as FutureTimeout
+import hashlib
+import json
 import os
+import shutil
+import subprocess
+import time
+import threading
+import urllib.parse
 from typing import Any, Dict, List, Optional
 
 from agent.memory_provider import MemoryProvider
 
-from .client import ClaudeMemClient
+from .client import ClaudeMemClient, Config, WRITE_TIMEOUT_S, is_project_excluded, strip_tags
 
 PROVIDER_NAME = "claude-mem"
 SESSION_BLOCK_MAX = 6000
@@ -93,6 +101,56 @@ def _last_assistant_text(messages: Any) -> str:
     return ""
 
 
+def _message_text(message: Any) -> str:
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and all(isinstance(part, dict) and part.get("type") == "text"
+                                         and isinstance(part.get("text"), str) for part in content):
+        return "\n".join(part["text"] for part in content)
+    return ""
+
+
+def _library_digest(message: str) -> str:
+    return hashlib.sha256(message.strip().encode("utf-8", errors="replace")).hexdigest()
+
+
+def _send_library_answer(payload: Dict[str, Any], config: Config) -> None:
+    if not isinstance(config, Config):
+        return
+    if is_project_excluded(payload["cwd"], config.excluded_projects):
+        return
+    config_dir = config.claude_config_dir
+    script = os.path.join(config_dir, "plugins", "marketplaces", "thedotmack", "plugin", "scripts", "hook-service.cjs")
+    if not os.path.isfile(script):
+        return
+    runner = shutil.which("node")
+    if runner is None:
+        return
+    worker = urllib.parse.urlsplit(config.worker_base)
+    if not config.server and (worker.scheme != "http" or worker.hostname not in ("127.0.0.1", "::1", "localhost")):
+        return  # The provider has no authenticated remote-worker transport to bind.
+    remote = bool(config.library_worker_url) or config.library_transport == "http"
+    if not config.server and ((config.library_worker_url and config.library_worker_url != config.worker_base)
+                              or (remote and not config.library_ingest_token)):
+        return
+    env = dict(os.environ, CLAUDE_MEM_RUNTIME="server" if config.server else "worker",
+               CLAUDE_CONFIG_DIR=config_dir, CLAUDE_MEM_DATA_DIR=config.data_directory,
+               CLAUDE_MEM_WORKER_URL=config.library_worker_url, CLAUDE_MEM_WORKER_INGEST_TOKEN=config.library_ingest_token,
+               CLAUDE_MEM_HOOK_SPOOL_TRANSPORT="http" if remote else "filesystem", CLAUDE_MEM_WORKER_HOST=worker.hostname or "127.0.0.1",
+               CLAUDE_MEM_WORKER_PORT=str(worker.port or 80))
+    if config.server:
+        env.update(CLAUDE_MEM_SERVER_URL=config.server_url, CLAUDE_MEM_SERVER_API_KEY=config.api_key,
+                   CLAUDE_MEM_SERVER_PROJECT_ID=config.project_id)
+    try:
+        subprocess.run([runner, script, "hook", "hermes", "library-output"], input=json.dumps(payload).encode("utf-8"),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def _bounded(text: str, limit: int) -> str:
     text = text.strip()
     return text if len(text) <= limit else text[:limit].rstrip() + "\n..."
@@ -101,8 +159,11 @@ def _bounded(text: str, limit: int) -> str:
 class ClaudeMemMemoryProvider(MemoryProvider):
     def __init__(self, client: Optional[ClaudeMemClient] = None) -> None:
         self._client = client
+        self._library_lock = threading.Lock()
+        self._library_prompts = set()
         self._session_id = ""
         self._cwd_hint = ""
+        self._library_turn = None
         self._turn_start_seen = False
         self._writes = True
         self._last_assistant = ""
@@ -120,6 +181,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         if self._client is None:
             self._client = ClaudeMemClient()
+        self._library_prompts.clear()
         self._session_id = session_id or ""
         cwd = kwargs.get("cwd")
         self._cwd_hint = cwd if isinstance(cwd, str) else ""
@@ -127,6 +189,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         # non-primary agents; they still get recall.
         context = kwargs.get("agent_context")
         self._writes = not context or context == "primary"
+        self._library_turn = None
         self._turn_start_seen = False
         self._last_assistant = ""
         self._finished = False
@@ -157,9 +220,18 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         return _bounded(self._client.relevant_notes(self._cwd(), query), TURN_NOTES_MAX)
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
-        if self._client is None or not self._writes or not isinstance(message, str):
-            return
-        self._client.record_prompt(self._session_id, self._cwd(), message)
+        cwd = self._cwd()
+        with self._library_lock:
+            self._library_turn = None
+            if self._client is None or not self._writes or not isinstance(message, str):
+                return
+            receipt = self._client.record_prompt(self._session_id, cwd, message)
+            if type(turn_number) is int and turn_number > 0 and strip_tags(message).strip() and cwd:
+                digest = _library_digest(message)
+                unique = len(self._library_prompts) < 256 and digest not in self._library_prompts
+                if unique:
+                    self._library_prompts.add(digest)
+                self._library_turn = (turn_number, digest, cwd, unique, receipt)
         self._turn_start_seen = True
         self._finished = False
 
@@ -176,6 +248,9 @@ class ClaudeMemMemoryProvider(MemoryProvider):
             self._finished = False
         if isinstance(assistant_content, str) and assistant_content:
             self._last_assistant = assistant_content
+            if session_id and session_id == self._session_id and isinstance(user_content, str):
+                self._library_answer(user_content, assistant_content)
+
 
     def record_tool_call(self, tool_name: str, args: Any, result: Any, session_id: str = "",
                          tool_call_id: str = "") -> None:
@@ -207,11 +282,50 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         self._finished = True
         self._client.finish_session(self._session_id, self._cwd(), assistant or self._last_assistant)
 
+    def _library_answer(self, user: str, assistant: str, ordinal: Optional[int] = None) -> None:
+        cwd = self._cwd()
+        with self._library_lock:
+            scope = self._library_turn
+            if not scope or not self._client:
+                return
+            number, digest, expected_cwd, unique, receipt = scope
+            # A delayed sync_turn supplies no turn number. Repeated request text
+            # needs the terminal snapshot's matching position as well.
+            if ((ordinal is None and not unique) or (ordinal is not None and ordinal != number)
+                    or cwd != expected_cwd or _library_digest(user) != digest):
+                return
+            at = int(time.time() * 1000)
+            payload = {"sessionId": self._session_id, "cwd": cwd, "turnId": str(number),
+                       "eventOccurredAtEpochMs": at, "lastAssistantMessage": strip_tags(assistant)}
+        if "](" not in payload["lastAssistantMessage"]:
+            return
+        if isinstance(receipt, tuple):
+            epoch, recorded = receipt
+            try:
+                if not recorded.result(timeout=2 * WRITE_TIMEOUT_S):
+                    return
+            except FutureTimeout:
+                return
+            payload["eventOccurredAtEpochMs"] = max(at, epoch)
+        with self._library_lock:
+            if self._library_turn is not scope:
+                return
+            self._library_turn = None
+        _send_library_answer(payload, self._client.config)
+
     def on_session_end(self, messages: List[Dict[str, Any]]) -> None:
+        if isinstance(messages, list) and messages and isinstance(messages[-1], dict):
+            users = [message for message in messages if isinstance(message, dict) and message.get("role") == "user"]
+            final = messages[-1]
+            if users and final.get("role") == "assistant" and not final.get("tool_calls"):
+                self._library_answer(_message_text(users[-1]), _message_text(final), len(users))
         self._finish(_last_assistant_text(messages))
 
     def on_session_switch(self, new_session_id: str, *, parent_session_id: str = "",
                           reset: bool = False, rewound: bool = False, **kwargs: Any) -> None:
+        with self._library_lock:
+            self._library_turn = None
+            self._library_prompts.clear()
         if new_session_id == self._session_id:
             return
         self._finish("")
@@ -222,6 +336,7 @@ class ClaudeMemMemoryProvider(MemoryProvider):
         self._finished = False
 
     def shutdown(self) -> None:
+        self._library_turn = None
         _deactivate(self)
         if self._client is not None:
             # Hermes drains its own queue for 5 seconds; stay inside that.

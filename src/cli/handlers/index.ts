@@ -5,6 +5,7 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { isWorkerUnavailableError } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
+import { captureCompletedToolOutput, captureOfferedLibraryFiles } from '../deliverables-capture.js';
 import { contextHandler } from './context.js';
 import { savedRulesForFiles, sessionInitHandler } from './session-init.js';
 import { hasInjected, markInjected } from '../../shared/kimi-context-gate.js';
@@ -23,6 +24,7 @@ import { subagentContextHandler } from './subagent-context.js';
 import { toolResultPreviewHandler } from './tool-result-preview.js';
 
 export type EventType =
+  | 'library-output'
   | 'context'
   | 'session-init'
   | 'session-init-context'
@@ -181,6 +183,14 @@ export const sessionInitWithAntigravityTurnsHandler: EventHandler = {
 };
 
 const handlers: Record<EventType, EventHandler> = {
+  'library-output': { async execute(input) {
+    if (['openclaw','hermes'].includes(input.platform ?? '')) {
+      await captureOfferedLibraryFiles(input);
+    } else if (input.sessionId && input.toolUseId && ['pi', 'omp', 'opencode'].includes(input.platform ?? '')) {
+      await captureCompletedToolOutput(input);
+    }
+    return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+  } },
   'context': contextHandler,
   'session-init': sessionInitWithAntigravityTurnsHandler,
   'session-init-context': sessionInitContextHandler,

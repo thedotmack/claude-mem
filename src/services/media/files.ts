@@ -27,7 +27,8 @@ export function readContainedFile(root: string, target: string, maxBytes: number
   target = resolve(target);
   assertNoSymlinks(root, target);
   const before = lstatSync(target);
-  const fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  if (!before.isFile()) throw new MediaError('unsupported_source');
+  const fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || before.dev !== stat.dev || before.ino !== stat.ino) throw new MediaError('unsupported_source');
@@ -41,7 +42,7 @@ export function readContainedFile(root: string, target: string, maxBytes: number
     }
     const after = fstatSync(fd);
     assertNoSymlinks(root, target);
-    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || lstatSync(target).ino !== stat.ino) throw new MediaError('unsupported_source');
+    if (after.size !== stat.size || after.ctimeMs !== stat.ctimeMs || after.mtimeMs !== stat.mtimeMs || lstatSync(target).ino !== stat.ino) throw new MediaError('unsupported_source');
     return bytes;
   } finally { closeSync(fd); }
 }

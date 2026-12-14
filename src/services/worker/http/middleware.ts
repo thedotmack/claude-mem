@@ -46,7 +46,7 @@ export function createMiddleware(): RequestHandler[] {
   const parseJson = express.json({ limit: WORKER_JSON_BODY_LIMIT_BYTES });
   middlewares.push((req: Request, res: Response, next: NextFunction) => {
     // Spool ingestion authenticates before applying its own body limit.
-    if (req.method === 'POST' && /^\/api\/spool\/ingest\/?$/i.test(req.path)) return next();
+    if (req.method === 'POST' && /^\/api\/(?:spool\/ingest|library-media\/prepare)\/?$/i.test(req.path)) return next();
     parseJson(req, res, next);
   });
 

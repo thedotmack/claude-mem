@@ -1,3 +1,5 @@
+import { isMediaErrorCode } from '../../shared/media-contract.js';
+import { libraryFailureReason } from '../../shared/library-outputs.js';
 import type { Database, SQLQueryBindings } from 'bun:sqlite';
 import { extname } from 'node:path';
 import { FEED_ASSET_TYPES, type FeedAsset, type FeedAssetType } from '../../shared/work-feed.js';
@@ -61,7 +63,21 @@ function deliverable(db: Database, row: SourceRef, options: FeedIndexOptions): F
   if (value.availability === 'failed') value.failureReason = 'The source could not retain this file.';
   if (file.sha256 && /^[0-9a-f]{64}$/.test(file.sha256)) value.contentHash = file.sha256;
   addScope(value, file.project, file.agent_id);
-  if (file.sessionId !== null) {
+  const registration = db.query<{prompt_id:number;producer:string;signal:FeedAsset['captureSignal'];failure_code:string|null;
+    stored_hash:string|null;recipe:string|null},[number]>(`SELECT prompt_id,producer,signal,failure_code,stored_hash,
+      json_extract(manifest,'$.recipe') AS recipe FROM library_output_details WHERE deliverable_id=?`).get(row.deliverable_id!);
+  if (registration) {
+    const ref = stableEvidenceRef(db,'prompt',registration.prompt_id,options.deviceId);
+    if (!isFeedEvidenceRef(ref)) return null;
+    value.provenance.push(ref);
+    value.producerId = registration.producer;
+    if (registration.signal) value.captureSignal = registration.signal;
+    if (registration.stored_hash && registration.recipe) {
+      value.availability = 'origin-only';
+      value.representation = {id:registration.stored_hash,recipe:registration.recipe};
+    } else if (isMediaErrorCode(registration.failure_code)) value.failureReason = libraryFailureReason(registration.failure_code);
+    else if (value.availability === 'unresolved') value.failureReason = 'The receiver has no verified viewing representation.';
+  } else if (file.sessionId !== null) {
     const ref = stableEvidenceRef(db,'session',file.sessionId,options.deviceId);
     if (isFeedEvidenceRef(ref)) value.provenance.push(ref);
     else if (!options.authorizeLocalSession?.(file.sessionId)) return null;
@@ -115,6 +131,20 @@ function observationMedia(db: Database, row: SourceRef, options: FeedIndexOption
       }
     }
   } finally { sources.finalize(); }
+  const eventRoots = db.query<{prompt_id:number;project:string;cwd:string|null},[string]>(`
+    SELECT e.library_prompt_id AS prompt_id,s.project,s.cwd FROM media_event_refs m JOIN media_events e ON e.event_key=m.event_key
+    JOIN sdk_sessions s ON s.id=e.session_db_id WHERE m.attachment_id=? AND e.state='retained' AND e.library_prompt_id IS NOT NULL`);
+  for (const event of eventRoots.iterate(row.attachment_id!)) {
+    if (excluded(event.project,event.cwd,options)) return null;
+    const ref=stableEvidenceRef(db,'prompt',event.prompt_id,options.deviceId);
+    if (!isFeedEvidenceRef(ref)) return null;
+    const rooted=structuredClone(value);
+    rooted.provenance.push(ref);
+    addScope(rooted,event.project,null);
+    const allowed=authorizedValue(row,rooted,options);
+    if (!allowed) return null;
+    if (!first && !chunk.provenance.length) first=allowed;
+  }
   if (chunk.provenance.length) {
     const allowed = authorizedValue(row, chunk, options);
     if (!allowed) return null;

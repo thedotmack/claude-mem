@@ -16,6 +16,7 @@ Hermes turn nothing.
 from __future__ import annotations
 
 import copy
+from concurrent.futures import Future
 import hashlib
 import http.client
 import json
@@ -253,6 +254,11 @@ class Config:
 
     def __init__(self, worker_base: str, server_url: str = "", api_key: str = "",
                  project_id: str = "", excluded_projects: str = "", skip_tools: str = "") -> None:
+        self.data_directory = data_dir()
+        self.claude_config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+        self.library_worker_url = ""
+        self.library_transport = "auto"
+        self.library_ingest_token = ""
         self.worker_base = worker_base
         self.server_url = server_url.rstrip("/")
         self.api_key = api_key
@@ -276,7 +282,11 @@ class Config:
         excluded = setting(settings, "CLAUDE_MEM_EXCLUDED_PROJECTS", "", environ)
         runtime = setting(settings, "CLAUDE_MEM_RUNTIME", "worker", environ).lower()
         if runtime not in ("server", "server-beta"):
-            return cls(worker_base, excluded_projects=excluded)
+            config = cls(worker_base, excluded_projects=excluded)
+            config.library_worker_url = setting(settings, "CLAUDE_MEM_WORKER_URL", "", environ).rstrip("/")
+            config.library_transport = setting(settings, "CLAUDE_MEM_HOOK_SPOOL_TRANSPORT", "auto", environ)
+            config.library_ingest_token = setting(settings, "CLAUDE_MEM_WORKER_INGEST_TOKEN", "", environ)
+            return config
 
         def pick(key: str) -> str:
             return setting(settings, key, "", environ) or setting(
@@ -421,6 +431,8 @@ class ClaudeMemClient:
         self._queue_full = queue.Full
         self._queue_empty = queue.Empty
         self._enqueue_lock = threading.Lock()
+        self._prompt_clock = threading.Lock()
+        self._last_prompt_epoch = 0
         self._closed = False
         self._sessions: Dict[str, Session] = {}
         self._thread = threading.Thread(target=self._run, name="claude-mem-sender", daemon=True)
@@ -440,14 +452,15 @@ class ClaudeMemClient:
             finally:
                 self._queue.task_done()
 
-    def _enqueue(self, job: Callable[[], None]) -> None:
+    def _enqueue(self, job: Callable[[], None]) -> bool:
         with self._enqueue_lock:
             if self._closed:
-                return
+                return False
             try:
                 self._queue.put_nowait(job)
+                return True
             except self._queue_full:
-                pass  # a worker that is that far behind loses the newest writes, never the turn
+                return False  # A full sender discards the newest write.
 
     def flush(self, timeout: float = 4.0) -> bool:
         """Wait up to ``timeout`` seconds for queued writes. True when drained."""
@@ -487,9 +500,24 @@ class ClaudeMemClient:
 
     # -- writes -------------------------------------------------------------
 
-    def record_prompt(self, session_id: str, cwd: str, prompt: str) -> None:
-        occurred_at = int(time.time() * 1000)
-        self._enqueue(lambda: self._record_prompt(self._session(session_id), cwd, prompt, occurred_at))
+    def record_prompt(self, session_id: str, cwd: str, prompt: str) -> Tuple[int, Future]:
+        with self._prompt_clock:
+            occurred_at = max(int(time.time() * 1000), self._last_prompt_epoch + 1)
+            self._last_prompt_epoch = occurred_at
+        recorded = Future()
+
+        def submit() -> None:
+            session = self._session(session_id)
+            try:
+                self._record_prompt(session, cwd, prompt, occurred_at)
+                recorded.set_result(session.last_prompt_recorded and not session.excluded)
+            finally:
+                if not recorded.done():
+                    recorded.set_result(False)
+
+        if not self._enqueue(submit):
+            recorded.set_result(False)
+        return occurred_at, recorded
 
     def record_tool(self, session_id: str, cwd: str, tool_name: str, tool_input: Any,
                     tool_response: Any, tool_use_id: str = "") -> None:
@@ -523,9 +551,6 @@ class ClaudeMemClient:
         prompt = strip_tags(prompt).strip()
         session.prompts_sent += 1
         session.last_prompt_recorded = False
-        if not prompt:
-            # A wholly private prompt is not recorded, and neither are its tools.
-            return
         try:
             if self.config.server:
                 reply = as_json(self.transport.server("POST", "/v1/sessions/start", {
@@ -533,11 +558,15 @@ class ClaudeMemClient:
                     "externalSessionId": session.id,
                     "contentSessionId": session.id,
                     "platformSource": PLATFORM_SOURCE,
-                    "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)},
+                    "turnStartedAtEpoch": occurred_at,
+                    "metadata": {"prompt": prompt, "cwd": cwd, "project": checkout_project(cwd)} if prompt else {},
+
                 }))
                 started = reply.get("session")
                 if isinstance(started, dict) and isinstance(started.get("id"), str):
                     session.server_session_id = started["id"]
+                if not prompt:
+                    return  # The receipt above stores the closed turn boundary without text.
                 # Starting a session is idempotent and keeps only the first
                 # prompt, so every prompt is also its own event.
                 self.transport.server("POST", "/v1/events?generate=false", {
@@ -546,17 +575,20 @@ class ClaudeMemClient:
                     "platformSource": PLATFORM_SOURCE,
                     "sourceType": "hook",
                     "eventType": "user_prompt",
-                    "occurredAtEpoch": int(time.time() * 1000),
+                    "occurredAtEpoch": occurred_at,
                     "payload": {"prompt": prompt, "cwd": cwd, "platformSource": PLATFORM_SOURCE},
                 })
             else:
                 reply = as_json(self.transport.worker("POST", "/api/sessions/init", {
                     "contentSessionId": session.id,
-                    "prompt": prompt,
+                    "prompt": prompt or "<private></private>",
                     "platformSource": PLATFORM_SOURCE,
+                    "eventOccurredAtEpochMs": occurred_at,
                     "telemetryPromptEpochMs": occurred_at,
                     "cwd": cwd,
                 }))
+                if not prompt:
+                    return
                 if reply.get("reason") == "project_excluded":
                     session.excluded = True
                     return

@@ -935,6 +935,7 @@ describe('OMP Claude Mem hook', () => {
         externalSessionId: contentSessionId,
         contentSessionId,
         platformSource: 'omp',
+        turnStartedAtEpoch: requests[2]?.body.occurredAtEpoch,
         metadata: {
           prompt: 'fix  bug',
           cwd,
@@ -1329,9 +1330,19 @@ describe('OMP Claude Mem hook', () => {
         '/v1/sessions/start',
         '/v1/events user_prompt',
         '/v1/events tool_use',
+        '/v1/sessions/start',
         '/v1/sessions/srv-gate-1/end',
       ]);
-      expect(JSON.stringify(requests.map(r => r.body))).not.toContain('secret ask');
+      const publicStart = requests[0]!.body;
+      const deniedStart = requests[3]!.body;
+      expect(publicStart.turnStartedAtEpoch).toBe(requests[1]!.body.occurredAtEpoch);
+      expect(deniedStart).toEqual({
+        projectId: publicStart.projectId, platformSource: 'omp',
+        externalSessionId: publicStart.externalSessionId, contentSessionId: publicStart.contentSessionId,
+        turnStartedAtEpoch: expect.any(Number),
+      });
+      expect(Number(deniedStart.turnStartedAtEpoch)).toBeGreaterThanOrEqual(Number(publicStart.turnStartedAtEpoch));
+      expect(JSON.stringify(requests.map(r => r.body))).not.toMatch(/secret ask|private turn|private reply/);
     });
   });
 

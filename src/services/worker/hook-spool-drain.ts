@@ -1,3 +1,4 @@
+import { registerLibraryOutputs } from '../work-view/library-registration.js';
 import { mkdirSync, watch as fsWatch } from 'fs';
 import { HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS, HookSpool, type HookSpoolConsumedMarkers, type HookSpoolDrainResult, type HookSpoolEntry } from '../../shared/hook-spool.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
@@ -104,6 +105,20 @@ export async function ingestHookSpoolEntry(entry: HookSpoolEntry, markHandedOff:
     case 'advisor_calls':
       ingestAdvisorCalls(entry.payload, undefined, { markHandedOff });
       return true;
+    case 'server_library_outputs':
+      // Only the originating server-bound uploader is authorized to submit this entry.
+      return false;
+    case 'library_outputs': {
+      // An outbound file belongs to the worker that was selected at capture.
+      // The receiver's accepted wire copy has no local routing metadata.
+      if (entry.payload.workerScope !== undefined) return false;
+      const context = requireIngestContext();
+      if (!context.libraryPolicy) return false;
+      const result = registerLibraryOutputs(context.dbManager.getSessionStore(),entry.payload,context.libraryPolicy());
+      if (result.registered) context.dbManager.getCloudSync()?.notify();
+      if (!result.awaiting) { markHandedOff(); return true; }
+      return Date.now() - entry.enqueuedAtEpochMs > HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS ? 'expired' : false;
+    }
     case 'remote_deliverables': {
       const context = requireIngestContext();
       const { changed, awaitingSession } = admitRemoteDeliverables(context.dbManager.getSessionStore(), entry.payload);

@@ -41,9 +41,9 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Install Fish and ripgrep for regression tests
+      - name: Install shell and Library fidelity test tools
         run: |
-          sudo apt-get update && sudo apt-get install -y fish ripgrep
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fish ripgrep qpdf ffmpeg poppler-utils libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation
           fish --version
           rg --version
 

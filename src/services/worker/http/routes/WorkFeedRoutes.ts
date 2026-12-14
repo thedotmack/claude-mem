@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
+import type { LibraryOutput } from '../../../../shared/library-outputs.js';
+import { LIBRARY_REPRESENTATION_MAX_BYTES, validateLibraryRepresentation } from '../../../../shared/library-representation.js';
 import type { Database } from 'bun:sqlite';
 import type { Application, Request, Response, RequestHandler } from 'express';
-import { basename } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { FEED_ASSET_TYPES } from '../../../../shared/work-feed.js';
 import { listFeedRecords, type FeedIndexKind, type FeedIndexRecord } from '../../../work-view/feed-index.js';
@@ -19,6 +22,7 @@ import { isExpiredObserverEvent } from '../../../../shared/observer-work-policy.
 import type { SpooledDeliverablesPayload } from '../../../../shared/hook-spool.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 
+type LibraryBlob = {manifest:NonNullable<LibraryOutput['representation']>;name:string;deliverableId:number};
 const base = '/api/work-view/feed';
 const collections = {entries:'feed-entry',assets:'feed-asset',definitions:'feed-definition'} as const;
 const idChecks = {
@@ -53,6 +57,7 @@ export interface WorkFeedService {
 }
 
 export class WorkFeedRoutes extends BaseRouteHandler {
+  private servingBytes = 0;
   constructor(private readonly service: WorkFeedService) { super(); }
 
   originalEvidence(kind:string,id:number): Record<string,unknown> | null {
@@ -97,7 +102,9 @@ export class WorkFeedRoutes extends BaseRouteHandler {
           const url = path + '/' + record.key;
           const sources = feedSources(record).map((ref,i) => ({ref,href:url+'/sources/'+i+'?revision='+record.revision}));
           const hasContent = kind === 'feed-asset' && !!this.localContent(reader,record);
-          res.json({record,sources,...(hasContent ? {contentHref:url+'/content?revision='+record.revision} : {})});
+          const origin = kind==='feed-asset' && this.originLocator(reader,record);
+          res.json({record,sources,...(hasContent ? {contentHref:url+'/content?revision='+record.revision} : {}),
+            ...(origin ? {originHref:url+'/origin?revision='+record.revision} : {})});
         });
       }));
       app.get(path+'/:id/sources/:index',noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
@@ -113,8 +120,17 @@ export class WorkFeedRoutes extends BaseRouteHandler {
         });
       }));
     }
-    app.get(base+'/assets/:id/content',noCache,loopback,readOrigin,this.wrapHandler(async (req,res) => {
+    app.get(base+'/assets/:id/origin',noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
       const parsed = revisionQuery.safeParse(req.query);
+      if (!parsed.success) { this.badRequest(res,'Invalid asset version.'); return; }
+      this.open(req,res,'feed-asset',(reader,record) => {
+        const locator = record.revision===parsed.data.revision && this.originLocator(reader,record);
+        if (!locator) { unavailable(res); return; }
+        res.json(locator);
+      });
+    }));
+    app.get(base+'/assets/:id/content',noCache,loopback,readOrigin,this.wrapHandler(async (req,res) => {
+      const parsed = revisionQuery.extend({token:z.string().max(1024).optional()}).safeParse(req.query);
       if (!parsed.success) { this.badRequest(res,'Invalid asset version.'); return; }
       const resolve = () => this.open(req,res,'feed-asset',(reader,record) =>
         record.revision === parsed.data.revision ? this.localContent(reader,record) : null);
@@ -122,7 +138,23 @@ export class WorkFeedRoutes extends BaseRouteHandler {
       if (!content) { if (!res.headersSent) unavailable(res); return; }
       res.setHeader('X-Content-Type-Options','nosniff');
       res.setHeader('Content-Security-Policy','sandbox');
-      if ('path' in content) {
+      if ('manifest' in content) {
+        const {manifest} = content;
+        if (manifest.bytes + this.servingBytes > LIBRARY_REPRESENTATION_MAX_BYTES) { res.sendStatus(429); return; }
+        const row = this.service.db.query<{content:Uint8Array},[number,string,number]>(`
+          SELECT b.content FROM library_representations b JOIN library_output_details o ON o.stored_hash=b.sha256
+          WHERE o.deliverable_id=? AND b.sha256=? AND length(b.content)=?`).get(content.deliverableId,manifest.sha256,manifest.bytes);
+        if (!row || createHash('sha256').update(row.content).digest('hex') !== manifest.sha256
+            || !validateLibraryRepresentation(row.content,manifest)) { unavailable(res); return; }
+        this.servingBytes += manifest.bytes;
+        const release = () => {
+          res.off('finish',release).off('close',release);
+          this.servingBytes -= manifest.bytes;
+        };
+        res.once('finish',release).once('close',release);
+        res.setHeader('Content-Length',manifest.bytes);
+        res.attachment(content.name+'.'+manifest.extension).type(manifest.mimeType).end(Buffer.from(row.content.buffer,row.content.byteOffset,row.content.length));
+      } else if ('path' in content) {
         const file = await readFeedFile(content);
         if (!file) { unavailable(res); return; }
         try {
@@ -183,12 +215,40 @@ export class WorkFeedRoutes extends BaseRouteHandler {
     })();
   }
 
-  private localContent(reader:WorkFeedReader,record:FeedIndexRecord): FeedFile|{attachmentId:string}|null {
+  /** Producer-local explicit detail. The shared asset and its list expose neither locator. */
+  private originLocator(reader:WorkFeedReader,record:FeedIndexRecord) {
+    if (record.kind!=='feed-asset' || !record.value.producerId) return null;
+    const db = this.service.db;
+    const backing = getLegacyLibrarySource(db,{...reader.options('feed-asset'),key:record.key});
+    if (!backing || !('deliverableId' in backing)) return null;
+    const row = db.query<{source_path:string|null;published_url:string|null},[number]>(`
+      SELECT d.source_path,o.published_url FROM deliverables d JOIN library_output_details o ON o.deliverable_id=d.id
+      WHERE d.id=?`).get(backing.deliverableId);
+    if (row?.published_url) {
+      try {
+        const url = new URL(row.published_url);
+        if (['http:','https:'].includes(url.protocol) && !url.search && !url.hash && !url.username && !url.password)
+          return {publishedUrl:url.href};
+      } catch { return null; }
+    }
+    return row?.source_path && isAbsolute(row.source_path) ? {sourcePath:row.source_path} : null;
+  }
+
+  private localContent(reader:WorkFeedReader,record:FeedIndexRecord): FeedFile|LibraryBlob|{attachmentId:string}|null {
     if (record.kind !== 'feed-asset' || !['available','origin-only'].includes(record.value.availability)) return null;
     const {db} = this.service;
     const backing = getLegacyLibrarySource(db,{...reader.options('feed-asset'),key:record.key});
     if (!backing) return null;
     if ('attachmentId' in backing) return backing.attachmentId === record.value.representation?.id ? backing : null;
+    if (record.value.representation) {
+      const stored = db.query<{stored_hash:string;manifest:string},[number,string]>(
+        'SELECT stored_hash,manifest FROM library_output_details WHERE deliverable_id=? AND stored_hash=?')
+        .get(backing.deliverableId,record.value.representation.id);
+      if (!stored) return null;
+      const manifest = JSON.parse(stored.manifest) as LibraryBlob['manifest'];
+      if (manifest.recipe !== record.value.representation.recipe || manifest.sha256 !== stored.stored_hash) return null;
+      return {manifest,name:record.value.title,deliverableId:backing.deliverableId};
+    }
     const row = db.query<{bucket_path:string|null;bytes:number|null;sha256:string|null},[number]>(
       'SELECT bucket_path,bytes,sha256 FROM deliverables WHERE id=? AND unavailable_reason IS NULL').get(backing.deliverableId);
     if (!row?.bucket_path || !row.sha256 || row.bytes === null || (record.value.contentHash && record.value.contentHash !== row.sha256)) return null;

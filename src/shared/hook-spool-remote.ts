@@ -1,3 +1,4 @@
+import { remoteLibraryOutputs } from './library-outputs.js';
 import { z } from 'zod';
 import { DELIVERABLE_ERRORS_PER_EVENT, type HookSpoolEntry } from './hook-spool.js';
 import { normalizePlatformSource } from './platform-source.js';
@@ -30,6 +31,7 @@ const workStateTelemetryPayload = z.object({
   agentRole: z.enum(['main', 'subagent', 'unknown']).optional(),
 });
 const entrySchema = z.discriminatedUnion('kind', [
+  z.strictObject({kind: z.literal('library_outputs'), payload: remoteLibraryOutputs, enqueuedAtEpochMs: timestamp}),
   z.object({ kind: z.literal('observation'), payload: observationPayload, enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('file_edit'), payload: observationPayload, enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('summarize'), payload: commonPayload.extend({

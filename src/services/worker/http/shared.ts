@@ -1,3 +1,4 @@
+import type { LibraryPolicy } from '../../work-view/library-registration.js';
 
 import { logger } from '../../../utils/logger.js';
 import type { SessionManager } from '../SessionManager.js';
@@ -34,6 +35,7 @@ export interface IngestContext {
   dbManager: DatabaseManager;
   eventBroadcaster: SessionEventBroadcaster;
   notifyReviewStackChanged?: () => void;
+  libraryPolicy?: () => LibraryPolicy;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
 }
 
@@ -291,6 +293,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   const media = await captureObservationMedia({
     enabled: mediaCaptureEnabled,
     sessionDbId,
+    libraryPromptNumber:settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' ? promptNumber : undefined,
     contentSessionId: payload.contentSessionId,
     platformSource,
     toolUseId: payload.toolUseId,

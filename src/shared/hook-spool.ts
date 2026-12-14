@@ -1,5 +1,6 @@
+import { remoteLibraryOutputs, localLibraryOutputs, type LibraryOutputsPayload } from './library-outputs.js';
 import { createHash, randomBytes } from 'crypto';
-import { link, mkdir, readdir, readFile, rename, unlink } from 'fs/promises';
+import { link, mkdir, opendir, readdir, readFile, rename, unlink } from 'fs/promises';
 import { existsSync, mkdirSync, opendirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { WINDOWS_RENAME_RETRY_CODES, writeJsonFileAtomic } from './atomic-json.js';
@@ -32,7 +33,7 @@ import type { AgentRole, InstructionState, WorkStateOutcome } from './work-state
  * each file all-or-nothing.
  */
 
-export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'remote_deliverables', 'work_state_telemetry'] as const;
+export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'remote_deliverables', 'library_outputs', 'server_library_outputs', 'work_state_telemetry'] as const;
 export type HookSpoolKind = typeof HOOK_SPOOL_KINDS[number];
 /** Inference kinds are legacy read/wire shapes, not writable spool kinds. */
 export type DurableHookSpoolKind = Exclude<HookSpoolKind, 'observation' | 'file_edit' | 'summarize'>;
@@ -154,6 +155,8 @@ export interface HookSpoolPayloadByKind {
   advisor_calls: SpooledAdvisorCallsPayload;
   deliverables: SpooledDeliverablesPayload;
   remote_deliverables: RemoteDeliverablesPayload;
+  library_outputs: LibraryOutputsPayload & { workerScope?: string };
+  server_library_outputs: LibraryOutputsPayload & { serverScope: string };
   work_state_telemetry: {
     contentSessionId: string;
     platformSource: string;
@@ -196,8 +199,11 @@ export interface HookSpoolDrainResult {
 
 export interface HookSpoolDrainOptions {
   shouldContinue?: () => boolean;
+  includeFilename?: (filename: string) => boolean;
   verifyUnchanged?: boolean;
   maxEntries?: number;
+  /** Independent registrations need no global ordering. Limit directory and payload reads to this pass. */
+  independentReadDeadline?: number;
 }
 
 export type HookSpoolAcceptance = boolean | 'rejected' | 'expired';
@@ -283,7 +289,10 @@ export function hookSpoolKeyFor<K extends HookSpoolKind>(kind: K, payload: HookS
       .digest('hex');
     return `${sessionKey}-${toolUseId}`;
   }
-  return createHash('sha256')
+  const scope = kind === 'server_library_outputs' ? (payload as HookSpoolPayloadByKind['server_library_outputs']).serverScope
+    : kind === 'library_outputs' ? (payload as HookSpoolPayloadByKind['library_outputs']).workerScope : undefined;
+  if (scope !== undefined && !/^[a-f0-9]{64}$/.test(scope)) throw new Error('Invalid Library receiver scope');
+  return (scope ? scope + '-' : '') + createHash('sha256')
     .update(kind)
     .update('\0')
     .update(payload.contentSessionId)
@@ -328,6 +337,19 @@ function parseHookSpoolEntry(raw: string): HookSpoolEntry | { corruptReason: str
   }
   if (kind === 'advisor_calls' && (!Array.isArray(payload.calls) || payload.calls.length === 0)) {
     return { corruptReason: 'advisor_calls payload has no calls' };
+  }
+  if (kind === 'server_library_outputs') {
+    const {serverScope, ...safe} = payload;
+    if (typeof serverScope !== 'string' || !/^[a-f0-9]{64}$/.test(serverScope) || !remoteLibraryOutputs.safeParse(safe).success) {
+      return { corruptReason:'Invalid server Library metadata' };
+    }
+  }
+  if (kind === 'library_outputs') {
+    const {workerScope, ...registration} = payload;
+    if (workerScope === undefined ? !localLibraryOutputs.safeParse(registration).success :
+        typeof workerScope !== 'string' || !/^[a-f0-9]{64}$/.test(workerScope) || !remoteLibraryOutputs.safeParse(registration).success) {
+      return {corruptReason: 'Invalid Library registration'};
+    }
   }
   if (kind === 'remote_deliverables' && (!Array.isArray(payload.files) || !payload.files.length || payload.files.length > 50)) {
     return { corruptReason: 'remote deliverable metadata has no valid file list' };
@@ -435,12 +457,12 @@ export class HookSpool {
     return (await this.readEntries()).files.map(file => file.entry);
   }
 
-  hasEntries(): boolean {
+  hasEntries(includeFilename?: (name: string) => boolean): boolean {
     try {
       const directory = opendirSync(this.directory);
       try {
         for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
-          if (entry.isFile() && ENTRY_FILENAME.test(entry.name)) return true;
+          if (entry.isFile() && ENTRY_FILENAME.test(entry.name) && (!includeFilename || includeFilename(entry.name))) return true;
         }
       } finally { directory.closeSync(); }
     } catch (error) {
@@ -487,7 +509,7 @@ export class HookSpool {
     consumedMarkers?: HookSpoolConsumedMarkers,
     options: HookSpoolDrainOptions = {},
   ): Promise<HookSpoolDrainResult> {
-    const { files, quarantined: initiallyQuarantined, omitted } = await this.readEntries(options.maxEntries);
+    const { files, quarantined: initiallyQuarantined, omitted } = await this.readEntries(options.maxEntries, options.includeFilename, options.independentReadDeadline);
     let quarantined = initiallyQuarantined;
     let drained = 0;
     let retained = omitted;
@@ -789,18 +811,29 @@ export class HookSpool {
    * parallel batches, so a backlog left by a worker outage is read quickly
    * without opening more than `DRAIN_READ_BATCH_SIZE` files at once.
    */
-  private async readEntries(maxEntries: number = Number.POSITIVE_INFINITY): Promise<{ files: HookSpoolFile[]; quarantined: number; omitted: number }> {
+  private async readEntries(maxEntries: number = Number.POSITIVE_INFINITY, includeFilename?: (name: string) => boolean,
+    independentReadDeadline?: number): Promise<{ files: HookSpoolFile[]; quarantined: number; omitted: number }> {
     if (!existsSync(this.directory)) return { files: [], quarantined: 0, omitted: 0 };
 
     let filenames: string[];
     try {
-      filenames = (await readdir(this.directory)).filter(filename => ENTRY_FILENAME.test(filename));
+      const eligible = (name: string) => ENTRY_FILENAME.test(name) && (!includeFilename || includeFilename(name));
+      if (independentReadDeadline === undefined) {
+        filenames = (await readdir(this.directory)).filter(eligible);
+        this.forgetReportedQuarantineFailuresNotIn(filenames);
+      } else {
+        filenames = [];
+        for await (const entry of await opendir(this.directory)) {
+          if (Date.now() >= independentReadDeadline) break;
+          if (entry.isFile() && eligible(entry.name)) filenames.push(entry.name);
+          if (filenames.length >= maxEntries) break;
+        }
+      }
     } catch (error) {
       logger.warn('HOOK', 'Could not list hook spool entries', { directory: this.directory },
         error instanceof Error ? error : new Error(String(error)));
       return { files: [], quarantined: 0, omitted: 0 };
     }
-    this.forgetReportedQuarantineFailuresNotIn(filenames);
 
     const files: HookSpoolFile[] = [];
     let quarantined = 0;

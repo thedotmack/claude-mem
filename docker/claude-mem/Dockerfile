@@ -18,6 +18,12 @@ RUN apt-get update \
       procps \
       uuid-runtime \
       sqlite3 \
+      qpdf \
+      ffmpeg \
+      libreoffice-writer \
+      libreoffice-impress \
+      libreoffice-calc \
+      fonts-liberation \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 ARG BUN_VERSION=1.3.12

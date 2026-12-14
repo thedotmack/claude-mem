@@ -588,7 +588,8 @@ export function workerHttpRequest(
   options: {
     method?: string;
     headers?: Record<string, string>;
-    body?: string;
+    body?: RequestInit['body'];
+    redirect?: RequestInit['redirect'];
     timeoutMs?: number;
     /**
      * Switch to a silence-based deadline (fetchWithIdleTimeout). The body is read
@@ -601,7 +602,7 @@ export function workerHttpRequest(
   const method = options.method ?? 'GET';
 
   const url = buildWorkerUrl(apiPath);
-  const baseInit: RequestInit = { method };
+  const baseInit: RequestInit = { method, redirect: options.redirect };
   if (options.headers) {
     baseInit.headers = options.headers;
   }

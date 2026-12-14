@@ -1,7 +1,11 @@
+import type { MediaErrorCode } from './media-contract.js';
+import { isToolSkipped } from './is-tool-skipped.js';
 import { existsSync } from 'fs';
 import { extractCodexFileActivity } from './codex-deliverables-transcript.js';
 import { readTranscriptTail } from './advisor-transcript.js';
 import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { productsFromToolUse, isPublicationTool } from '../services/work-view/work-product.mjs';
+import { scanMediaFields, type MediaCandidate } from './media-ingress.js';
 import { WORK_STATE_WRITE_TOOL } from './work-state-tool.js';
 
 /**
@@ -28,6 +32,14 @@ export const DELIVERABLE_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
 
 /** Tools whose call names the file they wrote: `file_path` (Write, Edit, MultiEdit) or `notebook_path` (NotebookEdit). */
 const FILE_WRITING_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+export type ReturnedImage = MediaCandidate & { failureCode?: MediaErrorCode };
+export function returnedImages(toolName: string, response: unknown): ReturnedImage[] {
+  if (/^(read|read_file|view_image|open_image|view_file)$/i.test(toolName)) return [];
+  const rejected: ReturnedImage[] = [];
+  const result = scanMediaFields(undefined, response, 'capture', (media, failureCode) => rejected.push({...media, failureCode}));
+  return [...result.candidates.filter(media => !!media.encoded), ...rejected];
+}
+
 export interface TranscriptFileWrite {
   path: string;
   toolName: string;
@@ -44,6 +56,8 @@ export interface TranscriptWorkStateWrite {
 }
 
 export interface TranscriptFileActivity {
+  publications?: Array<{ url: string; title: string; toolUseId: string; occurredAtEpoch: number }>;
+  attachments?: Array<{ media: ReturnedImage; toolUseId: string; occurredAtEpoch: number }>;
   /** One entry per path, the last write to it. */
   writes: TranscriptFileWrite[];
   workStateWrites: TranscriptWorkStateWrite[];
@@ -61,6 +75,7 @@ export interface ExtractFileActivityOptions {
   /** The paired Stop payload can contain the final answer before Codex flushes that message to its rollout. */
   codexFinalAnswer?: { text: string; at: number };
   maxTailBytes?: number;
+  skipTools?: string;
   /**
    * Read entries marked `isSidechain` too. A session's transcript marks what
    * its subagents did that way, and Stop leaves those to SubagentStop; a
@@ -107,7 +122,7 @@ export function extractTranscriptFileActivity(transcriptPath: string, options: E
     if (!text.trim()) return NO_ACTIVITY;
     const activity = extractTranscriptFileActivityFromJsonl(text, options);
     // The turn's prompt decides its privacy, so a read that began after the prompt is widened until the prompt is in it or the file is read whole.
-    if (activity.promptSeen || startOffset === 0 || options.currentTurnOnly === false) return activity;
+    if (startOffset === 0 || (options.currentTurnOnly !== false && activity.promptSeen)) return activity;
     maxTailBytes *= 2;
   }
 }
@@ -119,6 +134,10 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
   let lastPrompt = '';
   // Completion belongs to the invocation seen before a result, not just its
   // ID: an interrupted call must not borrow an older result or file version.
+  const privateTurns = new Set<number>();
+  const publications: NonNullable<TranscriptFileActivity['publications']> = [];
+  const attachments: NonNullable<TranscriptFileActivity['attachments']> = [];
+  const resultCalls = new Map<string, { name: string; input: unknown; at: number; turn: number }>();
   const invocations = new Map<string, object>();
   const completed = new WeakSet<object>();
   const writes: Array<TranscriptFileWrite & { userTurnLine: number }> = [];
@@ -135,7 +154,7 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
       continue;
     }
     if (['session_meta', 'turn_context', 'event_msg', 'response_item'].includes(entry?.type)) {
-      return extractCodexFileActivity(lines.slice(i), currentTurnOnly, isPrivatePrompt, options.codexTurnId, options.codexFinalAnswer);
+      return extractCodexFileActivity(lines.slice(i), currentTurnOnly, isPrivatePrompt, options.codexTurnId, options.codexFinalAnswer, options.skipTools);
     }
     if (entry?.isSidechain === true && !options.includeSidechain) continue;
 
@@ -146,8 +165,20 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
       if (Array.isArray(msgContent)) {
         for (const block of msgContent) {
           if (block && typeof block === 'object' && block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+            const call = resultCalls.get(block.tool_use_id);
+            if (call && call.turn === lastUserLine && block.is_error !== true && !privateTurns.has(call.turn)) {
+              if (isPublicationTool(call.name)) {
+                for (const product of productsFromToolUse({ tool_name: call.name, tool_input: call.input, tool_response: block.content })) {
+                  if (product.url) publications.push({ url: product.url, title: product.title, toolUseId: block.tool_use_id, occurredAtEpoch: call.at });
+                }
+              }
+              for (const media of returnedImages(call.name, block.content)) {
+                attachments.push({ media, toolUseId: block.tool_use_id, occurredAtEpoch: call.at });
+              }
+              resultCalls.delete(block.tool_use_id);
+            }
             const invocation = invocations.get(block.tool_use_id);
-            if (!invocation) continue;
+            if (!invocation || !call || call.turn !== lastUserLine) continue;
             if (block.is_error === true) completed.delete(invocation);
             else completed.add(invocation);
           }
@@ -162,6 +193,8 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
       if (text || hasMedia) {
         lastUserLine = i + 1;
         lastPrompt = text;
+        if (isPrivatePrompt(text)) privateTurns.add(lastUserLine);
+        if (currentTurnOnly) { publications.length = 0; attachments.length = 0; }
       }
       continue;
     }
@@ -170,7 +203,9 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
     const occurredAtEpoch = parseEpoch(entry.timestamp) ?? 0;
     for (const block of msgContent) {
       if (!block || typeof block !== 'object' || block.type !== 'tool_use' || typeof block.name !== 'string' || typeof block.id !== 'string') continue;
+      if (isToolSkipped(block.name, options.skipTools)) continue;
       const input = block.input && typeof block.input === 'object' ? block.input as Record<string, unknown> : {};
+      resultCalls.set(block.id, { name: block.name, input: isPublicationTool(block.name) ? input : null, at: occurredAtEpoch, turn: lastUserLine });
       if (FILE_WRITING_TOOLS.has(block.name)) {
         const path = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : null;
         if (path && path.trim()) {
@@ -193,11 +228,13 @@ export function extractTranscriptFileActivityFromJsonl(content: string, options:
   // With only the file's tail read, the turn may have started before it; then no user line was seen
   // (lastUserLine 0) and everything in the tail belongs to the current turn, which the filter keeps.
   const inTurn = <T extends { userTurnLine: number }>(record: T) =>
-    (!currentTurnOnly || record.userTurnLine === lastUserLine) && completed.has(record);
+    (!currentTurnOnly ? !privateTurns.has(record.userTurnLine) && record.userTurnLine > 0 : record.userTurnLine === lastUserLine) && completed.has(record);
   const lastWriteByPath = new Map<string, TranscriptFileWrite>();
   for (const { userTurnLine: _turn, ...write } of writes.filter(inTurn)) lastWriteByPath.set(write.path, write);
   return {
     writes: [...lastWriteByPath.values()],
+    ...(publications.length ? { publications } : {}),
+    ...(attachments.length ? { attachments } : {}),
     workStateWrites: workStateWrites.filter(inTurn).map(({ userTurnLine: _turn, ...write }) => write),
     promptSeen: lastUserLine > 0,
     privateTurn: isPrivatePrompt(lastPrompt),

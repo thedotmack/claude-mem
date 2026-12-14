@@ -411,6 +411,11 @@ export function gitProductsFromCommand(command, response, out, { atEpoch = null,
   return products.map((product) => ({ ...product, url: gitUrl(product) }));
 }
 
+export function isPublicationTool(name) {
+  return PUBLISHING_TOOLS.some(tool => tool.match.test(name)) || GITHUB_PULL_REQUEST_TOOL.test(name)
+    || name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL;
+}
+
 /** Work product recorded by one captured tool call. */
 export function productsFromToolUse(call) {
   const input = parse(call.tool_input) ?? {}, response = parse(call.tool_response);

@@ -24,6 +24,8 @@ import {
 } from '../../services/ObservationEmbeddingService.js';
 import { PostgresObservationEmbeddingsRepository } from '../../../storage/postgres/observation-embeddings.js';
 import { PostgresProjectsRepository } from '../../../storage/postgres/projects.js';
+import { PostgresLibraryOutputs } from '../../../storage/postgres/library-outputs.js';
+import { serverLibraryOutputs } from './server-library-outputs.js';
 import { isValidAdvertisedHost } from '../../middleware/request-auth-helpers.js';
 import { logger } from '../../../utils/logger.js';
 import {
@@ -241,6 +243,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
     const writeAuth: RequestHandler[] = [baseWrite, ...serverUsageGuards(this.options.pool, { write: true })];
     const readAuth: RequestHandler[] = [baseRead, ...serverUsageGuards(this.options.pool)];
     const keyIssuerAuth: RequestHandler[] = [baseKeyIssuer, ...serverUsageGuards(this.options.pool, { write: true })];
+    app.use('/v1/library/outputs', serverLibraryOutputs(this.options.pool, readAuth, writeAuth));
 
     // GET /v1/usage — per-kind usage totals for the caller's team this month.
     app.get('/v1/usage', readAuth, this.asyncHandler(async (req, res) => {
@@ -816,6 +819,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
     app.post('/v1/sessions/start', writeAuth, this.handleCreate(
       z.object({
         projectId: z.string().min(1),
+        turnStartedAtEpoch: z.number().int().positive().max(8_640_000_000_000_000).optional(),
         externalSessionId: z.string().min(1).optional(),
         contentSessionId: z.string().min(1).nullable().optional(),
         agentId: z.string().min(1).nullable().optional(),
@@ -829,6 +833,12 @@ export class ServerV1PostgresRoutes implements RouteHandler {
         if (!this.ensureProjectAllowed(req, res, body.projectId)) return;
         const repo = new PostgresServerSessionsRepository(this.options.pool);
         const platformSource = normalizePlatformSourceOrNull(body.platformSource);
+        const recordTurn = async (sessionId: string) => {
+          if (body.turnStartedAtEpoch !== undefined) {
+            await new PostgresLibraryOutputs(this.options.pool).recordTurn({teamId,projectId:body.projectId},
+              sessionId, body.turnStartedAtEpoch, body.metadata?.prompt);
+          }
+        };
         try {
           if (body.externalSessionId) {
             const existing = await repo.findByExternalIdForScope({
@@ -838,6 +848,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
               platformSource,
             });
             if (existing) {
+              await recordTurn(existing.id);
               res.status(200).json({ session: serializeSessionWriteReceipt(req, existing) });
               return;
             }
@@ -872,12 +883,14 @@ export class ServerV1PostgresRoutes implements RouteHandler {
                 platformSource,
               });
               if (racedRow) {
+                await recordTurn(racedRow.id);
                 res.status(200).json({ session: serializeSessionWriteReceipt(req, racedRow) });
                 return;
               }
             }
             throw error;
           }
+          await recordTurn(session.id);
           await this.auditWrite(req, 'session.write', session.id, session.projectId);
           res.status(201).json({ session: serializeSessionWriteReceipt(req, session) });
         } catch (error) {

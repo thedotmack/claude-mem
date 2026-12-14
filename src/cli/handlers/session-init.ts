@@ -2,6 +2,7 @@
 // HookResult and MUST NOT call process.stderr.write / process.stdout.write /
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
+import { noteLibraryTurn } from '../deliverables-capture.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
   executeWithWorkerFallback as defaultExecuteWithWorkerFallback,
@@ -276,6 +277,7 @@ const sessionInit = {
     const effectivePrompt = submittedPrompt ?? rawPrompt;
     const prompt = (!effectivePrompt || !effectivePrompt.trim()) ? '[media prompt]' : effectivePrompt;
 
+    if (input.hookEventName === 'UserPromptSubmit' || input.hookEventName === 'beforeSubmitPrompt') noteLibraryTurn(input, prompt);
     const projectContext = getProjectContext(cwd);
     const project = projectContext.primary;
     const platformSource = normalizePlatformSource(input.platform);
@@ -503,6 +505,7 @@ async function startServerSession(
   timeoutMs: number,
 ): Promise<void> {
   await runtime.client.startSession({
+    turnStartedAtEpoch: input.eventOccurredAtEpochMs ?? Date.now(),
     projectId: runtime.projectId,
     externalSessionId: sessionId,
     contentSessionId: sessionId,

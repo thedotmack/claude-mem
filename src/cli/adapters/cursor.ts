@@ -69,6 +69,7 @@ export const cursorAdapter: PlatformAdapter = {
         : r.tool_output ?? (failureMessage === undefined ? undefined : { is_error: true, error: failureMessage });
     return {
       sessionId,
+      turnId: typeof r.generation_id === 'string' && r.conversation_id ? r.generation_id : undefined,
       cwd,
       prompt: r.prompt ?? r.query ?? r.input ?? r.message,
       toolName,
