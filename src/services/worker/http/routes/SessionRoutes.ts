@@ -68,6 +68,8 @@ import {
 import type { TelegramWrapupFormatterInput } from '../../../integrations/TelegramWrapupNotifier.js';
 import { isValidModeId } from '../../../domain/mode-validation.js';
 import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { keepTurnTranscript } from '../../transcript-capture.js';
+import type { ConversationObserverInput, ConversationObserverReply } from '../../conversation-observation.js';
 
 export const MAX_USER_PROMPT_BYTES = 256 * 1024;
 
@@ -136,6 +138,7 @@ export class SessionRoutes extends BaseRouteHandler {
   ) {
     super();
     this.sessionManager.setTelegramWrapupFormatter?.(this.formatTelegramWrapup);
+    this.sessionManager.setConversationObserver?.(this.observeConversation);
   }
 
   /**
@@ -184,7 +187,12 @@ export class SessionRoutes extends BaseRouteHandler {
     return true;
   }
 
-  private formatTelegramWrapup = async (input: TelegramWrapupFormatterInput): Promise<string> => {
+  /**
+   * The provider a standalone request (wrap-up, conversation observation)
+   * goes to: the session's current provider when it has one, otherwise the
+   * one a new generator would pick.
+   */
+  private selectStandaloneProvider(input: { sessionDbId: number; platformSource: string }) {
     const activeSession = this.sessionManager.getSession(input.sessionDbId);
     const claudeProfile = activeSession ? sessionObserverProfileKey(activeSession) : undefined;
     const selection = activeSession?.currentProvider
@@ -200,6 +208,41 @@ export class SessionRoutes extends BaseRouteHandler {
           );
     if (selection.capBlocked) throw new Error('CMEM credits are exhausted and the configured fallback is unavailable');
     const activeModelId = activeSession?.currentProvider ? activeSession.lastModelId : undefined;
+    return { selection, activeModelId };
+  }
+
+  /** TITANS: one conversation-observation request (worker/conversation-observation.ts). */
+  private observeConversation = async (input: ConversationObserverInput): Promise<ConversationObserverReply> => {
+    const { selection, activeModelId } = this.selectStandaloneProvider(input);
+    try {
+      switch (selection.provider) {
+        case 'codex':
+          if (!this.codexAgent) throw new Error('Codex provider is not available');
+          return await this.codexAgent.observeConversation(
+            input, activeModelId === 'codex-default' ? undefined : activeModelId,
+          );
+        case 'gemini':
+          return await this.geminiAgent.observeConversation(input, activeModelId);
+        case 'openrouter':
+          return await this.openRouterAgent.observeConversation(input, activeModelId);
+        case 'openai-compatible':
+          if (!this.openAICompatAgent) throw new Error('OpenAI-compatible provider is not available');
+          return await this.openAICompatAgent.observeConversation(input, activeModelId);
+        default:
+          return await this.sdkAgent.observeConversation(input, activeModelId);
+      }
+    } catch (error) {
+      if (selection.provider === 'openrouter') {
+        recordCmemFallbackIfEligible(error, selection.gatewayProbeClaimId);
+      }
+      throw error;
+    } finally {
+      releaseCmemGatewayProbe(selection.gatewayProbeClaimId);
+    }
+  };
+
+  private formatTelegramWrapup = async (input: TelegramWrapupFormatterInput): Promise<string> => {
+    const { selection, activeModelId } = this.selectStandaloneProvider(input);
 
     try {
       switch (selection.provider) {
@@ -1260,6 +1303,11 @@ export class SessionRoutes extends BaseRouteHandler {
     }
 
     recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);
+
+    // Layer 3: the turn's full words (user_prompts keeps a shortened copy).
+    keepTurnTranscript(store.db, SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
+      sessionDbId, promptNumber, role: 'user', text: cleanedPrompt,
+    });
 
     // Fire-and-forget cloud sync nudge, beside the write itself so every
     // saved prompt nudges — including cursor sessions, which skip the

@@ -1869,6 +1869,8 @@ export interface InstallerOAuthPairing {
   expiresAt?: number;
   /** Defensive compatibility for a server that returns ready during login. */
   delivered?: TrialReadyResult;
+  /** cmem.ai has answered a poll for this code, at sign-in or later, so failed polls now mean a dropped connection. */
+  answered?: true;
 }
 
 function parseBrowserUrl(value: unknown, expectedPath: string): URL | null {
@@ -2431,6 +2433,7 @@ export async function waitForInstallerPairing(
       if (cancelled) return ended('cancelled');
       const result = await pollInstallerPairingOnce(pairing);
       if (cancelled) return ended('cancelled');
+      if (result.kind !== 'unreachable') pairing.answered = true;
 
       if (result.kind === 'authenticated' && phase === 'login') return result;
       if (result.kind === 'ready') return result;
@@ -2444,11 +2447,17 @@ export async function waitForInstallerPairing(
       }
       if (result.kind === 'unreachable') {
         consecutiveFailures += 1;
-        if (consecutiveFailures >= 3) {
-          log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
-          return ended('cmem_unreachable');
+        if (consecutiveFailures === 3) {
+          // Never answered: cmem.ai is down or blocked here, so end now. Once it has answered, this is a dropped
+          // connection (Wi-Fi, VPN, sleep) while the person is in the browser: keep waiting until the code expires.
+          if (!pairing.answered) {
+            log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
+            return ended('cmem_unreachable');
+          }
+          log.warn('Lost the connection to cmem.ai. Still trying…');
         }
       } else {
+        if (consecutiveFailures >= 3) log.info('Connected to cmem.ai again.');
         consecutiveFailures = 0;
         if (result.kind === 'pending' && result.stage !== stage) {
           stage = result.stage;
@@ -2469,7 +2478,7 @@ export async function waitForInstallerPairing(
       });
     }
     log.error(`Browser authorization timed out. ${rerun}.`);
-    return ended('timed_out');
+    return ended(consecutiveFailures > 0 ? 'cmem_unreachable' : 'timed_out');
   } finally {
     process.off('SIGINT', onSigint);
     if (useRawInput) {

@@ -5,6 +5,7 @@ import type { ModeConfig, ObservationType } from './types.js';
 import { logger } from '../../utils/logger.js';
 import { getPackageRoot, paths } from '../../shared/paths.js';
 import { validateMode, isValidModeId } from './mode-validation.js';
+import { conversationObservationType } from '../../shared/conversation-observation-types.js';
 
 // One mode file's id: a parent, or a parent--override pair. A full mode id can
 // chain several overrides (code--chill--ko); isValidModeId checks those.
@@ -291,12 +292,12 @@ export class ModeManager {
   }
 
   getTypeIcon(typeId: string): string {
-    const type = this.getObservationTypes().find(t => t.id === typeId);
+    const type = this.getObservationTypes().find(t => t.id === typeId) ?? conversationObservationType(typeId);
     return type?.emoji || '📝';
   }
 
   getWorkEmoji(typeId: string): string {
-    const type = this.getObservationTypes().find(t => t.id === typeId);
+    const type = this.getObservationTypes().find(t => t.id === typeId) ?? conversationObservationType(typeId);
     return type?.work_emoji || '📝';
   }
 }

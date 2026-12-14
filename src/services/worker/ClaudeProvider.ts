@@ -60,6 +60,7 @@ import {
   resolveFieldOptimizeTimeoutMs,
 } from './retry.js';
 import { buildTelegramWrapupPrompt, type TelegramWrapupFormatterInput } from '../integrations/TelegramWrapupNotifier.js';
+import type { ConversationObserverInput, ConversationObserverReply } from './conversation-observation.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
 import { captureEvent } from '../telemetry/telemetry.js';
 import { clearDependencyStatus, recordClaudeCliSetupRequired, OBSERVER_DIR_UNUSABLE_CODE } from '../../shared/dependency-health.js';
@@ -1341,6 +1342,11 @@ export class ClaudeProvider {
       includePartialMessages?: boolean;
       recordFieldCompressionUsage?: boolean;
       /**
+       * Cap the CLI's own API retries (CLAUDE_CODE_MAX_RETRIES). TITANS passes 0
+       * so one conversation observation is one paid send at most.
+       */
+      maxApiRetries?: number;
+      /**
        * Separate streaming hard caps for the condense call (#6503). When either
        * budget is exceeded while streaming, the child is signaled directly and
        * aborted so the CLI never sees a cut and never retries.
@@ -1407,7 +1413,11 @@ export class ClaudeProvider {
             project: context.project,
             model: modelId,
             // A one-turn prompt has no subsequent turn to reuse its cache.
-            env: { ...isolatedEnv, DISABLE_PROMPT_CACHING: '1' },
+            env: {
+              ...isolatedEnv,
+              DISABLE_PROMPT_CACHING: '1',
+              ...(context.maxApiRetries !== undefined ? { CLAUDE_CODE_MAX_RETRIES: String(context.maxApiRetries) } : {}),
+            },
             pathToClaudeCodeExecutable: claudePath,
             abortController: controller,
             // Same thinking policy as the generation path (#4732): the
@@ -1587,6 +1597,37 @@ export class ClaudeProvider {
       throw error;
     }
     return text;
+  }
+
+  /**
+   * One TITANS conversation-observation request through the same one-turn
+   * Claude SDK path as the wrap-up. One paid send at most: nothing retries it
+   * here and the CLI's own API retries are turned off, so a failure costs this
+   * turn's observation only. It uses the live session's observer account and
+   * quota stand-in, as the session's own observer would, and records usage.
+   */
+  async observeConversation(
+    input: ConversationObserverInput,
+    activeModelId?: string,
+  ): Promise<ConversationObserverReply> {
+    const claudePath = await findClaudeExecutable('SDK');
+    // Summary tier, as the OpenAI-compatible path does: a running observer's
+    // own model gives way to a cheaper summary model when one is set.
+    const modelId = activeModelId
+      ? resolveSummaryTierModel(activeModelId, SettingsDefaultsManager.loadFromFile(paths.settings()))
+      : this.getSummaryModelId();
+    const session = this.sessionManager.getSession(input.sessionDbId);
+    const reply = await this.runStandaloneObserverPrompt(input.prompt, {
+      ...input,
+      ...(session ? {
+        thinkingStripped: session.observerThinkingStripped,
+        standIn: session.claudeAuthOverride ?? undefined,
+        sessionConfigDir: sessionObserverConfigDir(session),
+      } : {}),
+      recordFieldCompressionUsage: true,
+      maxApiRetries: 0,
+    }, modelId, claudePath);
+    return { text: reply?.text ?? '', model: modelId };
   }
 
   private async *createMessageGenerator(

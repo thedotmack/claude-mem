@@ -799,7 +799,7 @@ export async function processAgentResponse(
     session.conversationHistory.push({ role: 'assistant', content: text });
   }
 
-  const parsed = parseAgentXml(text, session.contentSessionId, resolveSessionMode(session));
+  const parsed = parseAgentXml(text, session.contentSessionId, { mode: resolveSessionMode(session) });
 
   // Provider enum for telemetry, derived once so the invalid-output and
   // success paths stamp the same value.
