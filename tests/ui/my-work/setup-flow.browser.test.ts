@@ -891,12 +891,26 @@ for (const branch of ['home', 'go']) {
       expect(await read('input')).toBe('/excluded/path');
       expect(await read('textarea')).toBe('Private decision. Next step.');
       expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff code')`)).toBe(false);
-      await fill('input', 'private-project');
+      // The search index accepts 256 raw UTF-8 bytes. The quote costs one byte here but two in the sync JSON.
+      const project = 'private-project' + (branch === 'home' ? 'a'.repeat(240) : '日'.repeat(80)) + '"';
+      expect(Buffer.byteLength(project, 'utf8')).toBe(256);
+      await fill('input', project + 'x');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(true);
+      expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff [role=alert]')`)).toBe(true);
+      await page.browser.evaluate(`document.querySelector('.workspace-handoff form').requestSubmit()`);
+      await page.browser.settle();
+      expect(worker.notes()).toHaveLength(1);
+      expect(await read('input')).toBe(project + 'x');
+      expect(await read('textarea')).toBe('Private decision. Next step.');
+      await fill('input', '  ' + project + '  ');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
       await page.browser.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } })`);
       await page.browser.evaluate(`(() => { const form = document.querySelector('.workspace-handoff form'); form.requestSubmit(); form.requestSubmit(); })()`);
       await page.until(`!!document.querySelector('.workspace-handoff code')`, 'lookup prompt');
       expect(worker.notes()).toHaveLength(2);
-      expect(worker.notes()[1]).toEqual({ title: expect.stringMatching(/^Handoff cmem[a-f0-9]{12}$/), project: 'private-project', text: 'Private decision. Next step.' });
+      expect(worker.notes()[1]).toEqual({ title: expect.stringMatching(/^Handoff cmem[a-f0-9]{12}$/), project, text: 'Private decision. Next step.' });
       await page.press('.workspace-handoff button', 'Copy prompt');
       const copy = await page.browser.evaluate('window.copied');
       expect(copy).toContain(worker.notes()[1].title.split(' ')[1]);

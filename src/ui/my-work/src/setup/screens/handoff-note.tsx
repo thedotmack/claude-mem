@@ -6,6 +6,11 @@ import { toSetupFailure, type SetupFailure, type SetupSource } from '../setup-da
 import type { MemoryBranch } from '../setup-flow'
 import { CopyText, SetupButton, SetupError } from './shared'
 
+// indexRows in src/shared/progressive-search.ts drops projects above this many raw UTF-8 bytes.
+// Its portable contract uses Node's Buffer. The browser measures the same bytes with TextEncoder.
+const PROJECT_MAX_UTF8_BYTES = 256
+const utf8 = new TextEncoder()
+
 /** A search term, never a credential. Local observation ids need not match the ids on a second device. */
 function handoffKey() {
   return 'cmem' + Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -28,19 +33,22 @@ export function HandoffNote({ branch, save, saving, setSaving, handoff }: {
   const { draft: { project, text, savedKey, failure, open, key }, setDraft } = handoff
   const pending = useRef(false)
   const title = `Handoff ${key}`
-  const tooLong = jsonTextBytes(text) > noteTextMaxBytes({ title, project })
+  const projectName = project.trim()
+  const projectBytes = utf8.encode(projectName).length
+  const projectTooLong = projectBytes > PROJECT_MAX_UTF8_BYTES
+  const tooLong = projectTooLong || jsonTextBytes(text) > noteTextMaxBytes({ title, project: projectName })
   const edit = (change: { project: string } | { text: string }) => {
     const nextKey = failure ? handoffKey() : key
     setDraft(current => ({ ...current, ...change, key: nextKey, failure: null }))
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (pending.current || savedKey || tooLong || !project.trim() || !text.trim()) return
+    if (pending.current || savedKey || tooLong || !projectName || !text.trim()) return
     pending.current = true
     setSaving(true)
     setDraft(current => ({ ...current, failure: null }))
     try {
-      await save({ project: project.trim(), title, text: text.trim() })
+      await save({ project: projectName, title, text: text.trim() })
       setDraft(current => ({ ...current, project: '', text: '', savedKey: key }))
     } catch (error) { setDraft(current => ({ ...current, failure: toSetupFailure(error) })) }
     finally { pending.current = false; setSaving(false) }
@@ -67,14 +75,17 @@ export function HandoffNote({ branch, save, saving, setSaving, handoff }: {
       </> : (
         <form onSubmit={submit}>
           <label>{t('Project name')}
-            <input required autoComplete="off" readOnly={saving} value={project} onChange={event => edit({ project: event.target.value })} />
+            <input required autoComplete="off" aria-invalid={projectTooLong || undefined} readOnly={saving} value={project} onChange={event => edit({ project: event.target.value })} />
           </label>
           <label>{t('What did you decide, and what’s next?')}
             <textarea required rows={3} readOnly={saving} value={text} onChange={event => edit({ text: event.target.value })} />
           </label>
           <p>{t('Saves on this computer. Any enabled sync or export settings also apply.')}</p>
-          {tooLong && <p role="alert">{t('Shorten the project name or note before saving.')}</p>}
-          <SetupButton type="submit" look="outline" busy={saving} busyLabel={t('Saving…')} disabled={tooLong || !text.trim() || !project.trim()}>{t('Save')}</SetupButton>
+          {tooLong && <p role="alert">
+            {t('Shorten the project name or note before saving.')}
+            {projectTooLong && <> {t('Project name')} · {projectBytes} / {PROJECT_MAX_UTF8_BYTES} B (UTF-8)</>}
+          </p>}
+          <SetupButton type="submit" look="outline" busy={saving} busyLabel={t('Saving…')} disabled={tooLong || !text.trim() || !projectName}>{t('Save')}</SetupButton>
           {failure && <SetupError title={t('Couldn’t save the note.')} failure={failure} />}
         </form>
       )}
