@@ -129,6 +129,41 @@ describe('full dedup sweep across overlapping postings', () => {
       const actualLive = store.db.prepare(`SELECT observation_id AS obsId, duplicate_of_id AS dupId, score
         FROM observation_dedup_candidates ORDER BY duplicate_of_id`).all() as Array<{ obsId: number; dupId: number; score: number }>;
       expect(actualLive).toEqual(expectedLive);
+
+      // Exercise the zero-norm branch directly: when doc_count = 0, idf(df, 0) === 0
+      // so every prepared title has normSq === 0 and cosine must resolve to 0 (not NaN).
+      const zeroSession = store.createSDKSession('content-zero', 'zero-norm', 'prompt');
+      store.updateMemorySessionId(zeroSession, 'memory-zero');
+      const insertZero = store.db.prepare(`INSERT INTO observations
+        (memory_session_id, project, type, title, created_at, created_at_epoch)
+        VALUES ('memory-zero', 'zero-norm', 'discovery', ?, '2026-01-01T00:00:00.000Z', ?)`);
+      const zeroTitles = ['alpha beta gamma', 'beta alpha gamma'];
+      const zeroIds = zeroTitles.map((title, idx) => Number(insertZero.run(title, 1_700_000_001_000 + idx).lastInsertRowid));
+      const zeroCfg = { cosineThreshold: 0, idfVetoDf: 1, minSharedTokens: 2, maxScan: 2000, maxBackfillRows: 50000 };
+      const zeroIdfFn = buildIdfFn(() => 0, 0);
+      const zeroThresholds = {
+        cosineThreshold: zeroCfg.cosineThreshold,
+        vetoThetaIdf: idf(zeroCfg.idfVetoDf + 1, 0),
+        minSharedTokens: zeroCfg.minSharedTokens,
+      };
+      const expectedZero = classifyPair(zeroTitles[0], zeroTitles[1], zeroIdfFn, zeroThresholds);
+      expect(expectedZero).toEqual({ tier: 'candidate', method: 'idf_cosine', score: 0 });
+
+      expect(sweepProjectCandidates(store.db, 'zero-norm', zeroCfg)).toBe(1);
+      const actualZeroSweep = store.db.prepare(`SELECT observation_id AS obsId, duplicate_of_id AS dupId, score
+        FROM observation_dedup_candidates WHERE project = 'zero-norm'`).all();
+      expect(actualZeroSweep).toEqual([{ obsId: zeroIds[1], dupId: zeroIds[0], score: 0 }]);
+
+      store.db.exec("DELETE FROM observation_dedup_candidates WHERE project = 'zero-norm'");
+      const probeZeroTitle = 'gamma alpha beta';
+      const probeZeroId = Number(insertZero.run(probeZeroTitle, 1_700_000_001_999).lastInsertRowid);
+      expect(recordTier1Candidates(store.db, 'zero-norm', probeZeroId, probeZeroTitle, zeroCfg)).toBe(2);
+      const actualZeroLive = store.db.prepare(`SELECT observation_id AS obsId, duplicate_of_id AS dupId, score
+        FROM observation_dedup_candidates WHERE project = 'zero-norm' ORDER BY duplicate_of_id`).all();
+      expect(actualZeroLive).toEqual([
+        { obsId: probeZeroId, dupId: zeroIds[0], score: 0 },
+        { obsId: probeZeroId, dupId: zeroIds[1], score: 0 },
+      ]);
     } finally {
       store.close();
     }
