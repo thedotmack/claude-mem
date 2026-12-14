@@ -1,7 +1,8 @@
 import { describe, expect, it, spyOn } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FocusShareError, type FocusShareEntry } from '../../src/services/work-view/focus-share.js';
+import { FocusShareError, FocusShares, type FocusShareEntry } from '../../src/services/work-view/focus-share.js';
 import { FocusSharePublisher, NOT_SHAREABLE } from '../../src/services/work-view/focus-share-publisher.js';
 import type { WorkViewSnapshot } from '../../src/services/work-view/data-source.mjs';
 
@@ -249,4 +250,68 @@ describe('push-based background focus publication', () => {
       expect(reads).toBe(1);
     } finally { publisher.close(); }
   });
+});
+
+describe('background publication through real FocusShares', () => {
+  function setupReal() {
+    const dir = mkdtempSync(join(tmpdir(), 'focus-publisher-retry-'));
+    const registryPath = join(dir, 'focus-shares.json');
+    const methods: string[] = [];
+    const token = 'a'.repeat(32);
+    const url = `https://cmem.ai/focus/${token}`;
+    let throttle = false;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const method = init.method ?? 'GET';
+      methods.push(method);
+      if (throttle && method !== 'POST') {
+        throttle = false;
+        return new Response(JSON.stringify({ error: 'rate limited' }), { status: 429 });
+      }
+      return new Response(JSON.stringify({ token, url, stopped: true }), { status: method === 'POST' ? 201 : 200 });
+    }) as unknown as typeof fetch;
+    const real = new FocusShares({ origin: () => 'https://cmem.ai', credentials: () => ({ token: 't', userId: 'u' }), registryPath, fetch: fetchImpl });
+    return { real, registryPath, methods, throttleNext: () => { throttle = true; }, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  }
+
+  for (const method of ['PUT', 'DELETE'] as const) {
+    it(`retries a rate-limited ${method} without another wake and returns to idle`, async () => {
+      const test = setupReal();
+      const view = snapshot({ [first]: 'launch' });
+      if (method === 'DELETE') (view.focusAreas as any[])[0] = area('launch', 'suggested');
+      const publisher = new FocusSharePublisher({ shares: test.real, snapshot: () => view, now: () => NOW });
+      try {
+        await test.real.publish('launch', { version: 1 });
+        test.throttleNext();
+        publisher.start();
+        await until(() => publisher.errorFor('launch')?.includes('rate limited') === true);
+        await until(() => test.methods.length === 3 && publisher.errorFor('launch') === null);
+        expect(test.methods).toEqual(['POST', method, method]);
+        expect(Boolean(test.real.list().launch)).toBe(method === 'PUT');
+        await Bun.sleep(1_100);
+        expect(test.methods).toHaveLength(3);
+      } finally { publisher.close(); test.cleanup(); }
+    }, 6_000);
+  }
+
+  it('recovers a failed registry read without another wake, then stays idle', async () => {
+    const test = setupReal();
+    let reads = 0;
+    const publisher = new FocusSharePublisher({ shares: test.real, snapshot: () => { reads++; return snapshot({ [first]: 'launch' }); }, now: () => NOW });
+    const list = spyOn(test.real, 'list');
+    try {
+      await test.real.publish('launch', { version: 1 });
+      const saved = readFileSync(test.registryPath, 'utf8');
+      writeFileSync(test.registryPath, '{');
+      publisher.start();
+      await until(() => list.mock.calls.length === 1);
+      expect(reads).toBe(0);
+      expect(test.methods).toEqual(['POST']);
+      writeFileSync(test.registryPath, saved);
+      await until(() => test.methods.length === 2 && publisher.errorFor('launch') === null);
+      expect(test.methods).toEqual(['POST', 'PUT']);
+      await Bun.sleep(1_100);
+      expect(reads).toBe(1);
+      expect(list.mock.calls).toHaveLength(2);
+    } finally { publisher.close(); list.mockRestore(); test.cleanup(); }
+  }, 6_000);
 });

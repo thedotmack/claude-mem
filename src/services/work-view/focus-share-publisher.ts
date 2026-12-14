@@ -143,6 +143,9 @@ export class FocusSharePublisher {
     this.round = this.runRound(ownerActions).then(failed => {
       if (failed) this.retryFailedRound();
       else this.retryDelay = RETRY_MIN_MS;
+    }, error => {
+      if (retryable(error)) this.retryFailedRound();
+      throw error;
     }).finally(() => {
       this.round = null;
       this.ownerActionsDuringRound = null;
