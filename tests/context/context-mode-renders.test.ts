@@ -18,6 +18,20 @@ describe('the mode a session-start render is given', () => {
     expect(modes.getTypeIcon('shipped')).toBe(shipped.emoji);
     modes.loadMode('code');
   });
+
+  it('widens a non-code global mode too, since ingest switches it to GStack', () => {
+    const modes = ModeManager.getInstance();
+    modes.loadMode('law-study');
+    const widened = withTypesOf(modes.getActiveMode(), modes.resolveMode('code--gstack'));
+    expect(widened.id).toBe('law-study');
+    const ids = widened.observation_types.map(type => type.id);
+    expect(ids).toContain('case-holding');
+    expect(ids).toContain('shipped');
+    // It validates as one whole mode, so the reader can take it as a snapshot.
+    modes.useModeSnapshot(widened);
+    expect(modes.getTypeIcon('shipped')).toBeTruthy();
+    modes.loadMode('code');
+  });
 });
 
 describe('oneAtATime', () => {

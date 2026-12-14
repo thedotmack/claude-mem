@@ -10,6 +10,7 @@ import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
 import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
 import { GSTACK_MODE_ID, isGstackCommand, isGstackModeId } from '../../../shared/gstack-detection.js';
 import { ModeManager } from '../../domain/ModeManager.js';
+import { resolveSessionMode } from '../session/session-mode.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
 import { keepTurnTranscript } from '../transcript-capture.js';
@@ -595,7 +596,13 @@ export async function ingestSummarize(
   // awaited, never queued. Its own gates skip it when off, busy or unhealthy.
   if (shouldObserveConversation(settings)) {
     void observeConversationTurn(
-      { store, settings, observer: sessionManager.getConversationObserver?.() },
+      {
+        store,
+        settings,
+        observer: sessionManager.getConversationObserver?.(),
+        // The session's own mode (project or GStack), so its concepts match what startup reads back.
+        mode: () => resolveSessionMode(sessionManager.getSession?.(sessionDbId)),
+      },
       { sessionDbId, promptNumber, assistantText: cleanedLastAssistantMessage },
     ).catch(error => {
       logger.warn('SESSION', 'Conversation observation skipped after an error', { sessionId: sessionDbId },

@@ -249,9 +249,9 @@ export function projectModeLoads(modeId: string): boolean {
 
 /**
  * The mode session-start context uses: the project's own mode when it picked
- * one. Without one, the global mode; a code-family global mode is widened by
- * the GStack mode's types, because any session here may have switched to
- * GStack and recorded them. The global mode itself never changes.
+ * one. Without one, the global mode, widened by the GStack mode's types unless
+ * it already records them: ingest switches any such session to GStack when it
+ * runs a GStack command. The global mode itself never changes.
  */
 function contextModeOptions(projectModeId: string | undefined): { mode?: ModeConfig; config: ContextConfig } {
   const modes = ModeManager.getInstance();
@@ -259,9 +259,8 @@ function contextModeOptions(projectModeId: string | undefined): { mode?: ModeCon
     const mode = modes.resolveMode(projectModeId);
     return { mode, config: loadContextConfig(mode) };
   }
-  const globalId = modes.getActiveModeId();
-  const switchesToGstack = (globalId === 'code' || globalId.startsWith('code--')) && !isGstackModeId(globalId);
-  if (!switchesToGstack) return { config: loadContextConfig() };
+  // The same test ingest uses before it switches a session to GStack.
+  if (isGstackModeId(modes.getActiveModeId())) return { config: loadContextConfig() };
   // The render takes its icons and legend from the mode it is given, so it
   // gets the global mode with the GStack types added, never the bare global.
   const mode = withTypesOf(modes.getActiveMode(), modes.resolveMode(GSTACK_MODE_ID));
