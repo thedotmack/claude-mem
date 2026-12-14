@@ -261,7 +261,31 @@ function contextModeOptions(projectModeId: string | undefined): { mode?: ModeCon
   }
   const globalId = modes.getActiveModeId();
   const switchesToGstack = (globalId === 'code' || globalId.startsWith('code--')) && !isGstackModeId(globalId);
-  return { config: loadContextConfig(undefined, switchesToGstack ? [modes.resolveMode(GSTACK_MODE_ID)] : []) };
+  if (!switchesToGstack) return { config: loadContextConfig() };
+  // The render takes its icons and legend from the mode it is given, so it
+  // gets the global mode with the GStack types added, never the bare global.
+  const mode = withTypesOf(modes.getActiveMode(), modes.resolveMode(GSTACK_MODE_ID));
+  return { mode, config: loadContextConfig(mode) };
+}
+
+/**
+ * `base` with the types and concepts of `extra` it lacks, under base's own id.
+ * Each list's guidance comes along, so the mode still validates as one whole.
+ */
+export function withTypesOf(base: ModeConfig, extra: ModeConfig): ModeConfig {
+  const add = <T extends { id: string }>(own: T[], more: T[]) =>
+    [...own, ...more.filter(item => !own.some(mine => mine.id === item.id))];
+  const join = (own: string, more: string) => (more && !own.includes(more) ? `${own}\n\n${more}` : own);
+  return {
+    ...base,
+    observation_types: add(base.observation_types, extra.observation_types),
+    observation_concepts: add(base.observation_concepts, extra.observation_concepts),
+    prompts: {
+      ...base.prompts,
+      type_guidance: join(base.prompts.type_guidance, extra.prompts.type_guidance),
+      concept_guidance: join(base.prompts.concept_guidance, extra.prompts.concept_guidance),
+    },
+  };
 }
 
 export class SearchRoutes extends BaseRouteHandler {
