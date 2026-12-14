@@ -1,0 +1,238 @@
+.carry {
+  border-top: 1px solid var(--rule);
+  margin-top: clamp(18px, 2.7vh, 32px);
+  padding-top: clamp(16px, 2.7vh, 32px);
+  animation: reveal 0.65s 0.2s both;
+}
+.carry .label {
+  font-size: 12px;
+}
+.label svg {
+  width: 20px;
+  height: 20px;
+}
+.carry h2 {
+  margin: 9px 0;
+}
+.carry p {
+  max-width: 29em;
+}
+.terms {
+  display: block;
+  color: var(--ice);
+  font-size: 13px;
+  margin-top: 10px;
+  max-width: 35em;
+  line-height: 1.45;
+}
+.example {
+  display: grid;
+  gap: 2px;
+  margin-top: 14px;
+  font-size: 16px;
+  color: var(--lilac);
+  padding: 0 0 0 16px;
+  border-left: 2px solid #a5b8e770;
+}
+.example strong {
+  font-weight: 610;
+  color: var(--paper);
+}
+.example small {
+  font-size: 12px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ice);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 2px;
+}
+.example i {
+  position: relative;
+  height: 1px;
+  width: 38px;
+  background: #c3d4ff70;
+}
+.example i:before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: -2px;
+  height: 5px;
+  width: 5px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 10px #b2e5ff;
+  animation: carry 0.95s 0.62s ease-in-out both;
+}
+.example i:after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: -2px;
+  width: 4px;
+  height: 4px;
+  border-top: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+.example > span {
+  animation: reveal 0.52s 1.28s both;
+}
+@keyframes carry {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+    transform: translateX(33px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(33px);
+  }
+}
+#cloudLabel {
+  color: var(--ice);
+  padding-top: 25px;
+  text-transform: uppercase;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+}
+[data-panel='cloud'] #detailTitle {
+  padding-top: 12px;
+}
+.privacy-note {
+  font-size: 14px;
+  color: #aebada;
+  margin: 14px 0;
+}
+.steps {
+  padding: 0;
+  list-style: none;
+  counter-reset: task;
+  margin: 15px 0 18px;
+}
+.steps li {
+  counter-increment: task;
+  position: relative;
+  padding: 15px 0 15px 39px;
+  color: var(--lilac);
+  border-block-start: 1px solid var(--rule);
+  font-size: 15px;
+  line-height: 1.45;
+}
+.steps li:before {
+  position: absolute;
+  left: 0;
+  top: 17px;
+  content: counter(task, decimal-leading-zero);
+  color: var(--peach);
+  font:
+    600 14px/1.4 Mono,
+    monospace;
+}
+.steps strong {
+  display: block;
+  font-size: 17px;
+  color: white;
+  margin-bottom: 4px;
+  font-weight: 630;
+}
+.steps code {
+  font:
+    500 15px/1.3 Mono,
+    monospace;
+  display: block;
+  width: fit-content;
+  margin: 10px 0 2px;
+  background: #060710a8;
+  border: 1px solid var(--rule);
+  padding: 11px 13px;
+  border-radius: 9px;
+  color: #caefe1;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.copy-command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+}
+.copy-command .copy-btn {
+  font-size: 14px;
+  min-height: 42px;
+}
+#copy-status {
+  display: block;
+  color: var(--ice);
+  font-size: 13px;
+  margin-top: 5px;
+}
+#copy-status:empty {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .example {
+    border: 0;
+    padding: 0;
+    margin-top: 12px;
+    font-size: 15px;
+  }
+  .example small {
+    justify-content: center;
+    font-size: 11px;
+  }
+  .carry h2 {
+    font-size: clamp(23px, 6vw, 30px);
+    margin: 6px 0;
+  }
+  .carry p {
+    font-size: 15px;
+  }
+  .terms {
+    font-size: 12px;
+  }
+  .carry .action {
+    font-size: 14px;
+  }
+  .carry .primary {
+    gap: 5px;
+    padding: 10px 12px;
+  }
+  .carry {
+    margin-top: 16px;
+    padding-top: 14px;
+  }
+}
+@media (max-width: 460px) {
+  .steps code {
+    font-size: 13px;
+    padding: 9px 8px;
+  }
+  .steps li {
+    padding: 12px 0 12px 29px;
+    font-size: 14px;
+  }
+  .steps li:before {
+    top: 13px;
+    font-size: 13px;
+  }
+  .steps strong {
+    font-size: 16px;
+  }
+  .copy-command {
+    column-gap: 8px;
+  }
+  .offer-actions {
+    align-items: flex-start;
+    gap: 2px 15px;
+  }
+}
