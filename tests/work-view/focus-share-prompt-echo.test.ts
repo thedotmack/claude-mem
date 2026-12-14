@@ -63,6 +63,24 @@ for (const blocked of [false, true]) test(`publication checks the full prompt be
   expect(received[0].snapshot.requests[0].next.text).toBe(NEXT_STEP_NOT_RECORDED);
 });
 
+// With no copy writer, My Work names a request by its recorded wording. That wording is the owner's, and the prompts on
+// the card do not always contain it: an agent's recorded request text is kept apart from them, and a markdown link's
+// target is dropped from the title.
+for (const [name, recorded] of [
+  ['an agent\'s recorded request text', { titleSource: 'explicit-work-state-request', title: SECRET, explicitRequestText: SECRET }],
+  ['a prompt with a markdown link', { titleSource: 'original-human-request', title: SECRET, prompt: SECRET.replace('acquisition plan', '[acquisition plan](https://example.com/plan)') }],
+] as const) test(`a recorded title shown for want of a copy writer stays out of the shared page (${name})`, () => {
+  const { prompt = 'Help me with the launch.', ...fields } = recorded as typeof recorded & { prompt?: string };
+  const base = fixture.humanRequests[0];
+  const raw = { ...base, ...fields, groupId: undefined, focusAreaId: 'launch', original: { ...base.original, text: prompt }, scopeUpdates: [], progress: null, humanCopy: { state: 'unavailable' } };
+  const model = toWorkModel({ ...fixture, humanRequests: [raw], focusAreas: [{ focusAreaId: 'launch', name: 'Launch planning',
+    goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null }] }, NOW);
+  expect(model.requests[0].title).toBe(SECRET);
+  const page = toSharedFocusPage(model, 'launch', NOW)!;
+  expect(page.requests[0].title).toBe('Untitled request');
+  expect(JSON.stringify(page)).not.toContain('Cedar Partners');
+});
+
 test('independently written summaries and next steps remain useful on the shared page', async () => {
   const model = await sampleSource.loadWorkModel();
   const request = { ...model.requests[0], summary: 'The plan is ready for review.', next: { who: 'human' as const, text: 'Review the delivery checklist' }, prompts: [{ at: 'now', quote: SECRET }] };

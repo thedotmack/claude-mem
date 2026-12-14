@@ -63,13 +63,14 @@ for (const url of SNAPSHOT_FILES) {
     assert.ok(rows > 0, 'the real data has conversation rows')
   })
 
-  test(`${name}: titles come from generated records or human copy, never raw prompts`, () => {
+  test(`${name}: titles come from generated records or human copy, and recorded wording only when no copy is coming`, () => {
     for (const request of model.requests) {
       const raw = rawById.get(request.id)!
       const copy = raw.humanCopy
       const ready = !!copy && ['current', 'outdated'].includes(copy.state)
       const generated = raw.titleSource === 'request-group' || raw.titleSource === 'title-cache'
-      assert.equal(request.title, generated ? raw.title.trim() || null : ready && copy.title?.trim() ? copy.title.trim() : null)
+      const recorded = raw.title.trim() || null
+      assert.equal(request.title, generated ? recorded : ready && copy.title?.trim() ? copy.title.trim() : copy?.state === 'unavailable' ? recorded : null)
     }
   })
 
@@ -588,6 +589,8 @@ test('after a provider switch leaves no copy writer, an unnamed request shows it
   assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: { state: 'pending' } }]), now).requests[0].title, null)
   // An explicitly off writer says "recorded wording only", so its recorded title shows too.
   assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: { state: 'unavailable', title: '' } }]), now).requests[0].title, 'Add an export button')
+  // No copy record at all says nothing about a writer, so it keeps the placeholder as well.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: null }]), now).requests[0].title, null)
   // With no recorded title either, there is still nothing to name.
   assert.equal(toWorkModel(snapshotWith([{ ...switched, title: '' }]), now).requests[0].title, null)
 })
