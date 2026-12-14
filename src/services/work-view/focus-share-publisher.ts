@@ -11,6 +11,11 @@ import type { WorkViewSnapshot } from './data-source.mjs';
 import { FocusShareError, type FocusShareEntry, type FocusShares } from './focus-share.js';
 import { logger } from '../../utils/logger.js';
 
+// A full snapshot can be expensive. Keep the first wake immediate, then coalesce
+// sustained commits into a trailing round at most once per second. No idle timer.
+const ROUND_MIN_GAP_MS = 1_000;
+// Give transient reads/HTTP failures time to recover without a tight loop.
+// Cap at one minute so recovery is not delayed indefinitely after a long outage.
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 60_000;
 export const NOT_SHAREABLE = 'This area can’t be shared: share a kept or done focus area.';
@@ -34,7 +39,8 @@ export interface FocusSharePublisherOptions {
 export class FocusSharePublisher {
   private started = false;
   private dirty = false;
-  private scheduled: ReturnType<typeof setImmediate> | null = null;
+  private scheduled: ReturnType<typeof setTimeout> | null = null;
+  private lastBackgroundStart = -Infinity;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = RETRY_MIN_MS;
   private round: Promise<void> | null = null;
@@ -64,12 +70,14 @@ export class FocusSharePublisher {
 
   private schedule(): void {
     if (!this.started || !this.dirty || this.round || this.scheduled || this.retry) return;
-    this.scheduled = setImmediate(() => {
+    const delay = Math.max(0, ROUND_MIN_GAP_MS - (performance.now() - this.lastBackgroundStart));
+    this.scheduled = setTimeout(() => {
       this.scheduled = null;
-      if (!this.started || !this.dirty) return;
+      if (!this.started || !this.dirty || this.round) return;
       this.dirty = false;
+      this.lastBackgroundStart = performance.now();
       void this.publishAll().catch(error => logger.error('WORKER', 'Shared focus pages could not be published', {}, error));
-    });
+    }, delay);
     this.scheduled.unref?.();
   }
 
@@ -85,7 +93,8 @@ export class FocusSharePublisher {
   close(): void {
     this.started = false;
     this.dirty = false;
-    if (this.scheduled) clearImmediate(this.scheduled);
+    if (this.scheduled) clearTimeout(this.scheduled);
+    this.lastBackgroundStart = -Infinity;
     if (this.retry) clearTimeout(this.retry);
     this.scheduled = null;
     this.retry = null;

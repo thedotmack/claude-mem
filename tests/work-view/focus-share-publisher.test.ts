@@ -199,6 +199,27 @@ describe('push-based background focus publication', () => {
     } finally { publisher.close(); interval.mockRestore(); }
   });
 
+  it('bounds sustained change bursts and still publishes the final dirty state', async () => {
+    let view = snapshot({ [first]: 'launch' });
+    let reads = 0;
+    const fake = shares(['launch']);
+    const publisher = new FocusSharePublisher({ shares: fake, snapshot: () => { reads++; return view; }, now: () => NOW });
+    try {
+      publisher.start();
+      await until(() => fake.sent.length === 1);
+      for (let n = 0; n < 5; n++) {
+        view = snapshot({ [n === 4 ? second : first]: 'launch' });
+        publisher.wake();
+        await Bun.sleep(100);
+      }
+      expect(reads).toBe(1);
+      await until(() => fake.sent.length === 2);
+      expect(fake.sent[1].page.requests.map((request: { id: string }) => request.id)).toEqual([second]);
+      await Bun.sleep(1100);
+      expect(reads).toBe(2);
+    } finally { publisher.close(); }
+  }, 5000);
+
   it('reads again for a commit that arrives during an older in-flight read', async () => {
     const older = snapshot({ [first]: 'launch' });
     const newer = snapshot({ [second]: 'launch' });

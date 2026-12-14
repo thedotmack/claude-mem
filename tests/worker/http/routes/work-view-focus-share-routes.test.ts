@@ -179,7 +179,7 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     expect(pages).toEqual(['Before']);
     writer.exec("UPDATE title SET value = 'After'");
     await Promise.race([secondPage, deadline]);
-    await Bun.sleep(100);
+    await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After']);
   } finally { clearTimeout(timeout!); background.close(); reader.close(); writer.close(); }
 }, 5000);
@@ -230,7 +230,7 @@ it('publishes an external focus row through the real reader with no viewer conne
     await Promise.race([secondPage, deadline]);
     await Bun.sleep(100);
     const settled = pages.length;
-    await Bun.sleep(150);
+    await Bun.sleep(1_100);
     expect(pages.length).toBe(settled);
     expect(pages.at(-1)).toBe('After');
   } finally { clearTimeout(timeout!); background.close(); writer.close(); }
@@ -274,7 +274,7 @@ it('publishes external local review changes without requiring another memory wri
     expect(states.at(-1)).toBe('your-move');
     await Bun.sleep(100);
     const settled = states.length;
-    await Bun.sleep(150);
+    await Bun.sleep(1_100);
     expect(states.length).toBe(settled);
   } finally { clearTimeout(timeout!); background.close(); external.close(); }
 }, 5000);
