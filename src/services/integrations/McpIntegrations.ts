@@ -152,6 +152,23 @@ const ROO_CODE_CONFIG: McpInstallerConfig = {
   contextPath: path.join(process.cwd(), '.roo', 'rules', 'claude-mem-context.md'),
 };
 
+const JUNIE_CONFIG: McpInstallerConfig = {
+  ideId: 'junie',
+  ideLabel: 'JetBrains Junie',
+  configPath: path.join(homedir(), '.junie', 'mcp', 'mcp.json'),
+  configKey: 'mcpServers',
+};
+
+export function uninstallJunieMcpIntegration(): number {
+  const { configPath, configKey } = JUNIE_CONFIG;
+  const config = readJsonSafe<Record<string, any>>(configPath, {});
+  if (!config[configKey]?.['claude-mem']) return 1;
+  delete config[configKey]['claude-mem'];
+  writeJsonFileAtomic(configPath, config);
+  console.log(`  Removed claude-mem from the Junie MCP servers in: ${configPath}`);
+  return 0;
+}
+
 const WARP_CONFIG: McpInstallerConfig = {
   ideId: 'warp',
   ideLabel: 'Warp',
@@ -953,6 +970,7 @@ export const MCP_IDE_INSTALLERS: Record<string, () => Promise<number>> = {
   // VS Code's Copilot reads the same file; a separate id keeps the setup name and messages accurate.
   'copilot-vscode': installMcpIntegration({ ...COPILOT_CLI_CONFIG, ideId: 'copilot-vscode', ideLabel: 'Copilot in VS Code', contextPath: undefined }),
   'goose': installGooseMcpIntegration,
+  'junie': installMcpIntegration(JUNIE_CONFIG),
   'roo-code': installMcpIntegration(ROO_CODE_CONFIG),
   'warp': installMcpIntegration(WARP_CONFIG),
   'zed': installZedMcpIntegration,
