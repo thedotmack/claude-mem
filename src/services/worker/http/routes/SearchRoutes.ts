@@ -545,6 +545,9 @@ export class SearchRoutes extends BaseRouteHandler {
         session_id: 'preview-' + Date.now(),
         cwd: cwd,
         projects: [projectName],
+        // The preview cwd is made up from the request, so it never picks a
+        // branch: no git runs for it and every memory shows.
+        branchScope: null,
         ...(platformSource ? { platformSource } : {})
       },
       true,
