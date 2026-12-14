@@ -192,12 +192,17 @@ describe('gbrain page mapping', () => {
     }
   });
 
-  it('stops a timed-out gbrain by its process tree, and the process itself when it has no pid', async () => {
-    const killed: number[] = [];
-    await stopTimedOutGbrain({ pid: 4242, kill: () => { throw new Error('direct kill'); } } as never, async pid => { killed.push(pid); });
-    expect(killed).toEqual([4242]);
+  it('stops a timed-out Windows gbrain with taskkill and does not wait for it', () => {
+    const calls: string[][] = [];
+    let unref = false;
+    stopTimedOutGbrain({ pid: 4242, kill: () => { throw new Error('direct kill'); } } as never, 'win32', ((command: string, args: string[]) => {
+      calls.push([command, ...args]);
+      return { unref: () => { unref = true; } };
+    }) as never);
+    expect(calls).toEqual([['taskkill', '/PID', '4242', '/T', '/F']]);
+    expect(unref).toBe(true);
     let direct = false;
-    await stopTimedOutGbrain({ pid: undefined, kill: () => { direct = true; } } as never, async () => { throw new Error('tree kill'); });
+    stopTimedOutGbrain({ pid: 7, kill: () => { direct = true; } } as never, 'linux', (() => { throw new Error('taskkill'); }) as never);
     expect(direct).toBe(true);
   });
 

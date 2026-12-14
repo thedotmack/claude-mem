@@ -7,7 +7,6 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { DATA_DIR, USER_SETTINGS_PATH, ensureDir } from '../../shared/paths.js';
 import { commandInvocation, lookupWindowsCommand, spawnHidden, type CommandInvocation } from '../../shared/spawn.js';
 import { shouldEmitProjectRow } from '../../shared/should-track-project.js';
-import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { logger } from '../../utils/logger.js';
 
 /**
@@ -372,21 +371,27 @@ export function gbrainCommandPlan(
   return commandInvocation(resolved, args, platform);
 }
 
-/** Stop a timed-out gbrain, including a process started under cmd.exe. */
-export async function stopTimedOutGbrain(
+/**
+ * Stop a timed-out gbrain. On Windows the child may be cmd.exe, so taskkill
+ * /T stops that launcher and gbrain under it. The kill is a separate process
+ * and returns immediately: the worker does not wait on process-identity checks.
+ */
+export function stopTimedOutGbrain(
   child: ChildProcess,
-  killTree: (pid: number) => Promise<void> = pid => killProcessTree(pid, { signalMode: 'immediate' }),
-): Promise<void> {
+  platform: NodeJS.Platform = process.platform,
+  spawnKill: typeof spawnHidden = spawnHidden,
+): void {
   const pid = child.pid;
-  if (pid === undefined) {
-    child.kill('SIGKILL');
+  if (platform === 'win32' && pid !== undefined) {
+    const killer = spawnKill('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true,
+      detached: true,
+    });
+    killer.unref();
     return;
   }
-  try {
-    await killTree(pid);
-  } catch (error) {
-    logger.warn('GBRAIN', 'Could not stop a timed-out gbrain process', { pid }, error as Error);
-  }
+  child.kill('SIGKILL');
 }
 
 /**
@@ -428,7 +433,7 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
     const timer = setTimeout(() => {
       // cmd.exe is only the launcher. Kill its tree so a timed-out gbrain
       // does not keep the local brain open.
-      void stopTimedOutGbrain(child);
+      stopTimedOutGbrain(child);
       finish({
         exitCode: null,
         stdout: Buffer.concat(stdout).toString('utf8'),
