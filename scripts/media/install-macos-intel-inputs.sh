@@ -41,4 +41,4 @@ echo "CMEM_PACKAGE_CONDA_PREFIX=$prefix" >> "$GITHUB_ENV"
 
 # The cask selects the publisher's signed x86-64 DMG and checks its SHA-256.
 brew install --cask libreoffice
-lipo -verify_arch x86_64 /Applications/LibreOffice.app/Contents/MacOS/soffice
+lipo /Applications/LibreOffice.app/Contents/MacOS/soffice -verify_arch x86_64

@@ -173,6 +173,7 @@ export function matchesFeedFilters(db: Database, record: FeedIndexRecord, f: Fee
   const at = feedRecordTime(record);
   if (record.kind === 'feed-seen' || (f.since !== undefined && at < f.since) || (f.until !== undefined && at > f.until)) return false;
   const scopes = record.value.scopes;
+  if (f.hasScope && !scopes[f.hasScope].length) return false;
   const types = [f.type ?? []].flat();
   if (types.length && (record.kind !== 'feed-asset' || !types.includes(record.value.assetType))) return false;
   for (const dimension of ['project','agent','focus','person','instruction'] as const) {

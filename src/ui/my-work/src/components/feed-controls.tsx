@@ -6,13 +6,15 @@ import type { ReadingFeedPage } from '@/live/use-feed-page'
 import { DIMENSIONS, dimensions, feedHref, filterFields, type Dimension, type FeedFilters, type WorkDestination } from '@/live/work-feed-view'
 import { Button } from './ui/button'
 
-export function FeedConnection({page}: {page: ReadingFeedPage}) {
-  return <span className="wf-status" role="status" data-live={page.live === true}>
-    {t(page.failed ? 'Unavailable' : page.live === true ? 'Live' : page.live === false ? 'Live updates disconnected' : 'Connecting…')}
+export function FeedConnection({pages}: {pages: ReadingFeedPage[]}) {
+  const failed = pages.some(page => page.failed)
+  const live = !failed && pages.every(page => page.live === true)
+  return <span className="wf-status" role="status" data-live={live}>
+    {t(failed ? 'Unavailable' : live ? 'Live' : pages.some(page => page.live === false) ? 'Live updates disconnected' : 'Connecting…')}
   </span>
 }
-export function FeedHeading({title, page}: {title: string; page?: ReadingFeedPage}) {
-  return <header className="wf-heading"><h1>{title}</h1>{page && <FeedConnection page={page}/>}</header>
+export function FeedHeading({title, pages}: {title: string; pages: ReadingFeedPage[]}) {
+  return <header className="wf-heading"><h1>{title}</h1><FeedConnection pages={pages}/></header>
 }
 export function FeedResults({page, empty, children, ranked = false}: {page: ReadingFeedPage; empty: string; children: ReactNode; ranked?: boolean}) {
   if (page.failed) return <p role="alert" className="wf-notice">{t('Could not read saved work.')} <Button size="sm" variant="outline" onClick={page.retry}>{t('Try again')}</Button></p>

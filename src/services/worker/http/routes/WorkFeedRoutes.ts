@@ -9,7 +9,7 @@ import type { Database } from 'bun:sqlite';
 import type { Application, Request, Response, RequestHandler } from 'express';
 import { basename, isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { FEED_ASSET_TYPES } from '../../../../shared/work-feed.js';
+import { FEED_ASSET_TYPES, FEED_ATTRIBUTION_SCOPES } from '../../../../shared/work-feed.js';
 import { listFeedRecords, type FeedIndexKind, type FeedIndexRecord } from '../../../work-view/feed-index.js';
 import { feedInstructionFields } from '../../../work-view/work-feed-schema.js';
 import { forYouSignals } from '../../../work-view/live-feed-intent.js';
@@ -42,6 +42,7 @@ const identity = z.string().min(1).max(200).regex(/^[\w.:-]+$/);
 const multiple = <T extends z.ZodType<string>>(value:T) => value.or(z.array(value).min(1).max(64)).optional();
 const scopeQuery = z.strictObject({
   id:z.string().max(80).optional(), asset:z.string().regex(idChecks['feed-asset']).optional(), order:z.literal('for-you').optional(),
+  hasScope:z.enum(FEED_ATTRIBUTION_SCOPES).optional(),
   since:decimal.optional(), until:decimal.optional(), type:multiple(z.enum(FEED_ASSET_TYPES)),
   project:multiple(z.string().max(200).regex(/^[\w.-]+(?:\/[\w.-]+)?$/)), agent:multiple(identity),
   focus:multiple(identity), person:multiple(identity), instruction:multiple(z.string().regex(idChecks['feed-definition'])),
@@ -53,7 +54,7 @@ const validCursor = (q:{before?:string;order?:'for-you'}) => {
 };
 const pageQuery = scopeQuery.extend(pagination).refine(orderedDates).refine(validCursor);
 const collectionFilters = (kind:keyof typeof idChecks, q:z.infer<typeof scopeQuery>) =>
-  (q.id === undefined || idChecks[kind].test(q.id)) && (!q.type || kind === 'feed-asset') && (!(q.order || q.asset) || kind === 'feed-entry');
+  (q.id === undefined || idChecks[kind].test(q.id)) && (!q.type || kind === 'feed-asset') && (!(q.order || q.asset || q.hasScope) || kind === 'feed-entry');
 const streamQuery = scopeQuery.extend({
   ...pagination,
   collection:z.enum(Object.keys(collections) as [keyof typeof collections,...(keyof typeof collections)[]]),

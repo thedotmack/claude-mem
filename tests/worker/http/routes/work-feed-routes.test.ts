@@ -18,6 +18,7 @@ import { decodeChanges } from '../../../../src/services/sync/SyncClient.js';
 import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
 import { _resetRedactionConfigCache } from '../../../../src/utils/redaction.js';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { FEED_ATTRIBUTION_SCOPES } from '../../../../src/shared/work-feed.js';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 import { publishSharedRecords } from '../../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../../src/services/work-view/shared-projection.mjs';
@@ -278,6 +279,36 @@ describe('authorized feed SSE',() => {
     w.publish([putEntry({...match,scopes:{...scopes,projectIds:['another']}})]);
     await live.waitFor(p => p.data.removed?.includes(match.id));
     expect(JSON.stringify(live.packets)).not.toContain(other.id);
+  });
+
+  it('pages attributed entries before the limit and replays changes into and out of a perspective',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const none={projectIds:[],agentIds:[],personIds:[],focusIds:[],instructionIds:[]};
+    const attributed={...scopes,personIds:['jules'],focusIds:['launch']};
+    const oldest=entry('older-attributed',{createdAt:1,scopes:attributed});
+    const next=entry('next-attributed',{createdAt:2,scopes:attributed});
+    const recent=Array.from({length:41},(_,i) => entry('unattributed.'+i,{createdAt:10+i,scopes:none}));
+    w.publish([oldest,next,...recent].map(putEntry));
+    for (const scope of FEED_ATTRIBUTION_SCOPES) {
+      const url=base+'/entries?hasScope='+scope;
+      const page=(await w.request(url)).data;
+      expect(page.items.map((r:any)=>r.key)).toEqual([next.id,oldest.id]);
+      expect(page.nextCursor).toBeNull();
+      const first=(await w.request(url+'&limit=1')).data;
+      const second=(await w.request(url+'&limit=1&before='+first.nextCursor)).data;
+      expect(second.items.map((r:any)=>r.key)).toEqual([oldest.id]);
+    }
+    const query='hasScope=personIds&project=work';
+    const snapshot=(await w.request(base+'/entries?'+query)).data;
+    w.publish([putEntry({...recent[0],scopes:attributed}),putEntry({...next,scopes:{...attributed,personIds:[]}})]);
+    const stream=w.stream('collection=entries&'+query+'&after='+snapshot.watermark);
+    const replay=await stream.waitFor(p=>p.event==='feed-batch');
+    expect(replay.data.upserts.map((r:any)=>r.key)).toEqual([recent[0].id]);
+    expect(replay.data.removed).toEqual([next.id]);
+    w.publish([putEntry({...oldest,scopes:none}),putEntry({...recent[0],scopes:none})]);
+    await stream.waitFor(p=>p.data.removed?.includes(oldest.id));
+    expect((await w.request(base+'/entries?'+query)).data.items).toEqual([]);
+    expect((await w.request(base+'/assets?hasScope=personIds')).status).toBe(400);
   });
 
   it('pushes Library capture, metadata changes and removal on the same portable identity',async () => {

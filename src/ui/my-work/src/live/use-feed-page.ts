@@ -10,8 +10,9 @@ interface Page {
   loaded: boolean
   failed: boolean
   live: boolean | null
+  watermark: string
 }
-const empty: Page = {items: [], nextCursor: null, loaded: false, failed: false, live: null}
+const empty: Page = {items: [], nextCursor: null, loaded: false, failed: false, live: null, watermark: ''}
 
 /** Only the selected collection is subscribed. Each query owns its rows and permission lifetime. */
 export function useFeedPage(collection: FeedCollection, query: URLSearchParams) {
@@ -38,14 +39,14 @@ export function useFeedPage(collection: FeedCollection, query: URLSearchParams) 
     return ACTIVE_SOURCE.subscribeFeed(collection, params, {
       page: p => {
         const last = p.items.at(-1)
-        setPage({...initial, loaded: true, items: p.items, nextCursor: p.nextCursor, end: last ? positionOf(last, ranked) : undefined})
+        setPage({...initial, loaded: true, watermark: p.watermark, items: p.items, nextCursor: p.nextCursor, end: last ? positionOf(last, ranked) : undefined})
       },
-      batch: packet => setPage(p => {
+      batch: (packet, watermark) => setPage(p => {
         if (packet.page) {
           const last = packet.upserts.at(-1)
-          return {...p, items: packet.upserts, nextCursor: packet.page.nextCursor, end: last ? positionOf(last, ranked) : undefined}
+          return {...p, watermark, items: packet.upserts, nextCursor: packet.page.nextCursor, end: last ? positionOf(last, ranked) : undefined}
         }
-        return {...p, ...mergeFeedBatch(p, packet, ranked, limit, boundary?.position)}
+        return {...p, watermark, ...mergeFeedBatch(p, packet, ranked, limit, boundary?.position)}
       }),
       clear: () => {
         setPage(initial)

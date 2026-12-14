@@ -32,12 +32,8 @@ function Updates({page, rows, title = t('Updates'), empty = t('No updates match 
   </section>
 }
 
-function ForYou({filters, updates, rows}: {filters: FeedFilters; updates: ReadingFeedPage; rows: EntryRecord[]}) {
+function ForYou({filters, page, updates, rows}: {filters: FeedFilters; page: ReadingFeedPage; updates: ReadingFeedPage; rows: EntryRecord[]}) {
   const { locale } = useI18n()
-  const params = collectionQuery(filters)
-  params.set('order', 'for-you')
-  params.set('limit', '1')
-  const page = useFeedPage('entries', params)
   const lead = page.items.find(r => r.kind === 'feed-entry')
   const e = lead?.value
   const url = new URL(window.location.href)
@@ -48,8 +44,8 @@ function ForYou({filters, updates, rows}: {filters: FeedFilters; updates: Readin
     return <section className="wf-section wf-empty"><h2>{t('Waiting for your first update')}</h2>
       <p>{t('Your next saved update will appear here.')}</p>
       <dl className="wf-metadata" aria-label={t('Feed connections')}>
-        <div><dt>{t('For you')}</dt><dd><FeedConnection page={page}/></dd></div>
-        <div><dt>{t('Chronological updates')}</dt><dd><FeedConnection page={updates}/></dd></div>
+        <div><dt>{t('For you')}</dt><dd><FeedConnection pages={[page]}/></dd></div>
+        <div><dt>{t('Chronological updates')}</dt><dd><FeedConnection pages={[updates]}/></dd></div>
       </dl>
     </section>
   }
@@ -78,34 +74,62 @@ function ForYou({filters, updates, rows}: {filters: FeedFilters; updates: Readin
   </>
 }
 
-function FeedList({perspective, filters}: {perspective: Perspective; filters: FeedFilters}) {
-  const page = useFeedPage('entries', collectionQuery(filters))
-  const rows = page.items.filter(r => r.kind === 'feed-entry')
-  const scopes = rows.map(r => r.value.scopes)
-  const dimension = perspectiveDimension[perspective]
+type FeedListProps = {filters: FeedFilters} & (
+  {perspective: 'for-you' | 'custom'; secondary: ReadingFeedPage} |
+  {perspective: Exclude<Perspective, 'for-you' | 'custom'>; secondary?: never}
+)
+
+function FeedHeader({perspective, filters, pages}: {perspective: Perspective; filters: FeedFilters; pages: ReadingFeedPage[]}) {
   const url = new URL(window.location.href)
   return <>
-    <FeedHeading title={t('Feed')} page={page}/>
+    <FeedHeading title={t('Feed')} pages={pages}/>
     <nav className="wf-tabs" aria-label={t('Feed perspectives')}>{PERSPECTIVES.map(p => <a key={p} aria-current={perspective === p ? 'page' : undefined}
       href={feedHref(url, 'feed', {perspective: p, filters: {...filters, instruction: p === 'custom' ? filters.instruction : undefined}})}>{t(PERSPECTIVE_LABELS[p])}</a>)}</nav>
-    {perspective === 'custom' && <FeedInstructions filters={filters}/>}
-    {(perspective !== 'custom' || filters.instruction) && <>
-      <Filters destination="feed" filters={filters} scopes={scopes}/>
-      {dimension && !filters[dimension] && <section className="wf-section"><h2>{t(DIMENSIONS[dimension].choose)}</h2>
-        <div className="wf-chips">{scopeOptions(scopes, dimension).map(id => <a key={id} href={feedHref(url, 'feed', {filters: {...filters, [dimension]: id}})}>{id}</a>)}</div>
-      </section>}
-      {perspective === 'for-you' ? <ForYou filters={filters} updates={page} rows={rows}/> :
-        <Updates page={page} rows={dimension ? rows.filter(r => r.value.scopes[DIMENSIONS[dimension].scope].length > 0) : rows}
-          title={perspective === 'custom' ? t('Findings') : dimension && filters[dimension] ? interpolate(t('Updates · {scope}'), {scope: filters[dimension]}) : t('Updates')}
-          empty={t(perspective === 'custom' ? 'No findings have been saved for this instruction.' : 'No updates match this view.')}/>}
-    </>}
   </>
+}
+
+function FeedList({perspective, filters, secondary}: FeedListProps) {
+  const dimension = perspectiveDimension[perspective]
+  const query = collectionQuery(filters)
+  if (dimension && !filters[dimension]) query.set('hasScope', DIMENSIONS[dimension].scope)
+  const page = useFeedPage('entries', query)
+  const rows = page.items.filter(r => r.kind === 'feed-entry')
+  const scopes = rows.map(r => r.value.scopes)
+  const url = new URL(window.location.href)
+  return <>
+    <FeedHeader perspective={perspective} filters={filters} pages={secondary ? [page, secondary] : [page]}/>
+    {perspective === 'custom' && <FeedInstructions filters={filters} page={secondary}/>}
+    <Filters destination="feed" filters={filters} scopes={scopes}/>
+    {dimension && !filters[dimension] && rows.length > 0 && <section className="wf-section"><h2>{t(DIMENSIONS[dimension].choose)}</h2>
+      <div className="wf-chips">{scopeOptions(scopes, dimension).map(id => <a key={id} href={feedHref(url, 'feed', {filters: {...filters, [dimension]: id}})}>{id}</a>)}</div>
+    </section>}
+    {perspective === 'for-you' ? <ForYou filters={filters} page={secondary} updates={page} rows={rows}/> :
+      <Updates page={page} rows={rows}
+        title={perspective === 'custom' ? t('Findings') : dimension && filters[dimension] ? interpolate(t('Updates · {scope}'), {scope: filters[dimension]}) : t('Updates')}
+        empty={t(perspective === 'custom' ? 'No findings have been saved for this instruction.' : 'No updates match this view.')}/>}
+  </>
+}
+function FeedWithSecondaryPage({perspective, filters}: {perspective: 'for-you' | 'custom'; filters: FeedFilters}) {
+  const ranked = perspective === 'for-you'
+  const query = ranked ? collectionQuery(filters) : new URLSearchParams()
+  if (ranked) {
+    query.set('order', 'for-you')
+    query.set('limit', '1')
+  }
+  const secondary = useFeedPage(ranked ? 'entries' : 'definitions', query)
+  if (perspective === 'custom' && !filters.instruction) return <>
+    <FeedHeader perspective={perspective} filters={filters} pages={[secondary]}/>
+    <FeedInstructions filters={filters} page={secondary}/>
+  </>
+  return <FeedList perspective={perspective} filters={filters} secondary={secondary}/>
 }
 export function FeedPage() {
   const url = new URL(window.location.href)
   const id = url.searchParams.get('entry')
   const {perspective, filters} = readFeedPlace(url)
-  return <div className="wf-page">{id ? <FeedDetail destination="feed" id={id}/> : <FeedList filters={filters} perspective={perspective}/>}</div>
+  return <div className="wf-page">{id ? <FeedDetail key={id} destination="feed" id={id}/> :
+    perspective === 'for-you' || perspective === 'custom' ? <FeedWithSecondaryPage filters={filters} perspective={perspective}/> :
+    <FeedList filters={filters} perspective={perspective}/>}</div>
 }
 
 function LibraryList({filters}: {filters: FeedFilters}) {
@@ -113,7 +137,7 @@ function LibraryList({filters}: {filters: FeedFilters}) {
   const url = new URL(window.location.href)
   const page = useFeedPage('assets', collectionQuery(filters, true))
   const rows = page.items.filter(r => r.kind === 'feed-asset')
-  return <><FeedHeading title={t('Library')} page={page}/>
+  return <><FeedHeading title={t('Library')} pages={[page]}/>
     <Filters destination="library" filters={filters} scopes={rows.map(r => r.value.scopes)} expanded/>
     <section className="wf-section"><h2>{t('Assets')}</h2>
       <FeedResults page={page} empty={t('No assets match this view.')}>
@@ -128,5 +152,5 @@ function LibraryList({filters}: {filters: FeedFilters}) {
 export function LibraryPage() {
   const url = new URL(window.location.href)
   const id = url.searchParams.get('asset')
-  return <div className="wf-page">{id ? <FeedDetail destination="library" id={id}/> : <LibraryList filters={readFeedPlace(url).filters}/>}</div>
+  return <div className="wf-page">{id ? <FeedDetail key={id} destination="library" id={id}/> : <LibraryList filters={readFeedPlace(url).filters}/>}</div>
 }

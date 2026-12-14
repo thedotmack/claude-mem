@@ -103,7 +103,7 @@ export type ConversationContinuationEvent = ConversationContinuationNotice | 'li
 
 export interface FeedListener {
   page(page: FeedStreamPage): void
-  batch(changes: FeedStreamBatch): void
+  batch(changes: FeedStreamBatch, watermark: string): void
   clear(): void
   live(connected: boolean): void
   error(): void

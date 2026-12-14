@@ -1,7 +1,7 @@
 import { encodeFeedCursor } from '../../shared/work-feed-cursor.js';
 import type { FeedIndexRecord, FeedIndexKind } from '../../shared/work-feed-stream.js';
 export type { FeedIndexRecord, FeedIndexKind } from '../../shared/work-feed-stream.js';
-import type { FeedEvidenceRef, FeedScopes } from '../../shared/work-feed.js';
+import type { FEED_ATTRIBUTION_SCOPES, FeedEvidenceRef, FeedScopes } from '../../shared/work-feed.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 
 export function feedSources(record: FeedIndexRecord): FeedEvidenceRef[] {
@@ -21,7 +21,9 @@ export function feedRequestKey(ref: FeedEvidenceRef): string {
 }
 
 export type ScopeFilter = 'project' | 'agent' | 'person' | 'focus' | 'instruction';
-export type FeedFilters = Partial<Record<ScopeFilter | 'type', string | string[]>> & { since?: number; until?: number; id?: string; asset?: string };
+export type FeedFilters = Partial<Record<ScopeFilter | 'type', string | string[]>> & {
+  since?: number; until?: number; id?: string; asset?: string; hasScope?: typeof FEED_ATTRIBUTION_SCOPES[number];
+};
 export interface FeedIndexOptions {
   deviceId: string;
   kind: FeedIndexKind;

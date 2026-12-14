@@ -5,6 +5,7 @@ export type WorkFeedKind = typeof WORK_FEED_KINDS[number];
 const kinds = new Set<string>(WORK_FEED_KINDS);
 export const isWorkFeedKind = (kind: string): kind is WorkFeedKind => kinds.has(kind);
 export const WORK_FEED_SCOPE_KEYS = ['projectIds', 'agentIds', 'personIds', 'focusIds', 'instructionIds'] as const;
+export const FEED_ATTRIBUTION_SCOPES = /* @__PURE__ */ WORK_FEED_SCOPE_KEYS.filter(key => key !== 'instructionIds');
 export type FeedScopes = Record<typeof WORK_FEED_SCOPE_KEYS[number], string[]>;
 
 export const LIBRARY_CAPTURE_SIGNALS = ['write','declaration','attachment','publish'] as const;

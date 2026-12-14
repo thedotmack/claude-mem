@@ -1,7 +1,7 @@
 import { t } from '@/lib/i18n'
 import { useState, type FormEvent } from 'react'
 import type { FeedScopes } from '../../../../shared/work-feed'
-import { FeedSaveError, feedSaveFailure, useFeedPage, postFeed } from '@/live/use-feed-page'
+import { FeedSaveError, feedSaveFailure, type ReadingFeedPage, postFeed } from '@/live/use-feed-page'
 import { DIMENSIONS, dimensions, feedHref, type DefinitionRecord, type FeedFilters } from '@/live/work-feed-view'
 import { FeedResults } from './feed-controls'
 import { Button } from './ui/button'
@@ -54,8 +54,7 @@ function InstructionForm({record, filters, close}: {record?: DefinitionRecord; f
     {error && <p role="alert">{t(error)}</p>}
   </form>
 }
-export function FeedInstructions({filters}: {filters: FeedFilters}) {
-  const page = useFeedPage('definitions', new URLSearchParams())
+export function FeedInstructions({filters, page}: {filters: FeedFilters; page: ReadingFeedPage}) {
   const [edit, setEdit] = useState<string | null>(null)
   return <section className="wf-section"><div className="wf-section-head"><h2>{t('Ongoing instructions')}</h2>
     <Button size="sm" variant="outline" onClick={() => setEdit('new')}>{t('New instruction')}</Button></div>

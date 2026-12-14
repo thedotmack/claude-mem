@@ -210,7 +210,16 @@ it.each(['kiro','atomcode','windsurf'])('%s inspects only the public output boun
       await stop();
       const evidence = await check();
       expect(evidence.timing.nativeUserAt).toBeLessThan(evidence.timing.acknowledgedSubmitStartedAt);
-      expect(evidence).toMatchObject({session:sid, stopReceiptClosed:true, timing:{nativeWriteResultAt:start+3, nativeTurnEndAt:start+5}});
+      expect(evidence).toMatchObject({session:sid, callId:'call-a', stopReceiptClosed:true,
+        timing:{nativeTurnStartAt:start+1, nativeWriteCallAt:start+2, nativeWriteResultAt:start+3, nativeTurnEndAt:start+5}});
+      const registerAt = store.db.query('UPDATE deliverables SET created_at_epoch=? WHERE id=?');
+      registerAt.run(start+4, evidence.deliverableId);
+      expect((await check()).timing.workerMetadataRegisteredAt).toBe(start+4);
+      for (const impossibleTime of [start+2, Date.now()+60_000]) {
+        registerAt.run(impossibleTime, evidence.deliverableId);
+        await expect(check()).rejects.toThrow('Worker registration time');
+      }
+      registerAt.run(evidence.timing.workerMetadataRegisteredAt, evidence.deliverableId);
       await expect(verifyKiroTurn(store.db, {...probe, prompt:'A different request'})).rejects.toThrow('public Kiro submit');
       await expect(verifyKiroTurn(store.db, {...probe, text:'Other bytes'})).rejects.toThrow('requested bytes');
       store.db.query('UPDATE deliverables SET asset_version=? WHERE id=?').run('other-version', evidence.deliverableId);

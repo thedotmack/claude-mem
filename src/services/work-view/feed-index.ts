@@ -85,6 +85,10 @@ function selected(db: Database, options: FeedIndexOptions, limit: number): FeedI
     checks.push('h.asset_type IN (SELECT value FROM json_each(?))');
     params.push(JSON.stringify(types));
   }
+  if (filters.hasScope) {
+    checks.push('EXISTS (SELECT 1 FROM work_feed_scopes s WHERE s.kind=h.kind AND s.key=h.key AND s.dimension=?)');
+    params.push(filters.hasScope);
+  }
   for (const dimension of WORK_FEED_SCOPE_KEYS) {
     const values = filters[dimension.slice(0,-3) as ScopeFilter];
     for (const id of new Set([values ?? []].flat())) {

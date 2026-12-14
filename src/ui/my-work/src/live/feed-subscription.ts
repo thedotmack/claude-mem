@@ -69,7 +69,7 @@ export function subscribeFeed(
             || !Array.isArray(batch.removed) || !batch.removed.every(key => typeof key === 'string')) {
             throw new Error('Invalid feed change')
           }
-          listener.batch(batch)
+          listener.batch(batch, event.lastEventId)
           lastCursor = event.lastEventId
         } catch { fail() }
       })

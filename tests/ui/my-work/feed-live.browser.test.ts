@@ -1,6 +1,7 @@
 import { expect, it } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -101,6 +102,45 @@ async function capture(page: DevToolsPage, name: string) {
   writeFileSync(join(directory, name + '.png'), Buffer.from(screenshot.data, 'base64'));
 }
 
+async function checkViewingCopyInvalidation(page: DevToolsPage, store: SessionStore, origin: string, dir: string, reads: string[]) {
+  const previousDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+  process.env.CLAUDE_MEM_DATA_DIR = dir;
+  try {
+    const title = 'Saved project image';
+    const bucket = join(dir, 'deliverables');
+    mkdirSync(bucket);
+    const path = join(bucket, 'picture.webp');
+    const image = readFileSync(join(REPOSITORY_ROOT, 'src/ui/claude-mem-logomark.webp'));
+    writeFileSync(path, image);
+    const file = store.db.query(`INSERT INTO deliverables(project,content_session_id,platform_source,title,kind,
+      source_path,bucket_path,bytes,sha256,created_at_epoch,occurred_at_epoch,created_at)
+      VALUES('work','abc','codex',?,'image','/origin/picture.webp',?,?,?,4,4,'now')`)
+      .run(title, path, image.length, createHash('sha256').update(image).digest('hex'));
+    await page.send('Page.navigate', {url: origin + '/?view=library'});
+    await clickText(page, '.wf-row strong', title);
+    await clickText(page, 'button', 'Open viewing copy');
+    await waitFor(page, "document.querySelector('.wf-media img')?.naturalWidth > 0");
+    const blobUrl = await page.evaluate("document.querySelector('.wf-media img').src");
+    await clickText(page, 'button', 'Show original location');
+    await shows(page, 'code', '/origin/picture.webp');
+    const assetReads = () => reads.filter(url => url.startsWith(base + 'assets'));
+    const before = assetReads().length;
+    store.db.query('UPDATE deliverables SET source_path=? WHERE id=?').run('/corrected/picture.webp', file.lastInsertRowid);
+    await shows(page, 'button', 'Open viewing copy');
+    await shows(page, 'button', 'Show original location');
+    expect(await page.evaluate("document.querySelector('.wf-media img')")).toBeNull();
+    await waitFor(page, "fetch(" + JSON.stringify(blobUrl) + ").then(() => false, () => true)");
+    expect(assetReads()).toHaveLength(before);
+    await clickText(page, 'button', 'Show original location');
+    await shows(page, 'code', '/corrected/picture.webp');
+    await clickText(page, 'button', 'Open viewing copy');
+    await waitFor(page, "document.querySelector('.wf-media img')?.naturalWidth > 0");
+  } finally {
+    if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
+    else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
+  }
+}
+
 browserTest('the installed Feed shows the decision, updates open versions and finds an unmentioned workbook through the hosted viewer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'installed-feed-'));
   const databasePath = join(dir, 'memory.sqlite');
@@ -139,9 +179,20 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       onUpstreamLiveChange(listener) { signalListeners.add(listener); return () => signalListeners.delete(listener); },
     }});
   const app = express();
-  const reads: string[] = [], seen: unknown[] = [], overview: string[] = [];
+  const reads: string[] = [], subscriptions: URLSearchParams[] = [], seen: unknown[] = [], overview: string[] = [];
+  const secondaryStreams = {ranked: new Set<express.Response>(), definitions: new Set<express.Response>()};
+  const resumed = {ranked: 0, definitions: 0};
   app.use(express.json());
   app.use((req, _res, next) => {
+    if (req.path === base + 'events') {
+      subscriptions.push(new URL(req.originalUrl, 'http://localhost').searchParams);
+      const kind = req.query.order === 'for-you' ? 'ranked' : req.query.collection === 'definitions' ? 'definitions' : null;
+      if (kind) {
+        if (req.get('Last-Event-ID')) resumed[kind]++;
+        secondaryStreams[kind].add(_res);
+        _res.once('close', () => secondaryStreams[kind].delete(_res));
+      }
+    }
     if (req.method === 'GET' && req.path.startsWith(base) && req.path !== base + 'events') reads.push(req.originalUrl);
     if (req.method === 'POST' && req.path === base + 'seen') seen.push(req.body);
     if (['/api/work-view', '/api/work-view/overview', '/api/work-view/events'].includes(req.path)) overview.push(req.path);
@@ -201,6 +252,13 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       expect(await page.evaluate("Boolean(document.querySelector('[data-slot=bottom-bar]').getClientRects().length)")).toBe(name === 'mobile');
       views.push({page, width, name});
     }
+    const [desktop, phone] = pages;
+    const tabs = '[aria-label="Feed perspectives"] a';
+    await clickText(desktop, tabs, 'People');
+    await shows(desktop, 'main', 'No updates match this view.');
+    expect(await desktop.evaluate("document.querySelector('.wf-chips')")).toBeNull();
+    await clickText(desktop, tabs, 'For you');
+    await waitFor(desktop, "document.querySelectorAll('.wf-empty [data-live=true]').length === 2");
     const emptyReads = reads.length;
     upstreamLive = false;
     signalListeners.forEach(listener => listener());
@@ -246,18 +304,36 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     upstreamLive = true;
     signalListeners.forEach(listener => listener());
     expect(reads).toHaveLength(emptyReads);
-    const [desktop, phone] = pages;
-    const tabs = '[aria-label="Feed perspectives"] a';
-    for (const [label, scope] of [['Projects', project], ['People', 'jules'], ['Bots', 'codex'], ['Focus', 'launch']]) {
+    async function disconnectSecondary(kind: keyof typeof secondaryStreams) {
+      await waitFor(desktop, "document.querySelector('.wf-heading [data-live=true]') !== null");
+      const priorResumes = resumed[kind], priorReads = reads.length;
+      expect(secondaryStreams[kind].size).toBeGreaterThan(0);
+      for (const response of secondaryStreams[kind]) response.end();
+      await shows(desktop, '.wf-heading [data-live=false]', 'Live updates disconnected');
+      await waitFor(desktop, "document.querySelector('.wf-heading [data-live=true]') !== null");
+      expect(resumed[kind]).toBeGreaterThan(priorResumes);
+      expect(reads).toHaveLength(priorReads);
+    }
+    await disconnectSecondary('ranked');
+    await shows(desktop, '.wf-feature', decision.headline);
+    for (const [label, scope, dimension] of [['Projects', project, 'projectIds'], ['People', 'jules', 'personIds'], ['Bots', 'codex', 'agentIds'], ['Focus', 'launch', 'focusIds']]) {
       await clickText(desktop, tabs, label);
+      await shows(desktop, '.wf-chips', scope);
+      expect(reads.at(-1)).toBe(base+'entries?hasScope='+dimension);
       await clickText(desktop, '.wf-chips a', scope);
       await shows(desktop, 'h2', 'Updates · ' + scope);
       await shows(desktop, '.wf-row', decision.headline);
       await clickText(desktop, '.wf-filters a', 'Clear filters');
       await shows(desktop, '.wf-chips a', scope);
     }
+    await waitFor(desktop, "document.querySelector('.wf-heading [data-live=true]') !== null");
+    const beforeCustom = reads.length, beforeCustomStreams = subscriptions.length;
     await clickText(desktop, tabs, 'Custom');
     await shows(desktop, 'main', 'No ongoing instructions yet.');
+    await waitFor(desktop, "document.querySelector('.wf-heading [data-live=true]') !== null");
+    expect(reads.slice(beforeCustom).map(url => new URL(url, origin).pathname)).toEqual([base+'definitions']);
+    expect(subscriptions.slice(beforeCustomStreams).map(q => q.get('collection'))).toEqual(['definitions']);
+    await disconnectSecondary('definitions');
     await clickText(desktop, tabs, 'For you');
     for (const {page,name,width} of views) {
       await clickText(page,'.wf-feature a','Review update');
@@ -322,14 +398,68 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     expect(providerCalls).toBe(0);
     expect(humanCopy.status()).toMatchObject({queued:0, generating:0});
     console.info('Saved entry, asset and linked evidence reads: ' + providerCalls + ' human-copy provider calls.');
+    const beforeCorrection = reads.length;
+    const correctedTitle = 'Four pricing changes were verified.';
+    store.db.query('UPDATE observations SET title=? WHERE id=8').run(correctedTitle);
+    for (const page of pages) {
+      await waitFor(page, "document.querySelector('.wf-detail') && !document.querySelector('.wf-evidence-content')");
+    }
+    expect(reads).toHaveLength(beforeCorrection);
+    for (const page of pages) {
+      if (page === desktop) await clickText(page,'.wf-actions a','Open continuation');
+      else await clickText(page,'#sources a','Observation');
+      await shows(page,'.wf-evidence-content',correctedTitle);
+      await clickText(page,'#sources a','Observation');
+      await waitFor(page, "!document.querySelector('.wf-evidence-content')");
+    }
+    expect(reads).toHaveLength(beforeCorrection + 2);
+    for (const page of pages) {
+      await clickText(page,'#sources a','Observation');
+      await shows(page,'.wf-evidence-content',correctedTitle);
+    }
+    expect(reads).toHaveLength(beforeCorrection + 4);
+    // A fresh document honors its initial source link once. Restoring a
+    // permission or replacing the replica cannot reuse that numeric target.
+    const openedAt = await desktop.evaluate('performance.timeOrigin');
+    await desktop.send('Page.reload', {ignoreCache:true});
+    await waitFor(desktop, 'performance.timeOrigin !== ' + openedAt);
+    await shows(desktop,'.wf-evidence-content',correctedTitle);
     const beforeRevocation = reads.length;
     store.db.query("UPDATE observations SET title='<private>withdrawn</private>' WHERE id=8").run();
     for (const page of pages) {
       await shows(page,'main','This item is unavailable.');
-      expect(await page.evaluate('document.querySelector("main").innerText')).not.toContain(observationTitle);
+      expect(await page.evaluate('document.querySelector("main").innerText')).not.toContain(correctedTitle);
       expect(await page.evaluate('document.querySelector("main").innerText')).not.toContain(originalAsk);
     }
     expect(reads).toHaveLength(beforeRevocation);
+    const sourceReads = () => reads.filter(url => url.includes('/sources/')).length;
+    const restoredSourceIsClosed = async (page: DevToolsPage) => {
+      await shows(page, '#sources a[aria-expanded=false]', 'Observation');
+      await page.settle();
+      expect(await page.evaluate("document.querySelector('.wf-evidence-content')")).toBeNull();
+    };
+    const beforeRestore = sourceReads();
+    store.db.query('UPDATE observations SET title=? WHERE id=8').run(correctedTitle);
+    for (const page of pages) await restoredSourceIsClosed(page);
+    expect(sourceReads()).toBe(beforeRestore);
+    for (const page of pages) {
+      await clickText(page,'#sources a','Observation');
+      await shows(page,'.wf-evidence-content',correctedTitle);
+    }
+    const beforeReset = sourceReads();
+    store.db.exec('UPDATE work_feed_content_epoch SET id=lower(hex(randomblob(16)))');
+    for (const page of pages) await restoredSourceIsClosed(page);
+    expect(sourceReads()).toBe(beforeReset);
+    await clickText(desktop,'.wf-quote a','Original request');
+    await shows(desktop,'.wf-evidence-content',originalAsk);
+    const correctedAsk = 'Compare the April price tiers before Monday.';
+    store.db.query('UPDATE user_prompts SET prompt_text=? WHERE id=7').run(correctedAsk);
+    await shows(desktop,'blockquote',correctedAsk);
+    await shows(desktop,'#source-1 a[aria-expanded=false]','Original request');
+    const beforeOriginal = sourceReads();
+    await clickText(desktop,'.wf-quote a','Original request');
+    await shows(desktop,'.wf-evidence-content',correctedAsk);
+    expect(sourceReads()).toBe(beforeOriginal + 1);
     await clickText(phone, '[data-slot=bottom-bar] a', 'Feed');
     await clickText(phone, '[aria-label="Feed perspectives"] a', 'Custom');
     await clickText(phone, 'button', 'New instruction');
@@ -342,9 +472,15 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await waitFor(phone, 'performance.timeOrigin !== ' + opened);
       await shows(phone, '.wf-definition a', words);
     };
+    const beforeSelection = reads.length, beforeSelectionStreams = subscriptions.length;
     await saveInstruction('Track new pricing decisions.');
     const instruction = await phone.evaluate("new URL(location.href).searchParams.get('wfInstruction')");
     expect(instruction).toMatch(/^definition_[a-f0-9]{64}$/);
+    await waitFor(phone, "document.querySelector('.wf-heading [data-live=true]') !== null");
+    const selectedReads = reads.slice(beforeSelection).map(url => new URL(url, origin)).filter(url => url.pathname === base+'entries');
+    expect(selectedReads.map(url => url.searchParams.get('instruction'))).toEqual([instruction]);
+    const selectedStreams = subscriptions.slice(beforeSelectionStreams).filter(q => q.get('collection') === 'entries');
+    expect(selectedStreams.map(q => q.get('instruction'))).toEqual([instruction]);
     await clickText(phone, 'button', 'Edit instruction');
     await saveInstruction('Track confirmed pricing decisions.');
     expect(await phone.evaluate("new URL(location.href).searchParams.get('wfInstruction')")).toBe(instruction);
@@ -449,6 +585,7 @@ browserTest('opens every saved evidence kind directly from a packed entry and a 
         }
       }
     }
+    await checkViewingCopyInvalidation(page, store, origin, dir, workReads);
     expect(workReads.filter(url => !url.startsWith(base) && url !== '/api/work-view/session')).toEqual([]);
     // The local shell counts the page opened in each document. Opening saved
     // evidence may produce only those anonymous page counts, never a work write.

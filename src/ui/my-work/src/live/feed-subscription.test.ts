@@ -16,6 +16,7 @@ class Stream extends EventTarget {
 test('a Feed page consumes pushed content without fetching on deltas, reconnect, or idle', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
   const urls: string[] = [], streams: Stream[] = [], rows = new Map<string, string>()
+  const delivered: string[] = []
   const live: boolean[] = []
   const record = (revision: string) => ({
     key: 'entry', kind: 'feed-entry' as const, revision, value: {id: 'entry', body: 'Text ' + revision},
@@ -23,7 +24,8 @@ test('a Feed page consumes pushed content without fetching on deltas, reconnect,
   let pages = 0
   const listener: import('./work-data-source.ts').FeedListener = {
     page: p => { for (const row of p.items) rows.set(row.key, row.revision) },
-    batch: batch => {
+    batch: (batch, watermark) => {
+      delivered.push(watermark)
       for (const row of batch.upserts) rows.set(row.key, row.revision)
       for (const key of batch.removed) rows.delete(key)
     },
@@ -53,6 +55,9 @@ test('a Feed page consumes pushed content without fetching on deltas, reconnect,
   first.send(events.batch, 'replica.2', {upserts: [record('2')], removed: []})
   first.send(events.batch, 'replica.2', {upserts: [], removed: ['entry']})
   assert.equal(rows.get('entry'), '2')
+  // A linked source can change while the parent still has the same revision.
+  first.send(events.batch, 'replica.2b', {upserts: [record('2')], removed: []})
+  assert.deepEqual(delivered, ['replica.2', 'replica.2b'])
   first.onerror?.()
   first.send(events.ready, 'replica.2', {upstreamLive: false})
   first.send(events.batch, 'replica.3', {upserts: [], removed: ['entry']})

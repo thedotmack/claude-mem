@@ -25,7 +25,8 @@
 .wf-source-aside > a,.wf-source > a:first-child { display: flex; align-items: center; gap: .55rem; padding: .75rem 0; font-size: .88rem; font-weight: 540; }
 .wf-source-aside > a svg:first-child,.wf-source > a:first-child svg:first-child { color: var(--primary); }
 .wf-section,.wf-sources { margin-top: 1.65rem; }
-.wf-empty { max-width: 36rem; padding: 1.5rem 0; }
+.wf-empty { max-width: 36rem; margin-inline: auto; padding: 1.5rem 0; }
+.wf-empty > h2,.wf-empty > p { text-align: center; }
 .wf-empty > p { color: var(--muted-foreground); }
 .wf-empty dl { margin-top: 1rem; }
 .wf-empty dl > div { padding: .7rem 0; border-top: 1px solid var(--border); }

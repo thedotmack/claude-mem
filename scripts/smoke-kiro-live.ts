@@ -85,6 +85,8 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   const nativeTiming = {
     acknowledgedSubmitStartedAt: ack.at,
     nativeUserAt,
+    nativeTurnStartAt: nativeStartAt,
+    nativeWriteCallAt: nativeCallAt,
     nativeWriteResultAt,
     nativeTurnEndAt,
   };
@@ -115,9 +117,15 @@ export async function verifyKiroTurn(db: Database, probe: Probe) {
   if (hash(copy) !== saved.stored || (await inspectDeliveryFile(copy, saved.recipe, { title:file, contentHash:version }, 'text file'))?.text !== text) {
     throw Error('Stored viewing copy differs from the requested bytes');
   }
-  return {session:submit.sessionId, execution, promptId:submit.id, deliverableId:saved.id, requestHash, sourceSha256:version,
+  // The Stop hook can observe a successful write before Kiro logs turn_end.
+  // Both the IDE and this local worker use epoch milliseconds on the same host.
+  const verifiedAt = Date.now();
+  if (!Number.isSafeInteger(saved.registered) || saved.registered < nativeWriteResultAt || saved.registered > verifiedAt) {
+    throw Error('Worker registration time is outside the interval from write result to verification');
+  }
+  return {session:submit.sessionId, execution, callId, promptId:submit.id, deliverableId:saved.id, requestHash, sourceSha256:version,
     viewingCopySha256:saved.stored, stopReceiptClosed,
-    timing:{...nativeTiming, workerMetadataRegisteredAt:saved.registered, verifiedAt:Date.now()}};
+    timing:{...nativeTiming, workerMetadataRegisteredAt:saved.registered, verifiedAt}};
 }
 
 async function main() {
