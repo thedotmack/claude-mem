@@ -7,6 +7,7 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { DATA_DIR, USER_SETTINGS_PATH, ensureDir } from '../../shared/paths.js';
 import { commandInvocation, lookupWindowsCommand, spawnHidden, type CommandInvocation } from '../../shared/spawn.js';
 import { shouldEmitProjectRow } from '../../shared/should-track-project.js';
+import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { logger } from '../../utils/logger.js';
 
 /**
@@ -128,10 +129,16 @@ export function normalizeGbrainSlugPrefix(value: string): string | null {
   return raw.split('/').every(part => SLUG_SEGMENT.test(part)) ? raw : null;
 }
 
+/** Cut by Unicode code point so a character outside the basic plane is not split in half. */
+function sliceCodePoints(value: string, max: number): string {
+  const points = Array.from(value);
+  return points.length <= max ? value : points.slice(0, max).join('');
+}
+
 /** One slug segment. Letters and digits from any script; empty input uses `fallback`. */
 export function gbrainSlugSegment(value: string, fallback = 'unknown'): string {
   const parts = value.normalize('NFKC').toLowerCase().split(/[^\p{L}\p{N}._-]+/u).filter(Boolean);
-  let segment = parts.join('-').replace(/^[-._]+/, '').replace(/[-._]+$/, '').slice(0, 80);
+  let segment = sliceCodePoints(parts.join('-').replace(/^[-._]+/, '').replace(/[-._]+$/, ''), 80);
   if (!SLUG_SEGMENT.test(segment)) segment = '';
   return segment || fallback;
 }
@@ -176,7 +183,7 @@ function sourceSegment(sourceId: string): string {
  * that sanitize to the same text (`org/repo` and `org-repo`) on different pages.
  */
 export function gbrainProjectSegment(project: string): string {
-  const readable = gbrainSlugSegment(project, 'project').slice(0, 71);
+  const readable = sliceCodePoints(gbrainSlugSegment(project, 'project'), 71);
   const suffix = createHash('sha256').update(`gbrain-project\0${project.normalize('NFKC')}`).digest('hex').slice(0, 8);
   return `${readable}-${suffix}`;
 }
@@ -365,6 +372,23 @@ export function gbrainCommandPlan(
   return commandInvocation(resolved, args, platform);
 }
 
+/** Stop a timed-out gbrain, including a process started under cmd.exe. */
+export async function stopTimedOutGbrain(
+  child: ChildProcess,
+  killTree: (pid: number) => Promise<void> = pid => killProcessTree(pid, { signalMode: 'immediate' }),
+): Promise<void> {
+  const pid = child.pid;
+  if (pid === undefined) {
+    child.kill('SIGKILL');
+    return;
+  }
+  try {
+    await killTree(pid);
+  } catch (error) {
+    logger.warn('GBRAIN', 'Could not stop a timed-out gbrain process', { pid }, error as Error);
+  }
+}
+
 /**
  * Inherit the worker environment (PATH, HOME, an existing GBRAIN_HOME) and
  * pass no `env` block. The page body goes on stdin, never on the command line.
@@ -402,7 +426,9 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
       resolve(result);
     };
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      // cmd.exe is only the launcher. Kill its tree so a timed-out gbrain
+      // does not keep the local brain open.
+      void stopTimedOutGbrain(child);
       finish({
         exitCode: null,
         stdout: Buffer.concat(stdout).toString('utf8'),

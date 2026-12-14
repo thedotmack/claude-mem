@@ -12,6 +12,7 @@ import {
   gbrainCommandPlan,
   gbrainProjectSegment,
   gbrainPutArgs,
+  stopTimedOutGbrain,
   gbrainRequestId,
   gbrainSlugSegment,
   getGbrainExporter,
@@ -159,6 +160,10 @@ describe('gbrain page mapping', () => {
     expect(hub.slug).toBe(`claude-mem/projects/${gbrainProjectSegment('My Weird/Project:Name')}`);
     expect(gbrainProjectSegment('org/repo')).not.toBe(gbrainProjectSegment('org-repo'));
     expect(gbrainProjectSegment('org/repo')).toMatch(/^org-repo-[0-9a-f]{8}$/);
+    const astral = `${'a'.repeat(70)}𠮷`;
+    const astralSegment = gbrainProjectSegment(astral);
+    expect(astralSegment.startsWith(`${astral}-`)).toBe(true);
+    expect(isGbrainPageSlug(`claude-mem/projects/${astralSegment}`)).toBe(true);
     expect(buildGbrainProjectWrite('My Weird/Project:Name', 'claude-mem').requestId).toBe(hub.requestId);
     expect(page.markdown).toContain('My Weird/Project:Name');
   });
@@ -185,6 +190,15 @@ describe('gbrain page mapping', () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('stops a timed-out gbrain by its process tree, and the process itself when it has no pid', async () => {
+    const killed: number[] = [];
+    await stopTimedOutGbrain({ pid: 4242, kill: () => { throw new Error('direct kill'); } } as never, async pid => { killed.push(pid); });
+    expect(killed).toEqual([4242]);
+    let direct = false;
+    await stopTimedOutGbrain({ pid: undefined, kill: () => { direct = true; } } as never, async () => { throw new Error('tree kill'); });
+    expect(direct).toBe(true);
   });
 
   it('starts a Windows .cmd launcher through cmd.exe', () => {
