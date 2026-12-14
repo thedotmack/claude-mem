@@ -35,6 +35,7 @@
  *   CLAUDE_MEM_DATA_DIR           default /data/claude-mem (a persistent volume)
  *   CLAUDE_MEM_WORKER_SCRIPT      default /app/plugin/scripts/worker-service.cjs
  *   PORT                          default 8080
+ *   VIEWER_FEED_PUSH=true         opt this account into continuous Feed subscriptions
  *   POSTHOG_API_KEY               hosted viewer usage; falls back to the public project key
  *   POSTHOG_HOST                  default https://us.i.posthog.com
  * Any other CLAUDE_MEM_* setting passes through to the worker unchanged.
@@ -84,7 +85,7 @@ function runAccountViewer(): void {
     CLAUDE_MEM_CLOUD_SYNC_USER_ID: process.env.CLAUDE_MEM_CLOUD_SYNC_USER_ID || ownerUserId,
     CLAUDE_MEM_CLOUD_SYNC_HUB_URL: process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL || 'https://sync.cmem.ai',
     CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: process.env.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME || 'cmem.ai viewer',
-    // No hooks run here, so no session ever wakes the pull loop: keep it pulling.
+    // Legacy sync stays available on accounts outside the Feed push rollout.
     CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING: process.env.CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING || 'true',
     // Nothing here captures sessions or searches by meaning: no hooks run on this machine.
     CLAUDE_MEM_SEARCH_BY_MEANING: process.env.CLAUDE_MEM_SEARCH_BY_MEANING || 'false',

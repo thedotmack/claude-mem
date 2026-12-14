@@ -1,7 +1,7 @@
 // The verified, platform-specific release archives are too large to put all
 // five into every npm install. The publisher binds their digests into the
 // universal npm package. Only the installer downloads a matching archive.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { Readable, Transform, type TransformCallback } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import {
   installedLibraryRuntime, LIBRARY_DISTRIBUTION_TARGET, LIBRARY_DISTRIBUTION_VERSION, LIBRARY_NATIVE_TOOLS, packagedToolPath,
 } from '../../services/media/library-native-tools.js';
@@ -83,7 +84,7 @@ export async function installLibraryDistribution(message: (text: string) => void
     existsSync(join(root, 'node_modules/sharp/package.json')) &&
     (process.platform !== 'win32' || ['cMap/Adobe-Japan1/90ms-RKSJ-H', 'cidToUnicode/Adobe-Japan1']
       .every(file => existsSync(join(root, 'poppler/share/poppler', file)))) &&
-    (process.platform !== 'linux' || existsSync(join(root, 'tools/library-office-render')));
+    (process.platform !== 'linux' || existsSync(join(root, 'tools/library-office-render')) || existsSync(join(root, 'tools/library-office-cli')));
   if (complete(destination)) return;
   const plugin = npmPackagePluginDirectory();
   const packaged = join(plugin, 'library-runtime');
@@ -112,6 +113,12 @@ export async function installLibraryDistribution(message: (text: string) => void
     message('Installing the ' + LIBRARY_DISTRIBUTION_TARGET + ' Library converters…');
     const staged = spec ? await fetchArchive(spec, scratch) : join(scratch, 'runtime');
     if (!spec) await cp(packaged, staged, { recursive: true, mode: constants.COPYFILE_FICLONE });
+    if (process.platform === 'darwin' && existsSync(join(staged, 'LibreOffice.app.tar'))) {
+      const run = promisify(execFile);
+      await run('/usr/bin/tar', ['-xf', 'LibreOffice.app.tar'], { cwd: staged });
+      await run('/usr/bin/codesign', ['--verify', '--deep', join(staged, 'LibreOffice.app')]);
+      await rm(join(staged, 'LibreOffice.app.tar'));
+    }
     if (!complete(staged)) throw new Error('Incomplete Library distribution');
     if (complete(destination)) return;
     const previous = join(scratch, 'previous');

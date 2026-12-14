@@ -1,3 +1,4 @@
+import { installFeedContentJournal } from '../../../src/services/sqlite/feed-content-journal.js';
 import { expect, it, spyOn } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -155,8 +156,17 @@ it('keeps approval and findings attached to their actual request and output acro
     const other = review({ action: 'approve', cardId: card.id, expectedReviewId: seen }, 23, 'other-reviewer');
     checkOrder(true);
     review({ action: 'undo', cardId: card.id, reviewId: other }, 24);
+    for (const host of [writer,replica]) installFeedContentJournal(host.store.db);
     const approval = review({ action: 'approve', cardId: card.id, expectedReviewId: null }, 25);
     checkOrder(false);
+    for (const host of [writer,replica]) {
+      const ref=host.store.db.query<{key:string;revision:string;source_id:number;operation:string},[string]>(`
+        SELECT key,revision,source_id,operation FROM work_feed_content_journal
+        WHERE kind='feed-entry' AND key=? ORDER BY seq DESC LIMIT 1`).get(delivery.id)!;
+      expect(ref.key).toBe(delivery.id);
+      const replay=new WorkFeedReader(host.store.db,host.principal).replay('feed-entry',ref);
+      expect(replay?.kind==='feed-entry' && replay.value.ownerAction).toBeUndefined();
+    }
     review({ action: 'undo', cardId: card.id, reviewId: approval }, 26);
     checkOrder(true);
     review({ action: 'approve', cardId: card.id, expectedReviewId: null }, 27);

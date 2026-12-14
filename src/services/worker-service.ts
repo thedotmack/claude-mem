@@ -432,6 +432,7 @@ export class WorkerService implements WorkerRef {
   private transcriptWatcher: TranscriptWatcher | null = null;
   private memoryFileWatcher: MemoryFileWatcher | null = null;
   private syncClient: SyncClient | null = null;
+  private readonly feedUpstream = new EventTarget();
   private readonly viewerActivity = new ViewerActivity(active => this.syncClient?.setViewerActive(active));
   private readonly viewerSync = new ViewerSyncService({
     cloud: () => this.dbManager.getCloudSync(), pull: () => this.syncClient,
@@ -1417,6 +1418,8 @@ export class WorkerService implements WorkerRef {
         // or starts its successor.
         processRegistry: getSupervisor().getRegistry(),
       });
+      const hostedReplica = Boolean(process.env.VIEWER_OWNER_USER_ID?.trim());
+      const hostedPushEnabled = hostedReplica && process.env.VIEWER_FEED_PUSH === 'true';
       const feedWritesEnabled = () => settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true'
         && SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
       if (feedWritesEnabled() && !process.env.VIEWER_OWNER_USER_ID?.trim()) {
@@ -1425,9 +1428,17 @@ export class WorkerService implements WorkerRef {
       }
       this.workViewRoutes = new WorkViewRoutes({
         workFeed: {
+          settingsPath: USER_SETTINGS_PATH,
           db: this.dbManager.getConnection(),
           principal: () => this.workFeedPrincipal(),
           sharedWritesEnabled: feedWritesEnabled,
+          ...(hostedReplica && {
+            isUpstreamLive: () => hostedPushEnabled && (this.syncClient?.isRealtimeCaughtUp() ?? false),
+            onUpstreamLiveChange: (listener: () => void) => {
+              this.feedUpstream.addEventListener('change', listener);
+              return () => this.feedUpstream.removeEventListener('change', listener);
+            },
+          }),
           liveDeliverables: async payload => {
             const origin = this.dbManager.liveFeed;
             if (!origin) return;
@@ -1551,15 +1562,21 @@ export class WorkerService implements WorkerRef {
           deviceId: pullDeviceId,
           deviceName: settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME,
           isSessionActive: () => this.sessionManager.getActiveSessionCount() > 0,
-          // Replica-only workers have no sessions to select the active tier.
-          // Keep their HTTP safety poll at 30s as well as disabling suspension.
+          hostedReplica: hostedPushEnabled,
+          // Installations outside the opt-in keep their existing pull cadence.
           ...keepPullingOptions(settings.CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING === 'true'),
           // Advisory WebSocket (plan Phase 4): enabled by default alongside
           // the hub URL; CLAUDE_MEM_CLOUD_SYNC_WS='false' pins HTTP-only.
           wsEnabled: settings.CLAUDE_MEM_CLOUD_SYNC_WS !== 'false',
           // While the socket is live, pushes debounce at the fast tier —
           // fan-out makes the push the delivery (Phase 4 task 3).
-          onSocketLiveChange: (live) => cloudSyncForPull.setFastDebounce(live),
+          onSocketLiveChange: (live) => {
+            cloudSyncForPull.setFastDebounce(live);
+            if (hostedPushEnabled && !live) this.feedUpstream.dispatchEvent(new Event('change'));
+          },
+          onRealtimeCaughtUpChange: () => {
+            if (hostedPushEnabled) this.feedUpstream.dispatchEvent(new Event('change'));
+          },
         });
         // Push piggyback: a flush that reveals unseen hub ops pulls without
         // waiting for the poll timer (free poll for the active device).

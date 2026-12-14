@@ -9,7 +9,7 @@
  * CloudSync + SyncApply + SyncClient) exercise the authoritative HTTP lane.
  * services/sync-api has no Supabase Realtime (POST /v1/sync/realtime-token
  * answers 404), so the clients — live updates left enabled as in production —
- * must fall back to HTTP polling and stay correct there.
+ * retain their legacy HTTP fallback. A separate Feed scenario exercises authenticated hub sockets.
  */
 
 import { mkdtempSync, rmSync } from 'fs';
@@ -29,6 +29,9 @@ import { SyncApply } from '../src/services/sync/SyncApply.js';
 import { SyncClient } from '../src/services/sync/SyncClient.js';
 import { emitRemapProject } from '../src/services/sync/remap-outbox.js';
 import { openMatrixViewer, runViewerBrowsers, type MatrixViewer } from './sync-matrix-viewer.js';
+import { workFeedEntryId } from '../src/services/work-view/shared-records.mjs';
+import { publishSharedRecords } from '../src/services/work-view/shared-record-store.mjs';
+import { isSharedProjectionValue } from '../src/services/work-view/shared-projection.mjs';
 import { groupIdFor } from '../src/services/work-view/request-groups.mjs';
 import { focusAreaRowFields, placementRowFields } from '../src/services/work-view/my-focus.mjs';
 import { upsertToolUse } from '../src/services/sqlite/tool-uses.js';
@@ -388,7 +391,7 @@ function guardedFetch(gate: NetworkGate): typeof fetch {
   }) as typeof fetch;
 }
 
-function createClient(device: Device, wsEnabled: boolean): SyncClient {
+function createClient(device: Device, wsEnabled: boolean, hostedReplica = false): SyncClient {
   return new SyncClient(device.apply, {
     hubUrl,
     token: TOKEN,
@@ -405,7 +408,7 @@ function createClient(device: Device, wsEnabled: boolean): SyncClient {
     backoffInitialMs: 100,
     backoffMaxMs: 1_000,
     minPullGapMs: 0,
-    wsEnabled,
+    wsEnabled, hostedReplica,
     wsPingIntervalMs: 5_000,
     wsBackoffBaseMs: 50,
     wsBackoffMaxMs: 500,
@@ -721,6 +724,63 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
     check(Number.isFinite(timing.firstUsefulMs), 'browser records first useful My Work display', timing);
     console.log(`  BROWSER_TIMING ${JSON.stringify(timing)}`);
     check(second.id !== feedObservation.id, 'browser update uses a distinct memory entity');
+
+    // Exercise the Feed transport separately from the polling-only compatibility
+    // scenario. The origin publishes fixture rows; both browsers observe their
+    // own worker. No overview refresh, subscriber notification or replica pull.
+    for (const device of [a, c]) {
+      device.client.stop();
+      device.client = createClient(device, true, true);
+      device.client.start();
+    }
+    await waitFor(() => [a, c].every(device => device.client.isRealtimeCaughtUp()),
+      'both replicas caught up on authenticated hub sockets');
+    const pairs = [[local, pages.local], [hosted, pages.hosted]] as const;
+    for (const [viewer, page] of pairs) {
+      viewer.feedReads.length = 0;
+      await page.send('Page.navigate', { url: viewer.origin + '/?matrixFeed=1' });
+      await browserWait(page, 'window.matrixFeedLive === true', 'content subscription ready');
+    }
+    const project = 'matrix-feed';
+    const task = a.store.appendWorkStateEntry({ project, listName: 'tasks', fields: { task: 'Review this report' } });
+    const request = { kind: 'work-state', device: a.deviceId, row: String(task) };
+    const cause = 'matrix.commit';
+    const id = workFeedEntryId(a.deviceId, cause, 'general');
+    const publish = (body: string) => publishSharedRecords(a.store.db, {
+      deviceId: a.deviceId, project, validateValue: isSharedProjectionValue,
+      updates: [{ kind: 'feed-entry', key: id, value: {
+        id, originDeviceId: a.deviceId, cause, purpose: 'general', createdAt: 100, headline: 'Report ready', body,
+        request, evidence: [request], assetIds: [],
+        scopes: { projectIds: [project], agentIds: [], personIds: [], focusIds: [], instructionIds: [] },
+      } }],
+    });
+    publish('The first report passed inspection.');
+    await drainDevice(a);
+    for (const [, page] of pairs) {
+      await browserWait(page, 'document.body.textContent.includes("The first report passed inspection.")', 'committed content arrived');
+    }
+    for (const [viewer] of pairs) viewer.disconnectFeed();
+    publish('The revised report passed inspection.');
+    await drainDevice(a);
+    for (const [viewer, page] of pairs) {
+      await browserWait(page, 'document.body.textContent.includes("The revised report passed inspection.")', 'browser recovered committed revision');
+      check(viewer.feedReads.some(read => read.path === '/events' && read.after), 'native EventSource reconnected with Last-Event-ID');
+    }
+    const seen = await hosted.request('/api/work-view/feed/seen', { entryId: id, revision: '2' });
+    check(seen.ok, 'hosted user marked the displayed revision seen');
+    for (const [viewer, page] of pairs) {
+      await browserWait(page, 'JSON.parse(document.getElementById("root").textContent).some(r => r.seenRevision === "2")',
+        'reader position pushed to both browsers');
+      check(viewer.feedReads.filter(read => read.path !== '/events').length === 1, 'only one work page read across pushes and reconnect');
+      const readPaths = await page.evaluate('window.matrixFeedReads');
+      check(readPaths.length === 1 && readPaths[0] === '/api/work-view/feed/entries',
+        'browser made no additional work reads across commits and reconnect', readPaths);
+      const streams = await page.evaluate('window.matrixFeedStreams');
+      check(streams.length === 1 && new URL(streams[0], viewer.origin).searchParams.get('session') === (viewer === hosted ? USER_ID : null),
+        'native stream reopened with its original owner binding');
+    }
+    const trace = pairs.map(([viewer]) => viewer.feedReads.map(read => ({ path: read.path, replay: !!read.after })));
+    console.log('  FEED_PUSH_TRACE', JSON.stringify(trace));
   });
 
   console.log('\nScenario: selected historical recovery and conditional conflict repair');

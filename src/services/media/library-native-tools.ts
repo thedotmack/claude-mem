@@ -25,7 +25,14 @@ export function libraryRuntimeDirectory(): string | undefined {
     ...(process.env.CLAUDE_PLUGIN_ROOT ? [join(process.env.CLAUDE_PLUGIN_ROOT, 'library-runtime')] : []),
     installedLibraryRuntime(),
   ];
-  return candidates.find(path => existsSync(path));
+  const packaged = candidates.find(path => existsSync(path));
+  // A macOS npm tarball contains the signed app as an archive. Its expanded
+  // runtime is published by the installer outside the npm-managed directory.
+  if (process.platform === 'darwin' && packaged && existsSync(join(packaged, 'LibreOffice.app.tar'))) {
+    const installed = installedLibraryRuntime();
+    if (existsSync(join(installed, 'LibreOffice.app'))) return installed;
+  }
+  return packaged;
 }
 
 export const LIBRARY_NATIVE_TOOLS = ['qpdf', 'ffmpeg', 'ffprobe', 'soffice', 'pdftotext'] as const;

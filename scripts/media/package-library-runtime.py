@@ -56,6 +56,48 @@ def elf(path):
         return f.read(4) == b'\x7fELF'
 
 
+def select_linux_office_renderer(runtime):
+    # Distribution builds differ in which filters their LibreOfficeKit exports
+    # can open. Select once with real documents under the producer's empty PATH.
+    # Some installations only support the regular headless command, while an
+    # IPC-restricted host can still render through LibreOfficeKit.
+    fixtures = Path(__file__).resolve().parents[2] / 'tests/media/fixtures/library'
+    pages = {'sample.docx': ['Request baseline', 'Second page'], 'sample.pptx': ['Initial scope', 'Acceptance evidence']}
+    for backend in ['kit', 'cli']:
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            env = dict(PATH='', HOME=temp, TMPDIR=temp, XDG_CACHE_HOME=temp, XDG_CONFIG_HOME=temp,
+                       LANG='C.UTF-8', SAL_USE_VCLPLUGIN='svp')
+            for name, expected in pages.items():
+                source = fixtures / name
+                profile = (work / (name + '-profile')).as_uri()
+                output = work / 'sample.pdf'
+                output.unlink(missing_ok=True)
+                args = (['--cmem-render', profile, source.as_uri(), output.as_uri()] if backend == 'kit' else
+                        ['-env:UserInstallation=' + profile, '--headless', '--nologo', '--nodefault', '--norestore',
+                         '--convert-to', 'pdf', '--outdir', temp, source])
+                try:
+                    result = subprocess.run([runtime / 'bin/soffice', *args], cwd=work, env=env, timeout=45)
+                except subprocess.TimeoutExpired:
+                    print(f'Office {backend} timed out rendering {name}', flush=True)
+                    break
+                if result.returncode or not output.is_file():
+                    print(f'Office {backend} failed to render {name} (status {result.returncode})', flush=True)
+                    break
+                reader = subprocess.run([runtime / 'bin/pdftotext', '-layout', output, '-'],
+                                        stdout=subprocess.PIPE, text=True, cwd=work, env=env)
+                if reader.returncode or [p.strip() for p in reader.stdout.split('\f') if p.strip()] != expected:
+                    print(f'Office {backend} did not preserve the pages in {name}', flush=True)
+                    break
+            else:
+                if backend == 'cli':
+                    (runtime / 'tools/library-office-render').unlink()
+                    (runtime / 'tools/library-office-cli').write_text('headless\n')
+                print(f'Verified Office {backend} renderer with DOCX and PPTX', flush=True)
+                return
+    raise RuntimeError('Packaged Office could not render the DOCX and PPTX fixtures')
+
+
 def linux(runtime):
     office = executable('soffice').parent.parent
     copy(office, runtime / 'office')
@@ -123,9 +165,11 @@ def linux(runtime):
         target = 'office/program/oosplash' if name == 'soffice' else 'tools/' + name
         render = ('if [ "$1" = "--cmem-render" ]; then\n  shift\n'
                   '  exec "$root/tools/library-office-render" "$root/office/program" "$@"\nfi\n') if name == 'soffice' else ''
-        dest.write_text('#!/bin/sh\nroot=${0%/bin/*}\nexport LD_LIBRARY_PATH="$root/lib"\n'
+        library_path = '$root/office/program:$root/lib' if name == 'soffice' else '$root/lib'
+        dest.write_text(f'#!/bin/sh\nroot=${{0%/bin/*}}\nexport LD_LIBRARY_PATH="{library_path}"\n'
                         'export FONTCONFIG_FILE="$root/fonts.conf"\n' + render + f'exec "$root/{target}" "$@"\n')
         dest.chmod(0o755)
+    select_linux_office_renderer(runtime)
 
     # Preserve the OS packages' copyright and licence files together with
     # their versions, including the dynamically loaded libraries.
@@ -144,11 +188,12 @@ def linux(runtime):
 
 
 def mac(runtime):
-    # npm discards symlinks when unpacking packages, including framework
-    # Versions/Current. Materialize those links before signing the copy.
-    app = runtime / 'LibreOffice.app'
-    copy(Path('/Applications/LibreOffice.app'), app)
-    subprocess.run(['codesign', '--force', '--deep', '--sign', '-', app], check=True)
+    # A signed framework relies on its Versions/Current and Resources links.
+    # npm omits symlinks; keep the original signed bundle in a regular tar file
+    # until the explicit installer can expand it in its private staging tree.
+    app = Path('/Applications/LibreOffice.app')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', app], check=True)
+    subprocess.run(['/usr/bin/tar', '-cf', runtime / 'LibreOffice.app.tar', '-C', app.parent, app.name], check=True)
     brew = Path(run('brew', '--prefix'))
     queue = [(executable(name), runtime / 'bin' / name) for name in ['qpdf', 'ffmpeg', 'ffprobe', 'pdftotext']]
     installed = {}

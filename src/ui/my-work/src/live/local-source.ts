@@ -6,6 +6,7 @@
 // page names where its work comes from and where a change is saved.
 // The live wiring copies claude-mem v15.0.1 plugin/ui/work-view/app.js:180-261 (`accept`, `refresh`, the
 // EventSource handlers, the 1s connection timer and the 60s aging timer). The check copies app.js:125-138 (`saveReview`).
+import { subscribeFeed } from './feed-subscription.ts'
 import { notifySharedViewer, sharedViewerOwner } from './shared-viewer-session.ts'
 import { ruleVersion } from './rule-actions.ts'
 import { getConnectionStatus, LOCAL_FEED_STALE_AFTER_MS, type ConnectionStatus } from './connection-status.ts'
@@ -388,6 +389,9 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   const localSource: WorkDataSource = {
     sourceKind: SOURCE_KIND,
     ...conversationContinuation,
+    subscribeFeed(collection, query, listener) {
+      return subscribeFeed(collection, query, listener, {read: fetchImpl, connect: createEventSource, owner: sharedOwner})
+    },
     subscribeToReviewStackChanges(listener) {
       reviewStackChanges.addEventListener('change', listener)
       return () => reviewStackChanges.removeEventListener('change', listener)

@@ -9,7 +9,7 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { indexLibraryReferences } from '../sqlite/library-references.js';
 import { stableEvidenceRef } from './shared-projection.mjs';
 import { isFeedEvidenceRef, isWorkFeedValue, isFeedAssetTitle, isFeedProjectId, isFeedAgentId, WORK_FEED_MAX_EVIDENCE } from './work-feed-schema.js';
-import { decodeFeedCursor, encodeFeedCursor, type FeedIndexRecord, type FeedIndexOptions, type FeedPage } from './feed-index-query.js';
+import { decodeFeedCursor, encodeFeedCursor, feedRecordTime, type FeedFilters, type FeedIndexRecord, type FeedIndexOptions, type FeedPage } from './feed-index-query.js';
 
 type AssetRecord = Extract<FeedIndexRecord, { kind: 'feed-asset' }>;
 interface SourceRef {
@@ -169,20 +169,29 @@ function authorized(db: Database, row: SourceRef, options: FeedIndexOptions): As
     : observationMedia(db, row, options);
 }
 
-function matches(db: Database, row: SourceRef, record: AssetRecord, options: FeedIndexOptions): boolean {
-  const f = options.filters ?? {}, scopes = record.value.scopes;
+export function matchesFeedFilters(db: Database, record: FeedIndexRecord, f: FeedFilters, attachmentId?: string | null): boolean {
+  const at = feedRecordTime(record);
+  if (record.kind === 'feed-seen' || (f.since !== undefined && at < f.since) || (f.until !== undefined && at > f.until)) return false;
+  const scopes = record.value.scopes;
   const types = [f.type ?? []].flat();
-  if (types.length && !types.includes(record.value.assetType)) return false;
+  if (types.length && (record.kind !== 'feed-asset' || !types.includes(record.value.assetType))) return false;
   for (const dimension of ['project','agent','focus','person','instruction'] as const) {
     for (const id of [f[dimension] ?? []].flat()) {
       if (scopes[`${dimension}Ids`].includes(id)) continue;
       // The wire response has bounded evidence. Every attachment link already
       // passed authorization, so search the authoritative joins for later scopes.
-      if (row.attachment_id === null) return false;
+      if (record.kind !== 'feed-asset') return false;
+      if (attachmentId === undefined) {
+        // Only the legacy projection can have authorized attachment links beyond its wire cap.
+        attachmentId = db.query<{attachment_id:string|null},[string]>(`
+          SELECT r.attachment_id FROM library_source_refs r WHERE r.asset_id=? AND NOT EXISTS
+            (SELECT 1 FROM work_feed_heads h WHERE h.kind='feed-asset' AND h.key=r.asset_id)`).get(record.key)?.attachment_id;
+      }
+      if (!attachmentId) return false;
       const column = dimension === 'project' && isFeedProjectId(id) ? 'project'
         : dimension === 'agent' && isFeedAgentId(id) ? 'agent_id' : null;
       if (!column || !db.query(`SELECT 1 FROM observation_media_links l JOIN observations o ON o.id=l.observation_id
-        WHERE l.attachment_id=? AND o.${column}=? LIMIT 1`).get(row.attachment_id,id)) return false;
+        WHERE l.attachment_id=? AND o.${column}=? LIMIT 1`).get(attachmentId,id)) return false;
     }
   }
   return true;
@@ -209,7 +218,7 @@ export function listLegacyLibraryRecords(db: Database, options: FeedIndexOptions
   try {
     for (const row of select.iterate(...params)) {
       const item = authorized(db,row,options);
-      if (!item || !matches(db,row,item,options)) continue;
+      if (!item || !matchesFeedFilters(db,item,options.filters ?? {},row.attachment_id)) continue;
       if (items.length === limit) {
         const last = items[items.length - 1];
         return {items,nextCursor:encodeFeedCursor(last.value.eventAt,last.key)};

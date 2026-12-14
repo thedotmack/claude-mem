@@ -28,9 +28,9 @@ async function run(command, args, options = {}) {
 try {
   const npmCli = process.env.npm_execpath;
   const cmd = npmCli ? process.execPath : process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  assert.equal(await run(cmd, [...(npmCli ? [npmCli] : []), 'pack', '--silent', '--ignore-scripts', '--pack-destination', scratch],
-    { cwd: repo, shell: !npmCli && process.platform === 'win32' }), 0);
-  assert.equal(await run('tar', ['-xzf', join(scratch, `claude-mem-${version}.tgz`), '-C', scratch]), 0);
+  assert.equal(await run(cmd, [...(npmCli ? [npmCli] : []), 'pack', '--silent', '--ignore-scripts'],
+    { cwd: repo, shell: !npmCli && process.platform === 'win32', env: { ...env, npm_config_pack_destination: scratch } }), 0);
+  assert.equal(await run('tar', ['-xzf', `claude-mem-${version}.tgz`]), 0);
   const hash = createHash('sha256');
   let size = 0;
   for await (const chunk of createReadStream(archive)) { size += chunk.length; hash.update(chunk); }

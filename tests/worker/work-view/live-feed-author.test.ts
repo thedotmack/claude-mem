@@ -1,3 +1,4 @@
+import { installFeedContentJournal } from '../../../src/services/sqlite/feed-content-journal.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import type { FeedEvidenceRef } from '../../../src/shared/work-feed.js';
@@ -256,7 +257,7 @@ describe('origin authorship',() => {
     expect(f.list()).toHaveLength(0);
   });
 
-  test('a group rename preserves attention and historical disclosure checks every old and current member',() => {
+  test.each([false,true])('a group rename preserves attention and rechecks historical and current members (existing journal %s)',installed => {
     const f=fixture();
     const key='g_abc123def456';
     const conversations=['checkout','old-member','new-member'].map(id => JSON.stringify(['conversation','codex',id]));
@@ -267,6 +268,7 @@ describe('origin authorship',() => {
     const group=(title:string, member:number) => ({group:{title,anchor:conversations[0]},members:[conversations[0],conversations[member]]});
     const publish=(value:unknown,deleted=false) => publishSharedRecords(f.db,{deviceId,project:'checkout',
       validateValue:isSharedProjectionValue,updates:[{kind:'group',key,value,deleted}]});
+    if (installed) installFeedContentJournal(f.db);
     publish(group('Checkout fix',1));
     const source=f.observation(ownerDecision);
     const change={request:{kind:'group' as const,key,revision:'1'},scopes,evidence:[source],createdAt:5,body:ownerDecision,
@@ -274,11 +276,14 @@ describe('origin authorship',() => {
     expect(authorRecordedFeedChange(f.db,principal,change).changed).toBe(1);
     publish(group('Checkout review',2));
     const entry=f.list()[0];
+    if (!installed) installFeedContentJournal(f.db);
     expect(entry.value).toMatchObject({ownerAction:{text:ownerDecision},request:{kind:'group',key,revision:'1',valueHash:expect.any(String)}});
     expect(new WorkFeedReader(f.db,principal).evidence(change.request)).toBeNull();
     for (const session of [2,3]) {
+      const high=f.db.query<{seq:number},[]>('SELECT coalesce(max(seq),0) seq FROM work_feed_content_journal').get()!.seq;
       f.db.query('INSERT INTO private_prompt_turns(session_db_id,prompt_number,created_at_epoch) VALUES(?,1,4)').run(session);
       expect(f.list()).toEqual([]);
+      expect(f.db.query("SELECT 1 FROM work_feed_content_journal WHERE seq>? AND kind='feed-entry' AND key=?").get(high,entry.key)).toBeTruthy();
       f.db.query('DELETE FROM private_prompt_turns WHERE session_db_id=?').run(session);
       expect(f.list()).toHaveLength(1);
     }

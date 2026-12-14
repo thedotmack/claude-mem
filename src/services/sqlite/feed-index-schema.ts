@@ -49,11 +49,13 @@ export function createFeedIndexSchema(db: Database): void {
 }
 
 function installDeliveryReviews(db:Database):void {
-  if (db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_attention'").get()) return;
-  db.exec(`CREATE TABLE work_feed_delivery_reviews(asset TEXT PRIMARY KEY,card TEXT NOT NULL UNIQUE,reviewer TEXT) WITHOUT ROWID;
-    ALTER TABLE work_feed_requests ADD COLUMN approval_asset TEXT;
-    ALTER TABLE work_feed_requests ADD COLUMN approval_by TEXT;
-    CREATE VIEW work_feed_attention AS SELECT r.key,r.request,
+  const columns=db.query<{name:string},[]>("PRAGMA table_info(work_feed_requests)").all();
+  const added=columns.some(column=>column.name==='approval_by');
+  if (added && db.query("SELECT 1 FROM sqlite_master WHERE name='work_feed_attention'").get()) return;
+  if (!added) db.exec(`ALTER TABLE work_feed_requests ADD COLUMN approval_asset TEXT;
+    ALTER TABLE work_feed_requests ADD COLUMN approval_by TEXT;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS work_feed_delivery_reviews(asset TEXT PRIMARY KEY,card TEXT NOT NULL UNIQUE,reviewer TEXT) WITHOUT ROWID;
+    CREATE VIEW IF NOT EXISTS work_feed_attention AS SELECT r.key,r.request,
       r.attention AND (r.approval_by IS NULL OR r.approval_by IS NOT d.reviewer) AS attention
       FROM work_feed_requests r LEFT JOIN work_feed_delivery_reviews d ON d.asset=r.approval_asset;
     INSERT OR IGNORE INTO work_feed_dirty(writer,batch)

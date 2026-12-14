@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
@@ -12,7 +13,8 @@ type Tool = Parameters<typeof libraryNativeTool>[0];
 
 export function officePdfArguments(profile: string, source: string) {
   const profileUrl = pathToFileURL(profile).href;
-  if (process.platform === 'linux' && libraryRuntimeDirectory()) {
+  const runtime = process.platform === 'linux' && libraryRuntimeDirectory();
+  if (runtime && !existsSync(join(runtime, 'tools/library-office-cli'))) {
     const output = join(dirname(source), parse(source).name + '.pdf');
     return ['--cmem-render', profileUrl, pathToFileURL(source).href, pathToFileURL(output).href];
   }

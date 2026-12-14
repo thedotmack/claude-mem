@@ -3,7 +3,7 @@ import express from 'express';
 import { Database } from 'bun:sqlite';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { FeedEntry, FeedEvidenceRef } from '../../../../src/shared/work-feed.js';
@@ -38,10 +38,12 @@ function worker(deviceId = writer) {
   const db = new Database(databasePath);
   new SessionStore(db);
   let readerId = owner, excludedProjects = '', sharedWrites = true;
-  let wakes = 0;
+  let wakes = 0,principalReads=0;
+  const settingsPath=join(dir,'settings.json');
+  writeFileSync(settingsPath,'{}');
   const routes = new WorkViewRoutes({
     databasePath,reviewPath:join(dir,'review.db'),ledgerDir:null,humanCopy:null,autoRefresh:null,focusShares:null,
-    workFeed:{db,principal:() => ({deviceId, readerId, workspaceAccount:readerId, excludedProjects}),
+    workFeed:{db,settingsPath,principal:() => { principalReads++; return {deviceId, readerId, workspaceAccount:readerId, excludedProjects}; },
       sharedWritesEnabled:() => sharedWrites,notifySeen:() => {wakes++;}},
   });
   const snapshot = spyOn(routes as any,'snapshot').mockImplementation(() => { throw new Error('Unexpected snapshot'); });
@@ -68,7 +70,35 @@ function worker(deviceId = writer) {
   const publish = (updates:{kind:string;key:string;value:unknown;deleted?:boolean}[]) => publishSharedRecords(db,{
     deviceId,project,validateValue:isSharedProjectionValue,updates,
   });
-  return {db,request,publish,snapshot,wakes:() => wakes, owner:(id:string) => {readerId=id;},
+  const stream = (query:string,headers:Record<string,string>={},accept:()=>boolean=()=>true) => {
+    const socket=new Socket();
+    Object.defineProperty(socket,'remoteAddress',{value:'127.0.0.1'});
+    const req=new IncomingMessage(socket);
+    req.method='GET'; req.url=base+'/events?'+query;
+    req.headers={host:'127.0.0.1:37777',origin:'http://127.0.0.1:37777',...headers};
+    const res=new ServerResponse(req);
+    const packets:{event:string;id?:string;data:any}[]=[];
+    res.flushHeaders=() => {};
+    res.write=((chunk:string) => {
+      const lines=chunk.trimEnd().split('\n');
+      packets.push({event:lines.find(l=>l.startsWith('event:'))!.slice(6).trim(),
+        id:lines.find(l=>l.startsWith('id:'))?.slice(3).trim(),data:JSON.parse(lines.find(l=>l.startsWith('data:'))!.slice(5))});
+      return accept();
+    }) as typeof res.write;
+    const waitFor=async (predicate:(p:typeof packets[number])=>boolean) => {
+      for(let n=0;n<300;n++) {
+        const found=packets.find(predicate);
+        if (found) return found;
+        await Bun.sleep(10);
+      }
+      throw new Error('Missing stream packet. Saw '+packets.map(p=>p.event+':'+p.id).join(','));
+    };
+    (app as any).handle(req,res);
+    const close=() => res.emit('close');
+    cleanups.push(close);
+    return {packets,waitFor,close,res};
+  };
+  return {db,databasePath,settingsPath,request,stream,publish,snapshot,principalReads:()=>principalReads,wakes:() => wakes, owner:(id:string) => {readerId=id;},
     exclude:(pattern:string) => {excludedProjects=pattern;}, writers:(on:boolean) => {sharedWrites=on;}};
 }
 
@@ -157,7 +187,7 @@ describe('cold feed HTTP reads',() => {
     expect((await w.request('/api/work-view/evidence/prompt/7')).status).toBe(200);
     w.exclude('/home/me/work');
     expect((await w.request('/api/work-view/evidence/prompt/7')).status).toBe(404);
-    expect((await w.request(base+'/entries')).data).toEqual({items:[],nextCursor:null});
+    expect((await w.request(base+'/entries')).data).toMatchObject({items:[],nextCursor:null,watermark:expect.any(String)});
     w.exclude('');
     w.db.query("UPDATE user_prompts SET native_prompt_id='transcript:abc',workspace_sync_account='another-owner' WHERE id=7").run();
     expect((await w.request(detail.sources[1].href)).status).toBe(404);
@@ -169,7 +199,7 @@ describe('cold feed HTTP reads',() => {
     w.db.query("UPDATE observations SET title='<private>hidden</private>' WHERE id=8").run();
     expect((await w.request(base+'/entries/'+general.id)).status).toBe(404);
     w.db.query("DELETE FROM observations WHERE id=8").run();
-    expect((await w.request(base+'/entries')).data).toEqual({items:[],nextCursor:null});
+    expect((await w.request(base+'/entries')).data).toMatchObject({items:[],nextCursor:null,watermark:expect.any(String)});
     for (const query of ['?readerId=another-owner','?ownerId=bad','?before=oops','?type=pdf','?limit=1.5','?since=40&until=20']) {
       expect((await w.request(base+'/entries'+query)).status).toBe(400);
     }
@@ -204,4 +234,174 @@ describe('cold feed HTTP reads',() => {
     expect((await w.request(stale)).status).toBe(404);
     expect(w.snapshot).not.toHaveBeenCalled();
   });
+});
+
+describe('authorized feed SSE',() => {
+  it('delivers durable revision-ordered content through the registered routes on commit, reconnect and grant revocation',async () => {
+    const w=worker();
+    evidenceRows(w.db);
+    const page=await w.request(base+'/entries');
+    const live=w.stream('collection=entries&after='+page.data.watermark);
+    const ready=await live.waitFor(p=>p.event==='feed-ready');
+    expect(ready.data.upstreamLive).toBe(true);
+    w.owner('someone-else');
+    const foreignStart=(await w.request(base+'/entries')).data.watermark;
+    w.owner(owner);
+    const e=entry('push');
+    w.publish([putEntry(e)]);
+    const first=await live.waitFor(p=>p.event==='feed-batch');
+    expect(first.data.upserts.map((r:any)=>r.value.body)).toContain(e.body);
+    live.close();
+    w.publish([putEntry({...e,body:'Enriched public revision'})]);
+    const resumed=w.stream('collection=entries&after=invalid',{'last-event-id':page.data.watermark});
+    const replay=await resumed.waitFor(p=>p.event==='feed-batch');
+    expect(replay.data.upserts.map((r:any)=>r.revision)).toEqual(['1','2']);
+    expect(replay.data.upserts.map((r:any)=>r.value.body)).toEqual([e.body,'Enriched public revision']);
+    await w.request(base+'/seen',{entryId:e.id,revision:'2'});
+    await resumed.waitFor(p=>p.data.upserts?.some((r:any)=>r.seenRevision==='2'));
+    // Different connection; no manual notify, page fetch or HTTP mutation.
+    const external=new Database(w.databasePath);
+    external.query("UPDATE observations SET title='<private>private evidence</private>' WHERE id=8").run();
+    external.close();
+    const revoked=await resumed.waitFor(p=>p.data.removed?.includes(e.id));
+    expect(revoked.data.upserts).toEqual([]);
+    const late=w.stream('collection=entries&after='+page.data.watermark);
+    await late.waitFor(p=>p.event==='feed-ready');
+    expect(late.packets.flatMap(p=>p.data.upserts ?? [])).toEqual([]);
+    w.owner('someone-else');
+    const other=(await w.request(base+'/entries')).data;
+    expect(other.watermark).toMatch(/^[A-Za-z0-9_-]{48}$/);
+    const reset=w.stream('collection=entries&after='+page.data.watermark);
+    await reset.waitFor(p=>p.event==='feed-reset');
+    const privateReplay=w.stream('collection=entries&after='+foreignStart);
+    await privateReplay.waitFor(p=>p.event==='feed-ready');
+    expect(JSON.stringify(privateReplay.packets)).not.toContain(e.id);
+  });
+  it('applies intersecting page filters to live updates, including entries leaving the view',async () => {
+    const w = worker();
+    evidenceRows(w.db);
+    const query = 'project=work&agent=codex';
+    const page = (await w.request(base+'/entries?'+query)).data;
+    const live = w.stream('collection=entries&'+query+'&after='+page.watermark);
+    await live.waitFor(p => p.event==='feed-ready');
+    const match = entry('target');
+    const other = entry('unrelated',{scopes:{...scopes,agentIds:['other']}});
+    w.publish([putEntry(other),putEntry(match)]);
+    const change = await live.waitFor(p => p.data.upserts?.some((r:any) => r.key===match.id));
+    expect(change.data.upserts.map((r:any) => r.key)).toEqual([match.id]);
+    w.publish([putEntry({...match,scopes:{...scopes,projectIds:['another']}})]);
+    await live.waitFor(p => p.data.removed?.includes(match.id));
+    expect(JSON.stringify(live.packets)).not.toContain(other.id);
+  });
+
+  it('pushes Library capture, metadata changes and removal on the same portable identity',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const page=await w.request(base+'/assets');
+    const live=w.stream('collection=assets&after='+page.data.watermark);
+    await live.waitFor(p=>p.event==='feed-ready');
+    w.db.query(`INSERT INTO deliverables(project,content_session_id,platform_source,title,kind,
+      source_path,bucket_path,created_at_epoch,occurred_at_epoch,created_at) VALUES('work','abc','codex','Original file','page',
+      '/producer/output','/store/output',4,4,'now')`).run();
+    const first=await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.value.title==='Original file'));
+    const key=first.data.upserts[0].key;
+    w.db.query("UPDATE deliverables SET title='Final report' WHERE title='Original file'").run();
+    await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.key===key && r.value.title==='Final report'));
+    w.db.query("UPDATE deliverables SET unavailable_reason='missing' WHERE title='Final report'").run();
+    await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.key===key && r.value.availability==='missing'));
+    w.db.query("DELETE FROM deliverables WHERE title='Final report'").run();
+    await live.waitFor(p=>p.data.removed?.includes(key));
+    expect(JSON.stringify(live.packets)).not.toContain('/producer/output');
+  });
+  it('pauses a blocked writer until drain and resumes from its last delivered cursor',async () => {
+    const w=worker(); evidenceRows(w.db);
+    const page=(await w.request(base+'/entries')).data;
+    for(let i=0;i<102;i++) w.publish([putEntry(entry('burst.'+i))]);
+    let accepting=false;
+    const live=w.stream('collection=entries&after='+page.watermark,{},()=>accepting);
+    const first=await live.waitFor(p=>p.event==='feed-batch');
+    expect(first.data.upserts).toHaveLength(100);
+    const reads=w.principalReads();
+    await Bun.sleep(50);
+    expect(w.principalReads()).toBe(reads);
+    expect(live.packets).toHaveLength(1);
+    accepting=true;
+    live.res.emit('drain');
+    await live.waitFor(p=>p.event==='feed-ready');
+    expect(live.packets.flatMap(p=>p.data.upserts ?? [])).toHaveLength(102);
+    const resumed=w.stream('collection=entries&after='+first.id);
+    const remainder=await resumed.waitFor(p=>p.event==='feed-batch');
+    expect(remainder.data.upserts).toHaveLength(2);
+  });
+});
+
+it('closes a stalled socket at its drain deadline and replays from the last consumed ID',async () => {
+  const w=worker(); evidenceRows(w.db);
+  const page=(await w.request(base+'/entries')).data;
+  const e=entry('stalled');
+  w.publish([putEntry(e)]);
+  const slow=w.stream('collection=entries&after='+page.watermark,{},()=>false);
+  await slow.waitFor(p=>p.event==='feed-batch');
+  const reads=w.principalReads(), writes=slow.packets.length;
+  for (let n=0;n<60 && !slow.res.destroyed;n++) await Bun.sleep(100);
+  expect(slow.res.destroyed).toBe(true);
+  expect(w.principalReads()).toBe(reads);
+  expect(slow.packets).toHaveLength(writes);
+  const resumed=w.stream('collection=entries&after='+page.watermark);
+  expect((await resumed.waitFor(p=>p.event==='feed-batch')).data.upserts[0].key).toBe(e.id);
+},8000);
+
+it('clears a revoked settings grant using only the settings filesystem event',async () => {
+  const w=worker(); evidenceRows(w.db);
+  const e=entry('settings'); w.publish([putEntry(e)]);
+  const page=(await w.request(base+'/entries')).data;
+  expect(page.items[0].key).toBe(e.id);
+  const live=w.stream('collection=entries&after='+page.watermark);
+  await live.waitFor(p=>p.event==='feed-ready');
+  await Bun.sleep(40);
+  const reads=w.principalReads();
+  await Bun.sleep(75);
+  expect(w.principalReads()).toBe(reads);
+  w.exclude('work');
+  writeFileSync(w.settingsPath,'{"excludedProjects":"work"}');
+  await live.waitFor(p=>p.event==='feed-reset');
+  expect((await w.request(base+'/entries')).data.items).toEqual([]);
+});
+
+it('withdraws a legacy Library capture when its conversation is deleted before its session arrives',async () => {
+  const w=worker();
+  w.db.query(`INSERT INTO deliverables(project,content_session_id,platform_source,title,kind,source_path,bucket_path,
+    created_at_epoch,occurred_at_epoch,created_at) VALUES('work','unlinked','codex','Report','page','/source','/stored',4,4,'now')`).run();
+  const page=(await w.request(base+'/assets')).data;
+  expect(page.items).toHaveLength(1);
+  const live=w.stream('collection=assets&after='+page.watermark);
+  await live.waitFor(p=>p.event==='feed-ready');
+  w.db.query("INSERT INTO deleted_content_sessions VALUES('codex','unlinked',5)").run();
+  await live.waitFor(p=>p.data.removed?.includes(page.items[0].key));
+});
+
+it('bridges a commit between page and replay and a commit during the final replay write',async () => {
+  const w=worker(); evidenceRows(w.db);
+  const page=(await w.request(base+'/entries')).data;
+  const before=entry('after-page'),during=entry('during-handoff');
+  w.publish([putEntry(before)]);
+  let once=true;
+  const live=w.stream('collection=entries&after='+page.watermark,{},() => {
+    if (once) { once=false; w.publish([putEntry(during)]); }
+    return true;
+  });
+  await live.waitFor(p=>p.data.upserts?.some((r:any)=>r.key===during.id));
+  expect(live.packets.flatMap(p=>p.data.upserts?.map((r:any)=>r.key) ?? [])).toEqual([before.id,during.id]);
+});
+
+it('resets an expired cursor and refuses a cursor from a different database',async () => {
+  const w=worker(),other=worker();
+  const page=(await w.request(base+'/entries')).data;
+  const foreign=other.stream('collection=entries&after='+page.watermark);
+  await foreign.waitFor(p=>p.event==='feed-reset');
+  w.db.exec(`INSERT INTO work_feed_content_journal(kind,key)
+    WITH RECURSIVE fixture(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM fixture WHERE i<=65536)
+    SELECT 'feed-asset','retention'||i FROM fixture`);
+  expect(w.db.query('SELECT count(*) n FROM work_feed_content_journal').get()).toEqual({n:65536});
+  const expired=w.stream('collection=entries&after='+page.watermark);
+  await expired.waitFor(p=>p.event==='feed-reset');
 });

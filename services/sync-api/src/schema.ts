@@ -20,6 +20,22 @@ CREATE TABLE IF NOT EXISTS sync_users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- NOTIFY is delivered only at commit. Include no record bodies or user IDs.
+-- Older writers advance these same columns during a rolling upgrade.
+CREATE OR REPLACE FUNCTION cmem_notify_sync_head() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_notify('cmem_sync_heads', json_build_array(
+    encode(sha256(convert_to(NEW.user_id, 'UTF8')), 'hex'), NEW.epoch, NEW.head_seq,
+    current_setting('cmem.sync_instance', true)
+  )::text);
+  RETURN NEW;
+END;
+$$;
+CREATE OR REPLACE TRIGGER cmem_sync_head_changed
+  AFTER UPDATE OF head_seq, epoch ON sync_users FOR EACH ROW
+  WHEN (OLD.head_seq IS DISTINCT FROM NEW.head_seq OR OLD.epoch IS DISTINCT FROM NEW.epoch)
+  EXECUTE FUNCTION cmem_notify_sync_head();
+
 CREATE TABLE IF NOT EXISTS sync_ops (
   user_id TEXT NOT NULL,
   seq TEXT NOT NULL,

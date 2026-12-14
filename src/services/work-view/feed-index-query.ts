@@ -1,20 +1,12 @@
-import type { FeedAsset, FeedDefinition, FeedEntry, FeedEvidenceRef, FeedScopes, FeedSeen } from '../../shared/work-feed.js';
+import type { FeedIndexRecord, FeedIndexKind } from '../../shared/work-feed-stream.js';
+export type { FeedIndexRecord, FeedIndexKind } from '../../shared/work-feed-stream.js';
+import type { FeedEvidenceRef, FeedScopes } from '../../shared/work-feed.js';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 
 export function feedRequestKey(ref: FeedEvidenceRef): string {
   return canonicalJson(ref.kind === 'group' ? {kind:ref.kind,key:ref.key} : ref);
 }
 
-export type FeedIndexRecord = {
-  [K in keyof FeedValues]: { kind: K; key: string; writer: string; revision: string; value: FeedValues[K]; seenRevision?: string }
-}[keyof FeedValues];
-interface FeedValues {
-  'feed-asset': FeedAsset;
-  'feed-definition': FeedDefinition;
-  'feed-entry': FeedEntry;
-  'feed-seen': FeedSeen;
-}
-export type FeedIndexKind = keyof FeedValues;
 export type ScopeFilter = 'project' | 'agent' | 'person' | 'focus' | 'instruction';
 export type FeedFilters = Partial<Record<ScopeFilter | 'type', string | string[]>> & { since?: number; until?: number };
 export interface FeedIndexOptions {

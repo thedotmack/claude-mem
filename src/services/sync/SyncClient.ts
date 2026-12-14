@@ -47,6 +47,12 @@
 // it must never disable Realtime. Total failure of every socket code path
 // leaves HTTP-only behavior intact.
 //
+// Dedicated hosted replicas subscribe continuously. A token-grant hub offers
+// Phoenix advance events; the checked-in direct hub offers authenticated
+// content frames at /v1/sync/ws. After a handshake, healthy replicas do no
+// periodic /changes reads. Reconnects, announced gaps and incomplete catch-up
+// read the durable log. A disconnected replica reports degraded delivery.
+//
 // FAILURE CONTRACT (same swallow-and-log posture as CloudSync.notify()):
 // nothing here ever throws into a caller, blocks a write, or crashes the
 // worker. Failures back off (30 s doubling to 10 min, dominating the poll
@@ -71,6 +77,7 @@ import {
   canonicalJson,
   compareCanonicalDecimals,
   decodeHubChange,
+  incrementCanonicalDecimal,
   type CanonicalHubChange,
 } from './CanonicalContent.js';
 
@@ -155,7 +162,7 @@ export interface SyncSocketLike {
   terminate?(): void;
 }
 
-export type SyncWebSocketConstructor = new (url: string) => SyncSocketLike;
+export type SyncWebSocketConstructor = new (url: string, options?: { headers: Record<string, string> }) => SyncSocketLike;
 
 /** Credentials from POST /v1/sync/realtime-token, normalized. */
 interface RealtimeGrant {
@@ -253,6 +260,8 @@ export interface SyncClientOptions {
    * WebSocket implementation is available. Disabled ⇒ HTTP polling only.
    */
   wsEnabled?: boolean;
+  /** Dedicated account replica: subscribe continuously, catch up on join or a gap, then wait for commits. */
+  hostedReplica?: boolean;
   /** Injectable WebSocket constructor (tests). Defaults to Bun's global. */
   webSocketImpl?: SyncWebSocketConstructor;
   /** Join-reply deadline per connection (default REALTIME_JOIN_REPLY_TIMEOUT_MS). */
@@ -325,6 +334,7 @@ export class SyncClient {
   private readonly isSessionActive: (() => boolean) | null;
   private readonly now: () => number;
 
+  private readonly hostedReplica: boolean;
   private readonly wsEnabled: boolean;
   private readonly webSocketImpl: SyncWebSocketConstructor | null;
   private readonly wsPingIntervalMs: number;
@@ -431,6 +441,7 @@ export class SyncClient {
     this.webSocketImpl = options.webSocketImpl
       ?? ((globalThis as { WebSocket?: unknown }).WebSocket as SyncWebSocketConstructor | undefined)
       ?? null;
+    this.hostedReplica = options.hostedReplica ?? false;
     this.wsEnabled = (options.wsEnabled ?? true) && this.webSocketImpl !== null;
     // Supabase Realtime closes sockets that skip heartbeats; ≤25 s is the
     // documented client cadence.
@@ -453,15 +464,15 @@ export class SyncClient {
       lastSuccessAt: this.lastSuccessAt, lastError: this.lastPullError,
       nextRetryAt: next > this.now() ? next : null,
       epoch: this.apply.getEpoch(), cursor: this.apply.getCursor(),
-      mode: this.socketLive ? 'realtime' : 'polling',
-      realtimeAvailable: !this.wsEnabled || this.realtimeUnavailable ? false : this.realtimeGrant ? true : null,
-      socketLive: this.socketLive, caughtUp: this.httpCaughtUp && !this.isAnnouncedHeadAheadOfCursor(),
+      mode: this.socketLive ? 'realtime' : this.hostedReplica ? 'disabled' : 'polling',
+      realtimeAvailable: !this.wsEnabled || this.realtimeUnavailable ? false : this.socketLive || this.realtimeGrant ? true : null,
+      socketLive: this.socketLive, caughtUp: (!this.hostedReplica || this.isRealtimeCaughtUp()) && this.httpCaughtUp && !this.isAnnouncedHeadAheadOfCursor(),
     };
   }
 
   /** One aggregate visibility transition; leases are owned by ViewerActivity. */
   setViewerActive(active: boolean): void {
-    if (this.viewerActive === active) return;
+    if (this.hostedReplica || this.viewerActive === active) return;
     this.viewerActive = active;
     if (this.stopped || !this.started) return;
     if (active) {
@@ -487,7 +498,7 @@ export class SyncClient {
         error instanceof Error ? error : new Error(String(error)));
     }
     this.lastActiveAt = this.now(); // boot grace: idle tier, not insta-suspend
-    this.schedule(0);
+    if (!this.hostedReplica || !this.wsEnabled) this.schedule(0);
     // Realtime, fully firewalled: a throwing connect path must never
     // take the pull loop down with it.
     try {
@@ -555,6 +566,11 @@ export class SyncClient {
         if (wasAuthPaused) this.schedule(Math.max(0, this.transientRetryAt - this.now(), this.lastPullFinishedAt + this.minPullGapMs - this.now()));
         return;
       }
+      const epoch = this.apply.getEpoch();
+      if (this.hostedReplica && this.socketLive && epoch !== null) {
+        this.handleAdvance(epoch, head);
+        return;
+      }
       this.httpCaughtUp = false;
       this.resumeIfSuspended(); // socket back up alongside the loop
       this.schedule(Math.max(0, this.transientRetryAt - this.now()));
@@ -602,7 +618,7 @@ export class SyncClient {
       } catch { /* never propagate */ }
     } finally {
       // Re-arm the loop if it was suspended (a session is clearly starting).
-      if (this.started && !this.stopped && this.timer === null) {
+      if (!this.hostedReplica && this.started && !this.stopped && this.timer === null) {
         const delay = this.currentDelay();
         this.schedule(delay ?? this.idlePollMs);
       }
@@ -647,7 +663,7 @@ export class SyncClient {
     // Background cycles have no overall deadline — each page request is
     // individually timeout-bounded and the cycle is page-capped.
     await this.pullCycle(Number.MAX_SAFE_INTEGER);
-    if (this.stopped) return;
+    if (this.stopped || this.hostedReplica) return;
     const delay = this.currentDelay();
     if (delay === null) {
       // Suspended: no timer AND no socket. An idle client needs no live
@@ -779,6 +795,12 @@ export class SyncClient {
         if (this.stopped) return;
 
         const decodedOps = decodeChanges(page.ops);
+        if (this.hostedReplica && (!this.apply.getEpoch() || this.apply.getEpoch() === epoch)) {
+          const through = decodedOps.at(-1)?.seq ?? cursor;
+          if ((!page.more && through !== headSeq) || (page.more && decodedOps.length === 0)) {
+            throw new Error('sync hub pull: page does not cover its stated head');
+          }
+        }
         const result = this.apply.applyOps(decodedOps, {
           epoch,
           headSeq,
@@ -825,6 +847,14 @@ export class SyncClient {
       this.lastPullFinishedAt = this.now();
       this.httpCaughtUp = succeeded && reachedHead;
       this.settleRealtimeCatchUp(liveGenerationAtStart, succeeded, reachedHead, hitPageCap);
+      // Only an unfinished catch-up owns a future HTTP request on an account replica.
+      if (this.hostedReplica && !this.stopped) {
+        if (this.authPausedUntil > this.now() || this.transientRetryAt > this.now()) {
+          this.schedule(Math.max(this.authPausedUntil, this.transientRetryAt) - this.now());
+        } else if (hitPageCap || (this.socketLive && !reachedHead)) {
+          this.scheduleFollowUpPull();
+        }
+      }
     }
   }
 
@@ -941,6 +971,12 @@ export class SyncClient {
     } catch (error) {
       if (generation !== this.realtimeGeneration) return;
       this.connecting = false;
+      if (this.hostedReplica && error instanceof RealtimeTokenError && error.status === 404) {
+        // The checked-in Postgres hub authenticates the upgrade itself. The
+        // forwarded Supabase deployment instead grants a private Phoenix topic.
+        this.openHubSocket();
+        return;
+      }
       this.handleRealtimeGrantFailure(error);
       return;
     }
@@ -974,6 +1010,86 @@ export class SyncClient {
     } catch (error) {
       this.socketSelfHeal('Realtime connect failed', error, false);
     }
+  }
+
+  /** Native Bun socket to the configured hub, with its normal per-user credentials. */
+  private openHubSocket(): void {
+    try {
+      const url = new URL(this.hubUrl + '/v1/sync/ws');
+      if (url.protocol === 'https:') url.protocol = 'wss:';
+      else if (url.protocol === 'http:') url.protocol = 'ws:';
+      if (!isAcceptableRealtimeUrl(url.href)) throw new Error('Hub socket requires TLS or loopback');
+      const ws = new this.webSocketImpl!(url.href, {
+        headers: { ...this.hubHeaders(), 'X-Sync-Feed-Transport': 'committed-v1' },
+      });
+      this.socket = ws;
+      this.joinReplyTimer = setTimeout(() => {
+        if (this.socket === ws) this.socketSelfHeal('hub upgrade timed out', new Error('no commit subscription'), false);
+      }, this.wsJoinReplyTimeoutMs);
+      this.joinReplyTimer.unref?.();
+      ws.onopen = () => {
+        if (ws !== this.socket || this.stopped) return;
+        this.heartbeatTimer = setInterval(() => {
+          if (this.pendingHeartbeatRef !== null) {
+            this.socketSelfHeal('hub heartbeat unanswered', new Error('no pong'), false);
+            return;
+          }
+          try { this.pendingHeartbeatRef = 'ping'; ws.send('ping'); }
+          catch (error) { this.socketSelfHeal('hub heartbeat send failed', error, false); }
+        }, this.wsPingIntervalMs);
+        this.heartbeatTimer.unref?.();
+      };
+      ws.onmessage = ({ data }) => {
+        if (ws !== this.socket || this.stopped) return;
+        if (data === 'pong') { this.pendingHeartbeatRef = null; return; }
+        try { this.handleHubFrame(data); }
+        catch (error) { this.socketSelfHeal('invalid hub frame', error, false); }
+      };
+      ws.onerror = () => { /* Bun follows an upgrade failure with close. */ };
+      ws.onclose = () => this.handleSocketClose(ws);
+    } catch (error) { this.socketSelfHeal('hub connect failed', error, false); }
+  }
+
+  private handleHubFrame(data: unknown): void {
+    // The direct hub sends at most 100 operations or 256 KiB per frame.
+    if (typeof data !== 'string' || Buffer.byteLength(data) > 262_144) throw new Error('Invalid hub frame size');
+    const frame = JSON.parse(data);
+    if (!this.socketLive) {
+      // Older in-process-only hubs cannot prove that another hub instance’s
+      // commits will reach this reader. Wait for explicit subscription readiness.
+      if (frame.type === 'ready' && frame.capability === 'committed-v1') {
+        this.clearJoinReplyTimer();
+        this.wsAttempts = 0;
+        this.setSocketLive(true);
+        this.pullForSocket();
+      }
+      return;
+    }
+    const epoch = assertCanonicalDecimal(frame.epoch);
+    if (frame.type === 'advance') {
+      this.handleAdvance(epoch, frame.head_seq);
+      return;
+    }
+    if (frame.type !== 'op' || !Array.isArray(frame.ops) || frame.ops.length === 0 || frame.ops.length > 100) {
+      throw new Error('Invalid hub operations');
+    }
+    const head = assertCanonicalDecimal(frame.ops.at(-1)?.seq, { positive: true });
+    const cursor = this.apply.getCursor();
+    if (epoch === this.apply.getEpoch() && compareCanonicalDecimals(head, cursor) <= 0) return;
+    // An HTTP page already in flight was read from its own starting cursor.
+    // Let it finish and catch up to this head, without racing two cursor owners.
+    if (this.pulling || !this.caughtUpSinceLive || epoch !== this.apply.getEpoch()
+      || frame.ops[0]?.seq !== incrementCanonicalDecimal(cursor)) {
+      this.handleAdvance(epoch, head);
+      return;
+    }
+    const ops = decodeChanges(frame.ops);
+    if (ops.some(op => 'undecodable' in op)) {
+      this.handleAdvance(epoch, head); // verify the durable page before quarantining anything
+      return;
+    }
+    this.apply.applyOps(ops, { epoch, headSeq: head, requireContiguous: true });
+    this.lastSuccessAt = this.now();
   }
 
   /** POST /v1/sync/realtime-token. Throws RealtimeTokenError on a non-2xx. */
@@ -1180,22 +1296,26 @@ export class SyncClient {
     if (typeof advance?.epoch !== 'string' || typeof advance.head_seq !== 'string') {
       throw new Error('advance broadcast requires decimal-string epoch and head_seq');
     }
+    this.handleAdvance(advance.epoch, advance.head_seq);
+  }
+
+  private handleAdvance(epoch: string, headSeq: unknown): void {
     // Epoch check FIRST, before the caught-up short-circuit: a rebuilt log
     // restarts seqs low, so its head would otherwise look "already seen".
     // The self-heal's HTTP pull runs handleEpoch (cursor reset + requeue).
-    assertCanonicalDecimal(advance.epoch);
+    assertCanonicalDecimal(epoch);
     const storedEpoch = this.apply.getEpoch();
-    if (storedEpoch !== null && storedEpoch !== advance.epoch) {
-      throw new Error(`sync epoch changed on the live channel (${storedEpoch} -> ${advance.epoch})`);
+    if (storedEpoch !== null && storedEpoch !== epoch) {
+      throw new Error(`sync epoch changed on the live channel (${storedEpoch} -> ${epoch})`);
     }
-    const head = assertCanonicalDecimal(advance.head_seq);
+    const head = assertCanonicalDecimal(headSeq);
     if (compareCanonicalDecimals(head, this.apply.getCursor()) <= 0) return; // a pull raced it
     // Record it before pulling: if a pull is in flight this one is skipped
     // (single-flight), and that pull's settle schedules the follow-up.
     const announced = this.maxAnnouncedHead;
-    if (announced === null || announced.epoch !== advance.epoch
+    if (announced === null || announced.epoch !== epoch
       || compareCanonicalDecimals(head, announced.headSeq) > 0) {
-      this.maxAnnouncedHead = { epoch: advance.epoch, headSeq: head };
+      this.maxAnnouncedHead = { epoch, headSeq: head };
     }
     // Local state is behind the hub until a pull reaches this head (a remote
     // deletion would otherwise stay servable while the pull waits its turn).
@@ -1356,7 +1476,7 @@ export class SyncClient {
         } catch { /* never propagate */ }
       }
     }
-    if (this.started && !this.stopped && this.timer !== null) {
+    if (!this.hostedReplica && this.started && !this.stopped && this.timer !== null) {
       const delay = this.currentDelay();
       if (delay !== null) this.schedule(delay);
       // delay === null ⇒ suspended; leave suspension to its existing owners.
@@ -1422,6 +1542,7 @@ export class SyncClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.hostedReplica && !this.stopped) this.schedule(this.authPauseMs);
     if (firstPause) {
       logger.warn('SYNC_CLIENT', 'Rejected by the sync server (auth); pausing pulls and live updates', {
         pauseMs: this.authPauseMs,

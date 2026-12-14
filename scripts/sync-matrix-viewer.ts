@@ -41,12 +41,38 @@ export function compileMatrixWorkBrowser(hosted = false): string {
         try { new PerformanceObserver(list => { for (const entry of list.getEntries()) { metrics.longTasks++; metrics.longTaskMs += entry.duration; } }).observe({ type: 'longtask', buffered: true }); } catch {}
         window.matrixModel = () => useStore.getState().work.load;
         const source = createLocalSource({ hostname: ${JSON.stringify(hosted ? 'matrix-hosted.invalid' : 'localhost')}, eventSourceFactory: url => {
+          if (window.matrixFeedStreams) window.matrixFeedStreams.push(url);
           const stream = new EventSource(url), add = stream.addEventListener.bind(stream);
           stream.addEventListener = (type, handler, options) => add(type, event => {
             const before = performance.now(); handler(event);
             if (type === 'work-view-overview' && metrics.overviewHandlerMs === null) metrics.overviewHandlerMs = performance.now() - before;
           }, options); return stream;
         } });
+        if (new URLSearchParams(location.search).has('matrixFeed')) {
+          const nativeFetch = window.fetch.bind(window);
+          window.matrixFeedReads = [];
+          window.matrixFeedStreams = [];
+          window.fetch = (input, init) => {
+            const request = new Request(input, init);
+            if (request.method === 'GET') window.matrixFeedReads.push(new URL(request.url).pathname);
+            return nativeFetch(input, init);
+          };
+          const rows = new Map();
+          const render = () => {
+            document.getElementById('root').textContent = JSON.stringify([...rows.values()]);
+          };
+          window.matrixStop = source.subscribeFeed('entries', new URLSearchParams({project:'matrix-feed'}), {
+            page: page => { rows.clear(); for (const row of page.items) rows.set(row.key,row); render(); },
+            batch: batch => {
+              for (const row of batch.upserts) rows.set(row.key,row);
+              for (const key of batch.removed) rows.delete(key);
+              render();
+            },
+            clear: () => { rows.clear(); render(); },
+            live: live => { window.matrixFeedLive = live; },
+            error: () => { window.matrixErrors.push('feed subscription failed'); },
+          });
+        } else {
         const subscribe = source.subscribeToLiveUpdates;
         source.subscribeToLiveUpdates = (onModel, onConnection) => subscribe(model => { if (metrics.sourceReadyMs === null) metrics.sourceReadyMs = performance.now() - started; onModel(model); }, onConnection);
         window.matrixStop = useStore.getState().startWorkSource(source);
@@ -54,6 +80,7 @@ export function compileMatrixWorkBrowser(hosted = false): string {
           React.useEffect(() => { if (load.state === 'loaded' && metrics.firstUsefulMs === null) requestAnimationFrame(() => requestAnimationFrame(() => { if (metrics.firstUsefulMs === null) metrics.firstUsefulMs = window.matrixUseful = performance.now() - started; })); }, [load]);
           return load.state === 'loaded' ? <TooltipProvider><MachineAndSync /><ul>{load.model.requests.map(request => <li key={request.id} data-matrix-request={request.id}><RequestListRow request={request} href={hrefOf(request.id)} onOpen={() => {}} /></li>)}</ul></TooltipProvider> : <p>Loading</p>; }
         createRoot(document.getElementById('root')).render(<Fixture />);
+        }
       `);
 }
 
@@ -86,6 +113,9 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     } });
   routes = new WorkViewRoutes({ databasePath: device.dbPath, ledgerDir: ledger, reviewPath: join(device.dir, 'reviews.db'),
     settingsPath: join(device.dir, 'settings.json'), setupStatePath: join(device.dir, 'setup.json'),
+    workFeed: {db:device.store.db, principal:() => ({deviceId:device.deviceId,readerId:owner,workspaceAccount:owner}),
+      notifySeen:() => device.cloudSync.notify(), sharedWritesEnabled:() => true,
+      isUpstreamLive:() => !hosted || device.client.isRealtimeCaughtUp()},
     humanCopy: null, autoRefresh: null, focusShares: null, hostedIntent: null, homeProject: 'matrix-view', pollIntervalMs: 1000, getLocalDeviceId: () => device.deviceId,
     getSharedStatus: () => shared.status(), getSyncStatus: () => sync.getSnapshot(),
     saveSharedReview: input => shared.saveReview(input), prepareSharedOwnerAction: () => shared.prepareOwnerAction(),
@@ -96,7 +126,19 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     focusSharePublishEveryMs: 0,
   });
   sync.start();
-  const app = express(); app.use(express.json()); routes.setupRoutes(app);
+  const feedReads: Array<{path:string; after?:string}> = [];
+  const feedStreams = new Set<express.Response>();
+  const app = express();
+  app.use(express.json());
+  app.use('/api/work-view/feed', (req,res,next) => {
+    if (req.method === 'GET') feedReads.push({path:req.path,after:req.get('Last-Event-ID')});
+    if (req.path === '/events') {
+      feedStreams.add(res);
+      res.once('close',() => feedStreams.delete(res));
+    }
+    next();
+  });
+  routes.setupRoutes(app);
   // Use the production pagination/data route implementations over this exact replica.
   const manager = { getSessionStore: () => device.store, getCloudSync: () => device.cloudSync };
   const sessions = { getActiveSessionCount: () => 0 };
@@ -110,7 +152,11 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     broadcaster.broadcast({ type: 'processing_status', isProcessing: false, queueDepth: 0 });
   });
   let workBundle = '', classicBundle = '', workStyles = '';
-  app.get('/', (_req, res) => res.type('html').send('<!doctype html><link rel="stylesheet" href="/matrix-work.css"><div id="root"></div><script src="/matrix-work.js"></script>'));
+  const ownerMeta = hosted ? '<meta name="cmem-work-owner" content="' + encodeURIComponent(owner) + '">' : '';
+  app.get('/', (req, res) => {
+    const meta = req.query.matrixFeed === '1' ? ownerMeta : '';
+    res.type('html').send('<!doctype html>' + meta + '<link rel="stylesheet" href="/matrix-work.css"><div id="root"></div><script src="/matrix-work.js"></script>');
+  });
   app.get('/matrix-work.js', (_req, res) => res.type('js').send(workBundle));
   app.get('/matrix-work.css', (_req, res) => res.type('css').send(workStyles));
   app.get('/viewer', (_req, res) => res.type('html').send(readViewerTemplateHtml()));
@@ -123,7 +169,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
   let gateServer: ReturnType<typeof Bun.serve> | null = null;
   let gateOrigin = upstream;
   if (hosted) {
-    gateServer = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => gate(request) });
+    gateServer = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch: request => gate(request) });
     gateOrigin = `http://127.0.0.1:${gateServer.port}`;
   }
   const gate = createGate({ ownerUserId: owner, secret: SECRET, upstreamOrigin: upstream, publicOrigin: gateOrigin,
@@ -148,7 +194,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { Origin: gateOrigin, 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { device, shared, routes, sync, origin: gateOrigin, upstream, cookie, request,
+  return { device, shared, routes, sync, feedReads, disconnectFeed:() => { for (const res of feedStreams) res.end(); }, origin: gateOrigin, upstream, cookie, request,
     snapshot: async () => { const response = await request('/api/work-view'); if (!response.ok) throw new Error(`viewer read ${response.status}`); return response.json(); },
     notify: async () => { await sync.statusWithProbe(); broadcaster.broadcast({ type: 'data_changed', kinds: ['observation', 'work_state'], projects: [] }); },
     malformedGrant: async () => hosted ? fetch(`${gateOrigin}/auth?t=malformed`, { redirect: 'error' }) : null,

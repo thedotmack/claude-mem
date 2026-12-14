@@ -1,3 +1,6 @@
+import { FEED_COLLECTIONS } from '../../../../shared/work-feed-stream.js';
+import { installFeedContentJournal } from '../../../sqlite/feed-content-journal.js';
+import { FeedContentStream, feedReplica, feedWatermark, rememberDisclosure } from '../../../work-view/feed-content-stream.js';
 import { createHash } from 'node:crypto';
 import type { LibraryOutput } from '../../../../shared/library-outputs.js';
 import { LIBRARY_REPRESENTATION_MAX_BYTES, validateLibraryRepresentation } from '../../../../shared/library-representation.js';
@@ -24,7 +27,7 @@ import { BaseRouteHandler } from '../BaseRouteHandler.js';
 
 type LibraryBlob = {manifest:NonNullable<LibraryOutput['representation']>;name:string;deliverableId:number};
 const base = '/api/work-view/feed';
-const collections = {entries:'feed-entry',assets:'feed-asset',definitions:'feed-definition'} as const;
+const collections = FEED_COLLECTIONS;
 const idChecks = {
   'feed-entry': /^entry_[a-f0-9]{64}$/,
   'feed-asset': /^asset_[a-f0-9]{64}$/,
@@ -35,14 +38,20 @@ const revision = z.string().regex(/^[1-9][0-9]{0,19}$/).refine(s => s.length < 2
 const revisionQuery = z.strictObject({revision});
 const identity = z.string().min(1).max(200).regex(/^[\w.:-]+$/);
 const multiple = <T extends z.ZodType<string>>(value:T) => value.or(z.array(value).min(1).max(64)).optional();
-const pageQuery = z.strictObject({
-  limit:decimal.pipe(z.number().min(1).max(100)).optional(),
-  before:z.string().max(6000).optional(), order:z.literal('for-you').optional(),
+const scopeQuery = z.strictObject({
   since:decimal.optional(), until:decimal.optional(), type:multiple(z.enum(FEED_ASSET_TYPES)),
   project:multiple(z.string().max(200).regex(/^[\w.-]+(?:\/[\w.-]+)?$/)), agent:multiple(identity),
   focus:multiple(identity), person:multiple(identity), instruction:multiple(z.string().regex(idChecks['feed-definition'])),
-}).refine(q => q.until === undefined || q.since === undefined || q.since <= q.until)
-  .refine(q => {try { decodeFeedCursor(q.before,!!q.order); return true; } catch { return false; }});
+});
+const orderedDates = (q:{since?:number; until?:number}) => q.until === undefined || q.since === undefined || q.since <= q.until;
+const pageQuery = scopeQuery.extend({
+  limit:decimal.pipe(z.number().min(1).max(100)).optional(),
+  before:z.string().max(6000).optional(), order:z.literal('for-you').optional(),
+}).refine(orderedDates).refine(q => {try { decodeFeedCursor(q.before,!!q.order); return true; } catch { return false; }});
+const streamQuery = scopeQuery.extend({
+  collection:z.enum(Object.keys(collections) as [keyof typeof collections,...(keyof typeof collections)[]]),
+  after:z.string().max(128).optional(), token:z.string().max(1024).optional(),
+}).refine(orderedDates).refine(q => !q.type || q.collection === 'assets');
 const seenBody = z.strictObject({entryId:z.string().regex(idChecks['feed-entry']),revision});
 const none = z.strictObject({});
 const unavailable = (res: Response) => res.status(404).json({error:'This work is unavailable.'});
@@ -53,12 +62,20 @@ export interface WorkFeedService {
   notifySeen: () => void;
   liveDeliverables?: (payload:SpooledDeliverablesPayload & {enqueuedAtEpochMs:number}) => Promise<void>;
   sharedWritesEnabled: () => boolean;
+  settingsPath?: string;
+  isUpstreamLive?: () => boolean;
+  onUpstreamLiveChange?: (listener: () => void) => () => void;
   readImage?: (attachmentId: string) => Promise<Buffer>;
 }
 
 export class WorkFeedRoutes extends BaseRouteHandler {
   private servingBytes = 0;
-  constructor(private readonly service: WorkFeedService) { super(); }
+  private readonly stream:FeedContentStream;
+  constructor(private readonly service: WorkFeedService) {
+    super();
+    this.stream=new FeedContentStream(service);
+  }
+  close():void { this.stream.close(); }
 
   originalEvidence(kind:string,id:number): Record<string,unknown> | null {
     const {db} = this.service;
@@ -85,6 +102,13 @@ export class WorkFeedRoutes extends BaseRouteHandler {
       }
       res.sendStatus(204);
     }));
+    app.get(base+'/events',noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
+      const q=streamQuery.safeParse(req.query);
+      if (!q.success) { this.badRequest(res,'Invalid feed subscription.'); return; }
+      installFeedContentJournal(this.service.db);
+      const {collection,after,token: _token,...filters} = q.data;
+      this.stream.open(res,collection,req.get('Last-Event-ID') ?? after ?? '',filters);
+    }));
     for (const [collection,kind] of Object.entries(collections)) {
       const path = base + '/' + collection;
       app.get(path,noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
@@ -94,7 +118,15 @@ export class WorkFeedRoutes extends BaseRouteHandler {
         const principal = this.service.principal();
         const reader = new WorkFeedReader(this.service.db,principal);
         const rankSignals = order ? () => forYouSignals(this.service.db,principal,reader,Date.now()) : undefined;
-        res.json(listFeedRecords(this.service.db,{...reader.options(kind),before,limit,filters,rankSignals}));
+        const {db}=this.service;
+        installFeedContentJournal(db);
+        const page=db.transaction(() => {
+          const result=listFeedRecords(db,{...reader.options(kind),before,limit,filters,rankSignals});
+          const replica=feedReplica(db,principal);
+          for (const item of result.items) rememberDisclosure(db,replica,item.key);
+          return {...result,watermark:feedWatermark(db,replica)};
+        }).immediate();
+        res.json(page);
       }));
       app.get(path+'/:id',noCache,loopback,readOrigin,this.wrapHandler((req,res) => {
         if (!none.safeParse(req.query).success) { this.badRequest(res,'Invalid detail query.'); return; }

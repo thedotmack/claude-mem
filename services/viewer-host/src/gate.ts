@@ -164,10 +164,10 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
   // (the starting page reloads every few seconds); cleared when the worker answers.
   const loggedWorkerFailureKinds = new Set<string>();
 
-  const sessionOwner = (request: Request): boolean => {
+  const session = (request: Request) => {
     const token = readCookie(request, SESSION_COOKIE);
     const claims = token ? verifyToken(options.secret, token, 'session', nowSeconds()) : null;
-    return claims?.sub === options.ownerUserId;
+    return claims?.sub === options.ownerUserId ? claims : null;
   };
 
   return async function gate(request: Request): Promise<Response> {
@@ -206,7 +206,8 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
       return new Response(null, { status: 303, headers: { Location: options.signInUrl, 'Set-Cookie': cookie } });
     }
 
-    if (!sessionOwner(request)) {
+    const claims = session(request);
+    if (!claims) {
       if (wantsHtml(request)) return Response.redirect(options.signInUrl, 302);
       return json(401, { error: 'Sign in at cmem.ai to open your viewer.' });
     }
@@ -242,7 +243,16 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
 
     // The proxy drops browser Origin and Referer. Validate private feed reads here,
     // before replacing the public host with the worker's loopback address.
-    if (policyPath(url.pathname)?.startsWith('/api/work-view/feed/')) {
+    const path = policyPath(url.pathname);
+    const feedStream = path?.replace(/\/$/, '') === '/api/work-view/feed/events';
+    if (path?.startsWith('/api/work-view/feed/')) {
+      const pinnedOwners = feedStream ? url.searchParams.getAll('session') : [];
+      const headerOwner = request.headers.get('x-work-session');
+      if (headerOwner !== null) pinnedOwners.push(headerOwner);
+      if (pinnedOwners.some(owner => owner !== claims.sub)) {
+        return json(409, { code: 'owner_changed', error: 'Open the viewer again for this account.' });
+      }
+      if (feedStream) url.searchParams.delete('session');
       const origin = request.headers.get('origin');
       const referer = request.headers.get('referer');
       const site = request.headers.get('sec-fetch-site');
@@ -283,7 +293,10 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
         headers,
         body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
         redirect: 'manual',
-        signal: request.signal,
+        // End the long-lived owner stream when the session which opened it expires.
+        signal: feedStream ? AbortSignal.any([request.signal, AbortSignal.timeout(
+          Math.max(1, Math.min(SESSION_SECONDS * 1000, claims.exp * 1000 - (options.now?.() ?? Date.now()))),
+        )]) : request.signal,
       });
     } catch (error) {
       const kind = error instanceof Error ? String((error as { code?: unknown }).code ?? error.name) : typeof error;

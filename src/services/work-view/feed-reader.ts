@@ -67,6 +67,27 @@ export class WorkFeedReader {
     return getFeedRecord(this.db,{...this.options(kind),key});
   }
 
+  /** Recheck the current grant and the exact accepted source for a retained
+   * revision. A later withdrawal, missing source, or stale action/inspection
+   * falls back to the current authorized record. */
+  replay(kind:Exclude<FeedIndexKind,'feed-seen'>, ref:{key:string;revision:string|null;source_id:number|null;operation:string}):FeedIndexRecord|null {
+    const current=this.get(kind,ref.key);
+    if (!current || ref.operation!=='upsert' || !ref.source_id || !ref.revision || ref.revision===current.revision) return current;
+    const historical=this.db.query<{writer:string;payload:string},[string,string,string,number,string,string]>(`
+      SELECT c.writer,json_extract(e.fields,'$.payload') payload FROM work_feed_candidates c JOIN work_state_entries e ON e.id=c.source_id
+      WHERE c.kind=? AND c.key=? AND c.revision=? AND c.source_id=? AND c.writer=?
+        AND NOT EXISTS (SELECT 1 FROM work_feed_candidates w JOIN work_state_entries r ON r.id=w.source_id
+          WHERE w.kind=c.kind AND w.key=c.key AND (length(w.revision),w.revision)>=(length(c.revision),?)
+          AND json_extract(r.fields,'$.deleted')=1)`).get(kind,ref.key,ref.revision,ref.source_id,current.writer,ref.revision);
+    if (!historical) return current;
+    const previous={...current,revision:ref.revision,writer:historical.writer,value:JSON.parse(historical.payload)} as FeedIndexRecord;
+    if (!this.authorized(previous)) return current;
+    // Attention, approved delivery and seen markers are current derived state.
+    if (previous.kind==='feed-entry' && previous.value.ownerAction) return current;
+    if (previous.kind==='feed-asset' && previous.value.inspection) return current;
+    return previous;
+  }
+
   /** Older evidence links carry a replica-local row ID. Resolve it under the same
    * policy before allowing the established response shape to leave this worker. */
   allowsOriginalEvidence(kind: string, id: number): boolean {

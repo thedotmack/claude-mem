@@ -12,11 +12,14 @@ mkdirSync(output, { recursive: true });
 const temporary = mkdtempSync(join(tmpdir(), 'cmem-native-pack-'));
 try {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  execFileSync(npm, ['pack', '--silent', '--ignore-scripts', '--pack-destination', temporary], {
+  execFileSync(npm, ['pack', '--silent', '--ignore-scripts'], {
     cwd: repo, stdio: 'inherit', shell: process.platform === 'win32',
+    env: { ...process.env, npm_config_pack_destination: temporary },
   });
   const packed = readdirSync(temporary).find(name => name.endsWith('.tgz'));
-  execFileSync('tar', ['-xzf', join(temporary, packed), '-C', temporary], { stdio: 'inherit' });
+  // Git Bash's tar interprets a Windows drive letter as a remote archive host.
+  const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+  execFileSync(tar, ['-xzf', packed], { cwd: temporary, stdio: 'inherit' });
   const root = join(temporary, 'package');
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   pkg.os = [process.platform];
@@ -27,7 +30,7 @@ try {
     join(repo, 'scripts/media/package-library-runtime.py'), join(root, 'plugin/library-runtime'),
   ], { stdio: 'inherit' });
   const archive = join(output, `claude-mem-${pkg.version}-${process.platform}-${process.arch}.tgz`);
-  execFileSync('tar', ['-czf', archive, '-C', temporary, 'package'], { stdio: 'inherit' });
+  execFileSync(tar, ['-czf', archive, '-C', temporary, 'package'], { stdio: 'inherit' });
   console.log(archive);
 } finally {
   rmSync(temporary, { recursive: true, force: true });

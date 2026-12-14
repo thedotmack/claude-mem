@@ -29487,11 +29487,13 @@ function rebuildHead(db, kind, key) {
   if (kind === "group") db.query("DELETE FROM work_feed_group_members WHERE key=?").run(key);
   if (kind === "feed-entry") db.query("DELETE FROM work_feed_requests WHERE key=?").run(key);
   db.query("DELETE FROM work_feed_scopes WHERE kind=? AND key=?").run(kind, key);
-  db.query("DELETE FROM work_feed_heads WHERE kind=? AND key=?").run(kind, key);
   const winner = db.query(`SELECT c.*,e.fields FROM work_feed_candidates c
     JOIN work_state_entries e ON e.id=c.source_id WHERE c.kind=? AND c.key=?
     ORDER BY length(c.revision) DESC,c.revision DESC,c.writer_order DESC,c.batch_order DESC LIMIT 1`).get(kind, key);
-  if (!winner) return;
+  if (!winner) {
+    db.query("DELETE FROM work_feed_heads WHERE kind=? AND key=?").run(kind, key);
+    return;
+  }
   const { deleted, payload } = JSON.parse(winner.fields);
   const value = JSON.parse(payload);
   if (!deleted && (kind === "stack-event" || kind === "stack-group-part")) {
@@ -29521,7 +29523,8 @@ function rebuildHead(db, kind, key) {
     db.query("INSERT INTO work_feed_requests(key,request,purpose,event_at,attention,approval_asset,approval_by) VALUES(?,?,?,?,?,?,?)").run(key, feedRequestKey(entry2.request), entry2.purpose, entry2.createdAt, action ? 1 : 0, approvalAsset ?? null, action?.approvalBy ?? null);
   }
   db.query(`INSERT INTO work_feed_heads(kind,key,writer,revision,source_id,deleted,event_at,owner,asset_type)
-    VALUES(?,?,?,?,?,?,?,?,?)`).run(
+    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,key) DO UPDATE SET writer=excluded.writer,revision=excluded.revision,
+    source_id=excluded.source_id,deleted=excluded.deleted,event_at=excluded.event_at,owner=excluded.owner,asset_type=excluded.asset_type`).run(
     kind,
     key,
     winner.writer,

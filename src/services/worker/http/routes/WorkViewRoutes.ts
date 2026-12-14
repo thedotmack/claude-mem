@@ -2242,6 +2242,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.closed = true;
     // Stops every turn and open started from My Work, and refuses new ones (ConversationContinuationRunner.close).
     this.conversationContinuationRunner?.close();
+    this.workFeed?.close();
     this.unsubscribeSetupScan?.();
     this.unsubscribeHistoryImport?.();
     this.stopRulesSync();
