@@ -167,6 +167,8 @@ export interface BranchHead {
   refsDigest?: string;
 }
 
+/** A packed-refs file larger than this is not read; the per-minute value stands in. */
+const MAX_PACKED_REFS_BYTES = 512 * 1024;
 const MAX_REF_FILES = 2000;
 const REFS_DIGEST_RE = /^(?:[0-9a-f]{16}|t[0-9]{1,15})$/;
 
@@ -208,9 +210,22 @@ export function readRefsDigest(commonDir: string, nowMs: number = Date.now()): s
     for (const top of ['refs/heads', 'refs/remotes']) {
       if (!walk(path.join(commonDir, top), top)) return `t${Math.floor(nowMs / 60_000)}`;
     }
-    const packed = readTrimmed(path.join(commonDir, 'packed-refs')) ?? '';
+    // packed-refs shares the same budget, and a file too large to hold that
+    // many refs is not read at all.
+    const minuteValue = `t${Math.floor(nowMs / 60_000)}`;
+    const packedPath = path.join(commonDir, 'packed-refs');
+    let packedSize = 0;
+    try {
+      packedSize = statSync(packedPath).size;
+    } catch {
+      packedSize = 0;
+    }
+    if (packedSize > MAX_PACKED_REFS_BYTES) return minuteValue;
+    const packed = packedSize > 0 ? readTrimmed(packedPath) ?? '' : '';
     for (const line of packed.split('\n')) {
-      if (/ refs\/(?:heads|remotes)\//.test(line)) entries.push(`packed ${line}`);
+      if (!/ refs\/(?:heads|remotes)\//.test(line)) continue;
+      if (++count > MAX_REF_FILES) return minuteValue;
+      entries.push(`packed ${line}`);
     }
     entries.sort();
     return createHash('sha256').update(entries.join('\n')).digest('hex').slice(0, 16);

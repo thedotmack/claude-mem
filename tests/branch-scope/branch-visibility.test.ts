@@ -163,6 +163,28 @@ describe('refs fingerprint for cached startup memory', () => {
     expect(readBranchHead(r.dir)!.refsDigest).not.toBe(afterDelete);
   });
 
+  it('falls back to a per-minute value when packed-refs holds too many branch refs', async () => {
+    const { readRefsDigest } = await import('../../src/utils/git-head.js');
+    const { mkdtempSync, writeFileSync, mkdirSync } = await import('fs');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const now = 90 * 60_000;
+    const line = (i: number) => `${'c'.repeat(40)} refs/heads/b${i}`;
+
+    const few = mkdtempSync(join(tmpdir(), 'refs-few-'));
+    mkdirSync(join(few, 'refs', 'heads'), { recursive: true });
+    writeFileSync(join(few, 'packed-refs'), Array.from({ length: 10 }, (_, i) => line(i)).join('\n'));
+    expect(readRefsDigest(few, now)).toMatch(/^[0-9a-f]{16}$/);
+
+    const many = mkdtempSync(join(tmpdir(), 'refs-many-'));
+    writeFileSync(join(many, 'packed-refs'), Array.from({ length: 2001 }, (_, i) => line(i)).join('\n'));
+    expect(readRefsDigest(many, now)).toBe('t90');
+
+    const huge = mkdtempSync(join(tmpdir(), 'refs-huge-'));
+    writeFileSync(join(huge, 'packed-refs'), `# pack-refs\n${'x'.repeat(600 * 1024)}`);
+    expect(readRefsDigest(huge, now)).toBe('t90');
+  });
+
   it('keys the context cache on it, and drops a malformed one without losing the head', async () => {
     const { contextCacheKeys, contextCacheVariantId, isValidCachedBranchHead } = await import('../../src/shared/context-cache.js');
     const head = { repoRoot: '/r', branch: 'main', headSha: 'a'.repeat(40) };
