@@ -158,11 +158,9 @@ export function isMemoryDetailCandidate(row: MemoryIndexRow, query: string): boo
 
 function ranked(rows: MemoryIndexRow[], query: string, maximum: number): MemoryIndexRow[] {
   const words = terms(query);
-  return rows.map((row, position) => ({ row, position, ...relevance(row, words) }))
+  return rows.map((row, position) => ({ row, position, score: relevance(row, words).score }))
     .filter(item => item.score > 0 && item.row.kind !== "prompt")
-    // Keep coverage first, then prefer complete terms. An earlier OpenClaw
-    // neighbor must not displace OpenCode just because both start with openc.
-    .sort((a, b) => b.score - a.score || b.exact - a.exact || a.position - b.position)
+    .sort((a, b) => b.score - a.score || a.position - b.position)
     .slice(0, maximum).map(item => item.row);
 }
 
@@ -200,12 +198,19 @@ export class ProgressiveSearch {
   }
   private async context(anchors: MemoryIndexRow[], options: SearchOptions): Promise<MemoryIndexRow[]> {
     const rows: MemoryIndexRow[] = [];
+    const words = terms(options.query);
     // Backend queries stay sequential to keep database load bounded.
     for (const anchor of anchors) {
       const neighbors = indexRows(await this.backend.timeline({ anchor, depthBefore: options.depthBefore, depthAfter: options.depthAfter }), 7);
       // Context never crosses the selected anchor's project; adapters must also
       // enforce their authenticated owner scope on every lookup.
-      rows.push(...neighbors.filter(row => row.project === anchor.project));
+      // Break coverage ties by exact terms only within this window. OpenClaw
+      // must not crowd out OpenCode, but a literal title in another window
+      // must not override the backend's preferred hit. ranked() keeps coverage first.
+      const window = neighbors.filter(row => row.project === anchor.project)
+        .map(row => ({ row, exact: relevance(row, words).exact }))
+        .sort((a, b) => b.exact - a.exact);
+      rows.push(...window.map(item => item.row));
     }
     return indexRows(rows, 35);
   }
