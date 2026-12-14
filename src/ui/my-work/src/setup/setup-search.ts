@@ -1,6 +1,7 @@
 // "What's next?" search: the worker's GET /api/search over memory (observations, session summaries) and the prompts the
 // scan imported, so a new install with prompts only still gets results. Keep as note saves through POST /api/memory/save.
 import { CONTENT_BODY_MAX_BYTES } from '../../../../shared/cloud-sync-limits.ts'
+import { unwrapLeadingFieldLabel } from '../../../../shared/semantic-context.ts'
 
 /** One "What's next?" card. `date` is YYYY-MM-DD. */
 export interface MemoryResult { id: string; title: string; body: string; project: string; agent: string; session: string; date: string }
@@ -24,7 +25,10 @@ export const SEARCH_LIMIT = 10
 /** Newest first, observations, then summaries, then prompts as the worker ranked each. */
 export function toMemoryResults(result: WorkerSearchResult): MemoryResult[] {
   const observations = (result.observations ?? []).map((row): MemoryResult => ({
-    id: `observation-${row.id}`, title: row.title || clip(row.narrative ?? row.text ?? 'Memory', 80),
+    // Rows stored before the parser unwrapped the echoed field label (#3907, generalized in #7075) still
+    // carry it: `<title>[**title**: Scan reads every agent]</title>`. RecordRow, the search route's index
+    // format and the semantic context all heal it at render; this card showed the wrapper.
+    id: `observation-${row.id}`, title: unwrapLeadingFieldLabel(row.title, 'title', true) || clip(row.narrative ?? row.text ?? 'Memory', 80),
     body: row.narrative || row.text || row.subtitle || '', project: row.project || 'claude-mem', agent: agentName(row.platform_source),
     session: shortSession(row.memory_session_id), date: day(row.created_at),
   }))
