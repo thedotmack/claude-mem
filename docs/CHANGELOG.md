@@ -4,6 +4,60 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.5.0] - 2026-12-14
+
+## Critical fix
+
+- **claude-mem starts again on macOS 12** (#7219, thanks @xinxuxin; reported by @yo2dw1 in [discussion #7125](https://github.com/thedotmack/claude-mem/discussions/7125)). From v17.2.2 to v17.4.1, one database update used SQL that the SQLite built into macOS 12 (3.37) doesn't understand. Setup ended with an HTTP 503 and the worker logged `near ">>": syntax error`.
+  - **Who is affected:** Macs on macOS 12 Monterey. Newer macOS versions, Windows and Linux were not affected.
+  - **What to do:** run `npx claude-mem@latest install`. The update that failed runs again by itself.
+
+## Search by meaning, in any language
+
+- **Search finds memories by what they mean, without Python, uv or Chroma** (#6828, thanks @ojungo69). A question in Chinese or Japanese can find a note written in English. The old search ran a separate Python program next to the worker. The new one uses a small multilingual model on your machine and keeps its index in claude-mem's own database.
+  - **The first search starts it.** claude-mem then downloads about 200 MB (the model and what runs it) and indexes your saved memories in the background, newest first. After that, search works without a network. Your memories are not sent anywhere for this.
+  - **A large history can take hours to index.** Until it finishes, search uses keywords plus whatever is indexed so far, and says so. Progress is in **Settings → Search → Search by meaning**.
+  - **It uses memory only while it works.** The model runs in its own process, which exits after five minutes without use.
+  - **To stay on keyword search,** turn off **Search by meaning** in the same place. If you had turned Chroma off, it stays off.
+  - **If you used a remote Chroma server:** that is no longer supported. You move to keyword search and see a warning. Set `CLAUDE_MEM_SEARCH_BY_MEANING=true` to use the new local index.
+  - **If you had set `CLAUDE_MEM_SEARCH_MAX_DISTANCE`:** it is reset once, with a warning, because the new index measures distance differently.
+  - **The old index stays on disk** until you remove it with `npx claude-mem cleanup --chroma`. `npx claude-mem doctor` shows its size. If you go back to an older version without removing it, text you edited in the meantime stays out of date in the old index.
+  - Anonymous telemetry, if you have it on, now reports whether the local index answered a search instead of whether Chroma did. It never includes your search text.
+
+## Also new
+
+- **OMP (Oh My Pi) can search your memory.** `npx claude-mem install --ide omp` now adds the claude-mem search tools as well as capture. `/clear` fetches fresh memory, and memory lookups are no longer saved as new work (#7182, thanks @ojungo69).
+- **TeamBrain briefs for one team.** An app on your computer can ask the worker for one team's brief. The worker first checks that both are using the same account. This does nothing until cmem.ai supports it (#7166, thanks @ajsai47).
+
+## Fixes
+
+**Search and reading code**
+- Memories imported with older timestamps in seconds now sort and filter by their real date (#7168, thanks @Afloat16).
+- `smart_unfold` no longer includes a line starting with `@` that belongs to other code, such as `@@mutex = Mutex.new` in Ruby or `@media` in CSS (#7180, thanks @xinxuxin).
+
+**Saving memories**
+- With a reasoning effort set on an OpenAI-compatible endpoint, thinking gets its own token budget and no longer uses up the answer's. Short rewrites skip it (#7172, thanks @LI-VIOLIENT).
+- On Antigravity CLI 1.5, claude-mem sees what each tool returned, including failed shell commands, and records the model (#7171, thanks @LI-VIOLIENT).
+- When an import rejects a session, its prompts are no longer saved without one or attached to a different session (#7183, thanks @shuhuNB515).
+- A malformed `Retry-After` no longer causes an immediate retry (#7165), and media uploads follow a `Retry-After` date or a wait longer than a day, up to 24 hours (#7164). Thanks @sarankumar1325 for both.
+- Retries to Hindsight no longer start the same job twice when the answer gets lost (#7169, thanks @Afloat16).
+- The terminal preview no longer cuts an emoji in half (#7175, thanks @DeryFerd).
+
+**Sync, My Work and the viewer**
+- Two renames of the same session made while offline now reach your other devices in the right order (#7207).
+- Saves to the shared work files made by another tool are far less likely to be overwritten, and My Work notices them sooner (#7193, #7194, #7195).
+- The viewer's status and log pages, and `worker:logs --follow`, update when something changes instead of checking on a timer (#7196, #7199, #7209).
+
+## For contributors
+
+- The worker's large packages are built into their own file, so a worker change is a small diff (#7185, thanks @ojungo69).
+- `npm run build-and-sync` installs with `--ignore-scripts`, like every other install path (#7173, thanks @DeryFerd).
+- The error-handling detector reports empty catch blocks again, and its command matches what it prints (#7235). The community sweep checks the right changelog (#7232). Thanks @nanami7777777 for both fixes and @MicroMilo for both reports (#7228, #7230).
+- A test that changed settings for the files after it now cleans up (#7178, thanks @shuhuNB515), and a flaky My Work test is fixed (#7191).
+- @wzxsdf also made filtered Chroma searches faster (#7176). The new search replaces that code, so the change is not in this version. Thank you for the work and the measurements.
+
+Thanks to every contributor in this release: @xinxuxin, @ojungo69, @ajsai47, @Afloat16, @LI-VIOLIENT, @shuhuNB515, @sarankumar1325, @DeryFerd, @nanami7777777 and @wzxsdf, and to @yo2dw1 and @MicroMilo for the reports.
+
 ## [17.4.1] - 2026-12-13
 
 ## Critical fixes

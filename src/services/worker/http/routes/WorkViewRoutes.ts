@@ -67,7 +67,7 @@ import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetu
 import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
-  CONTINUABLE_PLATFORMS, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
+  CONTINUABLE_PLATFORMS, CONVERSATION_CONTINUATION_UNAVAILABLE, CONVERSATION_SEND_SCOPE_PATTERN, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
   type ConversationOpenedInApp,
 } from '../../../../shared/conversation-continuation.js';
 import type { ConversationContinuationRunner } from '../../../work-view/conversation-continuation-runner.js';
@@ -251,7 +251,11 @@ const conversationRef = z.object({
 }).strict();
 // No .max() on the message: its bound is the worker's 5 MB JSON body limit (express.json in createMiddleware,
 // middleware.ts), which is under Claude Code's own 10 MB stdin cap (headless docs, "Pipe data through Claude").
-const continueConversationBody = conversationRef.extend({ ownerMessage: z.string().trim().min(1) }).strict();
+const continueConversationBody = conversationRef.extend({
+  ownerMessage: z.string().trim().min(1),
+  // Older pages have no click id. A new page always sends both parts together.
+  send: z.object({ scope: z.string().regex(CONVERSATION_SEND_SCOPE_PATTERN), id: z.string().uuid() }).strict().optional(),
+}).strict();
 // An open in its app and its stop name the click they belong to: the id the page made for it (OPEN_IN_APP_CLICK_ID_PATTERN).
 const openInAppClickBody = conversationRef.extend({ openInAppClickId: z.string().regex(OPEN_IN_APP_CLICK_ID_PATTERN) }).strict();
 // The read's query. Only a tool this cannot continue is refused here. Any other id is answered with its target, whose
@@ -262,7 +266,6 @@ const conversationContinuationQuery = z.object({
   platform: z.enum(CONTINUABLE_PLATFORMS),
   conversationSessionId: z.string().min(1),
 });
-const CONVERSATION_CONTINUATION_UNAVAILABLE = 'Continuing a conversation is unavailable on this worker.';
 
 // Shared focus pages. cmem.ai checks the page's shape (src/lib/focus-share/snapshot.ts there); here it only has to be an object.
 const focusShareAreaBody = z.object({ focusAreaId: focusAreaIdField }).strict();
@@ -309,6 +312,7 @@ interface WorkViewOptions {
   databasePath?: string;
   reviewPath?: string;
   pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
   getLocalDeviceId?: () => string;
   humanCopy?: HumanCopyWorker | null;
   /** Runs owner-goals and request-progress when something is due. Omitted: on for the default ledger only. */
@@ -604,10 +608,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private lastSnapshotSource: { source: WorkViewSnapshot['source']; at: number } | null = null;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
+  private heartbeatIntervalMs: number;
   private getLocalDeviceId: () => string;
   private humanCopy: HumanCopyWorker | null;
   private autoRefresh: AutoRefreshWorker | null;
@@ -648,6 +654,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.updateViewerActivity = options.updateViewerActivity;
     this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
@@ -1959,7 +1966,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
     const { platform, conversationSessionId } = query.data;
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ target: runner.target(platform, conversationSessionId), exchanges: runner.exchanges(platform, conversationSessionId) });
+    const target = runner.target(platform, conversationSessionId);
+    res.json({
+      target, exchanges: runner.exchanges(platform, conversationSessionId),
+      ...(target.canContinue && { sendScope: runner.sendScope(platform, conversationSessionId) }),
+    });
   };
 
   /**
@@ -1970,8 +1981,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private continueConversation = async (req: Request, res: Response): Promise<void> => {
     const runner = this.conversationContinuationRunner;
     if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
-    const { platform, conversationSessionId, ownerMessage } = req.body as z.infer<typeof continueConversationBody>;
-    const started = await runner.start(platform, conversationSessionId, ownerMessage);
+    const { platform, conversationSessionId, ownerMessage, send } = req.body as z.infer<typeof continueConversationBody>;
+    const started = await runner.start(platform, conversationSessionId, ownerMessage, send);
     if ('refusalText' in started) { res.status(409).json({ error: started.refusalText }); return; }
     // The runner reports an exchange only when it ends, so its start is pushed here, for every other open window. The
     // pushed state is the runner's current one, so a turn that has ended already is never pushed as running after it.
@@ -1980,9 +1991,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // The runner keeps every exchange it starts for the worker's life. Without it there is no current state to push, and
     // the copy start answered with could be pushed as running after the turn ended, so this is a broken invariant.
     if (!exchange) throw new Error(`The conversation runner does not hold exchange ${exchangeId}, which it has just started.`);
-    this.publishConversationContinuation(exchange);
+    if (!started.replayed) this.publishConversationContinuation(exchange);
     res.setHeader('Cache-Control', 'no-store');
-    res.status(202).json({ exchange });
+    res.status(started.replayed ? 200 : 202).json({ exchange });
   };
 
   /** Asks the running turn to end. Its exchange stays running until the CLI has exited, and its end is pushed then. */
@@ -2129,6 +2140,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     if (!this.clients.has(res) || res.destroyed || res.writableEnded) return;
+    this.lastSnapshotSource = { source: initial.source, at: Date.now() };
     this.send(res, overview ? 'work-view-overview' : 'work-view', overview ? workViewOverview(initial) : initial);
     const scan: SetupScanState | undefined = this.setupScan?.state();
     if (scan && scan.phase !== 'idle') this.send(res, 'setup-scan', scan);
@@ -2147,10 +2159,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
         .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
+      const cached = this.lastSnapshotSource;
+      // The poll refreshes this every tick. Two missed ticks mean it has stalled and the source may be gone, so read
+      // again: a heartbeat must never call a source connected on an old read.
+      const maxSourceAgeMs = this.pollIntervalMs * 2;
+      if (cached && Date.now() - cached.at <= maxSourceAgeMs) {
+        const payload = { at: new Date().toISOString(), source: cached.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
+        return;
+      }
       void this.backgroundSnapshot().then(snapshot => {
-        for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
+        this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
+        const payload = { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
       }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
-    }, 15000);
+    }, this.heartbeatIntervalMs);
     this.poll?.unref(); this.heartbeat?.unref();
   };
 
@@ -2172,6 +2195,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
+    this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
     const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
     if (signature !== this.signature) {
@@ -2214,6 +2238,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.poll = null; this.heartbeat = null;
+    this.lastSnapshotSource = null;
   }
 
   getClientCount(): number { return this.clients.size; }

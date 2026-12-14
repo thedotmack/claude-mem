@@ -500,6 +500,9 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *   - absent: proceed without the token. Worker may fall back to
  *     ANTHROPIC_API_KEY or other auth. Without one, log a WARN and pass the
  *     reason to onUnusableLogin for the session notice (#6319).
+ *   - expired copy in .credentials.json because the macOS keychain could not
+ *     be read: no stale marker (/login would not help), and the reason goes to
+ *     onUnusableLogin in case the CLI cannot renew it either (#5250).
  *   - expired because the CLI ended the login (no refresh token left): the
  *     stale marker as for expired, then the absent handling (#6319).
  *
@@ -675,6 +678,14 @@ export async function buildIsolatedEnvWithFreshOAuth(
       clearStaleMarker();
       break;
     case 'expired':
+      // #5250: the marker tells the user to run /login, which cannot restore
+      // this worker's keychain access. If the child is signed out too, the
+      // reason passed to onUnusableLogin below becomes the notice instead.
+      if (result.keychainLookupFailed) {
+        logger.warn('OAUTH', `Refusing to inject the expired login in .credentials.json: ${result.reason}`, { expiresAt: result.expiresAt });
+        clearStaleMarker();
+        break;
+      }
       logger.warn(
         'OAUTH',
         `Refusing to inject expired CLAUDE_CODE_OAUTH_TOKEN: ${result.reason}. Run /login in Claude Code (or \`claude auth login\` in a terminal) to refresh it.`,
@@ -695,7 +706,11 @@ export async function buildIsolatedEnvWithFreshOAuth(
   // Leave lapsed logins to the CLI's refresh flow without the spent key taking
   // precedence. A login the CLI ENDED has no refresh token left (#6319), so,
   // like a missing one, it leaves the child nothing to run on.
-  if (result.kind === 'present' || (result.kind === 'expired' && result.loginEnded === undefined)) return isolatedEnv;
+  if (result.kind === 'present') return isolatedEnv;
+  if (result.kind === 'expired' && result.loginEnded === undefined) {
+    if (result.keychainLookupFailed) onUnusableLogin?.(result.reason);
+    return isolatedEnv;
+  }
   if (hasExplicitCredentials) return restoreExplicitCredentials(result.kind === 'absent' ? 'token absent' : 'login ended');
   // #6319: this used to be a DEBUG line, so at INFO the log went quiet while
   // every observer call answered "Not logged in". The `present` branch logs

@@ -456,6 +456,53 @@ describe('a Send', () => {
     }
   });
 
+  it('returns the same exchange if a Send loses its acknowledgement, even after the CLI exits', async () => {
+    const opened = await startRoutes();
+    const conversation = { platform: 'codex', conversationSessionId: CODEX_SESSION };
+    const { sendScope } = await (await readConversation(opened.origin, 'codex', CODEX_SESSION)).json() as { sendScope: string };
+    const message = { ...conversation, ownerMessage: 'Which word?', send: { scope: sendScope, id: FIRST_CLICK } };
+    const send = () => sendMessage(opened.origin, message);
+    const viewer = await openWindow(opened.origin);
+    try {
+      await viewer.framesOf('work-view-overview', 1);
+      expect((await send()).status).toBe(202); // The client does not receive the body.
+      expect(opened.calls[0].args).toEqual(CODEX_ARGUMENTS);
+      expect(opened.calls[0].child.stdinText).toBe(message.ownerMessage);
+      const running = await (await send()).json() as { exchange: ConversationContinuation };
+      expect(running.exchange).toMatchObject({ ...conversation, sendId: FIRST_CLICK, state: 'running' });
+      opened.calls[0].child.exit(0, { stdout: 'marmalade\n' });
+      const ended = await opened.nextEnded();
+      expect(ended).toMatchObject({ ...running.exchange, state: 'replied', replyText: 'marmalade' });
+      expect(await (await send()).json()).toEqual({ exchange: ended });
+      expect((await (await readConversation(opened.origin, 'codex', CODEX_SESSION)).json() as { exchanges: ConversationContinuation[] }).exchanges).toEqual([ended]);
+      const notice = { ...conversation, exchangeId: ended.exchangeId };
+      expect(await viewer.framesOf('conversation-continuation', 2)).toStrictEqual([
+        { ...notice, state: 'running' }, { ...notice, state: 'replied' },
+      ]);
+
+      // Neither a changed message, a different conversation nor a replacement worker can repurpose a Send.
+      expect((await sendMessage(opened.origin, { ...message, ownerMessage: 'Something else' })).status).toBe(409);
+      expect((await sendMessage(opened.origin, { ...message, platform: 'claude', conversationSessionId: CLAUDE_SESSION })).status).toBe(409);
+      const replacement = await startRoutes();
+      expect((await sendMessage(replacement.origin, message)).status).toBe(409);
+      expect(replacement.calls).toHaveLength(0);
+      expect(opened.detectCalls()).toBe(1);
+      expect(opened.calls).toHaveLength(1);
+
+      // A new deliberate Send can repeat the words. A failed turn is also final for that Send.
+      const second = { ...message, send: { scope: sendScope, id: SECOND_CLICK } };
+      expect((await sendMessage(opened.origin, second)).status).toBe(202);
+      opened.calls[1].child.exit(1);
+      const failed = await opened.nextEnded();
+      expect(failed).toMatchObject({ sendId: SECOND_CLICK, state: 'failed' });
+      expect(await (await sendMessage(opened.origin, second)).json()).toEqual({ exchange: failed });
+      expect(await (await send()).json()).toEqual({ exchange: ended });
+      expect(opened.calls).toHaveLength(2);
+    } finally {
+      viewer.close();
+    }
+  });
+
   it('refuses a second Send to the conversation while the first is running with 409 and its sentence, and runs one turn', async () => {
     const opened = await startRoutes();
     const conversation = { platform: 'claude', conversationSessionId: CLAUDE_SESSION };
@@ -551,10 +598,10 @@ describe('reading a conversation', () => {
       return response.json();
     };
     expect(await read('claude', CLAUDE_SESSION)).toEqual({
-      target: { canContinue: true, recordedFolder: folderPresent, runsInFolder: folderPresent, recordedFolderIsGone: false, opensInAppNamed: 'Claude' }, exchanges: [],
+      target: { canContinue: true, recordedFolder: folderPresent, runsInFolder: folderPresent, recordedFolderIsGone: false, opensInAppNamed: 'Claude' }, exchanges: [], sendScope: expect.any(String),
     });
     expect(await read('codex', CODEX_SESSION)).toEqual({
-      target: { canContinue: true, recordedFolder: deletedRecordedFolder, runsInFolder: fileFolder, recordedFolderIsGone: true, opensInAppNamed: null }, exchanges: [],
+      target: { canContinue: true, recordedFolder: deletedRecordedFolder, runsInFolder: fileFolder, recordedFolderIsGone: true, opensInAppNamed: null }, exchanges: [], sendScope: expect.any(String),
     });
     const refusals: Array<[string, string, string]> = [
       ['claude', CLAUDE_SESSION_WITHOUT_FOLDER, 'No folder was recorded for this Claude Code conversation, so it can’t be continued from here.'],

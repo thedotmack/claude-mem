@@ -53,8 +53,8 @@ export function createMiddleware(): RequestHandler[] {
   middlewares.push((req: Request, res: Response, next: NextFunction) => {
     const staticExtensions = ['.html', '.js', '.css', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.woff', '.woff2', '.ttf', '.eot'];
     const isStaticAsset = staticExtensions.some(ext => req.path.endsWith(ext));
-    const isPollingEndpoint = req.path === '/api/logs'; 
-    if (req.path.startsWith('/health') || req.path === '/' || isStaticAsset || isPollingEndpoint) {
+    const isLogRead = /^\/api\/logs(?:\/events)?\/?$/i.test(req.path);
+    if (req.path.startsWith('/health') || req.path === '/' || isStaticAsset || isLogRead) {
       return next();
     }
 

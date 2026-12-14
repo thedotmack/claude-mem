@@ -31,7 +31,7 @@ const ENV_KEYS = ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAU
   'CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE'] as const;
 
 let savedEnv: Record<string, string | undefined>;
-let sessionManagers: InstanceType<typeof SessionManager>[];
+let endLiveSessions: Array<() => Promise<void>>;
 let nextSessionId = 8100;
 const realFetch = globalThis.fetch;
 
@@ -42,16 +42,17 @@ beforeEach(() => {
   process.env.CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE = '1';
   process.env.CLAUDE_MEM_TIER_ROUTING_ENABLED = 'false';
   sdkFixture.currentSdk = null;
-  sessionManagers = [];
+  endLiveSessions = [];
   resetQuotaCooldownsForTesting();
   resetDependencyStatusesForTesting();
   resetQuotaFallbackStateForTesting();
 });
 
 afterEach(async () => {
-  // A generator that already exited can still have an output retry scheduled.
-  // End its session before the next test installs a different SDK responder.
-  for (const manager of sessionManagers) await manager.shutdownAll();
+  // Delete, not just abort: a session between two generations has nothing to
+  // abort, and its resume timer would start a query inside the next test and
+  // take over sdkFixture.currentSdk.
+  for (const endSession of endLiveSessions) await endSession();
   globalThis.fetch = realFetch;
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -83,8 +84,8 @@ function build() {
     getCloudSync: () => null,
   } as never;
   const sessionManager = new SessionManager(dbManager);
-  sessionManagers.push(sessionManager);
   const session = sessionManager.initializeSession(sessionDbId, 'go', 1);
+  endLiveSessions.push(() => sessionManager.deleteSession(sessionDbId));
   const routes = new SessionRoutes(
     sessionManager, dbManager,
     new ClaudeProvider(dbManager, sessionManager) as never,
@@ -107,11 +108,15 @@ function build() {
       });
       await routes.ensureGeneratorRunning(sessionDbId, 'observation');
     },
+    /** The start a transport resume asks for: buffered work only, no new event. */
+    resume: () => routes.ensureGeneratorRunning(sessionDbId, 'transport-resume'),
   };
 }
 
 async function until(predicate: () => boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 5_000;
+  // Under bun's 5 s test limit, so a stuck wait names itself and the test's
+  // finally stops its responder before the next test starts.
+  const deadline = Date.now() + 4_000;
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for: ${label}`);
     await new Promise(resolve => setTimeout(resolve, 5));

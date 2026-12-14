@@ -80,7 +80,7 @@ For issues, skip the maintainer-authored ones: the `[plan-NN]` masters and the M
 
 On a first run, that is all of them.
 
-**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: latest`), because an older local Bun can fail subprocess tests that CI passes. If local Bun is behind, run every suite in the run (baseline, per-PR and gate) as `npx -y bun@<latest> scripts/test-lanes.ts fast`. `npm view bun version` gives the latest version. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI. Outside CI the browser tests skip themselves unless `CLAUDE_MEM_BROWSER_TESTS=1` is set, so even a stray `bun test tests` never opens the owner's Chrome; never set it during a sweep.
+**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: 1.4.4` in `.github/workflows/ci.yml`; re-check the file in case the pin moves). A local Bun on a different version can fail subprocess tests that CI passes, or pass tests CI fails. If local Bun differs, run every suite in the run (baseline, per-PR and gate) as `npx -y bun@1.4.4 scripts/test-lanes.ts fast`. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI. Outside CI the browser tests skip themselves unless `CLAUDE_MEM_BROWSER_TESTS=1` is set, so even a stray `bun test tests` never opens the owner's Chrome; never set it during a sweep.
 
 ```bash
 bun install && npm run build
@@ -194,7 +194,7 @@ git merge --no-edit origin/main                                   # a merge comm
 - `plugin/package.json`, `plugin/hooks/hooks-module.js`;
 - `plugin/skills/request-progress/scripts/request-groups.mjs`, `plugin/skills/how-it-works/onboarding-explainer.md` (a copy of `src/services/worker/onboarding-explainer.md`).
 
-If the PR changed any of them, restore them with `git checkout origin/main -- <paths>` (or `git rm` any the PR added) and commit `chore: drop generated bundles (rebuilt at release)`. If the PR edited only a copy (say `plugin/ui/viewer.html`), move the edit to its source under `src/`. Hand-written files under `plugin/` stay: `plugin/scripts/{bun-runner.js,statusline-counts.js,version-check.js,worker-wrapper.cjs,qoder-hook-launcher.cjs}`, hooks, skills, modes and manifests.
+If the PR changed any of them, restore them with `git checkout origin/main -- <paths>` (or `git rm` any the PR added) and commit `chore: drop generated bundles (rebuilt at release)`. If the PR edited only a copy (say `plugin/ui/viewer.html`), move the edit to its source under `src/`. Hand-written files under `plugin/` stay: `plugin/scripts/{bun-runner.js,statusline-counts.js,version-check.js,qoder-hook-launcher.cjs}`, hooks, skills, modes and manifests.
 
 **Apply the verdict.** `MERGE` needs nothing more. For `REWORK` and `TRIM`, follow the gap list (step 4). Our commits use conventional messages and end with the attribution trailers your session specifies.
 
@@ -301,7 +301,7 @@ Make them warm, specific and short: name the person, and say what changed for us
 2. **Roster.** Add new merged human authors to `$STATE/ROSTER.md`: login, public name (the squash commit's author), PRs and short SHAs. Add co-author-only credits from `Co-authored-by` trailers, then recount the totals. One person can have two git identities; map them to one login.
 3. **Gate.** After the run's last merge, verify in a fresh `origin/main` worktree:
    - typecheck, build, and the fast lane against the baseline;
-   - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/hooks/hooks-module.js plugin/skills/request-progress/scripts/request-groups.mjs plugin/skills/how-it-works/onboarding-explainer.md CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `worker-wrapper.cjs` is fine, and so are the owner's own UI builds.
+   - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/hooks/hooks-module.js plugin/skills/request-progress/scripts/request-groups.mjs plugin/skills/how-it-works/onboarding-explainer.md docs/CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `qoder-hook-launcher.cjs` is fine, and so are the owner's own UI builds.
    - `git log <run-start>..origin/main --format='%an' | sort | uniq -c` shows contributors, not only the maintainer.
 
    Fix any regression forward in our own PR, test-first.
@@ -337,7 +337,7 @@ Make them warm, specific and short: name the person, and say what changed for us
 - Land a contributor's onboarding change the owner hasn't approved, whatever it is labelled (the silo). An IDE adapter adding only its own host is fine.
 - Kill processes or delete branches or worktrees by pattern. Stop only a PID you started, and delete only branches and worktrees you created, by exact name. Broad `pkill` and `branch -D` globs hit other executors and the owner's own worker five times.
 - Override the squash author or body: no `--admin`, `--body` or `--author-email`.
-- Commit generated bundles or `CHANGELOG.md` from a PR. Bump the version or publish only through the release skill (step 3).
+- Commit generated bundles or `docs/CHANGELOG.md` from a PR. Bump the version or publish only through the release skill (step 3).
 - Ask the owner a question or hand them a decision. Decide, do it, and report it.
 - Merge a band-aid without a written post-plan.
 - Approve CI for a diff you haven't read.

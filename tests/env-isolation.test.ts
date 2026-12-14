@@ -1095,6 +1095,26 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     expect(unusableLogin).toBeNull();
   });
 
+  it('#5250: an old login behind an unreadable keychain is noted, writes no /login marker, and is still left to the CLI', async () => {
+    const lostKeychain: oauthToken.OAuthTokenResult = {
+      kind: 'expired',
+      reason: 'macOS keychain lookup failed for service "Claude Code-credentials" (account=a): x; The Claude Code login in the credential store has expired',
+      keychainLookupFailed: true,
+    };
+    const marker = join(TEST_DATA_DIR, 'oauth-stale.marker');
+    fs.writeFileSync(marker, 'left over from an earlier expiry');
+    const alone = await spawnWith(lostKeychain);
+    expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(alone.unusableLogin).toBe(lostKeychain.reason);
+    expect(alone.warnings.some(message => message.includes('/login'))).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // The CLI may still renew the file's login, so a stand-in bills it, not the key.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-standin\n', { mode: 0o600 });
+    const standIn = await spawnWith(lostKeychain, 'subscription');
+    expect(standIn.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
   it('an ended login is noted too, and keeps the .env key a subscription stand-in can use', async () => {
     const alone = await spawnWith(endedStore);
     expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();

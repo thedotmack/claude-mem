@@ -420,6 +420,7 @@ export class WorkerService implements WorkerRef {
   private readonly publicViewerUrl: string;
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
+  private logsRoutes: LogsRoutes | null = null;
   private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
   private sessionRoutes: SessionRoutes | null = null;
   /**
@@ -628,12 +629,13 @@ export class WorkerService implements WorkerRef {
   }
 
   /**
-   * Viewer and My Work tabs connected to their event streams. Viewer sync,
+   * Viewer, My Work and log tabs connected to their event streams. Viewer sync,
    * the idle-exit monitor and the auto-update quiet check all read this one
    * count. My Work's routes are null before they mount and after shutdown.
    */
   private viewerEventStreamClientCount(): number {
-    return this.sseBroadcaster.getClientCount() + (this.workViewRoutes?.getClientCount() ?? 0);
+    return this.sseBroadcaster.getClientCount() + (this.workViewRoutes?.getClientCount() ?? 0)
+      + (this.logsRoutes?.getClientCount() ?? 0);
   }
 
   /**
@@ -1150,7 +1152,8 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
     this.server.registerRoutes(new HarnessCaptureRoutes(this.dbManager, this.sessionManager));
-    this.server.registerRoutes(new LogsRoutes(publicViewerUrl));
+    this.logsRoutes = new LogsRoutes(publicViewerUrl);
+    this.server.registerRoutes(this.logsRoutes);
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
@@ -1993,6 +1996,8 @@ export class WorkerService implements WorkerRef {
         void this.deepSearchClient.close();
         this.workViewRoutes?.close();
         this.workViewRoutes = null;
+        this.logsRoutes?.close();
+        this.logsRoutes = null;
         this.observerRecoveryRunner?.abortAll();
         this.observerRecoveryRunner = null;
         this.stopDeliverableReviewMaintenance?.();

@@ -9,7 +9,8 @@ import type { ConversationContinuationEvent, MappedWorkModel, WorkModel } from '
 import type { WorkViewOverview } from './work-view-overview.ts'
 import type { WorkViewSnapshot } from './work-view-api-types.ts'
 import { RefreshNotStartedError, SaveRefusedError } from '../data.ts'
-import { OPEN_IN_APP_CLICK_ID_PATTERN } from '../../../../shared/conversation-continuation.ts'
+import { ConversationSendRefusedError } from './conversation-continuation.ts'
+import { CONVERSATION_CONTINUATION_UNAVAILABLE, OPEN_IN_APP_CLICK_ID_PATTERN } from '../../../../shared/conversation-continuation.ts'
 
 const SAMPLE = await sampleSource.loadWorkModel()
 const FIRST = 'a'.repeat(64)
@@ -959,6 +960,19 @@ describe('continuing a conversation from this computer', () => {
     assert.equal(calls[0].init?.cache, 'no-store')
   })
 
+  it('passes the protected read scope and click id through Send and returns its exchange', async () => {
+    const send = { scope: 'a'.repeat(64), id: crypto.randomUUID() }
+    const exchange = { ...running, sendId: send.id }
+    const { local } = harness(async (_, init) => {
+      if (init?.method !== 'POST') return json({ target, exchanges: [], sendScope: send.scope })
+      assert.deepEqual(JSON.parse(String(init.body)), { platform: 'claude', conversationSessionId: SESSION, ownerMessage, send })
+      return json({ exchange }, 202)
+    })
+    const read = await local.loadConversationContinuation!('claude', SESSION)
+    assert.equal(read.sendScope, send.scope)
+    assert.deepEqual(await local.continueConversation!('claude', SESSION, ownerMessage, send), exchange)
+  })
+
   it('opens a conversation in its app through the open-in-app route, naming each click by an id of its own, and resolves with what the CLI printed as it opened it', async () => {
     const calls: Array<{ url: string; init: RequestInit | undefined }> = []
     const printedText = `Opening session ${SESSION} in Claude Desktop`
@@ -1054,6 +1068,17 @@ describe('continuing a conversation from this computer', () => {
     assert.equal(await rejectionMessage(local.stopConversationContinuation!('claude', SESSION)), nothingRunning)
   })
 
+  it('distinguishes Send refusals from failures that can follow a successful start', async () => {
+    const send = (response: Response) => harness(async () => response).local.continueConversation!('claude', SESSION, 'Carry on')
+    for (const status of [400, 401, 403, 409, 413]) {
+      await assert.rejects(send(json({ error: 'Refused' }, status)), ConversationSendRefusedError)
+    }
+    await assert.rejects(send(json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }, 503)), ConversationSendRefusedError)
+    for (const status of [202, 500, 502, 503, 504]) {
+      await assert.rejects(send(json({}, status)), error => error instanceof Error && !(error instanceof ConversationSendRefusedError))
+    }
+  })
+
   it('turns an HTML error page, a failed request check, a lost worker and an unreadable answer into plain sentences', async () => {
     const answers: Array<() => Promise<Response>> = [
       // Express's own page for a body over the worker's 5 MB JSON limit.
@@ -1106,6 +1131,33 @@ describe('continuing a conversation from this computer', () => {
       assert.deepEqual(heard, [notice])
       assert.equal(fetches, 0, 'a notice asks nothing of the worker: the row it concerns reads')
     } finally { console.warn = originalWarn; stopLive() }
+  })
+
+  it('recovers a missed reply on the first stream open after the HTTP fallback, without resending', async () => {
+    const replied = { ...running, state: 'replied', endedAtEpochMs: 2_000, replyText: 'Done' }
+    const calls: string[] = []
+    let finished = false
+    const { local, streams } = harness(async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(url).split('?')[0]}`)
+      if (url === '/api/work-view/overview') return json(overview())
+      return json({ target, exchanges: [finished ? replied : running] })
+    })
+    const stop = local.subscribeToLiveUpdates(() => {}, () => {})
+    try {
+      const loading = local.loadWorkModel()
+      streams[0].onerror?.()
+      await loading
+      const read = () => local.loadConversationContinuation!('claude', SESSION)
+      let shown = read()
+      const unsubscribe = local.subscribeToConversationContinuations!(() => { shown = read() })
+      try {
+        assert.equal((await shown).exchanges[0].state, 'running')
+        finished = true // The worker sent its notice before the stream connected.
+        streams[0].onopen?.()
+        assert.deepEqual((await shown).exchanges, [replied])
+        assert.deepEqual(calls, ['GET /api/work-view/overview', 'GET /api/work-view/conversations/continuation', 'GET /api/work-view/conversations/continuation'])
+      } finally { unsubscribe() }
+    } finally { stop() }
   })
 
   it('tells subscribers each time the live stream opens again, and sends or reads nothing itself', () => {

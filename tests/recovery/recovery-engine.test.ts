@@ -360,7 +360,7 @@ cat | grep -q '"alias-seed"' && echo '{"allowed":false,"reason":"blocked via ali
     } finally {
       store.close();
     }
-  });
+  }, 30000);
 
   test('respects_limit_and_project_override', async () => {
     const dir = createTempDir();

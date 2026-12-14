@@ -549,6 +549,9 @@ export interface SettingsDefaults {
   CLAUDE_MEM_HINDSIGHT_URL: string;
   CLAUDE_MEM_HINDSIGHT_API_KEY: string;
   CLAUDE_MEM_HINDSIGHT_BANK_ID: string;
+  CLAUDE_MEM_GBRAIN_ENABLED: string;
+  CLAUDE_MEM_GBRAIN_BIN: string;
+  CLAUDE_MEM_GBRAIN_SLUG_PREFIX: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -867,7 +870,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PRO_FALLBACK_AT: '',     // ISO timestamp when the cmem gateway terminally rejected the delivered key and memory fell back to the Anthropic plan; '' = no fallback. Event-driven only (never set from trial dates); cleared by a successful gateway response or fresh installer key material.
     CLAUDE_MEM_PRO_FALLBACK_MESSAGE: '', // The gateway's message for that rejection ('' = plan-neutral notice copy)
     CLAUDE_MEM_PRO_FALLBACK_ACTION: '',  // The gateway's "what to do" for that rejection
-    CLAUDE_MEM_PRO_FALLBACK_URL: '',     // The gateway's link for that rejection ('' = the cmem.ai/pro renewal link)
+    CLAUDE_MEM_PRO_FALLBACK_URL: '',     // The gateway's link for that rejection ('' = the cmem.ai/account renewal link)
     CLAUDE_MEM_PRO_MEMORY_KEY: '',       // One-shot browser-pairing memory key, staged until provider selection (settings.json is chmod 0600 by the installer)
     CLAUDE_MEM_PRO_MEMORY_BASE_URL: '',  // Backend-supplied endpoint paired with CLAUDE_MEM_PRO_MEMORY_KEY
     CLAUDE_MEM_PRO_MEMORY_MODEL: '',     // Backend-supplied model paired with CLAUDE_MEM_PRO_MEMORY_KEY
@@ -929,6 +932,12 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_HINDSIGHT_URL: 'http://localhost:8888',
     CLAUDE_MEM_HINDSIGHT_API_KEY: '',
     CLAUDE_MEM_HINDSIGHT_BANK_ID: 'claude-mem',
+    // Optional gbrain export: each new observation is written as a page in the
+    // gbrain brain the local `gbrain` command already uses. Off by default.
+    // File/env only (not in the viewer schema, so POST /api/settings ignores them).
+    CLAUDE_MEM_GBRAIN_ENABLED: 'false',
+    CLAUDE_MEM_GBRAIN_BIN: 'gbrain',
+    CLAUDE_MEM_GBRAIN_SLUG_PREFIX: 'claude-mem',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',

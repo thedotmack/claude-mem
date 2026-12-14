@@ -463,16 +463,16 @@ export class SessionStore {
       // proof of the former name; such a group stays unbound and is verified on import.
       const rows = this.db.query<{
         provider: string; conversation_id: string; project_id: string; project: string; memory_session_id: string | null;
-      }, []>(`SELECT o.metadata ->> '$.importSource.provider' AS provider,
-               o.metadata ->> '$.importSource.conversationId' AS conversation_id,
-               o.metadata ->> '$.importSource.projectId' AS project_id,
+      }, []>(`SELECT json_extract(o.metadata, '$.importSource.provider') AS provider,
+               json_extract(o.metadata, '$.importSource.conversationId') AS conversation_id,
+               json_extract(o.metadata, '$.importSource.projectId') AS project_id,
                o.project, o.memory_session_id
         FROM history_replay_receipts r
         JOIN json_each(r.observation_ids) ids
         JOIN observations o ON o.id = ids.value
-        WHERE CASE WHEN json_valid(o.metadata) THEN o.metadata ->> '$.sourceFingerprint' END = 'history:' || r.source_key
-          AND o.metadata ->> '$.importSource.provider' IN ('claude', 'chatgpt')
-          AND o.metadata ->> '$.importSource.projectId' IS NOT NULL`).all();
+        WHERE CASE WHEN json_valid(o.metadata) THEN json_extract(o.metadata, '$.sourceFingerprint') END = 'history:' || r.source_key
+          AND json_extract(o.metadata, '$.importSource.provider') IN ('claude', 'chatgpt')
+          AND json_extract(o.metadata, '$.importSource.projectId') IS NOT NULL`).all();
       const groups = new Map<string, { key: [string, string, string]; names: Set<string | null> }>();
       for (const row of rows) {
         const key: [string, string, string] = [row.provider, row.conversation_id, row.project_id];
@@ -4795,7 +4795,7 @@ export class SessionStore {
       skipTitleDedup?: boolean;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
     } = {}
-  ): { id: number; createdAtEpoch: number; mergedIntoExisting: boolean } {
+  ): { id: number; createdAtEpoch: number; mergedIntoExisting: boolean; inserted: boolean } {
     // storeObservations skips empty-title rows, which would leave no id to return here.
     // This wrapper stores exactly one observation, so require a title up front rather than
     // returning an undefined id.
@@ -4815,10 +4815,12 @@ export class SessionStore {
       options
     );
 
+    const id = result.observationIds[0];
     return {
-      id: result.observationIds[0],
+      id,
       createdAtEpoch: result.createdAtEpoch,
       mergedIntoExisting: result.mergedIntoExisting[0] ?? false,
+      inserted: result.insertedObservationIds.includes(id),
     };
   }
 

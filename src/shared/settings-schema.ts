@@ -5,6 +5,7 @@ import {
   CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
+import { WORK_VIEW_AGENT_OPTIONS } from './work-view-agent-options.js';
 
 export const SETTINGS_GROUPS = ['start', 'next-session', 'record-and-summarize', 'search', 'privacy', 'backups', 'appearance', 'advanced'] as const;
 export type SettingsGroup = typeof SETTINGS_GROUPS[number];
@@ -192,6 +193,8 @@ export const SETTINGS_SCHEMA = {
     "Hours between automatic snapshots ({min}-{max})", { kind: 'number', min: 1, max: 168 }, restart),
   CLAUDE_MEM_BACKUP_RETAIN_COUNT: field('backups', "Snapshots to keep",
     "How many local snapshots to retain before old ones are deleted ({min}-{max})", { kind: 'count', min: 1, max: 100 }, restart),
+  CLAUDE_MEM_WORK_VIEW_AGENT: field('advanced', 'My Work refresh agent',
+    "Runs the refresh that groups, reviews and titles your work, on that agent's own login. It does not change the AI provider that writes memories. If that provider is an API, following it uses the first signed-in agent.", { kind: 'select', options: WORK_VIEW_AGENT_OPTIONS }),
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: field('advanced', 'My Work summary provider',
     'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.', { kind: 'select', options: options({"": "OpenRouter when it is the primary provider", "openrouter": "OpenRouter", "openai-compatible": "OpenAI-compatible endpoint", "off": "Off (recorded wording only)"}) }),
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: field('advanced', 'My Work summary model override',

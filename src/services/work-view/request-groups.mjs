@@ -305,6 +305,17 @@ export function writeJsonAtomic(path, value, { readHash } = {}) {
 
 const emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
 
+/** The stored conversations of each group, so a caller reading many groups walks the ledger once. */
+function conversationsByGroup(conversations) {
+  const byGroup = new Map();
+  for (const [key, groupId] of Object.entries(conversations)) {
+    let keys = byGroup.get(groupId);
+    if (!keys) { keys = []; byGroup.set(groupId, keys); }
+    keys.push(key);
+  }
+  return byGroup;
+}
+
 /** Merge decisions into the stored ledger. Conversations listed in a decision
  * move to that group; others keep their previous group. `projectOf` maps a
  * conversation key to its project: a group holds one project root only, unless
@@ -312,6 +323,12 @@ const emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, gro
 export function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError('Decisions need a groups array.');
   const next = structuredClone(stored ?? emptyGroups());
+  const membersByGroup = new Map();
+  for (const [key, groupId] of Object.entries(next.conversations)) {
+    let groupMembers = membersByGroup.get(groupId);
+    if (!groupMembers) { groupMembers = new Set(); membersByGroup.set(groupId, groupMembers); }
+    groupMembers.add(key);
+  }
   for (const [index, decision] of decisions.groups.entries()) {
     const label = `groups[${index}]`;
     if (typeof decision.title !== 'string' || !decision.title.trim() || decision.title.length > 120) throw new TypeError(`${label}.title must be 1–120 characters.`);
@@ -336,7 +353,10 @@ export function applyGroupDecisions(stored, decisions, now = Date.now(), { proje
     // answer, whose schema has no projectRoot) extends it.
     if (decision.projectRoot != null && (typeof decision.projectRoot !== 'string' || !decision.projectRoot.trim())) throw new TypeError(`${label}.projectRoot must be a non-empty string when given.`);
     const explicitRoot = decision.projectRoot ?? (next.groups[id]?.rootNamed ? next.groups[id].projectRoot : null);
-    const allMembers = [...new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId]) => groupId === id && !decision.conversations.includes(key)).map(([key]) => key)])];
+    const existingMembers = membersByGroup.get(id);
+    const memberSet = new Set(decision.conversations);
+    if (existingMembers) for (const key of existingMembers) memberSet.add(key);
+    const allMembers = [...memberSet];
     const storedRoot = upgradedGroupRoot(next.groups[id]?.projectRoot, getProjectRoot(projectOf.get(next.groups[id]?.anchor)),
       allMembers.map((key) => getProjectRoot(projectOf.get(key))));
     // A group decided before its project was known (the "no project" root) takes the root its members show now:
@@ -345,21 +365,25 @@ export function applyGroupDecisions(stored, decisions, now = Date.now(), { proje
     const roots = new Map();
     for (const key of allMembers) {
       const root = getProjectRoot(projectOf.get(key));
-      if (root == null || (rootWasUnknown && root === NO_PROJECT && !decision.conversations.includes(key))) continue;
+      if (root == null || (rootWasUnknown && root === NO_PROJECT && !members.has(key))) continue;
       roots.set(root, [...(roots.get(root) ?? []), key]);
     }
     if (typeof storedRoot === 'string' && !rootWasUnknown && !roots.has(storedRoot)) roots.set(storedRoot, []);
     if (explicitRoot == null && roots.size > 1) throw new TypeError(`${label} joins conversations from different projects (${[...roots.keys()].map((root) => root || 'no project').join(', ')}); a request stays inside one project root.`);
     const projectRootOfGroup = explicitRoot != null ? explicitRoot.trim() : roots.size ? [...roots.keys()][0] : storedRoot ?? null;
+    let groupMembers = existingMembers;
+    if (!groupMembers) { groupMembers = new Set(); membersByGroup.set(id, groupMembers); }
     for (const key of decision.conversations) {
+      const prevId = next.conversations[key];
+      if (prevId && prevId !== id) membersByGroup.get(prevId)?.delete(key);
       next.conversations[key] = id;
+      groupMembers.add(key);
       // A later decision can correct an earlier ignore; the viewer checks ignored first.
       if (next.ignored) delete next.ignored[key];
     }
     // A decision adds its evidence to the request's: a conversation joined one at a time (the judge, the
     // owner's Join) names only its own link, and the links of members that stay must survive it. Links
     // naming a conversation that left the group go with it.
-    const memberSet = new Set(allMembers);
     const keptLinks = (next.groups[id]?.links ?? []).filter((link) => link.conversations.every((key) => memberSet.has(key)));
     const known = new Set(keptLinks.map((link) => JSON.stringify(link)));
     const mergedLinks = [...keptLinks, ...links.filter((link) => !known.has(JSON.stringify(link)))];
@@ -772,8 +796,37 @@ function checkedPreferences(preferences, saved, refused, check) {
 
 // A quote's words, compared the way save_goals.py compares them: the case, spacing and style of quote marks are often
 // switched when words are copied, and "..." stands for words left out.
-const comparableQuote = value => value.normalize('NFKC').replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
+const comparableQuote = value => value.normalize('NFKC').replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s{2,}|[^\S ]+/g, ' ').trim().toLowerCase();
 const quotePieces = quote => quote.split(/\.\.\.|…/).map(comparableQuote).filter(Boolean);
+
+// Compile a set of literal substrings into one prefix-trie RegExp so non-matching
+// prompts skip per-quote `.includes()` loops in a single scan.
+function buildLiteralPrefilterRegex(patterns) {
+  const unique = [...new Set(patterns.filter(Boolean))];
+  if (!unique.length) return null;
+  const root = new Map();
+  for (const pattern of unique) {
+    let node = root;
+    for (const ch of pattern) {
+      if (node.end) break;
+      let child = node.get(ch);
+      if (!child) { child = new Map(); node.set(ch, child); }
+      node = child;
+    }
+    node.end = true;
+    node.clear();
+  }
+  const escapeChar = ch => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const compile = node => {
+    const branches = [];
+    for (const [ch, child] of node) {
+      const escaped = escapeChar(ch);
+      branches.push(child.size === 0 ? escaped : escaped + compile(child));
+    }
+    return branches.length === 1 ? branches[0] : `(?:${branches.join('|')})`;
+  };
+  return new RegExp(compile(root));
+}
 
 /** The stretch of time a quote's `at` names, as precisely as it is written: a millisecond, a second, a minute or a day. */
 function quotedTime(at) {
@@ -816,16 +869,36 @@ function groundStoryPreferences(preferences, ledger, open, refused) {
       const keys = new Set([...checks.values()].flatMap(check => check.said.map(said => said.key)).filter(key => !projects.has(key)));
       if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
     };
+    const quoteChecks = [];
+    const exactTimeChecks = [];
+    const prefilterKeys = [];
+    for (const check of checks.values()) {
+      if (check.pieces.length) {
+        quoteChecks.push(check);
+        // Any piece of an `every(...)` check is a necessary condition; pick the longest for selectivity.
+        let longest = check.pieces[0];
+        for (let i = 1; i < check.pieces.length; i++) if (check.pieces[i].length > longest.length) longest = check.pieces[i];
+        prefilterKeys.push(longest);
+      }
+      if (check.time?.exact) exactTimeChecks.push(check);
+    }
+    const quotePrefilter = buildLiteralPrefilterRegex(prefilterKeys);
     const seen = new Set();
     const read = (session, prompts) => {
+      const sessionKey = conversationKey(session);
       for (const prompt of prompts) {
         if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
         seen.add(prompt.id);
-        const at = prompt.created_at_epoch, words = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? '');
-        for (const check of checks.values()) {
-          if (words && check.pieces.length && check.pieces.every(piece => words.includes(piece))) check.said.push({ at, key: conversationKey(session) });
+        const at = prompt.created_at_epoch;
+        for (const check of exactTimeChecks) {
           // Only an exact time is this one prompt; another computer's prompt can share its minute.
-          if (check.time?.exact && at >= check.time.from && at < check.time.to) check.timeRead = true;
+          if (at >= check.time.from && at < check.time.to) check.timeRead = true;
+        }
+        if (!quotePrefilter) continue;
+        const words = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? '');
+        if (!words || !quotePrefilter.test(words)) continue;
+        for (const check of quoteChecks) {
+          if (check.pieces.every(piece => words.includes(piece))) check.said.push({ at, key: sessionKey });
         }
       }
     };
@@ -1049,9 +1122,10 @@ export function ledgerSignature(dir = LEDGER_DIR) {
   }).join('|');
 }
 
-function groupDetails(groupId, ledger, candidatesByKey) {
+function groupDetails(groupId, ledger, candidatesByKey, membersByGroup = null) {
   const group = ledger.groups.groups[groupId];
-  const conversations = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
+  const memberKeys = membersByGroup ? (membersByGroup.get(groupId) ?? []) : Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => key);
+  const conversations = memberKeys.map((key) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
   const loaded = conversations.filter((conversation) => !conversation.outsideWindow);
   return {
     groupId, title: group.title, links: group.links, anchorAsk: group.anchorAsk ?? null,
@@ -1070,7 +1144,8 @@ function pendingReviews(ledger, database, sinceEpoch) {
   const candidates = new Map(readCandidates(database, { sinceEpoch, excludedPromptIds: ledger.agentWrittenPromptIds }).map((candidate) => [candidate.conversationKey, candidate]));
   const ungrouped = [...candidates.keys()].filter((key) => !ledger.groups.conversations[key] && !ledger.groups.ignored?.[key]).length;
   const ids = [...new Set([...candidates.keys()].map((key) => ledger.groups.conversations[key]).filter(Boolean))];
-  const due = ids.map((id) => groupDetails(id, ledger, candidates))
+  const membersByGroup = conversationsByGroup(ledger.groups.conversations);
+  const due = ids.map((id) => groupDetails(id, ledger, candidates, membersByGroup))
     .filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation) => conversation.conversationKey), group.lastActivityEpoch))
     .sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
   return { due, ungrouped };
@@ -1623,11 +1698,12 @@ export function groupingInput(ledger, database, { sinceEpoch, limit = GROUPING_B
   const mayBeUpgraded = (group) => root.includes('/') && rootIsStored(group) && root.startsWith(`${group.projectRoot}/`);
   const anchorProjects = readConversationProjects(database, Object.values(ledger.groups.groups).filter((group) => !rootIsStored(group) || mayBeUpgraded(group)).map((group) => group.anchor));
   const groupRoot = (group) => rootIsStored(group) ? upgradedGroupRoot(group.projectRoot, projectRoot(anchorProjects.get(group.anchor))) : projectRoot(anchorProjects.get(group.anchor)) ?? group.projectRoot ?? null;
+  const membersByGroup = conversationsByGroup(ledger.groups.conversations);
   // Every open request of the root: a new conversation may continue any of them.
   const openRequests = Object.entries(ledger.groups.groups)
     .filter(([groupId, group]) => groupRoot(group) === root && !CLOSED_STATES.has(ledger.progress[groupId]?.state))
     .map(([groupId, group]) => {
-      const members = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => byKey.get(key)).filter(Boolean);
+      const members = (membersByGroup.get(groupId) ?? []).map((key) => byKey.get(key)).filter(Boolean);
       const asks = members.flatMap((member) => member.asks).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.promptId - a.promptId);
       return {
         groupId, title: group.title, anchor: group.anchor,

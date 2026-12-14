@@ -5,14 +5,14 @@ description: "Persistent memory for Cursor — install with npx, no git clone"
 
 # Cursor Integration
 
-Give Cursor a memory that lasts across chats. The installer wires Cursor hooks (small scripts Cursor runs when a session starts, a file is read, or a tool runs), starts the local worker (the program that stores notes), and uses **CMEM Pro** (the hosted memory service) unless you pick another provider.
+Give Cursor a memory that lasts across chats. The installer wires Cursor hooks (small scripts Cursor runs when a session starts, a file is read, or a tool runs), starts the local worker (the program that stores notes), and uses your configured memory provider.
 
 <CardGroup cols={2}>
   <Card title="One command" icon="terminal">
     `npx claude-mem install` — do not clone the repo to install.
   </Card>
-  <Card title="CMEM Pro default" icon="cloud">
-    Memory notes are written off-plan through the hosted service unless you pick Gemini, OpenRouter, or your Anthropic plan.
+  <Card title="Optional Cloud Sync" icon="cloud">
+    [Try Cloud Sync](https://cmem.ai/cloud-sync) free for 30 days with your current memory provider. No card required. Continue for $12/month if you choose.
   </Card>
   <Card title="Cursor hooks" icon="bolt">
     Cursor has hooks. Grok Bot does not — that host is a [different guide](/grok-bot).

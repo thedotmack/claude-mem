@@ -175,6 +175,12 @@ export function detectInstalledIDEs(): IDEInfo[] {
       hint: 'hooks + MCP integration',
     },
     {
+      id: 'junie',
+      label: 'JetBrains Junie',
+      detected: isCommandInPath('junie') || existsSync(join(home, '.junie', 'mcp', 'mcp.json')),
+      hint: 'MCP-based integration',
+    },
+    {
       id: 'omp',
       label: 'OMP',
       detected: isCommandInPath('omp') || existsSync(join(home, '.omp')),
