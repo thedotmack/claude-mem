@@ -130,6 +130,31 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     expect(result.observations).toEqual([]);
   });
 
+  it('keeps exact identifiers ahead of same-prefix neighbors in the timeline', async () => {
+    const target = 'identifier-fixture';
+    // The two titles occur two commits apart in the project history (#5844, #5974).
+    const neighbor = seed(target, 'fix(openclaw): use the selected host config and state paths', 'CLAW_BODY', epoch - 2000);
+    seed(target, 'Purge in-flight results before returning', 'UNRELATED_BODY', epoch - 1000);
+    const exact = seed(target, 'perf(setup): stream OpenCode token usage rows', 'CODE_BODY', epoch);
+    const input = { query: 'OpenCode', project: target, limit: 1, maxDetails: 1 };
+    const result = await progressive.run(input);
+    expect(result.observations.map(row => row.id)).toEqual([exact]);
+    expect(result.observations[0].content).toContain('CODE_BODY');
+    expect(result.trace.map(row => row.operation)).toEqual(['search', 'timeline', 'fetch']);
+
+    // The earlier neighbor remains eligible through the existing prefix fallback.
+    const expanded = await progressive.run({ ...input, maxDetails: 2 });
+    expect(expanded.observations.map(row => row.id)).toEqual([exact, neighbor]);
+  });
+
+  it('preserves timeline order between equally strong exact matches', async () => {
+    const target = 'identifier-order-fixture';
+    const earlier = seed(target, 'OpenCode initial configuration', 'EARLIER', epoch - 1000);
+    const later = seed(target, 'OpenCode configuration correction', 'LATER', epoch);
+    const result = await progressive.run({ query: 'OpenCode', project: target, maxDetails: 2 });
+    expect(result.observations.map(row => row.id)).toEqual([earlier, later]);
+  });
+
   it('reranks semantic candidates beyond the requested limit before cutting the index (#4865)', async () => {
     const target = 'candidate-limit-fixture';
     const query = 'Authentication token expiry correction';

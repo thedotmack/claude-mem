@@ -134,27 +134,35 @@ const UNSEGMENTED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana
 function terms(query: string): string[] {
   return [...new Set(query.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [])].filter(word => !STOP_WORDS.has(word));
 }
-function relevance(row: MemoryIndexRow, words: string[]): number {
+function relevance(row: MemoryIndexRow, words: string[]): { score: number; exact: number } {
   const title = row.title.normalize('NFC').toLowerCase();
-  const tokens = title.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
-  return words.reduce((score, word) => {
-    const matches = UNSEGMENTED_SCRIPT.test(word)
-      ? title.includes(word)
-      : tokens.some(token => token === word || (word.length >= 5 && token.length >= 5 && token.slice(0, 5) === word.slice(0, 5)));
-    return score + (matches ? 1 : 0);
-  }, 0);
+  const tokens: string[] = title.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+  let exact = 0;
+  let prefixes = 0;
+  for (const word of words) {
+    if (UNSEGMENTED_SCRIPT.test(word)) {
+      if (title.includes(word)) exact++;
+    } else if (tokens.includes(word)) {
+      exact++;
+    } else if (word.length >= 5 && tokens.some(token => token.startsWith(word.slice(0, 5)))) {
+      prefixes++;
+    }
+  }
+  return { score: exact + prefixes, exact };
 }
 /** Whether title ranking can select this row for a detail fetch. */
 export function isMemoryDetailCandidate(row: MemoryIndexRow, query: string): boolean {
   const candidate = indexRows([row], 1)[0];
-  return candidate !== undefined && candidate.kind !== "prompt" && relevance(candidate, terms(query)) > 0;
+  return candidate !== undefined && candidate.kind !== "prompt" && relevance(candidate, terms(query)).score > 0;
 }
 
 function ranked(rows: MemoryIndexRow[], query: string, maximum: number): MemoryIndexRow[] {
   const words = terms(query);
-  return rows.map((row, position) => ({ row, position, score: relevance(row, words) }))
+  return rows.map((row, position) => ({ row, position, ...relevance(row, words) }))
     .filter(item => item.score > 0 && item.row.kind !== "prompt")
-    .sort((a, b) => b.score - a.score || a.position - b.position)
+    // Keep coverage first, then prefer complete terms. An earlier OpenClaw
+    // neighbor must not displace OpenCode just because both start with openc.
+    .sort((a, b) => b.score - a.score || b.exact - a.exact || a.position - b.position)
     .slice(0, maximum).map(item => item.row);
 }
 
