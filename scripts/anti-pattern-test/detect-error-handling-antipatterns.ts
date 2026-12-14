@@ -284,19 +284,22 @@ function analyzeTryCatchBlock(
     .join('\n')
     .trim();
 
+  const overrideMatch = catchContent.match(/\/\/\s*\[ANTI-PATTERN IGNORED\]:\s*(.+)/i);
+  const overrideReason = overrideMatch?.[1]?.trim();
+
   if (!nonCommentContent || nonCommentContent === '') {
     antiPatterns.push({
       file: relPath,
       line: catchStartLine,
       pattern: 'EMPTY_CATCH',
-      severity: 'CRITICAL',
-      description: 'Empty catch block - errors are silently swallowed. User will waste hours debugging.',
-      code: catchBlock.trim()
+      severity: overrideReason ? 'APPROVED_OVERRIDE' : 'ISSUE',
+      description: overrideReason
+        ? 'Empty catch block - approved override.'
+        : 'Empty catch block - errors are silently swallowed. User will waste hours debugging.',
+      code: catchBlock.trim(),
+      ...(overrideReason ? { overrideReason } : {})
     });
   }
-
-  const overrideMatch = catchContent.match(/\/\/\s*\[ANTI-PATTERN IGNORED\]:\s*(.+)/i);
-  const overrideReason = overrideMatch?.[1]?.trim();
 
   const hasLogging = catchContent.match(/logger\.(error|warn|debug|info|failure)/);
   const hasConsoleError = catchContent.match(/console\.(error|warn)/);
