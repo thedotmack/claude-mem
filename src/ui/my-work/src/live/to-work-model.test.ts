@@ -63,13 +63,17 @@ for (const url of SNAPSHOT_FILES) {
     assert.ok(rows > 0, 'the real data has conversation rows')
   })
 
-  test(`${name}: titles come from generated records or human copy, never raw prompts`, () => {
+  test(`${name}: titles come from generated records, human copy, or the served ask line when the worker labels no other and no writer can run`, () => {
     for (const request of model.requests) {
       const raw = rawById.get(request.id)!
       const copy = raw.humanCopy
       const ready = !!copy && ['current', 'outdated'].includes(copy.state)
       const generated = raw.titleSource === 'request-group' || raw.titleSource === 'title-cache'
-      assert.equal(request.title, generated ? raw.title.trim() || null : ready && copy.title?.trim() ? copy.title.trim() : null)
+      const labeledAsk = raw.titleSource === 'original-human-request' || raw.titleSource === 'explicit-work-state-request'
+      const written = ready && copy.title?.trim() ? copy.title.trim() : null
+      const served = raw.title.trim() || null
+      const expected = generated ? served : written ?? (copy?.state === 'pending' || !labeledAsk ? null : served)
+      assert.equal(request.title, expected)
     }
   })
 
@@ -571,12 +575,18 @@ for (const state of ['current', 'outdated']) {
   })
 }
 
-test('a cached generated title is displayed without promoting a raw prompt title', () => {
-  const requests: WorkViewHumanRequest[] = ['title-cache', 'original-human-request', 'explicit-work-state-request'].map((titleSource, i) => ({
-    ...syntheticRequest(), id: `request-${i}`, titleSource: titleSource as WorkViewHumanRequest['titleSource'], humanCopy: null,
-  }))
+test('a cached generated title is displayed; a card whose writer cannot run reads the served ask line, and one still being written waits', () => {
+  const requests: WorkViewHumanRequest[] = [
+    { ...syntheticRequest(), id: 'request-0', titleSource: 'title-cache' as const, humanCopy: null },
+    { ...syntheticRequest(), id: 'request-1', titleSource: 'original-human-request' as const, humanCopy: { state: 'pending', workstreams: [] } },
+    { ...syntheticRequest(), id: 'request-2', titleSource: 'explicit-work-state-request' as const, humanCopy: { state: 'unavailable', workstreams: [] } },
+    { ...syntheticRequest(), id: 'request-3', titleSource: 'original-human-request' as const, humanCopy: null, title: '' },
+    { ...syntheticRequest(), id: 'request-4', titleSource: 'original-human-request' as const, humanCopy: { state: 'current', title: 'Release cards', workstreams: [] } },
+    { ...syntheticRequest(), id: 'request-5', titleSource: undefined, humanCopy: null },
+  ]
   const model = toWorkModel(snapshotWith(requests), Date.parse('2026-10-22T12:00:00Z'))
-  assert.deepEqual(model.requests.map(request => request.title), ['Cards', null, null])
+  assert.deepEqual(model.requests.map(request => request.title),
+    ['Cards', null, 'Cards', null, 'Release cards', null])
 })
 
 test('reopening a shipped group does not display its older completion summary', () => {

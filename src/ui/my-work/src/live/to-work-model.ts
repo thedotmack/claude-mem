@@ -374,6 +374,15 @@ function storySteps(progress: WorkViewProgress, now: number): Request['story'] {
 function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: number, resolveArea: ReturnType<typeof createFocusAreaResolver>): Request {
   const copy = raw.humanCopy
   const copyReady = !!copy && ['current', 'outdated'].includes(copy.state)
+  // A title can only still be written while a copy writer is running. When none can (no writer is configured, it is
+  // off, or its call failed — copy missing or 'unavailable'), the words would sit on the row for good (#7227: after a
+  // provider switch the writer stops, and every card waiting on it stayed there). The row then reads the worker's own
+  // request title when the worker says that is all it is (titleSource original-human-request or
+  // explicit-work-state-request): the same first line of the opening ask a ledger group starts with
+  // (request-groups.mjs placeholderTitleFromAsk), which grouped cards already display. A worker that labels no source
+  // (older than titleSource) keeps the placeholder, as does an empty ask.
+  const titleBeingWritten = !!copy && copy.state === 'pending'
+  const servedAskTitle = raw.titleSource === 'original-human-request' || raw.titleSource === 'explicit-work-state-request' ? raw.title.trim() || null : null
   const generatedTitle = raw.titleSource === 'request-group' || raw.titleSource === 'title-cache'
   const updatedAt = raw.updatedAtEpoch ?? Math.max(0, ...raw.items.map((item) => item.lastUpdateEpoch || 0))
   const recordedReview = raw.progress ?? null
@@ -416,7 +425,9 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
     }),
   ].filter((source, index, all) => all.findIndex((other) => other.href === source.href) === index)
   const focusAreaId = resolveArea(raw.focusAreaId)
-  const title = generatedTitle ? raw.title.trim() || null : copyReady && copy.title?.trim() ? copy.title.trim() : null
+  const title = generatedTitle ? raw.title.trim() || null
+    : copyReady && copy.title?.trim() ? copy.title.trim()
+    : titleBeingWritten || !servedAskTitle ? null : servedAskTitle
   // Checked against the full prompts here, since the card's quotes are cut to 400 characters.
   const ownerWords = [raw.original, ...raw.scopeUpdates].map((prompt) => prompt.text ?? '')
   const titleRepeatsPrompt = !!title && repeatsOwnerWords(title, ownerWords)
