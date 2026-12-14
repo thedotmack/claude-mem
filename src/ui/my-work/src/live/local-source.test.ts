@@ -9,7 +9,8 @@ import type { ConversationContinuationEvent, MappedWorkModel, WorkModel } from '
 import type { WorkViewOverview } from './work-view-overview.ts'
 import type { WorkViewSnapshot } from './work-view-api-types.ts'
 import { RefreshNotStartedError, SaveRefusedError } from '../data.ts'
-import { OPEN_IN_APP_CLICK_ID_PATTERN } from '../../../../shared/conversation-continuation.ts'
+import { ConversationSendRefusedError } from './conversation-continuation.ts'
+import { CONVERSATION_CONTINUATION_UNAVAILABLE, OPEN_IN_APP_CLICK_ID_PATTERN } from '../../../../shared/conversation-continuation.ts'
 
 const SAMPLE = await sampleSource.loadWorkModel()
 const FIRST = 'a'.repeat(64)
@@ -1065,6 +1066,17 @@ describe('continuing a conversation from this computer', () => {
     const { local } = harness(async () => answers.shift()!)
     assert.equal(await rejectionMessage(local.continueConversation!('claude', SESSION, 'And the word before that?')), stillRunning)
     assert.equal(await rejectionMessage(local.stopConversationContinuation!('claude', SESSION)), nothingRunning)
+  })
+
+  it('distinguishes Send refusals from failures that can follow a successful start', async () => {
+    const send = (response: Response) => harness(async () => response).local.continueConversation!('claude', SESSION, 'Carry on')
+    for (const status of [400, 401, 403, 409, 413]) {
+      await assert.rejects(send(json({ error: 'Refused' }, status)), ConversationSendRefusedError)
+    }
+    await assert.rejects(send(json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }, 503)), ConversationSendRefusedError)
+    for (const status of [202, 500, 502, 503, 504]) {
+      await assert.rejects(send(json({}, status)), error => error instanceof Error && !(error instanceof ConversationSendRefusedError))
+    }
   })
 
   it('turns an HTML error page, a failed request check, a lost worker and an unreadable answer into plain sentences', async () => {

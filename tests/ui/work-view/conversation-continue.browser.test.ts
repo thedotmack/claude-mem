@@ -16,6 +16,7 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
     import React from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
     import { ConversationContinue } from './src/ui/my-work/src/components/conversation-continue';
+    import { createLocalSource } from './src/ui/my-work/src/live/local-source';
     import { sampleSource } from './src/ui/my-work/src/live/sample-source';
     import { useStore } from './src/ui/my-work/src/store';
     // The shared fixture compiler uses classic JSX; the app's Vite build uses automatic JSX.
@@ -210,8 +211,67 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
           ownerMessage: repeat.ownerMessage, replyText: 'Replacement confirmed' }] });
         await until(() => text().includes('Replacement confirmed') && !document.querySelector('[role="alert"]'));
         const editedDraftKept = box.value === 'A different draft' && sends.length === 7;
+        // Use the real adapter so an HTTP refusal must survive all the way to the composer. A refused
+        // retry says nothing about the original attempt. A refused first Send never needs a new-turn choice.
+        phase = 'refused-send';
+        const refuse = createLocalSource({ hostname: 'localhost', fetchImpl: async () =>
+          Response.json({ error: 'Already answering.' }, { status: 409 }) }).continueConversation;
+        const refuseLast = () => {
+          const last = sends.at(-1);
+          refuse(last.platform, last.conversationSessionId, last.ownerMessage, last.send).catch(last.reject);
+        };
+        send().click();
+        await until(() => sends.length === 8);
+        refuseLast();
+        await until(() => reads.length === 13 && !box.readOnly);
+        reads.at(-1).resolve(replacement);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const refusalShown = box.value === 'A different draft' && text().includes('Your reply was not sent.') &&
+          !text().includes('Your reply may already have been sent.');
+        send().click();
+        await until(() => sends.length === 9);
+        const freshClick = sends[8].send.id !== sends[7].send.id;
+        sends[8].reject(new Error('ACKNOWLEDGEMENT_LOST'));
+        await until(() => reads.length === 14 && !box.readOnly);
+        send().click();
+        await until(() => sends.length === 10);
+        refuseLast();
+        await until(() => reads.length === 15 && !box.readOnly);
+        const stillUnconfirmed = sends[9].send.id === sends[8].send.id &&
+          text().includes('Your reply may already have been sent.') && !text().includes('Your reply was not sent.');
+        // A refused edit must not discard the preceding uncertain click when the draft is restored.
+        phase = 'refused-edit';
+        await typeDraft('An edit');
+        send().click();
+        await until(() => sends.length === 11);
+        refuseLast();
+        await until(() => reads.length === 16 && !box.readOnly);
+        const editRefused = box.value === 'An edit' && text().includes('Your reply was not sent.') &&
+          !text().includes('Your reply may already have been sent.');
+        await typeDraft('A different draft');
+        reads.at(-1).resolve(snapshot);
+        await until(() => newTurn());
+        const guardedRetry = !send() && box.value === 'A different draft' && sends.length === 11 &&
+          !text().includes('Your reply was not sent.');
+        // Refusing the explicit new turn still leaves the old worker's delivery unresolved.
+        phase = 'refused-on-replacement';
+        newTurn().click();
+        await until(() => sends.length === 12);
+        refuseLast();
+        await until(() => reads.length === 17 && !box.readOnly);
+        reads.at(-1).resolve(snapshot);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const replacementGuarded = !!newTurn() && !send() && !text().includes('Your reply was not sent.') &&
+          sends[11].send.id !== sends[8].send.id && sends[11].send.scope === sendScope;
+        // If the original worker confirms the restored draft, no refusal from the edit should remain.
+        phase = 'restored-draft-confirmed';
+        notify('live-updates-reconnected');
+        reads.at(-1).resolve({ ...replacement, exchanges: [{ ...earlier.exchange, sendId: sends[8].send.id,
+          ownerMessage: sends[8].ownerMessage, replyText: 'Restored draft confirmed' }] });
+        await until(() => text().includes('Restored draft confirmed') && box.value === '');
+        const staleRefusalGone = !document.querySelector('[role="alert"]');
         stop();
-        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, reads: reads.length }) });
+        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, refusalShown, freshClick, stillUnconfirmed, editRefused, guardedRetry, replacementGuarded, staleRefusalGone, reads: reads.length }) });
       } catch (error) {
         await fetch('/result', { method: 'POST', body: JSON.stringify({ error: String(error) }) });
       }
@@ -241,7 +301,9 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       newerSendPreserved: true,
       noRepeat: true, deliberateRepeat: true, repeatReused: true,
       editedDraftKept: true,
-      reads: 12,
+      refusalShown: true, freshClick: true, stillUnconfirmed: true,
+      editRefused: true, guardedRetry: true, replacementGuarded: true, staleRefusalGone: true,
+      reads: 18,
     });
   } finally {
     await chrome?.close();

@@ -63,7 +63,7 @@ import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetu
 import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
-  CONTINUABLE_PLATFORMS, CONVERSATION_SEND_SCOPE_PATTERN, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
+  CONTINUABLE_PLATFORMS, CONVERSATION_CONTINUATION_UNAVAILABLE, CONVERSATION_SEND_SCOPE_PATTERN, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
   type ConversationOpenedInApp,
 } from '../../../../shared/conversation-continuation.js';
 import type { ConversationContinuationRunner } from '../../../work-view/conversation-continuation-runner.js';
@@ -262,7 +262,6 @@ const conversationContinuationQuery = z.object({
   platform: z.enum(CONTINUABLE_PLATFORMS),
   conversationSessionId: z.string().min(1),
 });
-const CONVERSATION_CONTINUATION_UNAVAILABLE = 'Continuing a conversation is unavailable on this worker.';
 
 // Shared focus pages. cmem.ai checks the page's shape (src/lib/focus-share/snapshot.ts there); here it only has to be an object.
 const focusShareAreaBody = z.object({ focusAreaId: focusAreaIdField }).strict();

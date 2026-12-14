@@ -4,6 +4,7 @@
 // module's (src/shared/conversation-continuation.ts); nothing here types them again.
 import {
   CONVERSATION_CONTINUATION_STATES,
+  CONVERSATION_CONTINUATION_UNAVAILABLE,
   CONVERSATION_SEND_SCOPE_PATTERN,
   CONVERSATION_SESSION_UUID_PATTERN,
   isContinuablePlatform,
@@ -597,6 +598,15 @@ export function conversationRouteFailureSentence(
     }
   }
   return `Could not ${attemptedAction}: the worker answered ${answer.status}${answer.statusText ? ` ${answer.statusText}` : ''}.`
+}
+
+// Only these responses establish that this request started no turn. A disconnect, unreadable success
+// or generic server error can happen after the worker has accepted the message.
+export class ConversationSendRefusedError extends Error {}
+
+export function isConversationSendRefusal(status: number, body: unknown): boolean {
+  return [400, 401, 403, 409, 413].includes(status)
+    || (status === 503 && isRecord(body) && body.error === CONVERSATION_CONTINUATION_UNAVAILABLE)
 }
 
 /** A call that never got an answer: the worker is not running, or the connection broke. */

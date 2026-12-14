@@ -29,6 +29,9 @@ export type ConversationContinuationState = (typeof CONVERSATION_CONTINUATION_ST
 /** A session id both CLIs resume by: a UUID, 8-4-4-4-12 hex digits. */
 export const CONVERSATION_SESSION_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** A 503 from a worker without the runner. Other server failures can follow a successful start. */
+export const CONVERSATION_CONTINUATION_UNAVAILABLE = 'Continuing a conversation is unavailable on this worker.';
+
 /** A worker-specific digest of the conversation key, included in a guarded read. */
 export const CONVERSATION_SEND_SCOPE_PATTERN = /^[a-f0-9]{64}$/;
 

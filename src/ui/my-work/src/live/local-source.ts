@@ -15,7 +15,8 @@ import { toWorkModel } from './to-work-model.ts'
 import type { ConversationContinuationEvent, MappedWorkModel, RuleSaveResult, WorkDataSource, WorkModel } from './work-data-source.ts'
 import { applySseFrame } from './parse-sse-frame.ts'
 import {
-  conversationRouteFailureSentence, readConversationContinuationAnswer, readConversationContinuationNotice, readConversationExchangeAnswer,
+  ConversationSendRefusedError, conversationRouteFailureSentence, isConversationSendRefusal,
+  readConversationContinuationAnswer, readConversationContinuationNotice, readConversationExchangeAnswer,
   readOpenedInAppAnswer, unreachableWorkerSentence, unreadableAnswerSentence,
 } from './conversation-continuation.ts'
 import { RefreshNotStartedError, SaveRefusedError } from '../data.ts'
@@ -337,7 +338,13 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     }
     let body: unknown = null
     try { body = await response.json() } catch { /* Not JSON, such as Express's own error page: the status is worded instead. */ }
-    if (!response.ok) throw new Error(conversationRouteFailureSentence(response, body, attemptedAction))
+    if (!response.ok) {
+      const reason = conversationRouteFailureSentence(response, body, attemptedAction)
+      if (url === WORK_VIEW_CONTINUE_CONVERSATION_URL && isConversationSendRefusal(response.status, body)) {
+        throw new ConversationSendRefusedError(reason)
+      }
+      throw new Error(reason)
+    }
     const answer = readAnswer(body)
     if (answer === null) throw new Error(unreadableAnswerSentence(response.status))
     return answer
