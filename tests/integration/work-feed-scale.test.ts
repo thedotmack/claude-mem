@@ -186,29 +186,41 @@ it('applies 1,000 committed changes within one second through worker SSE', async
 },65_000);
 
 it('applies 1,000 committed changes within one second over loopback',async () => {
-  // Count frames until the HTTP writable flushes them. Counting packets read
-  // by the client alone would miss an implementation buffering the whole replay.
-  let peakPending = 0;
-  let peakPendingBytes = 0;
+  let batchWrites = 0;
+  let largestBatchBytes = 0;
+  let peakBufferedBytes = 0;
+  let peakPendingBatches = 0;
+  let writesWhileBlocked = 0;
   const server = createServer((req, res) => {
     const write = res.write.bind(res);
-    let pending = 0;
-    let pendingBytes = 0;
+    const pendingBatchSizes: number[] = [];
+    let pendingPayloadBytes = 0;
+    let blocked = false;
+    res.on('drain', () => { blocked = false; });
     res.write = ((chunk: string | Buffer, ...args: unknown[]) => {
-      if (typeof chunk !== 'string' || !chunk.startsWith('event: '+FEED_STREAM_EVENTS.batch+'\n')) {
-        return Reflect.apply(write, res, [chunk, ...args]);
+      // Adding a completion callback changes when Bun flushes and returns
+      // false. Observe the original write and its real HTTP writable buffer.
+      const bufferedBefore = res.writableLength;
+      const accepted: boolean = Reflect.apply(write, res, [chunk, ...args]);
+      if (typeof chunk === 'string' && chunk.startsWith('event: '+FEED_STREAM_EVENTS.batch+'\n')) {
+        if (blocked) writesWhileBlocked++;
+        batchWrites++;
+        const size = Buffer.byteLength(chunk);
+        const wireBytes = size + size.toString(16).length + 4; // HTTP chunk size and CRLFs
+        // The writable is FIFO. Drop a preceding batch only if all remaining
+        // bytes fit in the payloads queued after it. Excluding framing bytes
+        // from those sizes conservatively includes any partly flushed batch.
+        while (pendingBatchSizes.length && pendingPayloadBytes - pendingBatchSizes[0] >= bufferedBefore) {
+          pendingPayloadBytes -= pendingBatchSizes.shift()!;
+        }
+        pendingBatchSizes.push(size);
+        pendingPayloadBytes += size;
+        peakPendingBatches = Math.max(peakPendingBatches, pendingBatchSizes.length);
+        largestBatchBytes = Math.max(largestBatchBytes, wireBytes);
+        peakBufferedBytes = Math.max(peakBufferedBytes, res.writableLength);
       }
-      // The stream writes a complete UTF-8 frame without a completion callback.
-      expect(args).toHaveLength(0);
-      const size = Buffer.byteLength(chunk);
-      pending++;
-      pendingBytes += size;
-      peakPending = Math.max(peakPending, pending);
-      peakPendingBytes = Math.max(peakPendingBytes, pendingBytes);
-      return write(chunk, () => {
-        pending--;
-        pendingBytes -= size;
-      });
+      if (!accepted) blocked = true;
+      return accepted;
     }) as typeof res.write;
     app(req, res);
   });
@@ -221,10 +233,13 @@ it('applies 1,000 committed changes within one second over loopback',async () =>
     if (!address || typeof address==='string') throw new Error('Expected TCP listener');
     const origin = 'http://127.0.0.1:'+address.port;
     await budget('Loopback SSE replay',1000,() => replay((path,init)=>fetch(origin+path,init)));
-    expect(peakPending).toBeGreaterThan(0);
-    expect(peakPending).toBeLessThanOrEqual(2);
+    expect(batchWrites).toBeGreaterThan(0);
+    expect(writesWhileBlocked).toBe(0);
+    expect(peakPendingBatches).toBeLessThanOrEqual(2);
+    expect(peakBufferedBytes).toBeGreaterThan(0);
+    expect(peakBufferedBytes).toBeLessThanOrEqual(2 * largestBatchBytes);
   } finally {
-    if (server.listening) console.info(`Loopback SSE buffering peaks: ${peakPending} pending batches, ${peakPendingBytes} pending bytes per connection`);
+    if (server.listening) console.info(`Loopback SSE per connection: ${peakPendingBatches} peak pending batches, ${peakBufferedBytes} peak buffered bytes, ${largestBatchBytes} bytes in the largest batch`);
     server.closeAllConnections();
     server.close();
   }

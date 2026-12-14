@@ -13,6 +13,7 @@ import { publishSharedRecords } from '../../../src/services/work-view/shared-rec
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 import { workFeedAssetId, workFeedEntryId } from '../../../src/services/work-view/shared-records.mjs';
 import type { FeedAsset, FeedEntry } from '../../../src/shared/work-feed.js';
+import * as saved from '../../fixtures/work-feed-evidence.js';
 import { createGate } from '../../../services/viewer-host/src/gate.js';
 import { signToken } from '../../../services/viewer-host/src/token.js';
 import {
@@ -145,7 +146,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     }});
     hosted = bridge;
     const gate = createGate({secret, ownerUserId:owner, publicOrigin:bridge.url.origin, upstreamOrigin:origin,
-      signInUrl:bridge.url.origin+'/login', posthogFetch:(async () => new Response('{}')) as typeof fetch});
+      signInUrl:bridge.url.origin+'/login', posthogFetch:(async (_input: Parameters<typeof fetch>[0]) => new Response('{}')) as typeof fetch});
     const views: Array<{page: DevToolsPage; width: number; name: string}> = [];
     const localUrl = origin + '/', hostedUrl = bridge.url.origin + '/';
     for (const [name, width] of [['desktop', 1366], ['mobile', 390]] as const) {
@@ -154,6 +155,10 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       const page = await connectToPage(browser, 'about:blank');
       pages.push(page);
       await page.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor:1, mobile: name === 'mobile'});
+      if (name === 'mobile') {
+        await page.send('Emulation.setTouchEmulationEnabled', {enabled:true, maxTouchPoints:5});
+        expect(await page.evaluate("matchMedia('(pointer: coarse)').matches")).toBe(true);
+      }
       const link = signToken(secret, {sub:owner, aud:'link', exp:Math.floor(Date.now()/1000) + width});
       for (const url of name === 'mobile' ? [localUrl, hostedUrl] : [hostedUrl, localUrl]) {
         const entryUrl = url === hostedUrl ? bridge.url.origin + '/auth?t=' + link : url;
@@ -192,10 +197,28 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       expect(await page.evaluate("Array.from(document.querySelectorAll('.wf-row strong'), el => el.textContent)")).toEqual([routine.headline]);
       expect(await page.evaluate("getComputedStyle(document.querySelector('main h1')).fontFamily")).toContain('Geist');
       await page.evaluate('document.fonts.ready.then(() => true)');
-      expect(pageFitsTheWindow(await page.evaluate(PAGE_WIDTHS), width)).toMatchObject(FITS_THE_WINDOW);
+      expect(pageFitsTheWindow(await page.evaluate(PAGE_WIDTHS), width, {touch:name === 'mobile'})).toMatchObject(FITS_THE_WINDOW);
       expect(await page.evaluate("Boolean(document.querySelector('.wf-source-aside').getClientRects().length)")).toBe(name === 'desktop');
+      if (name === 'desktop') {
+        expect(await page.evaluate(`document.querySelector('[data-slot=app-bar]').getBoundingClientRect().right
+          <= document.querySelector('main').getBoundingClientRect().left`)).toBe(true);
+        expect(await page.evaluate(`document.querySelector('.wf-feature').getBoundingClientRect().right
+          <= document.querySelector('.wf-source-aside').getBoundingClientRect().left`)).toBe(true);
+      } else {
+        const bottomGap = await page.evaluate("innerHeight - document.querySelector('[data-slot=bottom-bar]').getBoundingClientRect().bottom");
+        expect(Math.abs(bottomGap)).toBeLessThanOrEqual(1);
+      }
       await capture(page, name + '-ref-3-attention');
     }
+    upstreamLive = false;
+    signalListeners.forEach(listener => listener());
+    for (const {page} of views) {
+      await shows(page, '.wf-heading [role=status]', 'disconnected');
+      await shows(page, '.wf-feature', decision.headline);
+      await shows(page, '.wf-row', routine.headline);
+    }
+    upstreamLive = true;
+    signalListeners.forEach(listener => listener());
     expect(reads).toHaveLength(emptyReads);
     const [desktop, phone] = pages;
     const tabs = '[aria-label="Feed perspectives"] a';
@@ -210,7 +233,7 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     await clickText(desktop, tabs, 'Custom');
     await shows(desktop, 'main', 'No ongoing instructions yet.');
     await clickText(desktop, tabs, 'For you');
-    for (const {page,name} of views) {
+    for (const {page,name,width} of views) {
       await clickText(page,'.wf-feature a','Review update');
       await shows(page,'blockquote',originalAsk);
       await shows(page,'dt','Approval requested from');
@@ -218,6 +241,11 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await clickText(page,'#sources a','Observation');
       await shows(page,'.wf-evidence-content',observationTitle);
       await page.evaluate('window.scrollTo(0,0)');
+      expect(pageFitsTheWindow(await page.evaluate(PAGE_WIDTHS), width, {touch:name === 'mobile'})).toMatchObject(FITS_THE_WINDOW);
+      const bounds = await page.evaluate(`['.wf-detail', '.wf-rail'].map(selector =>
+        document.querySelector(selector).getBoundingClientRect().toJSON())`);
+      if (name === 'desktop') expect(bounds[0].right).toBeLessThanOrEqual(bounds[1].left);
+      else expect(bounds[0].bottom).toBeLessThanOrEqual(bounds[1].top);
       await capture(page,name + '-ref-4-entry');
     }
     expect(providerCalls).toBe(0);
@@ -254,6 +282,13 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     await phone.evaluate("document.querySelector('.wf-row').click()");
     await shows(phone,'h1',workbook.title);
     await shows(phone,'main','No saved updates mention this asset.');
+    await clickText(phone,'#sources a','Observation');
+    await shows(phone,'.wf-evidence-content',observationTitle);
+    await capture(phone, 'mobile-library-evidence');
+    await clickText(phone,'.wf-back','Library');
+    await shows(phone,'.wf-row',workbook.title);
+    expect(await phone.evaluate("document.querySelectorAll('.wf-row').length")).toBe(1);
+    await phone.evaluate("document.querySelector('.wf-row').click()");
     await clickText(phone,'#sources a','Observation');
     await shows(phone,'.wf-evidence-content',observationTitle);
     expect(providerCalls).toBe(0);
@@ -318,3 +353,84 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     rmSync(dir, {recursive:true, force:true});
   }
 }, 90_000);
+
+browserTest('opens every saved evidence kind directly from a packed entry and a Library item', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'saved-feed-sources-'));
+  const databasePath = join(dir, 'memory.sqlite');
+  const store = new SessionStore(databasePath);
+  const {report, asset, appendix, records} = saved.linkedEvidenceFixture();
+  saved.evidenceRows(store.db);
+  publishSharedRecords(store.db, {deviceId:saved.writer, project:saved.project, validateValue:isSharedProjectionValue, updates:records});
+
+  let providerCalls = 0;
+  const humanCopy = new HumanCopyWorker({quietMs:0, provider:async () => {
+    providerCalls++;
+    return {title:'Report', summary:'Ready for review.', next:'', workstreams:[]};
+  }});
+  const routes = new WorkViewRoutes({
+    databasePath, reviewPath:join(dir,'review.json'), setupStatePath:join(dir,'setup.json'), ledgerDir:null,
+    humanCopy, autoRefresh:null, focusShares:null, workFeed:{
+      db:store.db, principal:() => ({deviceId:saved.writer, readerId:saved.owner, workspaceAccount:saved.owner}),
+      sharedWritesEnabled:() => true, notifySeen() {},
+    },
+  });
+  const app = express();
+  const workReads: string[] = [];
+  app.use((req, _res, next) => {
+    if (req.path.startsWith('/api/work-view')) workReads.push(req.originalUrl);
+    next();
+  });
+  const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
+  new ViewerRoutes(null!, null!, null!, undefined, '', resolve(bundle, '../..')).setupRoutes(app);
+  routes.setupRoutes(app);
+  let server: ReturnType<typeof app.listen> | undefined;
+  let chrome: OwnedChrome | undefined;
+  let page: DevToolsPage | undefined;
+  try {
+    server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+    chrome = launchChrome('about:blank', {remoteDebugging:true});
+    page = await connectToPage(chrome, 'about:blank');
+    for (const [view, param, id, title, collection] of [
+      ['feed', 'entry', report.id, report.headline, 'entries'],
+      ['library', 'asset', asset.id, asset.title, 'assets'],
+    ]) {
+      await page.send('Page.navigate', {url:origin + '/?view=' + view + '&' + param + '=' + id});
+      await shows(page, 'h1', title);
+      for (const [index,[label,expected]] of saved.reportSources.entries()) {
+        const row = '#source-' + (index + 1);
+        await clickText(page, row + ' a', label);
+        if (label === 'Deliverable') {
+          await clickText(page, row + ' a', 'Open deliverable in Library');
+          await shows(page, 'h1', expected);
+          expect(await page.evaluate("new URL(location.href).searchParams.get('asset')")).toBe(appendix.id);
+        } else {
+          const details = row + ' .wf-evidence-content details';
+          await waitFor(page, 'Boolean(document.querySelector(' + JSON.stringify(details) + '))');
+          if (!await page.evaluate('document.querySelector(' + JSON.stringify(details) + ').open')) {
+            await clickText(page, details + ' summary', 'Recorded fields');
+          }
+          await shows(page, details + '[open] pre', expected);
+          expect(workReads.filter(url => url === base + collection + '/' + id + '/sources/' + index + '?revision=1')).toHaveLength(1);
+        }
+      }
+    }
+    expect(workReads.every(url => url.startsWith(base) || url === '/api/work-view/session')).toBe(true);
+    expect(store.db.query('SELECT count(*) AS n FROM work_feed_spent_causes').get()).toEqual({n:0});
+    expect(humanCopy.status()).toMatchObject({queued:0, generating:0});
+    expect(providerCalls).toBe(0);
+    humanCopy.observe({humanRequests:[{id:'control',original:{text:'Prepare report'}}]});
+    expect(providerCalls).toBe(1);
+  } finally {
+    page?.close();
+    await chrome?.close();
+    routes.close();
+    if (server?.listening) {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server!.close(() => resolve()));
+    }
+    store.close();
+    rmSync(dir, {recursive:true, force:true});
+  }
+}, 45_000);

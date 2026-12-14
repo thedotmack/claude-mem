@@ -290,12 +290,23 @@ jobs:
       - name: Protocol v2 and packaged Feed delivery against PostgreSQL
         env:
           CMEM_TEST_WORK_VIEW_BUNDLE: ${{ runner.temp }}/matrix-package/package/plugin/ui/work-view
+          CMEM_FEED_TRACE_FILE: ${{ runner.temp }}/matrix-package/evidence/feed-push.json
         run: |
           packed="$RUNNER_TEMP/matrix-package"
-          mkdir -p "$packed"
+          mkdir -p "$packed/evidence"
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$packed")
+          (cd "$packed" && sha256sum "$archive" > evidence/package.sha256)
+          git rev-parse HEAD > "$packed/evidence/checkout.txt"
           tar -xzf "$packed/$archive" -C "$packed" package/plugin/ui/work-view
           bun scripts/sync-matrix-e2e.ts
+          test -s "$CMEM_FEED_TRACE_FILE"
+
+      - name: Save the packaged Feed delivery trace
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: packaged-feed-delivery
+          path: ${{ runner.temp }}/matrix-package/evidence/
+          if-no-files-found: error
 
   # bm25 keyword ranking needs pg_textsearch (and search by meaning needs
   # pgvector), which the postgres:16 service above lacks; there these tests

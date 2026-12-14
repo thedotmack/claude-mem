@@ -31,6 +31,8 @@ import { SyncClient } from '../src/services/sync/SyncClient.js';
 import { emitRemapProject } from '../src/services/sync/remap-outbox.js';
 import { openMatrixViewer, runViewerBrowsers, type MatrixViewer } from './sync-matrix-viewer.js';
 import { FEED_STREAM_EVENTS, type FeedStreamBatch } from '../src/shared/work-feed-stream.js';
+import type { FeedAsset } from '../src/shared/work-feed.js';
+import { capturedAssetId, unmentionedLibraryWrite, unmentionedTitle } from '../tests/fixtures/unmentioned-library-write.js';
 import { WorkFeedReader } from '../src/services/work-view/feed-reader.js';
 import { isSharedProjectionValue } from '../src/services/work-view/shared-projection.mjs';
 import { publishSharedRecords } from '../src/services/work-view/shared-record-store.mjs';
@@ -396,7 +398,7 @@ function guardedFetch(gate: NetworkGate): typeof fetch {
   }) as typeof fetch;
 }
 
-function createClient(device: Device, wsEnabled: boolean): SyncClient {
+function createClient(device: Omit<Device, 'client'>, wsEnabled: boolean): SyncClient {
   return new SyncClient(device.apply, {
     hubUrl,
     token: TOKEN,
@@ -453,9 +455,9 @@ function openDevice(
   });
   const apply = new SyncApply(store.db, { deviceId: DEVICE_IDS[name] });
   const feedConfig = feedWorkerConfig({VIEWER_OWNER_USER_ID:name === 'c' ? USER_ID : undefined});
-  const device = { name, deviceId: DEVICE_IDS[name], dir, dbPath, store, cloudSync, apply, client: null!, gate,
-    feedConfig, upstreamChanges:new EventTarget() } satisfies Device;
-  device.client = createClient(device, options.wsEnabled ?? true);
+  const replica = { name, deviceId: DEVICE_IDS[name], dir, dbPath, store, cloudSync, apply, gate,
+    feedConfig, upstreamChanges:new EventTarget() };
+  const device: Device = {...replica, client: createClient(replica, options.wsEnabled ?? true)};
   cloudSync.setHeadSeqListener(head => device.client.onHeadSeq(head));
   cloudSync.setSyncModeListener(mode => device.client.onSyncModeHint(mode));
   if (options.start !== false) device.client.start();
@@ -599,7 +601,8 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
   local.shared.saveFile(`progress/${groupId}.json`, progressEntry(60, 'Shared progress across devices.'));
   local.shared.saveFile('story.json', { narrative: 'Deliver a consistent viewer.', preferences: [{ preference: 'Show remaining work clearly.', kind: 'directive', supportCount: 2, quotes: [] }] });
   a.store.appendWorkStateEntry({ project: 'matrix-view', listName: 'my-focus', fields: focusAreaRowFields({
-    focusAreaId: 'matrix-focus', name: 'Viewer reliability', goal: 'Keep devices consistent', status: 'kept', source: 'owner', decidedBy: 'owner' }) });
+    focusAreaId: 'matrix-focus', name: 'Viewer reliability', goal: 'Keep devices consistent', status: 'kept', source: 'owner',
+    decidedBy: 'owner', priorityRank: null, ownerRank: null, mergedInto: null, evidence: null }) });
   a.store.appendWorkStateEntry({ project: 'matrix-view', listName: 'my-focus', fields: placementRowFields({
     anchorConversationKey: anchor, focusAreaId: 'matrix-focus', placedBy: 'owner' }) });
   await local.shared.reconcile();
@@ -751,6 +754,7 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
     const pairs = [[local, pages.local], [hosted, pages.hosted]] as const;
     const requests = pairs.map(() => [] as URL[]);
     const frames = pairs.map(() => [] as Array<{cursor:string; key:string; revision:string; body:string}>);
+    const assets = pairs.map(() => [] as Array<{cursor:string; key:string; value:FeedAsset}>);
     const lastCursor = pairs.map(() => '');
     const list = '/api/work-view/feed/entries';
     const events = '/api/work-view/feed/events';
@@ -773,6 +777,7 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
           const packet: FeedStreamBatch = JSON.parse(data);
           for (const record of packet.upserts) {
             if (record.kind === 'feed-entry') frames[i].push({cursor:eventId, key:record.key, revision:record.revision, body:record.value.body});
+            if (record.kind === 'feed-asset') assets[i].push({cursor:eventId, key:record.key, value:record.value});
           }
         },
       });
@@ -864,7 +869,9 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
       replica: [a.gate.pullRequests,c.gate.pullRequests],
     });
     const beforeIdle = counts();
+    const idleStart = performance.now();
     await Bun.sleep(61_000);
+    const idleMs = Math.round(performance.now() - idleStart);
     const afterIdle = counts();
     check(JSON.stringify(beforeIdle) === JSON.stringify(afterIdle), 'zero idle browser work reads, Feed requests or replica pulls over two poll periods',
       {beforeIdle,afterIdle});
@@ -880,8 +887,62 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
       const denied = await viewer.request('/api/work-view/feed/entries/'+id);
       check(denied.status===404 && !(await denied.text()).includes('report passed inspection'), 'revoked detail withholds content');
     }
-    console.log('  FEED_PUSH_TRACE', JSON.stringify({beforeIdle,afterIdle,idleMs:61000,
-      frames,resumeFrom, paths:requests.map(urls => urls.map(url => url.pathname))}));
+    // This session and its prompt are already present on both replicas. A later
+    // file write can enter Library even when it is absent from every Feed entry.
+    const libraryList = '/api/work-view/feed/assets';
+    const beforeAsset: number[] = [];
+    for (const [i, [viewer, page]] of pairs.entries()) {
+      const start = requests[i].length;
+      await page.send('Page.navigate', {url:viewer.entryUrl+'?view=library&wfProject=matrix-view'});
+      await browserWait(page, 'location.search.includes("view=library") && !!document.querySelector(".wf-heading [data-live=true]")',
+        'installed Library subscribed before the producer registered the file');
+      const bootstrap = pageReads(requests[i].slice(start));
+      check(bootstrap.length === 1 && bootstrap[0].pathname === libraryList
+        && !await page.evaluate('document.body.innerText.includes('+JSON.stringify(unmentionedTitle)+')'),
+        'Library bootstrapped once with the new file absent');
+      beforeAsset.push(requests[i].length);
+    }
+    check((await hosted.request('/api/spool/nudge', {})).status === 403,
+      'hosted gate refuses the producer spool nudge');
+    const beforeAssetPulls = c.gate.pullRequests;
+    local.startLibraryCollector();
+    const output = await unmentionedLibraryWrite(a.dir, sessions[0].content, 'Matrix main request', a.deviceId, local.origin);
+    await waitFor(() => !!capturedAssetId(a.store,output.digest), 'worker registered the failed conversion from the Stop collector');
+    const assetId = capturedAssetId(a.store,output.digest)!;
+    const assetRow = 'document.querySelector(' + JSON.stringify('.wf-row[href*="asset='+assetId+'"]') + ')';
+    await waitFor(() => sidecar.bodies.some(body => {
+      const fields = body.payload?.fields as Record<string,unknown> | undefined;
+      if (body.kind !== 'work_state' || body.origin_device_id !== a.deviceId || fields?.kind !== 'feed-asset'
+          || fields.key !== assetId || typeof fields.payload !== 'string') return false;
+      const asset = JSON.parse(fields.payload);
+      return asset.contentHash === output.digest && asset.captureSignal === 'write' && asset.failureReason === output.reason;
+    }), 'the PostgreSQL hub projected the failed Library version from the origin');
+    for (const [i, [, page]] of pairs.entries()) {
+      await browserWait(page, assetRow + '?.innerText.includes(' + JSON.stringify(output.title) + ') && '
+        + assetRow + '?.innerText.includes("Conversion failed")', 'installed Library rendered the failed write');
+      await waitFor(() => assets[i].some(({cursor,key,value}) => cursor && key === assetId && value.id === key
+        && value.title === output.title && value.contentHash === output.digest && value.version === output.digest
+        && value.captureSignal === 'write' && value.availability === 'failed' && value.failureReason === output.reason),
+        'Chrome received the asset identity, file hash, title and failure reason in an SSE batch');
+      check(requests[i].length === beforeAsset[i], 'the pushed Library update triggered zero browser work reads');
+      await page.evaluate(assetRow+'.click()');
+      await browserWait(page, 'document.querySelector(".wf-detail")?.innerText.includes('+JSON.stringify(output.reason)+')'
+        +' && document.querySelector(".wf-detail")?.innerText.includes("No saved updates mention this asset.")',
+        'the installed asset detail showed the converter failure and no Feed mentions');
+    }
+    check(c.gate.pullRequests === beforeAssetPulls, 'hosted replica applied the ordinary Library registration without a changes read');
+    const trace = {
+      beforeIdle, afterIdle, idleMs,
+      replicas: pairs.map(([viewer], i) => ({
+        device: viewer.device.deviceId,
+        cursor: (i === 0 ? a : c).apply.getCursor(),
+        frames: frames[i], assets: assets[i], resumeFrom: resumeFrom[i],
+        reconnectHeaders: viewer.feedReads.flatMap(read => read.after ? [read.after] : []),
+        paths: requests[i].map(url => url.pathname),
+      })),
+    };
+    console.log('  FEED_PUSH_TRACE', JSON.stringify(trace));
+    if (process.env.CMEM_FEED_TRACE_FILE) writeJsonFileAtomic(process.env.CMEM_FEED_TRACE_FILE, trace);
   });
 
   console.log('\nScenario: selected historical recovery and conditional conflict repair');

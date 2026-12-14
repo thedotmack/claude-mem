@@ -10,28 +10,20 @@ import { randomUUID } from 'node:crypto';
 import { inspectionDigest, requestTextHash } from '../../../../src/services/work-view/delivery-criteria.js';
 import { deliveryReviewCard } from '../../../../src/services/work-view/delivery-review-card.js';
 import { prepareReviewStackWrite } from '../../../../src/services/work-view/review-stack.js';
-import type { FeedAsset, FeedEntry, FeedEvidenceRef } from '../../../../src/shared/work-feed.js';
+import type { FeedAsset } from '../../../../src/shared/work-feed.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 import { publishSharedRecords } from '../../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../../src/services/work-view/shared-projection.mjs';
-import { workFeedAssetId, workFeedDefinitionId, workFeedEntryId } from '../../../../src/services/work-view/shared-records.mjs';
+import { workFeedAssetId, workFeedDefinitionId } from '../../../../src/services/work-view/shared-records.mjs';
+
+import {
+  entry, evidenceRows, groupId, linkedEvidenceFixture, observation, owner, project, prompt, putEntry,
+  reportSources, rule, scopes, session, writer,
+} from '../../../fixtures/work-feed-evidence.js';
 
 const base = '/api/work-view/feed';
-const writer = 'device-a';
-const project = 'work';
-const owner = 'owner-a';
-const scopes = {projectIds:[project],agentIds:['codex'],personIds:[],focusIds:[],instructionIds:[]};
-const prompt = {kind:'prompt',device:writer,row:'7'} as const;
-const observation = {kind:'observation',device:writer,row:'8'} as const;
-const summary = {kind:'summary',device:writer,row:'9'} as const;
-const work = {kind:'work-state',device:writer,row:'10'} as const;
-const groupId = 'g_0123456789ab';
-const progress = {kind:'progress',key:groupId,revision:'1'} as const;
-const rule = {kind:'rule',device:writer,row:'11',key:'own_0123456789ab',revision:'1'} as const;
-const session = {kind:'session',conversation:JSON.stringify(['conversation','codex','abc'])} as const;
-
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const close of cleanups.splice(0).reverse()) close(); });
 
@@ -108,29 +100,6 @@ function worker(deviceId = writer, humanCopy: HumanCopyWorker | null = null) {
     exclude:(pattern:string) => {excludedProjects=pattern;}, writers:(on:boolean) => {sharedWrites=on;}};
 }
 
-function evidenceRows(db:Database,offset=0) {
-  const origin = offset ? writer : null;
-  const atOrigin = (id:number) => offset ? String(id) : null;
-  db.query(`INSERT INTO sdk_sessions(id,platform_source,content_session_id,memory_session_id,project,cwd,user_prompt,started_at,started_at_epoch)
-    VALUES(?,'codex','abc','mem','work','/home/me/work','Prepare report','now',1)`).run(1+offset);
-  db.query(`INSERT INTO user_prompts(id,session_db_id,content_session_id,prompt_number,prompt_text,created_at,created_at_epoch,origin_device_id,origin_local_id)
-    VALUES(?,?,'abc',1,'Prepare report','now',2,?,?)`).run(7+offset,1+offset,origin,atOrigin(7));
-  db.query(`INSERT INTO observations(id,memory_session_id,project,type,title,prompt_number,created_at,created_at_epoch,origin_device_id,origin_local_id)
-    VALUES(?,'mem','work','feature','A result',1,'now',3,?,?)`).run(8+offset,origin,atOrigin(8));
-  db.query(`INSERT INTO session_summaries(id,memory_session_id,project,request,completed,prompt_number,created_at,created_at_epoch,origin_device_id,origin_local_id)
-    VALUES(?,'mem','work','Prepare report','Wrote a report',1,'now',4,?,?)`).run(9+offset,origin,atOrigin(9));
-  const insert = db.query(`INSERT INTO work_state_entries(id,project,list_name,fields,created_at,created_at_epoch,origin_device_id,origin_local_id)
-    VALUES(?,'work',?,?,'now',5,?,?)`);
-  insert.run(10+offset,'tasks',JSON.stringify({task:'Review report'}),origin,atOrigin(10));
-  insert.run(11+offset,'my-rules',JSON.stringify({task:'Rule: '+rule.key,rule_id:rule.key,then:'Verify sources'}),origin,atOrigin(11));
-}
-
-const entry = (cause:string,patch:Partial<FeedEntry> = {}): FeedEntry => ({
-  id:workFeedEntryId(writer,cause,patch.purpose ?? 'general'),originDeviceId:writer,cause,purpose:'general',createdAt:10,
-  headline:'Report ready',body:'The requested report is ready.',request:prompt,evidence:[observation],assetIds:[],scopes,...patch,
-});
-const putEntry = (e:FeedEntry) => ({kind:'feed-entry',key:e.id,value:e});
-
 describe('cold feed HTTP reads',() => {
   it('opens a saved entry, asset and their evidence on the origin and a replica with zero provider calls',async () => {
     let providerCalls = 0;
@@ -142,42 +111,33 @@ describe('cold feed HTTP reads',() => {
     const remoteCopy = new HumanCopyWorker({provider, quietMs: 0});
     const local = worker(writer, localCopy), remote = worker('device-b', remoteCopy);
     evidenceRows(local.db); evidenceRows(remote.db,100);
-    const assetId = workFeedAssetId(writer,'written','slot','1');
-    const refs:FeedEvidenceRef[] = [prompt,observation,summary,session,work,rule,{kind:'group',key:groupId,revision:'1'},
-      progress,{...progress,facet:'milestone',index:0},{...progress,facet:'outcome'}];
-    const e = entry('report',{evidence:refs,assetIds:[assetId]});
-    local.publish([
-      {kind:'group',key:groupId,value:{group:{title:'Report',anchor:session.conversation},members:[session.conversation]}},
-      {kind:'progress',key:groupId,value:{groupId,state:'shipped',percent:100,summary:'Reviewed',
-        milestones:[{text:'Review complete'}],outcome:{landed:{text:'Report is ready'}}}},
-      {kind:'feed-asset',key:assetId,value:{id:assetId,originDeviceId:writer,sourceEventId:'written',outputSlot:'slot',version:'1',
-        title:'Final report',assetType:'pdf',eventAt:9,availability:'origin-only',provenance:[observation],inspectionRefs:[],scopes}},
-      putEntry(e),
-    ]);
+    const {report, asset, appendix, records} = linkedEvidenceFixture();
+    local.publish(records);
     // The same authored batch is delivered on the receiving device in different SQLite rows.
     for (const row of local.db.query<{id:number;list_name:string;fields:string},[]>('SELECT * FROM work_state_entries WHERE id>11 ORDER BY id').all()) {
       remote.db.query(`INSERT INTO work_state_entries(project,list_name,fields,created_at,created_at_epoch,origin_device_id,origin_local_id)
         VALUES('work',?,?,'now',10,?,?)`).run(row.list_name,row.fields,writer,String(row.id));
     }
-    const expected = ['Prepare report','A result','Wrote a report','Prepare report','Review report','Verify sources','Report','Reviewed',
-      'Review complete','Report is ready','Final report'];
     for (const w of [local,remote]) {
-      const {status,data} = await w.request(base+'/entries/'+e.id);
-      expect(status).toBe(200); expect(data.sources).toHaveLength(expected.length);
-      for (const [index,s] of data.sources.entries()) {
-        const result = await w.request(s.href);
-        expect(result.status).toBe(200);
-        expect(JSON.stringify(result.data.value)).toContain(expected[index]);
+      for (const path of ['/entries/'+report.id, '/assets/'+asset.id]) {
+        const {status,data} = await w.request(base+path);
+        expect(status).toBe(200);
+        expect(data.sources).toHaveLength(reportSources.length);
+        for (const [index,source] of data.sources.entries()) {
+          const result = await w.request(source.href);
+          expect(result.status).toBe(200);
+          expect(result.data.ref).toEqual(report.evidence[index] ?? {kind:'asset', key:appendix.id});
+          expect(JSON.stringify(result.data.value)).toContain(reportSources[index][1]);
+        }
       }
-      const asset = await w.request(base+'/assets/'+assetId);
-      expect(asset.data.record.value.title).toBe('Final report');
-      expect((await w.request(asset.data.sources[0].href)).data.value.title).toBe('A result');
       expect(w.snapshot).not.toHaveBeenCalled();
       expect(w.db.query('SELECT count(*) AS n FROM work_feed_spent_causes').get()).toEqual({n:0});
     }
     local.db.query("INSERT INTO work_state_entries(project,list_name,fields,created_at,created_at_epoch) VALUES('work','my-rules',?,'now',100)")
       .run(JSON.stringify({rule_id:rule.key,then:'Replace the rule'}));
-    expect((await local.request(base+'/entries/'+e.id)).status).toBe(404);
+    for (const path of ['/entries/'+report.id, '/assets/'+asset.id]) {
+      expect((await local.request(base+path)).status).toBe(404);
+    }
     expect(providerCalls).toBe(0);
     for (const copy of [localCopy, remoteCopy]) {
       expect(copy.status()).toMatchObject({queued: 0, generating: 0});

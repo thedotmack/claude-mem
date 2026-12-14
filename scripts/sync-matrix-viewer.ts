@@ -7,6 +7,10 @@ import type { CloudSync } from '../src/services/sync/CloudSync.js';
 import type { SyncClient } from '../src/services/sync/SyncClient.js';
 import { ViewerSyncService } from '../src/services/sync/ViewerSyncService.js';
 import { WorkViewRoutes } from '../src/services/worker/http/routes/WorkViewRoutes.js';
+import { ViewerRoutes } from '../src/services/worker/http/routes/ViewerRoutes.js';
+import { HookSpoolDrainer } from '../src/services/worker/hook-spool-drain.js';
+import { setIngestContext } from '../src/services/worker/http/shared.js';
+import { libraryWriteSpool, libraryIngestContext } from '../tests/fixtures/unmentioned-library-write.js';
 import { WorkStateRoutes } from '../src/services/worker/http/routes/WorkStateRoutes.js';
 import type { feedWorkerConfig } from '../src/services/work-view/feed-worker-config.js';
 import { LiveFeedOrigin } from '../src/services/work-view/live-feed-origin.js';
@@ -130,25 +134,22 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     liveFeed: device.feedConfig.canAuthor ? new LiveFeedOrigin(device.store.db, principal, () => device.cloudSync.notify()) : undefined };
   if (!hosted) new WorkStateRoutes(manager as ConstructorParameters<typeof WorkStateRoutes>[0],
     join(device.dir, 'work-state-write-guard.json')).setupRoutes(app);
-  const sessions = { getActiveSessionCount: () => 0 };
+  const drainer = new HookSpoolDrainer(libraryWriteSpool(device.dir));
+  if (!hosted) app.post('/api/spool/nudge', (_req, res) => { void drainer.requestDrain(); res.sendStatus(202); });
+  const sessions = { getActiveSessionCount: () => 0, getTotalQueueDepth: () => 0 };
   new DataRoutes(new PaginationHelper(manager as any), manager as any, sessions as any, broadcaster, {} as any, Date.now()).setupRoutes(app);
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/api/sync/status', async (_req, res) => res.json(await sync.statusWithProbe()));
-  app.get('/stream', (_req, res) => {
-    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-    broadcaster.addClient(res);
-    broadcaster.broadcast({ type: 'initial_load', ...device.store.getProjectCatalog() });
-    broadcaster.broadcast({ type: 'processing_status', isProcessing: false, queueDepth: 0 });
-  });
   let workBundle = '', classicBundle = '', workStyles = '';
   app.get('/matrix-overview', (_req, res) => res.type('html').send('<!doctype html><link rel="stylesheet" href="/matrix-work.css"><div id="root"></div><script src="/matrix-work.js"></script>'));
-  app.get('/', (_req, res) => res.sendFile(resolve(workViewBundle, 'index.html')));
   app.get('/matrix-work.js', (_req, res) => res.type('js').send(workBundle));
   app.get('/matrix-work.css', (_req, res) => res.type('css').send(workStyles));
   app.get('/viewer', (_req, res) => res.type('html').send(readViewerTemplateHtml()));
   app.get('/viewer-bundle.js', (_req, res) => res.type('js').send(classicBundle));
-  app.use('/work-view', express.static(workViewBundle, { index: false }));
-  app.use(express.static(MATRIX_WORK_ASSETS, { index: false }));
+  // The packaged Feed opens through the same root and static file handlers as an installed worker.
+  new ViewerRoutes(broadcaster, manager as ConstructorParameters<typeof ViewerRoutes>[1],
+    sessions as ConstructorParameters<typeof ViewerRoutes>[2], () => sync.getSnapshot(), '',
+    resolve(workViewBundle, '../..')).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const upstream = `http://127.0.0.1:${(server.address() as any).port}`;
@@ -159,7 +160,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     gateOrigin = `http://127.0.0.1:${gateServer.port}`;
   }
   const gate = createGate({ ownerUserId: owner, secret: SECRET, upstreamOrigin: upstream, publicOrigin: gateOrigin,
-    signInUrl: `${upstream}/not-a-real-sign-in`, posthogFetch: (async () => new Response(null, { status: 204 })) as typeof fetch,
+    signInUrl: `${upstream}/not-a-real-sign-in`, posthogFetch: (async (_input: Parameters<typeof fetch>[0]) => new Response(null, { status: 204 })) as typeof fetch,
     env: {}, fetchImpl: ((input: any, init: any) => {
       const url = new URL(String(input));
       if (url.origin !== upstream) throw new Error('viewer gate escaped its owned upstream');
@@ -183,6 +184,11 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { device, shared, routes, sync, feedReads, disconnectFeed:() => { for (const res of feedStreams) res.end(); }, origin: gateOrigin, entryUrl, upstream, cookie, request,
+    startLibraryCollector() {
+      if (!device.feedConfig.canAuthor) throw new Error('Only an origin can collect local writes');
+      setIngestContext(libraryIngestContext(device.store, device.cloudSync, principal));
+      drainer.start();
+    },
     snapshot: async () => { const response = await request('/api/work-view'); if (!response.ok) throw new Error(`viewer read ${response.status}`); return response.json(); },
     notify: async () => { await sync.statusWithProbe(); broadcaster.broadcast({ type: 'data_changed', kinds: ['observation', 'work_state'], projects: [] }); },
     malformedGrant: async () => hosted ? fetch(`${gateOrigin}/auth?t=malformed`, { redirect: 'error' }) : null,
@@ -192,7 +198,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
         import {App} from './src/ui/viewer/App'; localStorage.setItem('claude-mem-welcome-dismissed','true');
         createRoot(document.getElementById('root')).render(<App />);`);
     },
-    async close() { invalidation.close(); routes.close(); sync.close(); shared.close(); gateServer?.stop(true); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); },
+    async close() { drainer.stop(); invalidation.close(); routes.close(); sync.close(); shared.close(); gateServer?.stop(true); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); },
   };
 }
 

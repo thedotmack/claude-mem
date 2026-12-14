@@ -1,7 +1,7 @@
 // The checked-in hub's fan-out and two independent SQLite replicas. Only the
 // HTTP/socket boundary and Postgres log are substituted, so this also runs in
 // CI sandboxes that refuse loopback listeners.
-import { expect, it } from 'bun:test';
+import { expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { EventEmitter } from 'node:events';
 import express, {type Response as ExpressResponse} from 'express';
@@ -27,6 +27,9 @@ import { isSharedProjectionValue } from '../../../src/services/work-view/shared-
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { feedWorkerConfig } from '../../../src/services/work-view/feed-worker-config.js';
 import { WorkStateRoutes } from '../../../src/services/worker/http/routes/WorkStateRoutes.js';
+import { HookSpoolDrainer } from '../../../src/services/worker/hook-spool-drain.js';
+import * as ingest from '../../../src/services/worker/http/shared.js';
+import { capturedAssetId, libraryIngestContext, libraryWriteSpool, unmentionedLibraryWrite } from '../../fixtures/unmentioned-library-write.js';
 import { WorkFeedRoutes } from '../../../src/services/worker/http/routes/WorkFeedRoutes.js';
 import type { FeedStreamBatch } from '../../../src/shared/work-feed-stream.js';
 
@@ -161,6 +164,7 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
   const writerClient = new SyncClient(writerApply,{hubUrl,token,deviceId:origin,userId:owner,
     feedPushEnabled:writerConfig.feedPushEnabled,fetchImpl:hub.fetchImpl,webSocketImpl:hub.Socket,minPullGapMs:0});
   sync.setHeadSeqListener(head => writerClient.onHeadSeq(head));
+  reviewSync.setHeadSeqListener(head => client.onHeadSeq(head));
   const settingsPath = join(dir,'viewer-settings.json');
   let excludedProjects = '';
   const principal = () => ({deviceId:replica,readerId:owner,workspaceAccount:owner,excludedProjects});
@@ -179,7 +183,7 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
       return () => upstream.removeEventListener('change',listener);
     }});
   const watermark = feedWatermark(viewer, feedReplica(viewer, principal()));
-  const streamPath = '/api/work-view/feed/events?collection=entries';
+  const streamPath = '/api/work-view/feed/events?collection=';
   const secret = 'fixture-key'.repeat(4);
   const publicOrigin = 'https://viewer.test';
   const frames: string[] = [];
@@ -187,7 +191,9 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
     fetchImpl:(async (input,init) => {
       const req = new Request(input,init);
       if (req.method === 'POST') return requestApp(app,req);
-      expect(req.url).toBe('http://127.0.0.1:37777' + streamPath);
+      const collection = new URL(req.url).searchParams.get('collection');
+      if (collection !== 'entries' && collection !== 'assets') throw new Error('Unexpected subscription');
+      expect(req.url).toBe('http://127.0.0.1:37777' + streamPath + collection);
       expect(req.headers.get('cookie')).toBeNull();
       const cursor = req.headers.get('last-event-id')!;
       expect(cursor).toBe(watermark);
@@ -200,24 +206,27 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
           write(data:string) { controller.enqueue(new TextEncoder().encode(data)); return true; },
           end() { controller.close(); },
         });
-        stream.open(res as unknown as ExpressResponse, 'entries', cursor, {});
+        stream.open(res as unknown as ExpressResponse, collection, cursor, {});
       }});
       return new Response(body,{headers});
     }) as typeof fetch });
   const cookie = SESSION_COOKIE + '=' + signToken(secret,{sub:owner, aud:'session', exp:Math.floor(Date.now()/1000)+3600});
-  let receiving: Promise<void> | undefined;
-  try {
-    expect((await g(new Request(publicOrigin + streamPath + '&session=other',{headers:{Cookie:cookie}}))).status).toBe(409);
-    const response = await g(new Request(publicOrigin + streamPath + '&session='+owner,{headers:{Cookie:cookie,'Last-Event-ID':watermark}}));
+  const receiving: Promise<void>[] = [];
+  const subscribe = async (collection: 'entries'|'assets', received: string[]) => {
+    const response = await g(new Request(publicOrigin + streamPath + collection + '&session='+owner,{headers:{Cookie:cookie,'Last-Event-ID':watermark}}));
     expect(response.headers.get('content-type')).toBe('text/event-stream');
-    receiving = (async () => {
+    receiving.push((async () => {
       const reader = response.body!.getReader();
       for (;;) {
         const {done,value} = await reader.read();
         if (done) return;
-        frames.push(new TextDecoder().decode(value));
+        received.push(new TextDecoder().decode(value));
       }
-    })();
+    })());
+  };
+  try {
+    expect((await g(new Request(publicOrigin + streamPath + 'entries&session=other',{headers:{Cookie:cookie}}))).status).toBe(409);
+    await subscribe('entries', frames);
     client.start();
     await until(() => client.isRealtimeCaughtUp());
     expect(hub.reads).toEqual(['0']);
@@ -285,13 +294,37 @@ it('pushes saved Feed content from the writer, repairs a skipped frame and rejoi
     expect(hub.writerReads).toEqual(beforeReview);
     expect(viewer.query("SELECT COUNT(*) AS n FROM work_feed_heads WHERE kind='feed-entry' AND writer=?").get(replica)).toEqual({n:0});
 
+    const assetFrames: string[] = [];
+    await subscribe('assets', assetFrames);
+    await until(() => assetFrames.some(frame => frame.startsWith('event: feed-ready')));
+    await until(() => apply.getCursor() === String(hub.log.length) && !client.status().inFlight);
+    const beforeAsset = [...hub.reads];
+    const session = store.createSDKSession('catalog-turn','catalog','Prepare the notes',undefined,'claude');
+    store.saveUserPrompt('catalog-turn',1,'Prepare the notes',session);
+    const context = spyOn(ingest,'requireIngestContext').mockReturnValue(libraryIngestContext(store,sync,writerPrincipal));
+    const drainer = new HookSpoolDrainer(libraryWriteSpool(dir));
+    drainer.start();
+    try {
+      const output = await unmentionedLibraryWrite(dir, 'catalog-turn', 'Prepare the notes', origin);
+      await until(() => assetFrames.some(frame => frame.includes(output.reason)));
+      const assetId = capturedAssetId(store,output.digest);
+      expect(assetId).toBeString();
+      const assetPacket: FeedStreamBatch = JSON.parse(assetFrames.find(frame => frame.includes(output.reason))!
+        .split('\n').find(line => line.startsWith('data:'))!.slice(5));
+      expect(assetPacket.upserts).toContainEqual(expect.objectContaining({kind:'feed-asset',key:assetId,
+        value:expect.objectContaining({id:assetId,title:output.title,contentHash:output.digest,captureSignal:'write',
+          availability:'failed',failureReason:output.reason})}));
+      expect(frames.join('')).not.toContain(assetId!);
+      expect(hub.reads).toEqual(beforeAsset);
+    } finally { drainer.stop(); context.mockRestore(); }
+
     excludedProjects = basename(dir);
     writeFileSync(settingsPath,JSON.stringify({CLAUDE_MEM_EXCLUDED_PROJECTS:excludedProjects}));
     await until(() => frames.some(frame => frame.startsWith('event: feed-reset')));
     expect(new WorkFeedReader(viewer,principal()).get('feed-entry',record.key)).toBeNull();
   } finally {
     stream.close();
-    await receiving;
+    await Promise.all(receiving);
     client.stop();
     writerClient.stop();
     reviewSync.stop();
