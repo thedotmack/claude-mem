@@ -5,6 +5,7 @@
 // process.stderr.write / process.stdout.write / console.* / process.exit.
 // logger.* calls are DIAGNOSTIC and route through hook-io's stderr path.
 import { cmemCapExhaustedAt } from '../../shared/cmem-cap-probe.js';
+import { readProjectModeId } from '../../utils/project-mode-file.js';
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
 import {
   executeWithWorkerFallback,
@@ -740,7 +741,12 @@ export const contextHandler: EventHandler = {
         + (contextRestarted ? '&contextRestarted=true' : '')
       : rulesAreSent ? '&omitSavedRules=true' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
-    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${rulesParam}${noticeBudgetParam}`;
+    // The mode this project picked in .claude-mem.json, read here so a worker on
+    // another computer gets it too. Without one the worker reads `cwd` itself,
+    // which on another computer finds nothing: the global mode, as here.
+    const projectModeId = readProjectModeId(cwd);
+    const projectModeParam = projectModeId ? `&projectMode=${encodeURIComponent(projectModeId)}` : '';
+    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${projectModeParam}${sessionParam}${rulesParam}${noticeBudgetParam}`;
     // The terminal preview is for the person, so only the model's read asks for the note.
     const modelApiPath = wantsCompactionNote
       ? `${apiPath}&compactedSessionId=${encodeURIComponent(input.sessionId)}&compactedSessionPlatformSource=${encodeURIComponent(normalizedPlatformSource!)}`

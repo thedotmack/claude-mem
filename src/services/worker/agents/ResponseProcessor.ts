@@ -55,6 +55,7 @@ import {
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { hasSummaryProgress } from './summary-content.js';
 import type { Database } from 'bun:sqlite';
+import { resolveSessionMode } from '../session/session-mode.js';
 
 type ObservationFileEvidenceMessage = Pick<PendingMessage, 'type' | 'tool_name' | 'tool_input' | 'tool_response'>;
 
@@ -798,7 +799,7 @@ export async function processAgentResponse(
     session.conversationHistory.push({ role: 'assistant', content: text });
   }
 
-  const parsed = parseAgentXml(text, session.contentSessionId);
+  const parsed = parseAgentXml(text, session.contentSessionId, resolveSessionMode(session));
 
   // Provider enum for telemetry, derived once so the invalid-output and
   // success paths stamp the same value.

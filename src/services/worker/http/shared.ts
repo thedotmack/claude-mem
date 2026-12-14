@@ -8,6 +8,8 @@ import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
 import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
 import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
+import { GSTACK_MODE_ID, isGstackCommand, isGstackModeId } from '../../../shared/gstack-detection.js';
+import { ModeManager } from '../../domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -437,6 +439,13 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   if (queuedMessageId === 0) return { ok: true, status: 'skipped', reason: 'duplicate_or_live_buffer_limit' };
   // Enqueued: the hand-off point. Synchronously, before the generator kick.
   handoff.markHandedOff?.();
+  // A session that runs GStack records GStack's decisions, unless its project
+  // picked a mode. Synchronous, so a running generator ends at the boundary
+  // before this very command and the fresh one observes it in GStack mode.
+  // A global mode that already records GStack (gstack, gstack--chill, ...) is kept.
+  if (isGstackCommand(filterToolName, payload.toolInput) && !isGstackModeId(ModeManager.getInstance().getActiveModeId())) {
+    sessionManager.setSessionMode(sessionDbId, GSTACK_MODE_ID, 'gstack');
+  }
 
   await ensureGeneratorRunning?.(sessionDbId, 'observation');
   eventBroadcaster.broadcastObservationQueued(sessionDbId);

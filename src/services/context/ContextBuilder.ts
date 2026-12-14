@@ -744,12 +744,12 @@ export async function generateContextWithStats(
     return (options.reader ?? getContextReadWorker()).render({
       context: input,
       forHuman,
-      mode: ModeManager.getInstance().getActiveMode(),
-      config: options.config ?? loadContextConfig(),
+      mode: options.mode ?? ModeManager.getInstance().getActiveMode(),
+      config: options.config ?? loadContextConfig(options.mode),
     });
   }
 
-  const scope = resolveContextScope(input, options.config);
+  const scope = resolveContextScope(input, options.config ?? (options.mode ? loadContextConfig(options.mode) : undefined));
   const rawDb = initializeDatabase();
   if (!rawDb) {
     const workStateSection = forHuman ? '' : input?.workStateSection ?? '';

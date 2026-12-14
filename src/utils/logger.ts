@@ -52,6 +52,7 @@ export type Component =
   | 'OPENCODE'
   | 'PARSER'
   | 'PROCESS'
+  | 'PROJECT_MODE'
   | 'PROJECT_NAME'
   | 'QUEUE'
   | 'REDACT'

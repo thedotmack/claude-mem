@@ -17,7 +17,6 @@ import {
   splitFramingPrompt,
 } from '../../sdk/prompts.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
-import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
 import type { SelectableProvider } from '../../ui/provider-options.js';
@@ -47,6 +46,7 @@ import {
   isAbortError,
   type WorkerRef
 } from './agents/index.js';
+import { resolveSessionMode } from './session/session-mode.js';
 
 /**
  * Normalized result returned by a concrete provider's `query()`.
@@ -481,7 +481,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // cap both scale with the model's window (#3625).
     session.observerContextWindowTokens = await this.resolveContextWindow(config);
 
-    const mode = ModeManager.getInstance().getActiveMode();
+    const mode = resolveSessionMode(session);
     // Seed the generation with what this session already observed, so a
     // conversation that starts partway through (a recycle, or a resume after a
     // quota pause) continues from the memory rather than from nothing (#3800).

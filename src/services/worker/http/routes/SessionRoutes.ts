@@ -66,6 +66,8 @@ import {
   SELF_HEAL_MAX_ATTEMPTS,
 } from '../../stale-spawn-recovery.js';
 import type { TelegramWrapupFormatterInput } from '../../../integrations/TelegramWrapupNotifier.js';
+import { isValidModeId } from '../../../domain/mode-validation.js';
+import { readProjectModeId } from '../../../../utils/project-mode-file.js';
 
 export const MAX_USER_PROMPT_BYTES = 256 * 1024;
 
@@ -790,6 +792,18 @@ export class SessionRoutes extends BaseRouteHandler {
     return undefined;
   }
 
+  /**
+   * The project's mode for this prompt. A hook that read `.claude-mem.json`
+   * sends `projectMode` (a mode id, or null for none). An older hook sends
+   * nothing, so the worker reads the file from the request's `cwd` itself.
+   */
+  private static projectModeFromBody(body: Record<string, unknown>): string | undefined {
+    const value = body.projectMode;
+    if (typeof value === 'string') return isValidModeId(value) ? value : undefined;
+    if (value === null) return undefined;
+    return readProjectModeId(typeof body.cwd === 'string' ? body.cwd : undefined);
+  }
+
   private static readonly sessionInitByClaudeIdSchema = z.object({
     contentSessionId: z.string().min(1),
     project: z.string().optional(),
@@ -810,6 +824,9 @@ export class SessionRoutes extends BaseRouteHandler {
     // must also be a single token (no whitespace or control characters).
     observerProvider: z.string().min(1).max(200).refine(value => value.trim().length > 0 && !/[\s\x00-\x1f\x7f]/.test(value)).optional().catch(undefined),
     observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
+    // The mode the project picked in .claude-mem.json, read by the hook; null
+    // means the project picked none. Same drop-don't-fail rule.
+    projectMode: z.string().max(128).nullable().optional().catch(undefined),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
@@ -957,6 +974,7 @@ export class SessionRoutes extends BaseRouteHandler {
     const observerClaudeConfigDir = observerUsesSessionAccount(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))
       ? normalizeSessionObserverConfigDir(SessionRoutes.observerClaudeConfigDirFromBody(req.body))
       : undefined;
+    const projectMode = SessionRoutes.projectModeFromBody(req.body);
 
     const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
     const platformSource = this.getPlatformSourceFromRequest(req);
@@ -1269,6 +1287,9 @@ export class SessionRoutes extends BaseRouteHandler {
       // unchanged model keeps the provider that already translates it, a new
       // model carries its own provider or none.
       applyObserverSelection(observerSession, observerModel, observerProvider);
+      // Each prompt re-reads .claude-mem.json, so editing or removing the file
+      // takes effect on the next prompt, at the generator's next boundary.
+      this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
     }
 
     // The row this request saved, by id. A newest-by-timestamp lookup can
@@ -1303,6 +1324,7 @@ export class SessionRoutes extends BaseRouteHandler {
         // Same pair rule as the OpenCode branch: an unchanged model keeps its
         // provider, a new model carries its own provider or none.
         applyObserverSelection(session, observerModel, observerProvider);
+        this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
       }
       logger.debug('HTTP', 'session-init: Skipping SDK agent init for Cursor platform', { sessionDbId, promptNumber });
     }

@@ -1,7 +1,7 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { logSafeToolSummary } from '../../utils/tag-stripping.js';
-import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData } from '../worker-types.js';
+import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData, SessionModeSource } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
 import { getSdkProcessForSession, ensureSdkProcessExit, getParkedSlotWaiterCount } from '../../supervisor/process-registry.js';
 import { getSupervisor } from '../../supervisor/index.js';
@@ -356,6 +356,33 @@ export class SessionManager {
   setObserverClaudeConfigDir(sessionDbId: number, configDir: string | null): void {
     const session = this.sessions.get(sessionDbId);
     if (session) session.observerClaudeConfigDir = configDir;
+  }
+
+  /**
+   * Set the mode one live session observes in. The project's
+   * `.claude-mem.json` always wins: `source: 'project'` with no id clears only
+   * a project mode (the file was removed), and a GStack command switches a
+   * session only when its project picked no mode. A change while a generator
+   * runs ends it at the next message boundary; nothing buffered is lost.
+   * Returns whether the session's mode changed.
+   */
+  setSessionMode(sessionDbId: number, modeId: string | undefined, source: SessionModeSource): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (!session) return false;
+    if (source === 'gstack' && session.modeSource === 'project') return false;
+    if (!modeId && session.modeSource !== source) return false;
+    const previous = session.modeOverride;
+    session.modeOverride = modeId;
+    session.modeSource = modeId ? source : undefined;
+    if (previous === modeId) return false;
+    if (session.generatorPromise) session.modeSwitchPending = true;
+    logger.info('SESSION', 'Session mode changed', {
+      sessionDbId,
+      mode: modeId ?? 'global',
+      previous: previous ?? 'global',
+      source,
+    });
+    return true;
   }
 
   initializeSession(
@@ -1184,16 +1211,22 @@ export class SessionManager {
       // whole life, so a Bash/Edit/Write that arrives later ends it here and
       // the next generator routes it to CLAUDE_MEM_MODEL (#4963).
       const leavesSimpleTier = this.leavesSimpleTier(session, message);
-      if (session.providerSwitchPending || standInLapsed || leavesSimpleTier) {
+      // A changed session mode (project file or GStack) ends the run the same
+      // way, so the next generator starts with the new mode's prompts.
+      const modeSwitch = Boolean(session.modeSwitchPending);
+      if (session.providerSwitchPending || standInLapsed || leavesSimpleTier || modeSwitch) {
         logger.info('SESSION', standInLapsed
           ? 'Primary Claude credential may serve again; ending the quota-fallback run at a message boundary'
           : leavesSimpleTier
             ? 'Ending the simple-tier run at a message boundary for a message it should not serve'
-            : 'Ending generator at a message boundary to switch providers', {
+            : modeSwitch && !session.providerSwitchPending
+              ? 'Ending generator at a message boundary to switch modes'
+              : 'Ending generator at a message boundary to switch providers', {
           sessionDbId,
           currentProvider: session.currentProvider,
           ...(standInLapsed ? { credential: session.claudeAuthOverride } : {}),
           ...(leavesSimpleTier ? { messageType: message.type, toolName: message.tool_name } : {}),
+          ...(modeSwitch ? { mode: session.modeOverride ?? 'global' } : {}),
         });
         session.abortReason = PROVIDER_SWITCH_BOUNDARY_ABORT_REASON;
         session.abortController.abort();

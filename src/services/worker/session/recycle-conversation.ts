@@ -16,12 +16,28 @@
 
 import { randomUUID } from 'crypto';
 import type { ActiveSession } from '../../worker-types.js';
+import type { ModeConfig } from '../../domain/types.js';
+import type { ContextConfig } from '../../context/types.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef } from '../agents/types.js';
 import { generateContext } from '../../context-generator.js';
+import { loadContextConfig } from '../../context/ContextConfigLoader.js';
+import { ModeManager } from '../../domain/ModeManager.js';
+import { resolveSessionMode } from './session-mode.js';
 import { logger } from '../../../utils/logger.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
+
+/**
+ * The briefing reads what this session recorded: in its own mode (the
+ * project's, or GStack's after a switch) and in the global mode it used before.
+ * Without a session mode, the default global briefing.
+ */
+function sessionContextMode(session: ActiveSession): { mode?: ModeConfig; config?: ContextConfig } {
+  if (!session.modeOverride) return {};
+  const mode = resolveSessionMode(session);
+  return { mode, config: loadContextConfig(mode, [ModeManager.getInstance().getActiveMode()]) };
+}
 
 /**
  * The session-start context for a generation that begins partway through a
@@ -56,7 +72,7 @@ export async function loadSessionStartContext(
       // XML, so the batch is confirmed and dropped while the banner keeps
       // itself up (#4221).
       includeHealthWarning: false,
-    }, false, { execution: 'worker' });
+    }, false, { execution: 'worker', ...sessionContextMode(session) });
     logger.info('SESSION', 'Briefed the observer generation with session-start context', {
       sessionId: session.sessionDbId,
       project: session.project,

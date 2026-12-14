@@ -1,14 +1,28 @@
 
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
 import type { ModeConfig, ObservationType } from './types.js';
 import { logger } from '../../utils/logger.js';
 import { getPackageRoot, paths } from '../../shared/paths.js';
-import { validateMode } from './mode-validation.js';
+import { validateMode, isValidModeId } from './mode-validation.js';
 
+// One mode file's id: a parent, or a parent--override pair. A full mode id can
+// chain several overrides (code--chill--ko); isValidModeId checks those.
 const MODE_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
 
 class InvalidModeError extends Error {}
+
+/** Where a listed mode comes from: shipped with Claude-Mem, or installed by the user. */
+export const MODE_SOURCES = ['bundled', 'user'] as const;
+export type ModeSource = typeof MODE_SOURCES[number];
+
+/** One mode in `GET /api/modes`. */
+export interface ModeListing {
+  id: string;
+  name: string;
+  description: string;
+  source: ModeSource;
+}
 
 export class ModeManager {
   private static instance: ModeManager | null = null;
@@ -17,6 +31,9 @@ export class ModeManager {
   private bundledModeDirs: string[];
   private userModesDir: string;
   private overrideModesDir: string | undefined;
+  /** Session modes built so far; null marks one that failed, so it is not re-read on every use. */
+  private resolvedModes = new Map<string, ModeConfig | null>();
+  private warnedModeIds = new Set<string>();
 
   private constructor() {
     const packageRoot = getPackageRoot();
@@ -122,24 +139,34 @@ export class ModeManager {
     }
   }
 
+  /** Build a mode from its files, or throw. Never changes the active mode. */
+  private buildMode(modeId: string): ModeConfig {
+    let mode: ModeConfig;
+    const { parentId, overrideIds } = this.parseInheritance(modeId);
+    if (overrideIds.length > 0) {
+      const parent = this.loadModeFile(parentId);
+      const overrides = overrideIds.map(overrideId => this.loadModeFile(overrideId));
+      const modePaths = [parent.path, ...overrides.map(override => override.path)];
+      if (![parent, ...overrides].every(file => this.isPlainObject(file.mode))) {
+        throw new InvalidModeError(`Invalid mode (${modePaths.join(', ')}): parent and override must be JSON objects`);
+      }
+      mode = overrides.reduce((merged, override) => this.deepMerge(merged, override.mode), parent.mode);
+      this.validateMode(mode, modePaths);
+    } else {
+      const loaded = this.loadModeFile(modeId);
+      mode = loaded.mode;
+      this.validateMode(mode, [loaded.path]);
+    }
+    mode.id = modeId;
+    return mode;
+  }
+
   loadMode(modeId: string): ModeConfig {
     let mode: ModeConfig;
+    this.resolvedModes.clear();
+    this.warnedModeIds.clear();
     try {
-      const { parentId, overrideIds } = this.parseInheritance(modeId);
-      if (overrideIds.length > 0) {
-        const parent = this.loadModeFile(parentId);
-        const overrides = overrideIds.map(overrideId => this.loadModeFile(overrideId));
-        const modePaths = [parent.path, ...overrides.map(override => override.path)];
-        if (![parent, ...overrides].every(file => this.isPlainObject(file.mode))) {
-          throw new InvalidModeError(`Invalid mode (${modePaths.join(', ')}): parent and override must be JSON objects`);
-        }
-        mode = overrides.reduce((merged, override) => this.deepMerge(merged, override.mode), parent.mode);
-        this.validateMode(mode, modePaths);
-      } else {
-        const loaded = this.loadModeFile(modeId);
-        mode = loaded.mode;
-        this.validateMode(mode, [loaded.path]);
-      }
+      mode = this.buildMode(modeId);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (error instanceof InvalidModeError) {
@@ -174,6 +201,75 @@ export class ModeManager {
     if (!mode.id) throw new Error('Context mode snapshot requires an id');
     this.activeMode = mode;
     this.activeModeId = mode.id;
+  }
+
+  /**
+   * The mode one session uses, without touching the worker's global mode.
+   * An unknown or invalid mode logs once and falls back to the global mode,
+   * so a bad `.claude-mem.json` never stops observations.
+   */
+  resolveMode(modeId: string | undefined | null): ModeConfig {
+    const global = this.getActiveMode();
+    if (!modeId || modeId === global.id) return global;
+    const cached = this.resolvedModes.get(modeId);
+    if (cached) return cached;
+    if (cached === null) return global;
+    if (!isValidModeId(modeId)) {
+      this.warnOnce(modeId, `Ignoring invalid mode id '${modeId}'; using '${global.id}'`);
+      return global;
+    }
+    try {
+      const mode = this.buildMode(modeId);
+      this.resolvedModes.set(modeId, mode);
+      return mode;
+    } catch (error) {
+      this.resolvedModes.set(modeId, null);
+      this.warnOnce(modeId, `Could not load mode '${modeId}'; using '${global.id}': ${error instanceof Error ? error.message : String(error)}`);
+      return global;
+    }
+  }
+
+  private warnOnce(modeId: string, message: string): void {
+    if (this.warnedModeIds.has(modeId)) return;
+    this.warnedModeIds.add(modeId);
+    logger.warn('WORKER', message);
+  }
+
+  /** Modes a person can pick: bundled, user and override folders, by id. */
+  listModes(): ModeListing[] {
+    const found = new Map<string, ModeListing>();
+    const dirs: Array<{ dir: string; source: ModeSource }> = [
+      ...this.bundledModeDirs.map(dir => ({ dir, source: 'bundled' as const })),
+      { dir: this.userModesDir, source: 'user' as const },
+      ...(this.overrideModesDir ? [{ dir: this.overrideModesDir, source: 'user' as const }] : []),
+    ];
+    for (const { dir, source } of dirs) {
+      if (!existsSync(dir)) continue;
+      let files: string[];
+      try {
+        files = readdirSync(dir).filter(file => file.endsWith('.json'));
+      } catch (error) {
+        logger.warn('WORKER', `Could not list modes in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      for (const file of files) {
+        const id = file.slice(0, -'.json'.length);
+        if (found.has(id) || !isValidModeId(id)) continue;
+        try {
+          const raw = JSON.parse(readFileSync(join(dir, file), 'utf-8'));
+          found.set(id, {
+            id,
+            name: typeof raw?.name === 'string' ? raw.name : id,
+            description: typeof raw?.description === 'string' ? raw.description : '',
+            source,
+          });
+        } catch (error) {
+          // A broken file is not a mode a person can pick.
+          logger.warn('WORKER', `Leaving ${join(dir, file)} out of the mode list: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
   }
 
   getActiveMode(): ModeConfig {

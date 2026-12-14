@@ -25,7 +25,7 @@ import {
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
-import { filterToActiveModeIds } from '../../../context/ContextConfigLoader.js';
+import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
@@ -45,6 +45,8 @@ interface ContextInjectRequest {
   forHuman: boolean;
   full: boolean;
   cwd?: string;
+  /** The project's mode as the hook read it. Absent when the project picked none, or from an older hook. */
+  projectMode?: string;
   /** The asking host session, excluded when the prior reply is chosen. */
   sessionId?: string;
   /** "Include last message" for this render; false for any block that may be cached. */
@@ -102,6 +104,11 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
+import type { ModeConfig } from '../../../domain/types.js';
+import type { ContextConfig } from '../../../context/types.js';
+import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { GSTACK_MODE_ID, isGstackModeId } from '../../../../shared/gstack-detection.js';
+import { isValidModeId } from '../../../domain/mode-validation.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
 
@@ -217,6 +224,28 @@ interface OfferedStandingRules {
   rules: SavedRule[];
   section: RuleSectionInput;
   sessionId: string | undefined;
+}
+
+/**
+ * The mode session-start context uses for this folder: the project's own mode
+ * when `.claude-mem.json` picks one. The hook sends that choice as
+ * `projectMode`, so a worker on another computer never needs the folder;
+ * without it the worker reads `cwd` itself.
+ * Without a project mode, the global mode; a code-family global mode is
+ * widened by the GStack mode's types, because any session here may have
+ * switched to GStack and recorded them. The global mode itself never changes.
+ */
+function contextModeOptions(cwd: string | undefined, sentProjectMode: string | undefined): { mode?: ModeConfig; config: ContextConfig } {
+  const modes = ModeManager.getInstance();
+  const projectModeId = sentProjectMode === undefined ? readProjectModeId(cwd)
+    : isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
+  if (projectModeId) {
+    const mode = modes.resolveMode(projectModeId);
+    return { mode, config: loadContextConfig(mode) };
+  }
+  const globalId = modes.getActiveModeId();
+  const switchesToGstack = (globalId === 'code' || globalId.startsWith('code--')) && !isGstackModeId(globalId);
+  return { config: loadContextConfig(undefined, switchesToGstack ? [modes.resolveMode(GSTACK_MODE_ID)] : []) };
 }
 
 export class SearchRoutes extends BaseRouteHandler {
@@ -663,7 +692,8 @@ export class SearchRoutes extends BaseRouteHandler {
     });
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const projectMode = typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined;
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -835,7 +865,11 @@ export class SearchRoutes extends BaseRouteHandler {
       reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
-    }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
+    }, forHuman, {
+      execution: this.contextReader ? 'worker' : 'inline',
+      reader: this.contextReader ?? undefined,
+      ...contextModeOptions(request.cwd, request.projectMode),
+    });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
       ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };

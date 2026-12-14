@@ -1,6 +1,7 @@
 
 import { logger } from '../utils/logger.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
+import type { ModeConfig } from '../services/domain/types.js';
 import { unwrapLeadingFieldLabel } from '../shared/semantic-context.js';
 
 // TODO(#2233): migrate to Anthropic tool-use API for deterministic JSON output. This text-XML path is the bridge.
@@ -184,7 +185,11 @@ export function summaryFieldsHaveText(
   });
 }
 
-export function parseAgentXml(raw: string, correlationId?: string | number): ParseResult {
+/**
+ * `mode` is the session's mode (per-project or GStack); without it the
+ * worker's global mode decides which observation types are known.
+ */
+export function parseAgentXml(raw: string, correlationId?: string | number, mode?: ModeConfig): ParseResult {
   if (typeof raw !== 'string' || !raw.trim()) {
     return { valid: false };
   }
@@ -220,7 +225,7 @@ export function parseAgentXml(raw: string, correlationId?: string | number): Par
   const rootName = firstRoot[1].toLowerCase();
   if (rootName === 'observation') {
     const schemaDrift = new Set<string>();
-    const observations = parseObservationBlocks(raw, correlationId, schemaDrift);
+    const observations = parseObservationBlocks(raw, correlationId, schemaDrift, mode);
     if (observations.length === 0) {
       return { valid: false };
     }
@@ -243,6 +248,7 @@ function parseObservationBlocks(
   text: string,
   correlationId?: string | number,
   schemaDrift?: Set<string>,
+  sessionMode?: ModeConfig,
 ): ParsedObservation[] {
   const observations: ParsedObservation[] = [];
 
@@ -263,7 +269,7 @@ function parseObservationBlocks(
     const files_modified = extractArrayElements(obsContent, 'files_modified', 'file');
     const attachments = extractAttachmentLabels(obsContent);
 
-    const mode = ModeManager.getInstance().getActiveMode();
+    const mode = sessionMode ?? ModeManager.getInstance().getActiveMode();
     const validTypes = mode.observation_types.map(t => t.id);
     const fallbackType = validTypes[0];
     let finalType = fallbackType;

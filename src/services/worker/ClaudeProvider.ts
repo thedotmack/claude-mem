@@ -16,7 +16,6 @@ import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
 import { extendObservationPrompt } from './observation-batch.js';
 import { boundedInteger } from './CodexAppServerPool.js';
-import { ModeManager } from '../domain/ModeManager.js';
 import { processAgentResponse, snapshotResponseContext, takeObserverSchemaReminder, type WorkerRef } from './agents/index.js';
 import {
   createSdkSpawnFactory,
@@ -67,6 +66,7 @@ import { clearDependencyStatus, recordClaudeCliSetupRequired, OBSERVER_DIR_UNUSA
 import { clearClaudeCliSelfHealAttempts } from './stale-spawn-recovery.js';
 import { isClaimedBatchOutOfPaidSends, paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
+import { resolveSessionMode } from './session/session-mode.js';
 
 /**
  * Module-scoped guard so the "effort parameter" hint only fires once per
@@ -690,7 +690,7 @@ export class ClaudeProvider {
           // init/summary text and the observed transcript all arrive as user
           // turns, and a small model can read the summary request as an
           // instruction injected by the session it is observing (#7041).
-          systemPrompt: buildObserverSystemPrompt(ModeManager.getInstance().getActiveMode()),
+          systemPrompt: buildObserverSystemPrompt(resolveSessionMode(session)),
           // #4732: the thinking param is operator-configurable, and a session
           // whose gateway already refused `disabled` sends nothing at all —
           // re-sending a refused request would just reproduce the 400.
@@ -1597,7 +1597,7 @@ export class ClaudeProvider {
     compressField?: FieldCompressor,
     pacer: ObserverResponsePacer = new ObserverResponsePacer(),
   ): AsyncIterableIterator<SDKUserMessage> {
-    const mode = ModeManager.getInstance().getActiveMode();
+    const mode = resolveSessionMode(session);
     const stopIfCaptureDisabled = async (): Promise<boolean> => {
       if (isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) return false;
       const discarded = session.transientMessageSource

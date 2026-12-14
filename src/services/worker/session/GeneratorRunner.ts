@@ -193,6 +193,7 @@ export async function startGeneratorWithProvider(
   // keep the session out of every automatic sweep for good.
   session.pausedReason = null;
   session.providerSwitchPending = false;
+  session.modeSwitchPending = false;
 
   if (session.abortController.signal.aborted) {
     logger.debug('SESSION', 'Resetting aborted AbortController before starting generator', {

@@ -8,6 +8,8 @@ export interface ContextReadOptions {
   execution?: 'inline' | 'worker';
   reader?: ContextReadExecutor;
   config?: ContextConfig;
+  /** The project's own mode, when its `.claude-mem.json` picked one. */
+  mode?: ModeConfig;
 }
 
 export interface ContextReadResult {

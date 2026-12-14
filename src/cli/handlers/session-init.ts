@@ -29,6 +29,7 @@ import {
   type ServerRuntimeContext,
 } from '../../services/hooks/runtime-selector.js';
 import { isServerClientError } from '../../services/hooks/server-client.js';
+import { readProjectModeId } from '../../utils/project-mode-file.js';
 
 interface SessionInitResponse {
   sessionDbId: number;
@@ -370,6 +371,9 @@ const sessionInit = {
         // the session's checkout even if it never reports an observation.
         cwd,
         projectKeySource: projectContext.keySource,
+        // The mode this project picked in .claude-mem.json, or null for none,
+        // so a worker on another machine never has to read this folder.
+        projectMode: readProjectModeId(cwd) ?? null,
         // #6996: the account this session's observations will bill.
         ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       },
