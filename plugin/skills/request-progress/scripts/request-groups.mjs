@@ -388,7 +388,7 @@ var init_hook_constants = __esm({
       HOOK_READINESS_WAIT: 1e4,
       // Per-hook wait for an already-starting worker to finish DB/search init
       POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      // Wait for daemon to start after spawn
       READINESS_WAIT: 3e4,
       // Wait for DB + search init after spawn (typically <5s)
       PORT_IN_USE_WAIT: 3e3,
@@ -476,6 +476,15 @@ var init_install_port = __esm({
   }
 });
 
+// src/shared/api-agent-limits.ts
+var DEFAULT_API_AGENT_LIMITS;
+var init_api_agent_limits = __esm({
+  "src/shared/api-agent-limits.ts"() {
+    "use strict";
+    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
+  }
+});
+
 // src/shared/paths.ts
 import { join as join5, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir4 } from "os";
@@ -535,7 +544,6 @@ var init_paths = __esm({
       // boot before it opens the database, and the outcome of the last one.
       pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
       lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
-      chroma: () => join5(DATA_DIR, "chroma"),
       combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
       transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
       transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
@@ -903,15 +911,6 @@ ${err.stack ?? ""}
   }
 });
 
-// src/shared/api-agent-limits.ts
-var DEFAULT_API_AGENT_LIMITS;
-var init_api_agent_limits = __esm({
-  "src/shared/api-agent-limits.ts"() {
-    "use strict";
-    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
-  }
-});
-
 // src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
@@ -983,18 +982,18 @@ var init_openrouter_base_url = __esm({
 });
 
 // src/shared/SettingsDefaultsManager.ts
-import { readFileSync as readFileSync5, existsSync as existsSync7, writeFileSync } from "fs";
-import { basename as basename3, dirname as dirname4, join as join8 } from "path";
-import { homedir as homedir6, hostname } from "os";
+import { readFileSync as readFileSync4, existsSync as existsSync6, writeFileSync } from "fs";
+import { basename as basename3, dirname as dirname4, join as join7 } from "path";
+import { homedir as homedir5, hostname } from "os";
 import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
 function envFileSetsAnthropicBaseUrl(settingsPath) {
-  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join8(dirname4(settingsPath), ".env");
+  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join7(dirname4(settingsPath), ".env");
   try {
-    if (!existsSync7(envFile)) return false;
-    const parsed = parseEnv(stripUtf8Bom(readFileSync5(envFile, "utf-8")));
+    if (!existsSync6(envFile)) return false;
+    const parsed = parseEnv(stripUtf8Bom(readFileSync4(envFile, "utf-8")));
     return Boolean(parsed.ANTHROPIC_BASE_URL);
   } catch {
     return true;
@@ -1017,17 +1016,24 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === "string" ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim() : "";
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
-function raisedDefaultMarkerPath(settingsPath, raised) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
+function migrationMarkerPath(settingsPath, markerTag) {
+  return join7(dirname4(settingsPath), `.${basename3(settingsPath)}.${markerTag}`);
 }
-function markRaisedDefaultDone(settingsPath, raised) {
+function markSettingsMigrationDone(settingsPath, markerTag) {
   try {
-    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), (/* @__PURE__ */ new Date()).toISOString(), {
+    writeFileSync(migrationMarkerPath(settingsPath, markerTag), (/* @__PURE__ */ new Date()).toISOString(), {
       encoding: "utf-8",
       mode: 384
     });
   } catch {
   }
+}
+function warnRemoteChromaUnsupportedOnce(target, warn = console.warn) {
+  if (warnedRemoteChromaTargets.has(target)) return;
+  warnedRemoteChromaTargets.add(target);
+  warn(
+    `[SETTINGS] CLAUDE_MEM_CHROMA_MODE=remote is no longer supported; search by meaning is disabled (${target}). Set CLAUDE_MEM_SEARCH_BY_MEANING=true to use the local in-process index instead.`
+  );
 }
 function migratedCloudSyncHubUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -1043,7 +1049,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1090,7 +1096,10 @@ var init_SettingsDefaultsManager = __esm({
       // memory, like the deadlines.
       { key: "CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS", legacy: "400000", markerTag: "observer-max-conversation-chars-v1", unit: " chars", applyOnlyWhenSaved: false }
     ];
-    raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
+    settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
+    SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
+    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
+    warnedRemoteChromaTargets = /* @__PURE__ */ new Set();
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1271,9 +1280,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
-        CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
+        CLAUDE_MEM_DATA_DIR: join7(homedir5(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
-        CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
         // Empty means auto-detect via 'which claude'
         CLAUDE_MEM_CLAUDE_CONFIG_DIR: "",
@@ -1320,7 +1328,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
         CLAUDE_MEM_TRANSCRIPTS_ENABLED: "true",
-        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join8(homedir6(), ".claude-mem", "transcript-watch.json"),
+        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join7(homedir5(), ".claude-mem", "transcript-watch.json"),
         CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: "false",
         // Codex subagent rollouts through the transcript watch: each one's tool
         // calls are new observer spend (the gateway allowance, or the user's own
@@ -1384,44 +1392,6 @@ var init_SettingsDefaultsManager = __esm({
         // #2289 — $TIER:fast resolves here (portable alias)
         CLAUDE_MEM_TIER_SMART_MODEL: "sonnet",
         // #2289 — $TIER:smart resolves here (portable alias)
-        CLAUDE_MEM_CHROMA_ENABLED: "true",
-        // Set to 'false' to disable Chroma and use SQLite-only search
-        CLAUDE_MEM_CHROMA_MODE: "local",
-        // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
-        CLAUDE_MEM_CHROMA_HOST: "127.0.0.1",
-        CLAUDE_MEM_CHROMA_PORT: "8000",
-        CLAUDE_MEM_CHROMA_SSL: "false",
-        CLAUDE_MEM_CHROMA_API_KEY: "",
-        CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
-        CLAUDE_MEM_CHROMA_DATABASE: "default_database",
-        CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
-        CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS: "20000",
-        // Callers wait 30s for a search, so the budget stays in 5000-25000
-        CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
-        // Chroma embedding/index writes can exceed the MCP SDK's 60s default
-        CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
-        // Bound burst imports without changing normal live indexing
-        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: "1",
-        // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
-        CLAUDE_MEM_CHROMA_PROCESS_NICE: "10",
-        // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
-        CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
-        // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
-        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
-        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
-        // Embedding function used when creating the Chroma collection. 'default' is
-        // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
-        // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
-        // API-backed, need the vendor's API key in the environment, and send your
-        // memory text to that vendor. Any other value is rejected. Applies to new
-        // collections only — changing it requires re-indexing.
-        CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
-        // How observation facts enter the vector index. 'separate' keeps the
-        // historical one-document-per-fact shape; 'joined' embeds one document for
-        // all of a row's facts; 'off' leaves them out and indexes the narrative and
-        // other fields. Changing it rebuilds the collection from SQLite once, at
-        // the next worker start, so the old documents go away (#6818).
-        CLAUDE_MEM_CHROMA_FACT_MODE: "separate",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1432,24 +1402,26 @@ var init_SettingsDefaultsManager = __esm({
         // current model (search by meaning just turned on, or the model changed)
         // embeds them in the background, which can take hours on a large store.
         // That start caps the embedder at this many CPU threads until the next
-        // restart: empty is half the machine's threads, 0 is every thread. This
-        // applies to the hosted server only: local Chroma uses
-        // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
-        // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
+        // restart: empty is half the machine's threads, 0 is every thread.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
         // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
+        // their vector widths. 'all-MiniLM-L6-v2' is the English default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
+        CLAUDE_MEM_EMBEDDING_PROCESS_NICE: "10",
+        // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
+        CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: "1",
+        // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
+        CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
+        // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
-        CLAUDE_MEM_CHROMA_UVX_PATH: "",
-        // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
+        CLAUDE_MEM_SEARCH_BY_MEANING: "true",
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1711,12 +1683,12 @@ var init_SettingsDefaultsManager = __esm({
       static normalizeWorkerHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
-      static finalizeSettings(settings2, applyEnvOverrides) {
-        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2) : settings2;
+      static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
+        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
-          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join8(expandHome(dataDir), "transcript-watch.json");
+          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join7(expandHome(dataDir), "transcript-watch.json");
         }
         return result;
       }
@@ -1724,32 +1696,57 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
-      static applyEnvOverrides(settings2) {
+      static environmentOverride(key, warn = console.warn) {
+        if (process.env[key] !== void 0) return process.env[key];
+        if (key === "CLAUDE_MEM_EMBEDDING_PROCESS_NICE") return process.env.CLAUDE_MEM_CHROMA_PROCESS_NICE;
+        if (key === "CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO") return process.env.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO;
+        if (key === "CLAUDE_MEM_EMBEDDING_MAX_THREADS") {
+          const legacyThreads = process.env.CLAUDE_MEM_CHROMA_MAX_THREADS?.trim();
+          return legacyThreads && legacyThreads !== "0" ? legacyThreads : void 0;
+        }
+        if (key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return void 0;
+        if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === "true") return "false";
+        if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === "remote") {
+          warnRemoteChromaUnsupportedOnce("env", warn);
+          return "false";
+        }
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
+      }
+      /** Test seam to clear once-per-target remote Chroma warnings between isolated tests. */
+      static resetRemoteChromaWarningsForTest() {
+        warnedRemoteChromaTargets.clear();
+      }
+      static applyEnvOverrides(settings2, warn = console.warn) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          if (process.env[key] !== void 0) {
-            result[key] = process.env[key];
-          }
+          const override = this.environmentOverride(key, warn);
+          if (override !== void 0) result[key] = override;
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides, warn);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          if (!existsSync7(settingsPath)) {
+          if (!existsSync6(settingsPath)) {
             if (!options.readOnly) {
               try {
-                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
-                for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
+                const seeded = { ...defaults };
+                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
+                for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return this.finalizeSettings(defaults, applyEnvOverrides);
+            return finalize2(defaults);
           }
-          const settingsData = readFileSync5(settingsPath, "utf-8");
+          const settingsData = readFileSync4(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
           let flatSettings = settingsTarget(settings2);
           const hasNestedEnv = flatSettings !== settings2;
@@ -1848,9 +1845,9 @@ var init_SettingsDefaultsManager = __esm({
             }
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-            if (existsSync7(raisedDefaultMarkerPath(settingsPath, raised))) continue;
+            if (existsSync6(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
-              if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
+              if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
             }
             if (options.readOnly && raised.applyOnlyWhenSaved) continue;
@@ -1866,7 +1863,7 @@ var init_SettingsDefaultsManager = __esm({
                   hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
                   { mode: 384 }
                 );
-                markRaisedDefaultDone(settingsPath, raised);
+                markSettingsMigrationDone(settingsPath, raised.markerTag);
                 warn(
                   `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
                   settingsPath
@@ -1874,8 +1871,8 @@ var init_SettingsDefaultsManager = __esm({
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
                 const reported = `${raised.key}\0${settingsPath}`;
-                if (!raisedDefaultFailuresReported.has(reported)) {
-                  raisedDefaultFailuresReported.add(reported);
+                if (!settingsMigrationFailuresReported.has(reported)) {
+                  settingsMigrationFailuresReported.add(reported);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -1885,17 +1882,104 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
+          const persistedDisableVector = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_DISABLE_VECTOR_SEARCH);
+          const persistedChromaMode = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MODE);
+          const legacyDisabledVector = typeof persistedDisableVector === "string" && persistedDisableVector.trim().toLowerCase() === "true";
+          const legacyRemoteChroma = typeof persistedChromaMode === "string" && persistedChromaMode.trim().toLowerCase() === "remote";
+          const legacyChromaDisabled = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false";
+          const explicitMeaningSetting = flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0;
+          if (!explicitMeaningSetting && legacyRemoteChroma) {
+            warnRemoteChromaUnsupportedOnce(settingsPath, warn);
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_PROCESS_NICE === void 0 && flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_PROCESS_NICE: flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE };
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO === void 0 && flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
+          }
+          const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
+          const legacyMaxThreads = typeof persistedMaxThreads === "number" && Number.isFinite(persistedMaxThreads) ? String(persistedMaxThreads) : typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
+          }
+          if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+            if (!options.readOnly && !existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+              try {
+                writeJsonFileAtomic(
+                  settingsPath,
+                  hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                  { mode: 384 }
+                );
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+              } catch (error62) {
+                warn(
+                  "[SETTINGS] Failed to save the keyword-only search setting:",
+                  settingsPath,
+                  error62 instanceof Error ? error62.message : String(error62)
+                );
+              }
+            }
+          } else if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+            if (!explicitMeaningSetting && legacyChromaDisabled) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(
+                    settingsPath,
+                    hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                    { mode: 384 }
+                  );
+                  markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                } catch (error62) {
+                  warn(
+                    "[SETTINGS] Failed to save the keyword-only search setting:",
+                    settingsPath,
+                    error62 instanceof Error ? error62.message : String(error62)
+                  );
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            }
+          }
+          if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
+            if (hasCutoff) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
+                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
+                } catch (error62) {
+                  const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
+                  if (!settingsMigrationFailuresReported.has(reported)) {
+                    settingsMigrationFailuresReported.add(reported);
+                    warn(
+                      "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
+                      settingsPath,
+                      error62 instanceof Error ? error62.message : String(error62)
+                    );
+                  }
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+            }
+          }
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return this.finalizeSettings(result, applyEnvOverrides);
+          return finalize2(result);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return this.finalizeSettings(defaults, applyEnvOverrides);
+          return finalize2(defaults);
         }
       }
     };
@@ -2625,17 +2709,17 @@ function parse(value) {
   }
 }
 function urlsIn(value, found = []) {
-  const pending = [value];
+  const pending2 = [value];
   const visited = /* @__PURE__ */ new WeakSet();
-  while (pending.length) {
-    const item = pending.pop();
+  while (pending2.length) {
+    const item = pending2.pop();
     if (typeof item === "string") {
       const url3 = safeWebUrl(item);
       if (url3) found.push(url3);
     } else if (item && typeof item === "object" && !visited.has(item)) {
       visited.add(item);
       const children = Array.isArray(item) ? item : Object.entries(item).filter(([key, child]) => /url$/i.test(key) || typeof child === "object").map(([, child]) => child);
-      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+      for (let index = children.length - 1; index >= 0; index--) pending2.push(children[index]);
     }
   }
   return found;
@@ -5560,7 +5644,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.4.1";
+  if (true) return "17.5.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -7374,13 +7458,14 @@ var init_request_groups = __esm({
 import { join as join13 } from "node:path";
 
 // src/integrations/harness-worker.ts
-import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join8 } from "node:path";
 init_data_dir();
 init_expand_home();
 init_hook_constants();
 init_install_port();
+init_SettingsDefaultsManager();
 
 // src/shared/worker-url.ts
 var InvalidWorkerUrlError = class extends Error {
@@ -7469,11 +7554,11 @@ function warnPlainHttpRemoteToken(origin) {
 
 // src/integrations/harness-worker.ts
 function dataDirectory() {
-  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join7(homedir5(), ".claude-mem"));
+  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join8(homedir6(), ".claude-mem"));
 }
 function readHarnessSettingsFile(dataDir) {
   try {
-    const document = JSON.parse(readFileSync4(join7(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const document = JSON.parse(readFileSync5(join8(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
     const nested = document?.env;
     return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document ?? {};
   } catch {
@@ -7495,6 +7580,30 @@ function resolveHarnessHostPortOrigin() {
   const host = configuredHost === "localhost" ? "127.0.0.1" : configuredHost;
   const port = setting("CLAUDE_MEM_WORKER_PORT", String(getDefaultWorkerPort(dataDir)));
   return "http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port;
+}
+function resolveHarnessLocalWriterConnection(dataDir) {
+  const bindSettings = SettingsDefaultsManager.loadFromFile(
+    join8(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json"),
+    true,
+    { readOnly: true }
+  );
+  const port = parseWorkerPortValue(bindSettings.CLAUDE_MEM_WORKER_PORT);
+  if (port === null) return null;
+  const host = bindSettings.CLAUDE_MEM_WORKER_HOST;
+  const target = new URL("http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port);
+  if (target.hostname === "0.0.0.0") target.hostname = "127.0.0.1";
+  if (target.hostname === "[::]") target.hostname = "[::1]";
+  if (!isLoopbackHostname(target.hostname) || target.username || target.password || target.pathname !== "/" || target.search || target.hash) return null;
+  const baseUrl = target.origin;
+  const settings2 = readHarnessSettingsFile(dataDir);
+  const auth = localApiTokenHeadersFor({
+    token: normalizeLocalApiToken(settings2.CLAUDE_MEM_LOCAL_API_TOKEN),
+    workerOrigin: baseUrl,
+    localOrigin: baseUrl,
+    configuredHost: target.hostname,
+    remoteTokenHost: ""
+  });
+  return { baseUrl, auth };
 }
 function resolveHarnessWorkerUrl() {
   return normalizeWorkerBaseUrl(harnessSetting()("CLAUDE_MEM_WORKER_URL", "")) || resolveHarnessHostPortOrigin();
@@ -25074,13 +25183,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json2.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -29378,7 +29487,7 @@ var SharedLedgerAdapter = class {
     const kinds = fileKinds(name);
     return [...shared.records].filter(([, record2]) => record2.deleted && kinds.includes(record2.kind) && (record2.kind !== "progress" || record2.key === name.slice(9, -5)) && (record2.kind !== "refresh" || record2.key === this.deviceId)).map(([key]) => key);
   }
-  remember(name, value, updates, shared, pending, pendingDelete = false) {
+  remember(name, value, updates, shared, pending2, pendingDelete = false) {
     value = redactJsonStrings(value);
     const prior = this.state(name);
     const keys = updates.map((update) => sharedRecordKey(update.kind, update.key));
@@ -29386,7 +29495,7 @@ var SharedLedgerAdapter = class {
     const bases = Object.fromEntries([...knownKeys].map((key) => [key, shared.records.get(key)?.hash ?? prior.bases[key] ?? null]));
     this.db.prepare(`INSERT INTO my_work_file_state(name, observed_hash, bases, keys_json, pending_json, pending_delete) VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET observed_hash=excluded.observed_hash, bases=excluded.bases,
-      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending ? JSON.stringify(value) : null, Number(pending && pendingDelete));
+      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending2 ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending2 ? JSON.stringify(value) : null, Number(pending2 && pendingDelete));
   }
   localLedger() {
     try {
@@ -29630,10 +29739,16 @@ var SharedLedgerAdapter = class {
    * Replace the file and clear the receipt only if `value` is still the pending
    * intent. The write lock is held throughout, so a writer on another connection
    * commits fully before this check or after this commit, never in between.
+   * `staged` (a projection's stageProjection result) also refuses to replace an external edit this pass has not read.
+   * External writers do not take the write lock, so the file is checked here, right before it is replaced.
    */
-  completePending(name, value, updates, shared) {
+  completePending(name, value, updates, shared, staged) {
     return this.db.transaction(() => {
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest2(null))) {
+        this.restoreState(name, staged.captured);
+        return false;
+      }
       if (value === null) {
         try {
           unlinkSync2(join12(this.directory, name));
@@ -29645,10 +29760,26 @@ var SharedLedgerAdapter = class {
       return true;
     }).immediate();
   }
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash3) {
+    try {
+      return observedFileHash(join12(this.directory, name)) === hash3;
+    } catch {
+      return false;
+    }
+  }
+  restoreState(name, row) {
+    if (!row) {
+      this.db.prepare("DELETE FROM my_work_file_state WHERE name = ?").run(name);
+      return;
+    }
+    this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, bases = ?, keys_json = ?, pending_json = ?, pending_delete = ? WHERE name = ?").run(row.observed_hash, row.bases, row.keys_json, row.pending_json, row.pending_delete, name);
+  }
   /**
-   * Record the intent to materialize a projection. Skips when a writer on another
+   * Record the intent to materialize a projection. Returns null when a writer on another
    * connection owns the file or has changed its records since `shared` was read;
    * that writer's newer value wins and the next reconcile projects from it.
+   * Otherwise returns the file's state from before the intent, for completePending.
    */
   stageProjection(name, value, updates, shared, pendingDelete = false) {
     const recordHashes = (source) => {
@@ -29656,10 +29787,16 @@ var SharedLedgerAdapter = class {
       return JSON.stringify([...source.records].filter(([, record2]) => kinds.includes(record2.kind)).map(([key, record2]) => [key, record2.hash]).sort());
     };
     return this.db.transaction(() => {
-      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return null;
+      const captured = this.db.prepare("SELECT * FROM my_work_file_state WHERE name = ?").get(name) ?? null;
       this.remember(name, value, updates, shared, true, pendingDelete);
-      return true;
+      return { captured };
     }).immediate();
+  }
+  /** Write a projection to its file. False when a newer record, another writer or an external edit came first. */
+  materializeProjection(name, value, updates, shared, pendingDelete = false) {
+    const staged = this.stageProjection(name, value, updates, shared, pendingDelete);
+    return staged !== null && this.completePending(name, value, updates, shared, staged);
   }
   /** Finish an interrupted write. Runs under the write lock so it always finishes the newest intent. */
   finishPendingFile(name) {
@@ -29668,17 +29805,17 @@ var SharedLedgerAdapter = class {
       const current = load(join12(this.directory, name));
       if (prior.pending_json === null) return current;
       const originallyPending = JSON.parse(prior.pending_json);
-      const pending = redactJsonStrings(originallyPending);
-      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending)) throw new Error("Local file changed during an unfinished shared write");
+      const pending2 = redactJsonStrings(originallyPending);
+      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending2)) throw new Error("Local file changed during an unfinished shared write");
       if (prior.pending_delete) {
         try {
           unlinkSync2(join12(this.directory, name));
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
         }
-      } else rawWrite(join12(this.directory, name), pending);
-      this.remember(name, pending, this.updatesForFile(name, pending), this.shared(), false);
-      return pending;
+      } else rawWrite(join12(this.directory, name), pending2);
+      this.remember(name, pending2, this.updatesForFile(name, pending2), this.shared(), false);
+      return pending2;
     }).immediate();
   }
   /** Called when a writer replaces its file: commits the shared records, and returns the finish that writes the file
@@ -29791,7 +29928,7 @@ var SharedLedgerAdapter = class {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (!this.stageProjection(name, value, updates, shared) || !this.completePending(name, value, updates, shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record2 of shared.records.values()) {
       if (!record2.deleted) continue;
@@ -29801,7 +29938,7 @@ var SharedLedgerAdapter = class {
         if (this.state(name).bases[sharedRecordKey(record2.kind, record2.key)] !== record2.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (!this.stageProjection(name, null, [], shared, true) || !this.completePending(name, null, [], shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, null, [], shared, true)) projectionSuperseded = true;
     }
     const activity = captureActivity ? activitySignature(this.db) : null;
     let copies = {}, copyHash = null;
@@ -29936,6 +30073,27 @@ var localDeviceId = settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? "";
 var sharedDatabase = null;
 var stopSharedWriter = null;
 var writes = [];
+var committed = false;
+var rulesChanged = false;
+var pending = false;
+async function wakeLocalWorker() {
+  if (!committed && !pending) return;
+  try {
+    const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
+    if (!connection) return;
+    const { baseUrl: base, auth } = connection;
+    await fetch(base + "/api/work-view/shared-ledger/wake", withHarnessAuth({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ committed, rulesChanged }),
+      // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
+      // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
+      signal: AbortSignal.timeout(1e3),
+      redirect: "error"
+    }, auth));
+  } catch {
+  }
+}
 var command = process.argv[2];
 var writesLedger = ["apply", "record-progress", "record-titles", "record-story"].includes(command) || command === "judge" && process.argv.includes("--apply");
 function openSharedWriter() {
@@ -29944,7 +30102,17 @@ function openSharedWriter() {
   let adapter;
   try {
     localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
-    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
+    adapter = new SharedLedgerAdapter(sharedDatabase, {
+      directory: join13(resolveDataDir(), "work-view"),
+      deviceId: localDeviceId,
+      notify: (change) => {
+        committed = true;
+        rulesChanged ||= Boolean(change?.rules);
+      },
+      onPendingMaterialization: () => {
+        pending = true;
+      }
+    });
   } catch (error62) {
     if (!isTransientSqliteBusy(error62)) throw error62;
     throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error62 });
@@ -29989,6 +30157,7 @@ try {
 } finally {
   stopSharedWriter?.();
   sharedDatabase?.close();
+  await wakeLocalWorker();
 }
 var notes = savedNotes(writes, process.exitCode === 1);
 if (notes) console.error(notes);
