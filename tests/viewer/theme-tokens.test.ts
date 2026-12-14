@@ -41,8 +41,10 @@ describe('viewer theme tokens', () => {
     expect(ruleBody('[data-theme="light"] {')).toContain('color-scheme: light;');
     expect(ruleBody('[data-theme="dark"] {')).toContain('color-scheme: dark;');
     expect(ruleBody(':root:not([data-theme]) {')).toContain('color-scheme: dark;');
-    expect(viewerTemplate).toContain('.mem-select {');
-    expect(viewerTemplate).toContain('appearance: none;');
-    expect(viewerTemplate).toContain('background-image: var(--select-chevron);');
+    for (const selector of ['.mem-select {', '.settings-page .form-field select {']) {
+      const body = ruleBody(selector);
+      expect(body).toContain('appearance: none;');
+      expect(body).toContain('background-image: var(--select-chevron);');
+    }
   });
 });
