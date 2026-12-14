@@ -1,3 +1,4 @@
+import { posix, win32 } from 'node:path';
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
@@ -10,6 +11,7 @@ import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../shared/setup-note-limits.js';
 import type { MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.js';
 
 const saveMemorySchema = z.object({
@@ -41,18 +43,34 @@ export class MemoryRoutes extends BaseRouteHandler {
       return;
     }
     const { cwd, ...input } = req.body as z.infer<typeof saveMemorySchema>;
+    const setupHandoff = req.query?.setupHandoff === 'true';
     const checkout = cwd?.trim() ? cwd : undefined;
     // Loaded even without cwd: an excluded checkout named as an absolute
     // project path must still be refused.
     const excluded = process.env.CLAUDE_MEM_EXCLUDED_PROJECTS
       ?? SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_EXCLUDED_PROJECTS;
-    if (checkout && isProjectExcluded(checkout, excluded)) {
+    // Setup accepts pasted paths. Also check the canonical spelling for redundant
+    // separators and dot segments, without replacing the checkout used for resolution.
+    const excludedCheckout = (path: string) => {
+      if (isProjectExcluded(path, excluded)) return true;
+      if (!setupHandoff || !excluded) return false;
+      // A leading // can be a UNC share or redundant POSIX separators. Check both.
+      // Compare UNC share roots without a trailing slash, as the glob matcher does.
+      const matchesFolder = (normalized: string) => {
+        const root = /^(?:[A-Za-z]:)?[\\/]$/.test(normalized);
+        const folder = root ? normalized : normalized.replace(/[\\/]$/, '');
+        return folder !== path && isProjectExcluded(folder, excluded);
+      };
+      return (path.startsWith('/') && matchesFolder(posix.normalize(path)))
+        || ((!path.startsWith('/') || path.startsWith('//')) && matchesFolder(win32.normalize(path)));
+    };
+    if (checkout && excludedCheckout(checkout)) {
       res.json({ success: false, skipped: true, reason: 'project_excluded' satisfies MemorySaveRefusalReason });
       return;
     }
     const rawProject = input.project?.trim() || (typeof input.metadata?.project === 'string' ? input.metadata.project.trim() : '');
     if (rawProject && isAbsoluteFilesystemPath(rawProject)) {
-      if (isProjectExcluded(rawProject, excluded)) {
+      if (excludedCheckout(rawProject)) {
         res.json({ success: false, skipped: true, reason: 'project_excluded' satisfies MemorySaveRefusalReason });
         return;
       }
@@ -67,6 +85,23 @@ export class MemoryRoutes extends BaseRouteHandler {
       }
     } else if (checkout && !rawProject) {
       input.project = getProjectContext(checkout).primary;
+    }
+    // Setup offers a lookup prompt after saving. Check the actual stored identity, which may
+    // be a short project for a deep checkout or a longer configured alias for a short path.
+    if (setupHandoff) {
+      // The handoff form usually has no checkout. Honor exclusions on the name the
+      // person entered, or the configured identity that a checkout resolves to.
+      const project = input.project?.trim() ?? '';
+      if (isProjectExcluded(project, excluded)) {
+        res.json({ success: false, skipped: true, reason: 'project_excluded' satisfies MemorySaveRefusalReason });
+        return;
+      }
+      input.project = project;
+      if (!project || Buffer.byteLength(project, 'utf8') > PROJECT_MAX_UTF8_BYTES ||
+          jsonTextBytes(input.text) > noteTextMaxBytes({ project, title: input.title ?? '' })) {
+        res.status(400).json({ error: 'Shorten the project name or note before saving.' });
+        return;
+      }
     }
     const result = saveMemory(this.dbManager, this.defaultProject, input);
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });

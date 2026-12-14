@@ -9,6 +9,11 @@ export interface RedactionPattern {
   regex: RegExp;
 }
 
+interface CompiledRedactionPattern extends RedactionPattern {
+  /** Fast necessary-condition check; false guarantees `regex` cannot match. */
+  prefilter?: (text: string) => boolean;
+}
+
 export interface RedactionConfig {
   enabled: boolean;
   disabledBuiltinPatterns?: string[];
@@ -104,7 +109,7 @@ const GENERIC_TOKEN_REGEX = new RegExp([
 // alternatives also accepts that escaped pair, the way ASSIGNMENT_START does
 // for the generic patterns.
 const ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
-function matchAfterEscapedWhitespace(pattern: RedactionPattern): RedactionPattern {
+function matchAfterEscapedWhitespace<T extends RedactionPattern>(pattern: T): T {
   const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
@@ -112,6 +117,70 @@ function matchAfterEscapedWhitespace(pattern: RedactionPattern): RedactionPatter
 // A Cookie/Set-Cookie header value runs to a line end, a quote, a backtick, a
 // backslash (an escaped `\n` or `\"` in JSON text) or a `<` (a marker).
 const COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+
+const PREFILTER_COOKIE = /cookie/i;
+const PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
+const PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
+const PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+const PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
+const PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
+const PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
+const PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
+const PREFILTER_AUTHORIZATION = /authorization/i;
+const PREFILTER_BEARER = /bearer/i;
+const PREFILTER_BASIC = /basic/i;
+
+// Necessary-condition guards for each built-in and generic pattern. Returning
+// false proves the full regex cannot match; omitting a key fails safe by always
+// running the regex.
+const REDACTION_PREFILTERS: Record<string, (text: string) => boolean> = {
+  cookie_header: (t) => PREFILTER_COOKIE.test(t),
+  url_credentials: (t) => t.includes('://') && t.includes('@'),
+  aws_access_key: (t) => t.includes('AKIA') || t.includes('ASIA'),
+  aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+  aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+  github_pat: (t) => t.includes('_') && PREFILTER_GITHUB_PAT.test(t),
+  openai_key: (t) => t.includes('sk-'),
+  anthropic_key: (t) => t.includes('sk-ant-'),
+  slack_token: (t) => t.includes('xox') || t.includes('xapp-'),
+  jwt: (t) => t.includes('eyJ'),
+  private_key_pem: (t) => t.includes('PRIVATE KEY'),
+  stripe_key: (t) => t.includes('_live_') || t.includes('_test_') || t.includes('whsec_'),
+  google_api_key: (t) => t.includes('AIza'),
+  google_oauth_token: (t) => t.includes('ya29.'),
+  gitlab_token: (t) => t.includes('glpat-') || t.includes('gldt-') || t.includes('glrt-'),
+  huggingface_token: (t) => t.includes('hf_'),
+  npm_token: (t) => t.includes('npm_'),
+  docker_pat: (t) => t.includes('dckr_pat_'),
+  linear_key: (t) => t.includes('lin_api_'),
+  notion_token: (t) => t.includes('ntn_') || t.includes('secret_'),
+  sendgrid_key: (t) => t.includes('SG.'),
+  digitalocean_token: (t) => t.includes('_v1_'),
+  shopify_token: (t) => t.includes('shp') && t.includes('_'),
+  pypi_token: (t) => t.includes('pypi-AgE'),
+  databricks_token: (t) => t.includes('dapi'),
+  vault_token: (t) => t.includes('hvs.') || t.includes('hvb.'),
+  nvidia_nim_key: (t) => t.includes('nvapi-'),
+  runcrate_key: (t) => t.includes('rc_live_'),
+  groq_key: (t) => t.includes('gsk_'),
+  xai_key: (t) => t.includes('xai-'),
+  perplexity_key: (t) => t.includes('pplx-'),
+  supabase_token: (t) => t.includes('sbp_'),
+  sentry_token: (t) => t.includes('sntry'),
+  grafana_token: (t) => t.includes('glsa_') || t.includes('glc_'),
+  postman_key: (t) => t.includes('PMAK-'),
+  pulumi_token: (t) => t.includes('pul-'),
+  doppler_token: (t) => t.includes('dp.pt.'),
+  heroku_key: (t) => t.includes('HRKU-AA'),
+  atlassian_token: (t) => t.includes('ATATT3'),
+  slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+  discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
+  claude_mem_key: (t) => t.includes('cmem_') || t.includes('cm_pro_'),
+  generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
+  generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
+  bearer_token: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BEARER.test(t),
+  basic_auth: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BASIC.test(t),
+};
 
 export const BUILTIN_REDACTION_PATTERNS: RedactionPattern[] = [
   // A `Cookie`/`Set-Cookie` header value is a session credential whatever the
@@ -296,6 +365,16 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
   { name: 'basic_auth',       regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) },
 ];
 
+const BUILTIN_COMPILED_PATTERNS: CompiledRedactionPattern[] = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
+  ...pattern,
+  prefilter: REDACTION_PREFILTERS[pattern.name],
+}));
+
+const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_PATTERNS.map((pattern) => ({
+  ...pattern,
+  prefilter: REDACTION_PREFILTERS[pattern.name],
+}));
+
 // Measured in UTF-16 code units (string.length). Bounds the regex work per
 // field. Redaction fails closed: a field over the cap is replaced whole by an
 // oversize marker rather than stored unscanned (see the "Limits" section of
@@ -346,37 +425,49 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
     return { redacted: OVERSIZE_MARKER, counts: { oversize: 1 }, oversize: true };
   }
 
-  const disabled = new Set(config.disabledBuiltinPatterns ?? []);
+  const disabled = config.disabledBuiltinPatterns && config.disabledBuiltinPatterns.length > 0
+    ? new Set(config.disabledBuiltinPatterns)
+    : null;
   const counts: Record<string, number> = {};
   let working = input;
 
-  const compiledCustom: RedactionPattern[] = [];
-  for (const cp of config.customPatterns ?? []) {
-    if (!cp.name || cp.name.length === 0) {
-      warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
-        logger.warn('REDACT', 'custom pattern has no name, so nothing is being redacted for it', undefined, { pattern: cp }));
-      continue;
+  const applyPatterns = (patterns: readonly CompiledRedactionPattern[]): void => {
+    for (let i = 0; i < patterns.length; i++) {
+      const pattern = patterns[i];
+      if (disabled?.has(pattern.name)) continue;
+      if (pattern.prefilter && !pattern.prefilter(working)) continue;
+      pattern.regex.lastIndex = 0;
+      working = working.replace(pattern.regex, () => {
+        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
+        return `<redacted type='${pattern.name}'/>`;
+      });
     }
-    const regex = compileCustomPattern(cp.name, cp.regex);
-    if (regex) compiledCustom.push({ name: cp.name, regex });
-  }
+  };
 
-  const allPatterns: RedactionPattern[] = [
-    ...compiledCustom,
-    ...BUILTIN_REDACTION_PATTERNS,
-    ...(config.genericEnabled ? GENERIC_REDACTION_PATTERNS : []),
-  ];
+  if (config.customPatterns && config.customPatterns.length > 0) {
+    for (const cp of config.customPatterns) {
+      if (!cp.name || cp.name.length === 0) {
+        warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
+          logger.warn('REDACT', 'custom pattern has no name, so nothing is being redacted for it', undefined, { pattern: cp }));
+        continue;
+      }
+      const regex = compileCustomPattern(cp.name, cp.regex);
+      if (!regex || disabled?.has(cp.name)) continue;
+      regex.lastIndex = 0;
+      working = working.replace(regex, () => {
+        counts[cp.name] = (counts[cp.name] ?? 0) + 1;
+        return `<redacted type='${cp.name}'/>`;
+      });
+    }
+  }
 
   // Every match is redacted: there is no match cap, so a field with many
   // secrets never lets the tail through.
-  for (const pattern of allPatterns) {
-    if (disabled.has(pattern.name)) continue;
-    pattern.regex.lastIndex = 0;
-    working = working.replace(pattern.regex, () => {
-      counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
-      return `<redacted type='${pattern.name}'/>`;
-    });
+  applyPatterns(BUILTIN_COMPILED_PATTERNS);
+  if (config.genericEnabled) {
+    applyPatterns(GENERIC_COMPILED_PATTERNS);
   }
+
 
   if (config.logMatches && Object.keys(counts).length > 0) {
     logger.debug('REDACT', 'patterns matched', undefined, { counts });

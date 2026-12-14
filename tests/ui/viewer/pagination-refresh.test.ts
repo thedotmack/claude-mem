@@ -133,3 +133,19 @@ it('bounds and deduplicates transient live rows', () => {
   expect(live).toHaveLength(LIVE_ITEMS_PER_KIND);
   expect(live[0].created_at_epoch).toBe(99_999);
 });
+
+it('refreshes across a legacy seconds row without dropping the loaded window', async () => {
+  // The feed orders by the instant a row names. A restore or an import leaves a
+  // converted seconds row beside a milliseconds row, here between the newest
+  // row and the oldest one, and a refresh must not stop at it.
+  const legacy = { id: 2, created_at_epoch: 1_750_000_000 };
+  let rows = [{ id: 3, created_at_epoch: 1_760_000_000_000 }, legacy, { id: 1, created_at_epoch: 1_704_000_000_000 }];
+  globalThis.fetch = (async input => {
+    const offset = Number(new URL(String(input), 'http://fixture').searchParams.get('offset'));
+    return Response.json({ items: rows.slice(offset, offset + 50), hasMore: rows.length > offset + 50 });
+  }) as typeof fetch;
+  const pages = pagination();
+  expect((await pages.loadMore()).map(item => item.id)).toEqual([3, 2, 1]);
+  rows = [{ id: 4, created_at_epoch: 1_770_000_000_000 }, ...rows];
+  expect((await pages.refresh()).map(item => item.id)).toEqual([4, 3, 2, 1]);
+});

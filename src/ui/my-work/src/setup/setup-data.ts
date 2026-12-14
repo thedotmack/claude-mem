@@ -1,3 +1,4 @@
+import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.ts'
 import { SETUP_TOOLS, type SetupTool } from './agent-connections'
 // What the funnel screens show. Every screen reads it through props; nothing here is made up.
 // The live source fills it from the worker (prompt scan, extraction, setup state); `?source=sample` loads
@@ -85,6 +86,7 @@ export class SetupRequestError extends Error {
   kind: SetupFailureKind
   /** The worker's HTTP status when it answered and refused. */
   status?: number
+  noteRefusal?: MemorySaveRefusalReason
   constructor(kind: SetupFailureKind, message: string, status?: number) {
     super(message)
     this.name = 'SetupRequestError'
@@ -94,14 +96,15 @@ export class SetupRequestError extends Error {
 }
 
 /** A failure as a screen shows it: plain words chosen by `kind`, and the raw `detail` folded under Details. */
-export interface SetupFailure { kind: SetupFailureKind; detail: string }
+export interface SetupFailure { kind: SetupFailureKind; detail: string; noteRefusal?: MemorySaveRefusalReason }
 
 /**
  * Anything thrown while talking to the worker. Only a request that says so is "unreachable" or "refused"; any other
  * error came from the page itself, so its words never claim that claude-mem answered.
  */
 export function toSetupFailure(error: unknown): SetupFailure {
-  return { kind: error instanceof SetupRequestError ? error.kind : 'page', detail: error instanceof Error ? error.message : String(error) }
+  if (error instanceof SetupRequestError) return { kind: error.kind, detail: error.message, noteRefusal: error.noteRefusal }
+  return { kind: 'page', detail: error instanceof Error ? error.message : String(error) }
 }
 
 export type { MemoryResult } from './setup-search'
@@ -159,6 +162,8 @@ export interface SetupSource {
   /** Ends the upload at once; what reached the account stays (POST /api/setup/import/stop). Only the person's Stop calls it. */
   stopHistoryImport(): Promise<void>
   search(query: string): Promise<MemoryResult[]>
+  /** Live workers can write a new handoff without a search result. Sample data never calls the worker. */
+  saveHandoff?: (note: ReturnType<typeof noteFor>) => Promise<number>
   /** Keep as note: saves `text` as a new memory (POST /api/memory/save) and answers its observation id. */
   keepNote(record: MemoryResult, text: string): Promise<number>
   /** Removes a note this page saved, once its edited copy is saved (DELETE /api/observation/:id). */
@@ -256,7 +261,7 @@ async function workerJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return answer as T
 }
-const postJson = <T>(url: string, body: unknown) => workerJson<T>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const postJson = <T>(url: string, body: unknown, signal?: AbortSignal) => workerJson<T>(url, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 /** Whether this machine still has the funnel to go through. A worker without the endpoint (older) has nothing to show. */
 export async function setupPending(): Promise<boolean> {
@@ -287,6 +292,19 @@ let acknowledgeInstallConnection: (() => void) | null = null
 /** Sends an import start or stop and shows the worker's answer (set while the page is subscribed). */
 let sendImportRequest: ((url: string) => Promise<void>) | null = null
 const askImport = async (url: string) => { if (sendImportRequest) await sendImportRequest(url); else await postJson(url, {}) }
+
+async function saveNote(note: ReturnType<typeof noteFor>, handoff = false): Promise<number> {
+  const url = handoff ? '/api/memory/save?setupHandoff=true' : '/api/memory/save'
+  const signal = handoff ? AbortSignal.timeout(15_000) : undefined
+  const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>(url, note, signal)
+  // A project exclusion can return HTTP 200. Only a local observation receipt confirms a save.
+  if (saved.success !== true || typeof saved.id !== 'number' || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+    const error = new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
+    if (handoff && isMemorySaveRefusalReason(saved.reason)) error.noteRefusal = saved.reason
+    throw error
+  }
+  return saved.id
+}
 
 /**
  * The local worker: the prompt scan (started here when it has not run, then followed on the work view's event
@@ -511,12 +529,9 @@ export const localSetupSource: SetupSource = {
   async startHistoryImport() { await askImport('/api/setup/import') },
   async stopHistoryImport() { await askImport('/api/setup/import/stop') },
   async search(query) { return toMemoryResults(await workerJson<WorkerSearchResult>(searchUrl(query))) },
-  async keepNote(record, text) {
-    const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>('/api/memory/save', noteFor(record, text))
-    // The worker answered, but without a saved note: a refusal in the page's words.
-    if (saved.success !== true || typeof saved.id !== 'number') throw new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
-    return saved.id
-  },
+  // The handoff waits for a receipt before leaving setup. A stalled worker must release navigation and keep the draft.
+  saveHandoff: note => saveNote(note, true),
+  keepNote: (record, text) => saveNote(noteFor(record, text)),
   async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
 }
 

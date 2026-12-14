@@ -1626,3 +1626,69 @@ it('persists only fingerprints of current, valid semantic pairs, without changin
     expect(database.prepare('SELECT count(*) AS n FROM work_state_entries').get()).toEqual({ n: 2 });
   } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+it('keeps group membership index in sync when conversations move across groups in applyGroupDecisions', () => {
+  const c1 = key('s1'), c2 = key('s2'), c3 = key('s3');
+
+  // Start First before projects were known (NO_PROJECT) with c1 and c2, and Second in beta/other.
+  const initial = applyGroupDecisions(null, {
+    groups: [
+      { title: 'First', conversations: [c1, c2], links: [{ kind: 'agent-judgment', conversations: [c1, c2], evidence: 'paired' }] },
+      { title: 'Second', conversations: [c3], links: [] },
+    ],
+  }, NOW, { projectOf: new Map([[c3, 'beta/other']]) });
+
+  // Once projects are known (c1 in alpha/app, c2 in beta/other), move c2 into Second and then update First in the same
+  // batch. A stale membership index would keep c2 on First and throw a cross-project error when updating First.
+  const projectOf = new Map([[c1, 'alpha/app'], [c2, 'beta/other'], [c3, 'beta/other']]);
+  const moved = applyGroupDecisions(initial, {
+    groups: [
+      { title: 'Second expanded', conversations: [c3, c2], links: [{ kind: 'agent-judgment', conversations: [c3, c2], evidence: 'reassigned' }] },
+      { title: 'First trimmed', conversations: [c1], links: [] },
+    ],
+  }, NOW + 1000, { projectOf });
+
+  const firstId = moved.conversations[c1];
+  const secondId = moved.conversations[c3];
+  expect(moved.conversations[c2]).toBe(secondId);
+  expect(moved.groups[firstId].projectRoot).toBe('alpha');
+  expect(moved.groups[secondId].projectRoot).toBe('beta');
+  expect(moved.groups[firstId].links).toEqual([]);
+  expect(moved.groups[secondId].links).toHaveLength(1);
+});
+
+it('grounds story preference quotes with whitespace, smart quotes, prefixes, ellipsis, and emoji via prefilter', () => {
+  const dir = ledgerDir(), database = fixtureDatabase();
+  try {
+    let output: { refusedPreferences?: Array<{ preference: string }> } | undefined;
+    const run = (args: string[], value: unknown) => {
+      const file = join(dir, 'input.json');
+      writeFileSync(file, JSON.stringify(value));
+      runCli([...args, file], { database, dir, now: NOW, localDeviceId: '', print: (v: unknown) => { output = v as typeof output; } });
+    };
+    const insertPrompt = database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)');
+    insertPrompt.run(1, 2, 'Always\t\trun\n\u3000"bun test"\u201d before   pushing 🚀 changes', NOW - 9_000);
+    insertPrompt.run(1, 3, 'Keep diffs focused and verify every edge case', NOW - 8_000);
+
+    run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+    run(['record-progress'], {
+      groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+      summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] },
+    });
+
+    run(['record-story'], {
+      narrative: 'Story narrative.',
+      preferences: [
+        // Prefix overlap ("run 'bun test'") + smart quotes + irregular whitespace + emoji + ellipsis
+        { preference: 'Run bun test', scopeTier: 'everywhere', quotes: [{ quote: "run 'bun test'", at: null }] },
+        { preference: 'Run bun test before pushing', scopeTier: 'everywhere', quotes: [{ quote: "run 'bun test'…pushing 🚀", at: null }] },
+        { preference: 'Keep diffs focused', scopeTier: 'everywhere', quotes: [{ quote: 'keep diffs focused...edge case', at: null }] },
+        { preference: 'Fabricated rule', scopeTier: 'everywhere', quotes: [{ quote: 'never actually said by owner', at: null }] },
+      ],
+    });
+
+    const kept = readLedger(dir).story.preferences.map((p: { preference: string }) => p.preference);
+    expect(kept).toEqual(['Run bun test', 'Run bun test before pushing', 'Keep diffs focused']);
+    expect(output?.refusedPreferences?.map((r: { preference: string }) => r.preference)).toEqual(['Fabricated rule']);
+  } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+});
