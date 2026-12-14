@@ -383,7 +383,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     ),
     import: () => <ImportScreen progress={data.historyImport} back={back} stopping={stoppingImport} onStop={() => void stopImport()} />,
     launch: () => <LaunchScreen tools={pickedTools} back={back} onDone={() => setRequested('workspace')} />,
-    workspace: () => <WorkspaceScreen suggestions={data.suggestions} back={back} search={(query) => source!.search(query)} keepNote={(record, text) => source!.keepNote(record, text)} forgetNote={(id) => source!.forgetNote(id)} onContinue={() => void finishAll()} />,
+    workspace: () => <WorkspaceScreen suggestions={data.suggestions} branch={flow.branch} saveHandoff={source!.saveHandoff} back={back} search={(query) => source!.search(query)} keepNote={(record, text) => source!.keepNote(record, text)} forgetNote={(id) => source!.forgetNote(id)} onContinue={() => void finishAll()} />,
   }
 
   const connectionFailure = connectionFailureAbove(data, step)

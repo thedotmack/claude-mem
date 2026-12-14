@@ -66,9 +66,12 @@ export const jsonTextBytes = (text: string) => UTF8.encode(JSON.stringify(text))
  * keeps it on this computer for good. What the text leaves room for: the rest of the record (KEPT_NOTE_RECORD_REST_BYTES),
  * this note's title, and its project, which the record holds twice (as the project and in the manual session's id).
  */
-export function keptNoteTextMaxBytes(record: MemoryResult): number {
-  const { title, project } = noteFor(record, '')
+export function noteTextMaxBytes({ title, project }: Pick<MemoryResult, 'title' | 'project'>): number {
   return CONTENT_BODY_MAX_BYTES - KEPT_NOTE_RECORD_REST_BYTES - jsonTextBytes(title) - 2 * jsonTextBytes(project)
+}
+
+export function keptNoteTextMaxBytes(record: MemoryResult): number {
+  return noteTextMaxBytes(noteFor(record, ''))
 }
 
 /** `end`, moved back by one when it would split a surrogate pair (one character). */

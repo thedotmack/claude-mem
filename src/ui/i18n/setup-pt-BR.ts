@@ -1,4 +1,13 @@
 export const setupPtBr: Record<string, string> = {
+  "Focus areas group your requests by goal. Save a decision here so your next agent can pick up the work.": "As áreas de foco agrupam os pedidos por objetivo. Salve uma decisão aqui para o próximo agente retomar o trabalho.",
+  "Saved on this computer.": "Salvo neste computador.",
+  "Copy the prompt, then choose “{finish}” to finish setup. After sync, paste it in another agent connected to the same Claude-Mem account. Check the answer against your note.": "Copie o prompt e selecione “{finish}” para concluir a configuração. Após a sincronização, cole o prompt em outro agente conectado à mesma conta do Claude-Mem. Confira a resposta com sua nota.",
+  "Paste this prompt in another agent connected to Claude-Mem on this computer. Check its answer against your note.": "Cole este prompt em outro agente conectado ao Claude-Mem neste computador. Confira a resposta com sua nota.",
+  "Search Claude-Mem across projects for {key}. Quote the decision and next action from that note and cite its source. If you can’t find it, say so.": "Pesquise {key} em todos os projetos no Claude-Mem. Cite a decisão e a próxima ação dessa nota e indique a fonte. Se não encontrar a nota, diga isso.",
+  "Select and copy the prompt above.": "Selecione e copie o prompt acima.",
+  "What did you decide, and what’s next?": "O que você decidiu e qual é o próximo passo?",
+  "Saves on this computer. Any enabled sync or export settings also apply.": "Salva neste computador. As configurações de sincronização ou exportação ativadas também se aplicam.",
+  "Shorten the project name or note before saving.": "Encurte o nome do projeto ou a nota antes de salvar.",
   "Finding your focus areas with your own AI.": "Encontrando suas áreas de foco com sua própria IA.",
   "Your own AI couldn’t finish this scan. You can use cmem.ai to find your focus areas.": "Sua IA não conseguiu concluir a análise. Você pode usar o cmem.ai para encontrar suas áreas de foco.",
   "Add memories Claude-Mem already saved for your projects to your account.": "Adicione à sua conta as memórias que o Claude-Mem já salvou dos seus projetos.",

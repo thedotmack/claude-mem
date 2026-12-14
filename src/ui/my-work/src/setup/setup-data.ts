@@ -159,6 +159,8 @@ export interface SetupSource {
   /** Ends the upload at once; what reached the account stays (POST /api/setup/import/stop). Only the person's Stop calls it. */
   stopHistoryImport(): Promise<void>
   search(query: string): Promise<MemoryResult[]>
+  /** Live workers can write a new handoff without a search result. Sample data never calls the worker. */
+  saveHandoff?: (note: ReturnType<typeof noteFor>) => Promise<number>
   /** Keep as note: saves `text` as a new memory (POST /api/memory/save) and answers its observation id. */
   keepNote(record: MemoryResult, text: string): Promise<number>
   /** Removes a note this page saved, once its edited copy is saved (DELETE /api/observation/:id). */
@@ -256,7 +258,7 @@ async function workerJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return answer as T
 }
-const postJson = <T>(url: string, body: unknown) => workerJson<T>(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const postJson = <T>(url: string, body: unknown, signal?: AbortSignal) => workerJson<T>(url, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 /** Whether this machine still has the funnel to go through. A worker without the endpoint (older) has nothing to show. */
 export async function setupPending(): Promise<boolean> {
@@ -287,6 +289,15 @@ let acknowledgeInstallConnection: (() => void) | null = null
 /** Sends an import start or stop and shows the worker's answer (set while the page is subscribed). */
 let sendImportRequest: ((url: string) => Promise<void>) | null = null
 const askImport = async (url: string) => { if (sendImportRequest) await sendImportRequest(url); else await postJson(url, {}) }
+
+async function saveNote(note: ReturnType<typeof noteFor>, signal?: AbortSignal): Promise<number> {
+  const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>('/api/memory/save', note, signal)
+  // A project exclusion can return HTTP 200. Only a local observation receipt confirms a save.
+  if (saved.success !== true || typeof saved.id !== 'number' || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
+    throw new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
+  }
+  return saved.id
+}
 
 /**
  * The local worker: the prompt scan (started here when it has not run, then followed on the work view's event
@@ -511,12 +522,9 @@ export const localSetupSource: SetupSource = {
   async startHistoryImport() { await askImport('/api/setup/import') },
   async stopHistoryImport() { await askImport('/api/setup/import/stop') },
   async search(query) { return toMemoryResults(await workerJson<WorkerSearchResult>(searchUrl(query))) },
-  async keepNote(record, text) {
-    const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>('/api/memory/save', noteFor(record, text))
-    // The worker answered, but without a saved note: a refusal in the page's words.
-    if (saved.success !== true || typeof saved.id !== 'number') throw new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
-    return saved.id
-  },
+  // The handoff waits for a receipt before leaving setup. A stalled worker must release navigation and keep the draft.
+  saveHandoff: note => saveNote(note, AbortSignal.timeout(15_000)),
+  keepNote: (record, text) => saveNote(noteFor(record, text)),
   async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
 }
 
