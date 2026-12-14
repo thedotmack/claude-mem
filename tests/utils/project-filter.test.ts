@@ -1,7 +1,9 @@
 
-import { describe, it, expect } from 'bun:test';
+import { afterAll, beforeAll, describe, it, expect } from 'bun:test';
 import { isProjectExcluded, matchesAnyGlob } from '../../src/utils/project-filter.js';
-import { homedir } from 'os';
+import { homedir, tmpdir } from 'os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'fs';
+import { join } from 'path';
 
 describe('Project Filter', () => {
   describe('isProjectExcluded', () => {
@@ -190,6 +192,41 @@ describe('Project Filter', () => {
         expect(isProjectExcluded('/tmp/scratch', patterns)).toBe(true);
         expect(isProjectExcluded('/var/tmp/test', patterns)).toBe(true);
         expect(isProjectExcluded('/home/user/tmp', patterns)).toBe(false);
+      });
+    });
+
+    describe.skipIf(process.platform === 'win32')('with symlinked paths (macOS /tmp -> /private/tmp)', () => {
+      let root: string;
+      let alias: string;
+      let realDir: string;
+
+      beforeAll(() => {
+        root = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-project-filter-')));
+        realDir = join(root, 'private-tmp');
+        mkdirSync(join(realDir, 'scratch', 'nested'), { recursive: true });
+        alias = join(root, 'tmp');
+        symlinkSync(realDir, alias);
+      });
+
+      afterAll(() => {
+        rmSync(root, { recursive: true, force: true });
+      });
+
+      it('excludes the resolved hook path when the pattern spells the symlink', () => {
+        // macOS hooks receive the realpath: /private/tmp/scratch for a session
+        // started in /tmp/scratch. `/tmp/*` must still exclude it.
+        expect(isProjectExcluded(join(realDir, 'scratch'), `${alias}/*`)).toBe(true);
+        expect(isProjectExcluded(join(realDir, 'scratch', 'nested'), `${alias}/**`)).toBe(true);
+        expect(matchesAnyGlob(join(realDir, 'scratch'), [`${alias}/*`])).toBe(true);
+      });
+
+      it('excludes the symlink path when the pattern spells the resolved path', () => {
+        expect(isProjectExcluded(join(alias, 'scratch'), `${realDir}/*`)).toBe(true);
+      });
+
+      it('keeps wildcard directory boundaries when matching through the symlink', () => {
+        expect(isProjectExcluded(join(realDir, 'scratch', 'nested'), `${alias}/*`)).toBe(false);
+        expect(isProjectExcluded(realDir, `${alias}/*`)).toBe(false);
       });
     });
   });

@@ -1,19 +1,49 @@
 
-import { basename } from 'path';
+import { realpathSync } from 'fs';
+import { basename, isAbsolute } from 'path';
 import { expandHome } from '../shared/expand-home.js';
 import { logger } from './logger.js';
 
-function globToRegex(pattern: string): RegExp {
+function expandPattern(pattern: string): string {
   // Separators first, then home expansion. A pattern written on Windows as `~\projects\secret`
   // is home-relative, but `expandHome` only recognises `~` and `~/` on POSIX — resolving
   // another user's home is deliberately out of its scope. Expanding before normalising left
   // that pattern as a literal `~/projects/secret`, which matches no absolute path, so a
   // configured exclusion silently stopped excluding.
-  let expanded = expandHome(pattern.replace(/\\/g, '/'));
+  return expandHome(pattern.replace(/\\/g, '/')).replace(/\\/g, '/');
+}
 
-  // Again on the way out: on Windows `homedir()` itself returns backslashes, so the
-  // expanded path needs normalising even when the pattern arrived POSIX-form.
-  expanded = expanded.replace(/\\/g, '/');
+function realpathOrSelf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Resolve symlinks in the literal directory prefix of a pattern. On macOS
+ * `/tmp` is a symlink to `/private/tmp`, so a `/tmp/*` exclusion must also
+ * match the resolved `/private/tmp/<dir>` paths the hooks receive. Only
+ * complete path segments before the first wildcard are resolved; the glob
+ * itself keeps its meaning.
+ */
+function resolvePatternSymlinks(pattern: string): string {
+  const globIndex = pattern.search(/[*?]/);
+  if (globIndex === -1) {
+    return isAbsolute(pattern) ? realpathOrSelf(pattern.replace(/[\\/]+$/, '') || pattern) : pattern;
+  }
+  const literal = pattern.slice(0, globIndex);
+  const slashIndex = literal.lastIndexOf('/');
+  if (slashIndex <= 0) return pattern;
+  const prefix = literal.slice(0, slashIndex);
+  if (!isAbsolute(prefix)) return pattern;
+  const resolvedPrefix = realpathOrSelf(prefix);
+  return resolvedPrefix === prefix ? pattern : `${resolvedPrefix}${pattern.slice(slashIndex)}`;
+}
+
+function globToRegex(pattern: string): RegExp {
+  const expanded = expandPattern(pattern);
 
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 
@@ -36,16 +66,29 @@ function globToRegex(pattern: string): RegExp {
  * itself, but the regex needs a character after `dir/`. Match the pattern with
  * its trailing `/**` removed against the path as well.
  */
-function matchesGlobPattern(rawPattern: string, normalizedPath: string, pathBasename: string): boolean {
-  // A folder pattern written with a trailing slash (`~/work/client/`) names the
-  // same folder; kept, it required a slash no checkout path ends with.
-  const pattern = rawPattern.replace(/[\\/]+$/, '') || rawPattern;
+function matchesPattern(pattern: string, normalizedPath: string, pathBasename: string): boolean {
   const regex = globToRegex(pattern);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, '/').endsWith('/**')) {
     return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ''));
   }
   return false;
+}
+
+function matchesGlobPattern(rawPattern: string, normalizedPath: string, pathBasename: string): boolean {
+  // A folder pattern written with a trailing slash (`~/work/client/`) names the
+  // same folder; kept, it required a slash no checkout path ends with.
+  const pattern = rawPattern.replace(/[\\/]+$/, '') || rawPattern;
+  if (matchesPattern(pattern, normalizedPath, pathBasename)) return true;
+
+  // A path and its realpath name the same checkout. Try the symlink-resolved
+  // form of both the pattern and the path too, so `/tmp/*` excludes the
+  // `/private/tmp/<dir>` cwd macOS hooks receive.
+  const expandedPattern = expandPattern(pattern);
+  const symlinkPattern = resolvePatternSymlinks(expandedPattern);
+  const symlinkPath = isAbsolute(normalizedPath) ? realpathOrSelf(normalizedPath) : normalizedPath;
+  if (symlinkPattern === expandedPattern && symlinkPath === normalizedPath) return false;
+  return matchesPattern(symlinkPattern, symlinkPath, basename(symlinkPath));
 }
 
 /**
