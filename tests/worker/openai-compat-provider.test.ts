@@ -129,6 +129,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['cheapaimodel', 'https://api.cheapaimodel.ai/v1', 'deepseek-v4-1-flash'],
     ['hopbase', 'https://api.hop-base.com/v1', 'deepseek-v4.1-flash'],
     ['iflytek', 'https://maas-api.cn-huabei-1.xf-yun.com/v2', 'spark-x2.5'],
+    ['kunavo', 'https://api.kunavo.com/v1', ''],
     ['minimax', 'https://api.minimax.io/v1', 'MiniMax-M3'],
     ['minimax-cn', 'https://api.minimaxi.com/v1', 'MiniMax-M3'],
     ['modelgo', 'https://api.modelgo.ai/v1', ''],
@@ -169,6 +170,17 @@ describe('resolveOpenAICompatConfig', () => {
     expect(config.model).toBe(defaultModel);
     expect(config.apiKey).toBe('fixture-preset-key');
     expect(isOpenAICompatAvailable()).toBe(defaultModel !== '');
+  });
+
+  it('uses the exact Kunavo chat id once a model is configured', () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'kunavo';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS = '';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = '';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'claude-haiku-4-5';
+
+    expect(resolveOpenAICompatConfig().model).toBe('claude-haiku-4-5');
+    expect(isOpenAICompatAvailable()).toBe(true);
   });
 
   it('keeps the preset model when only the base URL is overridden', () => {

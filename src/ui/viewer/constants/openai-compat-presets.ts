@@ -41,6 +41,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'ruapi', label: 'RuAPI (ruapi.ai)', baseUrl: 'https://www.ruapi.ai/v1', defaultModel: 'deepseek-flash' },
   { id: 'inference', label: 'Inference.net (inference.net)', baseUrl: 'https://api.inference.net/v1', defaultModel: 'deepseek-v4.1-flash-1017' },
   { id: 'atlara', label: 'Atlara (atlara.ai)', baseUrl: 'https://api.atlara.ai/v1', defaultModel: 'DeepSeek-V4.1-Flash' },
+  { id: 'kunavo', label: 'Kunavo (kunavo.com)', baseUrl: 'https://api.kunavo.com/v1', defaultModel: '', note: 'Set a chat model ID from /v1/models. Kunavo can keep prompts and outputs for up to 180 days.' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
   { id: 'opencode-go', label: 'OpenCode Go (opencode.ai)', baseUrl: 'https://opencode.ai/inference/go/openai/v1', defaultModel: 'kimi-k3' },
   { id: 'opencode-zen', label: 'OpenCode Zen (opencode.ai)', baseUrl: 'https://opencode.ai/inference/openai/v1', defaultModel: '' },
