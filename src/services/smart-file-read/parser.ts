@@ -848,14 +848,14 @@ function pythonDocstringText(lines: string[], captures: RawCapture[]): string | 
 
 function isExported(
   name: string, range: RawCapture,
-  exportRanges: RawCapture[],
+  hasContainingExport: (range: RawCapture) => boolean,
   lines: string[], language: string
 ): boolean {
   switch (language) {
     case "javascript":
     case "typescript":
     case "tsx":
-      return exportRanges.some(exportRange => rangeContains(exportRange, range));
+      return hasContainingExport(range);
     case "python":
       return !name.startsWith("_");
     case "go":
@@ -896,6 +896,86 @@ function rangeContains(outer: RawCapture, inner: RawCapture): boolean {
 }
 
 type SymbolContainer = { sym: CodeSymbol; range: RawCapture };
+
+type IndexedExportRange = { range: RawCapture; order: number };
+
+/** Index export ranges by ascending start with a segment tree of latest end,
+ * avoiding O(symbols * exports) rescans while preserving original capture order
+ * when nested export statements enclose the same declaration. */
+function indexExportRanges(exportRanges: RawCapture[]): {
+  hasContaining: (range: RawCapture) => boolean;
+  containing: (range: RawCapture) => RawCapture[];
+} {
+  if (exportRanges.length === 0) {
+    return { hasContaining: () => false, containing: () => [] };
+  }
+  const sorted: IndexedExportRange[] = exportRanges
+    .map((range, order) => ({ range, order }))
+    .sort((a, b) => a.range.startRow - b.range.startRow
+      || a.range.startCol - b.range.startCol
+      || a.order - b.order);
+
+  let size = 1;
+  while (size < sorted.length) size *= 2;
+  const latestEnd = new Array<RawCapture | undefined>(size * 2);
+  const endsBefore = (left: RawCapture, right: RawCapture) => left.endRow < right.endRow
+    || (left.endRow === right.endRow && left.endCol < right.endCol);
+  for (let index = 0; index < sorted.length; index++) latestEnd[size + index] = sorted[index].range;
+  for (let index = size - 1; index > 0; index--) {
+    const left = latestEnd[index * 2];
+    const right = latestEnd[index * 2 + 1];
+    latestEnd[index] = !left ? right : !right || endsBefore(right, left) ? left : right;
+  }
+
+  // First entry whose start is strictly after `range`'s start.
+  const upperBound = (range: RawCapture): number => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = low + ((high - low) >> 1);
+      const start = sorted[middle].range;
+      if (start.startRow < range.startRow
+        || (start.startRow === range.startRow && start.startCol <= range.startCol)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+
+  const hasContaining = (range: RawCapture): boolean => {
+    const limit = upperBound(range);
+    if (limit === 0) return false;
+    const visit = (node: number, begin: number, end: number): boolean => {
+      const latest = latestEnd[node];
+      if (begin >= limit || !latest || endsBefore(latest, range)) return false;
+      if (end - begin === 1) return true;
+      const middle = begin + ((end - begin) >> 1);
+      return visit(node * 2, begin, middle) || visit(node * 2 + 1, middle, end);
+    };
+    return visit(1, 0, size);
+  };
+
+  const containing = (range: RawCapture): RawCapture[] => {
+    const limit = upperBound(range);
+    if (limit === 0) return [];
+    const found: IndexedExportRange[] = [];
+    const visit = (node: number, begin: number, end: number): void => {
+      const latest = latestEnd[node];
+      if (begin >= limit || !latest || endsBefore(latest, range)) return;
+      if (end - begin === 1) {
+        found.push(sorted[begin]);
+        return;
+      }
+      const middle = begin + ((end - begin) >> 1);
+      visit(node * 2, begin, middle);
+      visit(node * 2 + 1, middle, end);
+    };
+    visit(1, 0, size);
+    if (found.length > 1) found.sort((a, b) => a.order - b.order);
+    return found.map(entry => entry.range);
+  };
+
+  return { hasContaining, containing };
+}
 
 /** Search containers in their existing priority order without rescanning every
  * sibling for each symbol. Starts are descending; each tree node records the
@@ -1084,6 +1164,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
     }
     if (!farthestScope || !rangeContains(farthestScope, name)) declarationNames.add(name);
   }
+  const exportIndex = indexExportRanges(exportRanges);
   const namedDeclarators = new Map<RawCapture, RawCapture>();
   for (const match of matches) {
     const declarator = match.captures.find(c => c.tag === "c_named_function");
@@ -1200,8 +1281,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       // class must not prefix its methods.
       let exportPrefix = "";
       if (kind !== "method") {
-        for (const capture of exportRanges) {
-          if (!rangeContains(capture, kindCapture)) continue;
+        for (const capture of exportIndex.containing(kindCapture)) {
           const prefix = captureLines(lines, { ...capture, endRow: startRow, endCol: kindCapture.startCol })
             .join("\n").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
             .replace(/\s+/g, " ").trim();
@@ -1262,7 +1342,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       jsdoc: [docstring, comment].filter(Boolean).join("\n") || undefined,
       lineStart: decoratedRanges.get(`${startRow}:${kindCapture.startCol}`)?.startRow ?? startRow,
       lineEnd: endRow,
-      exported: isExported(nameCapture?.text || name, kindCapture, exportRanges, lines, language),
+      exported: isExported(nameCapture?.text || name, kindCapture, exportIndex.hasContaining, lines, language),
     };
 
     if (CONTAINER_KINDS.has(kind) || LANGUAGE_CONTAINER_KINDS[language]?.has(kind)) {
@@ -1723,16 +1803,37 @@ function formatMarkdownFoldedView(file: FoldedFile): string {
 
   parts.push(`📄 ${file.filePath} (${file.language}, ${file.totalLines} lines)`);
 
+  let isSortedByLineStart = true;
+  for (let index = 1; index < file.symbols.length; index++) {
+    if (file.symbols[index].lineStart < file.symbols[index - 1].lineStart) {
+      isSortedByLineStart = false;
+      break;
+    }
+  }
+
+  // Track the latest heading from strictly earlier lines in O(S) when symbols
+  // are in lineStart order; fall back to linear scan for unsorted inputs.
+  let currentLineStart = -Infinity;
+  let prevLineHeadingLevel = 0;
+  let latestHeadingLevel = 0;
+
   for (const sym of file.symbols) {
+    if (isSortedByLineStart && sym.lineStart > currentLineStart) {
+      prevLineHeadingLevel = latestHeadingLevel;
+      currentLineStart = sym.lineStart;
+    }
     if (sym.kind === "section") {
       const hashMatch = sym.signature.match(/^(#{1,6})\s/);
       const level = hashMatch ? hashMatch[1].length : 1;
+      latestHeadingLevel = level;
       const indent = "  ".repeat(level);
       const lineRange = `L${sym.lineStart + 1}`;
       const content = `${indent}${sym.signature}`;
       parts.push(`${content.padEnd(COL_WIDTH)}${lineRange}`);
     } else if (sym.kind === "code") {
-      const containingLevel = findContainingHeadingLevel(file.symbols, sym.lineStart);
+      const containingLevel = isSortedByLineStart
+        ? prevLineHeadingLevel
+        : findContainingHeadingLevel(file.symbols, sym.lineStart);
       const indent = "  ".repeat(containingLevel + 1);
       const lineRange = sym.lineStart === sym.lineEnd
         ? `L${sym.lineStart + 1}`
@@ -1746,7 +1847,9 @@ function formatMarkdownFoldedView(file: FoldedFile): string {
       const content = `  ${sym.signature}`;
       parts.push(`${content.padEnd(COL_WIDTH)}${lineRange}`);
     } else if (sym.kind === "reference") {
-      const containingLevel = findContainingHeadingLevel(file.symbols, sym.lineStart);
+      const containingLevel = isSortedByLineStart
+        ? prevLineHeadingLevel
+        : findContainingHeadingLevel(file.symbols, sym.lineStart);
       const indent = "  ".repeat(containingLevel + 1);
       const lineRange = `L${sym.lineStart + 1}`;
       const content = `${indent}↗ ${sym.name}`;

@@ -96,7 +96,9 @@ import {
 } from '../../launcher/install-launcher.js';
 import {
   bunVersionHonoursMacosSignatureFix,
+  bunVersionKeepsWorkerMemorySteadyOnWindows,
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
+  MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
 import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
@@ -139,6 +141,14 @@ export function bunRuntimeCheck(bunVersion: string | null, platform: NodeJS.Plat
       name,
       status: 'warn',
       detail: `v${version}. Rebuilding the launcher for macOS 27 requires Bun ${MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN} or newer. Run \`bun upgrade\`.`,
+      required: true,
+    };
+  }
+  if (platform === 'win32' && !bunVersionKeepsWorkerMemorySteadyOnWindows(version)) {
+    return {
+      name,
+      status: 'warn',
+      detail: `v${version}. On Windows the worker's memory can keep growing on Bun older than ${MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS} (#7121). Run \`bun upgrade\`, then \`npx claude-mem restart\`.`,
       required: true,
     };
   }

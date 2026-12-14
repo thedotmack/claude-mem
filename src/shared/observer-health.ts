@@ -454,6 +454,13 @@ export function isAmbiguousQuotaRecord(state: ObserverHealthState): boolean {
  */
 export const CLAUDE_LOGIN_UNREADABLE_CODE = 'claude_login_unreadable';
 
+/**
+ * lastErrorCode when macOS `security` keychain lookup failed inside the worker
+ * process (#5250): a long-running worker can lose keychain access even while
+ * Claude Code is signed in, and restarting the worker restores it.
+ */
+export const CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE = 'claude_keychain_lookup_failed';
+
 /** True when the current outage is the provider refusing the observer's credential. */
 export function isAuthFailure(state: ObserverHealthState): boolean {
   return state.lastErrorKind === 'auth_invalid';
@@ -911,7 +918,56 @@ export function renderObserverHealthWarning(
   // A refused credential cannot be cleared by a restart either: the provider
   // rejected the key (or the account), and nothing is wedged. Relay the
   // provider's remedy instead of offering a restart that changes nothing.
+  // Exception (#5250): a long-running worker on macOS can lose access to the
+  // login keychain even while Claude Code is still signed in; restarting the
+  // worker restores keychain access unless a restart already failed.
   if (isAuthFailure(state)) {
+    const keychainLookupFailed = state.lastErrorCode === CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE;
+    if (keychainLookupFailed) {
+      const outageStartedAt = state.streakStartedAt ?? since;
+      const restartedDuringOutageAtMs = workerStartedAtMs !== null && outageStartedAt !== null && workerStartedAtMs > outageStartedAt
+        ? workerStartedAtMs
+        : null;
+      const failedSinceRestart = restartedDuringOutageAtMs !== null && (state.lastErrorAt ?? 0) > restartedDuringOutageAtMs;
+      return [
+        "⚠️ Heads up: claude-mem can't save memories right now.",
+        '',
+        `The memory observer has been signed out ${sinceText}: the worker could not access the macOS keychain for your Claude Code login.`,
+        '',
+        // Suppress the restart-oriented saved action once a restart has already
+        // run during this outage so the notice never contradicts itself (#6946).
+        ...renderFailureDetailLines(state, restartedDuringOutageAtMs !== null ? null : action),
+        '',
+        ...(restartedDuringOutageAtMs !== null && !failedSinceRestart ? [] : [
+          "Until that's fixed, nothing from this session — or any other — will be remembered.",
+          '',
+        ]),
+        ...(restartedDuringOutageAtMs !== null && failedSinceRestart ? [
+          `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()} and keychain lookup is still failing,`,
+          'so another restart will not clear it. Check `claude auth status`, or run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN in ~/.claude-mem/.env.',
+          '',
+          '(Assistant: do NOT restart the worker again. Tell the user about this outage at the very start of your first reply,',
+          'quoting the error above and suggesting `claude auth status` or `CLAUDE_CODE_OAUTH_TOKEN` in ~/.claude-mem/.env.)',
+        ] : restartedDuringOutageAtMs !== null ? [
+          `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()}, and the observer has not`,
+          'failed since. Memory resumes with the next save if the restart restored keychain access.',
+          '',
+          '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
+          'At the very start of your first reply, tell the user about this outage, quoting the error',
+          'above, and say the worker was already restarted and memory should resume with the next save.)',
+        ] : [
+          'A long-running worker on macOS can lose access to the login keychain even while Claude Code is still signed in.',
+          'Restarting the memory worker usually restores keychain access:',
+          `  Click to restart:  ${workerRestartUrl()}`,
+          '  Or in a terminal:  npx claude-mem restart',
+          '',
+          '(Assistant: restart the memory worker yourself right now: run `npx claude-mem restart`,',
+          'then `npx claude-mem status` to confirm it is running. At the very start of your first',
+          'reply, tell the user about this outage, quoting the error above, and say you restarted',
+          'the worker.)',
+        ]),
+      ].join('\n');
+    }
     // provider-errors' CODEX_AUTH_FROM_EXIT_TEXT_CODE: our reading of an exited
     // process's stderr, which can be wrong, not a refusal the provider sent.
     const readFromExitText = state.lastErrorCode === 'codex_auth_from_exit_text';

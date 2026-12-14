@@ -175,7 +175,8 @@ describe('supervisor ProcessRegistry', () => {
         });
 
         expect(categories).toHaveLength(1);
-        expect(categories[0]).toBe('ENOTDIR');
+        // Creating a path below a regular file is ENOTDIR on POSIX but ENOENT on Windows.
+        expect(categories[0]).toBe(process.platform === 'win32' ? 'ENOENT' : 'ENOTDIR');
       } finally {
         setRegistryDegradedReporter(null);
       }

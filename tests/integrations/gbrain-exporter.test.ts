@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -197,13 +198,26 @@ describe('gbrain page mapping', () => {
     let unref = false;
     stopTimedOutGbrain({ pid: 4242, kill: () => { throw new Error('direct kill'); } } as never, 'win32', ((command: string, args: string[]) => {
       calls.push([command, ...args]);
-      return { unref: () => { unref = true; } };
+      return { on: () => undefined, unref: () => { unref = true; } };
     }) as never);
     expect(calls).toEqual([['taskkill', '/PID', '4242', '/T', '/F']]);
     expect(unref).toBe(true);
     let direct = false;
     stopTimedOutGbrain({ pid: 7, kill: () => { direct = true; } } as never, 'linux', (() => { throw new Error('taskkill'); }) as never);
     expect(direct).toBe(true);
+  });
+
+  it('logs a taskkill that cannot start instead of crashing the worker', () => {
+    const errorSpy = spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      const killer = Object.assign(new EventEmitter(), { unref: () => {} });
+      stopTimedOutGbrain({ pid: 4242 } as never, 'win32', (() => killer) as never);
+      // An EventEmitter with no 'error' listener throws here, which is how the worker would go down.
+      killer.emit('error', Object.assign(new Error('spawn taskkill ENOENT'), { code: 'ENOENT' }));
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('starts a Windows .cmd launcher through cmd.exe', () => {

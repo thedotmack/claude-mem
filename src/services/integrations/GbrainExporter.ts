@@ -15,15 +15,22 @@ import { logger } from '../../utils/logger.js';
  * is retried with the same request id, so a write that landed is replayed.
  */
 export const GBRAIN_REQUEST_TIMEOUT_MS = 30_000;
-/** Retries per page for timeouts, locks, and retryable gbrain errors. */
+/**
+ * Retries per page for timeouts, locks, and retryable gbrain errors. Same
+ * schedule as the Hindsight export: 5 retries wait 1+2+4+8+16 = 31s in total,
+ * enough to outlast a short lock. Past that the page is logged as skipped so
+ * one page can't hold up the queue.
+ */
 export const GBRAIN_MAX_RETRIES = 5;
+/** First retry wait, doubled each attempt. */
 export const GBRAIN_BASE_BACKOFF_MS = 1_000;
+/** Ceiling on one backoff wait, so the queue never sleeps more than a minute between tries. */
 export const GBRAIN_MAX_BACKOFF_MS = 60_000;
-/** A retry_after_ms hint is honored up to this, then clamped. */
+/** A retry_after_ms hint is honored up to this, then clamped, so a bogus hint can't park the queue for hours. */
 export const GBRAIN_MAX_RETRY_AFTER_MS = 5 * 60_000;
-/** Past this the oldest queued observation is dropped and the drop is logged. */
+/** Memory bound while gbrain is stuck or slow. Past this the oldest queued observation is dropped and the drop is logged. */
 export const GBRAIN_MAX_QUEUE = 1_000;
-/** Long narratives are cut before they are handed to gbrain. The cut is logged. */
+/** One huge observation must not crowd out the rest of the queue, so a page is cut here, as in the Hindsight export. The cut is logged. */
 export const GBRAIN_MAX_CONTENT_CHARS = 100_000;
 
 const SLUG_SEGMENT = /^[\p{L}\p{N}_][\p{L}\p{N}._-]*$/u;
@@ -388,6 +395,10 @@ export function stopTimedOutGbrain(
       windowsHide: true,
       detached: true,
     });
+    // Without a listener, a taskkill that cannot start would be an uncaught error in the worker.
+    killer.on('error', error => {
+      logger.error('GBRAIN', 'could not stop a timed-out gbrain', { pid }, error);
+    });
     killer.unref();
     return;
   }
@@ -417,6 +428,7 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    // Memory bound on a command that floods its output; a put answer is one short JSON document.
     const capture = (chunks: Buffer[], used: number, chunk: Buffer): number => {
       if (used >= 1_000_000) return used;
       const slice = chunk.subarray(0, 1_000_000 - used);

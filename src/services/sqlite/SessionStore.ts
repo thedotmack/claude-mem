@@ -442,16 +442,16 @@ export class SessionStore {
       // proof of the former name; such a group stays unbound and is verified on import.
       const rows = this.db.query<{
         provider: string; conversation_id: string; project_id: string; project: string; memory_session_id: string | null;
-      }, []>(`SELECT o.metadata ->> '$.importSource.provider' AS provider,
-               o.metadata ->> '$.importSource.conversationId' AS conversation_id,
-               o.metadata ->> '$.importSource.projectId' AS project_id,
+      }, []>(`SELECT json_extract(o.metadata, '$.importSource.provider') AS provider,
+               json_extract(o.metadata, '$.importSource.conversationId') AS conversation_id,
+               json_extract(o.metadata, '$.importSource.projectId') AS project_id,
                o.project, o.memory_session_id
         FROM history_replay_receipts r
         JOIN json_each(r.observation_ids) ids
         JOIN observations o ON o.id = ids.value
-        WHERE CASE WHEN json_valid(o.metadata) THEN o.metadata ->> '$.sourceFingerprint' END = 'history:' || r.source_key
-          AND o.metadata ->> '$.importSource.provider' IN ('claude', 'chatgpt')
-          AND o.metadata ->> '$.importSource.projectId' IS NOT NULL`).all();
+        WHERE CASE WHEN json_valid(o.metadata) THEN json_extract(o.metadata, '$.sourceFingerprint') END = 'history:' || r.source_key
+          AND json_extract(o.metadata, '$.importSource.provider') IN ('claude', 'chatgpt')
+          AND json_extract(o.metadata, '$.importSource.projectId') IS NOT NULL`).all();
       const groups = new Map<string, { key: [string, string, string]; names: Set<string | null> }>();
       for (const row of rows) {
         const key: [string, string, string] = [row.provider, row.conversation_id, row.project_id];

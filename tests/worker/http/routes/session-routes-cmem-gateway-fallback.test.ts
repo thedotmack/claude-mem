@@ -86,7 +86,7 @@ import {
   recordQuotaExhausted,
   resetQuotaCooldownsForTesting,
 } from '../../../../src/shared/quota-cooldown.js';
-import { CLAUDE_LOGIN_UNREADABLE_CODE, OBSERVER_HEALTH_FILENAME, readObserverHealth } from '../../../../src/shared/observer-health.js';
+import { CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE, CLAUDE_LOGIN_UNREADABLE_CODE, OBSERVER_HEALTH_FILENAME, readObserverHealth } from '../../../../src/shared/observer-health.js';
 import { RELAYED_TEXT_MAX_CHARS } from '../../../../src/shared/relayed-text.js';
 import { observerHealthWarning } from '../../../../src/services/context/ContextBuilder.js';
 import { setClaudeFallbackReadinessForTesting } from '../../../../src/shared/claude-fallback-readiness-override.js';
@@ -1130,6 +1130,30 @@ describe('SessionRoutes — cmem gateway integrity', () => {
       expect(notice).not.toContain('credentials have been refused');
       expect(notice).not.toContain('Run /login in Claude Code');
       expect(notice).not.toContain('npx claude-mem restart');
+    });
+
+    it('when macOS keychain lookup failed, books keychain code and directs the user to restart the worker (#5250)', async () => {
+      const id = 924007;
+      const reason = 'macOS keychain lookup failed for service "Claude Code-credentials" (account=finn): Command failed: security find-generic-password; No credentials file at ~/.claude/.credentials.json';
+      seedSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+      const { routes, claudeAgent, discards } = makeHarness([id]);
+      claudeAgent.startSession.mockImplementationOnce((s: ActiveSession) => {
+        s.unusableClaudeLoginReason = reason;
+        return answerSignedOut(s);
+      });
+      await routes.ensureGeneratorRunning(id, 'observation');
+      await settle(id);
+
+      const health = readObserverHealth();
+      expect(health?.lastErrorKind).toBe('auth_invalid');
+      expect(health?.lastErrorCode).toBe(CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE);
+      expect(discards.map(d => d.sessionDbId)).toEqual([id]);
+      expect(Array.from(health?.lastErrorAction ?? '').length).toBeLessThanOrEqual(RELAYED_TEXT_MAX_CHARS);
+
+      const notice = observerHealthWarning();
+      expect(notice).toContain('could not access the macOS keychain');
+      expect(notice).toContain('npx claude-mem restart');
+      expect(notice).not.toContain('Restarting will NOT help here');
     });
 
     it('an org that disabled subscription access is booked with the API-key / admin remedy, not /login (#4677)', async () => {
