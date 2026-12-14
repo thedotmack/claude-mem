@@ -14,15 +14,20 @@ function parseMajorMinorPatch(version: string): [number, number, number] | null 
   return [Number(versionMatch[1]), Number(versionMatch[2]), Number(versionMatch[3])];
 }
 
-/** False for an unparseable version: the self-exec fallback must never be guessed at. */
-export function bunVersionHonoursBunBeBun(bunVersion: string | undefined): boolean {
+/** False for an unparseable version, so no caller ever guesses that Bun is new enough. */
+function bunVersionIsAtLeast(bunVersion: string | undefined, minimum: string): boolean {
   const parsedVersion = parseMajorMinorPatch(bunVersion ?? '');
-  const minimumVersion = parseMajorMinorPatch(MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN)!;
+  const minimumVersion = parseMajorMinorPatch(minimum)!;
   if (!parsedVersion) return false;
   for (let index = 0; index < 3; index++) {
     if (parsedVersion[index] !== minimumVersion[index]) return parsedVersion[index] > minimumVersion[index];
   }
   return true;
+}
+
+/** False for an unparseable version: the self-exec fallback must never be guessed at. */
+export function bunVersionHonoursBunBeBun(bunVersion: string | undefined): boolean {
+  return bunVersionIsAtLeast(bunVersion, MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN);
 }
 
 /**
@@ -36,11 +41,19 @@ export const MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN = '1.4.1';
 
 /** False for an unparseable version: never guess that a rebuild would be accepted. */
 export function bunVersionHonoursMacosSignatureFix(bunVersion: string | undefined): boolean {
-  const parsedVersion = parseMajorMinorPatch(bunVersion ?? '');
-  const minimumVersion = parseMajorMinorPatch(MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN)!;
-  if (!parsedVersion) return false;
-  for (let index = 0; index < 3; index++) {
-    if (parsedVersion[index] !== minimumVersion[index]) return parsedVersion[index] > minimumVersion[index];
-  }
-  return true;
+  return bunVersionIsAtLeast(bunVersion, MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN);
+}
+
+/**
+ * On Windows, a worker on Bun 1.3.x grows its private memory with uptime
+ * (#7121): Bun 1.3.12 and older grow while idle, and Bun 1.3.14 keeps the
+ * native memory of every stopped worker thread and grows under heavy request
+ * traffic. 1.4.5 is the oldest version measured not to grow; versions between
+ * it and 1.3.14 were not measured. Doctor names `bun upgrade` for older ones.
+ */
+export const MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS = '1.4.5';
+
+/** False for an unparseable version: never claim memory stays steady on a guess. */
+export function bunVersionKeepsWorkerMemorySteadyOnWindows(bunVersion: string | undefined): boolean {
+  return bunVersionIsAtLeast(bunVersion, MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS);
 }
