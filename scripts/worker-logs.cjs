@@ -109,6 +109,8 @@ async function main() {
   const directory = path.dirname(logPath);
   const name = path.basename(logPath);
   const directoryName = path.basename(directory);
+  const recursiveParent = process.platform === 'win32' || process.platform === 'darwin';
+  const relativeLog = path.join(directoryName, name);
   function matches(filename, target) {
     return !filename || (process.platform === 'win32'
       ? filename.toLowerCase() === target.toLowerCase() : filename === target);
@@ -124,7 +126,7 @@ async function main() {
   }
   // Reuse the parent + child subscription pattern from SharedLedgerFileWatch:
   // a watch follows an inode, not its replacement at the same pathname.
-  function ensure(scope, target, interested) {
+  function ensure(scope, target, interested, recursive = false) {
     const currentIdentity = identity(target);
     const existing = subscriptions.get(scope);
     if (existing && existing.identity === currentIdentity) return;
@@ -135,7 +137,7 @@ async function main() {
     }
     let watcher;
     try {
-      watcher = watch(target, (event, filename) => {
+      watcher = watch(target, { recursive }, (event, filename) => {
         if (failed || subscriptions.get(scope)?.watcher !== watcher || !interested(event, filename)) return;
         refreshAndDrain();
       });
@@ -162,8 +164,15 @@ async function main() {
   function refreshAndDrain() {
     if (failed) return;
     try {
-      ensure('parent', path.dirname(directory), (_event, filename) => matches(filename, directoryName));
-      ensure('directory', directory, (event, filename) => matches(filename, name)
+      // On Windows a child directory watch can keep a deleted directory
+      // delete-pending (EPERM). On macOS a rearmed child FSEvents watch
+      // can miss the first file creation while it activates. The native
+      // recursive watch on the stable data directory avoids both gaps.
+      // Filter nested events to the selected log, not the whole data tree.
+      ensure('parent', path.dirname(directory), (_event, filename) =>
+        matches(filename, directoryName) || (recursiveParent && matches(filename, relativeLog)),
+      recursiveParent);
+      if (!recursiveParent) ensure('directory', directory, (event, filename) => matches(filename, name)
         || (event === 'rename' && matches(filename, directoryName)));
       // Node uses FSEvents for macOS directories and kqueue for files.
       // The former can become active asynchronously: a direct file watch
