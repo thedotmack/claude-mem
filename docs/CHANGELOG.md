@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+
+- Opt-in gbrain export. With `CLAUDE_MEM_GBRAIN_ENABLED=true`, each new observation is written as a page in the gbrain brain the local `gbrain` command already uses, so it can be searched and linked with the rest of that brain. Off by default. Existing history is left where it is. A retry reuses the same gbrain request id and does not create a second page.
+
 ## [17.4.1] - 2026-12-13
 
 ## Critical fixes

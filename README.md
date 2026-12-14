@@ -280,6 +280,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 ### Configuration & Development
 
 - **[Configuration](https://docs.claude-mem.ai/configuration)** - Environment variables & settings
+- **[GBrain export](https://docs.claude-mem.ai/gbrain-export)** - Opt-in: copy each new observation into a [gbrain](https://github.com/garrytan/gbrain) brain you already run
 - **[Development](https://docs.claude-mem.ai/development)** - Building, testing, contributing
 - **[Troubleshooting](https://docs.claude-mem.ai/troubleshooting)** - Common issues & solutions
 
