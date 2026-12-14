@@ -19,6 +19,7 @@ const data = join(scratch, 'data');
 const installed = join(data, 'native-library', version, target);
 const env = { ...process.env, HOME: scratch, CLAUDE_MEM_DATA_DIR: data, CLAUDE_MEM_LIBRARY_ARCHIVE: archive,
   CLAUDE_MEM_OBSERVER_ENABLED: 'false', CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false', NODE_PATH: '', DO_NOT_TRACK: '1' };
+delete env.CLAUDE_PLUGIN_ROOT;
 
 async function run(command, args, options = {}) {
   const child = spawn(command, args, { env, cwd: scratch, stdio: 'inherit', ...options });
@@ -52,26 +53,38 @@ try {
   // The installed universal producer and marketplace copies resolve this
   // versioned directory outside their own package, even with no host tools.
   const check = join(scratch, 'verify.cjs');
+  const fixtures = join(repo, 'tests/media/fixtures/library');
   await writeFile(check, `const fs = require('node:fs');
+    const path = require('node:path');
     const { convertLibraryOutput } = require(process.argv[2]);
     (async () => {
-      for (const [name, recipe] of [['report.pdf','library-qpdf-v1'],['page.tiff','library-image-sequence-v1']]) {
-        const result = await convertLibraryOutput(fs.readFileSync(require('node:path').join(process.argv[3], name)), name);
+      for (const [name, recipe, pdf] of [
+        ['report.pdf', 'library-qpdf-v1', 'report.pdf'], ['page.tiff', 'library-image-sequence-v1'],
+        ['sample.docx', 'library-office-pdf-v1', 'document.pdf'], ['sample.pptx', 'library-office-pdf-v1', 'slides.pdf'],
+      ]) {
+        const result = await convertLibraryOutput(fs.readFileSync(path.join(process.argv[3], name)), name);
         require('node:assert/strict').equal(result.recipe, recipe);
+        if (pdf) fs.writeFileSync(pdf, result.bytes);
       }
     })().catch(e => { console.error(e); process.exitCode = 1; });`);
-  assert.equal(await run(process.execPath, [check, join(source, 'plugin/scripts/library-producer.cjs'),
-    join(repo, 'tests/media/fixtures/library')], { env: { ...env, PATH: bin } }), 0);
+  assert.equal(await run(process.execPath, [check, join(source, 'plugin/scripts/library-producer.cjs'), fixtures],
+    { env: installedEnv }), 0);
   const reader = process.platform === 'win32' ? join(installed, 'poppler/bin/pdftotext.exe') : join(installed, 'bin/pdftotext');
   const extracted = join(scratch, 'report.txt');
-  assert.equal(await run(reader, ['-layout', join(repo, 'tests/media/fixtures/library/report.pdf'), extracted], {
-    env: { ...env, PATH: bin },
-  }), 0);
-  const pages = (await readFile(extracted, 'utf8')).split('\f').map(page => page.trim()).filter(Boolean);
-  assert.deepEqual(pages, ['Searchable request', 'Acceptance evidence']);
+  const reportPages = ['Searchable request', 'Acceptance evidence'];
+  for (const [file, expected] of [
+    [join(fixtures, 'report.pdf'), reportPages],
+    ['report.pdf', reportPages],
+    ['document.pdf', ['Request baseline', 'Second page']],
+    ['slides.pdf', ['Initial scope', 'Acceptance evidence']],
+  ]) {
+    assert.equal(await run(reader, ['-layout', file, extracted], { env: installedEnv }), 0);
+    const pages = (await readFile(extracted, 'utf8')).replace(/\f(?:\r?\n)?$/, '').split('\f').map(page => page.trim());
+    assert.deepEqual(pages, expected, file);
+  }
   assert.equal(await run(reader, ['-enc', 'UTF-8', '-layout', join(source, 'plugin/library-cmap-probe.pdf'), extracted], {
     env: installedEnv,
   }), 0);
   assert.equal((await readFile(extracted, 'utf8')).trim(), '日本語');
-  console.log('Verified universal CLI checksum refusal, offline install, native PDF/TIFF conversion and Poppler text extraction.');
+  console.log('Verified universal CLI checksum refusal, offline install, native PDF/TIFF conversion, DOCX/PPTX pages and Poppler text extraction.');
 } finally { await rm(scratch, { recursive: true, force: true }); }

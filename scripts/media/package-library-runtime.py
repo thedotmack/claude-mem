@@ -242,6 +242,22 @@ def mac(runtime):
     (runtime / 'packages.txt').write_text(''.join(f'{n} {v}\n' for n, v in sorted(formulae)))
 
 
+def windows_poppler_data(reader):
+    prefix = reader.parent.parent
+    candidates = [prefix / 'share/poppler']
+    # The Windows release places Library/bin and share/poppler under one root.
+    if prefix.name.lower() == 'library':
+        candidates.append(prefix.parent / 'share/poppler')
+    if fallback := os.environ.get('CMEM_PACKAGE_POPPLER_DATA'):
+        candidates.append(Path(fallback))
+    required = ['cMap/Adobe-Japan1/90ms-RKSJ-H', 'cidToUnicode/Adobe-Japan1']
+    for path in candidates:
+        files = [path / name for name in required]
+        if all(file.is_file() and file.stat().st_size > 0 for file in files):
+            return path
+    return None
+
+
 def windows(runtime):
     # Explicit paths select upstream distributions instead of Chocolatey or
     # WinGet launcher shims, which resolve back to the builder's installation.
@@ -252,9 +268,10 @@ def windows(runtime):
         # resolves share/poppler relative to its executable.
         binary_dir = runtime / 'poppler/bin' if name == 'pdftotext' else runtime / 'bin'
         if name == 'pdftotext':
-            resources = src.parent.parent / 'share/poppler'
-            if not all((resources / item).is_file() for item in ['cMap/Adobe-Japan1/90ms-RKSJ-H', 'cidToUnicode/Adobe-Japan1']):
-                raise RuntimeError(f'Missing Poppler character maps in {resources}')
+            resources = windows_poppler_data(src)
+            if resources is None:
+                raise RuntimeError(f'Missing Poppler character maps for {src}. Set CMEM_PACKAGE_POPPLER_DATA to the poppler-data directory.')
+            # The upstream data archive includes COPYING, COPYING.adobe and COPYING.gpl2.
             copy(resources, runtime / 'poppler/share/poppler')
         copy(src, binary_dir / (name + '.exe'))
         for dll in src.parent.glob('*.dll'):
@@ -274,8 +291,14 @@ def windows(runtime):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path, help='new library-runtime output directory')
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('directory', type=Path, nargs='?', help='new library-runtime output directory')
+    action.add_argument('--find-windows-poppler-data', type=Path, metavar='PDFTOTEXT',
+                        help='print the complete encoding data directory for a Windows pdftotext.exe, if installed')
     opts = parser.parse_args()
+    if opts.find_windows_poppler_data:
+        print(windows_poppler_data(opts.find_windows_poppler_data) or '')
+        return
     repo = Path(__file__).resolve().parents[2]
     platform, arch = run('node', '-p', 'process.platform+" "+process.arch').split()
     target = f'{platform}-{arch}'

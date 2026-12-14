@@ -124,7 +124,7 @@ starts from zero) catches up the same way an active one stays current:
 
 ## Live updates (optional)
 
-When enabled (the default) **and supported by the sync server**, the worker
+By default, when the sync server supports live updates, the worker
 subscribes to a private Realtime channel for your account. When another device
 pushes, the server broadcasts a tiny "the log moved forward" signal and this
 device pulls right away, ahead of the regular poll interval. The
@@ -135,10 +135,25 @@ and falls back to an HTTP pull, which is always correct. Set
 fully correct at poll latency. If the sync server does not offer live updates,
 the worker stays on polling and checks again hourly. The status display names
 the actual mode; `CLAUDE_MEM_CLOUD_SYNC_WS=true` alone does not establish a live
-channel. The client requests `/v1/sync/realtime-token`; the included sync-api
-service does not provide that grant endpoint, so it uses HTTP polling unless
-the deployment supplies a compatible grant service. The older `/v1/sync/ws`
-endpoint is not interchangeable with this protocol.
+channel. The default client requests
+`/v1/sync/realtime-token`. The included PostgreSQL sync-api uses HTTP polling
+for these installations.
+
+A cloud-connected local worker or a dedicated hosted viewer can opt into
+continuous Feed delivery by setting **`VIEWER_FEED_PUSH=true` in the worker
+process environment** and restarting the worker. Set it on each device that
+should receive committed updates or reviews this way. The included sync-api
+authenticates these devices on its committed-content WebSocket. After catching
+up, they apply contiguous operations directly. A reconnect, missing operation
+or oversized batch triggers a bounded catch-up read. Deployments that issue a
+Supabase Realtime grant continue to send a log-head signal followed by a read.
+
+With this opt-in, the worker waits for commits between catch-ups. If the socket
+disconnects, it retries the subscription and reports the Feed as disconnected.
+Setting `CLAUDE_MEM_CLOUD_SYNC_WS=false` on such a worker permits an initial
+bootstrap read and leaves continuous delivery disabled. A dedicated hosted
+viewer remains a reader of origin-authored entries and can send its owner's
+explicit review actions.
 
 ## Requirements and setup
 

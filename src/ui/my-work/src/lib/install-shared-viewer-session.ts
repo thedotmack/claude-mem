@@ -1,4 +1,4 @@
-import { sharedViewerFetch } from '../live/shared-viewer-session.ts'
+import { sharedViewerFetch, sharedViewerOwner } from '../live/shared-viewer-session.ts'
 
 /** Hide old data before a background tab or history entry can be shown again. A failed
  * identity probe keeps the page covered. A changed session discards the document and its drawers. */
@@ -33,7 +33,7 @@ export function installSharedViewerSession(owner: string, win: Window, doc: Docu
     win.location.replace('/work')
   }
   const nativeFetch = win.fetch.bind(win)
-  win.fetch = sharedViewerFetch(owner, new URL(win.location.href), nativeFetch, endSession)
+  win.fetch = sharedViewerFetch(owner, new URL(win.location.href), nativeFetch, endSession, sharedViewerOwner(doc) !== null)
   const check = async (coverDuringCheck = true) => {
     if (ended || doc.hidden) return
     cancel()

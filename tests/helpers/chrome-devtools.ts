@@ -200,7 +200,16 @@ export async function withTimeout<T>(promise: Promise<T>, milliseconds: number, 
   } finally { clearTimeout(timer); }
 }
 
+interface BrowserRequest { url: string; method: string }
+interface BrowserStreamEvent { eventName: string; eventId: string; data: string }
+interface NetworkObserver {
+  request(request: BrowserRequest): void;
+  streamEvent(event: BrowserStreamEvent): void;
+}
+
 export interface DevToolsPage {
+  /** Observe real HTTP requests for this tab, including native EventSource reconnects and navigations. */
+  observeNetwork(observer: NetworkObserver): Promise<void>;
   send(method: string, params?: object): Promise<any>;
   /** Runtime.evaluate by value, awaiting promises; throws on a page exception. */
   evaluate(expression: string): Promise<any>;
@@ -227,10 +236,13 @@ export async function connectToPage(chrome: OwnedChrome, pageUrl: string): Promi
     socket.addEventListener('open', () => resolveOpen(), { once: true });
     socket.addEventListener('error', () => rejectOpen(new Error('CDP connection failed')), { once: true });
   });
+  let network: NetworkObserver | undefined;
   let lastRequestId = 0;
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   socket.addEventListener('message', event => {
     const data = JSON.parse(String(event.data));
+    if (data.method === 'Network.requestWillBeSent') network?.request(data.params.request);
+    if (data.method === 'Network.eventSourceMessageReceived') network?.streamEvent(data.params);
     const request = pending.get(data.id);
     if (!request) return;
     pending.delete(data.id);
@@ -249,6 +261,10 @@ export async function connectToPage(chrome: OwnedChrome, pageUrl: string): Promi
   };
   return {
     send, evaluate,
+    async observeNetwork(observer) {
+      network = observer;
+      await send('Network.enable');
+    },
     settle: () => evaluate('new Promise(async resolve => { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); resolve(true); })'),
     close: () => socket.close(),
   };

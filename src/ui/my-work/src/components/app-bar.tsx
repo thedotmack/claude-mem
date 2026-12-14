@@ -17,7 +17,7 @@ import { ACTIVE_SOURCE, useStore, type Section } from '@/store'
 import { activePlace } from '@/store/slices/view-slice'
 import { MEMORY_PLACE, MY_WORK_PLACE_IDS, MY_WORK_PLACES, OTHER_WORK_PLACES, SAMPLE_PLACES, myWorkPlace, type MyWorkPlace, type MyWorkPlaceId } from '../../../app-places'
 import type { Translate } from './bits'
-import { sharedViewerOwner } from '@/live/shared-viewer-session'
+import { viewerSessionOwner } from '@/live/shared-viewer-session'
 import { isServedFromCloud } from '@/live/served-from'
 import { BrandName } from './brand'
 
@@ -224,7 +224,7 @@ export function AppTopBar() {
 function WorkspaceNavigation({ active }: { active: MyWorkPlaceId | null }) {
   const { t } = useI18n()
   const workspaceHref = usePageHref('workspace')
-  const owner = sharedViewerOwner()
+  const owner = viewerSessionOwner()
   const scope = owner ?? (isServedFromCloud(window.location.hostname) ? t('Cloud viewer') : t('This computer'))
   const workspaceShown = useStore((state) => underWorkspace(state.view.section))
   const railLink = (place: MyWorkPlace, primary: boolean) => {

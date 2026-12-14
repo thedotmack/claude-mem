@@ -13,6 +13,7 @@ import { prepareReviewStackWrite } from '../../../../src/services/work-view/revi
 import type { FeedAsset, FeedEntry, FeedEvidenceRef } from '../../../../src/shared/work-feed.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 import { publishSharedRecords } from '../../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../../src/services/work-view/shared-projection.mjs';
 import { workFeedAssetId, workFeedDefinitionId, workFeedEntryId } from '../../../../src/services/work-view/shared-records.mjs';
@@ -36,7 +37,7 @@ afterEach(() => { for (const close of cleanups.splice(0).reverse()) close(); });
 
 // Exercise Express matching, its origin guards and the registered WorkViewRoutes.
 // Nothing binds a network interface or loads a snapshot to satisfy these reads.
-function worker(deviceId = writer) {
+function worker(deviceId = writer, humanCopy: HumanCopyWorker | null = null) {
   const dir = mkdtempSync(join(tmpdir(),'feed-routes-'));
   const databasePath = join(dir,'source.db');
   const db = new Database(databasePath);
@@ -46,11 +47,12 @@ function worker(deviceId = writer) {
   const settingsPath=join(dir,'settings.json');
   writeFileSync(settingsPath,'{}');
   const routes = new WorkViewRoutes({
-    databasePath,reviewPath:join(dir,'review.db'),ledgerDir:null,humanCopy:null,autoRefresh:null,focusShares:null,
+    databasePath,reviewPath:join(dir,'review.db'),setupStatePath:join(dir,'setup.json'),ledgerDir:null,humanCopy,autoRefresh:null,focusShares:null,
     workFeed:{db,settingsPath,principal:() => { principalReads++; return {deviceId, readerId, workspaceAccount:readerId, excludedProjects}; },
       sharedWritesEnabled:() => sharedWrites,notifySeen:() => {wakes++;}},
   });
-  const snapshot = spyOn(routes as any,'snapshot').mockImplementation(() => { throw new Error('Unexpected snapshot'); });
+  const snapshot = spyOn(routes as any,'snapshot');
+  if (!humanCopy) snapshot.mockImplementation(() => { throw new Error('Unexpected snapshot'); });
   const app = express();
   routes.setupRoutes(app);
   cleanups.push(() => { routes.close(); db.close(); rmSync(dir,{recursive:true,force:true}); });
@@ -130,8 +132,15 @@ const entry = (cause:string,patch:Partial<FeedEntry> = {}): FeedEntry => ({
 const putEntry = (e:FeedEntry) => ({kind:'feed-entry',key:e.id,value:e});
 
 describe('cold feed HTTP reads',() => {
-  it('opens every saved source on the origin and on a replica with different row IDs without warming an overview',async () => {
-    const local = worker(), remote = worker('device-b');
+  it('opens a saved entry, asset and their evidence on the origin and a replica with zero provider calls',async () => {
+    let providerCalls = 0;
+    const provider = async () => {
+      providerCalls++;
+      return {title:'Report', summary:'Report ready.', next:'', workstreams:[]};
+    };
+    const localCopy = new HumanCopyWorker({provider, quietMs: 0});
+    const remoteCopy = new HumanCopyWorker({provider, quietMs: 0});
+    const local = worker(writer, localCopy), remote = worker('device-b', remoteCopy);
     evidenceRows(local.db); evidenceRows(remote.db,100);
     const assetId = workFeedAssetId(writer,'written','slot','1');
     const refs:FeedEvidenceRef[] = [prompt,observation,summary,session,work,rule,{kind:'group',key:groupId,revision:'1'},
@@ -164,10 +173,18 @@ describe('cold feed HTTP reads',() => {
       expect(asset.data.record.value.title).toBe('Final report');
       expect((await w.request(asset.data.sources[0].href)).data.value.title).toBe('A result');
       expect(w.snapshot).not.toHaveBeenCalled();
+      expect(w.db.query('SELECT count(*) AS n FROM work_feed_spent_causes').get()).toEqual({n:0});
     }
     local.db.query("INSERT INTO work_state_entries(project,list_name,fields,created_at,created_at_epoch) VALUES('work','my-rules',?,'now',100)")
       .run(JSON.stringify({rule_id:rule.key,then:'Replace the rule'}));
     expect((await local.request(base+'/entries/'+e.id)).status).toBe(404);
+    expect(providerCalls).toBe(0);
+    for (const copy of [localCopy, remoteCopy]) {
+      expect(copy.status()).toMatchObject({queued: 0, generating: 0});
+    }
+    // A fresh input to the same worker must reach the counter.
+    localCopy.observe({humanRequests:[{id:'control', original:{text:'Prepare report'}}]});
+    expect(providerCalls).toBe(1);
   });
 
   it('applies current owner, every source grant, and strict intersection filters before returning derived fields or cursors',async () => {

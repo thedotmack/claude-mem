@@ -189,18 +189,26 @@ it('applies 1,000 committed changes within one second over loopback',async () =>
   // Count frames until the HTTP writable flushes them. Counting packets read
   // by the client alone would miss an implementation buffering the whole replay.
   let peakPending = 0;
+  let peakPendingBytes = 0;
   const server = createServer((req, res) => {
     const write = res.write.bind(res);
     let pending = 0;
+    let pendingBytes = 0;
     res.write = ((chunk: string | Buffer, ...args: unknown[]) => {
       if (typeof chunk !== 'string' || !chunk.startsWith('event: '+FEED_STREAM_EVENTS.batch+'\n')) {
         return Reflect.apply(write, res, [chunk, ...args]);
       }
       // The stream writes a complete UTF-8 frame without a completion callback.
       expect(args).toHaveLength(0);
+      const size = Buffer.byteLength(chunk);
       pending++;
+      pendingBytes += size;
       peakPending = Math.max(peakPending, pending);
-      return write(chunk, () => { pending--; });
+      peakPendingBytes = Math.max(peakPendingBytes, pendingBytes);
+      return write(chunk, () => {
+        pending--;
+        pendingBytes -= size;
+      });
     }) as typeof res.write;
     app(req, res);
   });
@@ -213,10 +221,10 @@ it('applies 1,000 committed changes within one second over loopback',async () =>
     if (!address || typeof address==='string') throw new Error('Expected TCP listener');
     const origin = 'http://127.0.0.1:'+address.port;
     await budget('Loopback SSE replay',1000,() => replay((path,init)=>fetch(origin+path,init)));
-    console.info('Peak pending SSE batches per loopback connection: '+peakPending);
     expect(peakPending).toBeGreaterThan(0);
     expect(peakPending).toBeLessThanOrEqual(2);
   } finally {
+    if (server.listening) console.info(`Loopback SSE buffering peaks: ${peakPending} pending batches, ${peakPendingBytes} pending bytes per connection`);
     server.closeAllConnections();
     server.close();
   }

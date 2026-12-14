@@ -7,7 +7,7 @@
 // The live wiring copies claude-mem v15.0.1 plugin/ui/work-view/app.js:180-261 (`accept`, `refresh`, the
 // EventSource handlers, the 1s connection timer and the 60s aging timer). The check copies app.js:125-138 (`saveReview`).
 import { subscribeFeed } from './feed-subscription.ts'
-import { notifySharedViewer, sharedViewerOwner } from './shared-viewer-session.ts'
+import { notifySharedViewer, sharedViewerOwner, viewerSessionOwner } from './shared-viewer-session.ts'
 import { ruleVersion } from './rule-actions.ts'
 import { getConnectionStatus, LOCAL_FEED_STALE_AFTER_MS, type ConnectionStatus } from './connection-status.ts'
 import { browserHostname, browserVisibility, isServedFromCloud, type PageVisibility } from './served-from.ts'
@@ -77,7 +77,8 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
   const CONTENT_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/
   const CONNECTION_TICK_MS = 1000
   const sharedOwner = options.sharedOwner ?? sharedViewerOwner()
-  const SOURCE_KIND = sharedOwner || isServedFromCloud(options.hostname ?? browserHostname() ?? 'localhost') ? 'cloud' : 'local'
+  const sessionOwner = options.sharedOwner ?? viewerSessionOwner()
+  const SOURCE_KIND = sessionOwner || isServedFromCloud(options.hostname ?? browserHostname() ?? 'localhost') ? 'cloud' : 'local'
   const AGING_TICK_MS = 60_000
   /** The worker's SSE `retry: 1000`. */
   const STREAM_REOPEN_AFTER_MS = 1000
@@ -390,7 +391,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
     sourceKind: SOURCE_KIND,
     ...conversationContinuation,
     subscribeFeed(collection, query, listener) {
-      return subscribeFeed(collection, query, listener, {read: fetchImpl, connect: createEventSource, owner: sharedOwner})
+      return subscribeFeed(collection, query, listener, {read: fetchImpl, connect: createEventSource, owner: sessionOwner})
     },
     subscribeToReviewStackChanges(listener) {
       reviewStackChanges.addEventListener('change', listener)
@@ -595,7 +596,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
         if (generation !== streamGeneration || sessionRejected || pageHidden() || stream) return
         lastFrameAt = performance.now()
         const query = new URLSearchParams({ view: 'overview' })
-        if (sharedOwner) query.set('session', sharedOwner)
+        if (sessionOwner) query.set('session', sessionOwner)
         const currentStream = createEventSource(`${WORK_VIEW_EVENTS_URL}?${query}`)
         stream = currentStream
         const current = () => generation === streamGeneration && stream === currentStream
@@ -728,7 +729,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
         })
         stream.onerror = () => {
           if (!current()) return
-          if (sharedOwner) notifySharedViewer('cmem:session-check')
+          if (sessionOwner) notifySharedViewer('cmem:session-check')
           waiting.resolve(null)
           connectionEvidence.transportConnected = false
           connectionEvidence.reconnecting = true

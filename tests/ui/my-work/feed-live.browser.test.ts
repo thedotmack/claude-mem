@@ -3,15 +3,17 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import express from 'express';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { ViewerRoutes } from '../../../src/services/worker/http/routes/ViewerRoutes.js';
 import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { HumanCopyWorker } from '../../../src/services/work-view/human-copy-worker.mjs';
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
 import { workFeedAssetId, workFeedEntryId } from '../../../src/services/work-view/shared-records.mjs';
 import type { FeedAsset, FeedEntry } from '../../../src/shared/work-feed.js';
-import { createGate, SESSION_COOKIE } from '../../../services/viewer-host/src/gate.js';
+import { createGate } from '../../../services/viewer-host/src/gate.js';
 import { signToken } from '../../../services/viewer-host/src/token.js';
 import {
   chromeExecutablePath, connectToPage, FITS_THE_WINDOW, launchChrome, PAGE_WIDTHS,
@@ -70,6 +72,8 @@ async function capture(page: DevToolsPage, name: string) {
   const directory = process.env.CMEM_FEED_SCREENSHOTS;
   if (!directory) return;
   mkdirSync(directory, {recursive: true});
+  await page.evaluate('document.fonts.ready.then(() => true)');
+  await page.settle();
   const screenshot = await page.send('Page.captureScreenshot', {format: 'png'});
   writeFileSync(join(directory, name + '.png'), Buffer.from(screenshot.data, 'base64'));
 }
@@ -100,8 +104,13 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     publishSharedRecords(store.db, {deviceId: device, project, validateValue: isSharedProjectionValue, updates});
   let upstreamLive = true;
   const signalListeners = new Set<() => void>();
+  let providerCalls = 0;
+  const humanCopy = new HumanCopyWorker({quietMs: 0, provider: async () => {
+    providerCalls++;
+    throw new Error('Reading the Feed initiated inference');
+  }});
   const routes = new WorkViewRoutes({databasePath, reviewPath: join(dir,'review.json'), setupStatePath: join(dir,'setup.json'),
-    ledgerDir: null, humanCopy: null, autoRefresh: null, focusShares: null, workFeed: {
+    ledgerDir: null, humanCopy, autoRefresh: null, focusShares: null, workFeed: {
       db: store.db, principal: () => ({deviceId: device, readerId: owner, workspaceAccount: owner, excludedProjects: ''}),
       sharedWritesEnabled: () => true, notifySeen() {}, isUpstreamLive: () => upstreamLive,
       onUpstreamLiveChange(listener) { signalListeners.add(listener); return () => signalListeners.delete(listener); },
@@ -115,12 +124,8 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     if (['/api/work-view', '/api/work-view/overview', '/api/work-view/events'].includes(req.path)) overview.push(req.path);
     next();
   });
-  app.get('/api/work-view/session', (req, res) => res.json({ok: req.get('X-Work-Session') === owner}));
   const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
-  const html = await Bun.file(join(bundle,'index.html')).text();
-  app.use('/work-view', express.static(bundle));
-  app.get('/', (_req, res) => res.type('html').send(html));
-  app.get('/work', (_req, res) => res.type('html').send(html.replace('<head>', '<head><meta name="cmem-work-owner" content="' + owner + '">')));
+  new ViewerRoutes(null!, null!, null!, undefined, '', resolve(bundle, '../..')).setupRoutes(app);
   routes.setupRoutes(app);
   let server: ReturnType<typeof app.listen> | undefined;
   let hosted: ReturnType<typeof Bun.serve> | undefined;
@@ -133,27 +138,36 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     const secret = 'installed-viewer-fixture-secret-0123456789';
     const hostedRequests: Request[] = [];
     const bridge = Bun.serve({hostname:'127.0.0.1', port:0, idleTimeout:0, fetch(request) {
-      if (new URL(request.url).pathname.startsWith(base)) hostedRequests.push(request);
+      const path = new URL(request.url).pathname;
+      if (path === '/login') return new Response('Sign in to continue.', {headers: {'Content-Type':'text/html'}});
+      if (path.startsWith(base) || path === '/api/work-view/session') hostedRequests.push(request);
       return gate(request);
     }});
     hosted = bridge;
     const gate = createGate({secret, ownerUserId:owner, publicOrigin:bridge.url.origin, upstreamOrigin:origin,
       signInUrl:bridge.url.origin+'/login', posthogFetch:(async () => new Response('{}')) as typeof fetch});
     const views: Array<{page: DevToolsPage; width: number; name: string}> = [];
-    for (const [name, width, url] of [['desktop', 1366, origin + '/'], ['mobile', 390, bridge.url.origin + '/work']] as const) {
+    const localUrl = origin + '/', hostedUrl = bridge.url.origin + '/';
+    for (const [name, width] of [['desktop', 1366], ['mobile', 390]] as const) {
       const browser = launchChrome('about:blank', {remoteDebugging:true, extraFlags:['--no-proxy-server', '--disable-dev-shm-usage']});
       browsers.push(browser);
       const page = await connectToPage(browser, 'about:blank');
       pages.push(page);
       await page.send('Emulation.setDeviceMetricsOverride', {width, height: 844, deviceScaleFactor:1, mobile: name === 'mobile'});
-      if (name === 'mobile') {
-        await page.send('Network.setCookie', {url, name:SESSION_COOKIE, value:signToken(secret, {sub:owner, aud:'session', exp:Math.floor(Date.now()/1000)+300})});
+      const link = signToken(secret, {sub:owner, aud:'link', exp:Math.floor(Date.now()/1000) + width});
+      for (const url of name === 'mobile' ? [localUrl, hostedUrl] : [hostedUrl, localUrl]) {
+        const entryUrl = url === hostedUrl ? bridge.url.origin + '/auth?t=' + link : url;
+        await page.send('Page.navigate', {url:entryUrl});
+        await waitFor(page, 'location.href === ' + JSON.stringify(url));
+        await shows(page, 'main h1', 'Feed');
+        await shows(page, 'main', 'Waiting for your first update');
+        await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=true]').length === 2");
+        await shows(page, '[data-slot=app-bar]', url === hostedUrl ? owner : 'This computer');
+        const nav = name === 'mobile' ? '[data-slot=bottom-bar]' : '[data-slot=app-bar] nav';
+        expect(await page.evaluate(`Array.from(document.querySelectorAll('${nav} a')).filter(el => el.getClientRects().length).slice(0,4).map(el => el.textContent.trim())`))
+          .toEqual(['Feed', 'Library', 'Focus', 'Review']);
+        await capture(page, name + '-ref-2-empty-' + (url === hostedUrl ? 'hosted' : 'local'));
       }
-      await page.send('Page.navigate', {url});
-      await shows(page, 'main h1', 'Feed');
-      await shows(page, 'main', 'Waiting for your first update');
-      await shows(page, '[role=status][data-live=true]', 'Live');
-      await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=true]').length === 2");
       expect(await page.evaluate("Array.from(document.querySelectorAll('[aria-label=\"Feed perspectives\"] a'), e => e.textContent.trim())"))
         .toEqual(['For you','Projects','People','Bots','Focus','Custom']);
       expect(await page.evaluate("Boolean(document.querySelector('[data-slot=bottom-bar]').getClientRects().length)")).toBe(name === 'mobile');
@@ -162,9 +176,11 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     const emptyReads = reads.length;
     upstreamLive = false;
     signalListeners.forEach(listener => listener());
-    for (const {page} of views) {
+    for (const {page, name} of views) {
       await waitFor(page, "document.querySelectorAll('[aria-label=\"Feed connections\"] [data-live=false]').length === 2");
       await shows(page, 'main [role=status]', 'disconnected');
+      expect(await page.evaluate("document.querySelectorAll('main [data-live=true]').length")).toBe(0);
+      await capture(page, name + '-ref-2-disconnected');
     }
     upstreamLive = true;
     signalListeners.forEach(listener => listener());
@@ -177,9 +193,23 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       expect(await page.evaluate("getComputedStyle(document.querySelector('main h1')).fontFamily")).toContain('Geist');
       await page.evaluate('document.fonts.ready.then(() => true)');
       expect(pageFitsTheWindow(await page.evaluate(PAGE_WIDTHS), width)).toMatchObject(FITS_THE_WINDOW);
-      await capture(page, name + '-feed');
+      expect(await page.evaluate("Boolean(document.querySelector('.wf-source-aside').getClientRects().length)")).toBe(name === 'desktop');
+      await capture(page, name + '-ref-3-attention');
     }
     expect(reads).toHaveLength(emptyReads);
+    const [desktop, phone] = pages;
+    const tabs = '[aria-label="Feed perspectives"] a';
+    for (const [label, scope] of [['Projects', project], ['People', 'jules'], ['Bots', 'codex'], ['Focus', 'launch']]) {
+      await clickText(desktop, tabs, label);
+      await clickText(desktop, '.wf-chips a', scope);
+      await shows(desktop, 'h2', 'Updates · ' + scope);
+      await shows(desktop, '.wf-row', decision.headline);
+      await clickText(desktop, '.wf-filters a', 'Clear filters');
+      await shows(desktop, '.wf-chips a', scope);
+    }
+    await clickText(desktop, tabs, 'Custom');
+    await shows(desktop, 'main', 'No ongoing instructions yet.');
+    await clickText(desktop, tabs, 'For you');
     for (const {page,name} of views) {
       await clickText(page,'.wf-feature a','Review update');
       await shows(page,'blockquote',originalAsk);
@@ -187,9 +217,10 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
       await waitFor(page, "[...document.querySelectorAll('dt')].some(term => term.textContent === 'Reviewed by' && term.nextElementSibling.textContent === 'No reviewer recorded')");
       await clickText(page,'#sources a','Observation');
       await shows(page,'.wf-evidence-content',observationTitle);
-      await capture(page,name + '-entry');
+      await page.evaluate('window.scrollTo(0,0)');
+      await capture(page,name + '-ref-4-entry');
     }
-    const [desktop, phone] = pages;
+    expect(providerCalls).toBe(0);
     expect(seen).toHaveLength(0);
     const beforeReview = reads.length;
     await clickText(desktop,'button','Mark reviewed');
@@ -225,6 +256,9 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     await shows(phone,'main','No saved updates mention this asset.');
     await clickText(phone,'#sources a','Observation');
     await shows(phone,'.wf-evidence-content',observationTitle);
+    expect(providerCalls).toBe(0);
+    expect(humanCopy.status()).toMatchObject({queued:0, generating:0});
+    console.info('Saved entry, asset and linked evidence reads: ' + providerCalls + ' human-copy provider calls.');
     const beforeRevocation = reads.length;
     store.db.query("UPDATE observations SET title='<private>withdrawn</private>' WHERE id=8").run();
     for (const page of pages) {
@@ -259,6 +293,18 @@ browserTest('the installed Feed shows the decision, updates open versions and fi
     const hostedSeen = hostedRequests.find(r => new URL(r.url).pathname === base + 'seen');
     expect(hostedSeen?.headers.get('x-work-session')).toBe(owner);
     expect(hostedRequests.some(r => new URL(r.url).searchParams.get('session') === owner)).toBe(true);
+    for (const request of hostedRequests.filter(r => new URL(r.url).pathname.startsWith(base))) {
+      if (new URL(request.url).pathname === base + 'events') expect(new URL(request.url).searchParams.get('session')).toBe(owner);
+      else expect(request.headers.get('x-work-session')).toBe(owner);
+    }
+    store.db.query("UPDATE observations SET title=? WHERE id=8").run(observationTitle);
+    await phone.send('Page.navigate', {url: bridge.url.origin + '/work?view=library'});
+    await shows(phone, 'main h1', 'Library');
+    await shows(phone, '.wf-row', workbook.title);
+    await phone.evaluate("fetch('/logout', {method: 'POST', redirect: 'manual'}).then(() => window.dispatchEvent(new Event('focus')))");
+    await waitFor(phone, "location.pathname === '/login' && document.body.innerText.includes('Sign in to continue.')");
+    expect(await phone.evaluate('document.body.innerText')).not.toContain(workbook.title);
+    expect(hostedRequests.some(r => new URL(r.url).pathname === '/api/work-view/session' && r.headers.get('x-work-session') === owner)).toBe(true);
   } finally {
     pages.forEach(page => page.close());
     await Promise.all(browsers.map(browser => browser.close()));

@@ -53,3 +53,15 @@ it('discards the displayed account when access expires or the browser signs out'
     assert.equal(ended, true)
   }
 })
+
+it('pins a hosted worker write and gives it one attempt when the response is lost', async () => {
+  const sent: Request[] = []
+  const fetcher = sharedViewerFetch('worker-owner', page, async input => {
+    sent.push(input as Request)
+    throw new TypeError('Connection lost')
+  }, () => {}, false)
+  await assert.rejects(fetcher('/api/work-view/review', {method: 'POST', body: '{}'}), TypeError)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].headers.get('X-Work-Session'), 'worker-owner')
+  assert.ok(sent[0].headers.get('Idempotency-Key'))
+})

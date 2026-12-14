@@ -86,6 +86,11 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'content-encoding', 'content-length', 'set-cookie',
 ]);
 
+// Each of these URLs opens My Work, including the worker's static entry point.
+// Serve one complete, personalized copy from the worker's canonical root.
+const WORK_SHELL_PATHS = new Set(['/', '/work', '/work/', '/work-view', '/work-view/', '/work-view/index.html']);
+const SHELL_CACHE_HEADERS = ['if-none-match', 'if-modified-since', 'if-range', 'range'];
+
 export interface GateOptions {
   ownerUserId: string;
   secret: string;
@@ -245,15 +250,21 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
     // The proxy drops browser Origin and Referer. Validate private feed reads here,
     // before replacing the public host with the worker's loopback address.
     const path = policyPath(url.pathname);
-    const feedStream = path?.replace(/\/$/, '') === '/api/work-view/feed/events';
+    const route = path?.replace(/\/$/, '');
+    const feedStream = route === '/api/work-view/feed/events';
+    const ownerStream = feedStream || route === '/api/work-view/events';
+    const headerOwner = request.headers.get('x-work-session');
+    const pinnedOwners = ownerStream ? url.searchParams.getAll('session') : [];
+    if (headerOwner !== null) pinnedOwners.push(headerOwner);
+    if (pinnedOwners.some(owner => owner !== claims.sub)) {
+      return json(409, { code: 'owner_changed', error: 'Open the viewer again for this account.' });
+    }
+    if (ownerStream) url.searchParams.delete('session');
+    if (request.method === 'GET' && route === '/api/work-view/session') {
+      if (!headerOwner) return json(400, { error: 'A viewer session check requires its displayed account.' });
+      return json(200, { ok: true });
+    }
     if (path?.startsWith('/api/work-view/feed/')) {
-      const pinnedOwners = feedStream ? url.searchParams.getAll('session') : [];
-      const headerOwner = request.headers.get('x-work-session');
-      if (headerOwner !== null) pinnedOwners.push(headerOwner);
-      if (pinnedOwners.some(owner => owner !== claims.sub)) {
-        return json(409, { code: 'owner_changed', error: 'Open the viewer again for this account.' });
-      }
-      if (feedStream) url.searchParams.delete('session');
       const origin = request.headers.get('origin');
       const referer = request.headers.get('referer');
       const site = request.headers.get('sec-fetch-site');
@@ -282,12 +293,14 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
     });
     headers.set('host', upstream.host);
     if (request.method !== 'GET' && request.method !== 'HEAD') headers.set('origin', upstream.origin);
+    const workShell = path !== null && WORK_SHELL_PATHS.has(path);
+    if (workShell) for (const name of SHELL_CACHE_HEADERS) headers.delete(name);
 
     let response: Response;
     try {
       // Path and query only: the request can never pick the host.
       const target = new URL(upstream.href);
-      target.pathname = url.pathname;
+      target.pathname = workShell ? '/' : url.pathname;
       target.search = url.search;
       response = await fetchImpl(target, {
         method: request.method,
@@ -295,7 +308,7 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
         body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
         redirect: 'manual',
         // End the long-lived owner stream when the session which opened it expires.
-        signal: feedStream ? AbortSignal.any([request.signal, AbortSignal.timeout(
+        signal: ownerStream ? AbortSignal.any([request.signal, AbortSignal.timeout(
           Math.max(1, Math.min(SESSION_SECONDS * 1000, claims.exp * 1000 - (options.now?.() ?? Date.now()))),
         )]) : request.signal,
       });
@@ -336,6 +349,20 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
     });
     responseHeaders.set('X-Frame-Options', 'DENY');
     responseHeaders.set('Referrer-Policy', 'no-referrer');
+    if (workShell && response.status === 200 && responseHeaders.get('content-type')?.startsWith('text/html')) {
+      responseHeaders.set('Cache-Control', 'private, no-store');
+      responseHeaders.delete('etag');
+      responseHeaders.delete('last-modified');
+      responseHeaders.delete('accept-ranges');
+      if (request.method === 'GET') {
+        const html = await response.text();
+        const ownerMeta = `<meta name="cmem-work-owner" data-worker content="${escapeHtmlAttribute(claims.sub)}">`;
+        // Put the verified owner before the first script. Never serve an unpinned My Work document.
+        // A shell with an implicit head can start with just a doctype and title.
+        const opening = /^\s*(?:<!doctype\s+html[^>]*>\s*)?(?:<html\b[^>]*>\s*)?(?:<head\b[^>]*>)?/i;
+        return new Response(html.replace(opening, start => start + ownerMeta), { headers: responseHeaders });
+      }
+    }
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders });
   };
 }

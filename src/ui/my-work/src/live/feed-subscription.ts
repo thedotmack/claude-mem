@@ -2,7 +2,7 @@ import {
   FEED_COLLECTIONS, FEED_STREAM_EVENTS, type FeedCollection, type FeedIndexRecord,
   type FeedStreamBatch, type FeedStreamPage, type FeedStreamReady,
 } from '../../../../shared/work-feed-stream.ts'
-import { sharedViewerOwner } from './shared-viewer-session.ts'
+import { notifySharedViewer, viewerSessionOwner } from './shared-viewer-session.ts'
 
 import type { FeedListener } from './work-data-source.ts'
 
@@ -21,7 +21,7 @@ export function subscribeFeed(
   const connect = options.connect ?? (url => new EventSource(url))
   const controller = new AbortController()
   const base = '/api/work-view/feed/'
-  const owner = options.owner === undefined ? sharedViewerOwner() : options.owner
+  const owner = options.owner === undefined ? viewerSessionOwner() : options.owner
   const expectedKind = FEED_COLLECTIONS[collection]
   const validRecord = (r: FeedIndexRecord) => r && r.kind === expectedKind && r.key === r.value?.id
     && typeof r.key === 'string' && typeof r.revision === 'string'
@@ -93,6 +93,7 @@ export function subscribeFeed(
       stream.onerror = () => {
         if (activeStream !== stream) return
         listener.live(false)
+        if (owner) notifySharedViewer('cmem:session-check')
         // CLOSED is terminal (for example access was refused during reconnect).
         // CONNECTING retains the authorized page while the browser retries.
         if (stream.readyState === 2) fail()

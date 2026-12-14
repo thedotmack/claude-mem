@@ -220,6 +220,7 @@ import { ContextCacheService } from './worker/ContextCacheService.js';
 import { getContextReadWorker, closeContextReadWorker } from './context/ContextReadWorkerClient.js';
 import { DeepSearchClient } from './deep-search/DeepSearchClient.js';
 import { emitContextInvalidation } from '../shared/context-invalidation.js';
+import { feedWorkerConfig } from './work-view/feed-worker-config.js';
 import { SyncClient, keepPullingOptions } from './sync/SyncClient.js';
 
 import { ViewerRoutes } from './worker/http/routes/ViewerRoutes.js';
@@ -1298,7 +1299,7 @@ export class WorkerService implements WorkerRef {
   private libraryPolicy(): LibraryPolicy {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     return { principal:this.workFeedPrincipal(),
-      capture:settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && !process.env.VIEWER_OWNER_USER_ID?.trim(),
+      capture:settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && feedWorkerConfig(process.env).canAuthor,
       media:settings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true',
       share:settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true' && !!this.dbManager.getSessionStore().getLocalSyncDeviceId() };
   }
@@ -1306,7 +1307,7 @@ export class WorkerService implements WorkerRef {
   private workFeedPrincipal(): FeedPrincipal {
     const deviceId = libraryDeviceId(this.dbManager.getSessionStore());
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const owner = process.env.VIEWER_OWNER_USER_ID?.trim();
+    const {owner} = feedWorkerConfig(process.env);
     const account = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID.trim();
     const active = this.dbManager.getCloudSync();
     const workspaceAccount = active?.workspaceSyncAccount();
@@ -1418,11 +1419,10 @@ export class WorkerService implements WorkerRef {
         // or starts its successor.
         processRegistry: getSupervisor().getRegistry(),
       });
-      const hostedReplica = Boolean(process.env.VIEWER_OWNER_USER_ID?.trim());
-      const hostedPushEnabled = hostedReplica && process.env.VIEWER_FEED_PUSH === 'true';
+      const feedConfig = feedWorkerConfig(process.env);
       const feedWritesEnabled = () => settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true'
         && SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
-      if (feedWritesEnabled() && !process.env.VIEWER_OWNER_USER_ID?.trim()) {
+      if (feedWritesEnabled() && feedConfig.canAuthor) {
         this.dbManager.liveFeed = new LiveFeedOrigin(this.dbManager.getConnection(), () =>
           feedWritesEnabled() ? this.workFeedPrincipal() : null, () => this.dbManager.getCloudSync()?.notify());
       }
@@ -1432,8 +1432,8 @@ export class WorkerService implements WorkerRef {
           db: this.dbManager.getConnection(),
           principal: () => this.workFeedPrincipal(),
           sharedWritesEnabled: feedWritesEnabled,
-          ...(hostedReplica && {
-            isUpstreamLive: () => hostedPushEnabled && (this.syncClient?.isRealtimeCaughtUp() ?? false),
+          ...((feedConfig.owner || (feedConfig.feedPushEnabled && this.dbManager.getCloudSync())) && {
+            isUpstreamLive: () => feedConfig.feedPushEnabled && (this.syncClient?.isRealtimeCaughtUp() ?? false),
             onUpstreamLiveChange: (listener: () => void) => {
               this.feedUpstream.addEventListener('change', listener);
               return () => this.feedUpstream.removeEventListener('change', listener);
@@ -1562,7 +1562,7 @@ export class WorkerService implements WorkerRef {
           deviceId: pullDeviceId,
           deviceName: settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME,
           isSessionActive: () => this.sessionManager.getActiveSessionCount() > 0,
-          hostedReplica: hostedPushEnabled,
+          feedPushEnabled: feedConfig.feedPushEnabled,
           // Installations outside the opt-in keep their existing pull cadence.
           ...keepPullingOptions(settings.CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING === 'true'),
           // Advisory WebSocket (plan Phase 4): enabled by default alongside
@@ -1572,10 +1572,10 @@ export class WorkerService implements WorkerRef {
           // fan-out makes the push the delivery (Phase 4 task 3).
           onSocketLiveChange: (live) => {
             cloudSyncForPull.setFastDebounce(live);
-            if (hostedPushEnabled && !live) this.feedUpstream.dispatchEvent(new Event('change'));
+            if (feedConfig.feedPushEnabled && !live) this.feedUpstream.dispatchEvent(new Event('change'));
           },
           onRealtimeCaughtUpChange: () => {
-            if (hostedPushEnabled) this.feedUpstream.dispatchEvent(new Event('change'));
+            if (feedConfig.feedPushEnabled) this.feedUpstream.dispatchEvent(new Event('change'));
           },
         });
         // Push piggyback: a flush that reveals unseen hub ops pulls without

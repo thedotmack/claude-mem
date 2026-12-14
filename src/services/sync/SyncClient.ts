@@ -260,7 +260,9 @@ export interface SyncClientOptions {
    * WebSocket implementation is available. Disabled ⇒ HTTP polling only.
    */
   wsEnabled?: boolean;
-  /** Dedicated account replica: subscribe continuously, catch up on join or a gap, then wait for commits. */
+  /** Subscribe continuously, catch up on join or a gap, then wait for commits. */
+  feedPushEnabled?: boolean;
+  /** Earlier callers used this name for the same transport behavior. */
   hostedReplica?: boolean;
   /** Injectable WebSocket constructor (tests). Defaults to Bun's global. */
   webSocketImpl?: SyncWebSocketConstructor;
@@ -334,7 +336,7 @@ export class SyncClient {
   private readonly isSessionActive: (() => boolean) | null;
   private readonly now: () => number;
 
-  private readonly hostedReplica: boolean;
+  private readonly feedPushEnabled: boolean;
   private readonly wsEnabled: boolean;
   private readonly webSocketImpl: SyncWebSocketConstructor | null;
   private readonly wsPingIntervalMs: number;
@@ -441,7 +443,7 @@ export class SyncClient {
     this.webSocketImpl = options.webSocketImpl
       ?? ((globalThis as { WebSocket?: unknown }).WebSocket as SyncWebSocketConstructor | undefined)
       ?? null;
-    this.hostedReplica = options.hostedReplica ?? false;
+    this.feedPushEnabled = options.feedPushEnabled ?? options.hostedReplica ?? false;
     this.wsEnabled = (options.wsEnabled ?? true) && this.webSocketImpl !== null;
     // Supabase Realtime closes sockets that skip heartbeats; ≤25 s is the
     // documented client cadence.
@@ -464,15 +466,15 @@ export class SyncClient {
       lastSuccessAt: this.lastSuccessAt, lastError: this.lastPullError,
       nextRetryAt: next > this.now() ? next : null,
       epoch: this.apply.getEpoch(), cursor: this.apply.getCursor(),
-      mode: this.socketLive ? 'realtime' : this.hostedReplica ? 'disabled' : 'polling',
+      mode: this.socketLive ? 'realtime' : this.feedPushEnabled ? 'disabled' : 'polling',
       realtimeAvailable: !this.wsEnabled || this.realtimeUnavailable ? false : this.socketLive || this.realtimeGrant ? true : null,
-      socketLive: this.socketLive, caughtUp: (!this.hostedReplica || this.isRealtimeCaughtUp()) && this.httpCaughtUp && !this.isAnnouncedHeadAheadOfCursor(),
+      socketLive: this.socketLive, caughtUp: (!this.feedPushEnabled || this.isRealtimeCaughtUp()) && this.httpCaughtUp && !this.isAnnouncedHeadAheadOfCursor(),
     };
   }
 
   /** One aggregate visibility transition; leases are owned by ViewerActivity. */
   setViewerActive(active: boolean): void {
-    if (this.hostedReplica || this.viewerActive === active) return;
+    if (this.feedPushEnabled || this.viewerActive === active) return;
     this.viewerActive = active;
     if (this.stopped || !this.started) return;
     if (active) {
@@ -498,7 +500,7 @@ export class SyncClient {
         error instanceof Error ? error : new Error(String(error)));
     }
     this.lastActiveAt = this.now(); // boot grace: idle tier, not insta-suspend
-    if (!this.hostedReplica || !this.wsEnabled) this.schedule(0);
+    if (!this.feedPushEnabled || !this.wsEnabled) this.schedule(0);
     // Realtime, fully firewalled: a throwing connect path must never
     // take the pull loop down with it.
     try {
@@ -567,7 +569,7 @@ export class SyncClient {
         return;
       }
       const epoch = this.apply.getEpoch();
-      if (this.hostedReplica && this.socketLive && epoch !== null) {
+      if (this.feedPushEnabled && this.socketLive && epoch !== null) {
         this.handleAdvance(epoch, head);
         return;
       }
@@ -618,7 +620,7 @@ export class SyncClient {
       } catch { /* never propagate */ }
     } finally {
       // Re-arm the loop if it was suspended (a session is clearly starting).
-      if (!this.hostedReplica && this.started && !this.stopped && this.timer === null) {
+      if (!this.feedPushEnabled && this.started && !this.stopped && this.timer === null) {
         const delay = this.currentDelay();
         this.schedule(delay ?? this.idlePollMs);
       }
@@ -663,7 +665,7 @@ export class SyncClient {
     // Background cycles have no overall deadline — each page request is
     // individually timeout-bounded and the cycle is page-capped.
     await this.pullCycle(Number.MAX_SAFE_INTEGER);
-    if (this.stopped || this.hostedReplica) return;
+    if (this.stopped || this.feedPushEnabled) return;
     const delay = this.currentDelay();
     if (delay === null) {
       // Suspended: no timer AND no socket. An idle client needs no live
@@ -795,7 +797,7 @@ export class SyncClient {
         if (this.stopped) return;
 
         const decodedOps = decodeChanges(page.ops);
-        if (this.hostedReplica && (!this.apply.getEpoch() || this.apply.getEpoch() === epoch)) {
+        if (this.feedPushEnabled && (!this.apply.getEpoch() || this.apply.getEpoch() === epoch)) {
           const through = decodedOps.at(-1)?.seq ?? cursor;
           if ((!page.more && through !== headSeq) || (page.more && decodedOps.length === 0)) {
             throw new Error('sync hub pull: page does not cover its stated head');
@@ -848,7 +850,7 @@ export class SyncClient {
       this.httpCaughtUp = succeeded && reachedHead;
       this.settleRealtimeCatchUp(liveGenerationAtStart, succeeded, reachedHead, hitPageCap);
       // Only an unfinished catch-up owns a future HTTP request on an account replica.
-      if (this.hostedReplica && !this.stopped) {
+      if (this.feedPushEnabled && !this.stopped) {
         if (this.authPausedUntil > this.now() || this.transientRetryAt > this.now()) {
           this.schedule(Math.max(this.authPausedUntil, this.transientRetryAt) - this.now());
         } else if (hitPageCap || (this.socketLive && !reachedHead)) {
@@ -971,7 +973,7 @@ export class SyncClient {
     } catch (error) {
       if (generation !== this.realtimeGeneration) return;
       this.connecting = false;
-      if (this.hostedReplica && error instanceof RealtimeTokenError && error.status === 404) {
+      if (this.feedPushEnabled && error instanceof RealtimeTokenError && error.status === 404) {
         // The checked-in Postgres hub authenticates the upgrade itself. The
         // forwarded Supabase deployment instead grants a private Phoenix topic.
         this.openHubSocket();
@@ -1476,7 +1478,7 @@ export class SyncClient {
         } catch { /* never propagate */ }
       }
     }
-    if (!this.hostedReplica && this.started && !this.stopped && this.timer !== null) {
+    if (!this.feedPushEnabled && this.started && !this.stopped && this.timer !== null) {
       const delay = this.currentDelay();
       if (delay !== null) this.schedule(delay);
       // delay === null ⇒ suspended; leave suspension to its existing owners.
@@ -1542,7 +1544,7 @@ export class SyncClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.hostedReplica && !this.stopped) this.schedule(this.authPauseMs);
+    if (this.feedPushEnabled && !this.stopped) this.schedule(this.authPauseMs);
     if (firstPause) {
       logger.warn('SYNC_CLIENT', 'Rejected by the sync server (auth); pausing pulls and live updates', {
         pauseMs: this.authPauseMs,

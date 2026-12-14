@@ -125,13 +125,31 @@ jobs:
         if: ${{ !cancelled() }}
         run: time google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
 
+      - name: Extract the packaged My Work viewer
+        if: ${{ !cancelled() }}
+        run: |
+          packed="$RUNNER_TEMP/installed-feed"
+          mkdir -p "$packed"
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$packed")
+          tar -xzf "$packed/$archive" -C "$packed" package/plugin/ui/work-view
+
       - name: Test (integration lane)
         if: ${{ !cancelled() }}
         env:
           CLAUDE_MEM_TEST_PGVECTOR: '1'
           CLAUDE_MEM_TEST_HOOKS_MODULE_ENGINE: '1'
           CLAUDE_MEM_TEST_HOOKS_MODULE_OLDER_CLAUDE: ${{ runner.temp }}/claude-code-2.1.287/node_modules/.bin/claude
+          CMEM_TEST_WORK_VIEW_BUNDLE: ${{ runner.temp }}/installed-feed/package/plugin/ui/work-view
+          CMEM_FEED_SCREENSHOTS: ${{ runner.temp }}/installed-feed-screenshots
         run: bun scripts/test-lanes.ts integration
+
+      - name: Save desktop and mobile Feed screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installed-feed-screenshots
+          path: ${{ runner.temp }}/installed-feed-screenshots/*.png
+          if-no-files-found: error
 
       # openclaw's suite lives outside tests/ (openclaw/src/index.test.ts), so
       # the scoped step above no longer reaches it — run it explicitly.
@@ -269,8 +287,15 @@ jobs:
       - name: Warm Chrome
         run: time google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
 
-      - name: protocol-v2 matrix e2e against local sync-api
-        run: bun scripts/sync-matrix-e2e.ts
+      - name: Protocol v2 and packaged Feed delivery against PostgreSQL
+        env:
+          CMEM_TEST_WORK_VIEW_BUNDLE: ${{ runner.temp }}/matrix-package/package/plugin/ui/work-view
+        run: |
+          packed="$RUNNER_TEMP/matrix-package"
+          mkdir -p "$packed"
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$packed")
+          tar -xzf "$packed/$archive" -C "$packed" package/plugin/ui/work-view
+          bun scripts/sync-matrix-e2e.ts
 
   # bm25 keyword ranking needs pg_textsearch (and search by meaning needs
   # pgvector), which the postgres:16 service above lacks; there these tests

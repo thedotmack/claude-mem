@@ -30,8 +30,11 @@ import { SyncApply } from '../src/services/sync/SyncApply.js';
 import { SyncClient } from '../src/services/sync/SyncClient.js';
 import { emitRemapProject } from '../src/services/sync/remap-outbox.js';
 import { openMatrixViewer, runViewerBrowsers, type MatrixViewer } from './sync-matrix-viewer.js';
-import { workFeedEntryId } from '../src/services/work-view/shared-records.mjs';
-import { SharedLedgerAdapter } from '../src/services/work-view/shared-ledger-adapter.mjs';
+import { FEED_STREAM_EVENTS, type FeedStreamBatch } from '../src/shared/work-feed-stream.js';
+import { WorkFeedReader } from '../src/services/work-view/feed-reader.js';
+import { isSharedProjectionValue } from '../src/services/work-view/shared-projection.mjs';
+import { publishSharedRecords } from '../src/services/work-view/shared-record-store.mjs';
+import { feedWorkerConfig } from '../src/services/work-view/feed-worker-config.js';
 import { groupIdFor } from '../src/services/work-view/request-groups.mjs';
 import { focusAreaRowFields, placementRowFields } from '../src/services/work-view/my-focus.mjs';
 import { upsertToolUse } from '../src/services/sqlite/tool-uses.js';
@@ -374,6 +377,8 @@ interface Device {
   apply: SyncApply;
   client: SyncClient;
   gate: NetworkGate;
+  feedConfig: ReturnType<typeof feedWorkerConfig>;
+  upstreamChanges: EventTarget;
 }
 
 function guardedFetch(gate: NetworkGate): typeof fetch {
@@ -391,7 +396,7 @@ function guardedFetch(gate: NetworkGate): typeof fetch {
   }) as typeof fetch;
 }
 
-function createClient(device: Device, wsEnabled: boolean, hostedReplica = false): SyncClient {
+function createClient(device: Device, wsEnabled: boolean): SyncClient {
   return new SyncClient(device.apply, {
     hubUrl,
     token: TOKEN,
@@ -408,11 +413,15 @@ function createClient(device: Device, wsEnabled: boolean, hostedReplica = false)
     backoffInitialMs: 100,
     backoffMaxMs: 1_000,
     minPullGapMs: 0,
-    wsEnabled, hostedReplica,
+    wsEnabled, feedPushEnabled: device.feedConfig.feedPushEnabled,
     wsPingIntervalMs: 5_000,
     wsBackoffBaseMs: 50,
     wsBackoffMaxMs: 500,
-    onSocketLiveChange: live => device.cloudSync.setFastDebounce(live),
+    onSocketLiveChange: live => {
+      device.cloudSync.setFastDebounce(live);
+      if (!live) device.upstreamChanges.dispatchEvent(new Event('change'));
+    },
+    onRealtimeCaughtUpChange: () => device.upstreamChanges.dispatchEvent(new Event('change')),
   });
 }
 
@@ -443,7 +452,9 @@ function openDevice(
     requestTimeoutMs: 10_000,
   });
   const apply = new SyncApply(store.db, { deviceId: DEVICE_IDS[name] });
-  const device = { name, deviceId: DEVICE_IDS[name], dir, dbPath, store, cloudSync, apply, client: null!, gate } satisfies Device;
+  const feedConfig = feedWorkerConfig({VIEWER_OWNER_USER_ID:name === 'c' ? USER_ID : undefined});
+  const device = { name, deviceId: DEVICE_IDS[name], dir, dbPath, store, cloudSync, apply, client: null!, gate,
+    feedConfig, upstreamChanges:new EventTarget() } satisfies Device;
   device.client = createClient(device, options.wsEnabled ?? true);
   cloudSync.setHeadSeqListener(head => device.client.onHeadSeq(head));
   cloudSync.setSyncModeListener(mode => device.client.onSyncModeHint(mode));
@@ -689,8 +700,8 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
     const browserWait = async (page: any, expression: string, label: string, timeoutMs = 25_000) => waitForAsync(() => page.evaluate(expression), label, timeoutMs).catch(async error => { console.error('BROWSER_DEBUG', label, JSON.stringify(await page.evaluate('({url:location.pathname,errors:window.matrixErrors,metrics:window.matrixMetrics,model:window.matrixModel?.()?.state,text:document.body?.textContent?.slice(0,1500)})'))); throw error; });
     // Page.navigate acknowledges before the new document has a body. Keep polling
     // the intended page instead of turning that normal loading state into an exception.
-    await browserWait(pages.local, `location.pathname === '/' && document.body?.textContent?.includes('Matrix shared viewer') === true`, 'local My Work visible');
-    await browserWait(pages.hosted, `location.pathname === '/' && document.body?.textContent?.includes('Matrix shared viewer') === true`, 'hosted My Work visible');
+    await browserWait(pages.local, `location.pathname === '/matrix-overview' && document.body?.textContent?.includes('Matrix shared viewer') === true`, 'local My Work visible');
+    await browserWait(pages.hosted, `location.pathname === '/matrix-overview' && document.body?.textContent?.includes('Matrix shared viewer') === true`, 'hosted My Work visible');
     await browserWait(pages.classic, `location.pathname === '/viewer' && document.body?.textContent?.includes('MATRIX_FEED_INITIAL') === true`, 'hosted classic feed visible');
     c.gate.pullRequests = 0; replaceClient(c, false, true);
     await waitFor(() => c.gate.pullRequests > 0 && !c.client.status().inFlight, 'initial normal hosted poll');
@@ -730,87 +741,147 @@ async function runViewerMatrix(a: Device, b: Device, c: Device, viewers: MatrixV
     // observe it before the fixture writes any subsequent revision.
     for (const device of [a, c]) {
       device.client.stop();
-      device.client = createClient(device, true, true);
+      device.feedConfig = feedWorkerConfig({VIEWER_FEED_PUSH:'true', VIEWER_OWNER_USER_ID:device.feedConfig.owner});
+      device.client = createClient(device, true);
       device.client.start();
     }
     await waitFor(() => [a, c].every(device => device.client.isRealtimeCaughtUp()),
       'both replicas caught up on authenticated hub sockets');
-    const pairs = [[local, pages.local], [hosted, pages.hosted]] as const;
-    for (const [viewer, page] of pairs) {
-      viewer.feedReads.length = 0;
-      await page.send('Page.navigate', { url: viewer.origin + '/?matrixFeed=1' });
-      await browserWait(page, 'window.matrixFeedLive === true', 'content subscription ready');
-    }
     const project = 'matrix-feed';
+    const pairs = [[local, pages.local], [hosted, pages.hosted]] as const;
+    const requests = pairs.map(() => [] as URL[]);
+    const frames = pairs.map(() => [] as Array<{cursor:string; key:string; revision:string; body:string}>);
+    const lastCursor = pairs.map(() => '');
+    const list = '/api/work-view/feed/entries';
+    const events = '/api/work-view/feed/events';
+    const pageReads = (urls: URL[]) => urls.filter(url => url.pathname !== events);
+    for (const [i, [viewer, page]] of pairs.entries()) {
+      viewer.feedReads.length = 0;
+      // Count browser requests before app code runs. Session identity probes and
+      // setup state do not read work. Native reconnects remain visible in both traces.
+      await page.send('Page.navigate', {url:'about:blank'});
+      await browserWait(page, 'location.href === "about:blank"', 'previous page closed');
+      await page.observeNetwork({
+        request({url, method}) {
+          const target = new URL(url);
+          if (method === 'GET' && (target.pathname === '/stream' || target.pathname.startsWith('/api/'))
+              && !['/api/work-view/session','/api/setup/state'].includes(target.pathname)) requests[i].push(target);
+        },
+        streamEvent({eventName,eventId,data}) {
+          if (eventName === FEED_STREAM_EVENTS.batch || eventName === FEED_STREAM_EVENTS.ready) lastCursor[i] = eventId;
+          if (eventName !== FEED_STREAM_EVENTS.batch) return;
+          const packet: FeedStreamBatch = JSON.parse(data);
+          for (const record of packet.upserts) {
+            if (record.kind === 'feed-entry') frames[i].push({cursor:eventId, key:record.key, revision:record.revision, body:record.value.body});
+          }
+        },
+      });
+      await page.send('Page.navigate', { url: viewer.entryUrl + '?view=feed&wfPerspective=projects&wfProject=' + project });
+      await browserWait(page, 'document.querySelector(".wf-heading [data-live=true]") && document.querySelector(".wf-notice")?.innerText.includes("No updates")',
+        'installed project Feed subscribed with an empty page');
+    }
+    const beforeDelivery = c.gate.pullRequests;
     const cwd = join(a.dir, project);
     mkdirSync(cwd, { recursive: true });
     const workState = await local.request('/api/work-state/entries', {cwd, list:'tasks',
       fields:{task:'Review the launch report', status:'blocked'}});
     check(workState.ok && (await workState.text()).includes('Saved to'), 'origin agent saved its work list');
-    for (const [, page] of pairs) {
-      await browserWait(page, 'document.body.textContent.includes("The recorded status is blocked.")',
-        'ordinary origin commit pushed authored content without a test flush');
+    const row = 'document.querySelector(".wf-row")';
+    let id = '';
+    for (const [i, [, page]] of pairs.entries()) {
+      await browserWait(page, row + '?.innerText.includes("Review the launch report")',
+        'installed Feed rendered the ordinary origin commit without a test flush');
+      const [request] = pageReads(requests[i]);
+      check(pageReads(requests[i]).length === 1 && request.pathname === list && request.searchParams.get('project') === project,
+        'the installed list read work once, at bootstrap');
+      const key = await page.evaluate('new URL(' + row + '.href).searchParams.get("entry")');
+      check(typeof key === 'string' && key.length > 0 && (!id || key === id), 'both installed links identify the authored entry');
+      id = key;
+      await waitFor(() => frames[i].some(frame => frame.key === id && frame.revision === '1' && frame.cursor
+        && frame.body === 'The recorded status is blocked.'), 'Chrome received the authored content and cursor in an SSE frame');
+      await page.evaluate(row + '.click()');
+      await browserWait(page, 'document.querySelector(".wf-body")?.innerText === "The recorded status is blocked."',
+        'opening the entry showed the saved status');
     }
-
-    // A known stable ID lets the oracle compare enrichment and per-reader
-    // position on both replicas across a native EventSource reconnect.
-    const task = a.store.appendWorkStateEntry({ project, listName: 'tasks', fields: { task: 'Review this report' } });
-    const request = { kind: 'work-state', device: a.deviceId, row: String(task) };
-    const cause = 'matrix.commit';
-    const id = workFeedEntryId(a.deviceId, cause, 'general');
-    const author = new SharedLedgerAdapter(a.store.db, {directory:join(a.dir,'work-view'), deviceId:a.deviceId,
-      project, notify:() => a.cloudSync.notify()});
-    const publish = (body: string) => author.publish([{ kind: 'feed-entry', key: id, value: {
-        id, originDeviceId: a.deviceId, cause, purpose: 'general', createdAt: 100, headline: 'Report ready', body,
-        request, evidence: [request], assetIds: [],
-        scopes: { projectIds: [project], agentIds: [], personIds: [], focusIds: [], instructionIds: [] },
-      } }]);
+    await waitFor(() => sidecar.bodies.some(body => {
+      const fields = body.payload?.fields as Record<string,unknown> | undefined;
+      return body.kind === 'work_state' && body.origin_device_id === a.deviceId && fields?.kind === 'feed-entry'
+        && fields.key === id && fields.revision === '1' && typeof fields.payload === 'string'
+        && JSON.parse(fields.payload).body === 'The recorded status is blocked.';
+    }), 'the configured projector accepted the same origin entry and content');
+    const principal = {deviceId:a.deviceId, readerId:USER_ID, workspaceAccount:USER_ID};
+    const initial = new WorkFeedReader(a.store.db, principal).get('feed-entry', id);
+    invariant(initial?.kind === 'feed-entry' && initial.revision === '1', 'expected the freshly authored entry');
+    const publish = (body: string) => {
+      const result = publishSharedRecords(a.store.db,{deviceId:a.deviceId,project:'__my_work__',validateValue:isSharedProjectionValue,
+        updates:[{kind:'feed-entry',key:id,value:{...initial.value,body}}]});
+      invariant(result.changed === 1, 'expected one enriched entry');
+      a.cloudSync.notify();
+    };
     publish('The first report passed inspection.');
-    for (const [, page] of pairs) {
-      await browserWait(page, 'document.body.textContent.includes("The first report passed inspection.")', 'committed content arrived');
+    for (const [i, [, page]] of pairs.entries()) {
+      await browserWait(page, 'document.querySelector(".wf-body")?.innerText === "The first report passed inspection."',
+        'the open installed detail applied a pushed revision');
+      await waitFor(() => frames[i].some(frame => frame.key === id && frame.revision === '2'
+        && frame.body === 'The first report passed inspection.'), 'Chrome received the preceding revision');
     }
+    const replicasSettled = () => a.apply.getCursor() === c.apply.getCursor() &&
+      [a,c].every(device => pending(device) === 0 && device.client.isRealtimeCaughtUp() && !device.client.status().inFlight);
+    await waitFor(replicasSettled, 'both replicas settled the first enrichment');
+    const resumeFrom = [...lastCursor];
     for (const [viewer] of pairs) viewer.disconnectFeed();
     publish('The revised report passed inspection.');
-    for (const [viewer, page] of pairs) {
-      await browserWait(page, 'document.body.textContent.includes("The revised report passed inspection.")', 'browser recovered committed revision');
-      check(viewer.feedReads.some(read => read.path === '/events' && read.after), 'native EventSource reconnected with Last-Event-ID');
+    for (const [i, [viewer, page]] of pairs.entries()) {
+      await browserWait(page, 'document.querySelector(".wf-body")?.innerText === "The revised report passed inspection."',
+        'the reconnected installed detail recovered the revision');
+      await waitFor(() => frames[i].some(frame => frame.key === id && frame.revision === '3' && frame.cursor
+        && frame.body === 'The revised report passed inspection.'), 'Chrome received the missed revision as content');
+      check(resumeFrom[i] && viewer.feedReads.some(read => read.path === '/events' && read.after === resumeFrom[i]),
+        'native EventSource resumed from its last received cursor');
     }
-    const seen = await hosted.request('/api/work-view/feed/seen', { entryId: id, revision: '2' });
-    check(seen.ok, 'hosted user marked the displayed revision seen');
-    for (const [viewer, page] of pairs) {
-      await browserWait(page, 'JSON.parse(document.getElementById("root").textContent).some(r => r.seenRevision === "2")',
-        'reader position pushed to both browsers');
-      check(viewer.feedReads.filter(read => read.path !== '/events').length === 1, 'only one work page read across pushes and reconnect');
-      const readPaths = await page.evaluate('window.matrixFeedReads');
-      check(readPaths.length === 1 && readPaths[0] === '/api/work-view/feed/entries',
-        'browser made no additional work reads across commits and reconnect', readPaths);
-      const streams = await page.evaluate('window.matrixFeedStreams');
-      check(streams.length === 1 && new URL(streams[0], viewer.origin).searchParams.get('session') === (viewer === hosted ? USER_ID : null),
-        'native stream reopened with its original owner binding');
+    check(c.gate.pullRequests === beforeDelivery, 'hosted replica received all origin deltas without a changes read');
+    // The writing device may reconcile its own acknowledgment. Count HTTP reads
+    // on the receiving device for the return trip of the hosted review.
+    await waitFor(replicasSettled, 'origin settled its own commit');
+    const beforeReview = a.gate.pullRequests;
+    await pages.hosted.evaluate('[...document.querySelectorAll(".wf-actions button")].find(b => b.innerText === "Mark reviewed").click()');
+    for (const [i, [viewer, page]] of pairs.entries()) {
+      await browserWait(page, '[...document.querySelectorAll(".wf-actions button:disabled")].some(b => b.innerText === "Reviewed")',
+        'both installed details show the hosted review');
+      const reads = pageReads(requests[i]);
+      check(reads.length === 2 && reads.every(url => url.pathname === list) && reads[1].searchParams.get('id') === id,
+        'only the list bootstrap and the explicit detail opening read work', reads.map(url => url.pathname));
+      const streams = requests[i].filter(url => url.pathname === events);
+      check(streams.length >= 2 && streams.every(url => url.searchParams.get('session') === (viewer === hosted ? USER_ID : null)),
+        'the installed stream kept its owner binding through reconnect');
     }
-    const trace = pairs.map(([viewer]) => viewer.feedReads.map(read => ({ path: read.path, replay: !!read.after })));
-    const reads = () => pairs.map(([viewer]) => viewer.feedReads.length);
-    const pulls = () => [a.gate.pullRequests, c.gate.pullRequests];
-    const idleReads = reads(), idlePulls = pulls();
-    const browserReads = () => Promise.all(pairs.map(([, page]) => page.evaluate('window.matrixFeedReads')));
-    const idleBrowserReads = await browserReads();
+    check(a.gate.pullRequests === beforeReview, 'origin replica received the review delta without a changes read');
+
+    await waitFor(replicasSettled, 'replicas settled before the idle interval');
+    const counts = () => ({
+      browser: requests.map(urls => urls.length),
+      worker: pairs.map(([viewer]) => viewer.feedReads.length),
+      replica: [a.gate.pullRequests,c.gate.pullRequests],
+    });
+    const beforeIdle = counts();
     await Bun.sleep(61_000);
-    check(JSON.stringify(reads()) === JSON.stringify(idleReads), 'zero idle viewer work reads over two former poll periods');
-    check(JSON.stringify(await browserReads()) === JSON.stringify(idleBrowserReads), 'neither browser fetched work through another path while idle');
-    check(JSON.stringify(pulls()) === JSON.stringify(idlePulls), 'zero idle pull requests on the socket-bound replicas');
+    const afterIdle = counts();
+    check(JSON.stringify(beforeIdle) === JSON.stringify(afterIdle), 'zero idle browser work reads, Feed requests or replica pulls over two poll periods',
+      {beforeIdle,afterIdle});
 
     // A settings-file replacement is how the worker learns a project has
-    // become private. The changed grant invalidates the authorized page.
+    // become private. The changed grant invalidates the open authorized detail.
     for (const [viewer, page] of pairs) {
       const settings = join(viewer.device.dir, 'settings.json');
       const saved = JSON.parse(readFileSync(settings, 'utf8'));
       writeJsonFileAtomic(settings, {...saved, CLAUDE_MEM_EXCLUDED_PROJECTS:project}, {mode:0o600});
-      await browserWait(page, 'document.getElementById("root").textContent === "[]" && window.matrixFeedLive',
-        'the reauthorized page purged both previous disclosures');
+      await browserWait(page, 'document.querySelector("main")?.innerText.includes("This item is unavailable.") && !document.querySelector(".wf-detail")',
+        'project revocation purged the installed detail');
       const denied = await viewer.request('/api/work-view/feed/entries/'+id);
       check(denied.status===404 && !(await denied.text()).includes('report passed inspection'), 'revoked detail withholds content');
     }
-    console.log('  FEED_PUSH_TRACE', JSON.stringify({trace,idleMs:61000,idleWorkReads:0,idleReplicaPulls:0}));
+    console.log('  FEED_PUSH_TRACE', JSON.stringify({beforeIdle,afterIdle,idleMs:61000,
+      frames,resumeFrom, paths:requests.map(urls => urls.map(url => url.pathname))}));
   });
 
   console.log('\nScenario: selected historical recovery and conditional conflict repair');

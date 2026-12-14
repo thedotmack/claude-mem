@@ -104,6 +104,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          python tests/media/windows-poppler-data.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           choco install qpdf ffmpeg poppler libreoffice-fresh --yes --no-progress
           if ($LASTEXITCODE -notin @(0, 3010, 1641)) { exit $LASTEXITCODE }
           $qpdf = Get-ChildItem "$env:ProgramFiles/qpdf*/bin/qpdf.exe", "$env:ChocolateyInstall/lib/qpdf*/tools/*/bin/qpdf.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -112,6 +114,20 @@ jobs:
           $reader = Get-ChildItem "$env:ChocolateyInstall/lib/poppler*/tools" -Filter pdftotext.exe -Recurse | Select-Object -First 1
           if (!$reader) { throw 'Missing Poppler distribution' }
           "CMEM_PACKAGE_PDFTOTEXT=$($reader.FullName)" >> $env:GITHUB_ENV
+          $maps = python scripts/media/package-library-runtime.py --find-windows-poppler-data $reader.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!$maps) {
+            # Some distributions ship only the reader. Provision the same data
+            # release as poppler-windows 26.09.0 before the offline pack step.
+            $archive = Join-Path $env:RUNNER_TEMP 'poppler-data-0.4.12.tar.gz'
+            Invoke-WebRequest 'https://poppler.freedesktop.org/poppler-data-0.4.12.tar.gz' -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'c835b640a40ce357e1b83666aabd95edffa24ddddd49b8daff63adb851cdab74') {
+              throw 'Poppler encoding data checksum mismatch'
+            }
+            & "$env:SystemRoot/System32/tar.exe" -xzf $archive -C $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "CMEM_PACKAGE_POPPLER_DATA=$env:RUNNER_TEMP/poppler-data-0.4.12" >> $env:GITHUB_ENV
+          }
           foreach ($tool in @('ffmpeg','ffprobe')) {
             $file = Get-ChildItem "$env:ChocolateyInstall/lib/ffmpeg*/tools" -Filter "$tool.exe" -Recurse | Select-Object -First 1
             if (!$file) { throw "Missing $tool distribution" }
