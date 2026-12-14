@@ -290,8 +290,10 @@ let acknowledgeInstallConnection: (() => void) | null = null
 let sendImportRequest: ((url: string) => Promise<void>) | null = null
 const askImport = async (url: string) => { if (sendImportRequest) await sendImportRequest(url); else await postJson(url, {}) }
 
-async function saveNote(note: ReturnType<typeof noteFor>, signal?: AbortSignal): Promise<number> {
-  const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>('/api/memory/save', note, signal)
+async function saveNote(note: ReturnType<typeof noteFor>, handoff = false): Promise<number> {
+  const url = handoff ? '/api/memory/save?setupHandoff=true' : '/api/memory/save'
+  const signal = handoff ? AbortSignal.timeout(15_000) : undefined
+  const saved = await postJson<{ success?: boolean; id?: unknown; reason?: unknown }>(url, note, signal)
   // A project exclusion can return HTTP 200. Only a local observation receipt confirms a save.
   if (saved.success !== true || typeof saved.id !== 'number' || !Number.isSafeInteger(saved.id) || saved.id <= 0) {
     throw new SetupRequestError('refused', `The note was not saved${typeof saved.reason === 'string' ? `: ${saved.reason}` : '.'}`)
@@ -523,7 +525,7 @@ export const localSetupSource: SetupSource = {
   async stopHistoryImport() { await askImport('/api/setup/import/stop') },
   async search(query) { return toMemoryResults(await workerJson<WorkerSearchResult>(searchUrl(query))) },
   // The handoff waits for a receipt before leaving setup. A stalled worker must release navigation and keep the draft.
-  saveHandoff: note => saveNote(note, AbortSignal.timeout(15_000)),
+  saveHandoff: note => saveNote(note, true),
   keepNote: (record, text) => saveNote(noteFor(record, text)),
   async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
 }

@@ -1,14 +1,12 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { PRIMARY_TRIAL_CLIENTS } from '@/live/cloud-trial-clients'
-import { jsonTextBytes, noteTextMaxBytes } from '../setup-search'
+import { isAbsoluteFilesystemPath } from '../../../../../shared/project-path.ts'
+import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../../shared/setup-note-limits.ts'
 import { toSetupFailure, type SetupFailure, type SetupSource } from '../setup-data'
 import type { MemoryBranch } from '../setup-flow'
 import { CopyText, SetupButton, SetupError } from './shared'
 
-// indexRows in src/shared/progressive-search.ts drops projects above this many raw UTF-8 bytes.
-// Its portable contract uses Node's Buffer. The browser measures the same bytes with TextEncoder.
-const PROJECT_MAX_UTF8_BYTES = 256
 const utf8 = new TextEncoder()
 
 /** A search term, never a credential. Local observation ids need not match the ids on a second device. */
@@ -34,9 +32,12 @@ export function HandoffNote({ branch, save, saving, setSaving, handoff }: {
   const pending = useRef(false)
   const title = `Handoff ${key}`
   const projectName = project.trim()
-  const projectBytes = utf8.encode(projectName).length
+  // Only the worker knows the saved identity of a checkout. Send the full path for exclusions,
+  // and let it check the resolved name against both budgets before writing.
+  const identity = isAbsoluteFilesystemPath(projectName) ? '' : projectName
+  const projectBytes = utf8.encode(identity).length
   const projectTooLong = projectBytes > PROJECT_MAX_UTF8_BYTES
-  const tooLong = projectTooLong || jsonTextBytes(text) > noteTextMaxBytes({ title, project: projectName })
+  const tooLong = projectTooLong || jsonTextBytes(text) > noteTextMaxBytes({ title, project: identity })
   const edit = (change: { project: string } | { text: string }) => {
     const nextKey = failure ? handoffKey() : key
     setDraft(current => ({ ...current, ...change, key: nextKey, failure: null }))

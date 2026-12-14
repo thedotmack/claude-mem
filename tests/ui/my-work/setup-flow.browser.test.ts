@@ -248,7 +248,8 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
       }), { headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' } });
     }
     if (route === 'POST /api/memory/save') {
-      if (body.project === '/excluded/path') return Response.json({ success: false, skipped: true, reason: 'project_excluded' });
+      if (new URL(request.url).searchParams.get('setupHandoff') !== 'true') return Response.json({ error: 'Missing handoff validation' }, { status: 400 });
+      if (body.project.endsWith('/excluded/path')) return Response.json({ success: false, skipped: true, reason: 'project_excluded' });
       return Response.json({ success: true, id: 17 });
     }
     if (route === 'GET /api/setup/state') return Response.json(state());
@@ -870,7 +871,9 @@ for (const branch of ['home', 'go']) {
       expect(await read('textarea')).toBe('');
       expect(await read('input')).toBe('');
       expect(await page.browser.evaluate('window.measure().short')).toEqual([]);
-      await fill('input', '/excluded/path');
+      // The worker needs the full checkout path to check exclusions and resolve the stored project.
+      const excluded = '/deep'.repeat(55) + '/excluded/path';
+      await fill('input', excluded);
       await fill('textarea', '日'.repeat(90_000));
       await page.until(`document.querySelector('.workspace-handoff button').disabled && !!document.querySelector('.workspace-handoff [role=alert]')`, 'oversized draft warning');
       await fill('textarea', 'Private decision. Next step.');
@@ -882,13 +885,15 @@ for (const branch of ['home', 'go']) {
         expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').open`)).toBe(true);
       };
       await revisit();
-      expect(await read('input')).toBe('/excluded/path');
+      expect(await read('input')).toBe(excluded);
       expect(await read('textarea')).toBe('Private decision. Next step.');
       expect(worker.posts()).toEqual([]);
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
       await page.press('.workspace-handoff button', 'Save');
       await page.until(`!!document.querySelector('.workspace-handoff [role=alert]')`, 'refusal');
+      expect(worker.notes()[0].project).toBe(excluded);
       await revisit();
-      expect(await read('input')).toBe('/excluded/path');
+      expect(await read('input')).toBe(excluded);
       expect(await read('textarea')).toBe('Private decision. Next step.');
       expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff code')`)).toBe(false);
       // The search index accepts 256 raw UTF-8 bytes. The quote costs one byte here but two in the sync JSON.
@@ -906,11 +911,15 @@ for (const branch of ['home', 'go']) {
       await fill('input', '  ' + project + '  ');
       await page.browser.settle();
       expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
+      const checkout = branch === 'home' ? '/deep'.repeat(55) + '/private-project' : 'C:' + '\\deep'.repeat(55) + '\\private-project';
+      await fill('input', '  ' + checkout + '  ');
+      await page.browser.settle();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff button').disabled`)).toBe(false);
       await page.browser.evaluate(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } })`);
       await page.browser.evaluate(`(() => { const form = document.querySelector('.workspace-handoff form'); form.requestSubmit(); form.requestSubmit(); })()`);
       await page.until(`!!document.querySelector('.workspace-handoff code')`, 'lookup prompt');
       expect(worker.notes()).toHaveLength(2);
-      expect(worker.notes()[1]).toEqual({ title: expect.stringMatching(/^Handoff cmem[a-f0-9]{12}$/), project, text: 'Private decision. Next step.' });
+      expect(worker.notes()[1]).toEqual({ title: expect.stringMatching(/^Handoff cmem[a-f0-9]{12}$/), project: checkout, text: 'Private decision. Next step.' });
       await page.press('.workspace-handoff button', 'Copy prompt');
       const copy = await page.browser.evaluate('window.copied');
       expect(copy).toContain(worker.notes()[1].title.split(' ')[1]);

@@ -10,6 +10,7 @@ import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
+import { jsonTextBytes, noteTextMaxBytes, PROJECT_MAX_UTF8_BYTES } from '../../../../shared/setup-note-limits.js';
 import type { MemorySaveRefusalReason } from '../../../../shared/memory-save-refusal.js';
 
 const saveMemorySchema = z.object({
@@ -67,6 +68,16 @@ export class MemoryRoutes extends BaseRouteHandler {
       }
     } else if (checkout && !rawProject) {
       input.project = getProjectContext(checkout).primary;
+    }
+    // Setup offers a lookup prompt after saving. Check the actual stored identity, which may
+    // be a short project for a deep checkout or a longer configured alias for a short path.
+    if (req.query?.setupHandoff === 'true') {
+      const project = input.project ?? '';
+      if (!project.trim() || Buffer.byteLength(project, 'utf8') > PROJECT_MAX_UTF8_BYTES ||
+          jsonTextBytes(input.text) > noteTextMaxBytes({ project, title: input.title ?? '' })) {
+        res.status(400).json({ error: 'Shorten the project name or note before saving.' });
+        return;
+      }
     }
     const result = saveMemory(this.dbManager, this.defaultProject, input);
     logger.debug('HTTP', 'Explicit memory request completed', { id: result.id });
