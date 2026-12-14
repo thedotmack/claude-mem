@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import { Database } from 'bun:sqlite';
 import { resolveBranchScope, branchScopeSql, cutBranchScopeToStamped, resetBranchScopeCacheForTests } from '../../src/services/git/branch-visibility.js';
-import { readBranchHead } from '../../src/utils/git-head.js';
+import { parseBranchHead, readBranchHead } from '../../src/utils/git-head.js';
 
 let root: string;
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
@@ -125,7 +125,7 @@ describe('resolveBranchScope with a head from the asking hook', () => {
   it('scopes to the given head, not to what the checkout has now', async () => {
     const r = repo();
     const mainHead = readBranchHead(r.dir)!;
-    expect(mainHead).toEqual({ repoRoot: r.dir, branch: 'main', headSha: r.mainOnly });
+    expect(mainHead).toMatchObject({ repoRoot: r.dir, branch: 'main', headSha: r.mainOnly });
     git(r.dir, 'checkout', '-q', 'feature');
     const scope = await resolveBranchScope(null, { head: mainHead });
     expect(scope?.branch).toBe('main');
@@ -145,5 +145,33 @@ describe('resolveBranchScope with a head from the asking hook', () => {
     expect(cutBranchScopeToStamped(scope, () => new Set(['b'.repeat(40)]))?.hiddenCommitShas).toEqual(['b'.repeat(40)]);
     expect(cutBranchScopeToStamped(scope, () => new Set())).toBeNull();
     expect(cutBranchScopeToStamped(null, () => new Set(['a'.repeat(40)]))).toBeNull();
+  });
+});
+
+describe('refs fingerprint for cached startup memory', () => {
+  it('changes when another branch is deleted or moves, and not otherwise', () => {
+    const r = repo();
+    const first = readBranchHead(r.dir)!.refsDigest;
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(readBranchHead(r.dir)!.refsDigest).toBe(first);
+
+    git(r.dir, 'branch', '-D', 'feature');
+    const afterDelete = readBranchHead(r.dir)!.refsDigest;
+    expect(afterDelete).not.toBe(first);
+
+    git(r.dir, 'branch', 'other', r.base);
+    expect(readBranchHead(r.dir)!.refsDigest).not.toBe(afterDelete);
+  });
+
+  it('keys the context cache on it, and drops a malformed one without losing the head', async () => {
+    const { contextCacheKeys, contextCacheVariantId, isValidCachedBranchHead } = await import('../../src/shared/context-cache.js');
+    const head = { repoRoot: '/r', branch: 'main', headSha: 'a'.repeat(40) };
+    const a = contextCacheVariantId(contextCacheKeys(['p'], undefined, false, undefined, { ...head, refsDigest: '0123456789abcdef' }));
+    const b = contextCacheVariantId(contextCacheKeys(['p'], undefined, false, undefined, { ...head, refsDigest: 'fedcba9876543210' }));
+    const none = contextCacheVariantId(contextCacheKeys(['p'], undefined, false, undefined, head));
+    expect(new Set([a, b, none]).size).toBe(3);
+    expect(parseBranchHead('/r', 'main', 'a'.repeat(40), 'not a digest')).toEqual(head);
+    expect(isValidCachedBranchHead({ ...head, refsDigest: '0123456789abcdef' })).toBe(true);
+    expect(isValidCachedBranchHead({ ...head, refsDigest: 'bad digest' })).toBe(false);
   });
 });

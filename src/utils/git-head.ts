@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'fs';
+import { createHash } from 'crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import path from 'path';
 
 /**
@@ -97,6 +98,11 @@ function resolveRef(gitDir: string, commonDir: string, ref: string): string | nu
  * and unstamped memories stay visible on every branch.
  */
 export function readGitHead(cwd: string | undefined | null): GitHead | null {
+  const located = locateGitHead(cwd);
+  return located ? located.head : null;
+}
+
+function locateGitHead(cwd: string | undefined | null): { head: GitHead; commonDir: string } | null {
   if (!cwd) return null;
   try {
     const found = findGitDir(cwd);
@@ -109,7 +115,7 @@ export function readGitHead(cwd: string | undefined | null): GitHead | null {
 
     const head = readTrimmed(path.join(gitDir, 'HEAD'));
     if (!head) return null;
-    if (SHA_RE.test(head)) return { repoRoot, branch: null, commitSha: head };
+    if (SHA_RE.test(head)) return { head: { repoRoot, branch: null, commitSha: head }, commonDir };
 
     const symref = head.match(/^ref:\s*(\S+)$/);
     if (!symref) return null;
@@ -117,7 +123,7 @@ export function readGitHead(cwd: string | undefined | null): GitHead | null {
     const commitSha = resolveRef(gitDir, commonDir, ref);
     if (!commitSha) return null;
     const branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
-    return { repoRoot, branch, commitSha };
+    return { head: { repoRoot, branch, commitSha }, commonDir };
   } catch {
     return null;
   }
@@ -152,30 +158,93 @@ export interface BranchHead {
   repoRoot: string;
   branch: string;
   headSha: string;
+  /**
+   * A fingerprint of the repository's local and remote-tracking branch refs.
+   * Which memories are hidden depends on the other branches too, so a cached
+   * startup block keyed on it is refreshed when a branch is deleted, moves or
+   * loses its upstream. Absent when it couldn't be read.
+   */
+  refsDigest?: string;
+}
+
+const MAX_REF_FILES = 2000;
+const REFS_DIGEST_RE = /^(?:[0-9a-f]{16}|t[0-9]{1,15})$/;
+
+/**
+ * Fingerprint `refs/heads` and `refs/remotes` (loose files and packed-refs)
+ * from files alone, so the hook stays inside its latency budget. A repository
+ * with more refs than we read gets a per-minute value instead, so its cached
+ * block is refreshed at least once a minute.
+ */
+export function readRefsDigest(commonDir: string, nowMs: number = Date.now()): string | undefined {
+  try {
+    const entries: string[] = [];
+    let count = 0;
+    const walk = (dir: string, rel: string): boolean => {
+      let names: string[];
+      try {
+        names = readdirSync(dir);
+      } catch {
+        return true;
+      }
+      for (const name of names) {
+        if (++count > MAX_REF_FILES) return false;
+        const full = path.join(dir, name);
+        const relName = `${rel}/${name}`;
+        let stat;
+        try {
+          stat = statSync(full);
+        } catch {
+          continue;
+        }
+        if (stat.isDirectory()) {
+          if (!walk(full, relName)) return false;
+        } else {
+          entries.push(`${relName} ${readTrimmed(full) ?? ''}`);
+        }
+      }
+      return true;
+    };
+    for (const top of ['refs/heads', 'refs/remotes']) {
+      if (!walk(path.join(commonDir, top), top)) return `t${Math.floor(nowMs / 60_000)}`;
+    }
+    const packed = readTrimmed(path.join(commonDir, 'packed-refs')) ?? '';
+    for (const line of packed.split('\n')) {
+      if (/ refs\/(?:heads|remotes)\//.test(line)) entries.push(`packed ${line}`);
+    }
+    entries.sort();
+    return createHash('sha256').update(entries.join('\n')).digest('hex').slice(0, 16);
+  } catch {
+    return undefined;
+  }
 }
 
 const MAX_REPO_ROOT_LENGTH = 4096;
 
 /** This cwd's branch head, or null when there is none to scope by (not a checkout, or detached). */
 export function readBranchHead(cwd: string | undefined | null): BranchHead | null {
-  const head = readGitHead(cwd);
-  if (!head || head.branch === null) return null;
-  return parseBranchHead(head.repoRoot, head.branch, head.commitSha);
+  const located = locateGitHead(cwd);
+  if (!located || located.head.branch === null) return null;
+  const { head, commonDir } = located;
+  return parseBranchHead(head.repoRoot, head.branch, head.commitSha, readRefsDigest(commonDir));
 }
 
 /** Validate a branch head that arrived over HTTP or from a cache file; null when any part is off. */
-export function parseBranchHead(repoRoot: unknown, branch: unknown, headSha: unknown): BranchHead | null {
+export function parseBranchHead(repoRoot: unknown, branch: unknown, headSha: unknown, refsDigest?: unknown): BranchHead | null {
   const fields = sanitizeGitHeadFields(branch, headSha);
   if (!fields || fields.branch === null) return null;
   if (typeof repoRoot !== 'string' || repoRoot.length === 0 || repoRoot.length > MAX_REPO_ROOT_LENGTH
     || /[\u0000-\u001f\u007f]/.test(repoRoot)) return null;
-  return { repoRoot, branch: fields.branch, headSha: fields.commitSha };
+  // A malformed fingerprint is dropped, not fatal: the head still scopes reads.
+  const digest = typeof refsDigest === 'string' && REFS_DIGEST_RE.test(refsDigest) ? refsDigest : undefined;
+  return { repoRoot, branch: fields.branch, headSha: fields.commitSha, ...(digest ? { refsDigest: digest } : {}) };
 }
 
 /** Query parameters that carry a branch head to the worker's context route; '' for none. */
 export function branchHeadQuery(head: BranchHead | null | undefined): string {
   if (!head) return '';
-  return `&headRepo=${encodeURIComponent(head.repoRoot)}&headBranch=${encodeURIComponent(head.branch)}&headSha=${head.headSha}`;
+  return `&headRepo=${encodeURIComponent(head.repoRoot)}&headBranch=${encodeURIComponent(head.branch)}&headSha=${head.headSha}`
+    + (head.refsDigest ? `&headRefs=${head.refsDigest}` : '');
 }
 
 /** The same head as JSON body fields; {} for none, so old body shapes stay unchanged. */

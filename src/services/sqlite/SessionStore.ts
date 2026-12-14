@@ -4948,6 +4948,15 @@ export class SessionStore {
       );
       type ExistingObservation = ObservationDetails & { id: number };
 
+      // Branch-scoped memory: a reused row takes the visibility of its newest
+      // learning. When the same memory comes back on another commit, or with no
+      // commit at all, widen it to every branch rather than keep it hidden behind
+      // the first branch's commit.
+      const widenReusedStamp = (id: number, incomingSha: string | null | undefined): void => {
+        this.cachedStatement(
+          'UPDATE observations SET branch = NULL, commit_sha = NULL WHERE id = ? AND commit_sha IS NOT NULL AND (? IS NULL OR commit_sha <> ?)'
+        ).run(id, incomingSha ?? null, incomingSha ?? null);
+      };
       for (const observation of observations) {
         // Skip observations with an empty title (see hasStorableTitle). The worker
         // drops them before calling, so its stored ids stay paired by position.
@@ -5007,6 +5016,7 @@ export class SessionStore {
             retry = null;
           }
           if (retry) {
+            widenReusedStamp(retry.id, observation.commit_sha);
             reinforceObservation(this.db, retry.id, reconfirmedOn);
             observationIds.push(retry.id);
             mergedIntoExisting.push(false);
@@ -5018,14 +5028,7 @@ export class SessionStore {
           const canonical = options.skipTitleDedup ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title);
           if (canonical) {
             this.cachedStatement('UPDATE observations SET occurrence_count = occurrence_count + 1 WHERE id = ?').run(canonical.id);
-            // Branch-scoped memory: a title re-learned in another session on a
-            // different commit must not stay hidden behind the first branch's
-            // commit. Widen the row to every branch rather than lose it.
-            if (observation.commit_sha) {
-              this.cachedStatement(
-                'UPDATE observations SET branch = NULL, commit_sha = NULL WHERE id = ? AND commit_sha IS NOT NULL AND commit_sha <> ?'
-              ).run(canonical.id, observation.commit_sha);
-            }
+            widenReusedStamp(canonical.id, observation.commit_sha);
             reinforceObservation(this.db, canonical.id, reconfirmedOn);
             observationIds.push(canonical.id);
             mergedIntoExisting.push(true);
@@ -5087,6 +5090,7 @@ export class SessionStore {
         }
         // An exact duplicate re-confirms the stored observation instead of being
         // dropped silently.
+        widenReusedStamp(existing.id, observation.commit_sha);
         reinforceObservation(this.db, existing.id, reconfirmedOn);
         observationIds.push(existing.id);
         mergedIntoExisting.push(false);

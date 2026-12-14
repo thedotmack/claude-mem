@@ -105,8 +105,10 @@ export const fileEditHandler: EventHandler = {
       ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
       // A live hook's edit happens now; the transcript watcher passes its line's time.
       eventOccurredAtEpochMs: input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs,
-      // Branch-scoped memory: stamp the checkout this edit happened in.
-      ...gitHeadFields(cwd),
+      // Branch-scoped memory: stamp the checkout this edit happened in. Only a
+      // live hook knows that; the transcript watcher can replay an earlier edit
+      // after the checkout moved, so its edits stay unstamped (visible everywhere).
+      ...(input.eventOccurredAtEpochMs === undefined ? gitHeadFields(cwd) : {}),
     });
 
     logger.debug('HOOK', 'File edit observation spooled', { filePath });

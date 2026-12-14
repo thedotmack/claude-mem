@@ -129,7 +129,10 @@ export function contextCacheKeys(
     platformSource: platformSource || ALL_PLATFORM_SOURCES_CACHE_KEY,
     colors,
     ...(colors && cwd ? { cwd } : {}),
-    ...(branchHead ? { branchHead: { repoRoot: branchHead.repoRoot, branch: branchHead.branch, headSha: branchHead.headSha } } : {}),
+    ...(branchHead ? { branchHead: {
+      repoRoot: branchHead.repoRoot, branch: branchHead.branch, headSha: branchHead.headSha,
+      ...(branchHead.refsDigest ? { refsDigest: branchHead.refsDigest } : {}),
+    } } : {}),
   };
 }
 
@@ -138,6 +141,7 @@ export function isValidCachedBranchHead(value: unknown): boolean {
   if (value === undefined) return true;
   if (!value || typeof value !== 'object') return false;
   const head = value as Record<string, unknown>;
+  if (head.refsDigest !== undefined && parseBranchHead(head.repoRoot, head.branch, head.headSha, head.refsDigest)?.refsDigest === undefined) return false;
   return parseBranchHead(head.repoRoot, head.branch, head.headSha) !== null;
 }
 
@@ -204,7 +208,9 @@ export function contextCacheVariantId(keys: ContextCacheKeys): string {
       keys.projects, keys.platformSource, keys.colors,
       ...(keys.colors && keys.cwd ? [keys.cwd] : []),
       // Appended only when present, so blocks cached without a branch keep their ids.
-      ...(keys.branchHead ? [['branchHead', keys.branchHead.repoRoot, keys.branchHead.branch, keys.branchHead.headSha]] : []),
+      // The other branches' refs decide what's hidden too, so their fingerprint is part of the id.
+      ...(keys.branchHead ? [['branchHead', keys.branchHead.repoRoot, keys.branchHead.branch, keys.branchHead.headSha,
+        ...(keys.branchHead.refsDigest ? [keys.branchHead.refsDigest] : [])]] : []),
     ]))
     .digest('hex');
 }

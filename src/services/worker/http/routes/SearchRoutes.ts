@@ -588,7 +588,7 @@ export class SearchRoutes extends BaseRouteHandler {
     // Branch-scoped memory follows the head the hook read, never this worker's
     // view of the cwd: the worker may be on another machine, and the cache key
     // must match what the hook looks up.
-    const branchHead = parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha);
+    const branchHead = parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha, req.query.headRefs);
     // "Include last message" picks the prior session's reply by excluding the
     // session that asks, so only then is its id used, and that answer stays live.
     const showLastMessage = this.showLastMessageEnabled();

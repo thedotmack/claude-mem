@@ -4,6 +4,8 @@ import { describe, it, expect } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { PaginationHelper } from '../../src/services/worker/PaginationHelper.js';
 import { formatMcpPayload } from '../../src/servers/mcp-text-format.js';
+import { FormattingService, branchTag } from '../../src/services/worker/FormattingService.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 
 const SHA = 'a'.repeat(40);
 
@@ -39,5 +41,17 @@ describe('branch label', () => {
     expect(text).toContain('#1 — On a branch (p) [branch feature/login]');
     expect(text).toContain('#2 — No branch (p)');
     expect(text).not.toContain('#2 — No branch (p) [branch');
+  });
+
+  it('names the branch in the worker-rendered search rows the MCP tools pass through', () => {
+    ModeManager.getInstance().loadMode('code');
+    const formatter = new FormattingService();
+    const base = { id: 3, type: 'discovery', title: 'Cache rule', created_at_epoch: Date.now(), narrative: 'n' } as any;
+    expect(formatter.formatObservationSearchRow({ ...base, branch: 'feature/login' }, '').row).toContain('Cache rule [branch feature/login]');
+    expect(formatter.formatObservationSearchRow({ ...base, branch: null }, '').row).not.toContain('[branch');
+    expect(formatter.formatSessionSearchRow({ id: 4, request: 'Add login', created_at_epoch: Date.now(), branch: 'main' } as any, '').row)
+      .toContain('Add login [branch main]');
+    expect(formatter.formatObservationIndex({ ...base, branch: 'a|b' }, 0)).toContain('[branch a\\|b]');
+    expect(branchTag('  ')).toBe('');
   });
 });

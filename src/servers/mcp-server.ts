@@ -104,9 +104,9 @@ function currentCheckout(): ProjectContext {
  * Always sets all three keys (undefined when there is no branch), so a head
  * in the tool's own arguments never reaches the worker.
  */
-function branchHeadQuery(): { headRepo?: string; headBranch?: string; headSha?: string } {
+function branchHeadQuery(): { headRepo?: string; headBranch?: string; headSha?: string; headRefs?: string } {
   const head = readBranchHead(getRequestCwd());
-  return { headRepo: head?.repoRoot, headBranch: head?.branch, headSha: head?.headSha };
+  return { headRepo: head?.repoRoot, headBranch: head?.branch, headSha: head?.headSha, headRefs: head?.refsDigest };
 }
 
 let mcpServerDirResolutionFailed = false;

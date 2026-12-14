@@ -8,7 +8,7 @@ import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
-import { FormattingService, singleLineTitle } from './FormattingService.js';
+import { FormattingService, branchTag, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult } from '../sqlite/types.js';
@@ -203,7 +203,7 @@ export class SearchManager {
           const title = sess.request || 'Session summary';
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
-          lines.push(`**🎯 #S${sess.id}** ${title} (${formatDateTime(epochMs(item.epoch))})${marker}`);
+          lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(epochMs(item.epoch))})${marker}`);
           lines.push('');
         } else if (item.type === 'prompt') {
           if (tableOpen) {
@@ -248,7 +248,7 @@ export class SearchManager {
           lastTime = time;
 
           const anchorMarker = isAnchor ? ' <- **ANCHOR**' : '';
-          lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title}${anchorMarker} | ~${tokens} |`);
+          lines.push(`| #${obs.id} | ${timeDisplay} | ${icon} | ${title}${branchTag(obs.branch)}${anchorMarker} | ~${tokens} |`);
         }
       }
 
@@ -328,6 +328,7 @@ export class SearchManager {
     delete normalized.headRepo;
     delete normalized.headBranch;
     delete normalized.headSha;
+    delete normalized.headRefs;
     delete normalized.branchScope;
     if (branchHead) normalized.branchHead = branchHead;
     else delete normalized.branchHead;

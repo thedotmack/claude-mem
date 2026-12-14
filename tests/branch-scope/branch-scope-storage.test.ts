@@ -96,6 +96,39 @@ describe('branch scope columns', () => {
   });
 });
 
+describe('reused rows take the visibility of their newest learning', () => {
+  let store: SessionStore;
+  beforeEach(() => { store = new SessionStore(':memory:'); });
+  afterEach(() => { store.close(); });
+  const stamp = (id: number) => store.db.query('SELECT branch, commit_sha FROM observations WHERE id = ?').get(id);
+
+  it('widens a row re-learned in the same session on another commit, or with no commit', () => {
+    const id = store.createSDKSession('content-same', 'proj', 'prompt');
+    store.updateMemorySessionId(id, 'mem-same');
+    const first = store.storeObservations('mem-same', 'proj',
+      [obs('Same lesson', { branch: 'feat', commit_sha: SHA_A })], null, 1, 0);
+    const rowId = first.observationIds[0];
+
+    // Same commit again: still hidden on other branches.
+    store.storeObservations('mem-same', 'proj', [obs('Same lesson', { branch: 'feat', commit_sha: SHA_A })], null, 2, 0);
+    expect(stamp(rowId)).toEqual({ branch: 'feat', commit_sha: SHA_A });
+
+    // Switched to main in the same session and learned it again.
+    const again = store.storeObservations('mem-same', 'proj', [obs('Same lesson', { branch: 'main', commit_sha: SHA_B })], null, 3, 0);
+    expect(again.observationIds[0]).toBe(rowId);
+    expect(stamp(rowId)).toEqual({ branch: null, commit_sha: null });
+  });
+
+  it('widens a stamped row re-learned with no commit', () => {
+    const id = store.createSDKSession('content-unstamped', 'proj', 'prompt');
+    store.updateMemorySessionId(id, 'mem-unstamped');
+    const first = store.storeObservations('mem-unstamped', 'proj',
+      [obs('Lesson', { branch: 'feat', commit_sha: SHA_A })], null, 1, 0);
+    store.storeObservations('mem-unstamped', 'proj', [obs('Lesson')], null, 2, 0);
+    expect(stamp(first.observationIds[0])).toEqual({ branch: null, commit_sha: null });
+  });
+});
+
 describe('batch helpers', () => {
   const base = (over: Partial<PendingMessageWithId>): PendingMessageWithId => ({
     type: 'observation', prompt_number: 1, cwd: '/r', _persistentId: 1, _originalTimestamp: 1, ...over,
