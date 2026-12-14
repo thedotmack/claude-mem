@@ -270,8 +270,30 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
           ownerMessage: sends[8].ownerMessage, replyText: 'Restored draft confirmed' }] });
         await until(() => text().includes('Restored draft confirmed') && box.value === '');
         const staleRefusalGone = !document.querySelector('[role="alert"]');
+        // A read can confirm the first Send while the refused edit is still in the box. The refusal stays with the edit:
+        // typing the delivered words again must not say they were not sent.
+        phase = 'original-confirmed-beside-refused-edit';
+        await typeDraft('Ship it');
+        send().click();
+        await until(() => sends.length === 13);
+        sends[12].reject(new Error('ACKNOWLEDGEMENT_LOST'));
+        await until(() => reads.length === 19 && !box.readOnly);
+        await typeDraft('Ship it today');
+        send().click();
+        await until(() => sends.length === 14);
+        refuseLast();
+        await until(() => reads.length === 20 && !box.readOnly);
+        reads.at(-1).resolve({ ...replacement, exchanges: [{ ...earlier.exchange, sendId: sends[12].send.id,
+          ownerMessage: sends[12].ownerMessage, replyText: 'Original confirmed' }] });
+        await until(() => text().includes('Original confirmed'));
+        const refusalStaysWithEdit = box.value === 'Ship it today' && text().includes('Your reply was not sent.');
+        edit('Ship it');
+        await until(() => box.value === 'Ship it');
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const deliveredWordsNotRefused = !text().includes('Your reply was not sent.') && !document.querySelector('[role="alert"]') &&
+          sends.length === 14;
         stop();
-        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, refusalShown, freshClick, stillUnconfirmed, editRefused, guardedRetry, replacementGuarded, staleRefusalGone, reads: reads.length }) });
+        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, refusalShown, freshClick, stillUnconfirmed, editRefused, guardedRetry, replacementGuarded, staleRefusalGone, refusalStaysWithEdit, deliveredWordsNotRefused, reads: reads.length }) });
       } catch (error) {
         await fetch('/result', { method: 'POST', body: JSON.stringify({ error: String(error) }) });
       }
@@ -303,7 +325,8 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       editedDraftKept: true,
       refusalShown: true, freshClick: true, stillUnconfirmed: true,
       editRefused: true, guardedRetry: true, replacementGuarded: true, staleRefusalGone: true,
-      reads: 18,
+      refusalStaysWithEdit: true, deliveredWordsNotRefused: true,
+      reads: 20,
     });
   } finally {
     await chrome?.close();

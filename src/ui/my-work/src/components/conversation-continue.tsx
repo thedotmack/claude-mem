@@ -521,7 +521,7 @@ function ConversationComposer({ source, conversation, naming }: {
   const [sending, setSending] = useState(false)
   const [typedMessage, setTypedMessage] = useState('')
   /** Why the last Send or Stop did not happen: which call, and the worker's or the browser's words for Details (M1). */
-  const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string; refused?: boolean } | null>(null)
+  const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string; refused?: boolean; refusedMessage?: string } | null>(null)
   // Keep the same click through an uncertain acknowledgement. A guarded read (including one triggered by SSE)
   // can confirm delivery before the POST answers. A late failure must not resurrect a delivered draft.
   // The route trims the message. Editing then undoing, or adding a space, must not mint another id.
@@ -565,6 +565,9 @@ function ConversationComposer({ source, conversation, naming }: {
   const retry = pendingSend?.message === typedMessage.trim() ? pendingSend.click : undefined
   const workerChanged = retry !== undefined && retry.scope !== read.sendScope
   const unconfirmedSend = pendingSend && actionFailure?.call === 'send' && (!actionFailure.refused || retry !== undefined)
+  // A refusal is about the words it refused. Over any others, such as an earlier Send's that a read has since confirmed,
+  // "Your reply was not sent." would be untrue.
+  const refusalIsForOtherWords = actionFailure?.refusedMessage !== undefined && actionFailure.refusedMessage !== typedMessage.trim()
   const sendIsSolid = view.sendIsEnabled || sending
   // What Send waits for (G16), or what it is doing: only while the box is empty, sending, or a turn runs.
   const stateLine = state === 'idle' ? (typedMessage.trim() === '' ? CONTINUATION_STATE_WORDS.idle : null)
@@ -608,7 +611,7 @@ function ConversationComposer({ source, conversation, naming }: {
       // original click available if the owner restores those words.
       const refused = error instanceof ConversationSendRefusedError && (!retry || asNewTurn)
       if (refused) setPendingSend(pendingSend)
-      setActionFailure({ call: 'send', cause: messageOf(error), refused })
+      setActionFailure({ call: 'send', cause: messageOf(error), refused, refusedMessage: refused ? typedMessage.trim() : undefined })
     }
     activePost.current = undefined
     setSending(false)
@@ -686,7 +689,7 @@ function ConversationComposer({ source, conversation, naming }: {
           )}
         </>
       )}
-      {actionFailure && !unconfirmedSend && <CallFailure call={actionFailure.call} cause={actionFailure.cause} />}
+      {actionFailure && !unconfirmedSend && !refusalIsForOtherWords && <CallFailure call={actionFailure.call} cause={actionFailure.cause} />}
       {readFailureView && <ReadFailure view={readFailureView} onTryAgain={tryReadingAgain} />}
     </div>
   )
