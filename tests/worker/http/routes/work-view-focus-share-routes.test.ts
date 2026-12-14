@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { LocalReviewStore, contentFingerprint } from '../../../../src/services/work-view/review-store.js';
+import { focusAreaRowFields } from '../../../../src/services/work-view/my-focus.mjs';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 
 // The share list and comments hold secret links: only the viewer's own page may read them.
@@ -180,4 +182,99 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     await Bun.sleep(100);
     expect(pages).toEqual(['Before', 'After']);
   } finally { clearTimeout(timeout!); background.close(); reader.close(); writer.close(); }
+}, 5000);
+
+// The native watcher test above isolates file events; this one also exercises
+// the real read worker, SQLite data_version, focus reducer, and share mapper.
+it('publishes an external focus row through the real reader with no viewer connected', async () => {
+  const databasePath = join(directory, 'real-source.db');
+  const writer = new Database(databasePath);
+  writer.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER,
+      origin_device_id TEXT, origin_local_id TEXT);
+    CREATE TABLE sdk_sessions (id INTEGER PRIMARY KEY, project TEXT, platform_source TEXT,
+      content_session_id TEXT, memory_session_id TEXT, user_prompt TEXT, custom_title TEXT,
+      status TEXT, started_at_epoch INTEGER, completed_at_epoch INTEGER);
+    CREATE TABLE user_prompts (id INTEGER PRIMARY KEY, session_db_id INTEGER, prompt_number INTEGER,
+      prompt_text TEXT, created_at_epoch INTEGER);`);
+  const now = Date.now();
+  function saveArea(id: number, name: string) {
+    const fields = focusAreaRowFields({ focusAreaId: 'area-1', name, goal: null,
+      status: 'kept', priorityRank: null, ownerRank: null, source: 'owner', mergedInto: null,
+      evidence: null, decidedBy: 'owner' });
+    writer.prepare("INSERT INTO work_state_entries (id, project, list_name, fields, created_at_epoch) VALUES (?, 'home', 'my-focus', ?, ?)")
+      .run(id, JSON.stringify(fields), now + id);
+  }
+  saveArea(1, 'Before');
+  const pages: string[] = [];
+  let first!: () => void, second!: () => void;
+  const firstPage = new Promise<void>(resolve => { first = resolve; });
+  const secondPage = new Promise<void>(resolve => { second = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath, reviewPath: join(directory, 'real-review.db'), humanCopy: null, ledgerDir: null,
+    settingsPath: join(directory, 'settings.json'), setupStatePath: join(directory, 'setup-state.json'),
+    rulesFilePath: join(directory, 'MY-RULES.md'), claudeInstructionsPath: join(directory, 'CLAUDE.md'),
+    focusShares: { ...fakeShares, publish: async (_id: string, page: any) => {
+      pages.push(page.area.name);
+      if (page.area.name === 'Before') first();
+      if (page.area.name === 'After') second();
+      return { entry, sent: true };
+    } },
+  });
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Real focus row was not published')), 3500); });
+  try {
+    await Promise.race([firstPage, deadline]);
+    expect(background.getClientCount()).toBe(0);
+    saveArea(2, 'After');
+    await Promise.race([secondPage, deadline]);
+    await Bun.sleep(100);
+    const settled = pages.length;
+    await Bun.sleep(150);
+    expect(pages.length).toBe(settled);
+    expect(pages.at(-1)).toBe('After');
+  } finally { clearTimeout(timeout!); background.close(); writer.close(); }
+}, 6000);
+
+it('publishes external local review changes without requiring another memory write', async () => {
+  const reviewPath = join(directory, 'external-review-sidecar.db');
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  const request = { ...fixture.humanRequests[0], focusAreaId: 'area-1',
+    lifecycle: { explicit: true, status: 'done', complete: true, atEpoch: Date.now() }, progress: null };
+  const view = { ...fixture, humanRequests: [request], focusAreas: [{
+    focusAreaId: 'area-1', name: 'Launch', goal: null, status: 'kept', priorityRank: null, ownerRank: null,
+    source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+  }] };
+  const states: string[] = [];
+  let first!: () => void, checked!: () => void;
+  const firstPage = new Promise<void>(resolve => { first = resolve; });
+  const checkedPage = new Promise<void>(resolve => { checked = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath: join(directory, 'source.db'), reviewPath, humanCopy: null, ledgerDir: null,
+    settingsPath: join(directory, 'settings.json'), setupStatePath: join(directory, 'setup-state.json'),
+    rulesFilePath: join(directory, 'MY-RULES.md'), claudeInstructionsPath: join(directory, 'CLAUDE.md'),
+    focusShares: { ...fakeShares, publish: async (_id: string, page: any) => {
+      const state = page.requests[0]?.state;
+      states.push(state);
+      if (state === 'needs-check') first();
+      if (state === 'your-move') checked();
+      return { entry, sent: true };
+    } },
+  });
+  // Keep the real route snapshot enrichment and review sidecar, substituting only
+  // the raw memory projection. A second connection writes the review.
+  (background as any).sourceReader.read = async () => ({ agentView: view, agentRevision: 1 });
+  const external = new LocalReviewStore(reviewPath);
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing sidecar publication: ' + states.join(','))), 2500); });
+  try {
+    await Promise.race([firstPage, deadline]);
+    external.set(request.id, contentFingerprint(request), true);
+    await Promise.race([checkedPage, deadline]);
+    expect(states.at(-1)).toBe('your-move');
+    await Bun.sleep(100);
+    const settled = states.length;
+    await Bun.sleep(150);
+    expect(states.length).toBe(settled);
+  } finally { clearTimeout(timeout!); background.close(); external.close(); }
 }, 5000);

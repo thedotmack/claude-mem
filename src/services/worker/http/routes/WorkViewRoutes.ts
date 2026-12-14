@@ -651,7 +651,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       ledgerDir,
     });
     this.sourceReader = new WorkViewReadWorkerClient({ databasePath: options.databasePath ?? DB_PATH, ledgerDir, pollIntervalMs: this.pollIntervalMs });
-    this.reviews = new LocalReviewStore(options.reviewPath ?? join(DATA_DIR, 'work-view-reviews.db'));
+    const reviewPath = options.reviewPath ?? join(DATA_DIR, 'work-view-reviews.db');
+    this.reviews = new LocalReviewStore(reviewPath);
     this.humanCopy = options.humanCopy === undefined
       ? new HumanCopyWorker({ provider: configuredHumanCopyProvider(), cachePath: join(DATA_DIR, 'work-view', 'human-copy.json'), persistSharedCopy: options.persistSharedCopy,
         warn: message => logger.warn('WORKER', message) })
@@ -753,7 +754,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
       // (readers touch it) and the registry written by publication itself.
       const namesByDirectory = new Map<string, Set<string>>();
       const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
-      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal']) {
+      // A device-local human review also changes the published status. Older
+      // writers may update the separate sidecar without emitting a context event.
+      const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal'];
+      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', ...reviewFiles]) {
         const absolute = resolve(path);
         const directory = dirname(absolute);
         const names = namesByDirectory.get(directory) ?? new Set<string>();
