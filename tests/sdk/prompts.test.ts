@@ -92,6 +92,23 @@ describe('buildObservationPrompt', () => {
     expect(prompt).toContain('do not infer the literal value or copy the marker itself into generated memory content.');
   });
 
+  it('does not turn a delivered action into a future task in the default code summary', () => {
+    const mode = JSON.parse(readFileSync(join(import.meta.dir, '../../plugin/modes/code.json'), 'utf8')) as ModeConfig;
+    const prompt = buildSummaryPrompt({
+      id: 1,
+      memory_session_id: 'memory-session-1',
+      project: '/repo',
+      user_prompt: 'Prepare and deliver a report',
+      last_assistant_message: 'The report has been delivered. No further work is pending.',
+    }, mode);
+
+    expect(prompt).not.toContain('The session is ongoing');
+    expect(prompt).toContain('record only actions still outstanding at this checkpoint');
+    expect(prompt).toContain('leave it empty if none remain');
+    expect(prompt).toContain('<next_steps>[What recorded actions remain outstanding? Leave empty if none.]</next_steps>');
+    expect(prompt).toContain('The report has been delivered. No further work is pending.');
+  });
+
   it('offers the skip sentinel, not silence, when there is nothing to summarize', () => {
     const prompt = buildSummaryPrompt({
       id: 1,
