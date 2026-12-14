@@ -13,11 +13,17 @@ type Subscription = { watcher: FSWatcher; identity: string };
  */
 export class SharedLedgerFileWatch {
   private readonly subscriptions = new Map<Scope, Subscription>();
+  private readonly recovering = new Set<Scope>();
   private closed = false;
 
   constructor(private readonly directory: string, private readonly wake: () => void) {}
 
   refresh(): void {
+    this.recovering.clear();
+    this.refreshSubscriptions();
+  }
+
+  private refreshSubscriptions(): void {
     if (this.closed) return;
     this.ensure('parent', dirname(this.directory));
     this.ensure('ledger', this.directory);
@@ -44,6 +50,7 @@ export class SharedLedgerFileWatch {
       this.drop(scope);
       const watcher = watch(path, { persistent: false }, (event, filename) => {
         if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;
+        this.recovering.delete(scope);
         const name = filename?.toString();
         if (scope === 'parent') {
           if (name && name !== basename(this.directory)) return;
@@ -63,12 +70,22 @@ export class SharedLedgerFileWatch {
         this.wake();
       });
       this.subscriptions.set(scope, { watcher, identity });
-      watcher.on('error', () => {
-        if (this.subscriptions.get(scope)?.watcher !== watcher) return;
+      const recover = () => {
+        if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;
         this.drop(scope);
-        // Catch up immediately; the existing compatibility sweep re-arms.
-        if (!this.closed) this.wake();
-      });
+        // Re-arm before catching up, so edits after the catch-up snapshot
+        // reach the replacement subscription. Missing directories still
+        // recover via their parent; unsupported watches retain the sweep.
+        // One immediate replacement per failure burst. A platform that
+        // keeps closing a newly opened watch must not spin indefinitely.
+        if (!this.recovering.has(scope)) {
+          this.recovering.add(scope);
+          this.refreshSubscriptions();
+        }
+        this.wake();
+      };
+      watcher.on('error', recover);
+      watcher.on('close', recover);
     } catch {
       // Missing directories are normal before first use. Failed watches are
       // retried by parent events and the existing compatibility sweep.
