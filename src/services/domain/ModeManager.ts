@@ -5,6 +5,7 @@ import type { ModeConfig, ObservationType } from './types.js';
 import { logger } from '../../utils/logger.js';
 import { getPackageRoot, paths } from '../../shared/paths.js';
 import { validateMode } from './mode-validation.js';
+import { conversationObservationType } from '../../shared/conversation-observation-types.js';
 
 const MODE_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?$/;
 
@@ -195,12 +196,12 @@ export class ModeManager {
   }
 
   getTypeIcon(typeId: string): string {
-    const type = this.getObservationTypes().find(t => t.id === typeId);
+    const type = this.getObservationTypes().find(t => t.id === typeId) ?? conversationObservationType(typeId);
     return type?.emoji || '📝';
   }
 
   getWorkEmoji(typeId: string): string {
-    const type = this.getObservationTypes().find(t => t.id === typeId);
+    const type = this.getObservationTypes().find(t => t.id === typeId) ?? conversationObservationType(typeId);
     return type?.work_emoji || '📝';
   }
 }

@@ -82,6 +82,7 @@ import {
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { asMs } from '../telemetry/common.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
+import { createTranscriptSegmentsSchema } from './transcript-segments.js';
 import type { DocKind } from '../vector/doc-kind.js';
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
@@ -421,6 +422,15 @@ export class SessionStore {
     withdrawStaleLibraryHeads(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
+    this.ensureTranscriptSegments();
+  }
+
+  /** Layer 3 transcript storage (transcript-segments.ts). Additive like the
+   *  search vectors: no schema_versions stamp, so a rollback still opens. */
+  private ensureTranscriptSegments(): void {
+    this.db.transaction(() => {
+      createTranscriptSegmentsSchema(this.db);
+    }).immediate();
   }
 
   /** Additive per-document vector tables and triggers for local search by meaning.

@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { loadContextConfig } from '../../src/services/context/ContextConfigLoader.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
+import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../src/shared/conversation-observation-types.js';
 
 const TYPES_KEY = 'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES';
 const CONCEPTS_KEY = 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS';
@@ -15,7 +16,9 @@ describe('CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES / _CONCEPTS reach the injection q
 
   beforeAll(() => {
     const mode = ModeManager.getInstance().loadMode('code');
-    modeTypes = mode.observation_types.map(t => t.id);
+    // The injectable types: the mode's own plus the conversation observer's
+    // (TITANS), which belong to no mode but are injected under any of them.
+    modeTypes = [...mode.observation_types.map(t => t.id), ...CONVERSATION_OBSERVATION_TYPE_IDS];
     modeConcepts = mode.observation_concepts.map(c => c.id);
   });
 
