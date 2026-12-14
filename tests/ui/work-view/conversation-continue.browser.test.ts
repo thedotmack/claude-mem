@@ -292,8 +292,29 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const deliveredWordsNotRefused = !text().includes('Your reply was not sent.') && !document.querySelector('[role="alert"]') &&
           sends.length === 14;
+        // Two Sends in a row can lose their answers while reads fail too. Each keeps its own id until a read settles it.
+        phase = 'two-lost-sends';
+        const loseSend = async (words, sendCount, readCount) => {
+          await typeDraft(words);
+          send().click();
+          await until(() => sends.length === sendCount);
+          sends.at(-1).reject(new Error('ACKNOWLEDGEMENT_LOST'));
+          await until(() => reads.length === readCount && !box.readOnly);
+          return sends.at(-1).send.id;
+        };
+        const firstId = await loseSend('First words', 15, 21);
+        const secondId = await loseSend('Second words', 16, 22);
+        const firstRetryId = await loseSend('First words', 17, 23);
+        await typeDraft('Second words');
+        reads.at(-1).resolve({ ...replacement, exchanges: [{ ...earlier.exchange, sendId: firstId,
+          ownerMessage: 'First words', replyText: 'First confirmed' }] });
+        await until(() => text().includes('First confirmed'));
+        const secondKept = box.value === 'Second words';
+        send().click();
+        await until(() => sends.length === 18);
+        const bothIdsKept = secondKept && firstRetryId === firstId && secondId !== firstId && sends.at(-1).send.id === secondId;
         stop();
-        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, refusalShown, freshClick, stillUnconfirmed, editRefused, guardedRetry, replacementGuarded, staleRefusalGone, refusalStaysWithEdit, deliveredWordsNotRefused, reads: reads.length }) });
+        await fetch('/result', { method: 'POST', body: JSON.stringify({ reasonFolded, whileTryingAgain, afterTheNewFailure, lateAnswerIgnored, afterTheAnswer, sendWhileEmpty, sendWithWords, draftKept, reused, newClick, newerSendPreserved, noRepeat, deliberateRepeat, repeatReused, editedDraftKept, refusalShown, freshClick, stillUnconfirmed, editRefused, guardedRetry, replacementGuarded, staleRefusalGone, refusalStaysWithEdit, deliveredWordsNotRefused, bothIdsKept, reads: reads.length }) });
       } catch (error) {
         await fetch('/result', { method: 'POST', body: JSON.stringify({ error: String(error) }) });
       }
@@ -325,8 +346,8 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the conversation row r
       editedDraftKept: true,
       refusalShown: true, freshClick: true, stillUnconfirmed: true,
       editRefused: true, guardedRetry: true, replacementGuarded: true, staleRefusalGone: true,
-      refusalStaysWithEdit: true, deliveredWordsNotRefused: true,
-      reads: 20,
+      refusalStaysWithEdit: true, deliveredWordsNotRefused: true, bothIdsKept: true,
+      reads: 23,
     });
   } finally {
     await chrome?.close();

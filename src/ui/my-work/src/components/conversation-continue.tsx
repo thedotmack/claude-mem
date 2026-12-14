@@ -521,27 +521,30 @@ function ConversationComposer({ source, conversation, naming }: {
   const [sending, setSending] = useState(false)
   const [typedMessage, setTypedMessage] = useState('')
   /** Why the last Send or Stop did not happen: which call, and the worker's or the browser's words for Details (M1). */
-  const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string; refused?: boolean; refusedMessage?: string } | null>(null)
-  // Keep the same click through an uncertain acknowledgement. A guarded read (including one triggered by SSE)
+  const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string; click?: ConversationSend; refused?: boolean; refusedMessage?: string } | null>(null)
+  // Keep every Send's click until its answer, or a read, settles it: an edited message sent after it must not make the
+  // first words, restored later, a new turn. One per message. A guarded read (including one triggered by SSE)
   // can confirm delivery before the POST answers. A late failure must not resurrect a delivered draft.
   // The route trims the message. Editing then undoing, or adding a space, must not mint another id.
-  const [pendingSend, setPendingSend] = useState<{ click: ConversationSend; message: string }>()
+  const [pendingSends, setPendingSends] = useState<{ click: ConversationSend; message: string }[]>([])
   const activePost = useRef<ConversationSend | undefined>(undefined)
   useEffect(() => {
-    if (!pendingSend || !read) return
-    const { click, message } = pendingSend
-    const sameWorker = click.scope === read.sendScope
-    if (sameWorker && !read.exchanges.some((exchange) => exchange.sendId === click.id)) return
-    activePost.current = undefined
-    setSending(false)
+    if (!read || pendingSends.length === 0) return
+    const settled = pendingSends.filter(({ click }) => click.scope === read.sendScope && read.exchanges.some((exchange) => exchange.sendId === click.id))
+    // A replacement worker cannot confirm an old turn, but nothing waits for the old POST's answer any more.
+    const noLongerAwaited = (click?: ConversationSend) => click !== undefined &&
+      (click.scope !== read.sendScope || settled.some((send) => send.click === click))
+    if (noLongerAwaited(activePost.current)) {
+      activePost.current = undefined
+      setSending(false)
+    }
     // A receipt for an older click leaves a refused edit in place, unless the original draft was restored.
-    const confirmedDraft = sameWorker && typedMessage.trim() === message
-    setActionFailure((failure) => failure?.call === 'send' && (!failure.refused || confirmedDraft) ? null : failure)
-    // A replacement cannot confirm the old turn. Keep the draft even if the old POST answers late.
-    if (!sameWorker) return
-    setPendingSend(undefined)
-    setTypedMessage((draft) => draft.trim() === message ? '' : draft)
-  }, [read, pendingSend, typedMessage])
+    const confirmedDraft = settled.some((send) => send.message === typedMessage.trim())
+    setActionFailure((failure) => failure?.call === 'send' && (failure.refused ? confirmedDraft : noLongerAwaited(failure.click)) ? null : failure)
+    if (settled.length === 0) return
+    setPendingSends((sends) => sends.filter((send) => !settled.includes(send)))
+    setTypedMessage((draft) => settled.some((send) => send.message === draft.trim()) ? '' : draft)
+  }, [read, pendingSends, typedMessage])
   /** Where focus goes after Send or Stop (focusAfterSendOrStop): the message box, or this whole box when there is none. */
   const messageBox = useRef<HTMLTextAreaElement>(null)
   const conversationBox = useRef<HTMLDivElement>(null)
@@ -562,9 +565,9 @@ function ConversationComposer({ source, conversation, naming }: {
     read.target, source.openConversationInApp !== undefined)
   const turnIsRunning = state === 'turn-running'
   const cannotSend = !view.sendIsEnabled || sending
-  const retry = pendingSend?.message === typedMessage.trim() ? pendingSend.click : undefined
+  const retry = pendingSends.find((send) => send.message === typedMessage.trim())?.click
   const workerChanged = retry !== undefined && retry.scope !== read.sendScope
-  const unconfirmedSend = pendingSend && actionFailure?.call === 'send' && (!actionFailure.refused || retry !== undefined)
+  const unconfirmedSend = pendingSends.length > 0 && actionFailure?.call === 'send' && (!actionFailure.refused || retry !== undefined)
   // A refusal is about the words it refused. Over any others, such as an earlier Send's that a read has since confirmed,
   // "Your reply was not sent." would be untrue.
   const refusalIsForOtherWords = actionFailure?.refusedMessage !== undefined && actionFailure.refusedMessage !== typedMessage.trim()
@@ -596,22 +599,23 @@ function ConversationComposer({ source, conversation, naming }: {
     if (cannotSend || workerChanged !== asNewTurn || (asNewTurn && !read.sendScope)) return
     if (pressedButton) keepFocusInConversation(pressedButton)
     const click = retry && !asNewTurn ? retry : read.sendScope ? { scope: read.sendScope, id: crypto.randomUUID() } : undefined
-    setPendingSend(click && { click, message: typedMessage.trim() })
+    const message = typedMessage.trim()
+    if (click) setPendingSends((sends) => [...sends.filter((send) => send.message !== message), { click, message }])
     activePost.current = click
     setSending(true)
     setActionFailure(null)
     try {
       await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage, click)
       if (activePost.current !== click) return
-      setPendingSend(undefined)
+      setPendingSends((sends) => sends.filter((send) => send.click !== click))
       setTypedMessage('')
     } catch (error) {
       if (activePost.current !== click) return
       // A refused retry does not settle the earlier attempt. A refused edit must also leave the
       // original click available if the owner restores those words.
       const refused = error instanceof ConversationSendRefusedError && (!retry || asNewTurn)
-      if (refused) setPendingSend(pendingSend)
-      setActionFailure({ call: 'send', cause: messageOf(error), refused, refusedMessage: refused ? typedMessage.trim() : undefined })
+      if (refused) setPendingSends((sends) => sends.flatMap((send) => send.click !== click ? [send] : retry ? [{ click: retry, message }] : []))
+      setActionFailure({ call: 'send', cause: messageOf(error), click, refused, refusedMessage: refused ? message : undefined })
     }
     activePost.current = undefined
     setSending(false)
