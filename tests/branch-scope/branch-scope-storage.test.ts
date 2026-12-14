@@ -102,7 +102,7 @@ describe('reused rows take the visibility of their newest learning', () => {
   afterEach(() => { store.close(); });
   const stamp = (id: number) => store.db.query('SELECT branch, commit_sha FROM observations WHERE id = ?').get(id);
 
-  it('widens a row re-learned in the same session on another commit, or with no commit', () => {
+  it('widens a row re-learned in the same session on another commit', () => {
     const id = store.createSDKSession('content-same', 'proj', 'prompt');
     store.updateMemorySessionId(id, 'mem-same');
     const first = store.storeObservations('mem-same', 'proj',
@@ -119,13 +119,29 @@ describe('reused rows take the visibility of their newest learning', () => {
     expect(stamp(rowId)).toEqual({ branch: null, commit_sha: null });
   });
 
-  it('widens a stamped row re-learned with no commit', () => {
+  it('keeps the stamp when the same memory comes back with no commit (a replayed edit)', () => {
     const id = store.createSDKSession('content-unstamped', 'proj', 'prompt');
     store.updateMemorySessionId(id, 'mem-unstamped');
     const first = store.storeObservations('mem-unstamped', 'proj',
       [obs('Lesson', { branch: 'feat', commit_sha: SHA_A })], null, 1, 0);
-    store.storeObservations('mem-unstamped', 'proj', [obs('Lesson')], null, 2, 0);
-    expect(stamp(first.observationIds[0])).toEqual({ branch: null, commit_sha: null });
+    const replay = store.storeObservations('mem-unstamped', 'proj', [obs('Lesson')], null, 2, 0);
+    expect(replay.observationIds[0]).toBe(first.observationIds[0]);
+    expect(stamp(first.observationIds[0])).toEqual({ branch: 'feat', commit_sha: SHA_A });
+  });
+
+  it('widens a details variant re-learned on another commit', () => {
+    const id = store.createSDKSession('content-variant', 'proj', 'prompt');
+    store.updateMemorySessionId(id, 'mem-variant');
+    store.storeObservations('mem-variant', 'proj', [obs('Variant', { facts: ['one'], commit_sha: SHA_A, branch: 'feat' })], null, 1, 0);
+    // Same title and narrative with other facts: stored under its details hash.
+    const variant = store.storeObservations('mem-variant', 'proj',
+      [obs('Variant', { facts: ['two'], commit_sha: SHA_A, branch: 'feat' })], null, 2, 0);
+    const variantId = variant.observationIds[0];
+    expect(stamp(variantId)).toEqual({ branch: 'feat', commit_sha: SHA_A });
+    const again = store.storeObservations('mem-variant', 'proj',
+      [obs('Variant', { facts: ['two'], commit_sha: SHA_B, branch: 'main' })], null, 3, 0);
+    expect(again.observationIds[0]).toBe(variantId);
+    expect(stamp(variantId)).toEqual({ branch: null, commit_sha: null });
   });
 });
 

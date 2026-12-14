@@ -4948,14 +4948,17 @@ export class SessionStore {
       );
       type ExistingObservation = ObservationDetails & { id: number };
 
-      // Branch-scoped memory: a reused row takes the visibility of its newest
-      // learning. When the same memory comes back on another commit, or with no
-      // commit at all, widen it to every branch rather than keep it hidden behind
-      // the first branch's commit.
+      // Branch-scoped memory: when the same memory is learned again on another
+      // commit, widen the reused row to every branch rather than keep it hidden
+      // behind the first branch's commit. A learning with no commit says
+      // nothing about where it happened (a transcript replay of an edit the
+      // live hook already stamped, an unreadable checkout), so it keeps the
+      // row's stamp.
       const widenReusedStamp = (id: number, incomingSha: string | null | undefined): void => {
+        if (!incomingSha) return;
         this.cachedStatement(
-          'UPDATE observations SET branch = NULL, commit_sha = NULL WHERE id = ? AND commit_sha IS NOT NULL AND (? IS NULL OR commit_sha <> ?)'
-        ).run(id, incomingSha ?? null, incomingSha ?? null);
+          'UPDATE observations SET branch = NULL, commit_sha = NULL WHERE id = ? AND commit_sha IS NOT NULL AND commit_sha <> ?'
+        ).run(id, incomingSha);
       };
       for (const observation of observations) {
         // Skip observations with an empty title (see hasStorableTitle). The worker
@@ -4981,6 +4984,7 @@ export class SessionStore {
               observation.title, observation.narrative ?? '', previousDetailsHash) as ExistingObservation[])
             .find(row => computeObservationDetailsHash(previousHash, row) === previousDetailsHash);
           if (previous) {
+            widenReusedStamp(previous.id, observation.commit_sha);
             reinforceObservation(this.db, previous.id, reconfirmedOn);
             observationIds.push(previous.id);
             mergedIntoExisting.push(false);
@@ -4993,6 +4997,7 @@ export class SessionStore {
         // hash was subsequently deleted. Check it before choosing a free hash.
         const detailedRetry = lookupExistingStmt.get(memorySessionId, detailsHash) as ExistingObservation | null;
         if (detailedRetry) {
+          widenReusedStamp(detailedRetry.id, observation.commit_sha);
           reinforceObservation(this.db, detailedRetry.id, reconfirmedOn);
           observationIds.push(detailedRetry.id);
           mergedIntoExisting.push(false);
