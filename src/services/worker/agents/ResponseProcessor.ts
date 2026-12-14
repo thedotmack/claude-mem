@@ -423,6 +423,27 @@ export function snapshotResponseContext(session: ActiveSession, media?: Response
  */
 interface TurnMediaEventKeys { attributed: string[]; unattributed: string[] }
 
+/**
+ * Branch-scoped memory: the checkout commit to stamp on this turn's rows.
+ * Observations get one only when every claimed observation agrees (the batch
+ * barrier makes that the normal case); otherwise they stay unstamped, which
+ * means visible on every branch. The summary prefers its own Stop's commit.
+ */
+export function claimedGitHeads(claimed: PendingMessageWithId[]): {
+  observations: { branch: string | null; commitSha: string } | null;
+  summary: { branch: string | null; commitSha: string } | null;
+} {
+  const observationMessages = claimed.filter(message => message.type === 'observation');
+  const first = observationMessages[0];
+  const observations = first?.commitSha
+    && observationMessages.every(message => message.commitSha === first.commitSha && (message.branch ?? null) === (first.branch ?? null))
+    ? { branch: first.branch ?? null, commitSha: first.commitSha }
+    : null;
+  const stop = [...claimed].reverse().find(message => message.type === 'summarize' && message.commitSha);
+  const summary = stop?.commitSha ? { branch: stop.branch ?? null, commitSha: stop.commitSha } : observations;
+  return { observations, summary };
+}
+
 function claimedMessagesFor(session: ActiveSession, sessionManager: SessionManager): PendingMessageWithId[] {
   if (session.transientMessageSource) return session.transientMessageSource.getClaimedMessages();
   return typeof sessionManager.getClaimedMessages === 'function' ? sessionManager.getClaimedMessages(session.sessionDbId) : [];
@@ -1170,6 +1191,7 @@ export async function processAgentResponse(
   // Summarize the batch once: every stored observation shares the same tool-error
   // qualification, and re-parsing each tool_response per observation is wasted work.
   const batchError = summarizeBatchToolErrorQualification(claimedMessages);
+  const gitHeads = claimedGitHeads(claimedMessages);
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
     const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError);
     return {
@@ -1177,6 +1199,7 @@ export async function processAgentResponse(
       agent_type: context.pendingAgentType,
       agent_id: context.pendingAgentId,
       ...(metadata !== null ? { metadata } : {}),
+      ...(gitHeads.observations ? { branch: gitHeads.observations.branch, commit_sha: gitHeads.observations.commitSha } : {}),
     };
   });
 
@@ -1198,6 +1221,7 @@ export async function processAgentResponse(
         committedToolUses: claimedToolUseIds.length > 0
           ? { platformSource: session.platformSource, contentSessionId: session.contentSessionId, toolUseIds: claimedToolUseIds }
           : undefined,
+        summaryGitHead: gitHeads.summary,
       }
     );
     // Events a skipped turn of this prompt left waiting link to this turn's

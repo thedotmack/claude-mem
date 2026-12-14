@@ -306,6 +306,10 @@ export interface PendingMessage {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** Checkout branch at capture (null when detached); branch-scoped memory. */
+  branch?: string | null;
+  /** Checkout HEAD commit at capture; stamped on the stored rows. */
+  commitSha?: string;
 }
 
 export interface PendingMessageWithId extends PendingMessage {
@@ -325,6 +329,8 @@ export interface ObservationData {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export interface SSEEvent {
