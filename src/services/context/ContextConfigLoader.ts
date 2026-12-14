@@ -51,6 +51,30 @@ export function filterToActiveModeIds(settingKey: string, raw: string | undefine
 }
 
 /**
+ * `filterToActiveModeIds` for several modes at once: each mode keeps the
+ * configured ids it has, or its full list when the setting names none of
+ * them. With one mode this is exactly `filterToActiveModeIds`.
+ */
+export function filterEachModeToItsIds(settingKey: string, raw: string | undefined, idsByMode: string[][]): Set<string> {
+  if (idsByMode.length <= 1) return filterToActiveModeIds(settingKey, raw, idsByMode[0] ?? []);
+  const configuredIds = parseCsvSetting(raw);
+  const allIds = new Set(idsByMode.flat());
+  if (!configuredIds) return allIds;
+  const unknown = configuredIds.filter(id => !allIds.has(id));
+  if (unknown.length > 0) {
+    logger.warn('CONFIG', `${settingKey} has ids not in the active mode; ignoring them`, {
+      discardedIds: unknown.join(','),
+    });
+  }
+  const kept = new Set<string>();
+  for (const ids of idsByMode) {
+    const valid = configuredIds.filter(id => ids.includes(id));
+    for (const id of valid.length > 0 ? valid : ids) kept.add(id);
+  }
+  return kept;
+}
+
+/**
  * `mode` is the project's own mode (its `.claude-mem.json`); without it the
  * global mode decides. `alsoRecordedBy` adds the types and concepts of modes a
  * session can switch to by itself (GStack), so what those sessions recorded
@@ -65,15 +89,18 @@ export function loadContextConfig(projectMode?: ModeConfig, alsoRecordedBy: Mode
   // CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES / _CONCEPTS are documented in
   // configuration.mdx and persisted by SettingsRoutes; they narrow the mode's
   // lists, never widen them. Empty keeps the mode-wide default.
-  const observationTypes = filterToActiveModeIds(
+  // Each mode is narrowed only by the configured ids it has itself, so a filter
+  // written for the coding mode never hides what another mode recorded (an
+  // iMessage chat in group-chat, a GStack session).
+  const observationTypes = filterEachModeToItsIds(
     'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES',
     settings.CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES,
-    [...new Set(modes.flatMap(m => m.observation_types.map(t => t.id)))]
+    modes.map(m => m.observation_types.map(t => t.id)),
   );
-  const observationConcepts = filterToActiveModeIds(
+  const observationConcepts = filterEachModeToItsIds(
     'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS',
     settings.CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS,
-    [...new Set(modes.flatMap(m => m.observation_concepts.map(c => c.id)))]
+    modes.map(m => m.observation_concepts.map(c => c.id)),
   );
 
   const defaults = SettingsDefaultsManager.getAllDefaults();

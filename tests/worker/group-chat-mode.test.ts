@@ -6,6 +6,7 @@ import { parseAgentXml } from '../../src/sdk/parser.js';
 import { buildInitPrompt, buildObserverSystemPrompt } from '../../src/sdk/prompts.js';
 import { sessionContextMode } from '../../src/services/worker/session/recycle-conversation.js';
 import { contextModeOptions } from '../../src/services/worker/http/routes/SearchRoutes.js';
+import { filterEachModeToItsIds } from '../../src/services/context/ContextConfigLoader.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 
 /**
@@ -86,12 +87,26 @@ describe('group-chat mode for iMessage sessions', () => {
     expect(sessionContextMode({ platformSource: 'claude' } as ActiveSession)).toEqual({});
   });
 
-  it('includes an iMessage project's chat notes in its session-start context, and earlier code-mode notes too', () => {
+  it('includes an iMessage project\'s chat notes in its session-start context, and earlier code-mode notes too', () => {
     const chat = contextModeOptions(undefined, 'imessage');
     expect(chat.mode?.id).toBe('group-chat');
     const types = [...chat.config.observationTypes];
     expect(types).toEqual(expect.arrayContaining(['decision', 'commitment', 'shared', 'bugfix']));
     expect(contextModeOptions(undefined, 'claude').mode).toBeUndefined();
     expect(contextModeOptions('code--chill', 'imessage').mode?.id).toBe('code--chill');
+  });
+
+  it('keeps chat notes when the context filter names only coding types', () => {
+    const code = ['bugfix', 'feature', 'decision'];
+    const chat = ['decision', 'commitment', 'shared'];
+    // Narrowed for the coding mode: the chat mode keeps its full list.
+    expect([...filterEachModeToItsIds('TYPES', 'bugfix', [chat, code])].sort())
+      .toEqual(['bugfix', 'commitment', 'decision', 'shared']);
+    // An id both modes have narrows both.
+    expect([...filterEachModeToItsIds('TYPES', 'decision', [chat, code])]).toEqual(['decision']);
+    // Nothing configured: every id.
+    expect(filterEachModeToItsIds('TYPES', '', [chat, code]).size).toBe(5);
+    // One mode: the same as before.
+    expect([...filterEachModeToItsIds('TYPES', 'bugfix,nope', [code])]).toEqual(['bugfix']);
   });
 });
