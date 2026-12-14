@@ -1121,6 +1121,33 @@ describe('continuing a conversation from this computer', () => {
     } finally { console.warn = originalWarn; stopLive() }
   })
 
+  it('recovers a missed reply on the first stream open after the HTTP fallback, without resending', async () => {
+    const replied = { ...running, state: 'replied', endedAtEpochMs: 2_000, replyText: 'Done' }
+    const calls: string[] = []
+    let finished = false
+    const { local, streams } = harness(async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(url).split('?')[0]}`)
+      if (url === '/api/work-view/overview') return json(overview())
+      return json({ target, exchanges: [finished ? replied : running] })
+    })
+    const stop = local.subscribeToLiveUpdates(() => {}, () => {})
+    try {
+      const loading = local.loadWorkModel()
+      streams[0].onerror?.()
+      await loading
+      const read = () => local.loadConversationContinuation!('claude', SESSION)
+      let shown = read()
+      const unsubscribe = local.subscribeToConversationContinuations!(() => { shown = read() })
+      try {
+        assert.equal((await shown).exchanges[0].state, 'running')
+        finished = true // The worker sent its notice before the stream connected.
+        streams[0].onopen?.()
+        assert.deepEqual((await shown).exchanges, [replied])
+        assert.deepEqual(calls, ['GET /api/work-view/overview', 'GET /api/work-view/conversations/continuation', 'GET /api/work-view/conversations/continuation'])
+      } finally { unsubscribe() }
+    } finally { stop() }
+  })
+
   it('tells subscribers each time the live stream opens again, and sends or reads nothing itself', () => {
     let fetches = 0
     const { local, streams } = harness(async () => { fetches++; return json(overview()) })

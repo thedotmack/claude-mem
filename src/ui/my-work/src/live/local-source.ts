@@ -320,10 +320,7 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
       }
     }
   }
-  /**
-   * Set once the event stream has opened. A notice sent while the stream was closed is lost, so after every open but the
-   * first (the browser reconnecting it, or a new stream), each row showing a continued conversation reads it again.
-   */
+  /** True after the first successful open, including across replacement streams. */
   let eventStreamHasOpened = false
 
   /**
@@ -603,11 +600,10 @@ export function createLocalSource(options: LocalSourceOptions = {}): WorkDataSou
           reportConnection()
           const reopened = eventStreamHasOpened
           eventStreamHasOpened = true
-          // Notices may have been missed while the stream was closed, so every row showing a continued conversation reads it again.
-          if (reopened) {
-            tellConversationContinuationListeners('live-updates-reconnected')
-            notifyReviewStackChanged()
-          }
+          // The HTTP fallback can show a running turn before the first stream opens. The opening overview
+          // has no replies, so ask any open conversation to read once for a notice it may have missed.
+          if (reopened || latestModel !== null) tellConversationContinuationListeners('live-updates-reconnected')
+          if (reopened) notifyReviewStackChanged()
         }
         if (sharedOwner) {
           // The stream's cookie was captured when it opened. A fresh owner-pinned request
