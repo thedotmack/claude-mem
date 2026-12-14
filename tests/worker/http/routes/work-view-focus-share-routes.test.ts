@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, renameSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
@@ -112,4 +112,72 @@ it('publishes newly generated copy without a viewer or another work-state change
     release();
     background.close();
   }
+}, 5000);
+
+it('wakes a disconnected share when an external process atomically updates settings', async () => {
+  const settingsPath = join(directory, 'external-settings.json');
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  const view = { ...fixture, focusAreas: [{
+    focusAreaId: 'area-1', name: 'Launch', goal: null, status: 'kept', priorityRank: null, ownerRank: null,
+    source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+  }] };
+  let checked!: () => void;
+  let published!: () => void;
+  const firstCheck = new Promise<void>(resolve => { checked = resolve; });
+  const publication = new Promise<void>(resolve => { published = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath: join(directory, 'source.db'), reviewPath: join(directory, 'external-review.db'),
+    settingsPath, humanCopy: null, ledgerDir: null, setupStatePath: join(directory, 'setup-state.json'),
+    focusShares: { ...fakeShares, connected: () => { checked(); return existsSync(settingsPath); },
+      publish: async () => { published(); return { entry, sent: true }; } },
+  });
+  (background as any).snapshot = async () => view;
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing settings wake')), 2500); });
+  try {
+    await Promise.race([firstCheck, deadline]);
+    writeFileSync(settingsPath + '.tmp', '{}');
+    renameSync(settingsPath + '.tmp', settingsPath);
+    await Promise.race([publication, deadline]);
+  } finally { clearTimeout(timeout!); background.close(); }
+}, 5000);
+
+it('wakes for external SQLite WAL commits without idle or registry-write feedback', async () => {
+  const databasePath = join(directory, 'external.db');
+  const writer = new Database(databasePath);
+  writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE title (value TEXT); INSERT INTO title VALUES ('Before')");
+  const reader = new Database(databasePath, { readonly: true });
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  const pages: string[] = [];
+  let first!: () => void;
+  let second!: () => void;
+  const firstPage = new Promise<void>(resolve => { first = resolve; });
+  const secondPage = new Promise<void>(resolve => { second = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath, reviewPath: join(directory, 'wal-review.db'), humanCopy: null, ledgerDir: null,
+    settingsPath: join(directory, 'settings.json'), setupStatePath: join(directory, 'setup-state.json'),
+    focusShares: { ...fakeShares, publish: async (_id: string, page: any) => {
+      pages.push(page.area.name);
+      writeFileSync(join(directory, 'focus-shares.json'), JSON.stringify({ publication: pages.length }));
+      if (page.area.name === 'Before') first();
+      if (page.area.name === 'After') second();
+      return { entry, sent: true };
+    } },
+  });
+  (background as any).snapshot = async () => ({ ...fixture, focusAreas: [{
+    focusAreaId: 'area-1', name: (reader.query('SELECT value FROM title').get() as {value:string}).value,
+    goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals',
+    mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+  }] });
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing WAL wake')), 2500); });
+  try {
+    await Promise.race([firstPage, deadline]);
+    await Bun.sleep(100);
+    expect(pages).toEqual(['Before']);
+    writer.exec("UPDATE title SET value = 'After'");
+    await Promise.race([secondPage, deadline]);
+    await Bun.sleep(100);
+    expect(pages).toEqual(['Before', 'After']);
+  } finally { clearTimeout(timeout!); background.close(); reader.close(); writer.close(); }
 }, 5000);

@@ -4,7 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { Database } from 'bun:sqlite';
 import { CLAUDE_CONFIG_DIR, DATA_DIR, DB_PATH, getPackageRoot, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
@@ -625,6 +625,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private focusShares: NonNullable<WorkViewOptions['focusShares']> | null;
   private focusSharePublisher: FocusSharePublisher | null;
   private focusShareLedgerWatch: SharedLedgerFileWatch | null = null;
+  private readonly focusShareInputWatches: SharedLedgerFileWatch[] = [];
   private resumeSetup: (retry?: boolean) => Promise<void>;
   private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
 
@@ -745,6 +746,26 @@ export class WorkViewRoutes extends BaseRouteHandler {
       this.focusShareLedgerWatch = new SharedLedgerFileWatch(ledgerDir, () => this.focusSharePublisher?.wake(),
         name => isSharedLedgerInputFile(name) || name === WORK_STATE_LABELS_FILE);
       this.focusShareLedgerWatch.refresh();
+    }
+    if (this.focusSharePublisher && options.backgroundFocusShares !== false) {
+      // Hooks cover commits in this process; other local writers and settings edits
+      // may not call them. Subscribe to native file changes, excluding SQLite SHM
+      // (readers touch it) and the registry written by publication itself.
+      const namesByDirectory = new Map<string, Set<string>>();
+      const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal']) {
+        const absolute = resolve(path);
+        const directory = dirname(absolute);
+        const names = namesByDirectory.get(directory) ?? new Set<string>();
+        names.add(normalize(basename(absolute)));
+        namesByDirectory.set(directory, names);
+      }
+      for (const [directory, names] of namesByDirectory) {
+        const watcher = new SharedLedgerFileWatch(directory, () => this.focusSharePublisher?.wake(),
+          name => names.has(normalize(name)), false);
+        this.focusShareInputWatches.push(watcher);
+        watcher.refresh();
+      }
     }
     this.focusSharePublisher?.start();
     // A MY-RULES.md written by an older version lacks the RULES-AND-TOOLS.md import; bring it up to date
@@ -2237,6 +2258,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.stopRulesSync();
     this.stopTimers();
     this.focusShareLedgerWatch?.close();
+    for (const watcher of this.focusShareInputWatches) watcher.close();
     this.focusSharePublisher?.close();
     for (const client of this.clients) client.end();
     this.clients.clear();
