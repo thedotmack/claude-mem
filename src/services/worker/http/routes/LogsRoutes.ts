@@ -1,9 +1,10 @@
 
 import express, { Request, Response } from 'express';
 import { openSync, fstatSync, readSync, closeSync, existsSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { logger } from '../../../../utils/logger.js';
 import { paths } from '../../../../shared/paths.js';
+import { LogFileWatch } from './LogFileWatch.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 
@@ -72,6 +73,77 @@ export function readLastLines(filePath: string, lineCount: number): { lines: str
 }
 
 export class LogsRoutes extends BaseRouteHandler {
+  private logWatch: LogFileWatch | null = null;
+  private logClients = new Set<Response>();
+  private pendingClients = new Set<Response>();
+  private closed = false;
+
+  getClientCount(): number { return this.logClients.size; }
+
+  close(): void {
+    this.closed = true;
+    this.logWatch?.close();
+    this.logWatch = null;
+    for (const client of this.logClients) client.end();
+    this.logClients.clear();
+    this.pendingClients.clear();
+  }
+
+  // Do not use the general SSE broadcaster here: its diagnostic log writes
+  // would themselves generate log events. Keep these invalidations data-free.
+  private notifyLogClients(): void {
+    for (const client of this.logClients) this.notifyLogClient(client);
+  }
+
+  private notifyLogClient(client: Response): void {
+    if (this.pendingClients.has(client) || client.destroyed || client.writableEnded) return;
+    try {
+      if (!client.write('data: changed\n\n')) {
+        this.pendingClients.add(client);
+        client.once('drain', () => {
+          this.pendingClients.delete(client);
+          if (this.logClients.has(client)) client.end(); // reconnect and catch up
+        });
+      }
+    } catch { client.destroy(); }
+  }
+
+  private handleLogEvents = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: "Logs are only available to the worker's own viewer" });
+      return;
+    }
+    if (this.closed) { res.status(503).json({ error: 'Log subscription unavailable' }); return; }
+    if (!this.logWatch) {
+      const watch = new LogFileWatch(dirname(this.getLogFilePath()), () => this.notifyLogClients(), () => {
+        this.logWatch = null;
+        for (const client of this.logClients) client.end();
+      });
+      try { watch.start(); }
+      catch { watch.close(); res.status(503).json({ error: 'Log subscription unavailable' }); return; }
+      this.logWatch = watch;
+    }
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+    this.logClients.add(res);
+    const socket = res.socket;
+    const cleanup = () => {
+      this.logClients.delete(res);
+      this.pendingClients.delete(res);
+      res.off('close', cleanup);
+      socket?.off('close', cleanup);
+      if (!this.logClients.size) { this.logWatch?.close(); this.logWatch = null; }
+    };
+    res.on('close', cleanup);
+    socket?.on('close', cleanup);
+    res.on('error', () => { cleanup(); res.destroy(); });
+    // Subscribe before catch-up so a write cannot fall between them.
+    this.notifyLogClient(res);
+  });
+
   constructor(private readonly publicViewerUrl = '') {
     super();
   }
@@ -84,6 +156,7 @@ export class LogsRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/logs', this.handleGetLogs.bind(this));
+    app.get('/api/logs/events', this.handleLogEvents);
     app.post('/api/logs/clear', this.handleClearLogs.bind(this));
   }
 
