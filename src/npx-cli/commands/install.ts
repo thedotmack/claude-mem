@@ -2424,6 +2424,7 @@ export async function waitForInstallerPairing(
 
   try {
     let consecutiveFailures = 0;
+    let answered = false;
     // The deadline belongs to the pairing, not the phase: login and enrollment
     // share one pairing, so both poll until the server's own expiry.
     const deadline = pairing.expiresAt ?? (startedAt + OAUTH_POLL_BUDGET_MS);
@@ -2444,11 +2445,18 @@ export async function waitForInstallerPairing(
       }
       if (result.kind === 'unreachable') {
         consecutiveFailures += 1;
-        if (consecutiveFailures >= 3) {
-          log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
-          return ended('cmem_unreachable');
+        if (consecutiveFailures === 3) {
+          // Never answered: cmem.ai is down or blocked here, so end now. Once it has answered, this is a dropped
+          // connection (Wi-Fi, VPN, sleep) while the person is in the browser: keep waiting until the code expires.
+          if (!answered) {
+            log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
+            return ended('cmem_unreachable');
+          }
+          log.warn('Lost the connection to cmem.ai. Still trying…');
         }
       } else {
+        if (consecutiveFailures >= 3) log.info('Connected to cmem.ai again.');
+        answered = true;
         consecutiveFailures = 0;
         if (result.kind === 'pending' && result.stage !== stage) {
           stage = result.stage;
@@ -2469,7 +2477,7 @@ export async function waitForInstallerPairing(
       });
     }
     log.error(`Browser authorization timed out. ${rerun}.`);
-    return ended('timed_out');
+    return ended(consecutiveFailures >= 3 ? 'cmem_unreachable' : 'timed_out');
   } finally {
     process.off('SIGINT', onSigint);
     if (useRawInput) {
