@@ -157,7 +157,7 @@ describe('ServerViewerRoutes data endpoints', () => {
 
   it('requires an API key by default', async () => {
     await startServer();
-    for (const path of ['/api/projects', '/api/observations', '/api/summaries', '/api/sessions', '/api/processing-status', '/api/logs', '/stream']) {
+    for (const path of ['/api/projects', '/api/observations', '/api/summaries', '/api/sessions', '/api/processing-status', '/api/logs', '/api/logs/events', '/stream']) {
       const res = await get(path);
       expect(res.status).toBe(401);
     }
@@ -589,6 +589,7 @@ describe('ServerViewerRoutes data endpoints', () => {
     await startServer();
     expect((await fetch(`${baseUrl}/api/logs/clear`, { method: 'POST' })).status).toBe(401);
 
+    expect((await get('/api/logs/events', teamKey)).status).toBe(404);
     const read = await get('/api/logs', teamKey);
     expect(read.status).toBe(404);
     const readBody = await read.json() as Record<string, unknown>;
