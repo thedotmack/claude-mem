@@ -106,6 +106,8 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
     throw new ReviewError('No readable Claude-Mem database found. Check your active profile.');
   let db;
   try {
+    // The worker's writes finish in milliseconds. Waiting up to 1.5 s rides out a checkpoint; past that, say so
+    // instead of looking stuck.
     db = new Database(databasePath, { readonly: true, create: false, strict: true });
     db.exec(
       'PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1500; BEGIN',

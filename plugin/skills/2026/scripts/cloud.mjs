@@ -41,6 +41,7 @@ function readObject(file) {
     if (e.code === 'ENOENT') return null;
     throw e;
   }
+  // Real settings and setup files are a few KB. 1 MB stops a mistaken or hostile file from being loaded whole.
   if (!st.isFile() || st.size > 1024 * 1024) throw new Error('Unavailable');
   const value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   if (!isObject(value)) throw new Error('Unavailable');

@@ -58,6 +58,7 @@ function launch(uri) {
     cmd = [installed([join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe')]), fileURLToPath(uri)];
   else if (process.env.WAYLAND_DISPLAY || process.env.DISPLAY) cmd = [installed(viaPath('xdg-open')), uri];
   if (!cmd || !cmd[0]) return false;
+  // Openers hand off and exit at once. If one hangs, give up after 5.5 s: the file link is printed either way.
   const res = spawnSync(cmd[0], cmd.slice(1), { stdio: 'ignore', timeout: 5500, windowsHide: true });
   return res.status === 0;
 }
@@ -72,6 +73,7 @@ function main() {
   const sub = spawnSync(bun, args, {
     cwd: __dirname,
     encoding: 'utf8',
+    // 300,000 memories took 2.2 s on an M-series Mac. 30 s leaves room for slow disks and still ends a hung read.
     timeout: 30000,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
