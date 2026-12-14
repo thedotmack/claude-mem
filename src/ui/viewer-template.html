@@ -1886,6 +1886,8 @@
     .settings-category-panel > :last-child { padding-bottom: 0; }
     .settings-fields { display: flex; flex-direction: column; border: 0; margin: 0; padding: 0; min-width: 0; }
     .settings-category-panel > .settings-fields { padding: 0; border-top: 0; }
+    /* Observer usage follows the fields, so its line needs room under the last one. */
+    .settings-category-panel > .settings-fields:not(:last-child) { padding-bottom: 18px; }
     .settings-fields > * { padding: 16px 0; border-top: 1px solid var(--color-border-secondary); }
     .settings-category-heading + .settings-fields > :first-child { border-top: 0; }
     .settings-fields > :last-child { padding-bottom: 0; }
