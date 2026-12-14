@@ -11,37 +11,46 @@ function handoffKey() {
   return 'cmem' + Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-export function HandoffNote({ branch, save, saving, setSaving }: {
+// Owned by SetupPage for this visit only. Going back to check tools must not lose a draft,
+// change an unchanged retry's lookup term, or invite a second write after a successful save.
+export function useHandoffDraft() {
+  const [draft, setDraft] = useState(() => ({
+    project: '', text: '', key: handoffKey(), savedKey: '', failure: null as SetupFailure | null, open: false,
+  }))
+  return { draft, setDraft }
+}
+
+export function HandoffNote({ branch, save, saving, setSaving, handoff }: {
   branch: MemoryBranch; save: NonNullable<SetupSource['saveHandoff']>; saving: boolean; setSaving: (saving: boolean) => void
+  handoff: ReturnType<typeof useHandoffDraft>
 }) {
   const { t } = useI18n()
-  const [project, setProject] = useState('')
-  const [text, setText] = useState('')
-  const [savedKey, setSavedKey] = useState('')
-  const [failure, setFailure] = useState<SetupFailure | null>(null)
+  const { draft: { project, text, savedKey, failure, open, key }, setDraft } = handoff
   const pending = useRef(false)
-  // Keep an unchanged retry identical if the worker wrote the note but its reply was lost.
-  const [key, setKey] = useState(handoffKey)
   const title = `Handoff ${key}`
   const tooLong = jsonTextBytes(text) > noteTextMaxBytes({ title, project })
-  const edit = () => {
-    if (failure) { setKey(handoffKey()); setFailure(null) }
+  const edit = (change: { project: string } | { text: string }) => {
+    const nextKey = failure ? handoffKey() : key
+    setDraft(current => ({ ...current, ...change, key: nextKey, failure: null }))
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (pending.current || savedKey || tooLong || !project.trim() || !text.trim()) return
     pending.current = true
     setSaving(true)
-    setFailure(null)
+    setDraft(current => ({ ...current, failure: null }))
     try {
       await save({ project: project.trim(), title, text: text.trim() })
-      setSavedKey(key)
-    } catch (error) { setFailure(toSetupFailure(error)) }
+      setDraft(current => ({ ...current, project: '', text: '', savedKey: key }))
+    } catch (error) { setDraft(current => ({ ...current, failure: toSetupFailure(error) })) }
     finally { pending.current = false; setSaving(false) }
   }
 
   return (
-    <details className="panel workspace-handoff">
+    <details className="panel workspace-handoff" open={open} onToggle={event => {
+      const expanded = event.currentTarget.open
+      setDraft(current => current.open === expanded ? current : { ...current, open: expanded })
+    }}>
       <summary>{t('Save a handoff note')}</summary>
       {savedKey ? <>
         <p role="status">{t('Saved on this computer.')} {branch === 'go'
@@ -58,10 +67,10 @@ export function HandoffNote({ branch, save, saving, setSaving }: {
       </> : (
         <form onSubmit={submit}>
           <label>{t('Project name')}
-            <input required autoComplete="off" readOnly={saving} value={project} onChange={event => { edit(); setProject(event.target.value) }} />
+            <input required autoComplete="off" readOnly={saving} value={project} onChange={event => edit({ project: event.target.value })} />
           </label>
           <label>{t('What did you decide, and what’s next?')}
-            <textarea required rows={3} readOnly={saving} value={text} onChange={event => { edit(); setText(event.target.value) }} />
+            <textarea required rows={3} readOnly={saving} value={text} onChange={event => edit({ text: event.target.value })} />
           </label>
           <p>{t('Saves on this computer. Any enabled sync or export settings also apply.')}</p>
           {tooLong && <p role="alert">{t('Shorten the project name or note before saving.')}</p>}

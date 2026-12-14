@@ -853,9 +853,10 @@ for (const branch of ['home', 'go']) {
     const worker = fakeWorker(uploadRun({ state: 'idle' }), {
       history: null, alreadyPro: branch === 'go', choice: { branch, memoryBilling: 'existing' },
       installer: { stage: branch === 'go' ? 'go-kept-existing-pro' : 'home-ready' },
-    }, { agents: [{ id: 'claude-code', label: 'Claude Code', detected: true, prompts: 0 }] });
+    }, { agents: [] });
     await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
       await page.atStep('finish-setup');
+      await page.press('input[name="finish-tools"][value="claude-code"]');
       await page.browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
       await page.press('.setup-actions .primary', 'Finish setup');
       await page.atStep('workspace');
@@ -873,9 +874,21 @@ for (const branch of ['home', 'go']) {
       await fill('textarea', '日'.repeat(90_000));
       await page.until(`document.querySelector('.workspace-handoff button').disabled && !!document.querySelector('.workspace-handoff [role=alert]')`, 'oversized draft warning');
       await fill('textarea', 'Private decision. Next step.');
+      const revisit = async () => {
+        await page.press('.setup-back');
+        await page.atStep('finish-setup');
+        await page.press('.setup-actions .primary', 'Finish setup');
+        await page.atStep('workspace');
+        expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').open`)).toBe(true);
+      };
+      await revisit();
+      expect(await read('input')).toBe('/excluded/path');
+      expect(await read('textarea')).toBe('Private decision. Next step.');
       expect(worker.posts()).toEqual([]);
       await page.press('.workspace-handoff button', 'Save');
       await page.until(`!!document.querySelector('.workspace-handoff [role=alert]')`, 'refusal');
+      await revisit();
+      expect(await read('input')).toBe('/excluded/path');
       expect(await read('textarea')).toBe('Private decision. Next step.');
       expect(await page.browser.evaluate(`!!document.querySelector('.workspace-handoff code')`)).toBe(false);
       await fill('input', 'private-project');
@@ -889,6 +902,8 @@ for (const branch of ['home', 'go']) {
       expect(copy).toContain(worker.notes()[1].title.split(' ')[1]);
       expect(copy).toContain('cite its source');
       expect(copy).not.toMatch(/private|next step/i);
+      await revisit();
+      expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff code')?.textContent`)).toBe(copy);
       expect(JSON.stringify(worker.telemetry())).not.toMatch(/private|cmem[a-f0-9]{12}/i);
       expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').textContent.includes('After sync')`)).toBe(branch === 'go');
       expect(await page.browser.evaluate(`document.querySelector('.workspace-handoff').textContent.includes('Open My Work')`)).toBe(branch === 'go');
