@@ -262,6 +262,19 @@ describe('transcript segment responses (Layer 3)', () => {
     expect(text).toContain('the index was missing');
   });
 
+  it('marks a gap instead of joining separate passages of one speaker', () => {
+    const result = formatMcpPayload('transcript', {
+      observation_id: 9, prompt_number: 2, mode: 'scoped', available: true, total_chunks: 9, omitted_chunks: 7,
+      chunks: [
+        { role: 'assistant', chunk_index: 1, text: 'first passage' },
+        { role: 'assistant', chunk_index: 6, text: 'later passage' },
+      ],
+    });
+    const text = result.content[0].text;
+    expect(text).not.toContain('first passagelater passage');
+    expect(text).toContain('first passage\n[…]\nlater passage');
+  });
+
   it('says plainly when this device kept no words for the turn', () => {
     const result = formatMcpPayload('transcript', {
       observation_id: 9, prompt_number: 2, mode: 'full', available: false, total_chunks: 0, omitted_chunks: 0, chunks: [],

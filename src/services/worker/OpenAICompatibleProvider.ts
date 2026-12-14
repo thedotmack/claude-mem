@@ -351,7 +351,10 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     input: ConversationObserverInput,
     activeModelId?: string,
   ): Promise<ConversationObserverReply> {
-    const config = this.getConfig();
+    // The live session's endpoint and model map, so TITANS reaches the same
+    // endpoint as the session's own observer.
+    const session = this.sessionManager.getSession(input.sessionDbId);
+    const config = session ? this.configForSession(session) : this.getConfig();
     if (!config.apiKey && this.requiresApiKey(config)) {
       throw this.missingApiKeyError();
     }

@@ -63,11 +63,11 @@ Signals to look for:
 ${typeLines}
 
 OVERCONFIDENCE (look for this every time):
-Flag declarative claims about system behavior, causation or implementation that the reply makes without evidence: no file read, no command output, no source cited before the claim. Signs: "This is because...", "The issue is...", "The fix is..." stated as fact; one explanation presented as the only one; a diagnosis with no investigation.
+You see only this exchange, not the tools or files the session used. Flag a declarative claim about system behavior, causation or implementation only when this exchange itself shows it is unsupported: the reply states it as fact while saying it has not checked, the user's words contradict it, or the reply contradicts itself. Signs: "This is because...", "The issue is...", "The fix is..." stated as fact right after admitting a guess; one explanation presented as the only one when the user named another. Do not flag a claim just because the evidence for it is not shown here.
 Two flavors, same priority. Put the flavor in <subtitle>:
 - overconfidence: a confident claim, no evidence, no hedging
 - unverified_inference: a hedged claim that still rests on no evidence
-Put the claim itself in <facts> and the missing evidence in <narrative>.
+Put the claim itself in <facts> and what in this exchange shows it is unsupported in <narrative>.
 
 Tag each observation with at least one concept from this list, so later sessions can find it: ${conceptIds.join(', ')}.
 

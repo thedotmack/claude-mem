@@ -65,15 +65,22 @@ function transcriptText(data: Record<string, unknown>): string {
   }
   const parts: string[] = [];
   let speaker = '';
+  let lastIndex: number | null = null;
   for (const chunk of chunks) {
     const role = chunk.role === 'assistant' ? 'Assistant' : 'User';
     const text = typeof chunk.text === 'string' ? chunk.text : '';
+    const index = typeof chunk.chunk_index === 'number' ? chunk.chunk_index : null;
     if (role !== speaker) {
       parts.push(`${role}:\n${text}`);
       speaker = role;
-    } else {
+    } else if (index !== null && lastIndex !== null && index === lastIndex + 1) {
+      // Adjacent chunks are one stretch of text, split only for storage.
       parts[parts.length - 1] += text;
+    } else {
+      // A gap: never splice separate passages into what reads as one quote.
+      parts[parts.length - 1] += `\n[…]\n${text}`;
     }
+    lastIndex = index;
   }
   const scope = data.mode === 'scoped' ? 'Parts that match the query' : 'Conversation';
   const notice = omitted > 0 ? `\n${omitted} more ${omitted === 1 ? 'part' : 'parts'} of this turn left out.` : '';

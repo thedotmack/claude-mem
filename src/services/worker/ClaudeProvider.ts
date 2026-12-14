@@ -1611,7 +1611,11 @@ export class ClaudeProvider {
     activeModelId?: string,
   ): Promise<ConversationObserverReply> {
     const claudePath = await findClaudeExecutable('SDK');
-    const modelId = activeModelId ?? this.getSummaryModelId();
+    // Summary tier, as the OpenAI-compatible path does: a running observer's
+    // own model gives way to a cheaper summary model when one is set.
+    const modelId = activeModelId
+      ? resolveSummaryTierModel(activeModelId, SettingsDefaultsManager.loadFromFile(paths.settings()))
+      : this.getSummaryModelId();
     const session = this.sessionManager.getSession(input.sessionDbId);
     const reply = await this.runStandaloneObserverPrompt(input.prompt, {
       ...input,

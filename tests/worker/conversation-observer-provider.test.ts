@@ -43,9 +43,9 @@ describe('OpenAI-compatible conversation observation (TITANS)', () => {
     }
   });
 
-  const provider = () => new OpenAICompatProvider(
+  const provider = (session?: object) => new OpenAICompatProvider(
     { getSessionStore: () => store } as never,
-    {} as never,
+    { getSession: () => session } as never,
   );
   const input = {
     sessionDbId: 1, contentSessionId: 'titans-provider', project: 'p', platformSource: 'claude',
@@ -60,6 +60,19 @@ describe('OpenAI-compatible conversation observation (TITANS)', () => {
       const reply = await provider().observeConversation(input);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(reply.text).toContain('<type>insight</type>');
+      expect(reply.model).toBeTruthy();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('uses the live session’s observer config when the session is still open', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '' } }],
+    }), { status: 200 }));
+    try {
+      const reply = await provider({ sessionDbId: 1, observerModel: undefined }).observeConversation(input);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(reply.model).toBeTruthy();
     } finally {
       fetchSpy.mockRestore();
