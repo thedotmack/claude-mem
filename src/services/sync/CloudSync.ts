@@ -1475,7 +1475,7 @@ export class CloudSync {
     const rows = this.db.prepare(
       `SELECT CAST(id AS TEXT) AS id, op_uuid, CAST(rev AS TEXT) AS rev,
               body, canonical_body, operation_sha256, created_at_epoch
-       FROM sync_outbox ORDER BY id LIMIT ?`
+       FROM sync_outbox ORDER BY sync_outbox.id LIMIT ?`
     ).all(this.contentBatchSize) as MutationOutboxRow[];
     if (rows.length === 0) return false;
     let progressed = false;
