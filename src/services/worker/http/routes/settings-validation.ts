@@ -5,7 +5,6 @@ import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS, isCodexReasoningEffort, pars
 import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from '../../search/types.js';
-import { WORK_VIEW_AGENT_CHOICES } from '../../../work-view/refresh-task.js';
 import { parseLogLevel } from '../../../../utils/logger.js';
 
 const WORK_VIEW_MODEL_KEYS = [
@@ -15,7 +14,7 @@ const WORK_VIEW_MODEL_KEYS = [
 
 const legacyKeys = [
   ...WORK_VIEW_MODEL_KEYS,
-  'CLAUDE_MEM_WORK_VIEW_AGENT', 'CLAUDE_MEM_CORPUS_AGENT',
+  'CLAUDE_MEM_CORPUS_AGENT',
   'CLAUDE_MEM_CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR',
   'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES', 'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS', 'CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
@@ -43,11 +42,6 @@ function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): 
       if (value !== '' && (typeof value !== 'string' || !value.trim())) {
         const reason = key === 'CLAUDE_MEM_CLAUDE_CONFIG_DIR' ? 'use the default' : 'keep transcripts beside the credential profile';
         return refuse(key, 'format', `${key} must be a non-empty path string, or "" to ${reason}`);
-      }
-      break;
-    case 'CLAUDE_MEM_WORK_VIEW_AGENT':
-      if (!WORK_VIEW_AGENT_CHOICES.some(choice => choice === value)) {
-        return refuse(key, 'option', `${key} must be empty (follow CLAUDE_MEM_PROVIDER), "claude-code", "codex", "gemini", "opencode", "api", "off", or "all"`);
       }
       break;
     case 'CLAUDE_MEM_CORPUS_AGENT':
