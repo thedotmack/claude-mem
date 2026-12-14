@@ -43,6 +43,7 @@ export const viewerPtBr: Record<string, string> = {
   'This list stops at the newest {count} items. Filter by project to see older ones.': 'Esta lista mostra os {count} itens mais recentes. Filtre por projeto para ver os anteriores.',
   'Merged into {project}': 'Mesclado em {project}',
   'merged → {project}': 'mesclado → {project}',
+  'Learned on branch {branch}': 'Aprendido na branch {branch}',
   'facts': 'fatos',
   'narrative': 'relato',
   'Untitled': 'Sem título',

@@ -256,6 +256,8 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   "Main agent only": "メインエージェントのみ",
   "Exclude observations created by subagents from startup context. Turn this off to include them.": "セッション開始時に引き継ぐ内容から、サブエージェントが作成した観察記録を除きます。オフにすると、その記録も含めます。",
   "Memory instructions": "記憶の使い方",
+  "Branch-scoped memory": "ブランチ別の記憶",
+  "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.": "git のチェックアウトでは、まだマージされていない他のローカルブランチで作られた記憶を起動時のコンテキストと検索から外します。マージ済み・削除済み・git 外の作業は引き続き表示されます。",
   "Add memory-search guidance to the MCP instructions and the Rules + Tools file.": "記憶の探し方を MCP の指示と「Rules + Tools」ファイルに追加します。",
   "Welcome hint": "開始時のヒント",
   "Show the welcome hint for projects with no observations and allow eligible Claude-Mem messages at startup.": "観察記録がないプロジェクトに案内を表示し、条件を満たす場合はセッション開始時に Claude-Mem のお知らせも表示します。",
