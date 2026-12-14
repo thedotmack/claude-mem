@@ -499,12 +499,17 @@ export class SearchManager {
     state: ObservationSearchState,
     recencyWindow: boolean,
     viewer = false,
-    vectorDeadlineMs?: number
+    vectorDeadlineMs?: number,
+    // A caller that already worked out the scope passes it here, because
+    // normalizing a second time drops the head it came from.
+    resolvedBranchScope?: BranchScope | null
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, hasToolError, format, branchHead, ...options } = normalized;
     // The viewer is not a checkout: it always lists every branch's memory.
-    const branchScope = viewer ? null : await this.branchScopeFor(branchHead);
+    const branchScope = viewer ? null
+      : resolvedBranchScope !== undefined ? resolvedBranchScope
+        : await this.branchScopeFor(branchHead);
     if (branchScope) options.branchScope = branchScope;
     // Match the timeline's direct project scope in the viewer. Checkout
     // searches read historical keys too, so they can reach pre-re-key rows.
@@ -1097,8 +1102,9 @@ export class SearchManager {
 
   async searchObservations(args: any): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, ...options } = normalized;
+    const { query, branchHead, ...options } = normalized;
     const limit = options.limit || 20;
+    const branchScope = await this.branchScopeFor(branchHead);
     let results: ObservationSearchResult[] = [];
     let keywordFallback = false;
 
@@ -1112,12 +1118,12 @@ export class SearchManager {
         obs_type: options.type,
         format: 'json',
         limit,
-      }, undefined, { status: 'not_requested' }, false);
+      }, undefined, { status: 'not_requested' }, false, false, undefined, branchScope);
       results = retrieved.observations;
       keywordFallback = retrieved.keywordFallback === true;
     } else {
       const projects = projectReadKeysFor(this.sessionStore, options.project, options.projects);
-      results = this.sessionSearch.searchObservations(query, { ...options, projects, limit });
+      results = this.sessionSearch.searchObservations(query, { ...options, projects, limit, ...(branchScope && { branchScope }) });
     }
 
     if (results.length === 0) {
@@ -1293,7 +1299,8 @@ export class SearchManager {
       return this.timeline(args);
     }
 
-    const { results, keywordFallback } = await this.searchTimelineAnchors(query, { project, projects, platformSource }, limit);
+    const branchScope = await this.branchScopeFor(normalized.branchHead);
+    const { results, keywordFallback } = await this.searchTimelineAnchors(query, { project, projects, platformSource, ...(branchScope && { branchScope }) }, limit);
 
     if (results.length === 0) {
       return {

@@ -105,3 +105,30 @@ describe('timeline with a branch head', () => {
     expect(unscoped.content.map((item: any) => item.text).join('\n')).toContain('Widget cache on feature');
   });
 });
+
+describe('observation search with a branch head', () => {
+  const text = (result: any): string => result.content.map((item: any) => item.text).join('\n');
+
+  it('leaves the other branch\'s rows out of a keyword observation search', async () => {
+    const scoped = text(await manager.searchObservations({ query: 'widget', project: PROJECT, ...head() }));
+    expect(scoped).toContain('Widget cache on main');
+    expect(scoped).toContain('Widget cache unstamped');
+    expect(scoped).not.toContain('Widget cache on feature');
+    expect(text(await manager.searchObservations({ query: 'widget', project: PROJECT }))).toContain('Widget cache on feature');
+  });
+
+  it('hands the scope it worked out to the meaning search', async () => {
+    const calls: unknown[][] = [];
+    (manager as any).vectorSearch = { status: () => ({ state: 'ready' }) };
+    (manager as any).searchMemory = async (...args: unknown[]) => { calls.push(args); return { observations: [] }; };
+    await manager.searchObservations({ query: 'widget', project: PROJECT, ...head() });
+    expect(calls).toHaveLength(1);
+    expect(calls[0][6]).toMatchObject({ branch: 'main', hiddenCommitShas: [featureSha] });
+  });
+
+  it('leaves the other branch\'s rows out of interactive timeline anchors', async () => {
+    const scoped = text(await manager.getTimelineByQuery({ query: 'widget', mode: 'interactive', project: PROJECT, ...head() }));
+    expect(scoped).toContain('Widget cache on main');
+    expect(scoped).not.toContain('Widget cache on feature');
+  });
+});

@@ -1653,6 +1653,8 @@ async function syncAndBroadcastObservations(
       : undefined;
 
     const qualification = projectToolErrorQualification(obs.metadata);
+    // Read from the saved row: a reused row may have lost its stamp.
+    const branch = savedRowBranch(dbManager, 'observations', obsId);
     broadcastObservation(worker, {
       id: obsId,
       memory_session_id: memorySessionId,
@@ -1673,6 +1675,7 @@ async function syncAndBroadcastObservations(
       created_at_epoch: result.createdAtEpoch,
       ...qualification,
       ...(media ? { media } : {}),
+      ...(branch ? { branch } : {}),
     });
   }
 
@@ -1699,6 +1702,16 @@ async function syncAndBroadcastObservations(
   }
 }
 
+/** The branch a saved row carries, so a live viewer row matches the paged feed. */
+function savedRowBranch(dbManager: DatabaseManager, table: 'observations' | 'session_summaries', id: number): string | null {
+  try {
+    const row = dbManager.getSessionStore().db.prepare(`SELECT branch FROM ${table} WHERE id = ?`).get(id) as { branch: unknown } | null;
+    return typeof row?.branch === 'string' && row.branch ? row.branch : null;
+  } catch {
+    return null;
+  }
+}
+
 async function syncAndBroadcastSummary(
   summaryForStore: { request: string; investigated: string; learned: string; completed: string; next_steps: string; notes: string | null } | null,
   result: StorageResult,
@@ -1717,6 +1730,7 @@ async function syncAndBroadcastSummary(
 
   dbManager.getCloudSync()?.notify();
 
+  const branch = savedRowBranch(dbManager, 'session_summaries', result.summaryId);
   broadcastSummary(worker, {
     id: result.summaryId,
     session_id: session.contentSessionId,
@@ -1729,7 +1743,8 @@ async function syncAndBroadcastSummary(
     notes: summaryForStore!.notes,
     project: context.project,
     prompt_number: context.promptNumber,
-    created_at_epoch: result.createdAtEpoch
+    created_at_epoch: result.createdAtEpoch,
+    ...(branch ? { branch } : {}),
   });
 
   updateCursorContextForProject(context.project).catch(error => {
