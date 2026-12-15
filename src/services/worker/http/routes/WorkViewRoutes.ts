@@ -2290,8 +2290,15 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   getClientCount(): number { return this.clients.size; }
 
-  /** A cloud reconnect has caught up the local replica; recover pending shared pages. */
-  wakeFocusShares(): void { this.focusSharePublisher?.wake(); }
+  /** An authenticated sync catch-up has reached the local replica. Refresh both
+   * live viewers and pending shared pages, even if a native wake was missed. */
+  wakeFocusShares(): void {
+    // A missed notification can hide an in-place change from cached source
+    // signatures. Catch-up is a committed synchronization boundary, not a tick.
+    this.sourceReader.invalidateActivity(true);
+    this.focusSharePublisher?.wake();
+    this.publish();
+  }
 
   publishSyncStatus(sync: ViewerSyncStatus): void {
     this.broadcast('sync_status', { sync });
