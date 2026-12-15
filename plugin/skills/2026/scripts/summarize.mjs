@@ -162,6 +162,7 @@ export function aggregate(records, getTitle, stop) {
     other: 0,
     unlinked: 0,
     ambiguous: 0,
+    recap: 0,
     included: 0,
     temporary: 0,
   };
@@ -193,6 +194,7 @@ export function aggregate(records, getTitle, stop) {
         scope.other +
         scope.unlinked +
         scope.ambiguous +
+        scope.recap +
         scope.included ||
     scope.included !== views.all.total ||
     views.all.total - views.standard.total !== scope.temporary ||

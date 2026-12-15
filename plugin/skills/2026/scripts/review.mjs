@@ -67,8 +67,10 @@ const required = {
   deleted_content_sessions: ['platform_source', 'content_session_id', 'deleted_at_epoch_ms'],
   private_prompt_turns: ['session_db_id'],
   user_prompts: [
+    'id',
     'session_db_id',
     'prompt_number',
+    'prompt_text',
     'created_at_epoch',
     'native_prompt_id',
     'submitted_by_agent_id',

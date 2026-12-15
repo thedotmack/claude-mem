@@ -38,6 +38,43 @@ test('empty history stays empty, with no nickname, no streak and no implied annu
   expect(x.scope.local).toBe(0);
   expect(JSON.stringify(x)).not.toMatch(/tokens|savings|percentile|recalls|rank/i);
 });
+test('opening or replaying the review cannot create a first memory or a Cloud Sync offer', () => {
+  const review = build(
+    (add) => {
+      add({ prompt: '/2026' });
+      add({ prompt: '\t/claude-mem:2026\r\n' });
+      add({ prompt: '/2026 --with-titles' });
+      add({ prompt: ' /claude-mem:2026 --with-titles ' });
+    },
+    now,
+    { cloud: 'offer' },
+  );
+  expect(review.scope).toMatchObject({ local: 4, recap: 4, included: 0 });
+  for (const view of Object.values(review.views)) expect(view.total).toBe(0);
+  expect(review.cloud).toBe('none');
+});
+test('only exact recap turns are excluded, even with several observations and later work in the same session', () => {
+  const work = (add) => {
+    add({ sid: 1, turn: 2, prompt: 'Document /2026', title: 'Guide' });
+    add({ sid: 2, prompt: '/2026 roadmap', title: 'Plan' });
+  };
+  const run = (replay) =>
+    build(
+      (add) => {
+        work(add);
+        if (replay) {
+          add({ sid: 1, prompt: '/2026', type: 'feature', title: 'RECAP-SENTINEL' });
+          add({ sid: 1, skipPrompt: true, title: 'RECAP-SENTINEL' });
+        }
+      },
+      now,
+      { titles: true },
+    );
+  const replay = run(true);
+  expect(replay.views).toEqual(run(false).views);
+  expect(replay.scope).toMatchObject({ local: 4, recap: 2, included: 2 });
+  expect(JSON.stringify(replay)).not.toMatch(/RECAP-SENTINEL|Document \/2026|\/2026 roadmap/);
+});
 test('three complete weeks end at local Monday even across DST and exclude the current partial week', () => {
   // Feb 23 to Mar 15 crosses the US spring transition. A record in the
   // next week would dominate if the comparison were a rolling 21 days.
