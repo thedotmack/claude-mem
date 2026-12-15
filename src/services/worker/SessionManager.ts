@@ -165,6 +165,31 @@ export class SessionManager {
   }
 
   /**
+   * Whether this session still has a running generator, live buffered work, or
+   * a scheduled/active resume that will eventually finalize it (#6892).
+   */
+  hasActiveOrPendingWork(sessionDbId: number): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (session?.generatorPromise) return true;
+    if (this.buffer.getPendingCount(sessionDbId) > 0) return true;
+    if (
+      session?.scheduledResumeTimer !== undefined
+      || session?.stallResumeTimer !== undefined
+      || session?.respawnTimer !== undefined
+    ) {
+      return true;
+    }
+    if (
+      this.transportResumes.get(sessionDbId)?.timer !== undefined
+      || this.activeTransportResume?.sessionDbId === sessionDbId
+      || this.transportResumeReady.some(ready => ready.sessionDbId === sessionDbId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * Turn the buffer's cumulative loss counters into pending deltas. Flushes at
    * most once per second, and only when a recorder is wired.
    */

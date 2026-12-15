@@ -41,6 +41,7 @@ export interface IngestContext {
   dbManager: DatabaseManager;
   eventBroadcaster: SessionEventBroadcaster;
   completionHandler?: Pick<SessionCompletionHandler, 'finalizeSession'>;
+  hasPendingGeneratorStart?: (sessionDbId: number) => boolean;
   notifyReviewStackChanged?: () => void;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
 }
@@ -726,7 +727,7 @@ export function ingestDeliverables(
 
 export async function ingestSessionEnd(
   payload: SessionEndPayload,
-  deps: Pick<IngestContext, 'sessionManager' | 'dbManager' | 'completionHandler'> = requireIngestContext(),
+  deps: Pick<IngestContext, 'sessionManager' | 'dbManager' | 'completionHandler' | 'hasPendingGeneratorStart'> = requireIngestContext(),
   handoff: IngestHandoff = {},
 ): Promise<SessionIngestOutcome> {
   const store = deps.dbManager.getSessionStore();
@@ -740,7 +741,9 @@ export async function ingestSessionEnd(
   }
 
   await deps.sessionManager.requestSessionWrapup(sessionDbId);
-  if (!deps.sessionManager.getSession?.(sessionDbId)?.generatorPromise) {
+  const hasWork = deps.sessionManager.hasActiveOrPendingWork?.(sessionDbId)
+    ?? Boolean(deps.sessionManager.getSession?.(sessionDbId)?.generatorPromise);
+  if (!hasWork && !deps.hasPendingGeneratorStart?.(sessionDbId)) {
     await deps.completionHandler?.finalizeSession?.(sessionDbId);
   }
   // Wrap-up requested (no provider-bound work follows here).

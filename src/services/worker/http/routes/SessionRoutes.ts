@@ -327,6 +327,10 @@ export class SessionRoutes extends BaseRouteHandler {
     return sessionIds.length;
   }
 
+  public hasPendingGeneratorStart(sessionDbId: number): boolean {
+    return this.ensureGeneratorLocks.has(sessionDbId);
+  }
+
   public ensureGeneratorRunning(sessionDbId: number, source: string): Promise<void> {
     const priorTail = this.ensureGeneratorLocks.get(sessionDbId) ?? Promise.resolve();
     // .catch(() => {}) on the PRIOR tail only: one call's rejection must
@@ -1013,6 +1017,7 @@ export class SessionRoutes extends BaseRouteHandler {
       dbManager: this.dbManager,
       eventBroadcaster: this.eventBroadcaster,
       completionHandler: this.completionHandler,
+      hasPendingGeneratorStart: (sessionDbId) => this.hasPendingGeneratorStart(sessionDbId),
       ensureGeneratorRunning: (sessionDbId, source) => this.ensureGeneratorRunning(sessionDbId, source),
     };
   }

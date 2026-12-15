@@ -181,6 +181,68 @@ describe('Session completion lifecycle (#6892)', () => {
     session.generatorPromise = null;
   });
 
+  it('does not prematurely finalize on session-end when paused with buffered messages', async () => {
+    const { sessionManager, broadcastSessionCompleted, routes } = buildHarness(store);
+    const id = store.createSDKSession('paused-buffered', 'proj', 'prompt', undefined, 'claude');
+    const session = sessionManager.initializeSession(id, 'prompt', 1, 'proj');
+    session.pausedReason = 'rate_limit';
+    sessionManager.getMessageBuffer().enqueue(id, {
+      type: 'observation',
+      tool_name: 'Read',
+      tool_input: { file_path: '/tmp/a.ts' },
+      tool_response: 'ok',
+      cwd: '/tmp',
+      prompt_number: 1,
+    });
+
+    const end = makeRes();
+    (routes as any).handleSessionEnd(makeReq('/api/sessions/session-end', {
+      contentSessionId: 'paused-buffered',
+      platformSource: 'claude',
+    }), end.res);
+    expect(await end.done).toEqual({ status: 'accepted' });
+
+    expect(readSessionRow(store, id).status).toBe('active');
+    expect(broadcastSessionCompleted).not.toHaveBeenCalled();
+  });
+
+  it('does not prematurely finalize on session-end while a resume timer or generator start is pending', async () => {
+    const { sessionManager, broadcastSessionCompleted, routes } = buildHarness(store);
+    const idTimer = store.createSDKSession('paused-timer', 'proj', 'prompt', undefined, 'claude');
+    const timerSession = sessionManager.initializeSession(idTimer, 'prompt', 1, 'proj');
+    const timer = setTimeout(() => {}, 60_000);
+    timer.unref?.();
+    timerSession.scheduledResumeTimer = timer;
+
+    const idStart = store.createSDKSession('pending-start', 'proj', 'prompt', undefined, 'claude');
+    sessionManager.initializeSession(idStart, 'prompt', 1, 'proj');
+    (routes as any).ensureGeneratorLocks.set(idStart, new Promise<void>(() => {}));
+
+    try {
+      const endTimer = makeRes();
+      (routes as any).handleSessionEnd(makeReq('/api/sessions/session-end', {
+        contentSessionId: 'paused-timer',
+        platformSource: 'claude',
+      }), endTimer.res);
+      expect(await endTimer.done).toEqual({ status: 'accepted' });
+
+      const endStart = makeRes();
+      (routes as any).handleSessionEnd(makeReq('/api/sessions/session-end', {
+        contentSessionId: 'pending-start',
+        platformSource: 'claude',
+      }), endStart.res);
+      expect(await endStart.done).toEqual({ status: 'accepted' });
+
+      expect(readSessionRow(store, idTimer).status).toBe('active');
+      expect(readSessionRow(store, idStart).status).toBe('active');
+      expect(broadcastSessionCompleted).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(timer);
+      timerSession.scheduledResumeTimer = undefined;
+      (routes as any).ensureGeneratorLocks.delete(idStart);
+    }
+  });
+
   it('finalizes an idle session via ingestSessionEnd (hook spool path) with setIngestContext', async () => {
     const { dbManager, sessionManager, completionHandler, eventBroadcaster, broadcastSessionCompleted } = buildHarness(store);
     const id = store.createSDKSession('spooled-end', 'proj', 'prompt', undefined, 'codex');
@@ -284,8 +346,16 @@ describe('Session completion lifecycle (#6892)', () => {
     const { sessionManager, completionHandler, broadcastSessionCompleted } = buildHarness(store);
     const id1 = store.createSDKSession('fail-first', 'proj', 'p1', undefined, 'claude');
     const id2 = store.createSDKSession('succeed-second', 'proj', 'p2', undefined, 'claude');
-    sessionManager.initializeSession(id1, 'p1', 1, 'claude');
-    sessionManager.initializeSession(id2, 'p2', 1, 'claude');
+    sessionManager.initializeSession(id1, 'p1', 1, 'proj');
+    sessionManager.initializeSession(id2, 'p2', 1, 'proj');
+    sessionManager.getMessageBuffer().enqueue(id1, {
+      type: 'observation',
+      tool_name: 'Read',
+      tool_input: { file_path: '/tmp/b.ts' },
+      tool_response: 'ok',
+      cwd: '/tmp',
+      prompt_number: 1,
+    });
 
     const recordLoss = mock(() => true);
     sessionManager.setLossLedgerRecorder(recordLoss);
@@ -302,5 +372,10 @@ describe('Session completion lifecycle (#6892)', () => {
     expect(readSessionRow(store, id2).status).toBe('completed');
     expect(broadcastSessionCompleted).toHaveBeenCalledTimes(1);
     expect(broadcastSessionCompleted).toHaveBeenCalledWith(id2);
+    expect(recordLoss).toHaveBeenCalledTimes(1);
+    expect(recordLoss).toHaveBeenCalledWith(
+      { expired: 0, evicted_parked: 0, full_buffer: 0, discarded: 1 },
+      { kind: 'discarded', at: expect.any(Number) },
+    );
   });
 });

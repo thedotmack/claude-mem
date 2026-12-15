@@ -485,6 +485,7 @@ export class WorkerService implements WorkerRef {
       dbManager: this.dbManager,
       eventBroadcaster: this.sessionEventBroadcaster,
       completionHandler: this.completionHandler,
+      hasPendingGeneratorStart: (sessionDbId) => this.sessionRoutes?.hasPendingGeneratorStart(sessionDbId) ?? false,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
     });
 
