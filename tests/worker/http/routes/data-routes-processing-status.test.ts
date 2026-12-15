@@ -88,6 +88,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       isAnySessionProcessing: mock(() => Promise.resolve(isProcessing)),
       getTotalActiveWork: mock(() => Promise.resolve(queueDepth)),
       getAbandonedStallSessions: mock(() => abandoned),
+      oldestUnclaimedInputAgeMs: mock(() => queueDepth > 0 ? 120000 : null),
       getExpiredObserverInputCount: mock(() => expired),
       getEvictedParkedObserverInputCount: mock(() => evicted),
       getSkippedFullBufferObserverInputCount: mock(() => 0),
@@ -110,6 +111,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       parkedSessions: parked,
       lastSuccessfulStoreAt: lastSuccessAt,
       abandonedStallSessions: abandoned,
+      oldestUnclaimedInputAgeMs: queueDepth > 0 ? 120000 : null,
       expiredObserverInputs: expired,
       evictedParkedObserverInputs: evicted,
       skippedFullBufferObserverInputs: 0,
@@ -145,6 +147,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       isAnySessionProcessing: mock(() => Promise.resolve(false)),
       getTotalActiveWork: mock(() => Promise.resolve(0)),
       getAbandonedStallSessions: mock(() => []),
+      oldestUnclaimedInputAgeMs: mock(() => null),
       getExpiredObserverInputCount: mock(() => 1),
       getEvictedParkedObserverInputCount: mock(() => 2),
       getSkippedFullBufferObserverInputCount: mock(() => 3),
@@ -155,6 +158,7 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
     (routes as any).handleGetProcessingStatus(req as Request, res as Response);
 
     expect(await waitForJson()).toMatchObject({
+      oldestUnclaimedInputAgeMs: null,
       expiredObserverInputs: 1,
       evictedParkedObserverInputs: 2,
       skippedFullBufferObserverInputs: 3,

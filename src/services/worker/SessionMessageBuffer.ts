@@ -332,6 +332,19 @@ export class SessionMessageBuffer {
       .filter(message => !message.parked && isLiveMessage(message, cutoff)).length;
   }
 
+  /** Time spent waiting for a claim. This read never prunes or starts work. */
+  oldestUnclaimedInputAgeMs(): number | null {
+    const now = Date.now();
+    let oldest: number | null = null;
+    for (const list of this.buffers.values()) {
+      for (const entry of list) {
+        if (entry.claimed || entry.parked || !isLiveMessage(entry, now - LIVE_OBSERVER_MAX_AGE_MS)) continue;
+        oldest = Math.max(oldest ?? 0, now - entry.bufferedAt);
+      }
+    }
+    return oldest;
+  }
+
   getTotalDepth(): number {
     this.pruneExpired();
     let total = 0;

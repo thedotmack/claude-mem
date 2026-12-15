@@ -856,6 +856,7 @@ export class DataRoutes extends BaseRouteHandler {
       parkedSessions,
       lastSuccessfulStoreAt,
       abandonedStallSessions,
+      oldestUnclaimedInputAgeMs: this.sessionManager.oldestUnclaimedInputAgeMs(),
       expiredObserverInputs,
       evictedParkedObserverInputs,
       skippedFullBufferObserverInputs,

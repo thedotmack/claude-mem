@@ -368,6 +368,25 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
       expect(buffer.getExpiredInputCount()).toBe(1);
     });
 
+    test('reports the oldest waiting age across sessions without pruning or exposing payloads', () => {
+      const now = startClock();
+      const buffer = new SessionMessageBuffer();
+      buffer.enqueue(1, obs('Read', 'claimed'));
+      buffer.claimNextMatching(1, () => true);
+      const parked = buffer.enqueue(1, obs('Read', 'parked'));
+      buffer.park(1, [parked], 'attempt');
+      expect(buffer.oldestUnclaimedInputAgeMs()).toBeNull();
+      now.mockReturnValue(START_MS + 10_000);
+      buffer.enqueue(2, obs('Read', 'pending'), START_MS - 900_000);
+      expect(buffer.oldestUnclaimedInputAgeMs()).toBe(0);
+      now.mockReturnValue(START_MS + 120_000);
+      buffer.enqueue(1, obs('Read', 'newer'));
+      expect(buffer.oldestUnclaimedInputAgeMs()).toBe(110_000);
+      now.mockReturnValue(START_MS + 310_000);
+      expect(buffer.oldestUnclaimedInputAgeMs()).toBe(190_000);
+      expect(buffer.getExpiredInputCount()).toBe(0);
+    });
+
     test('warns once in the last minute for unclaimed live work, measuring buffer time only', () => {
       const now = startClock();
       const warn = jest.spyOn(logger, 'warn');

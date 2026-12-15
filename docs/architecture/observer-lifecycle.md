@@ -160,3 +160,10 @@ and assert zero old provider calls. Verify fresh capture still starts. Verify
 bounded buffer capacity and age, in-flight completion, quota/auth admission,
 lost handoff, remote receipt redelivery, and restart with legacy spool files.
 Preserve privacy gates and the latency limit on the hook path.
+
+Local producers can check `oldestUnclaimedInputAgeMs` on
+`GET /api/processing-status` before starting a large new job. It measures
+the oldest live, unclaimed, non-parked input from its arrival in RAM.
+A null value means no such input is waiting. Older workers omit this field.
+The age is a point-in-time signal. A client can defer new work without
+interrupting running requests or triggering inference.
