@@ -16,7 +16,9 @@ const MAX_FRONTMATTER_VALUE_CHARS = 300;
 const MAX_TAGS = 30;
 
 function oneLine(value: string, max: number): string {
-  return value.replace(/[\r\n]+/g, ' ').trim().slice(0, max);
+  // Whole code points only: a slice at a UTF-16 code unit can keep half of an
+  // emoji, and a lone surrogate makes the provider reject the observation.
+  return cutCodePoints(value.replace(/[\r\n]+/g, ' ').trim(), max);
 }
 
 function frontmatterValue(value: unknown): string | null {
