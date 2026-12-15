@@ -168,13 +168,24 @@ function currentTurn(transcriptPath: string, livePrompt?: string, forStop = fals
 }
 
 // Without an indexed boundary, pair the live Pre/Post hooks at the same
-// USER_INPUT byte position. Only the hashed position key and a timestamp go
-// to disk. Taking the marker before handoff is atomic across hook processes.
-// A missing marker or an I/O failure skips capture. There is no retry path.
+// USER_INPUT byte position. agy runs one model call at a time per
+// conversation, so each conversation holds one pairing file: PreInvocation
+// overwrites it, PostInvocation takes it, and Stop removes it. An interrupted
+// call therefore leaves nothing behind past its turn. The file holds only the
+// pairing position and is named by the conversation id. Taking it before
+// handoff is atomic across hook processes. A missing or different pairing, or
+// an I/O failure, skips capture. There is no retry path.
 const liveInvocations = sessionMarkerFiles('antigravity-invocation', 'antigravity');
-function invocationKey(sessionId: string, path: string, userOffset: number, invocation: number) {
-  return JSON.stringify([sessionId, path, userOffset, invocation]);
+function invocationPairing(path: string, userOffset: number, invocation: number) {
+  return JSON.stringify([path, userOffset, invocation]);
 }
+
+// The USER_INPUT position of the last turn Stop summarized, one file per
+// conversation. A repeated prompt ("continue") whose new USER_INPUT has not
+// flushed matches the previous turn's USER_INPUT; this keeps Stop from
+// summarizing that previous reply a second time. agy fires Stop once per
+// turn, so a plain read-then-write is enough here.
+const summarizedTurns = sessionMarkerFiles('antigravity-stop', 'antigravity');
 
 // Only hosts without invocationNum need the transcript to classify a turn.
 // A continuation can use operations only from its immediate predecessor.
@@ -190,9 +201,9 @@ export function inspectAntigravityTurn(
     const turn = currentTurn(transcriptPath, prompt);
     if (!turn) return NOT_A_NEW_TURN;
     if (sessionId && invocationNum !== undefined && !initialNumSteps) {
-      const key = invocationKey(sessionId, transcriptPath, turn.userOffset, invocationNum);
-      if (turn.count === invocationNum && prompt && !/<private\b/i.test(turn.user)) liveInvocations.mark(key);
-      else liveInvocations.clear(key);
+      if (turn.count === invocationNum && prompt && !/<private\b/i.test(turn.user)) {
+        liveInvocations.mark(sessionId, invocationPairing(transcriptPath, turn.userOffset, invocationNum));
+      } else liveInvocations.clear(sessionId);
     }
     if (!turn.latest) return { isNewUserTurn: true, filePaths: [] };
     if (input && !prompt) return NOT_A_NEW_TURN;
@@ -228,9 +239,9 @@ function antigravityInvocationResponse(
   if (!turn || !sessionId) return;
   // Consume even if Post supplies an index that Pre omitted, or the reply
   // has not flushed. A later hook may never spend this call's marker.
-  const paired = invocationNum !== undefined && liveInvocations.take(
-    invocationKey(sessionId, transcriptPath, turn.userOffset, invocationNum),
-  );
+  const pairing = liveInvocations.read(sessionId);
+  const paired = liveInvocations.take(sessionId) && invocationNum !== undefined
+    && pairing === invocationPairing(transcriptPath, turn.userOffset, invocationNum);
   if (!turn.latest || (!initialNumSteps && !paired)) return;
   // A positive boundary must isolate exactly one new response. With no
   // usable boundary the zero-based invocation requires an exact planner
@@ -251,9 +262,13 @@ function antigravityInvocationResponse(
   return { response, key, user: turn.user };
 }
 
-export function antigravityStopTurn(transcriptPath: string, prompt?: string) {
+export function antigravityStopTurn(transcriptPath: string, prompt: string | undefined, sessionId: string) {
   const turn = prompt ? currentTurn(transcriptPath, prompt, true) : undefined;
-  return { text: turn?.text ?? '', model: turn?.model };
+  if (!turn || turn.count < 1) return { text: '', model: undefined };
+  const position = JSON.stringify([transcriptPath, turn.userOffset]);
+  if (summarizedTurns.read(sessionId) === position) return { text: '', model: undefined };
+  summarizedTurns.mark(sessionId, position);
+  return { text: turn.text, model: turn.model };
 }
 
 export function resolveAntigravityPreInvocation(
@@ -323,6 +338,8 @@ export const antigravityCliAdapter: PlatformAdapter = {
       || (typeof r.prompt === 'string' && unwrapAgyUserInput(r.prompt)) || undefined;
     const needsPrompt = !hasToolCall && event !== 'summarize' && hookEventName !== 'Stop' && r.terminationReason === undefined;
     let prompt = livePrompt;
+    // Every Stop ends the turn, whatever its reason, so no pairing outlives it.
+    if (sessionId && (hookEventName === 'Stop' || event === 'summarize')) liveInvocations.clear(sessionId);
     if (isPostInvocation) {
       const reply = antigravityInvocationResponse(sessionId, transcriptPath, initialNumSteps, invocationNum, livePrompt);
       prompt ??= reply?.user;

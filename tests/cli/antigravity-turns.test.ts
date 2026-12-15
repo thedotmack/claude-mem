@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { getProjectContext } from '../../src/utils/project-name.js';
@@ -550,6 +550,23 @@ describe('Antigravity invocation counters', () => {
     } finally { send.mockRestore(); }
   });
 
+  it('keeps at most one pairing marker per conversation and clears it when the turn stops', () => {
+    const live = useTempHookSpoolDataDir();
+    const markerDir = join(live.dataDir, 'state', 'antigravity-invocation');
+    const markers = () => existsSync(markerDir) ? readdirSync(markerDir) : [];
+    try {
+      const transcriptPath = writeTranscript('interrupted.jsonl', [userInput('first')]);
+      resolveAntigravityPreInvocation(normalize({ invocationNum: 0, transcriptPath, lastUserInput: 'first' }));
+      expect(markers()).toHaveLength(1);
+      // The first call was interrupted: no PostInvocation ever arrives.
+      writeTranscript('interrupted.jsonl', [userInput('first'), userInput('second')]);
+      resolveAntigravityPreInvocation(normalize({ invocationNum: 0, transcriptPath, lastUserInput: 'second' }));
+      expect(markers()).toHaveLength(1);
+      normalize({ transcriptPath, hookEventName: 'Stop', terminationReason: 'USER_CANCELED', lastUserInput: 'second' });
+      expect(markers()).toEqual([]);
+    } finally { live.restore(); }
+  });
+
   it('requires a matching PreInvocation for an unindexed reply and consumes it on a missed flush', () => {
     const user = userInput('continue');
     const answer = { type: 'PLANNER_RESPONSE', content: 'old answer' };
@@ -725,5 +742,23 @@ describe('Antigravity Stop', () => {
     const [toolOnly] = await stop(undefined, [userInput('current'), { ...plannerReadingFiles(), content: undefined }]);
     expect(toolOnly.lastAssistantMessage).toContain('read_file');
     expect(toolOnly.lastAssistantMessage).not.toContain('old answer');
+  });
+  it('summarizes a repeated prompt once while the new USER_INPUT has not flushed', async () => {
+    const live = useTempHookSpoolDataDir();
+    const stopOn = async (nodes: object[]) => {
+      const transcriptPath = writeTranscript('repeat-stop.jsonl', nodes);
+      const input = antigravityCliAdapter.normalizeInput({ conversationId: 'conv-repeat', cwd: workspace, transcriptPath,
+        hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', lastUserInput: 'continue' });
+      await summarizeHandler.execute({ ...input, platform: 'agy' });
+      return (await spooledEntries('summarize')).map(entry => entry.payload.lastAssistantMessage);
+    };
+    try {
+      const firstTurn = [userInput('continue'), { ...answer, content: 'first answer' }];
+      expect(await stopOn(firstTurn)).toEqual(['first answer']);
+      // Turn two's Stop fires before its USER_INPUT reaches the transcript.
+      expect(await stopOn(firstTurn)).toEqual(['first answer']);
+      expect(await stopOn([...firstTurn, userInput('continue'), { ...answer, content: 'second answer' }]))
+        .toEqual(['first answer', 'second answer']);
+    } finally { live.restore(); }
   });
 });

@@ -217,7 +217,7 @@ export const summarizeHandler: EventHandler = {
       try {
         // One read of the transcript yields both the text and the model.
         const turn = antigravity
-          ? antigravityStopTurn(transcriptPath, input.prompt)
+          ? antigravityStopTurn(transcriptPath, input.prompt, sessionId)
           : extractLastAssistantTurn(transcriptPath, true);
         lastAssistantMessage = stripMemoryTags(turn.text);
         observedModel = turn.model;
