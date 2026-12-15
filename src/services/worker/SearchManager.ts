@@ -32,6 +32,7 @@ import { isCategoryRequested, type SearchCategory, type SearchFallbackReason } f
 import { MeaningSearchUnavailableError } from './search/errors.js';
 import { projectReadKeysFor, requestedSearchProjects } from './search/project-where-filter.js';
 import { hydrateViewerSearchRows } from './PaginationHelper.js';
+import { MAX_LISTING_OFFSET } from '../../shared/listing-offset-cap.js';
 import { parseBranchHead, type BranchHead } from '../../utils/git-head.js';
 import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas, type BranchScope } from '../git/branch-visibility.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -332,6 +333,18 @@ export class SearchManager {
     delete normalized.branchScope;
     if (branchHead) normalized.branchHead = branchHead;
     else delete normalized.branchHead;
+
+    // Seam cap: every search entry point normalizes through here, so an
+    // excessive limit is clamped before it can be bound into SQLite LIMIT by
+    // any caller - route-layer caps (viewer window, semantic context) stay,
+    // but they are no longer the only defense. The cap reuses the listing
+    // offset ceiling: one request may page at most that deep.
+    if (normalized.limit !== undefined && normalized.limit !== null) {
+      const parsed = Number(normalized.limit);
+      if (Number.isFinite(parsed)) {
+        normalized.limit = Math.min(Math.max(0, Math.floor(parsed)), MAX_LISTING_OFFSET);
+      }
+    }
 
     return normalized;
   }
