@@ -1,24 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { delimiter, join } from 'path';
-import { buildCodexAppServerLaunch } from '../../src/services/worker/CodexAppServerClient.js';
-
-/**
- * Points $PATH at an empty scratch directory so no real codex is found
- * there, and returns a restore function. Used by the POSIX tests that need
- * to control whether PATH resolves the bare name.
- */
-function isolatePath(): () => void {
-  const empty = mkdtempSync(join(tmpdir(), 'codex-launch-empty-path-'));
-  const previous = process.env.PATH;
-  process.env.PATH = empty;
-  return () => {
-    if (previous === undefined) delete process.env.PATH;
-    else process.env.PATH = previous;
-    rmSync(empty, { recursive: true, force: true });
-  };
-}
+import {
+  buildCodexAppServerLaunch,
+  resolveCodexAppServerCommand,
+} from '../../src/services/worker/CodexAppServerClient.js';
 
 describe('Codex app-server launch', () => {
   it('launches Windows command shims through cmd.exe without shell mode', () => {
@@ -33,57 +17,33 @@ describe('Codex app-server launch', () => {
     expect(buildCodexAppServerLaunch('C:\\Codex\\codex.exe', 'win32').command).toBe('C:\\Codex\\codex.exe');
   });
 
-  it('resolves a bare codex on POSIX through common install locations when PATH has none', () => {
-    const restore = isolatePath();
-    try {
-      const resolved = buildCodexAppServerLaunch('codex', 'darwin', () => null, () => '/opt/homebrew/bin/codex');
-      expect(resolved.command).toBe('/opt/homebrew/bin/codex');
-      expect(resolved.args).toEqual(['app-server', '--listen', 'stdio://']);
-      expect(resolved.windowsVerbatimArguments).toBeUndefined();
-    } finally {
-      restore();
-    }
+  it('fingerprints a Windows .cmd shim itself, not the cmd.exe wrapper', () => {
+    const configured = 'C:\\Tools\\Codex\\codex.cmd';
+    expect(resolveCodexAppServerCommand(configured, 'win32', () => null)).toBe(configured);
+    expect(buildCodexAppServerLaunch(configured, 'win32', () => null).command).toBe(process.env.ComSpec ?? 'cmd.exe');
+
+    const found = 'C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd';
+    expect(resolveCodexAppServerCommand('codex', 'win32', () => found)).toBe(found);
   });
 
-  it('keeps the bare name on POSIX when neither PATH nor a common location matches', () => {
-    const restore = isolatePath();
-    try {
-      const launch = buildCodexAppServerLaunch('codex', 'linux', () => null, () => null);
-      expect(launch.command).toBe('codex');
-      expect(launch.args).toEqual(['app-server', '--listen', 'stdio://']);
-    } finally {
-      restore();
-    }
+  it('resolves a bare codex on POSIX to what the resolver finds', () => {
+    const launch = buildCodexAppServerLaunch('codex', 'darwin', () => null, () => '/Users/tester/.local/bin/codex');
+    expect(launch.command).toBe('/Users/tester/.local/bin/codex');
+    expect(launch.args).toEqual(['app-server', '--listen', 'stdio://']);
+    expect(launch.windowsVerbatimArguments).toBeUndefined();
   });
 
-  it('keeps the bare name on POSIX when PATH already resolves codex, even though a common location matches', () => {
-    const scratch = mkdtempSync(join(tmpdir(), 'codex-launch-path-'));
-    const shim = join(scratch, 'codex');
-    writeFileSync(shim, '#!/bin/sh\nexit 0\n');
-    chmodSync(shim, 0o755);
-    const restore = isolatePath();
-    process.env.PATH = `${scratch}${delimiter}${process.env.PATH ?? ''}`;
-    try {
-      let commonPathsProbed = false;
-      const launch = buildCodexAppServerLaunch('codex', 'linux', () => null, () => {
-        commonPathsProbed = true;
-        return '/opt/homebrew/bin/codex';
-      });
-      expect(commonPathsProbed).toBe(false);
-      expect(launch.command).toBe('codex');
-      expect(launch.args).toEqual(['app-server', '--listen', 'stdio://']);
-    } finally {
-      restore();
-    }
+  it('keeps the bare name on POSIX when the resolver finds nothing', () => {
+    const launch = buildCodexAppServerLaunch('codex', 'linux', () => null, command => command);
+    expect(launch.command).toBe('codex');
+    expect(launch.args).toEqual(['app-server', '--listen', 'stdio://']);
   });
 
-  it('does not probe common locations for an explicit path on POSIX', () => {
-    let probed = false;
-    const launch = buildCodexAppServerLaunch('/usr/local/bin/codex', 'linux', () => null, () => {
-      probed = true;
-      return '/opt/homebrew/bin/codex';
-    });
-    expect(probed).toBe(false);
-    expect(launch.command).toBe('/usr/local/bin/codex');
+  it('never looks up an explicit path', () => {
+    let lookups = 0;
+    const count = () => { lookups++; return '/opt/homebrew/bin/codex'; };
+    expect(buildCodexAppServerLaunch('/usr/local/bin/codex', 'linux', count, count).command).toBe('/usr/local/bin/codex');
+    expect(resolveCodexAppServerCommand('C:\\Codex\\codex.exe', 'win32', count, count)).toBe('C:\\Codex\\codex.exe');
+    expect(lookups).toBe(0);
   });
 });
