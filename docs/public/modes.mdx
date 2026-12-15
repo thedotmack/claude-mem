@@ -187,6 +187,20 @@ Used automatically for sessions from the [iMessage group chat observer](https://
 - `update`: News reported to the group: something shipped, broke or moved
 - `shared`: A link, document or file someone shared
 
+### GBrain Mode
+Used automatically for pages sent by [`claude-mem gbrain import`](/gbrain-import), whatever `CLAUDE_MEM_MODE` is set to; coding sessions keep the configured mode. The import also names this mode for its sessions. It records the durable knowledge on each GBrain page, cites the page slug in its facts, skips empty and stub pages, and never records third parties' private details.
+
+**ID:** `gbrain`
+
+**Observation Types:**
+- `person`: Who someone is, their role and how they connect to the owner
+- `company`: What a company or organization does and who runs it
+- `project`: What a project or product is for, who is on it and where it stands
+- `meeting`: A meeting, call or event, with when, who and the outcome
+- `decision`: Something that was settled, with who and when
+- `idea`: A proposal, plan or open question not yet settled
+- `fact`: Any other durable fact worth finding later
+
 ## Mode Inheritance
 
 The system supports inheritance using the `--` separator. For example, `code--es` means:
