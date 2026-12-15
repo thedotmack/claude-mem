@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connectExistingInstallation, existingAccountApprovalUrl, importSummary, runSyncCommand } from '../../src/npx-cli/commands/sync-setup.js';
@@ -167,7 +167,26 @@ describe('sync connect', () => {
     });
     await expect(connectExistingInstallation(owner, deps)).rejects.toThrow('different');
     expect(readFileSync(deps.settingsPath, 'utf8')).toBe(different);
+    expect(existsSync(deps.settingsPath + '.sync-connect.lock')).toBe(false);
     expect(deps.restart).not.toHaveBeenCalled();
+  });
+
+  it('cannot replace a concurrent approval between the final read and write', async () => {
+    const deps = fixture();
+    const lock = deps.settingsPath + '.sync-connect.lock';
+    deps.approve.mockImplementationOnce(async () => {
+      // A different command already checked the same unpaired settings.
+      mkdirSync(lock);
+      return ready;
+    });
+    await expect(connectExistingInstallation(owner, deps)).rejects.toThrow('Another Cloud Sync connection');
+    expect(readFileSync(deps.settingsPath, 'utf8')).toBe('{}');
+    expect(deps.restart).not.toHaveBeenCalled();
+    expect(existsSync(lock)).toBe(true);
+    rmSync(lock, { recursive: true });
+    await connectExistingInstallation(owner, deps);
+    expect(existsSync(lock)).toBe(false);
+    expect(deps.restart).toHaveBeenCalledTimes(1);
   });
 
   it('pins the selected profile and worker through start, approval and restart', async () => {

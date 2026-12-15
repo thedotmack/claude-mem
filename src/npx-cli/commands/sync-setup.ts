@@ -1,6 +1,6 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, parse } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { planAllowsSyncSetup } from '../../shared/cloud-sync-plans.js';
@@ -105,6 +105,25 @@ const connection = {
   restart: restartWorkerToPickUpCloudSync,
 };
 
+// An atomic file replacement alone cannot protect two processes that both
+// read an unpaired profile. Only lock the synchronous final read and write.
+// Never steal an old lock by age: the owning process could be suspended.
+function saveUnderConnectionLock<T>(settingsPath: string, save: () => T): T {
+  const lock = `${settingsPath}.sync-connect.lock`;
+  mkdirSync(dirname(settingsPath), { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new Error('Another Cloud Sync connection is being saved. Retry when it finishes. If all connection commands have exited, remove the empty settings.json.sync-connect.lock directory beside your settings.');
+  }
+  try {
+    return save();
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
 // A review runs against an existing installation. Never open a workspace,
 // enroll a host or import transcripts as a side effect of connecting it.
 export async function connectExistingInstallation(expected: string, deps = connection): Promise<void> {
@@ -169,12 +188,15 @@ export async function connectExistingInstallation(expected: string, deps = conne
     throw new Error('Approval did not match this Cloud Sync account. Check your signed-in account and retry.');
   }
   // Recheck after the browser round trip. A concurrent connection must win.
-  const settings = readLocal(true);
-  const written = updateSettingsDocument(deps.settingsPath, {}, {}, target => {
-    assertCompatible(target, true);
-    Object.assign(target, approvedSettings(ready, target.CLAUDE_MEM_CLOUD_SYNC_USER_ID));
+  const settings = saveUnderConnectionLock(deps.settingsPath, () => {
+    const current = readLocal(true);
+    const written = updateSettingsDocument(deps.settingsPath, {}, {}, target => {
+      assertCompatible(target, true);
+      Object.assign(target, approvedSettings(ready, target.CLAUDE_MEM_CLOUD_SYNC_USER_ID));
+    });
+    if (written.status === 'refused') throw new Error('Could not save the approved Cloud Sync connection.');
+    return current;
   });
-  if (written.status === 'refused') throw new Error('Could not save the approved Cloud Sync connection.');
   readLocal();
   // The restart reports configured before the worker proves which account
   // it loaded. Delay the success message until the owner and hub both match.
