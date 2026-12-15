@@ -73,8 +73,10 @@ async function initTools(options: Options): Promise<string[]> {
           break;
         }
       }
-    } catch {
-      // The abort (or the unreachable API) ends the stream; the init event is all we need.
+    } catch (error) {
+      // Before the init event, an error means the CLI or SDK refused the options: report it.
+      if (tools === null) throw error;
+      // After it, the abort (or the unreachable API) ends the stream; the init event is all we need.
     }
   } finally {
     clearTimeout(timer);
@@ -94,7 +96,7 @@ describe('the real Claude CLI honours the Observer tool lockdown (#6478)', () =>
         const tools = await initTools(buildHardenedSdkOptions({
           source: 'Observer',
           sessionDbId,
-          model: 'claude-haiku-4-5',
+          model: 'haiku',
           env: isolatedEnv(configDir),
           cwd: configDir,
           pathToClaudeCodeExecutable: REAL_CLAUDE!,
@@ -118,7 +120,7 @@ describe('the real Claude CLI honours the Observer tool lockdown (#6478)', () =>
         const hardened = buildHardenedSdkOptions({
           source: 'Observer',
           sessionDbId,
-          model: 'claude-haiku-4-5',
+          model: 'haiku',
           env: isolatedEnv(configDir),
           cwd: configDir,
           pathToClaudeCodeExecutable: REAL_CLAUDE!,
