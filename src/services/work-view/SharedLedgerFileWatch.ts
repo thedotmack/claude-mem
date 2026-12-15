@@ -145,9 +145,10 @@ export class SharedLedgerFileWatch {
     } catch (error) {
       this.drop(scope);
       // Missing inputs are normal and their parent can announce creation.
-      // Retry a failed replacement only; do not probe optional absent files.
-      if (this.recovering.has(scope) && (error as NodeJS.ErrnoException).code !== 'ENOENT'
-          && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') this.retryLost(scope, path);
+      // A refused initial subscription also leaves the consumer deaf. Retry
+      // the failed subscription, not the input contents or optional absent files.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') this.retryLost(scope, path);
     }
   }
 }

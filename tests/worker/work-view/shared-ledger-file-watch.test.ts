@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
 import { mkdirSync, mkdtempSync, writeFileSync, renameSync, readFileSync, existsSync, type FSWatcher } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +74,41 @@ test('a repeated native watch loss recovers without another filesystem event or 
   const baseline = wakes;
   await Bun.sleep(750);
   expect(wakes).toBe(baseline); // no idle sweep after recovery
+  writeFileSync(join(directory, 'story.json'), '{}');
+  const changed = Date.now() + 3000;
+  while (wakes === baseline && Date.now() < changed) await Bun.sleep(20);
+  expect(wakes).toBeGreaterThan(baseline);
+}, 8000);
+
+test('an initial native watch refusal recovers without an external change or idle sweep', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  const nativeWatch = fs.watch;
+  let refused = false;
+  const spy = spyOn(fs, 'watch').mockImplementation(((path: Parameters<typeof nativeWatch>[0], ...args: unknown[]) => {
+    if (path === directory && !refused) {
+      refused = true;
+      throw Object.assign(new Error('simulated exhausted watch capacity'), { code: 'ENOSPC' });
+    }
+    return Reflect.apply(nativeWatch, fs, [path, ...args]);
+  }) as typeof nativeWatch);
+  disposals.push(() => spy.mockRestore());
+  let wakes = 0;
+  const watcher = new SharedLedgerFileWatch(directory, () => { wakes++; });
+  disposals.push(() => watcher.close());
+  watcher.refresh();
+  const subscriptions = (watcher as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  expect(refused).toBe(true);
+  expect(subscriptions.has('ledger')).toBe(false);
+  const deadline = Date.now() + 2000;
+  while (!subscriptions.has('ledger') && Date.now() < deadline) await Bun.sleep(20);
+  expect(subscriptions.has('ledger')).toBe(true);
+  expect(wakes).toBeGreaterThan(0);
+  const baseline = wakes;
+  await Bun.sleep(750);
+  expect(wakes).toBe(baseline);
   writeFileSync(join(directory, 'story.json'), '{}');
   const changed = Date.now() + 3000;
   while (wakes === baseline && Date.now() < changed) await Bun.sleep(20);
