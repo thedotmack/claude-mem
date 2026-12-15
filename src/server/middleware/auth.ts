@@ -3,6 +3,7 @@
 import type { Database } from 'bun:sqlite';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { verifyServerApiKeyAsync } from '../auth/sqlite-api-key-service.js';
+import { localDevBypassSatisfies } from '../auth/required-scopes.js';
 import { ScryptQueueFullError } from '../auth/api-key-hash.js';
 import {
   hasForwardedClientHeaders,
@@ -51,6 +52,7 @@ export function requireServerAuth(
       !rawKey
       && authMode === 'local-dev'
       && allowLocalDevBypass
+      && localDevBypassSatisfies(options.requiredScopes)
       && isLocalhost(req)
       && hasLoopbackHostHeader(req)
       && !hasForwardedClientHeaders(req)
