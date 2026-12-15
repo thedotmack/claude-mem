@@ -45,19 +45,6 @@ the reasoning field as unknown gets the request once more without it. `max_token
 is `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS` (4096 by default); a model that only
 accepts `max_completion_tokens` gets the request again with that field.
 
-Reasoning counts against `max_tokens`, so an effort adds its own room on top of
-that cap: 1,024 tokens for `low`, 4,096 for `medium`, and 16,384 for `high`,
-`xhigh` and `max`. The room shrinks when the prompt, the answer and the
-reasoning would not fit the model's context window together. claude-mem cannot
-ask these endpoints for their window and assumes 131,072 tokens, so for a model
-with a smaller one, such as a local server, set
-`CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW`.
-
-Short rewrites (condensing an oversized field, and plain-text wrap-ups) always
-ask for no reasoning, whatever effort or toggle you set. A model that refuses
-that gets the request once more without the reasoning field. `MiniMax-M4` on
-MiniMax's own endpoints always thinks, so it is asked for `low` instead.
-
 A claude-mem observer key (`cm_pro_…`) is never sent to these endpoints. Use the
 key the endpoint issued.
 
@@ -689,21 +676,21 @@ endpoint, set `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` to
 }
 ```
 
-## UberLLM
+## MartLLM
 
-[UberLLM](https://uberllm.dev) serves models from DeepSeek, Z.ai, Moonshot,
+[MartLLM](https://martllm.com) (formerly UberLLM) serves models from DeepSeek, Z.ai, Moonshot,
 Qwen, Google, Anthropic and others through one OpenAI-compatible key, billed
 from prepaid credit. Model ids are vendor-prefixed, such as
 `deepseek/deepseek-v4.1-flash` (the preset's default) or `z-ai/glm-5.2`, and are
 passed verbatim. The model list is public at
-`https://api.uberllm.dev/v1/models`, and keys come from the
-[UberLLM dashboard](https://uberllm.dev/dashboard/keys).
+`https://api.martllm.com/v1/models`, and keys come from the
+[MartLLM dashboard](https://martllm.com/dashboard/keys).
 
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openai-compatible",
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "uberllm",
-  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your UberLLM key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your MartLLM key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek/deepseek-v4.1-flash"
 }
 ```
