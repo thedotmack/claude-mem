@@ -101,7 +101,12 @@ function corpusOperationKey(name: string): string {
 export interface CorpusRoutesOptions {
   sseHeartbeatIntervalMs?: number;
   requestDeadlineMs?: number;
+  /** Global ceiling on concurrent corpus operations across all names. */
+  maxConcurrentCorpusOperations?: number;
 }
+
+/** Default global ceiling: long SDK corpus work is minutes-scale; unbounded fan-out pins the worker. */
+export const DEFAULT_MAX_CONCURRENT_CORPUS_OPERATIONS = 4;
 
 function clientAcceptsEventStream(req: Request): boolean {
   const acceptHeader = req.headers.accept;
@@ -128,6 +133,7 @@ function writeSseEvent(res: Response, eventName: 'result' | 'error', data: Recor
 export class CorpusRoutes extends BaseRouteHandler {
   private readonly sseHeartbeatIntervalMs: number;
   private readonly requestDeadlineMs: number;
+  private readonly maxConcurrentCorpusOperations: number;
   private corpusBuildsInProgress = 0;
 
   constructor(
@@ -139,6 +145,10 @@ export class CorpusRoutes extends BaseRouteHandler {
     super();
     this.sseHeartbeatIntervalMs = options.sseHeartbeatIntervalMs ?? DEFAULT_CORPUS_SSE_HEARTBEAT_INTERVAL_MS;
     this.requestDeadlineMs = options.requestDeadlineMs ?? DEFAULT_CORPUS_REQUEST_DEADLINE_MS;
+    const requestedCap = options.maxConcurrentCorpusOperations ?? DEFAULT_MAX_CONCURRENT_CORPUS_OPERATIONS;
+    this.maxConcurrentCorpusOperations = Number.isInteger(requestedCap) && requestedCap > 0
+      ? requestedCap
+      : DEFAULT_MAX_CONCURRENT_CORPUS_OPERATIONS;
   }
 
   /**
@@ -218,6 +228,10 @@ export class CorpusRoutes extends BaseRouteHandler {
       this.recordCorpus({ ...usage, status: 409, durationMs: Date.now() - startedAt });
       return;
     }
+    if (this.rejectCorpusAtCapacity(res)) {
+      this.recordCorpus({ ...usage, status: 429, durationMs: Date.now() - startedAt });
+      return;
+    }
     const key = corpusOperationKey(name);
     activeCorpusOperations.add(key);
     // A client disconnect or the request deadline answers the caller at once,
@@ -239,6 +253,22 @@ export class CorpusRoutes extends BaseRouteHandler {
   private rejectBusyCorpus(res: Response, name: string): boolean {
     if (!activeCorpusOperations.has(corpusOperationKey(name))) return false;
     res.status(409).json({ error: `Corpus "${name}" already has an operation in progress`, code: 'CORPUS_BUSY' });
+    return true;
+  }
+
+  /**
+   * Global admission ceiling across names. Per-name locks serialize one
+   * corpus; without a global cap, N names × minutes-long SDK work pins the
+   * worker event loop indefinitely. Refused before dispatch, like the
+   * per-name busy check.
+   */
+  private rejectCorpusAtCapacity(res: Response): boolean {
+    if (activeCorpusOperations.size < this.maxConcurrentCorpusOperations) return false;
+    res.setHeader('Retry-After', '30');
+    res.status(429).json({
+      error: `Corpus capacity reached (${this.maxConcurrentCorpusOperations} operations in progress)`,
+      code: 'CORPUS_CAPACITY',
+    });
     return true;
   }
 

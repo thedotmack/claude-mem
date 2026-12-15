@@ -152,6 +152,35 @@ describe('corpus operations preserve one another', () => {
     } finally { await close(server); }
   });
 
+  it('caps concurrent corpus operations across names instead of admitting unbounded long work', async () => {
+    const store = storeFixture();
+    ['gamma', 'delta'].forEach(name => store.write(corpus(name)));
+    const enteredAll = deferred(); const release = deferred();
+    let entered = 0;
+    const agent = { prime: async (value: any) => {
+      if (++entered === 2) enteredAll.resolve();
+      await release.promise;
+      store.write({ ...value, session_id: 'primed' }); return 'primed';
+    } };
+    const routes = new CorpusRoutes(store as any, {} as any, agent as any, { maxConcurrentCorpusOperations: 2 });
+    const { server, url } = await serve(routes);
+    const first = post(url + '/api/corpus/alpha/prime');
+    const second = post(url + '/api/corpus/beta/prime');
+    try {
+      await enteredAll.promise;
+      const third = await post(url + '/api/corpus/gamma/prime');
+      assert.equal(third.status, 429);
+      assert.equal((await third.json() as any).code, 'CORPUS_CAPACITY');
+      release.resolve();
+      assert.equal((await first).status, 200);
+      assert.equal((await second).status, 200);
+      assert.equal((await post(url + '/api/corpus/gamma/prime')).status, 200);
+      assert.equal((await post(url + '/api/corpus/delta/prime')).status, 200);
+    } finally {
+      release.resolve(); await Promise.allSettled([first, second]); await close(server);
+    }
+  });
+
   it('keeps a disconnected build admitted until its actual work settles', async () => {
     const store = storeFixture(); const entered = deferred(); const release = deferred();
     store.delete('alpha');
