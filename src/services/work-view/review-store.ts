@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 export { contentFingerprint, priorContentFingerprint } from './review-fingerprint.js';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { signalExternalWorkCommit } from './external-commit-signal.js';
 
 // This sidecar is deliberately separate from the synced memory database.
 // Human review acknowledges one version; it never changes agent completion.
@@ -61,7 +62,8 @@ export class LocalReviewStore {
     if (!this.db || fromFingerprint === toFingerprint) return;
     const db = this.db;
     try {
-      db.transaction(() => {
+      const changed = db.transaction(() => {
+        let changes = 0;
         const tables = ['work_view_reviews', 'work_view_review_overrides'];
         const hasCurrent = tables.some(table => db.prepare(`SELECT 1 FROM ${table} WHERE request_id = ? AND content_fingerprint = ?`)
           .get(requestId, toFingerprint));
@@ -69,26 +71,27 @@ export class LocalReviewStore {
           if (hasCurrent) {
             // A newer decision wins. Retire its superseded rows so a later
             // product revision cannot adopt an old check again.
-            db.prepare(`DELETE FROM ${table} WHERE request_id = ? AND content_fingerprint = ?`).run(requestId, fromFingerprint);
+            changes += db.prepare(`DELETE FROM ${table} WHERE request_id = ? AND content_fingerprint = ?`).run(requestId, fromFingerprint).changes;
           } else {
-            db.prepare(`UPDATE ${table} SET content_fingerprint = ? WHERE request_id = ? AND content_fingerprint = ?`)
-              .run(toFingerprint, requestId, fromFingerprint);
+            changes += db.prepare(`UPDATE ${table} SET content_fingerprint = ? WHERE request_id = ? AND content_fingerprint = ?`)
+              .run(toFingerprint, requestId, fromFingerprint).changes;
           }
         }
+        return changes;
       }).immediate();
+      if (changed) signalExternalWorkCommit(db);
     } catch { /* An optional sidecar failure must not stop source reads. */ }
   }
 
   set(requestId: string, fingerprint: string, checked: boolean): void {
     if (!this.db) throw new Error('Local review storage is unavailable. Your source work is unchanged.');
-    if (checked) {
-      this.db.prepare(`INSERT INTO work_view_reviews (request_id, content_fingerprint, checked_at_epoch, actor)
+    const result = checked
+      ? this.db.prepare(`INSERT INTO work_view_reviews (request_id, content_fingerprint, checked_at_epoch, actor)
         VALUES (?, ?, ?, 'local-user') ON CONFLICT(request_id) DO UPDATE SET
         content_fingerprint = excluded.content_fingerprint, checked_at_epoch = excluded.checked_at_epoch, actor = excluded.actor`)
-        .run(requestId, fingerprint, Date.now());
-    } else {
-      this.db.prepare('DELETE FROM work_view_reviews WHERE request_id = ? AND content_fingerprint = ?').run(requestId, fingerprint);
-    }
+        .run(requestId, fingerprint, Date.now())
+      : this.db.prepare('DELETE FROM work_view_reviews WHERE request_id = ? AND content_fingerprint = ?').run(requestId, fingerprint);
+    if (result.changes) signalExternalWorkCommit(this.db);
   }
 
   readOverride(requestId: string, fingerprint: string, sharedHash?: string | null): LocalReview | null {
@@ -104,10 +107,11 @@ export class LocalReviewStore {
 
   setOverride(requestId: string, fingerprint: string, checked: boolean, sharedHash: string | null = null): void {
     if (!this.db) throw new Error('Local review storage is unavailable. Your source work is unchanged.');
-    this.db.prepare(`INSERT INTO work_view_review_overrides (request_id, content_fingerprint, checked, changed_at_epoch, shared_review_hash)
+    const result = this.db.prepare(`INSERT INTO work_view_review_overrides (request_id, content_fingerprint, checked, changed_at_epoch, shared_review_hash)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(request_id) DO UPDATE SET
       content_fingerprint = excluded.content_fingerprint, checked = excluded.checked, changed_at_epoch = excluded.changed_at_epoch, shared_review_hash = excluded.shared_review_hash`)
       .run(requestId, fingerprint, checked ? 1 : 0, Date.now(), sharedHash);
+    if (result.changes) signalExternalWorkCommit(this.db);
   }
 
   close(): void { this.db?.close(); }

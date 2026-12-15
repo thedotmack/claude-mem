@@ -757,7 +757,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
       // A device-local human review also changes the published status. Older
       // writers may update the separate sidecar without emitting a context event.
-      const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal'];
+      const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal', externalWorkCommitSignalPath(reviewPath)];
       for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', externalWorkCommitSignalPath(this.databasePath), ...reviewFiles]) {
         const absolute = resolve(path);
         const directory = dirname(absolute);

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { externalWorkCommitSignalPath } from '../../../src/services/work-view/external-commit-signal.js';
+import { LocalReviewStore } from '../../../src/services/work-view/review-store.js';
 import { SharedLedgerFileWatch } from '../../../src/services/work-view/SharedLedgerFileWatch.js';
 
 const disposals: Array<() => void | Promise<void>> = [];
@@ -164,3 +165,31 @@ test('receives two external commit signals while the writer keeps SQLite open, i
     }
   } finally { child.stdin.end(); await child.exited; }
 }, 20000);
+
+test('owned review sidecar commits emit an opaque wake; no-op mutations do not', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-commit-signal-'));
+  disposals.push(() => removeTempDir(root));
+  const path = join(root, 'reviews.db');
+  const marker = externalWorkCommitSignalPath(path);
+  const store = new LocalReviewStore(path);
+  disposals.push(() => store.close());
+  store.set('request', 'old', false);
+  expect(existsSync(marker)).toBe(false);
+  store.set('request', 'old', true);
+  const first = readFileSync(marker, 'utf8');
+  expect(first).toMatch(/^[0-9a-f-]{36}$/);
+  store.setOverride('request', 'old', true);
+  const second = readFileSync(marker, 'utf8');
+  expect(second).not.toBe(first);
+  store.adoptFingerprint('request', 'old', 'new');
+  const third = readFileSync(marker, 'utf8');
+  expect(third).not.toBe(second);
+  expect(store.read('request', 'new').checked).toBe(true);
+  expect(store.readOverride('request', 'new')?.checked).toBe(true);
+  store.adoptFingerprint('request', 'old', 'new');
+  store.set('request', 'old', false);
+  expect(readFileSync(marker, 'utf8')).toBe(third);
+  store.set('request', 'new', false);
+  expect(readFileSync(marker, 'utf8')).not.toBe(third);
+  expect(store.read('request', 'new').checked).toBe(false);
+});
