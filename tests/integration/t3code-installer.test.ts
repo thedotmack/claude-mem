@@ -194,7 +194,7 @@ describe('T3 Code native plugin installation', () => {
       expect(codexConfig).toContain('[plugins."claude-mem@claude-mem-local"]\nenabled = true');
       expect(codexConfig).toContain('[mcp_servers.other]\ncommand = "keep-command"');
       const claudeSettings = JSON.parse(readFileSync(join(claudeHome, 'settings.json'), 'utf-8'));
-      expect(claudeSettings.enabledPlugins['claude-mem@thedotmack']).toBe(true);
+      expect(claudeSettings.enabledPlugins['cmem@thedotmack']).toBe(true);
       expect(claudeSettings.enabledPlugins['other@marketplace']).toBe(true);
       const calls = readFileSync(log, 'utf-8').trim().split('\n').map(line => JSON.parse(line));
       expect(calls.filter(call => call.args[1] === 'install').every(call => call.home === claudeHome)).toBe(true);
@@ -203,7 +203,7 @@ describe('T3 Code native plugin installation', () => {
       expect(t3CodeStatus({ settingsPath })).toBe(1);
       expect(readFileSync(join(codexHome, 'config.toml'), 'utf-8')).toContain('[plugins."claude-mem@claude-mem-local"]\nenabled = false');
       const removed = JSON.parse(readFileSync(join(claudeHome, 'settings.json'), 'utf-8'));
-      expect(removed.enabledPlugins['claude-mem@thedotmack']).toBe(false);
+      expect(removed.enabledPlugins['cmem@thedotmack']).toBe(false);
       expect(removed.enabledPlugins['other@marketplace']).toBe(true);
       expect(removed.permissions).toEqual({ allow: ['Read'] });
       expect(readFileSync(settingsPath, 'utf-8')).toBe(before);

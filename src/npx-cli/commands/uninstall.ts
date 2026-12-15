@@ -20,6 +20,10 @@ import {
   ownsClaudeAutoMemoryOverride,
 } from '../utils/claude-auto-memory.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
+import {
+  CLAUDE_MEM_PLUGIN_KEY,
+  LEGACY_CLAUDE_MEM_PLUGIN_KEY,
+} from '../../shared/claude-code-plugin-paths.js';
 import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, resolveDataDir } from '../../shared/paths.js';
@@ -78,12 +82,15 @@ function removeMarketplaceDirectory(): boolean {
 }
 
 function removeCacheDirectory(): boolean {
-  const cacheDirectory = join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
-  if (existsSync(cacheDirectory)) {
-    rmSync(cacheDirectory, { recursive: true, force: true });
-    return true;
+  let removed = false;
+  for (const pluginName of ['cmem', 'claude-mem']) {
+    const cacheDirectory = join(pluginsDirectory(), 'cache', 'thedotmack', pluginName);
+    if (existsSync(cacheDirectory)) {
+      rmSync(cacheDirectory, { recursive: true, force: true });
+      removed = true;
+    }
   }
-  return false;
+  return removed;
 }
 
 function removeFromKnownMarketplaces(): void {
@@ -96,10 +103,14 @@ function removeFromKnownMarketplaces(): void {
 
 function removeFromInstalledPlugins(): void {
   const installedPlugins = readJsonSafe<Record<string, any>>(installedPluginsPath(), {});
-  if (installedPlugins.plugins?.['claude-mem@thedotmack']) {
-    delete installedPlugins.plugins['claude-mem@thedotmack'];
-    writeJsonFileAtomic(installedPluginsPath(), installedPlugins);
+  let changed = false;
+  for (const key of [CLAUDE_MEM_PLUGIN_KEY, LEGACY_CLAUDE_MEM_PLUGIN_KEY]) {
+    if (installedPlugins.plugins?.[key]) {
+      delete installedPlugins.plugins[key];
+      changed = true;
+    }
   }
+  if (changed) writeJsonFileAtomic(installedPluginsPath(), installedPlugins);
 }
 
 const LEGACY_ALIAS_LINE_REGEX = /^\s*alias\s+claude-mem\s*=/;
@@ -248,9 +259,11 @@ export function removeFromClaudeSettings(): string | undefined {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
   let dirty = false;
 
-  if (settings.enabledPlugins?.['claude-mem@thedotmack'] !== undefined) {
-    delete settings.enabledPlugins['claude-mem@thedotmack'];
-    dirty = true;
+  for (const key of [CLAUDE_MEM_PLUGIN_KEY, LEGACY_CLAUDE_MEM_PLUGIN_KEY]) {
+    if (settings.enabledPlugins?.[key] !== undefined) {
+      delete settings.enabledPlugins[key];
+      dirty = true;
+    }
   }
 
   // Symmetric counterpart to disableClaudeAutoMemory() in install.ts. The
@@ -321,7 +334,7 @@ export function removeStrayClaudeMemPaths(home: string = homedir()): number {
         continue;
       }
       for (const entry of logEntries) {
-        if (!entry.startsWith('mcp-logs-plugin-claude-mem-')) continue;
+        if (!entry.startsWith('mcp-logs-plugin-claude-mem-') && !entry.startsWith('mcp-logs-plugin-cmem-')) continue;
         const logPath = join(projectPath, entry);
         try {
           rmSync(logPath, { recursive: true, force: true });
@@ -333,13 +346,15 @@ export function removeStrayClaudeMemPaths(home: string = homedir()): number {
     }
   }
 
-  const pluginDataDir = join(pluginsDirectory(), 'data', 'claude-mem-thedotmack');
-  if (existsSync(pluginDataDir)) {
-    try {
-      rmSync(pluginDataDir, { recursive: true, force: true });
-      removedCount++;
-    } catch (error: unknown) {
-      console.warn(`[uninstall] Could not remove ${pluginDataDir}:`, error instanceof Error ? error.message : String(error));
+  for (const dataDirName of ['cmem-thedotmack', 'claude-mem-thedotmack']) {
+    const pluginDataDir = join(pluginsDirectory(), 'data', dataDirName);
+    if (existsSync(pluginDataDir)) {
+      try {
+        rmSync(pluginDataDir, { recursive: true, force: true });
+        removedCount++;
+      } catch (error: unknown) {
+        console.warn(`[uninstall] Could not remove ${pluginDataDir}:`, error instanceof Error ? error.message : String(error));
+      }
     }
   }
 

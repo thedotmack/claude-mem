@@ -100,7 +100,7 @@ describe('writeTrimmedMarketplaceManifest', () => {
 
     writeTrimmedMarketplaceManifest(marketplaceDir);
 
-    expect(pluginNames()).toEqual(['claude-mem']);
+    expect(pluginNames()).toEqual(['cmem']);
     const manifest = JSON.parse(readFileSync(manifestPath(), 'utf-8'));
     expect(manifest.name).toBe('thedotmack');
     expect(manifest.plugins[0].source).toBe('./plugin');

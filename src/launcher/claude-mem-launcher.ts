@@ -118,9 +118,11 @@ function resolvePluginRootForLauncher(): string | null {
   for (const environmentRoot of [process.env.CLAUDE_PLUGIN_ROOT, process.env.PLUGIN_ROOT]) {
     if (environmentRoot) candidateRoots.push(environmentRoot);
   }
-  candidateRoots.push(
-    ...listCacheVersionRootsDescending(join(claudeConfigDirectory, 'plugins', 'cache', 'thedotmack', 'claude-mem')),
-  );
+  for (const pluginName of ['cmem', 'claude-mem']) {
+    candidateRoots.push(
+      ...listCacheVersionRootsDescending(join(claudeConfigDirectory, 'plugins', 'cache', 'thedotmack', pluginName)),
+    );
+  }
   candidateRoots.push(join(claudeConfigDirectory, 'plugins', 'marketplaces', 'thedotmack', 'plugin'));
 
   for (const candidateRoot of candidateRoots) {
@@ -150,11 +152,12 @@ function isPluginDisabledInClaudeSettings(): boolean {
     // PowerShell) would otherwise fail JSON.parse here, and this fast path
     // would spawn Bun for a plugin the worker then refuses to start.
     const settings = JSON.parse(readFileSync(settingsPath, 'utf-8').replace(/^\uFEFF/, ''));
-    return Boolean(
-      settings &&
-      settings.enabledPlugins &&
-      settings.enabledPlugins['claude-mem@thedotmack'] === false
-    );
+    const enabledPlugins = settings && settings.enabledPlugins;
+    if (!enabledPlugins || typeof enabledPlugins !== 'object') return false;
+    const key = Object.prototype.hasOwnProperty.call(enabledPlugins, 'cmem@thedotmack')
+      ? 'cmem@thedotmack'
+      : 'claude-mem@thedotmack';
+    return enabledPlugins[key] === false;
   } catch {
     return false;
   }

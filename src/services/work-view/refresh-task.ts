@@ -39,7 +39,7 @@ import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOA
 /** claude-mem MCP tools a refresh may call: reads only. Saves go through the skills' scripts and their
  * validators (save_goals.py, the request-groups CLI), never a raw work_state_write. */
 export const MEMORY_TOOLS = ['search', 'dumb_search', 'timeline', 'get_observations', 'get_tool_uses', 'work_state_read'];
-const PLUGIN_MCP_PREFIX = 'mcp__plugin_claude-mem_mcp-search__';
+const PLUGIN_MCP_PREFIXES = ['mcp__plugin_cmem_mcp-search__', 'mcp__plugin_claude-mem_mcp-search__'] as const;
 const REVIEW_BATCH = 8;
 /** save_goals.py's FAILED_AFTER_WRITING_EXIT: it failed after its first write, so the goals step must not ask again. */
 const SAVE_GOALS_FAILED_AFTER_WRITING_EXIT = 3;
@@ -1401,7 +1401,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // The plugin is loaded for its memory-search MCP server; steps read their input files and search memory, nothing else.
       plugins: [{ type: 'local', path: pluginRoot }],
       tools: ['Read', 'Grep', 'Glob'],
-      allowedTools: MEMORY_TOOLS.map(tool => `${PLUGIN_MCP_PREFIX}${tool}`),
+      allowedTools: PLUGIN_MCP_PREFIXES.flatMap(prefix => MEMORY_TOOLS.map(tool => `${prefix}${tool}`)),
       // Prompts carry untrusted conversation text, so file reads are held to the input files' folder.
       readableFolders: [ledgerDir],
     },

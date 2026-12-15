@@ -64,6 +64,7 @@ const codexHome = option('--codex-dir') || process.env.CODEX_HOME || path.join(h
 // a second copy. Codex's AGENTS.md has no imports, so it keeps the block.
 const targets = [
   { root: path.join(claudeConfig, 'plugins/marketplaces/thedotmack/plugin'), instructions: null },
+  { root: path.join(claudeConfig, `plugins/cache/thedotmack/cmem/${version}`), instructions: null },
   { root: path.join(claudeConfig, `plugins/cache/thedotmack/claude-mem/${version}`), instructions: null },
   { root: path.join(codexHome, `plugins/cache/claude-mem-local/claude-mem/${version}`), instructions: path.join(codexHome, 'AGENTS.md') },
 ].filter(target => existsSync(target.root));
@@ -82,7 +83,7 @@ const addChange = (target, bytes) => {
 for (const { root } of targets) {
   if (!statSync(root).isDirectory()) fail(`Plugin target must be a directory: ${root}`);
   const manifest = json(path.join(root, '.claude-plugin/plugin.json'));
-  if (manifest.name !== 'claude-mem' || manifest.version !== version) fail(`Plugin/version mismatch: ${root}`);
+  if ((manifest.name !== 'cmem' && manifest.name !== 'claude-mem') || manifest.version !== version) fail(`Plugin/version mismatch: ${root}`);
   for (const artifact of artifacts) {
     const bytes = readFileSync(path.join(source, artifact));
     if (artifact.endsWith('worker-service.cjs') && (!bytes.includes(Buffer.from('claude-mem-retrieved-data')) || !bytes.includes(Buffer.from('sourceFingerprint')))) fail('Build the progressive worker with the native-memory bridge before activation');

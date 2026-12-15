@@ -12,15 +12,15 @@ import {
 const PLUGINS_DIR_NAME = 'plugins';
 const PLUGIN_CACHE_DIR_NAME = 'cache';
 const CLAUDE_MEM_PLUGIN_OWNER = 'thedotmack';
-const CLAUDE_MEM_PLUGIN_NAME = 'claude-mem';
+const CLAUDE_MEM_PLUGIN_NAMES = ['cmem', 'claude-mem'] as const;
 const PLUGIN_RUNTIME_DIR_NAME = 'plugin';
-const PLUGIN_CACHE_ROOT = join(
+const PLUGIN_CACHE_ROOTS = CLAUDE_MEM_PLUGIN_NAMES.map((name) => join(
   CLAUDE_CONFIG_DIR,
   PLUGINS_DIR_NAME,
   PLUGIN_CACHE_DIR_NAME,
   CLAUDE_MEM_PLUGIN_OWNER,
-  CLAUDE_MEM_PLUGIN_NAME,
-);
+  name,
+));
 const PLUGIN_MARKETPLACE_PLUGIN_ROOT = join(MARKETPLACE_ROOT, PLUGIN_RUNTIME_DIR_NAME);
 
 function isWithin(child: string, parent: string): boolean {
@@ -37,7 +37,7 @@ export function shouldTrackProject(cwd: string): boolean {
   if (isWithin(cwd, OBSERVER_SESSIONS_DIR)) {
     return false;
   }
-  if (isWithin(cwd, PLUGIN_CACHE_ROOT) || isWithin(cwd, PLUGIN_MARKETPLACE_PLUGIN_ROOT)) {
+  if (PLUGIN_CACHE_ROOTS.some((root) => isWithin(cwd, root)) || isWithin(cwd, PLUGIN_MARKETPLACE_PLUGIN_ROOT)) {
     return false;
   }
   const settings = loadFromFileOnce();

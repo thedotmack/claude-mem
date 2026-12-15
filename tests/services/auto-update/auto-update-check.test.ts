@@ -90,7 +90,7 @@ const INSTALLED = '15.11.0';
 const PROMOTED = '15.12.0';
 const PROMOTED_URL = 'https://raw.githubusercontent.com/thedotmack/claude-mem/main/releases/promoted-release.json';
 const CLAUDE_CONFIG = path.resolve('auto-update-fixture', '.claude');
-const CACHE_ROOT = path.join(CLAUDE_CONFIG, 'plugins', 'cache', 'thedotmack', 'claude-mem');
+const CACHE_ROOT = path.join(CLAUDE_CONFIG, 'plugins', 'cache', 'thedotmack', 'cmem');
 const MARKETPLACE = path.join(CLAUDE_CONFIG, 'plugins', 'marketplaces', 'thedotmack');
 const KNOWN_MARKETPLACES_PATH = path.join(CLAUDE_CONFIG, 'plugins', 'known_marketplaces.json');
 /** When an earlier check read both the promoted file and npm's metadata: the proof the turn-off waits for. */
@@ -603,7 +603,7 @@ describe('runAutoUpdateCheck — one row per gate', () => {
       verify: (checkHarness, result) => {
         expect(result).toEqual({
           decision: 'disabled',
-          reason: `claude-mem is turned off in Claude Code (enabledPlugins["claude-mem@thedotmack"] is false in ${path.join(CLAUDE_CONFIG, 'settings.json')}); an update would turn it back on`,
+          reason: `claude-mem is turned off in Claude Code (enabledPlugins["cmem@thedotmack"] is false in ${path.join(CLAUDE_CONFIG, 'settings.json')}); an update would turn it back on`,
         });
         expectNothingTouchedAfterPluginState(checkHarness, result);
       },
@@ -2527,7 +2527,7 @@ describe('turning off Claude Code\'s background update in a real known_marketpla
     mkdirSync(path.dirname(knownMarketplacesFile), { recursive: true });
     writeFileSync(installedPluginsFile, JSON.stringify({
       version: 2,
-      plugins: { 'claude-mem@thedotmack': [{ scope: 'user', installPath: path.join(CACHE_ROOT, INSTALLED), version: INSTALLED }] },
+      plugins: { 'cmem@thedotmack': [{ scope: 'user', installPath: path.join(CACHE_ROOT, INSTALLED), version: INSTALLED }] },
     }));
     if (contents !== undefined) writeFileSync(knownMarketplacesFile, contents);
     return {
@@ -3355,7 +3355,7 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
 
   const registered = (version: string) => JSON.stringify({
     version: 2,
-    plugins: { 'claude-mem@thedotmack': [{ scope: 'user', installPath: path.join(CACHE_ROOT, version), version }] },
+    plugins: { 'cmem@thedotmack': [{ scope: 'user', installPath: path.join(CACHE_ROOT, version), version }] },
   });
 
   it('reads the entry the installer\'s own registerPlugin writes as registered, for every host it installs', async () => {
@@ -3387,7 +3387,7 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
       }
     };
     const written = (files: ReturnType<typeof fixture>) => JSON.parse(readFileSync(files.installedPluginsPath, 'utf-8'));
-    const cacheFolderOf = (files: ReturnType<typeof fixture>, version: string) => path.join(files.root, 'plugins', 'cache', 'thedotmack', 'claude-mem', version);
+    const cacheFolderOf = (files: ReturnType<typeof fixture>, version: string) => path.join(files.root, 'plugins', 'cache', 'thedotmack', 'cmem', version);
     // What Claude Code writes for a project's and a local install, with fields this installer never writes.
     const claudeCodeEntry = (scope: 'project' | 'local', version: string) => ({
       scope,
@@ -3404,36 +3404,36 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
     const otherPlugin = { 'other@market': [{ scope: 'user', installPath: '/elsewhere/1.0.0', version: '1.0.0' }] };
 
     // A user-scope entry between a project's and a local one: replaced where it was.
-    const between = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { ...otherPlugin, 'claude-mem@thedotmack': [
+    const between = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { ...otherPlugin, 'cmem@thedotmack': [
       claudeCodeEntry('project', '15.10.0'),
       { scope: 'user', installPath: path.join(CACHE_ROOT, '15.10.5'), version: '15.10.5', installedAt: '2026-09-01T00:00:00.000Z', lastUpdated: '2026-09-01T00:00:00.000Z' },
       claudeCodeEntry('local', '15.11.0'),
     ] } }) });
     registerIn(between, INSTALLED);
-    expect(written(between)).toEqual({ version: 2, plugins: { ...otherPlugin, 'claude-mem@thedotmack': [
+    expect(written(between)).toEqual({ version: 2, plugins: { ...otherPlugin, 'cmem@thedotmack': [
       claudeCodeEntry('project', '15.10.0'),
       userEntryWritten(between, INSTALLED),
       claudeCodeEntry('local', '15.11.0'),
     ] } });
 
     // No user-scope entry yet (only a project's own install): added after the others.
-    const projectOnly = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': [claudeCodeEntry('project', '15.10.0')] } }) });
+    const projectOnly = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'cmem@thedotmack': [claudeCodeEntry('project', '15.10.0')] } }) });
     registerIn(projectOnly, INSTALLED);
-    expect(written(projectOnly).plugins['claude-mem@thedotmack']).toEqual([claudeCodeEntry('project', '15.10.0'), userEntryWritten(projectOnly, INSTALLED)]);
+    expect(written(projectOnly).plugins['cmem@thedotmack']).toEqual([claudeCodeEntry('project', '15.10.0'), userEntryWritten(projectOnly, INSTALLED)]);
     expect(readClaudeCodePluginState(projectOnly).registration).toEqual({ kind: 'registered', versions: [INSTALLED] });
 
     // Two user-scope entries left by hand: one remains, where the first was.
-    const twoUserEntries = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': [
+    const twoUserEntries = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'cmem@thedotmack': [
       { scope: 'user', installPath: path.join(CACHE_ROOT, '15.10.5'), version: '15.10.5' },
       claudeCodeEntry('project', '15.10.0'),
       { scope: 'user', installPath: path.join(CACHE_ROOT, '15.10.6'), version: '15.10.6' },
     ] } }) });
     registerIn(twoUserEntries, INSTALLED);
-    expect(written(twoUserEntries).plugins['claude-mem@thedotmack']).toEqual([userEntryWritten(twoUserEntries, INSTALLED), claudeCodeEntry('project', '15.10.0')]);
+    expect(written(twoUserEntries).plugins['cmem@thedotmack']).toEqual([userEntryWritten(twoUserEntries, INSTALLED), claudeCodeEntry('project', '15.10.0')]);
   });
 
   it('reads a missing installed_plugins.json, and one without claude-mem, as not registered', () => {
-    for (const installedPlugins of [undefined, JSON.stringify({ version: 2, plugins: { 'other@market': [{ installPath: '/x/1.0.0' }] } }), JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': [] } })]) {
+    for (const installedPlugins of [undefined, JSON.stringify({ version: 2, plugins: { 'other@market': [{ installPath: '/x/1.0.0' }] } }), JSON.stringify({ version: 2, plugins: { 'cmem@thedotmack': [] } })]) {
       const files = fixture({ installedPlugins });
       expect(readClaudeCodePluginState(files).registration).toEqual({ kind: 'not-registered', path: files.installedPluginsPath });
     }
@@ -3442,10 +3442,10 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
   it('reads only the user-scope entry the npx installer writes: a project\'s own entry at another version is ignored, and alone is not the npx install', () => {
     const projectEntry = (version: string) => ({ scope: 'project', projectPath: '/work/some-project', installPath: path.join(CACHE_ROOT, version), version });
     const userEntry = { scope: 'user', installPath: path.join(CACHE_ROOT, INSTALLED), version: INSTALLED };
-    const both = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': [projectEntry('15.10.0'), userEntry] } }) });
+    const both = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'cmem@thedotmack': [projectEntry('15.10.0'), userEntry] } }) });
     expect(readClaudeCodePluginState(both).registration).toEqual({ kind: 'registered', versions: [INSTALLED] });
 
-    const projectOnly = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': [projectEntry(INSTALLED)] } }) });
+    const projectOnly = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'cmem@thedotmack': [projectEntry(INSTALLED)] } }) });
     const state = readClaudeCodePluginState(projectOnly);
     expect(state.registration).toEqual({ kind: 'not-registered', path: projectOnly.installedPluginsPath });
     expect(claudeCodePluginStateDisabledReason(state, marketplaceDirectoryOf(projectOnly))).toContain('not registered at user scope');
@@ -3461,9 +3461,9 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
   });
 
   it('reads enabledPlugins false for claude-mem in the user settings as turned off, and anything else as not', () => {
-    const disabled = fixture({ userSettings: JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': false } }), installedPlugins: registered(INSTALLED) });
+    const disabled = fixture({ userSettings: JSON.stringify({ enabledPlugins: { 'cmem@thedotmack': false } }), installedPlugins: registered(INSTALLED) });
     expect(readClaudeCodePluginState(disabled).userSettings).toEqual({ kind: 'explicitly-disabled', path: disabled.userSettingsPath });
-    for (const userSettings of [undefined, '{}', JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': true } }), JSON.stringify({ enabledPlugins: { 'other@market': false } }), '\ufeff{"enabledPlugins": {}}']) {
+    for (const userSettings of [undefined, '{}', JSON.stringify({ enabledPlugins: { 'cmem@thedotmack': true } }), JSON.stringify({ enabledPlugins: { 'other@market': false } }), '\ufeff{"enabledPlugins": {}}']) {
       const files = fixture({ userSettings, installedPlugins: registered(INSTALLED) });
       expect(readClaudeCodePluginState(files)).toEqual({
         userSettings: { kind: 'not-disabled' },
@@ -3672,11 +3672,11 @@ describe('auto-update settings', () => {
     // registered at user scope so gates 1 and 2 read on; Claude Code's managed
     // settings are this folder's.
     const claudeConfig = path.join(tempDir, 'claude-config-for-the-release-url');
-    const installRoot = path.join(claudeConfig, 'plugins', 'cache', 'thedotmack', 'claude-mem', INSTALLED);
+    const installRoot = path.join(claudeConfig, 'plugins', 'cache', 'thedotmack', 'cmem', INSTALLED);
     mkdirSync(installRoot, { recursive: true });
     writeFileSync(path.join(claudeConfig, 'plugins', 'installed_plugins.json'), JSON.stringify({
       version: 2,
-      plugins: { 'claude-mem@thedotmack': [{ scope: 'user', installPath: installRoot, version: INSTALLED }] },
+      plugins: { 'cmem@thedotmack': [{ scope: 'user', installPath: installRoot, version: INSTALLED }] },
     }));
     spyOn(autoUpdateCheckModule, 'claudeCodeManagedSettingsDirectory').mockReturnValue(path.join(claudeConfig, 'managed-settings'));
     const pluginRoot: PluginRootResolution = { root: installRoot, version: INSTALLED, missingDependencies: [] };

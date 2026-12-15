@@ -6,7 +6,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 export { ensureDirectoryExists, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { resolvePluginRoot } from '../../shared/worker-utils.js';
-import { claudeConfigDirectory, pluginsDirectory } from '../../shared/claude-code-plugin-paths.js';
+import { CLAUDE_MEM_PLUGIN_NAME, claudeConfigDirectory, pluginsDirectory } from '../../shared/claude-code-plugin-paths.js';
 
 // Claude Code's config directory and the install locations in it live in one
 // light module the SessionStart launcher can bundle too.
@@ -23,7 +23,7 @@ export function claudeSettingsPath(): string {
 }
 
 export function pluginCacheRootDirectory(): string {
-  return join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
+  return join(pluginsDirectory(), 'cache', 'thedotmack', CLAUDE_MEM_PLUGIN_NAME);
 }
 
 export function pluginCacheDirectory(version: string): string {

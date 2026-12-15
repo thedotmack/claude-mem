@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'path';
 import { parseJsonWithBom, writeTextFileAtomic } from './atomic-json.js';
 import { settingsTarget } from './settings-document-shape.js';
 import { resolveDataDir } from './data-dir.js';
-import { marketplaceDirectory, pluginsDirectory } from './claude-code-plugin-paths.js';
+import { LEGACY_CLAUDE_MEM_PLUGIN_NAME, CLAUDE_MEM_PLUGIN_NAME, marketplaceDirectory, pluginsDirectory } from './claude-code-plugin-paths.js';
 import { RUNTIME_REQUIRED_SKILLS } from './runtime-skills.js';
 
 export const DISABLED_SKILLS_DIRECTORY = '.claude-mem-disabled-skills';
@@ -76,10 +76,11 @@ function regularFile(path: string): boolean {
  */
 export function checkInstalledRoot(pluginRoot: string, purpose = 'Skill selection'): void {
   const root = resolve(pluginRoot);
-  const cache = join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
+  const cacheRoots = [CLAUDE_MEM_PLUGIN_NAME, LEGACY_CLAUDE_MEM_PLUGIN_NAME]
+    .map((name) => join(pluginsDirectory(), 'cache', 'thedotmack', name));
   const marketplace = join(marketplaceDirectory(), 'plugin');
-  const cacheVersion = relative(resolve(cache), root);
-  const inCache = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cacheVersion);
+  const cacheVersions = cacheRoots.map((cache) => relative(resolve(cache), root));
+  const inCache = cacheVersions.some((cacheVersion) => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cacheVersion));
   const inMarketplace = relative(resolve(marketplace), root) === '';
   if (!inCache && !inMarketplace) {
     throw new Error(`${purpose} only modifies an installed claude-mem cache or marketplace plugin`);
@@ -101,7 +102,10 @@ export function checkInstalledRoot(pluginRoot: string, purpose = 'Skill selectio
   }
   directory(join(root, '.claude-plugin'));
   const manifestPath = join(root, '.claude-plugin', 'plugin.json');
-  if (!regularFile(manifestPath) || parseJsonWithBom<{ name?: unknown }>(readFileSync(manifestPath, 'utf-8')).name !== 'claude-mem') {
+  const manifestName = regularFile(manifestPath)
+    ? parseJsonWithBom<{ name?: unknown }>(readFileSync(manifestPath, 'utf-8')).name
+    : undefined;
+  if (manifestName !== CLAUDE_MEM_PLUGIN_NAME && manifestName !== LEGACY_CLAUDE_MEM_PLUGIN_NAME) {
     throw new Error(`${purpose} requires the claude-mem plugin manifest`);
   }
 }

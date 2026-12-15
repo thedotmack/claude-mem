@@ -686,7 +686,7 @@ function wouldDowngradeWorker(pluginVersion: string, workerVersion: string | nul
 }
 
 export function cacheWorkerScriptCandidates(
-  cacheRoot: string = path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'claude-mem')
+  cacheRoot: string = path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'cmem')
 ): WorkerScriptCandidate[] {
   try {
     return readdirSync(cacheRoot)
@@ -739,7 +739,7 @@ export interface WorkerScriptSearchRoots {
 
 function defaultWorkerScriptSearchRoots(): WorkerScriptSearchRoots {
   return {
-    cacheRoot: path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'claude-mem'),
+    cacheRoot: path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'cmem'),
     marketplaceRoot: MARKETPLACE_ROOT,
     cwd: process.cwd(),
   };
@@ -815,8 +815,13 @@ export function resolveWorkerScript(
     logger.debug('SYSTEM', 'Ignoring missing CLAUDE_MEM_WORKER_SCRIPT_PATH override', { override });
   }
 
+  const legacyCacheRoot = path.join(path.dirname(roots.cacheRoot), 'claude-mem');
+  const legacyCacheCandidates = legacyCacheRoot === roots.cacheRoot
+    ? []
+    : cacheWorkerScriptCandidates(legacyCacheRoot);
   const candidates: WorkerScriptCandidate[] = [
     ...cacheWorkerScriptCandidates(roots.cacheRoot),
+    ...legacyCacheCandidates,
     {
       scriptPath: candidateWorkerScriptPath(path.join(roots.marketplaceRoot, 'plugin')),
       version: readPackageVersion(path.join(roots.marketplaceRoot, 'package.json')),

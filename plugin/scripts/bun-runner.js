@@ -188,11 +188,11 @@ function isPluginDisabledInClaudeSettings() {
     // Node that any host might invoke it with. Some Claude Code installs run
     // hooks under a bundled pre-ES2020 Node whose ESM loader throws
     // "SyntaxError: Unexpected token '.'" on `?.` (issue #2791).
-    return Boolean(
-      settings &&
-      settings.enabledPlugins &&
-      settings.enabledPlugins['claude-mem@thedotmack'] === false
-    );
+    if (!settings || !settings.enabledPlugins || typeof settings.enabledPlugins !== 'object') return false;
+    var key = Object.prototype.hasOwnProperty.call(settings.enabledPlugins, 'cmem@thedotmack')
+      ? 'cmem@thedotmack'
+      : 'claude-mem@thedotmack';
+    return settings.enabledPlugins[key] === false;
   } catch {
     return false;
   }
