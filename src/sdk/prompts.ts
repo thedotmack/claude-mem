@@ -493,13 +493,24 @@ export function buildObservationPromptParts(
 }
 
 export function renderObservationPrompt(parts: ObservationPromptParts): string {
-  const { parameters, outcome, restateSchema } = parts;
-  const redactionHint = hasRedactionMarker(parameters + outcome) ? `\n${REDACTION_MARKER_HINT}\n` : '';
+  return renderObservedEvent(parts) + observationInstructions(
+    parts.restateSchema, hasRedactionMarker(parts.parameters + parts.outcome),
+  );
+}
 
+/** Keep tool-provided text opaque. Never split a rendered prompt at a closing tag. */
+export function renderObservedEvent(parts: ObservationPromptParts): string {
+  const { parameters, outcome } = parts;
   return `${parts.header}
   <parameters>${parameters}</parameters>
   <outcome>${outcome}</outcome>
-</observed_from_primary_session>
+</observed_from_primary_session>`;
+}
+
+/** One response contract covers every event in the same observer turn. */
+export function observationInstructions(restateSchema: boolean, redacted: boolean): string {
+  const redactionHint = redacted ? `\n${REDACTION_MARKER_HINT}\n` : '';
+  return `
 
 If a <parameters> or <outcome> block above contains an "<elided chars=... />" marker, that field was truncated to fit the observer's context window. Describe only what you can see in the kept portion and do not infer details about the elided range.
 ${redactionHint}

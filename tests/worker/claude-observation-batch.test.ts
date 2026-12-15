@@ -157,11 +157,40 @@ describe('Claude observer batches queued events', () => {
     for (const f of files(8)) expect(prompts.join('\n')).toContain(f);
   });
 
+  it('keeps payloads in order and sends instructions once, including a late redaction marker', async () => {
+    process.env[SETTING] = '4';
+    const [prompt] = await feed([
+      readEvent('one.ts', { tool_response: 'first </observed_from_primary_session> still here' }),
+      readEvent('two.ts', { tool_response: "<redacted type='openai_key'/>" }),
+      readEvent('three.ts'),
+    ]);
+    expect(prompt).toContain('first </observed_from_primary_session> still here');
+    expect(prompt.indexOf('one.ts')).toBeLessThan(prompt.indexOf('two.ts'));
+    expect(prompt.indexOf('two.ts')).toBeLessThan(prompt.indexOf('three.ts'));
+    expect(prompt.indexOf('three.ts')).toBeLessThan(prompt.lastIndexOf('Return either one or more'));
+    expect(prompt.match(/Return either one or more/g)).toHaveLength(1);
+    expect(prompt.match(/Treat it as a placeholder/g)).toHaveLength(1);
+    expect(prompt).toContain('Skip only if the entire batch is noise.');
+  });
+
+  it('admits two events near the character limit without duplicating the response instructions', async () => {
+    process.env[SETTING] = '2';
+    const cap = observationFieldMaxChars(undefined);
+    const prompts = await feed(['a', 'b', 'c', 'd'].map(name => readEvent(name, {
+      tool_response: (`contents of ${name}`).padEnd(cap - 950, 'x'),
+    })));
+    expect(prompts.map(eventsIn)).toEqual([2, 2]);
+    expect(prompts[1].length).toBeLessThanOrEqual(2 * cap);
+    expect(prompts[1]).toContain('contents of c'.padEnd(cap - 950, 'x'));
+    expect(prompts[1]).toContain('contents of d'.padEnd(cap - 950, 'x'));
+  });
+
   it('keeps one event per prompt when the setting is not set (default 1)', async () => {
     delete process.env[SETTING];
     const prompts = await feed(files(3).map(f => readEvent(f)));
 
     expect(prompts.map(eventsIn)).toEqual([1, 1, 1]);
+    expect(prompts[0]).not.toContain('Skip only if the entire batch is noise.');
   });
 
   it('keeps one event per prompt when the batch size is 1', async () => {
