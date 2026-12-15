@@ -403,7 +403,8 @@ describe('buildBackfillEvents properties', () => {
       const epoch = Date.UTC(2025, 2, 6, 9, 0, 0); // 2025-03-06
       const { id } = store.storeObservation('mem-1', 'alpha', {
         type: 'discovery',
-        title: 'Cache reads skip the lock',
+        // Emoji are two UTF-16 units to live's string length, one to SQLite.
+        title: '🔒🔒🔒🔒 Cache reads skip the lock',
         subtitle: 'Found in the read path',
         facts: ['reads do not take the lock', 'writes do'],
         narrative: 'n'.repeat(400),

@@ -13,6 +13,8 @@ import {
 } from './consent.js';
 import { scrubProperties } from './scrub.js';
 import { CHARS_PER_TOKEN_ESTIMATE } from '../context/types.js';
+import { calculateObservationTokens, type ObservationTokenFields } from '../context/TokenCalculator.js';
+import { streamRows } from '../sqlite/stream-rows.js';
 import {
   getTelemetryApiKey,
   getTelemetryHost,
@@ -109,15 +111,19 @@ function uuidV5(name: string, namespace: string): string {
  */
 export const BACKFILL_VERSION = 3;
 
+type ObservationReadRow = ObservationTokenFields & { day: string; text: string | null };
+
 /**
- * Characters calculateObservationTokens reads for one observation row. Rows
- * written before the content columns existed (schema v8) only have `text`.
+ * Read cost of one observation, counted by the function live capture uses
+ * (JavaScript string lengths, not SQLite's). Rows written before the
+ * content columns existed (schema v8) only have `text`.
  */
-const OBSERVATION_READ_CHARS = `CASE
-    WHEN COALESCE(title, subtitle, narrative, facts) IS NULL THEN COALESCE(LENGTH(text), 0)
-    ELSE COALESCE(LENGTH(title), 0) + COALESCE(LENGTH(subtitle), 0)
-       + COALESCE(LENGTH(narrative), 0) + COALESCE(LENGTH(facts), 0)
-  END`;
+function observationReadTokens(row: ObservationReadRow): number {
+  if ([row.title, row.subtitle, row.narrative, row.facts].every((field) => field === null)) {
+    return Math.ceil((row.text ?? '').length / CHARS_PER_TOKEN_ESTIMATE);
+  }
+  return calculateObservationTokens(row);
+}
 
 /**
  * Mirror of the private STAT_TYPE_BUCKETS set in
@@ -366,12 +372,11 @@ export function collectDailyRollups(
   // (discovery_tokens - read_tokens) where read_tokens is the size of the
   // injected observation rendered into context. We cannot replay an actual
   // injection for a past day, so we approximate per-day READ COST as the cost
-  // of reading every observation that day exactly once, using the SAME formula
-  // live uses (calculateObservationTokens / CHARS_PER_TOKEN_ESTIMATE) so the
-  // historical series is consistent with live numbers rather than a new metric.
+  // of reading every observation that day exactly once, using the function
+  // live uses (calculateObservationTokens) so the historical series is
+  // consistent with live numbers rather than a new metric.
   //
-  // read_tokens         := ceil(len(title + subtitle + narrative + facts) /
-  //                        CHARS_PER_TOKEN_ESTIMATE) summed
+  // read_tokens         := calculateObservationTokens(row) summed
   // tokens_saved_vs_naive := discovery_tokens (rolled up above) - read_tokens,
   //                          floored at 0 per day (a day can't have negative
   //                          savings; clamping avoids a handful of summary-less
@@ -385,14 +390,17 @@ export function collectDailyRollups(
   // never persisted to SQLite — and is intentionally absent from the backfill.
   const collectReadTokenSums = (): void => {
     const f = frag('created_at_epoch');
-    const rows = db
-      .query(
-        `SELECT ${f.day} AS day,
-                COALESCE(SUM(CAST((${OBSERVATION_READ_CHARS} + ${CHARS_PER_TOKEN_ESTIMATE} - 1) / ${CHARS_PER_TOKEN_ESTIMATE} AS INTEGER)), 0) AS read_tokens
-           FROM observations WHERE ${f.where} GROUP BY day`
-      )
-      .all(...params) as Array<{ day: string; read_tokens: number }>;
-    for (const row of rows) add(row.day, 'read_tokens', row.read_tokens);
+    const statement = db.prepare(
+      `SELECT ${f.day} AS day, title, subtitle, narrative, facts, discovery_tokens, text
+         FROM observations WHERE ${f.where}`
+    );
+    try {
+      for (const row of streamRows(statement, ...params) as Iterable<ObservationReadRow>) {
+        add(row.day, 'read_tokens', observationReadTokens(row));
+      }
+    } finally {
+      statement.finalize();
+    }
   };
   try {
     collectReadTokenSums();
