@@ -15,7 +15,7 @@ The demo uses an isolated temporary home, a real Claude Code CLI, a real loopbac
 
 ## Try a new direct API session
 
-Use a dedicated test checkout and a clean, private data directory for this branch. **Do not point this older worker at an existing installation or database.** The preview requires the matching Wire worker. A regular release without its observation route will fail the preflight. Direct Anthropic API usage and observer inference cost money. Set your own API key in the shell using your usual secret manager. Use non-sensitive test work. The worker receives session activity and stores local memories. Raw gateway recording is disabled. Subscription credentials, custom upstreams and hosted team routing are outside this preview.
+Use a dedicated test checkout and a clean, private data directory for this branch. **Do not point this older worker at an existing installation or database.** The preview requires the matching Wire worker. A regular release without its observation route will fail the preflight. Direct Anthropic API usage and observer inference cost money. Set your own API key in the shell using your usual secret manager. Use non-sensitive test work. The worker receives session activity and stores local memories. Raw gateway recording is disabled. The live process inherits your project environment. Subscription credentials, custom request headers, custom upstreams and hosted team routing are outside this preview.
 
 With the matching worker running and configured for your chosen observer, launch from your test project with the full path to the checkout.
 

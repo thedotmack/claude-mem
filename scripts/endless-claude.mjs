@@ -16,7 +16,8 @@ const claude = Bun.which('claude');
 if (!claude) throw Error('Install Claude Code first.');
 if (!demo && (!process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN ||
     process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_BASE_URL ||
-    process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX || process.env.CLAUDE_CODE_USE_FOUNDRY)) {
+    process.env.CLAUDE_CODE_USE_BEDROCK || process.env.CLAUDE_CODE_USE_VERTEX || process.env.CLAUDE_CODE_USE_FOUNDRY ||
+    process.env.ANTHROPIC_CUSTOM_HEADERS || process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR)) {
   throw Error('Use a direct Anthropic API key in a clean shell. Subscription or custom provider routing is not supported.');
 }
 const scratch = mkdtempSync(join(tmpdir(), 'endless-claude-'));
@@ -27,7 +28,9 @@ const row = '#61 Read the sample file. The launch color is teal.';
 const follow = 'Which launch color did you find?';
 const seen = [];
 const file = join(scratch, 'sample.txt');
-const env = { HOME: demo ? scratch : process.env.HOME, PATH: process.env.PATH,
+// Keep project settings and the user's normal tool environment for live work.
+// The scripted offline run must never inherit credentials from that shell.
+const env = { ...(demo ? {} : process.env), HOME: demo ? scratch : process.env.HOME, PATH: process.env.PATH,
   CLAUDE_CONFIG_DIR: demo ? join(scratch, '.claude') : (process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude')),
   ANTHROPIC_API_KEY: demo ? 'offline-fixture-key' : process.env.ANTHROPIC_API_KEY,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', TERM: process.env.TERM || 'xterm' };
