@@ -12,6 +12,7 @@ import {
   saveRememberedModes,
 } from '../../src/services/worker/session/remembered-modes-file.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
+import type { RememberedModeEntries } from '../../src/services/worker/session/remembered-modes-file.js';
 
 /**
  * A worker restart keeps each session's project or GStack mode: the next tool
@@ -137,6 +138,24 @@ describe('session modes across a worker restart', () => {
     const session = sm.initializeSession(206, 'a', 1);
     expect(() => sm.setSessionMode(206, 'code--chill', 'project')).not.toThrow();
     expect(resolveSessionMode(session).id).toBe('code--chill');
+  });
+
+  it('after a failed save, setting the same mode again saves it', () => {
+    const sm = new SessionManager(makeDbManager());
+    let fail = true;
+    const saved: RememberedModeEntries[] = [];
+    sm.setRememberedModesPersistence([], (entries) => {
+      if (fail) throw new Error('disk full');
+      saved.push(entries);
+    });
+    sm.initializeSession(207, 'a', 1);
+    sm.setSessionMode(207, 'code--chill', 'project');
+    fail = false;
+    sm.setSessionMode(207, 'code--chill', 'project');
+    expect(saved).toEqual([[[207, { modeId: 'code--chill', source: 'project' }]]]);
+    // Once saved, an unchanged set writes nothing more.
+    sm.setSessionMode(207, 'code--chill', 'project');
+    expect(saved.length).toBe(1);
   });
 });
 
