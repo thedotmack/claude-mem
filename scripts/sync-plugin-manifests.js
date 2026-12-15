@@ -7,6 +7,11 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
+// Claude Code reserves plugin names that impersonate Anthropic's own plugins
+// (including any name starting with `claude-`), so the Claude plugin's name is
+// independent from the npm package name.
+const CLAUDE_PLUGIN_NAME = 'cmem';
+
 const packageJsonPath = path.join(rootDir, 'package.json');
 const codexPluginPath = path.join(rootDir, '.codex-plugin', 'plugin.json');
 const bundledCodexPluginPath = path.join(rootDir, 'plugin', '.codex-plugin', 'plugin.json');
@@ -61,7 +66,7 @@ function syncCodexPlugin(plugin, pkg) {
 function syncClaudePlugin(plugin, pkg) {
   return {
     ...plugin,
-    name: pkg.name,
+    name: CLAUDE_PLUGIN_NAME,
     version: pkg.version,
     description: pkg.description,
     homepage: pkg.homepage,
@@ -86,7 +91,7 @@ function syncClaudeMarketplace(marketplace, pkg) {
   return {
     ...marketplace,
     plugins: marketplace.plugins.map((plugin) =>
-      plugin.name === pkg.name ? { ...plugin, version: pkg.version } : plugin,
+      plugin.name === CLAUDE_PLUGIN_NAME ? { ...plugin, version: pkg.version } : plugin,
     ),
   };
 }

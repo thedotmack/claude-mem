@@ -5,8 +5,7 @@ import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
 import { parseJsonWithBom } from './atomic-json.js';
 import { readTomlBooleanInTable } from './codex-toml.js';
-
-const PLUGIN_SETTINGS_KEY = 'claude-mem@thedotmack';
+import { CLAUDE_MEM_PLUGIN_KEY, LEGACY_CLAUDE_MEM_PLUGIN_KEY } from './claude-code-plugin-paths.js';
 
 /**
  * Claude Code's plugin toggle. It is host-local: a Qoder hook (marked by
@@ -20,7 +19,12 @@ export function isPluginDisabledInClaudeSettings(): boolean {
     if (!existsSync(settingsPath)) return false;
     const raw = readFileSync(settingsPath, 'utf-8');
     const settings = parseJsonWithBom<Record<string, any>>(raw);
-    return settings?.enabledPlugins?.[PLUGIN_SETTINGS_KEY] === false;
+    const enabledPlugins = settings?.enabledPlugins;
+    if (!enabledPlugins || typeof enabledPlugins !== 'object') return false;
+    const key = Object.prototype.hasOwnProperty.call(enabledPlugins, CLAUDE_MEM_PLUGIN_KEY)
+      ? CLAUDE_MEM_PLUGIN_KEY
+      : LEGACY_CLAUDE_MEM_PLUGIN_KEY;
+    return enabledPlugins[key] === false;
   } catch (error: unknown) {
     logger.error('CONFIG', 'Failed to read Claude settings', { error: error instanceof Error ? error.message : String(error) });
     return false;

@@ -107,7 +107,7 @@ function createScratchInstall(): ScratchInstall {
   const install: ScratchInstall = {
     root,
     claudeConfig,
-    cacheRoot: path.join(claudeConfig, 'plugins', 'cache', 'thedotmack', 'claude-mem'),
+    cacheRoot: path.join(claudeConfig, 'plugins', 'cache', 'thedotmack', 'cmem'),
     marketplaceRoot: path.join(claudeConfig, 'plugins', 'marketplaces', 'thedotmack'),
     installedPluginsFile: path.join(claudeConfig, 'plugins', 'installed_plugins.json'),
     databasePath: path.join(root, 'claude-mem-data', 'claude-mem.db'),
@@ -178,12 +178,12 @@ function registrationClaudeCodeWrote(install: ScratchInstall, scope: 'project' |
 
 /** installed_plugins.json holding only entries Claude Code wrote itself, before any npx install registered claude-mem. */
 function writeRegistrationsClaudeCodeWrote(install: ScratchInstall, entries: Array<Record<string, unknown>>): void {
-  writeFileSync(install.installedPluginsFile, JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': entries } }));
+  writeFileSync(install.installedPluginsFile, JSON.stringify({ version: 2, plugins: { 'cmem@thedotmack': entries } }));
 }
 
-/** claude-mem@thedotmack's entries in the scratch installed_plugins.json, as written. */
+/** cmem@thedotmack's entries in the scratch installed_plugins.json, as written. */
 function readRegistrationEntries(install: ScratchInstall): unknown[] {
-  return JSON.parse(readFileSync(install.installedPluginsFile, 'utf-8')).plugins['claude-mem@thedotmack'];
+  return JSON.parse(readFileSync(install.installedPluginsFile, 'utf-8')).plugins['cmem@thedotmack'];
 }
 
 /** A complete install of `version`: what a finished `npx claude-mem@<version> update` leaves. */

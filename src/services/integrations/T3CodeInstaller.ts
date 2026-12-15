@@ -11,8 +11,7 @@ import { parse as parseShell } from 'shell-quote';
 import { readJsonFileWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand } from '../../shared/spawn.js';
 import { disableCodexPluginForHome, installCodexPluginForHome, readTomlBooleanInTable } from './CodexCliInstaller.js';
-
-const CLAUDE_PLUGIN = 'claude-mem@thedotmack';
+import { CLAUDE_MEM_PLUGIN_KEY as CLAUDE_PLUGIN, LEGACY_CLAUDE_MEM_PLUGIN_KEY } from '../../shared/claude-code-plugin-paths.js';
 const CODEX_PLUGIN = 'claude-mem@claude-mem-local';
 type Driver = 'codex' | 'claudeAgent';
 type Document = Record<string, unknown>;
@@ -165,7 +164,7 @@ export function assertT3CodePluginLoading(provider: T3CodeProvider): void {
       throw new Error(`T3 Code provider ${provider.id} disables plugin MCP or hooks in launchArgs. Remove that override in T3 Code Settings, then reinstall.`);
     }
   } else if (args.some((arg, index) => (arg === '--disable' && args[index + 1] === 'hooks') || arg === '--disable=hooks'
-    || /^(?:features\.hooks|plugins\."?claude-mem@(?:claude-mem-local|thedotmack)"?\.enabled)\s*=\s*false$/.test(arg.replace(/^(?:--config|-c)=/, '')))) {
+    || /^(?:features\.hooks|plugins\."?(?:cmem|claude-mem)@(?:claude-mem-local|thedotmack)"?\.enabled)\s*=\s*false$/.test(arg.replace(/^(?:--config|-c)=/, '')))) {
     throw new Error(`T3 Code provider ${provider.id} disables Claude-Mem in launchArgs. Remove that override in T3 Code Settings, then reinstall.`);
   }
 }
@@ -202,7 +201,11 @@ function pluginEnabled(provider: T3CodeProvider, requireHooks = true): boolean {
   if (!existsSync(file)) return false;
   if (provider.driver === 'claudeAgent') {
     const settings = readDocument(file);
-    return isRecord(settings.enabledPlugins) && settings.enabledPlugins[CLAUDE_PLUGIN] === true;
+    if (!isRecord(settings.enabledPlugins)) return false;
+    const enabled = Object.prototype.hasOwnProperty.call(settings.enabledPlugins, CLAUDE_PLUGIN)
+      ? settings.enabledPlugins[CLAUDE_PLUGIN]
+      : settings.enabledPlugins[LEGACY_CLAUDE_MEM_PLUGIN_KEY];
+    return enabled === true;
   }
   const content = readFileSync(file, 'utf-8');
   const enabledInTable = (header: string, key: string): boolean => readTomlBooleanInTable(content, header, key) === true;
@@ -226,7 +229,7 @@ function pluginAssetsPresent(provider: T3CodeProvider, spawn: NonNullable<T3Code
     if (!isRecord(known) || typeof known.installLocation !== 'string' || !existsSync(join(known.installLocation, '.claude-plugin', 'marketplace.json'))) return false;
     const entries = JSON.parse(runProvider(provider, ['plugin', 'list', '--json'], spawn));
     if (!Array.isArray(entries)) return false;
-    const plugin = entries.find(value => isRecord(value) && value.id === CLAUDE_PLUGIN && value.scope === 'user');
+    const plugin = entries.find(value => isRecord(value) && (value.id === CLAUDE_PLUGIN || value.id === LEGACY_CLAUDE_MEM_PLUGIN_KEY) && value.scope === 'user');
     if (isRecord(plugin)) {
       // Directory marketplaces load their live folder, even when the registry
       // retains a historical cache path. Ask the CLI for the effective root.
@@ -316,7 +319,11 @@ export function uninstallT3Code(options: T3CodeOptions = {}): number {
       else {
         const settingsPath = join(provider.homePath, 'settings.json');
         const settings = readDocument(settingsPath);
-        (settings.enabledPlugins as Document)[CLAUDE_PLUGIN] = false;
+        const enabledPlugins = settings.enabledPlugins as Document;
+        const key = Object.prototype.hasOwnProperty.call(enabledPlugins, CLAUDE_PLUGIN)
+          ? CLAUDE_PLUGIN
+          : LEGACY_CLAUDE_MEM_PLUGIN_KEY;
+        enabledPlugins[key] = false;
         writeJsonFileAtomic(settingsPath, settings);
       }
     }

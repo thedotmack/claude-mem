@@ -17,7 +17,7 @@ import { selectRuntime } from '../../services/hooks/runtime-selector.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 
 const MAX_CONTEXT_CHARS = 10_000;
-const OWN_TOOLS = /(?:mcp_search|claude[_-]mem|claude_mem)/i;
+const OWN_TOOLS = /(?:mcp[-_]search|claude[-_]mem|claude_mem|cmem)/i;
 
 export function boundMemoryQuery(value: string): string {
   let query = value.trim().slice(0, 500);

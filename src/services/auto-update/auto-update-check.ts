@@ -24,6 +24,7 @@
 import { accessSync, constants as fsConstants, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import { readUserScopeRegisteredCacheVersions } from '../../npx-cli/utils/prune-cache.js';
+import { CLAUDE_MEM_PLUGIN_KEY, LEGACY_CLAUDE_MEM_PLUGIN_KEY } from '../../shared/claude-code-plugin-paths.js';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { readCappedBodyText } from '../../shared/capped-error-body.js';
 import { SettingsDefaultsManager, coercePersistedSettingValue, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
@@ -129,8 +130,7 @@ const MILLISECONDS_PER_MINUTE = 60_000;
 /** Unit conversion, so the vanished-supervisor message states the live-pid ceiling in hours. */
 const MILLISECONDS_PER_HOUR = 60 * MILLISECONDS_PER_MINUTE;
 
-/** claude-mem's key in Claude Code's enabledPlugins and installed_plugins.json (install.ts registerPlugin, enablePluginInClaudeSettings). */
-const CLAUDE_MEM_PLUGIN_KEY = 'claude-mem@thedotmack';
+
 
 /**
  * claude-mem's marketplace key in Claude Code's known_marketplaces.json and
@@ -400,15 +400,15 @@ export interface ClaudeCodeSettingsEnvRead {
  * user's choice made there, or stop on a file it cannot read.
  */
 export interface ClaudeCodePluginState {
-  /** enabledPlugins['claude-mem@thedotmack'] in Claude Code's user settings (install.ts enablePluginInClaudeSettings sets it to true). */
+  /** enabledPlugins['cmem@thedotmack'] (or the legacy 'claude-mem@thedotmack') in Claude Code's user settings. */
   userSettings:
     | { kind: 'explicitly-disabled'; path: string }
     | { kind: 'not-disabled' }
     | { kind: 'unreadable'; path: string; problem: string };
   /**
-   * claude-mem@thedotmack's user-scope entry in Claude Code's
-   * installed_plugins.json, the one install.ts registerPlugin writes on every
-   * install, for every host. Entries of other scopes are not read.
+   * claude-mem's user-scope entry in Claude Code's installed_plugins.json, the
+   * one install.ts registerPlugin writes on every install, for every host.
+   * Entries of other scopes are not read.
    */
   registration:
     | { kind: 'registered'; versions: string[] }
@@ -1090,7 +1090,11 @@ function readClaudeCodeUserSettingsToggle(userSettingsPath: string): ClaudeCodeP
   if (read.kind === 'missing') return { kind: 'not-disabled' };
   if (read.kind === 'unusable') return { kind: 'unreadable', path: userSettingsPath, problem: read.problem };
   const enabledPlugins = read.document.enabledPlugins;
-  return isPlainObject(enabledPlugins) && enabledPlugins[CLAUDE_MEM_PLUGIN_KEY] === false
+  if (!isPlainObject(enabledPlugins)) return { kind: 'not-disabled' };
+  const key = Object.prototype.hasOwnProperty.call(enabledPlugins, CLAUDE_MEM_PLUGIN_KEY)
+    ? CLAUDE_MEM_PLUGIN_KEY
+    : LEGACY_CLAUDE_MEM_PLUGIN_KEY;
+  return enabledPlugins[key] === false
     ? { kind: 'explicitly-disabled', path: userSettingsPath }
     : { kind: 'not-disabled' };
 }

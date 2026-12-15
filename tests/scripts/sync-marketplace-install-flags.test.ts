@@ -41,7 +41,7 @@ test.skipIf(process.platform === 'win32')('both marketplace sync installs run wi
     const plugins = join(home, '.claude', 'plugins');
     expect(readFileSync(installLog, 'utf-8').trim().split('\n')).toEqual([
       `${join(plugins, 'marketplaces', 'thedotmack')}: install --ignore-scripts`,
-      `${join(plugins, 'cache', 'thedotmack', 'claude-mem', '1.2.3')}: install --ignore-scripts`,
+      `${join(plugins, 'cache', 'thedotmack', 'cmem', '1.2.3')}: install --ignore-scripts`,
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

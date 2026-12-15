@@ -57,7 +57,7 @@ export const LARGE_FIXTURE_RELATIVE_PATH = 'src/shipping/carrier-tariffs.ts';
 export const READ_GATE_DENY_MARKER = 'Full-file Read blocked by claude-mem';
 const EVAL_PROJECT_NAME = 'read-gate-eval';
 
-const MCP_SEARCH_TOOL_PREFIX = 'mcp__plugin_claude-mem_mcp-search__';
+const MCP_SEARCH_TOOL_PREFIX = 'mcp__plugin_cmem_mcp-search__';
 export const SMART_OUTLINE_TOOL = `${MCP_SEARCH_TOOL_PREFIX}smart_outline`;
 export const SMART_UNFOLD_TOOL = `${MCP_SEARCH_TOOL_PREFIX}smart_unfold`;
 export const GET_OBSERVATIONS_TOOL = `${MCP_SEARCH_TOOL_PREFIX}get_observations`;

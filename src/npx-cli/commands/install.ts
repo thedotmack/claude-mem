@@ -168,7 +168,11 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { describeProcessNameOverride, describePrunedVersion, prunePluginCacheSafely } from '../utils/prune-cache.js';
-import { isUserScopeRegistration } from '../../shared/claude-code-plugin-paths.js';
+import {
+  CLAUDE_MEM_PLUGIN_KEY,
+  LEGACY_CLAUDE_MEM_PLUGIN_KEY,
+  isUserScopeRegistration,
+} from '../../shared/claude-code-plugin-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import {
   clearClaudeAutoMemoryOverride,
@@ -242,11 +246,14 @@ function claudeCodeBackgroundUpdateToRegister(existingEntry: unknown): unknown {
  *
  * Only the user-scope entry is this installer's (claude-code-plugin-paths.ts
  * isUserScopeRegistration): it replaces that one, where it was, or adds it
- * when there is none. Every other entry of claude-mem@thedotmack, a project's
+ * when there is none. Every other entry of the current plugin id, a project's
  * or a local install Claude Code registered at a version of its own, is kept
  * exactly as read and in its place, so an update, including an unattended
  * one the auto-updater runs, never unregisters it. Any further user-scope
- * entry is dropped, as before: an install has one.
+ * entry is dropped, as before: an install has one. A legacy-id user entry from
+ * the pre-rename claude-mem plugin is migrated away so Claude Code loads only
+ * the renamed plugin; legacy project/local entries stay as Claude Code wrote
+ * them.
  */
 export function registerPlugin(version: string): void {
   const installedPlugins = readJsonSafe<Record<string, any>>(installedPluginsPath(), {});
@@ -264,15 +271,22 @@ export function registerPlugin(version: string): void {
     lastUpdated: now,
   };
 
-  const registered: unknown = installedPlugins.plugins['claude-mem@thedotmack'];
+  const registered: unknown = installedPlugins.plugins[CLAUDE_MEM_PLUGIN_KEY];
   const entriesAsRead: unknown[] = Array.isArray(registered) ? registered : [];
   const userScopeIndex = entriesAsRead.findIndex(isUserScopeRegistration);
-  installedPlugins.plugins['claude-mem@thedotmack'] = userScopeIndex === -1
+  installedPlugins.plugins[CLAUDE_MEM_PLUGIN_KEY] = userScopeIndex === -1
     ? [...entriesAsRead, userScopeEntry]
     : entriesAsRead.flatMap((entry, index) => {
         if (index === userScopeIndex) return [userScopeEntry];
         return isUserScopeRegistration(entry) ? [] : [entry];
       });
+
+  const legacyRegistered: unknown = installedPlugins.plugins[LEGACY_CLAUDE_MEM_PLUGIN_KEY];
+  if (Array.isArray(legacyRegistered)) {
+    const legacyKept = legacyRegistered.filter(entry => !isUserScopeRegistration(entry));
+    if (legacyKept.length > 0) installedPlugins.plugins[LEGACY_CLAUDE_MEM_PLUGIN_KEY] = legacyKept;
+    else delete installedPlugins.plugins[LEGACY_CLAUDE_MEM_PLUGIN_KEY];
+  }
 
   writeJsonFileAtomic(installedPluginsPath(), installedPlugins);
 }
@@ -281,7 +295,8 @@ function enablePluginInClaudeSettings(): void {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
 
   if (!settings.enabledPlugins) settings.enabledPlugins = {};
-  settings.enabledPlugins['claude-mem@thedotmack'] = true;
+  settings.enabledPlugins[CLAUDE_MEM_PLUGIN_KEY] = true;
+  delete settings.enabledPlugins[LEGACY_CLAUDE_MEM_PLUGIN_KEY];
 
   writeJsonFileAtomic(claudeSettingsPath(), settings);
 }

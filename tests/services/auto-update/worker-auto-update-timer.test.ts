@@ -72,7 +72,7 @@ beforeAll(() => {
   mkdirSync(path.dirname(installedPluginsPath()), { recursive: true });
   writeFileSync(installedPluginsPath(), JSON.stringify({
     version: 2,
-    plugins: { 'claude-mem@thedotmack': [{ scope: 'user', installPath: path.join(pluginCacheRootDirectory(), INSTALLED), version: INSTALLED }] },
+    plugins: { 'cmem@thedotmack': [{ scope: 'user', installPath: path.join(pluginCacheRootDirectory(), INSTALLED), version: INSTALLED }] },
   }));
 });
 
