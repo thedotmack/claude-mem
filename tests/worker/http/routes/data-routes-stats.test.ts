@@ -1,4 +1,4 @@
-import { afterAll, describe, it, expect, mock, spyOn } from 'bun:test';
+import { afterAll, afterEach, describe, it, expect, mock, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +26,12 @@ afterAll(() => {
 // consumer needs: the viewer and CLI only read counts, size and uptime.
 describe('handleGetStats — database path is not published', () => {
   const loggerSpies: ReturnType<typeof spyOn>[] = [];
+
+  // Restore even when an assertion fails, so later tests keep a working logger.
+  afterEach(() => {
+    loggerSpies.forEach(spy => spy.mockRestore());
+    loggerSpies.length = 0;
+  });
 
   function callStats(): { statusSpy: ReturnType<typeof mock>; jsonSpy: ReturnType<typeof mock> } {
     loggerSpies.push(
@@ -80,6 +86,5 @@ describe('handleGetStats — database path is not published', () => {
     expect(payload.database.observations).toBe(7);
     expect(payload.database.sessions).toBe(7);
     expect(payload.database.summaries).toBe(7);
-    loggerSpies.forEach(spy => spy.mockRestore());
   });
 });
