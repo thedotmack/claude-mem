@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.4.1-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.10.0-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -143,7 +143,7 @@ npx claude-mem install
 
 The installer finds the agents on your machine and asks which ones to set up. Then just start working: observations stream in from your first prompt, and your second session in a project opens with memory from the first. (Copilot CLI, Goose, Roo Code, Warp, Zed and Amp get memory search only, so their sessions don't add to it.)
 
-The installer sets everything up first, then asks you to sign in to claude-mem in your browser (email magic link, no card required to sign in). Choosing the **claude-mem observer** then starts its **30 Day Free Trial** on a checkout page that asks for a payment method; once it completes, the installer saves your memory key. With the observer, memory runs off-plan, so you get up to 100% more usage from your plan. When the free trial ends, memory automatically falls back to your Anthropic plan unless you subscribe. After sign-in, you pick your memory provider: the claude-mem observer, your own OpenRouter or Gemini key, or your Anthropic plan.
+Keep your memories on this computer, or [try Cloud Sync free for 30 days](https://cmem.ai/cloud-sync) to sync them across devices and see them in your private Work View. Your first trial needs no card. Add one later if you choose to continue at $12/month. Cloud Sync uses your current memory provider.
 
 Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
 
@@ -239,6 +239,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 ### Memory that runs on its own
 
 - 🧠 **The next session starts where the last one left off.** Each session opens with a compact index of past observations, layered so the agent opens full details only when it needs them, and the header can show what each layer costs in tokens.
+- ✨ **Replay your 2026.** In Claude Code, run `/2026` (or `/claude-mem:2026` if the name conflicts) for an autoplay recap and three shareable cards from eligible local memories. No account needed. Cloud Sync is optional.
 - 🔍 **Find anything you worked on.** The mem-search skill searches your project history in three steps (index, timeline, details), so the agent spends tokens only on what it opens.
 - 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses what to share; personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
 - 💻 **Search from Claude Desktop.** Search your memory from Claude Desktop conversations.
@@ -280,6 +281,7 @@ Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every scr
 ### Configuration & Development
 
 - **[Configuration](https://docs.claude-mem.ai/configuration)** - Environment variables & settings
+- **[GBrain export](https://docs.claude-mem.ai/gbrain-export)** - Opt-in: copy each new observation into a [gbrain](https://github.com/garrytan/gbrain) brain you already run
 - **[Development](https://docs.claude-mem.ai/development)** - Building, testing, contributing
 - **[Troubleshooting](https://docs.claude-mem.ai/troubleshooting)** - Common issues & solutions
 

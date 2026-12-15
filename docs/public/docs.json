@@ -124,6 +124,7 @@
           "omo-native-integration",
           "cline",
           "copilot-vscode",
+          "junie",
           "openhands-agent-canvas",
           "devin-integration",
           "zcode-integration",
@@ -141,6 +142,8 @@
           "agrasandhany-integration",
           "notion-export",
           "hindsight-export",
+          "gbrain-export",
+          "gbrain-import",
           "obsidian"
         ]
       },

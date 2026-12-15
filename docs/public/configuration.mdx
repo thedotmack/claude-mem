@@ -375,13 +375,13 @@ Each model bands the request judge's check score on its own lines, set in `reque
 
 ### My Work Refresh Models
 
-The My Work refresh (goals, grouping, review, naming, focus and story steps) runs on one agent: Claude Code, Codex, Gemini, or the API provider you selected (see `CLAUDE_MEM_WORK_VIEW_AGENT` below for which one). The naming step gives each request card a short title, about 5 to 7 words, that says what the task is, written from the request's review, in place of the first sentence of its ask. By default the light steps (grouping, naming, focus) use a small model and the others a stronger one: `haiku`/`sonnet` on Claude Code, `flash-lite`/`flash` on Gemini, and Codex's CLI default for the careful steps. On Claude Code the refresh runs on your Claude subscription, so set a model here to cap it, for example `haiku`. Each setting puts every step of that agent on one model and is read at the start of every refresh.
+The My Work refresh (goals, grouping, review, naming, focus and story steps) runs on one agent: Claude Code, Codex, Gemini, or the API provider you selected (see `CLAUDE_MEM_WORK_VIEW_AGENT` below for which one). You can choose it in **Settings → Advanced → My Work refresh agent**; select Codex to use your Codex login for refreshes without requiring Claude Code. This setting is separate from the AI provider that generates memory observations. The naming step gives each request card a short title, about 5 to 7 words, that says what the task is, written from the request's review, in place of the first sentence of its ask. By default the light steps (grouping, naming, focus) use a small model and the others a stronger one: `haiku`/`sonnet` on Claude Code, `flash-lite`/`flash` on Gemini, and Codex's CLI default for the careful steps. On Claude Code the refresh runs on your Claude subscription, so set a model here to cap it, for example `haiku`. Each setting puts every step of that agent on one model and is read at the start of every refresh.
 
 The goals step updates a saved snapshot from new owner prompts, including a snapshot that contains only rules. When no new prompts need processing, it validates and saves the existing snapshot without a model call for goals. Other refresh steps may still need the selected agent.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `CLAUDE_MEM_WORK_VIEW_AGENT` | empty | Which agent runs the My Work refresh. Empty uses the agent `CLAUDE_MEM_PROVIDER` names (`claude` → Claude Code, `codex` → Codex, `gemini` → Gemini) and only that one, so a failed run never moves to another agent's quota. A provider that is an API endpoint (`openrouter`, `openai-compatible`, `cmem`) uses the first logged-in agent and only that one. Set `api` to run the refresh on the selected API provider; this spends that provider's credit every refresh. Set `claude-code`, `codex` or `gemini` to pick a local agent, `off` to run no agent, or `all` to let a failed run fall through to every other logged-in agent. |
+| `CLAUDE_MEM_WORK_VIEW_AGENT` | empty | Which agent runs the My Work refresh. Empty uses the agent `CLAUDE_MEM_PROVIDER` names (`claude` → Claude Code, `codex` → Codex, `gemini` → Gemini) and only that one, so a failed run never moves to another agent's quota. A provider that is an API endpoint (`openrouter`, `openai-compatible`, `cmem`) uses the first logged-in agent and only that one. Set `api` to run the refresh on the selected API provider; this spends that provider's credit every refresh. Set `claude-code`, `codex` or `gemini` to pick a local agent, `off` to run no agent, or `all` to let a failed run fall through to every other logged-in agent. This setting is also available in Settings as **My Work refresh agent**. |
 | `CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL` | empty | Model for every refresh step on Claude Code. Use an alias such as `haiku` or `sonnet`. Empty keeps the per-step defaults. |
 | `CLAUDE_MEM_WORK_VIEW_CODEX_MODEL` | empty | Model id for every refresh step on Codex. Each step keeps its reasoning effort. Empty keeps the per-step defaults. |
 | `CLAUDE_MEM_WORK_VIEW_GEMINI_MODEL` | empty | Model for every refresh step on Gemini, such as `flash-lite`. Empty keeps the per-step defaults. |
@@ -572,6 +572,16 @@ Optional. Copies each new observation into a Notion database as it is stored. Se
 | `CLAUDE_MEM_NOTION_TOKEN` | — | Notion integration secret. File/env only, masked by `GET /api/settings` |
 | `CLAUDE_MEM_NOTION_DATABASE_ID` | — | Target database id or URL |
 | `CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES` | `true` | Add missing database properties on first run |
+
+### GBrain Export
+
+Optional. Writes each new observation into a [gbrain](https://github.com/garrytan/gbrain) brain as its own page. See [GBrain Export](/gbrain-export) for setup. File/env only.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_GBRAIN_ENABLED` | `false` | Turn the export on |
+| `CLAUDE_MEM_GBRAIN_BIN` | `gbrain` | `gbrain` on `PATH`, or an absolute path to the binary |
+| `CLAUDE_MEM_GBRAIN_SLUG_PREFIX` | `claude-mem` | Slug prefix for exported pages |
 
 ### Near-Duplicate Deduplication
 

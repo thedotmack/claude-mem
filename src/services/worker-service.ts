@@ -38,6 +38,7 @@ import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { getUptimeSeconds } from '../shared/uptime.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { recordObserverInputLosses } from '../shared/observer-loss.js';
+import { loadRememberedModes, rememberedModesFilePath, saveRememberedModes } from './worker/session/remembered-modes-file.js';
 import { readLocalApiToken } from '../shared/hook-settings.js';
 import { readLegacyTvToken, resolveWorkerBindHost, warnOnPlainHttpRemoteTokenHost } from './worker/worker-bind-host.js';
 import { describeObserverAuthMethod } from './worker/observer-auth-method.js';
@@ -487,6 +488,11 @@ export class WorkerService implements WorkerRef {
 
     this.sessionManager.setOnPendingMutate(() => this.broadcastProcessingStatus());
     this.sessionManager.setLossLedgerRecorder(recordObserverInputLosses);
+    const sessionModesFile = rememberedModesFilePath(DATA_DIR);
+    this.sessionManager.setRememberedModesPersistence(
+      loadRememberedModes(sessionModesFile),
+      entries => saveRememberedModes(sessionModesFile, entries),
+    );
 
     this.mcpClient = new Client({
       name: 'worker-search-proxy',

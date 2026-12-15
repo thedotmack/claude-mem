@@ -861,6 +861,8 @@ export const myworkJa: Record<string, string> = {
   '{tool} conversation': '{tool}の会話',
   'Could not read this conversation.': 'この会話を読み取れませんでした。',
   'Your reply was not sent.': '返信を送信できませんでした。',
+  'Your reply may already have been sent. Check the conversation before sending it again.': '返信はすでに送信された可能性があります。再送する前に会話を確認してください。',
+  'Send as a new turn': '新しいターンとして送信',
   'Could not stop this turn.': 'この応答を停止できませんでした。',
   'Could not open this conversation in its app.': 'この会話を対応するアプリで開けませんでした。',
   'Your reply to {conversation}': '{conversation}への返信',

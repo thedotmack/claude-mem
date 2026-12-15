@@ -388,7 +388,7 @@ var init_hook_constants = __esm({
       HOOK_READINESS_WAIT: 1e4,
       // Per-hook wait for an already-starting worker to finish DB/search init
       POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      // Wait for daemon to start after spawn
       READINESS_WAIT: 3e4,
       // Wait for DB + search init after spawn (typically <5s)
       PORT_IN_USE_WAIT: 3e3,
@@ -476,6 +476,15 @@ var init_install_port = __esm({
   }
 });
 
+// src/shared/api-agent-limits.ts
+var DEFAULT_API_AGENT_LIMITS;
+var init_api_agent_limits = __esm({
+  "src/shared/api-agent-limits.ts"() {
+    "use strict";
+    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
+  }
+});
+
 // src/shared/paths.ts
 import { join as join5, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir4 } from "os";
@@ -535,7 +544,6 @@ var init_paths = __esm({
       // boot before it opens the database, and the outcome of the last one.
       pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
       lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
-      chroma: () => join5(DATA_DIR, "chroma"),
       combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
       transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
       transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
@@ -903,15 +911,6 @@ ${err.stack ?? ""}
   }
 });
 
-// src/shared/api-agent-limits.ts
-var DEFAULT_API_AGENT_LIMITS;
-var init_api_agent_limits = __esm({
-  "src/shared/api-agent-limits.ts"() {
-    "use strict";
-    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
-  }
-});
-
 // src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
@@ -983,18 +982,18 @@ var init_openrouter_base_url = __esm({
 });
 
 // src/shared/SettingsDefaultsManager.ts
-import { readFileSync as readFileSync5, existsSync as existsSync7, writeFileSync } from "fs";
-import { basename as basename3, dirname as dirname4, join as join8 } from "path";
-import { homedir as homedir6, hostname } from "os";
+import { readFileSync as readFileSync4, existsSync as existsSync6, writeFileSync } from "fs";
+import { basename as basename3, dirname as dirname4, join as join7 } from "path";
+import { homedir as homedir5, hostname } from "os";
 import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
 function envFileSetsAnthropicBaseUrl(settingsPath) {
-  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join8(dirname4(settingsPath), ".env");
+  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join7(dirname4(settingsPath), ".env");
   try {
-    if (!existsSync7(envFile)) return false;
-    const parsed = parseEnv(stripUtf8Bom(readFileSync5(envFile, "utf-8")));
+    if (!existsSync6(envFile)) return false;
+    const parsed = parseEnv(stripUtf8Bom(readFileSync4(envFile, "utf-8")));
     return Boolean(parsed.ANTHROPIC_BASE_URL);
   } catch {
     return true;
@@ -1017,17 +1016,24 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === "string" ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim() : "";
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
-function raisedDefaultMarkerPath(settingsPath, raised) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
+function migrationMarkerPath(settingsPath, markerTag) {
+  return join7(dirname4(settingsPath), `.${basename3(settingsPath)}.${markerTag}`);
 }
-function markRaisedDefaultDone(settingsPath, raised) {
+function markSettingsMigrationDone(settingsPath, markerTag) {
   try {
-    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), (/* @__PURE__ */ new Date()).toISOString(), {
+    writeFileSync(migrationMarkerPath(settingsPath, markerTag), (/* @__PURE__ */ new Date()).toISOString(), {
       encoding: "utf-8",
       mode: 384
     });
   } catch {
   }
+}
+function warnRemoteChromaUnsupportedOnce(target, warn = console.warn) {
+  if (warnedRemoteChromaTargets.has(target)) return;
+  warnedRemoteChromaTargets.add(target);
+  warn(
+    `[SETTINGS] CLAUDE_MEM_CHROMA_MODE=remote is no longer supported; search by meaning is disabled (${target}). Set CLAUDE_MEM_SEARCH_BY_MEANING=true to use the local in-process index instead.`
+  );
 }
 function migratedCloudSyncHubUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -1043,7 +1049,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1090,7 +1096,10 @@ var init_SettingsDefaultsManager = __esm({
       // memory, like the deadlines.
       { key: "CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS", legacy: "400000", markerTag: "observer-max-conversation-chars-v1", unit: " chars", applyOnlyWhenSaved: false }
     ];
-    raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
+    settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
+    SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
+    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
+    warnedRemoteChromaTargets = /* @__PURE__ */ new Set();
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1271,9 +1280,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
-        CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
+        CLAUDE_MEM_DATA_DIR: join7(homedir5(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
-        CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
         // Empty means auto-detect via 'which claude'
         CLAUDE_MEM_CLAUDE_CONFIG_DIR: "",
@@ -1294,6 +1302,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: "true",
         CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: "false",
         CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: "true",
+        CLAUDE_MEM_BRANCH_SCOPED_MEMORY: "true",
         CLAUDE_MEM_REINFORCE_ALPHA: "0",
         // ACT-R reinforcement weight for SessionStart ranking. 0 = off (the N most recent observations, unchanged); >0 lets re-confirmed older observations climb into the window
         CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: "true",
@@ -1320,7 +1329,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
         CLAUDE_MEM_TRANSCRIPTS_ENABLED: "true",
-        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join8(homedir6(), ".claude-mem", "transcript-watch.json"),
+        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join7(homedir5(), ".claude-mem", "transcript-watch.json"),
         CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: "false",
         // Codex subagent rollouts through the transcript watch: each one's tool
         // calls are new observer spend (the gateway allowance, or the user's own
@@ -1384,44 +1393,6 @@ var init_SettingsDefaultsManager = __esm({
         // #2289 — $TIER:fast resolves here (portable alias)
         CLAUDE_MEM_TIER_SMART_MODEL: "sonnet",
         // #2289 — $TIER:smart resolves here (portable alias)
-        CLAUDE_MEM_CHROMA_ENABLED: "true",
-        // Set to 'false' to disable Chroma and use SQLite-only search
-        CLAUDE_MEM_CHROMA_MODE: "local",
-        // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
-        CLAUDE_MEM_CHROMA_HOST: "127.0.0.1",
-        CLAUDE_MEM_CHROMA_PORT: "8000",
-        CLAUDE_MEM_CHROMA_SSL: "false",
-        CLAUDE_MEM_CHROMA_API_KEY: "",
-        CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
-        CLAUDE_MEM_CHROMA_DATABASE: "default_database",
-        CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
-        CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS: "20000",
-        // Callers wait 30s for a search, so the budget stays in 5000-25000
-        CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
-        // Chroma embedding/index writes can exceed the MCP SDK's 60s default
-        CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
-        // Bound burst imports without changing normal live indexing
-        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: "1",
-        // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
-        CLAUDE_MEM_CHROMA_PROCESS_NICE: "10",
-        // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
-        CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
-        // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
-        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
-        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
-        // Embedding function used when creating the Chroma collection. 'default' is
-        // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
-        // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
-        // API-backed, need the vendor's API key in the environment, and send your
-        // memory text to that vendor. Any other value is rejected. Applies to new
-        // collections only — changing it requires re-indexing.
-        CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
-        // How observation facts enter the vector index. 'separate' keeps the
-        // historical one-document-per-fact shape; 'joined' embeds one document for
-        // all of a row's facts; 'off' leaves them out and indexes the narrative and
-        // other fields. Changing it rebuilds the collection from SQLite once, at
-        // the next worker start, so the old documents go away (#6818).
-        CLAUDE_MEM_CHROMA_FACT_MODE: "separate",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1432,24 +1403,26 @@ var init_SettingsDefaultsManager = __esm({
         // current model (search by meaning just turned on, or the model changed)
         // embeds them in the background, which can take hours on a large store.
         // That start caps the embedder at this many CPU threads until the next
-        // restart: empty is half the machine's threads, 0 is every thread. This
-        // applies to the hosted server only: local Chroma uses
-        // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
-        // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
+        // restart: empty is half the machine's threads, 0 is every thread.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
         // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
+        // their vector widths. 'all-MiniLM-L6-v2' is the English default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
+        CLAUDE_MEM_EMBEDDING_PROCESS_NICE: "10",
+        // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
+        CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: "1",
+        // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
+        CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
+        // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
-        CLAUDE_MEM_CHROMA_UVX_PATH: "",
-        // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
+        CLAUDE_MEM_SEARCH_BY_MEANING: "true",
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1477,6 +1450,10 @@ var init_SettingsDefaultsManager = __esm({
         // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
         CLAUDE_MEM_FIELD_CONDENSE_ENABLED: "true",
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
+        CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: "true",
+        // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+        CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: "true",
+        // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
         // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: "",
@@ -1516,7 +1493,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_PRO_FALLBACK_ACTION: "",
         // The gateway's "what to do" for that rejection
         CLAUDE_MEM_PRO_FALLBACK_URL: "",
-        // The gateway's link for that rejection ('' = the cmem.ai/pro renewal link)
+        // The gateway's link for that rejection ('' = the cmem.ai/account renewal link)
         CLAUDE_MEM_PRO_MEMORY_KEY: "",
         // One-shot browser-pairing memory key, staged until provider selection (settings.json is chmod 0600 by the installer)
         CLAUDE_MEM_PRO_MEMORY_BASE_URL: "",
@@ -1605,6 +1582,12 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_HINDSIGHT_URL: "http://localhost:8888",
         CLAUDE_MEM_HINDSIGHT_API_KEY: "",
         CLAUDE_MEM_HINDSIGHT_BANK_ID: "claude-mem",
+        // Optional gbrain export: each new observation is written as a page in the
+        // gbrain brain the local `gbrain` command already uses. Off by default.
+        // File/env only (not in the viewer schema, so POST /api/settings ignores them).
+        CLAUDE_MEM_GBRAIN_ENABLED: "false",
+        CLAUDE_MEM_GBRAIN_BIN: "gbrain",
+        CLAUDE_MEM_GBRAIN_SLUG_PREFIX: "claude-mem",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -1711,12 +1694,12 @@ var init_SettingsDefaultsManager = __esm({
       static normalizeWorkerHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
-      static finalizeSettings(settings2, applyEnvOverrides) {
-        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2) : settings2;
+      static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
+        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
-          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join8(expandHome(dataDir), "transcript-watch.json");
+          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join7(expandHome(dataDir), "transcript-watch.json");
         }
         return result;
       }
@@ -1724,32 +1707,57 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
-      static applyEnvOverrides(settings2) {
+      static environmentOverride(key, warn = console.warn) {
+        if (process.env[key] !== void 0) return process.env[key];
+        if (key === "CLAUDE_MEM_EMBEDDING_PROCESS_NICE") return process.env.CLAUDE_MEM_CHROMA_PROCESS_NICE;
+        if (key === "CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO") return process.env.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO;
+        if (key === "CLAUDE_MEM_EMBEDDING_MAX_THREADS") {
+          const legacyThreads = process.env.CLAUDE_MEM_CHROMA_MAX_THREADS?.trim();
+          return legacyThreads && legacyThreads !== "0" ? legacyThreads : void 0;
+        }
+        if (key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return void 0;
+        if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === "true") return "false";
+        if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === "remote") {
+          warnRemoteChromaUnsupportedOnce("env", warn);
+          return "false";
+        }
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
+      }
+      /** Test seam to clear once-per-target remote Chroma warnings between isolated tests. */
+      static resetRemoteChromaWarningsForTest() {
+        warnedRemoteChromaTargets.clear();
+      }
+      static applyEnvOverrides(settings2, warn = console.warn) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          if (process.env[key] !== void 0) {
-            result[key] = process.env[key];
-          }
+          const override = this.environmentOverride(key, warn);
+          if (override !== void 0) result[key] = override;
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides, warn);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          if (!existsSync7(settingsPath)) {
+          if (!existsSync6(settingsPath)) {
             if (!options.readOnly) {
               try {
-                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
-                for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
+                const seeded = { ...defaults };
+                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
+                for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return this.finalizeSettings(defaults, applyEnvOverrides);
+            return finalize2(defaults);
           }
-          const settingsData = readFileSync5(settingsPath, "utf-8");
+          const settingsData = readFileSync4(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
           let flatSettings = settingsTarget(settings2);
           const hasNestedEnv = flatSettings !== settings2;
@@ -1848,9 +1856,9 @@ var init_SettingsDefaultsManager = __esm({
             }
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-            if (existsSync7(raisedDefaultMarkerPath(settingsPath, raised))) continue;
+            if (existsSync6(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
-              if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
+              if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
             }
             if (options.readOnly && raised.applyOnlyWhenSaved) continue;
@@ -1866,7 +1874,7 @@ var init_SettingsDefaultsManager = __esm({
                   hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
                   { mode: 384 }
                 );
-                markRaisedDefaultDone(settingsPath, raised);
+                markSettingsMigrationDone(settingsPath, raised.markerTag);
                 warn(
                   `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
                   settingsPath
@@ -1874,8 +1882,8 @@ var init_SettingsDefaultsManager = __esm({
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
                 const reported = `${raised.key}\0${settingsPath}`;
-                if (!raisedDefaultFailuresReported.has(reported)) {
-                  raisedDefaultFailuresReported.add(reported);
+                if (!settingsMigrationFailuresReported.has(reported)) {
+                  settingsMigrationFailuresReported.add(reported);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -1885,17 +1893,104 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
+          const persistedDisableVector = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_DISABLE_VECTOR_SEARCH);
+          const persistedChromaMode = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MODE);
+          const legacyDisabledVector = typeof persistedDisableVector === "string" && persistedDisableVector.trim().toLowerCase() === "true";
+          const legacyRemoteChroma = typeof persistedChromaMode === "string" && persistedChromaMode.trim().toLowerCase() === "remote";
+          const legacyChromaDisabled = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false";
+          const explicitMeaningSetting = flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0;
+          if (!explicitMeaningSetting && legacyRemoteChroma) {
+            warnRemoteChromaUnsupportedOnce(settingsPath, warn);
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_PROCESS_NICE === void 0 && flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_PROCESS_NICE: flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE };
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO === void 0 && flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
+          }
+          const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
+          const legacyMaxThreads = typeof persistedMaxThreads === "number" && Number.isFinite(persistedMaxThreads) ? String(persistedMaxThreads) : typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
+          }
+          if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+            if (!options.readOnly && !existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+              try {
+                writeJsonFileAtomic(
+                  settingsPath,
+                  hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                  { mode: 384 }
+                );
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+              } catch (error62) {
+                warn(
+                  "[SETTINGS] Failed to save the keyword-only search setting:",
+                  settingsPath,
+                  error62 instanceof Error ? error62.message : String(error62)
+                );
+              }
+            }
+          } else if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+            if (!explicitMeaningSetting && legacyChromaDisabled) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(
+                    settingsPath,
+                    hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                    { mode: 384 }
+                  );
+                  markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                } catch (error62) {
+                  warn(
+                    "[SETTINGS] Failed to save the keyword-only search setting:",
+                    settingsPath,
+                    error62 instanceof Error ? error62.message : String(error62)
+                  );
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            }
+          }
+          if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
+            if (hasCutoff) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
+                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
+                } catch (error62) {
+                  const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
+                  if (!settingsMigrationFailuresReported.has(reported)) {
+                    settingsMigrationFailuresReported.add(reported);
+                    warn(
+                      "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
+                      settingsPath,
+                      error62 instanceof Error ? error62.message : String(error62)
+                    );
+                  }
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+            }
+          }
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return this.finalizeSettings(result, applyEnvOverrides);
+          return finalize2(result);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return this.finalizeSettings(defaults, applyEnvOverrides);
+          return finalize2(defaults);
         }
       }
     };
@@ -1950,30 +2045,39 @@ function redactSensitive(input2, config2) {
     });
     return { redacted: OVERSIZE_MARKER, counts: { oversize: 1 }, oversize: true };
   }
-  const disabled = new Set(config2.disabledBuiltinPatterns ?? []);
+  const disabled = config2.disabledBuiltinPatterns && config2.disabledBuiltinPatterns.length > 0 ? new Set(config2.disabledBuiltinPatterns) : null;
   const counts = {};
   let working = input2;
-  const compiledCustom = [];
-  for (const cp of config2.customPatterns ?? []) {
-    if (!cp.name || cp.name.length === 0) {
-      warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
-      continue;
+  const applyPatterns = (patterns) => {
+    for (let i = 0; i < patterns.length; i++) {
+      const pattern = patterns[i];
+      if (disabled?.has(pattern.name)) continue;
+      if (pattern.prefilter && !pattern.prefilter(working)) continue;
+      pattern.regex.lastIndex = 0;
+      working = working.replace(pattern.regex, () => {
+        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
+        return `<redacted type='${pattern.name}'/>`;
+      });
     }
-    const regex = compileCustomPattern(cp.name, cp.regex);
-    if (regex) compiledCustom.push({ name: cp.name, regex });
+  };
+  if (config2.customPatterns && config2.customPatterns.length > 0) {
+    for (const cp of config2.customPatterns) {
+      if (!cp.name || cp.name.length === 0) {
+        warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
+        continue;
+      }
+      const regex = compileCustomPattern(cp.name, cp.regex);
+      if (!regex || disabled?.has(cp.name)) continue;
+      regex.lastIndex = 0;
+      working = working.replace(regex, () => {
+        counts[cp.name] = (counts[cp.name] ?? 0) + 1;
+        return `<redacted type='${cp.name}'/>`;
+      });
+    }
   }
-  const allPatterns = [
-    ...compiledCustom,
-    ...BUILTIN_REDACTION_PATTERNS,
-    ...config2.genericEnabled ? GENERIC_REDACTION_PATTERNS : []
-  ];
-  for (const pattern of allPatterns) {
-    if (disabled.has(pattern.name)) continue;
-    pattern.regex.lastIndex = 0;
-    working = working.replace(pattern.regex, () => {
-      counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
-      return `<redacted type='${pattern.name}'/>`;
-    });
+  applyPatterns(BUILTIN_COMPILED_PATTERNS);
+  if (config2.genericEnabled) {
+    applyPatterns(GENERIC_COMPILED_PATTERNS);
   }
   if (config2.logMatches && Object.keys(counts).length > 0) {
     logger.debug("REDACT", "patterns matched", void 0, { counts });
@@ -2111,7 +2215,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, PREFILTER_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2138,6 +2242,65 @@ var init_redaction = __esm({
     ].join("|"), "gi");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+    PREFILTER_COOKIE = /cookie/i;
+    PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
+    PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
+    PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+    PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
+    PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
+    PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
+    PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
+    PREFILTER_AUTHORIZATION = /authorization/i;
+    PREFILTER_BEARER = /bearer/i;
+    PREFILTER_BASIC = /basic/i;
+    REDACTION_PREFILTERS = {
+      cookie_header: (t) => PREFILTER_COOKIE.test(t),
+      url_credentials: (t) => t.includes("://") && t.includes("@"),
+      aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
+      aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+      aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+      github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
+      openai_key: (t) => t.includes("sk-"),
+      anthropic_key: (t) => t.includes("sk-ant-"),
+      slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      jwt: (t) => t.includes("eyJ"),
+      private_key_pem: (t) => t.includes("PRIVATE KEY"),
+      stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
+      google_api_key: (t) => t.includes("AIza"),
+      google_oauth_token: (t) => t.includes("ya29."),
+      gitlab_token: (t) => t.includes("glpat-") || t.includes("gldt-") || t.includes("glrt-"),
+      huggingface_token: (t) => t.includes("hf_"),
+      npm_token: (t) => t.includes("npm_"),
+      docker_pat: (t) => t.includes("dckr_pat_"),
+      linear_key: (t) => t.includes("lin_api_"),
+      notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
+      sendgrid_key: (t) => t.includes("SG."),
+      digitalocean_token: (t) => t.includes("_v1_"),
+      shopify_token: (t) => t.includes("shp") && t.includes("_"),
+      pypi_token: (t) => t.includes("pypi-AgE"),
+      databricks_token: (t) => t.includes("dapi"),
+      vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
+      nvidia_nim_key: (t) => t.includes("nvapi-"),
+      runcrate_key: (t) => t.includes("rc_live_"),
+      groq_key: (t) => t.includes("gsk_"),
+      xai_key: (t) => t.includes("xai-"),
+      perplexity_key: (t) => t.includes("pplx-"),
+      supabase_token: (t) => t.includes("sbp_"),
+      sentry_token: (t) => t.includes("sntry"),
+      grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
+      postman_key: (t) => t.includes("PMAK-"),
+      pulumi_token: (t) => t.includes("pul-"),
+      doppler_token: (t) => t.includes("dp.pt."),
+      heroku_key: (t) => t.includes("HRKU-AA"),
+      atlassian_token: (t) => t.includes("ATATT3"),
+      slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+      discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
+      claude_mem_key: (t) => t.includes("cmem_") || t.includes("cm_pro_"),
+      generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
+      generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
+      bearer_token: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BEARER.test(t),
+      basic_auth: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BASIC.test(t)
+    };
     BUILTIN_REDACTION_PATTERNS = [
       // A `Cookie`/`Set-Cookie` header value is a session credential whatever the
       // cookie is named (`Cookie: sessionid=...`, `set-cookie: sid=...`), as printed
@@ -2313,6 +2476,14 @@ var init_redaction = __esm({
       // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
       { name: "basic_auth", regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) }
     ];
+    BUILTIN_COMPILED_PATTERNS = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
+      ...pattern,
+      prefilter: REDACTION_PREFILTERS[pattern.name]
+    }));
+    GENERIC_COMPILED_PATTERNS = GENERIC_REDACTION_PATTERNS.map((pattern) => ({
+      ...pattern,
+      prefilter: REDACTION_PREFILTERS[pattern.name]
+    }));
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERSIZE_MARKER = "<redacted type='oversize'/>";
     customPatternCache = /* @__PURE__ */ new Map();
@@ -2625,17 +2796,17 @@ function parse(value) {
   }
 }
 function urlsIn(value, found = []) {
-  const pending = [value];
+  const pending2 = [value];
   const visited = /* @__PURE__ */ new WeakSet();
-  while (pending.length) {
-    const item = pending.pop();
+  while (pending2.length) {
+    const item = pending2.pop();
     if (typeof item === "string") {
       const url3 = safeWebUrl(item);
       if (url3) found.push(url3);
     } else if (item && typeof item === "object" && !visited.has(item)) {
       visited.add(item);
       const children = Array.isArray(item) ? item : Object.entries(item).filter(([key, child]) => /url$/i.test(key) || typeof child === "object").map(([, child]) => child);
-      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+      for (let index = children.length - 1; index >= 0; index--) pending2.push(children[index]);
     }
   }
   return found;
@@ -3147,6 +3318,13 @@ var init_work_product = __esm({
   }
 });
 
+// src/shared/project-path.ts
+var init_project_path = __esm({
+  "src/shared/project-path.ts"() {
+    "use strict";
+  }
+});
+
 // src/shared/git-probe-timeout.ts
 var GIT_PROBE_TIMEOUT_MS;
 var init_git_probe_timeout = __esm({
@@ -3244,22 +3422,48 @@ var init_worktree = __esm({
 });
 
 // src/utils/project-filter.ts
-import { basename as basename5 } from "path";
+import { realpathSync as realpathSync2 } from "fs";
+import { basename as basename5, isAbsolute as isAbsolute2 } from "path";
+function expandPattern(pattern) {
+  return expandHome(pattern.replace(/\\/g, "/")).replace(/\\/g, "/");
+}
+function realpathOrSelf(path4) {
+  try {
+    return realpathSync2(path4).replace(/\\/g, "/");
+  } catch {
+    return path4;
+  }
+}
+function resolvePatternSymlinks(pattern) {
+  const wildcardIndex = pattern.search(/[*?]/);
+  const prefixEnd = wildcardIndex === -1 ? pattern.length : Math.max(0, pattern.lastIndexOf("/", wildcardIndex));
+  const prefix = pattern.slice(0, prefixEnd);
+  if (!isAbsolute2(prefix)) return pattern;
+  const resolvedPrefix = realpathOrSelf(prefix);
+  return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
+}
 function globToRegex(pattern) {
-  let expanded = expandHome(pattern.replace(/\\/g, "/"));
-  expanded = expanded.replace(/\\/g, "/");
+  const expanded = expandPattern(pattern);
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
   return new RegExp(`^${regex}$`, "su");
 }
-function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
-  const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
+function matchesPattern(pattern, normalizedPath, pathBasename) {
   const regex = globToRegex(pattern);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, "/").endsWith("/**")) {
     return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ""));
   }
   return false;
+}
+function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
+  const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
+  if (matchesPattern(pattern, normalizedPath, pathBasename)) return true;
+  const expandedPattern = expandPattern(pattern);
+  const symlinkPattern = resolvePatternSymlinks(expandedPattern);
+  const symlinkPath = isAbsolute2(normalizedPath) ? realpathOrSelf(normalizedPath) : normalizedPath;
+  if (symlinkPattern === expandedPattern && symlinkPath === normalizedPath) return false;
+  return matchesPattern(symlinkPattern, symlinkPath, basename5(symlinkPath));
 }
 function matchesAnyGlob(folderPath, patterns) {
   if (!patterns.length) return false;
@@ -3288,7 +3492,7 @@ var init_project_filter = __esm({
 });
 
 // src/utils/project-environments.ts
-import { realpathSync as realpathSync2 } from "fs";
+import { realpathSync as realpathSync3 } from "fs";
 function parseProjectEnvironments(raw) {
   let value = raw;
   if (typeof value === "string") {
@@ -3328,16 +3532,16 @@ function parseProjectEnvironments(raw) {
   }
   return environments;
 }
-function realpathOrSelf(dir) {
+function realpathOrSelf2(dir) {
   try {
-    return realpathSync2(dir);
+    return realpathSync3(dir);
   } catch {
     return dir;
   }
 }
 function matchProjectEnvironment(dir, environments) {
   if (environments.length === 0) return null;
-  const candidates = [.../* @__PURE__ */ new Set([dir, realpathOrSelf(dir)])].flatMap((candidate) => [candidate, `${candidate.replace(/[\\/]+$/, "")}/`]);
+  const candidates = [.../* @__PURE__ */ new Set([dir, realpathOrSelf2(dir)])].flatMap((candidate) => [candidate, `${candidate.replace(/[\\/]+$/, "")}/`]);
   for (const environment of environments) {
     if (candidates.some((candidate) => matchesAnyGlob(candidate, environment.patterns))) {
       return environment;
@@ -3355,7 +3559,7 @@ var init_project_environments = __esm({
 
 // src/utils/project-name.ts
 import path2 from "path";
-import { existsSync as existsSync10, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
+import { existsSync as existsSync10, realpathSync as realpathSync4, statSync as statSync5 } from "fs";
 import { homedir as homedir7, tmpdir } from "os";
 import { execFileSync } from "child_process";
 function projectGit(dir, args) {
@@ -3391,9 +3595,9 @@ function findGitRepoRoot(dir) {
     return null;
   }
 }
-function realpathOrSelf2(dir) {
+function realpathOrSelf3(dir) {
   try {
-    return realpathSync3(dir);
+    return realpathSync4(dir);
   } catch {
     return dir;
   }
@@ -3405,13 +3609,13 @@ function isWithin(child, parent) {
 function markerWalkStops() {
   return [homedir7(), tmpdir(), CLAUDE_CONFIG_DIR].flatMap((dir) => {
     const resolved = path2.resolve(dir);
-    return [resolved, realpathOrSelf2(resolved)];
+    return [resolved, realpathOrSelf3(resolved)];
   });
 }
 function findMarkerProjectRoot(dir) {
   const stops = markerWalkStops();
   let current = path2.resolve(dir);
-  const configDirs = [path2.resolve(CLAUDE_CONFIG_DIR), realpathOrSelf2(path2.resolve(CLAUDE_CONFIG_DIR))];
+  const configDirs = [path2.resolve(CLAUDE_CONFIG_DIR), realpathOrSelf3(path2.resolve(CLAUDE_CONFIG_DIR))];
   if (configDirs.some((configDir) => isWithin(current, configDir))) {
     return null;
   }
@@ -3611,6 +3815,7 @@ var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitT
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
+    init_project_path();
     init_expand_home();
     init_git_probe_timeout();
     init_paths();
@@ -3633,7 +3838,7 @@ var init_project_name = __esm({
 });
 
 // src/services/work-view/session-project.mjs
-import { existsSync as existsSync11, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
 import { homedir as homedir8, tmpdir as tmpdir2 } from "node:os";
 import { basename as basename6, dirname as dirname5, join as join9, resolve as resolve3, sep as sep2 } from "node:path";
 function projectRoot(project, gitRemoteNames = useGitRemoteProjectNames()) {
@@ -3775,20 +3980,20 @@ function withDerivedProjects(database, sessions) {
   if (!derived2.size) return sessions;
   return sessions.map((session) => derived2.has(session.id) ? { ...session, project: derived2.get(session.id), storedProject: session.project } : session);
 }
-var NO_PROJECT, realpathOrSelf3, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCache, TOOL_SAMPLE;
+var NO_PROJECT, realpathOrSelf4, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCache, TOOL_SAMPLE;
 var init_session_project = __esm({
   "src/services/work-view/session-project.mjs"() {
     "use strict";
     init_project_name();
     NO_PROJECT = "";
-    realpathOrSelf3 = (path4) => {
+    realpathOrSelf4 = (path4) => {
       try {
-        return realpathSync4(path4);
+        return realpathSync5(path4);
       } catch {
         return path4;
       }
     };
-    TEMP_FOLDERS = [.../* @__PURE__ */ new Set([resolve3(tmpdir2()), realpathOrSelf3(resolve3(tmpdir2())), "/tmp", "/private/tmp"])];
+    TEMP_FOLDERS = [.../* @__PURE__ */ new Set([resolve3(tmpdir2()), realpathOrSelf4(resolve3(tmpdir2())), "/tmp", "/private/tmp"])];
     HOME = homedir8();
     TEMP_PROJECT_NAMES = new Set(TEMP_FOLDERS.map((folder) => basename6(folder)).filter((name) => name && name !== "tmp"));
     CODEX_SCRATCH = /[/\\]Documents[/\\]Codex[/\\]\d{4}-\d{2}-\d{2}(?:[/\\]|$)/;
@@ -5440,15 +5645,12 @@ var init_EnvManager = __esm({
   }
 });
 
-// src/shared/pro-promo.ts
-var PRO_TRIAL_MAX_DAYS, PRO_TRIAL_LABEL, PLAN_USAGE_GAIN_PERCENT, PRO_TRIAL_PITCH;
-var init_pro_promo = __esm({
-  "src/shared/pro-promo.ts"() {
+// src/shared/setup-funnel.ts
+var INTENT_MAX_UPLOAD_BYTES;
+var init_setup_funnel = __esm({
+  "src/shared/setup-funnel.ts"() {
     "use strict";
-    PRO_TRIAL_MAX_DAYS = 30;
-    PRO_TRIAL_LABEL = `${PRO_TRIAL_MAX_DAYS} Day Free Trial`;
-    PLAN_USAGE_GAIN_PERCENT = 100;
-    PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL} \u2014 memory runs off-plan. Get up to ${PLAN_USAGE_GAIN_PERCENT}% more usage from your plan`;
+    INTENT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
   }
 });
 
@@ -5491,7 +5693,7 @@ var init_cmem_gateway = __esm({
     init_SettingsDefaultsManager();
     init_settings_document();
     init_hook_io();
-    init_pro_promo();
+    init_setup_funnel();
     init_relayed_text();
   }
 });
@@ -5560,7 +5762,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.4.1";
+  if (true) return "17.10.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -6127,9 +6329,30 @@ function writeJsonAtomic(path4, value, { readHash } = {}) {
   if (finish) finish();
   else writeJsonFileAtomic(path4, value, { mode: 384 });
 }
+function conversationsByGroup(conversations) {
+  const byGroup = /* @__PURE__ */ new Map();
+  for (const [key, groupId] of Object.entries(conversations)) {
+    let keys = byGroup.get(groupId);
+    if (!keys) {
+      keys = [];
+      byGroup.set(groupId, keys);
+    }
+    keys.push(key);
+  }
+  return byGroup;
+}
 function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = /* @__PURE__ */ new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError("Decisions need a groups array.");
   const next = structuredClone(stored ?? emptyGroups());
+  const membersByGroup = /* @__PURE__ */ new Map();
+  for (const [key, groupId] of Object.entries(next.conversations)) {
+    let groupMembers = membersByGroup.get(groupId);
+    if (!groupMembers) {
+      groupMembers = /* @__PURE__ */ new Set();
+      membersByGroup.set(groupId, groupMembers);
+    }
+    groupMembers.add(key);
+  }
   for (const [index, decision] of decisions.groups.entries()) {
     const label = `groups[${index}]`;
     if (typeof decision.title !== "string" || !decision.title.trim() || decision.title.length > 120) throw new TypeError(`${label}.title must be 1\u2013120 characters.`);
@@ -6153,7 +6376,10 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const id = groupIdFor(decision.conversations[0]);
     if (decision.projectRoot != null && (typeof decision.projectRoot !== "string" || !decision.projectRoot.trim())) throw new TypeError(`${label}.projectRoot must be a non-empty string when given.`);
     const explicitRoot = decision.projectRoot ?? (next.groups[id]?.rootNamed ? next.groups[id].projectRoot : null);
-    const allMembers = [.../* @__PURE__ */ new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId]) => groupId === id && !decision.conversations.includes(key)).map(([key]) => key)])];
+    const existingMembers = membersByGroup.get(id);
+    const memberSet = new Set(decision.conversations);
+    if (existingMembers) for (const key of existingMembers) memberSet.add(key);
+    const allMembers = [...memberSet];
     const storedRoot = upgradedGroupRoot(
       next.groups[id]?.projectRoot,
       getProjectRoot(projectOf.get(next.groups[id]?.anchor)),
@@ -6163,17 +6389,24 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const roots = /* @__PURE__ */ new Map();
     for (const key of allMembers) {
       const root = getProjectRoot(projectOf.get(key));
-      if (root == null || rootWasUnknown && root === NO_PROJECT && !decision.conversations.includes(key)) continue;
+      if (root == null || rootWasUnknown && root === NO_PROJECT && !members3.has(key)) continue;
       roots.set(root, [...roots.get(root) ?? [], key]);
     }
     if (typeof storedRoot === "string" && !rootWasUnknown && !roots.has(storedRoot)) roots.set(storedRoot, []);
     if (explicitRoot == null && roots.size > 1) throw new TypeError(`${label} joins conversations from different projects (${[...roots.keys()].map((root) => root || "no project").join(", ")}); a request stays inside one project root.`);
     const projectRootOfGroup = explicitRoot != null ? explicitRoot.trim() : roots.size ? [...roots.keys()][0] : storedRoot ?? null;
+    let groupMembers = existingMembers;
+    if (!groupMembers) {
+      groupMembers = /* @__PURE__ */ new Set();
+      membersByGroup.set(id, groupMembers);
+    }
     for (const key of decision.conversations) {
+      const prevId = next.conversations[key];
+      if (prevId && prevId !== id) membersByGroup.get(prevId)?.delete(key);
       next.conversations[key] = id;
+      groupMembers.add(key);
       if (next.ignored) delete next.ignored[key];
     }
-    const memberSet = new Set(allMembers);
     const keptLinks = (next.groups[id]?.links ?? []).filter((link) => link.conversations.every((key) => memberSet.has(key)));
     const known = new Set(keptLinks.map((link) => JSON.stringify(link)));
     const mergedLinks = [...keptLinks, ...links.filter((link) => !known.has(JSON.stringify(link)))];
@@ -6487,6 +6720,35 @@ function checkedPreferences(preferences, saved, refused, check2) {
   }
   return kept;
 }
+function buildLiteralPrefilterRegex(patterns) {
+  const unique = [...new Set(patterns.filter(Boolean))];
+  if (!unique.length) return null;
+  const root = /* @__PURE__ */ new Map();
+  for (const pattern of unique) {
+    let node2 = root;
+    for (const ch of pattern) {
+      if (node2.end) break;
+      let child = node2.get(ch);
+      if (!child) {
+        child = /* @__PURE__ */ new Map();
+        node2.set(ch, child);
+      }
+      node2 = child;
+    }
+    node2.end = true;
+    node2.clear();
+  }
+  const escapeChar = (ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const compile2 = (node2) => {
+    const branches = [];
+    for (const [ch, child] of node2) {
+      const escaped = escapeChar(ch);
+      branches.push(child.size === 0 ? escaped : escaped + compile2(child));
+    }
+    return branches.length === 1 ? branches[0] : `(?:${branches.join("|")})`;
+  };
+  return new RegExp(compile2(root));
+}
 function quotedTime(at) {
   const from = Date.parse(at ?? "");
   if (!Number.isFinite(from)) return null;
@@ -6516,15 +6778,34 @@ function groundStoryPreferences(preferences, ledger, open2, refused) {
       const keys = new Set([...checks.values()].flatMap((check2) => check2.said.map((said) => said.key)).filter((key) => !projects.has(key)));
       if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
     };
+    const quoteChecks = [];
+    const exactTimeChecks = [];
+    const prefilterKeys = [];
+    for (const check2 of checks.values()) {
+      if (check2.pieces.length) {
+        quoteChecks.push(check2);
+        let longest = check2.pieces[0];
+        for (let i = 1; i < check2.pieces.length; i++) if (check2.pieces[i].length > longest.length) longest = check2.pieces[i];
+        prefilterKeys.push(longest);
+      }
+      if (check2.time?.exact) exactTimeChecks.push(check2);
+    }
+    const quotePrefilter = buildLiteralPrefilterRegex(prefilterKeys);
     const seen = /* @__PURE__ */ new Set();
     const read = (session, prompts) => {
+      const sessionKey = conversationKey(session);
       for (const prompt of prompts) {
         if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
         seen.add(prompt.id);
-        const at = prompt.created_at_epoch, words2 = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? "");
-        for (const check2 of checks.values()) {
-          if (words2 && check2.pieces.length && check2.pieces.every((piece) => words2.includes(piece))) check2.said.push({ at, key: conversationKey(session) });
-          if (check2.time?.exact && at >= check2.time.from && at < check2.time.to) check2.timeRead = true;
+        const at = prompt.created_at_epoch;
+        for (const check2 of exactTimeChecks) {
+          if (at >= check2.time.from && at < check2.time.to) check2.timeRead = true;
+        }
+        if (!quotePrefilter) continue;
+        const words2 = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? "");
+        if (!words2 || !quotePrefilter.test(words2)) continue;
+        for (const check2 of quoteChecks) {
+          if (check2.pieces.every((piece) => words2.includes(piece))) check2.said.push({ at, key: sessionKey });
         }
       }
     };
@@ -6684,9 +6965,10 @@ function readLedger(dir = LEDGER_DIR) {
     readHashes
   };
 }
-function groupDetails(groupId, ledger, candidatesByKey) {
+function groupDetails(groupId, ledger, candidatesByKey, membersByGroup = null) {
   const group = ledger.groups.groups[groupId];
-  const conversations = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
+  const memberKeys = membersByGroup ? membersByGroup.get(groupId) ?? [] : Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => key);
+  const conversations = memberKeys.map((key) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
   const loaded = conversations.filter((conversation2) => !conversation2.outsideWindow);
   return {
     groupId,
@@ -6705,7 +6987,8 @@ function pendingReviews(ledger, database, sinceEpoch) {
   const candidates = new Map(readCandidates(database, { sinceEpoch, excludedPromptIds: ledger.agentWrittenPromptIds }).map((candidate) => [candidate.conversationKey, candidate]));
   const ungrouped = [...candidates.keys()].filter((key) => !ledger.groups.conversations[key] && !ledger.groups.ignored?.[key]).length;
   const ids = [...new Set([...candidates.keys()].map((key) => ledger.groups.conversations[key]).filter(Boolean))];
-  const due = ids.map((id) => groupDetails(id, ledger, candidates)).filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation2) => conversation2.conversationKey), group.lastActivityEpoch)).sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
+  const membersByGroup = conversationsByGroup(ledger.groups.conversations);
+  const due = ids.map((id) => groupDetails(id, ledger, candidates, membersByGroup)).filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation2) => conversation2.conversationKey), group.lastActivityEpoch)).sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
   return { due, ungrouped };
 }
 function openingAsks(database, ledger, conversationKeys) {
@@ -7097,8 +7380,9 @@ function groupingInput(ledger, database, { sinceEpoch, limit = GROUPING_BATCH, s
   const mayBeUpgraded = (group) => root.includes("/") && rootIsStored(group) && root.startsWith(`${group.projectRoot}/`);
   const anchorProjects = readConversationProjects(database, Object.values(ledger.groups.groups).filter((group) => !rootIsStored(group) || mayBeUpgraded(group)).map((group) => group.anchor));
   const groupRoot = (group) => rootIsStored(group) ? upgradedGroupRoot(group.projectRoot, projectRoot(anchorProjects.get(group.anchor))) : projectRoot(anchorProjects.get(group.anchor)) ?? group.projectRoot ?? null;
+  const membersByGroup = conversationsByGroup(ledger.groups.conversations);
   const openRequests = Object.entries(ledger.groups.groups).filter(([groupId, group]) => groupRoot(group) === root && !CLOSED_STATES.has(ledger.progress[groupId]?.state)).map(([groupId, group]) => {
-    const members3 = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => byKey.get(key)).filter(Boolean);
+    const members3 = (membersByGroup.get(groupId) ?? []).map((key) => byKey.get(key)).filter(Boolean);
     const asks = members3.flatMap((member) => member.asks).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.promptId - a.promptId);
     return {
       groupId,
@@ -7343,7 +7627,7 @@ var init_request_groups = __esm({
     STORY_CHAPTER_MIN_BUDGET = 300;
     STORY_CHARS_PER_WORD = 6;
     STORY_REFUSAL_PARTS = 6;
-    comparableQuote = (value) => value.normalize("NFKC").replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+    comparableQuote = (value) => value.normalize("NFKC").replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s{2,}|[^\S ]+/g, " ").trim().toLowerCase();
     quotePieces = (quote2) => quote2.split(/\.\.\.|…/).map(comparableQuote).filter(Boolean);
     STORY_MERGE_PAIRS_MAX = 20;
     readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
@@ -7374,13 +7658,14 @@ var init_request_groups = __esm({
 import { join as join13 } from "node:path";
 
 // src/integrations/harness-worker.ts
-import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join8 } from "node:path";
 init_data_dir();
 init_expand_home();
 init_hook_constants();
 init_install_port();
+init_SettingsDefaultsManager();
 
 // src/shared/worker-url.ts
 var InvalidWorkerUrlError = class extends Error {
@@ -7469,11 +7754,11 @@ function warnPlainHttpRemoteToken(origin) {
 
 // src/integrations/harness-worker.ts
 function dataDirectory() {
-  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join7(homedir5(), ".claude-mem"));
+  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join8(homedir6(), ".claude-mem"));
 }
 function readHarnessSettingsFile(dataDir) {
   try {
-    const document = JSON.parse(readFileSync4(join7(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const document = JSON.parse(readFileSync5(join8(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
     const nested = document?.env;
     return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document ?? {};
   } catch {
@@ -7495,6 +7780,30 @@ function resolveHarnessHostPortOrigin() {
   const host = configuredHost === "localhost" ? "127.0.0.1" : configuredHost;
   const port = setting("CLAUDE_MEM_WORKER_PORT", String(getDefaultWorkerPort(dataDir)));
   return "http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port;
+}
+function resolveHarnessLocalWriterConnection(dataDir) {
+  const bindSettings = SettingsDefaultsManager.loadFromFile(
+    join8(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json"),
+    true,
+    { readOnly: true }
+  );
+  const port = parseWorkerPortValue(bindSettings.CLAUDE_MEM_WORKER_PORT);
+  if (port === null) return null;
+  const host = bindSettings.CLAUDE_MEM_WORKER_HOST;
+  const target = new URL("http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port);
+  if (target.hostname === "0.0.0.0") target.hostname = "127.0.0.1";
+  if (target.hostname === "[::]") target.hostname = "[::1]";
+  if (!isLoopbackHostname(target.hostname) || target.username || target.password || target.pathname !== "/" || target.search || target.hash) return null;
+  const baseUrl = target.origin;
+  const settings2 = readHarnessSettingsFile(dataDir);
+  const auth = localApiTokenHeadersFor({
+    token: normalizeLocalApiToken(settings2.CLAUDE_MEM_LOCAL_API_TOKEN),
+    workerOrigin: baseUrl,
+    localOrigin: baseUrl,
+    configuredHost: target.hostname,
+    remoteTokenHost: ""
+  });
+  return { baseUrl, auth };
 }
 function resolveHarnessWorkerUrl() {
   return normalizeWorkerBaseUrl(harnessSetting()("CLAUDE_MEM_WORKER_URL", "")) || resolveHarnessHostPortOrigin();
@@ -25074,13 +25383,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json2.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -29378,7 +29687,7 @@ var SharedLedgerAdapter = class {
     const kinds = fileKinds(name);
     return [...shared.records].filter(([, record2]) => record2.deleted && kinds.includes(record2.kind) && (record2.kind !== "progress" || record2.key === name.slice(9, -5)) && (record2.kind !== "refresh" || record2.key === this.deviceId)).map(([key]) => key);
   }
-  remember(name, value, updates, shared, pending, pendingDelete = false) {
+  remember(name, value, updates, shared, pending2, pendingDelete = false) {
     value = redactJsonStrings(value);
     const prior = this.state(name);
     const keys = updates.map((update) => sharedRecordKey(update.kind, update.key));
@@ -29386,7 +29695,7 @@ var SharedLedgerAdapter = class {
     const bases = Object.fromEntries([...knownKeys].map((key) => [key, shared.records.get(key)?.hash ?? prior.bases[key] ?? null]));
     this.db.prepare(`INSERT INTO my_work_file_state(name, observed_hash, bases, keys_json, pending_json, pending_delete) VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET observed_hash=excluded.observed_hash, bases=excluded.bases,
-      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending ? JSON.stringify(value) : null, Number(pending && pendingDelete));
+      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending2 ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending2 ? JSON.stringify(value) : null, Number(pending2 && pendingDelete));
   }
   localLedger() {
     try {
@@ -29630,10 +29939,16 @@ var SharedLedgerAdapter = class {
    * Replace the file and clear the receipt only if `value` is still the pending
    * intent. The write lock is held throughout, so a writer on another connection
    * commits fully before this check or after this commit, never in between.
+   * `staged` (a projection's stageProjection result) also refuses to replace an external edit this pass has not read.
+   * External writers do not take the write lock, so the file is checked here, right before it is replaced.
    */
-  completePending(name, value, updates, shared) {
+  completePending(name, value, updates, shared, staged) {
     return this.db.transaction(() => {
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest2(null))) {
+        this.restoreState(name, staged.captured);
+        return false;
+      }
       if (value === null) {
         try {
           unlinkSync2(join12(this.directory, name));
@@ -29645,10 +29960,26 @@ var SharedLedgerAdapter = class {
       return true;
     }).immediate();
   }
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash3) {
+    try {
+      return observedFileHash(join12(this.directory, name)) === hash3;
+    } catch {
+      return false;
+    }
+  }
+  restoreState(name, row) {
+    if (!row) {
+      this.db.prepare("DELETE FROM my_work_file_state WHERE name = ?").run(name);
+      return;
+    }
+    this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, bases = ?, keys_json = ?, pending_json = ?, pending_delete = ? WHERE name = ?").run(row.observed_hash, row.bases, row.keys_json, row.pending_json, row.pending_delete, name);
+  }
   /**
-   * Record the intent to materialize a projection. Skips when a writer on another
+   * Record the intent to materialize a projection. Returns null when a writer on another
    * connection owns the file or has changed its records since `shared` was read;
    * that writer's newer value wins and the next reconcile projects from it.
+   * Otherwise returns the file's state from before the intent, for completePending.
    */
   stageProjection(name, value, updates, shared, pendingDelete = false) {
     const recordHashes = (source) => {
@@ -29656,10 +29987,16 @@ var SharedLedgerAdapter = class {
       return JSON.stringify([...source.records].filter(([, record2]) => kinds.includes(record2.kind)).map(([key, record2]) => [key, record2.hash]).sort());
     };
     return this.db.transaction(() => {
-      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return null;
+      const captured = this.db.prepare("SELECT * FROM my_work_file_state WHERE name = ?").get(name) ?? null;
       this.remember(name, value, updates, shared, true, pendingDelete);
-      return true;
+      return { captured };
     }).immediate();
+  }
+  /** Write a projection to its file. False when a newer record, another writer or an external edit came first. */
+  materializeProjection(name, value, updates, shared, pendingDelete = false) {
+    const staged = this.stageProjection(name, value, updates, shared, pendingDelete);
+    return staged !== null && this.completePending(name, value, updates, shared, staged);
   }
   /** Finish an interrupted write. Runs under the write lock so it always finishes the newest intent. */
   finishPendingFile(name) {
@@ -29668,17 +30005,17 @@ var SharedLedgerAdapter = class {
       const current = load(join12(this.directory, name));
       if (prior.pending_json === null) return current;
       const originallyPending = JSON.parse(prior.pending_json);
-      const pending = redactJsonStrings(originallyPending);
-      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending)) throw new Error("Local file changed during an unfinished shared write");
+      const pending2 = redactJsonStrings(originallyPending);
+      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending2)) throw new Error("Local file changed during an unfinished shared write");
       if (prior.pending_delete) {
         try {
           unlinkSync2(join12(this.directory, name));
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
         }
-      } else rawWrite(join12(this.directory, name), pending);
-      this.remember(name, pending, this.updatesForFile(name, pending), this.shared(), false);
-      return pending;
+      } else rawWrite(join12(this.directory, name), pending2);
+      this.remember(name, pending2, this.updatesForFile(name, pending2), this.shared(), false);
+      return pending2;
     }).immediate();
   }
   /** Called when a writer replaces its file: commits the shared records, and returns the finish that writes the file
@@ -29791,7 +30128,7 @@ var SharedLedgerAdapter = class {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (!this.stageProjection(name, value, updates, shared) || !this.completePending(name, value, updates, shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record2 of shared.records.values()) {
       if (!record2.deleted) continue;
@@ -29801,7 +30138,7 @@ var SharedLedgerAdapter = class {
         if (this.state(name).bases[sharedRecordKey(record2.kind, record2.key)] !== record2.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (!this.stageProjection(name, null, [], shared, true) || !this.completePending(name, null, [], shared)) projectionSuperseded = true;
+      if (!this.materializeProjection(name, null, [], shared, true)) projectionSuperseded = true;
     }
     const activity = captureActivity ? activitySignature(this.db) : null;
     let copies = {}, copyHash = null;
@@ -29936,6 +30273,27 @@ var localDeviceId = settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? "";
 var sharedDatabase = null;
 var stopSharedWriter = null;
 var writes = [];
+var committed = false;
+var rulesChanged = false;
+var pending = false;
+async function wakeLocalWorker() {
+  if (!committed && !pending) return;
+  try {
+    const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
+    if (!connection) return;
+    const { baseUrl: base, auth } = connection;
+    await fetch(base + "/api/work-view/shared-ledger/wake", withHarnessAuth({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ committed, rulesChanged }),
+      // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
+      // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
+      signal: AbortSignal.timeout(1e3),
+      redirect: "error"
+    }, auth));
+  } catch {
+  }
+}
 var command = process.argv[2];
 var writesLedger = ["apply", "record-progress", "record-titles", "record-story"].includes(command) || command === "judge" && process.argv.includes("--apply");
 function openSharedWriter() {
@@ -29944,7 +30302,17 @@ function openSharedWriter() {
   let adapter;
   try {
     localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
-    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
+    adapter = new SharedLedgerAdapter(sharedDatabase, {
+      directory: join13(resolveDataDir(), "work-view"),
+      deviceId: localDeviceId,
+      notify: (change) => {
+        committed = true;
+        rulesChanged ||= Boolean(change?.rules);
+      },
+      onPendingMaterialization: () => {
+        pending = true;
+      }
+    });
   } catch (error62) {
     if (!isTransientSqliteBusy(error62)) throw error62;
     throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error62 });
@@ -29989,6 +30357,7 @@ try {
 } finally {
   stopSharedWriter?.();
   sharedDatabase?.close();
+  await wakeLocalWorker();
 }
 var notes = savedNotes(writes, process.exitCode === 1);
 if (notes) console.error(notes);

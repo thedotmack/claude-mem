@@ -146,6 +146,7 @@ export class SearchOrchestrator {
     const scope = {
       project, projects: scopeProjects.length > 0 ? scopeProjects : undefined, platformSource,
       ...(viewerSearch && { viewerSearch: true }),
+      ...(options.branchScope && { branchScope: options.branchScope }),
     };
     const dateRange = options.dateRange ?? (!ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : undefined);

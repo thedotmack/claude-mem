@@ -868,6 +868,8 @@ export const myworkKo: Record<string, string> = {
   // Request drawer fix round: plain failures, names that say which conversation, earlier exchanges (Phase 5, fix agent 1)
   'Could not read this conversation.': '이 대화를 읽지 못했습니다.',
   'Your reply was not sent.': '답장을 보내지 못했습니다.',
+  'Your reply may already have been sent. Check the conversation before sending it again.': '답장이 이미 전송되었을 수 있습니다. 다시 보내기 전에 대화를 확인하세요.',
+  'Send as a new turn': '새 턴으로 보내기',
   'Could not stop this turn.': '이번 턴을 중지하지 못했습니다.',
   'Could not open this conversation in its app.': '이 대화를 앱에서 열지 못했습니다.',
   'Your reply to {conversation}': '내 답장: {conversation}',

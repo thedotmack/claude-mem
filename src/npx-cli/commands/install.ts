@@ -51,7 +51,6 @@ import {
 } from '../cmem-pro-costs.js';
 import { clearProFallback, isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import { isPersistedCmemTupleLocked } from '../../shared/openrouter-endpoint.js';
-import { PRO_TRIAL_LABEL, proTrialUrl } from '../../shared/pro-promo.js';
 import {
   buildAnthropicMaxLocalSettings,
   buildCmemActivationSettings,
@@ -807,6 +806,7 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
     case 'copilot-cli':
     case 'copilot-vscode':
     case 'goose':
+    case 'junie':
     case 'roo-code':
     case 'warp':
     case 'amp':
@@ -1616,7 +1616,7 @@ export async function promptProvider(
       if (enrollment.plan === 'cloud_sync') {
         log.info(`Cloud Sync is connected. Memory keeps its current provider (${initialProvider}). Hosted tokens are available separately at https://cmem.ai/hosted-tokens.`);
       } else {
-        log.warn(`This account syncs through a TeamBrain seat, which does not include CMEM Pro's observer. Memory keeps its current provider (${initialProvider}). CMEM Pro: ${proTrialUrl('installer')}`);
+        log.warn(`This account syncs through a TeamBrain seat, which does not include CMEM Pro's observer. Memory keeps its current provider (${initialProvider}). Hosted tokens: https://cmem.ai/hosted-tokens.`);
       }
       return initialProvider;
     }
@@ -1869,6 +1869,8 @@ export interface InstallerOAuthPairing {
   expiresAt?: number;
   /** Defensive compatibility for a server that returns ready during login. */
   delivered?: TrialReadyResult;
+  /** cmem.ai has answered a poll for this code, at sign-in or later, so failed polls now mean a dropped connection. */
+  answered?: true;
 }
 
 function parseBrowserUrl(value: unknown, expectedPath: string): URL | null {
@@ -2431,6 +2433,7 @@ export async function waitForInstallerPairing(
       if (cancelled) return ended('cancelled');
       const result = await pollInstallerPairingOnce(pairing);
       if (cancelled) return ended('cancelled');
+      if (result.kind !== 'unreachable') pairing.answered = true;
 
       if (result.kind === 'authenticated' && phase === 'login') return result;
       if (result.kind === 'ready') return result;
@@ -2444,11 +2447,17 @@ export async function waitForInstallerPairing(
       }
       if (result.kind === 'unreachable') {
         consecutiveFailures += 1;
-        if (consecutiveFailures >= 3) {
-          log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
-          return ended('cmem_unreachable');
+        if (consecutiveFailures === 3) {
+          // Never answered: cmem.ai is down or blocked here, so end now. Once it has answered, this is a dropped
+          // connection (Wi-Fi, VPN, sleep) while the person is in the browser: keep waiting until the code expires.
+          if (!pairing.answered) {
+            log.error(`cmem.ai is not responding. ${rerun} when it is reachable.`);
+            return ended('cmem_unreachable');
+          }
+          log.warn('Lost the connection to cmem.ai. Still trying…');
         }
       } else {
+        if (consecutiveFailures >= 3) log.info('Connected to cmem.ai again.');
         consecutiveFailures = 0;
         if (result.kind === 'pending' && result.stage !== stage) {
           stage = result.stage;
@@ -2469,7 +2478,7 @@ export async function waitForInstallerPairing(
       });
     }
     log.error(`Browser authorization timed out. ${rerun}.`);
-    return ended('timed_out');
+    return ended(consecutiveFailures > 0 ? 'cmem_unreachable' : 'timed_out');
   } finally {
     process.off('SIGINT', onSigint);
     if (useRawInput) {
@@ -2665,7 +2674,7 @@ export async function completeCmemTrialPairing(
   // no gateway key whose fallback a fresh delivery would clear.
   if (accepted.memory) {
     clearProFallback();
-    log.success(`CMEM Pro ${PRO_TRIAL_LABEL} active.`);
+    log.success(`CMEM Pro connected.`);
     await captureCliEvent('trial_activated', { version });
   } else if (accepted.plan === 'cloud_sync') {
     log.success('Cloud Sync connected. Memory keeps your existing provider.');
@@ -4065,7 +4074,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // persisted claude/host provider holds no claude-mem account at all, so it
   // reports "not required" rather than a kept account.
   const browserAccountStatus = browserOutcome?.checkoutPaid
-    ? browserCloudSyncOffer ? 'Cloud Sync connected' : `CMEM Pro ${PRO_TRIAL_LABEL} active`
+    ? browserCloudSyncOffer ? 'Cloud Sync connected' : `CMEM Pro connected`
     : browserOutcome?.stage === 'go-awaiting-checkout'
     ? `${browserCloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro'} sign-in started (device setup incomplete)`
     : browserOutcome?.stage === 'go-kept-existing-pro'

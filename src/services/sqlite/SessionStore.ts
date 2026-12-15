@@ -80,7 +80,9 @@ import {
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { asMs } from '../telemetry/common.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
+import { createTranscriptSegmentsSchema } from './transcript-segments.js';
 import type { DocKind } from '../vector/doc-kind.js';
+import { branchScopeSql, type BranchScope } from '../git/branch-visibility.js';
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
@@ -397,9 +399,19 @@ export class SessionStore {
     this.ensureHistoryReplayReceiptsTable();
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
+    this.ensureBranchScopeColumns();
     ensureMediaSchema(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
+    this.ensureTranscriptSegments();
+  }
+
+  /** Layer 3 transcript storage (transcript-segments.ts). Additive like the
+   *  search vectors: no schema_versions stamp, so a rollback still opens. */
+  private ensureTranscriptSegments(): void {
+    this.db.transaction(() => {
+      createTranscriptSegmentsSchema(this.db);
+    }).immediate();
   }
 
   /** Additive per-document vector tables and triggers for local search by meaning.
@@ -442,16 +454,16 @@ export class SessionStore {
       // proof of the former name; such a group stays unbound and is verified on import.
       const rows = this.db.query<{
         provider: string; conversation_id: string; project_id: string; project: string; memory_session_id: string | null;
-      }, []>(`SELECT o.metadata ->> '$.importSource.provider' AS provider,
-               o.metadata ->> '$.importSource.conversationId' AS conversation_id,
-               o.metadata ->> '$.importSource.projectId' AS project_id,
+      }, []>(`SELECT json_extract(o.metadata, '$.importSource.provider') AS provider,
+               json_extract(o.metadata, '$.importSource.conversationId') AS conversation_id,
+               json_extract(o.metadata, '$.importSource.projectId') AS project_id,
                o.project, o.memory_session_id
         FROM history_replay_receipts r
         JOIN json_each(r.observation_ids) ids
         JOIN observations o ON o.id = ids.value
-        WHERE CASE WHEN json_valid(o.metadata) THEN o.metadata ->> '$.sourceFingerprint' END = 'history:' || r.source_key
-          AND o.metadata ->> '$.importSource.provider' IN ('claude', 'chatgpt')
-          AND o.metadata ->> '$.importSource.projectId' IS NOT NULL`).all();
+        WHERE CASE WHEN json_valid(o.metadata) THEN json_extract(o.metadata, '$.sourceFingerprint') END = 'history:' || r.source_key
+          AND json_extract(o.metadata, '$.importSource.provider') IN ('claude', 'chatgpt')
+          AND json_extract(o.metadata, '$.importSource.projectId') IS NOT NULL`).all();
       const groups = new Map<string, { key: [string, string, string]; names: Set<string | null> }>();
       for (const row of rows) {
         const key: [string, string, string] = [row.provider, row.conversation_id, row.project_id];
@@ -2810,6 +2822,30 @@ export class SessionStore {
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(59, new Date().toISOString());
   }
 
+  // v81 — branch-scoped memory (#1246, #2038): the checkout branch and HEAD
+  // commit each observation and summary was made on. Reads show a row only
+  // when its commit is in the current branch's history; NULL (older rows,
+  // non-git folders, rows synced from other devices) stays visible everywhere.
+  // Local-only like sdk_sessions.cwd: the sync payloads list their columns
+  // explicitly, so neither column leaves this device. Runs late in the
+  // constructor so no fixed-column table rebuild can drop it.
+  private ensureBranchScopeColumns(): void {
+    for (const table of ['observations', 'session_summaries'] as const) {
+      const cols = this.db.query(`PRAGMA table_info(${table})`).all() as TableColumnInfo[];
+      if (!cols.some(c => c.name === 'branch')) {
+        this.db.run(`ALTER TABLE ${table} ADD COLUMN branch TEXT`);
+      }
+      if (!cols.some(c => c.name === 'commit_sha')) {
+        this.db.run(`ALTER TABLE ${table} ADD COLUMN commit_sha TEXT`);
+      }
+    }
+    // Reads list the distinct commits per project; partial so unstamped rows cost nothing.
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_observations_project_commit ON observations(project, commit_sha) WHERE commit_sha IS NOT NULL');
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_session_summaries_project_commit ON session_summaries(project, commit_sha) WHERE commit_sha IS NOT NULL');
+
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(81, new Date().toISOString());
+  }
+
   // v53 — sdk_sessions.cwd. Worktree adoption discovers repos from this;
   // sdk_sessions is local-only, so no sync-lane plumbing (#2864).
   //
@@ -4750,7 +4786,7 @@ export class SessionStore {
       skipTitleDedup?: boolean;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
     } = {}
-  ): { id: number; createdAtEpoch: number; mergedIntoExisting: boolean } {
+  ): { id: number; createdAtEpoch: number; mergedIntoExisting: boolean; inserted: boolean } {
     // storeObservations skips empty-title rows, which would leave no id to return here.
     // This wrapper stores exactly one observation, so require a title up front rather than
     // returning an undefined id.
@@ -4770,10 +4806,12 @@ export class SessionStore {
       options
     );
 
+    const id = result.observationIds[0];
     return {
-      id: result.observationIds[0],
+      id,
       createdAtEpoch: result.createdAtEpoch,
       mergedIntoExisting: result.mergedIntoExisting[0] ?? false,
+      inserted: result.insertedObservationIds.includes(id),
     };
   }
 
@@ -4845,6 +4883,10 @@ export class SessionStore {
       agent_type?: string | null;
       agent_id?: string | null;
       metadata?: string | null;
+      /** Checkout branch at capture (null when detached); see utils/git-head.ts. */
+      branch?: string | null;
+      /** Checkout HEAD commit at capture; branch-scoped reads filter on it. */
+      commit_sha?: string | null;
     }>,
     summary: {
       request: string;
@@ -4865,6 +4907,8 @@ export class SessionStore {
       /** Historical replay records distinct source turns even when the observer gives them identical text. */
       sourceEventKey?: string;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
+      /** The checkout the summary was requested on; observations carry their own. */
+      summaryGitHead?: { branch: string | null; commitSha: string | null } | null;
     } = {}
   ): {
     observationIds: number[];
@@ -4904,8 +4948,8 @@ export class SessionStore {
         INSERT INTO observations
         (memory_session_id, project, type, title, subtitle, facts, narrative, concepts,
          files_read, files_modified, prompt_number, discovery_tokens, agent_type, agent_id, content_hash, created_at, created_at_epoch,
-         generated_by_model, metadata, title_norm_key, reinforcement_dates, last_reinforced)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         generated_by_model, metadata, title_norm_key, reinforcement_dates, last_reinforced, branch, commit_sha)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(memory_session_id, content_hash) DO NOTHING
         RETURNING id
       `);
@@ -4914,6 +4958,18 @@ export class SessionStore {
       );
       type ExistingObservation = ObservationDetails & { id: number };
 
+      // Branch-scoped memory: when the same memory is learned again on another
+      // commit, widen the reused row to every branch rather than keep it hidden
+      // behind the first branch's commit. A learning with no commit says
+      // nothing about where it happened (a transcript replay of an edit the
+      // live hook already stamped, an unreadable checkout), so it keeps the
+      // row's stamp.
+      const widenReusedStamp = (id: number, incomingSha: string | null | undefined): void => {
+        if (!incomingSha) return;
+        this.cachedStatement(
+          'UPDATE observations SET branch = NULL, commit_sha = NULL WHERE id = ? AND commit_sha IS NOT NULL AND commit_sha <> ?'
+        ).run(id, incomingSha);
+      };
       for (const observation of observations) {
         // Skip observations with an empty title (see hasStorableTitle). The worker
         // drops them before calling, so its stored ids stay paired by position.
@@ -4938,6 +4994,7 @@ export class SessionStore {
               observation.title, observation.narrative ?? '', previousDetailsHash) as ExistingObservation[])
             .find(row => computeObservationDetailsHash(previousHash, row) === previousDetailsHash);
           if (previous) {
+            widenReusedStamp(previous.id, observation.commit_sha);
             reinforceObservation(this.db, previous.id, reconfirmedOn);
             observationIds.push(previous.id);
             mergedIntoExisting.push(false);
@@ -4950,6 +5007,7 @@ export class SessionStore {
         // hash was subsequently deleted. Check it before choosing a free hash.
         const detailedRetry = lookupExistingStmt.get(memorySessionId, detailsHash) as ExistingObservation | null;
         if (detailedRetry) {
+          widenReusedStamp(detailedRetry.id, observation.commit_sha);
           reinforceObservation(this.db, detailedRetry.id, reconfirmedOn);
           observationIds.push(detailedRetry.id);
           mergedIntoExisting.push(false);
@@ -4973,6 +5031,7 @@ export class SessionStore {
             retry = null;
           }
           if (retry) {
+            widenReusedStamp(retry.id, observation.commit_sha);
             reinforceObservation(this.db, retry.id, reconfirmedOn);
             observationIds.push(retry.id);
             mergedIntoExisting.push(false);
@@ -4984,6 +5043,7 @@ export class SessionStore {
           const canonical = options.skipTitleDedup ? null : findTier0Canonical(this.db, project, titleNormKey, observation.title);
           if (canonical) {
             this.cachedStatement('UPDATE observations SET occurrence_count = occurrence_count + 1 WHERE id = ?').run(canonical.id);
+            widenReusedStamp(canonical.id, observation.commit_sha);
             reinforceObservation(this.db, canonical.id, reconfirmedOn);
             observationIds.push(canonical.id);
             mergedIntoExisting.push(true);
@@ -5013,7 +5073,9 @@ export class SessionStore {
           observation.metadata ?? null,
           titleNormKey,
           reinforcementSeed.dates,
-          reinforcementSeed.lastReinforced
+          reinforcementSeed.lastReinforced,
+          observation.branch ?? null,
+          observation.commit_sha ?? null
         ) as { id: number }[])[0] ?? null;
 
         let inserted = insertObservation();
@@ -5043,6 +5105,7 @@ export class SessionStore {
         }
         // An exact duplicate re-confirms the stored observation instead of being
         // dropped silently.
+        widenReusedStamp(existing.id, observation.commit_sha);
         reinforceObservation(this.db, existing.id, reconfirmedOn);
         observationIds.push(existing.id);
         mergedIntoExisting.push(false);
@@ -5103,7 +5166,9 @@ export class SessionStore {
               request = ?, investigated = ?, learned = ?, completed = ?, next_steps = ?,
               files_read = ?, files_edited = ?, notes = ?, discovery_tokens = ?,
               created_at = ?, created_at_epoch = ?,
-              sync_rev = ?, synced_at = NULL
+              sync_rev = ?, synced_at = NULL,
+              branch = CASE WHEN ? IS NOT NULL THEN ? ELSE branch END,
+              commit_sha = COALESCE(?, commit_sha)
             WHERE id = ?
           `).run(
             mergedRequest,
@@ -5118,6 +5183,10 @@ export class SessionStore {
             timestampIso,
             timestampEpoch,
             nextRev,
+            // A later stop on another commit moves the summary there; one with no commit keeps it.
+            options.summaryGitHead?.commitSha ?? null,
+            options.summaryGitHead?.commitSha ? options.summaryGitHead.branch : null,
+            options.summaryGitHead?.commitSha ?? null,
             existingSummary.id
           );
 
@@ -5136,8 +5205,9 @@ export class SessionStore {
           const summaryStmt = this.cachedStatement(`
             INSERT INTO session_summaries
             (memory_session_id, project, request, investigated, learned, completed,
-             next_steps, files_read, files_edited, notes, prompt_number, discovery_tokens, created_at, created_at_epoch)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             next_steps, files_read, files_edited, notes, prompt_number, discovery_tokens, created_at, created_at_epoch,
+             branch, commit_sha)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `);
 
           const result = summaryStmt.run(
@@ -5154,7 +5224,9 @@ export class SessionStore {
             promptNumber || null,
             discoveryTokens,
             timestampIso,
-            timestampEpoch
+            timestampEpoch,
+            options.summaryGitHead?.commitSha ? options.summaryGitHead.branch : null,
+            options.summaryGitHead?.commitSha ?? null
           );
           summaryId = Number(result.lastInsertRowid);
         }
@@ -5336,13 +5408,14 @@ export class SessionStore {
     depthAfter: number = 10,
     project?: string,
     platformSource?: string,
-    projects?: string[]
+    projects?: string[],
+    branchScope?: BranchScope | null,
   ): {
     observations: any[];
     sessions: any[];
     prompts: any[];
   } {
-    return this.getTimelineAroundObservation(null, anchorEpoch, depthBefore, depthAfter, project, platformSource, projects);
+    return this.getTimelineAroundObservation(null, anchorEpoch, depthBefore, depthAfter, project, platformSource, projects, branchScope);
   }
 
   getTimelineAroundObservation(
@@ -5352,7 +5425,8 @@ export class SessionStore {
     depthAfter: number = 10,
     project?: string,
     platformSource?: string,
-    projects?: string[]
+    projects?: string[],
+    branchScope?: BranchScope | null,
   ): {
     observations: any[];
     sessions: any[];
@@ -5360,9 +5434,17 @@ export class SessionStore {
   } {
     const normalizedPlatformSource = platformSource ? normalizePlatformSource(platformSource) : undefined;
     const readProjects = scopedProjects({ project, projects });
-    const buildScope = (rowAlias: string, sessionAlias: string, includeMergedProject: boolean = false): { clause: string; params: any[] } => {
+    const buildScope = (rowAlias: string, sessionAlias: string, includeMergedProject: boolean = false, stamped: boolean = false): { clause: string; params: any[] } => {
       const conditions: string[] = [];
       const params: any[] = [];
+
+      // Branch-scoped memory: rows made on another branch's unmerged commits.
+      // Prompts carry no commit and are never hidden.
+      const branchFilter = stamped ? branchScopeSql(`${rowAlias}.commit_sha`, branchScope) : null;
+      if (branchFilter) {
+        conditions.push(branchFilter.sql);
+        params.push(...branchFilter.params);
+      }
 
       if (readProjects.length > 0) {
         const scope = projectScopeSql(rowAlias, readProjects, { includeMerged: includeMergedProject });
@@ -5380,8 +5462,8 @@ export class SessionStore {
         params
       };
     };
-    const observationScope = buildScope('o', 'src', true);
-    const summaryScope = buildScope('ss', 'src', true);
+    const observationScope = buildScope('o', 'src', true, true);
+    const summaryScope = buildScope('ss', 'src', true, true);
     const promptScope = buildScope('s', 's');
 
     let startEpoch: number;

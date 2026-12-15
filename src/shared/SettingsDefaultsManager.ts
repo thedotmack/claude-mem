@@ -375,6 +375,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: string;
   CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: string;
   CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: string;
+  CLAUDE_MEM_BRANCH_SCOPED_MEMORY: string;  // 'true' (default) = startup memory and search leave out memories made on other live git branches
   CLAUDE_MEM_REINFORCE_ALPHA: string;
   CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: string;
   CLAUDE_MEM_WELCOME_HINT_ENABLED: string;
@@ -454,6 +455,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_LLM_TIMEOUT_MS: string;
   CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: string;
   CLAUDE_MEM_FIELD_CONDENSE_ENABLED: string;
+  CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: string;   // 'false' stops keeping each turn's words on this device (Layer 3 transcripts)
+  CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: string; // 'false' skips the per-turn conversation-signal observer call (TITANS)
   CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: string;
   CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: string;
   CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS: string;
@@ -548,6 +551,9 @@ export interface SettingsDefaults {
   CLAUDE_MEM_HINDSIGHT_URL: string;
   CLAUDE_MEM_HINDSIGHT_API_KEY: string;
   CLAUDE_MEM_HINDSIGHT_BANK_ID: string;
+  CLAUDE_MEM_GBRAIN_ENABLED: string;
+  CLAUDE_MEM_GBRAIN_BIN: string;
+  CLAUDE_MEM_GBRAIN_SLUG_PREFIX: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -749,6 +755,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'true',
     CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: 'false',
     CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: 'true',
+    CLAUDE_MEM_BRANCH_SCOPED_MEMORY: 'true',
     CLAUDE_MEM_REINFORCE_ALPHA: '0',  // ACT-R reinforcement weight for SessionStart ranking. 0 = off (the N most recent observations, unchanged); >0 lets re-confirmed older observations climb into the window
     CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
     CLAUDE_MEM_WELCOME_HINT_ENABLED: 'true',
@@ -843,6 +850,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_LLM_TIMEOUT_MS: String(DEFAULT_LLM_TIMEOUT_MS),  // Per-attempt deadline for non-streamed observer requests (retry.ts); streamed OpenRouter/OpenAI-compatible requests use a 90s idle timeout + 300s cap (streamed-chat-completion.ts)
     CLAUDE_MEM_FIELD_OPTIMIZE_TIMEOUT_MS: String(DEFAULT_LLM_TIMEOUT_MS),  // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
     CLAUDE_MEM_FIELD_CONDENSE_ENABLED: 'true',  // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
+    CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: 'true',    // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+    CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: 'true',  // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
     CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: '',  // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
     CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: '',  // Optional streaming reply-character cap (text_delta) for Claude condense calls; empty = uncapped (#6503)
     CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS: '90000',  // Streamed request idle window (streamed-chat-completion.ts): silence that ends a stream. Self-hosted backends queue behind a load balancer, and the queue wait reads as idle (#4737) — raise it there. Literal because shared cannot import from the worker; a drift test pins it to the shipped constant
@@ -865,7 +874,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PRO_FALLBACK_AT: '',     // ISO timestamp when the cmem gateway terminally rejected the delivered key and memory fell back to the Anthropic plan; '' = no fallback. Event-driven only (never set from trial dates); cleared by a successful gateway response or fresh installer key material.
     CLAUDE_MEM_PRO_FALLBACK_MESSAGE: '', // The gateway's message for that rejection ('' = plan-neutral notice copy)
     CLAUDE_MEM_PRO_FALLBACK_ACTION: '',  // The gateway's "what to do" for that rejection
-    CLAUDE_MEM_PRO_FALLBACK_URL: '',     // The gateway's link for that rejection ('' = the cmem.ai/pro renewal link)
+    CLAUDE_MEM_PRO_FALLBACK_URL: '',     // The gateway's link for that rejection ('' = the cmem.ai/account renewal link)
     CLAUDE_MEM_PRO_MEMORY_KEY: '',       // One-shot browser-pairing memory key, staged until provider selection (settings.json is chmod 0600 by the installer)
     CLAUDE_MEM_PRO_MEMORY_BASE_URL: '',  // Backend-supplied endpoint paired with CLAUDE_MEM_PRO_MEMORY_KEY
     CLAUDE_MEM_PRO_MEMORY_MODEL: '',     // Backend-supplied model paired with CLAUDE_MEM_PRO_MEMORY_KEY
@@ -927,6 +936,12 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_HINDSIGHT_URL: 'http://localhost:8888',
     CLAUDE_MEM_HINDSIGHT_API_KEY: '',
     CLAUDE_MEM_HINDSIGHT_BANK_ID: 'claude-mem',
+    // Optional gbrain export: each new observation is written as a page in the
+    // gbrain brain the local `gbrain` command already uses. Off by default.
+    // File/env only (not in the viewer schema, so POST /api/settings ignores them).
+    CLAUDE_MEM_GBRAIN_ENABLED: 'false',
+    CLAUDE_MEM_GBRAIN_BIN: 'gbrain',
+    CLAUDE_MEM_GBRAIN_SLUG_PREFIX: 'claude-mem',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',

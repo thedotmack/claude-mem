@@ -888,6 +888,8 @@ export const myworkRu: Record<string, string> = {
   // Request drawer fix round: plain failures, names that say which conversation, earlier exchanges (Phase 5, fix agent 1)
   'Could not read this conversation.': 'Не удалось прочитать этот разговор.',
   'Your reply was not sent.': 'Ваш ответ не отправлен.',
+  'Your reply may already have been sent. Check the conversation before sending it again.': 'Возможно, ваш ответ уже отправлен. Проверьте разговор перед повторной отправкой.',
+  'Send as a new turn': 'Отправить как новый ход',
   'Could not stop this turn.': 'Не удалось остановить этот ход.',
   'Could not open this conversation in its app.': 'Не удалось открыть этот разговор в его приложении.',
   'Your reply to {conversation}': 'Ваш ответ: {conversation}',

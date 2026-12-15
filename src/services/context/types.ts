@@ -1,4 +1,6 @@
 import type { RuleSectionInput } from './RuleSection.js';
+import type { BranchHead } from '../../utils/git-head.js';
+import type { BranchScope } from '../git/branch-visibility.js';
 
 
 export interface ContextInput {
@@ -45,6 +47,14 @@ export interface ContextInput {
    * The fitter's limit shrinks by what the placeholder can grow by.
    */
   timePlaceholders?: boolean;
+  /**
+   * The branch the read is made from (CLAUDE_MEM_BRANCH_SCOPED_MEMORY). Given,
+   * even as null, it is used instead of reading HEAD from `cwd`: the asking
+   * hook read it, and the worker may be on another machine.
+   */
+  branchHead?: BranchHead | null;
+  /** Already resolved scope; set before a render crosses to the read worker. */
+  branchScope?: BranchScope | null;
   [key: string]: any;
 }
 
@@ -68,6 +78,11 @@ export interface ContextConfig {
    * (CLAUDE_MEM_REINFORCE_ALPHA). Absent or 0 = off: the N most recent.
    */
   reinforcementAlpha?: number;
+  /**
+   * CLAUDE_MEM_BRANCH_SCOPED_MEMORY: leave out what was learned on another
+   * branch's unmerged commits. Absent counts as on.
+   */
+  branchScopedMemory?: boolean;
 
   /**
    * Whether observation refs in the inject panel can be fetched by id.

@@ -18,6 +18,7 @@ import { updateGrokContextForProject } from '../../integrations/GrokBuildRules.j
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
+import { notifyGbrain } from '../../integrations/GbrainExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
@@ -54,6 +55,7 @@ import {
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { hasSummaryProgress } from './summary-content.js';
 import type { Database } from 'bun:sqlite';
+import { resolveSessionMode } from '../session/session-mode.js';
 
 type ObservationFileEvidenceMessage = Pick<PendingMessage, 'type' | 'tool_name' | 'tool_input' | 'tool_response'>;
 
@@ -421,6 +423,27 @@ export function snapshotResponseContext(session: ActiveSession, media?: Response
  * events confirmed with this batch; they get a result but no observation rows.
  */
 interface TurnMediaEventKeys { attributed: string[]; unattributed: string[] }
+
+/**
+ * Branch-scoped memory: the checkout commit to stamp on this turn's rows.
+ * Observations get one only when every claimed observation agrees (the batch
+ * barrier makes that the normal case); otherwise they stay unstamped, which
+ * means visible on every branch. The summary prefers its own Stop's commit.
+ */
+export function claimedGitHeads(claimed: PendingMessageWithId[]): {
+  observations: { branch: string | null; commitSha: string } | null;
+  summary: { branch: string | null; commitSha: string } | null;
+} {
+  const observationMessages = claimed.filter(message => message.type === 'observation');
+  const first = observationMessages[0];
+  const observations = first?.commitSha
+    && observationMessages.every(message => message.commitSha === first.commitSha && (message.branch ?? null) === (first.branch ?? null))
+    ? { branch: first.branch ?? null, commitSha: first.commitSha }
+    : null;
+  const stop = [...claimed].reverse().find(message => message.type === 'summarize' && message.commitSha);
+  const summary = stop?.commitSha ? { branch: stop.branch ?? null, commitSha: stop.commitSha } : observations;
+  return { observations, summary };
+}
 
 function claimedMessagesFor(session: ActiveSession, sessionManager: SessionManager): PendingMessageWithId[] {
   if (session.transientMessageSource) return session.transientMessageSource.getClaimedMessages();
@@ -797,7 +820,7 @@ export async function processAgentResponse(
     session.conversationHistory.push({ role: 'assistant', content: text });
   }
 
-  const parsed = parseAgentXml(text, session.contentSessionId);
+  const parsed = parseAgentXml(text, session.contentSessionId, { mode: resolveSessionMode(session) });
 
   // Provider enum for telemetry, derived once so the invalid-output and
   // success paths stamp the same value.
@@ -1169,6 +1192,7 @@ export async function processAgentResponse(
   // Summarize the batch once: every stored observation shares the same tool-error
   // qualification, and re-parsing each tool_response per observation is wasted work.
   const batchError = summarizeBatchToolErrorQualification(claimedMessages);
+  const gitHeads = claimedGitHeads(claimedMessages);
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
     const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError);
     return {
@@ -1176,6 +1200,7 @@ export async function processAgentResponse(
       agent_type: context.pendingAgentType,
       agent_id: context.pendingAgentId,
       ...(metadata !== null ? { metadata } : {}),
+      ...(gitHeads.observations ? { branch: gitHeads.observations.branch, commit_sha: gitHeads.observations.commitSha } : {}),
     };
   });
 
@@ -1197,6 +1222,7 @@ export async function processAgentResponse(
         committedToolUses: claimedToolUseIds.length > 0
           ? { platformSource: session.platformSource, contentSessionId: session.contentSessionId, toolUseIds: claimedToolUseIds }
           : undefined,
+        summaryGitHead: gitHeads.summary,
       }
     );
     // Events a skipped turn of this prompt left waiting link to this turn's
@@ -1432,6 +1458,27 @@ export async function processAgentResponse(
     createdAtEpoch: result.createdAtEpoch,
   });
 
+  // Optional gbrain export (off unless CLAUDE_MEM_GBRAIN_ENABLED). Only rows
+  // this turn inserted: an exact duplicate reuses an earlier id and is not a
+  // new observation. Queues and returns; page writes never fail capture.
+  const insertedObservationIds = new Set(result.insertedObservationIds ?? []);
+  const gbrainObservations: typeof fresh.observations = [];
+  const gbrainObservationIds: number[] = [];
+  fresh.observations.forEach((observation, index) => {
+    const observationId = fresh.observationIds[index];
+    if (observationId === undefined) return;
+    if (result.insertedObservationIds && !insertedObservationIds.has(observationId)) return;
+    gbrainObservations.push(observation);
+    gbrainObservationIds.push(observationId);
+  });
+  notifyGbrain({
+    observations: gbrainObservations,
+    observationIds: gbrainObservationIds,
+    project: context.project,
+    memorySessionId: registeredMemorySessionId,
+    createdAtEpoch: result.createdAtEpoch,
+  });
+
   // Growing Grok Bot INDEX: any new observation (any project) can fill a
   // thin seat diary via the house fallback, so refresh all mapped seats.
   notifyGrokBotIndex();
@@ -1607,6 +1654,8 @@ async function syncAndBroadcastObservations(
       : undefined;
 
     const qualification = projectToolErrorQualification(obs.metadata);
+    // Read from the saved row: a reused row may have lost its stamp.
+    const branch = savedRowBranch(dbManager, 'observations', obsId);
     broadcastObservation(worker, {
       id: obsId,
       memory_session_id: memorySessionId,
@@ -1627,6 +1676,7 @@ async function syncAndBroadcastObservations(
       created_at_epoch: result.createdAtEpoch,
       ...qualification,
       ...(media ? { media } : {}),
+      ...(branch ? { branch } : {}),
     });
   }
 
@@ -1653,6 +1703,16 @@ async function syncAndBroadcastObservations(
   }
 }
 
+/** The branch a saved row carries, so a live viewer row matches the paged feed. */
+function savedRowBranch(dbManager: DatabaseManager, table: 'observations' | 'session_summaries', id: number): string | null {
+  try {
+    const row = dbManager.getSessionStore().db.prepare(`SELECT branch FROM ${table} WHERE id = ?`).get(id) as { branch: unknown } | null;
+    return typeof row?.branch === 'string' && row.branch ? row.branch : null;
+  } catch {
+    return null;
+  }
+}
+
 async function syncAndBroadcastSummary(
   summaryForStore: { request: string; investigated: string; learned: string; completed: string; next_steps: string; notes: string | null } | null,
   result: StorageResult,
@@ -1671,6 +1731,7 @@ async function syncAndBroadcastSummary(
 
   dbManager.getCloudSync()?.notify();
 
+  const branch = savedRowBranch(dbManager, 'session_summaries', result.summaryId);
   broadcastSummary(worker, {
     id: result.summaryId,
     session_id: session.contentSessionId,
@@ -1683,7 +1744,8 @@ async function syncAndBroadcastSummary(
     notes: summaryForStore!.notes,
     project: context.project,
     prompt_number: context.promptNumber,
-    created_at_epoch: result.createdAtEpoch
+    created_at_epoch: result.createdAtEpoch,
+    ...(branch ? { branch } : {}),
   });
 
   updateCursorContextForProject(context.project).catch(error => {

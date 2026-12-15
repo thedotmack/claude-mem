@@ -16,12 +16,30 @@
 
 import { randomUUID } from 'crypto';
 import type { ActiveSession } from '../../worker-types.js';
+import type { ModeConfig } from '../../domain/types.js';
+import type { ContextConfig } from '../../context/types.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef } from '../agents/types.js';
 import { generateContext } from '../../context-generator.js';
+import { loadContextConfig } from '../../context/ContextConfigLoader.js';
+import { ModeManager } from '../../domain/ModeManager.js';
+import { resolveSessionMode } from './session-mode.js';
 import { logger } from '../../../utils/logger.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
+
+/**
+ * The briefing reads what this session recorded: in its own mode (the
+ * project's, GStack's after a switch, or its platform's, like iMessage's
+ * group-chat) and in the global mode it used before. When the session runs in
+ * the global mode, the default global briefing.
+ */
+export function sessionContextMode(session: ActiveSession): { mode?: ModeConfig; config?: ContextConfig } {
+  const global = ModeManager.getInstance().getActiveMode();
+  const mode = resolveSessionMode(session);
+  if (mode === global) return {};
+  return { mode, config: loadContextConfig(mode, [global]) };
+}
 
 /**
  * The session-start context for a generation that begins partway through a
@@ -56,7 +74,7 @@ export async function loadSessionStartContext(
       // XML, so the batch is confirmed and dropped while the banner keeps
       // itself up (#4221).
       includeHealthWarning: false,
-    }, false, { execution: 'worker' });
+    }, false, { execution: 'worker', ...sessionContextMode(session) });
     logger.info('SESSION', 'Briefed the observer generation with session-start context', {
       sessionId: session.sessionDbId,
       project: session.project,

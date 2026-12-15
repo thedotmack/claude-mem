@@ -136,6 +136,29 @@ timeline / get_observations pointed you at specific tool calls.
 tool name, session ids, and the observation each was folded into. Payloads over
 64 KB were truncated on write and carry a `…[truncated: N bytes]` marker.
 
+### Exceptional Follow-up: The Conversation Behind a Memory
+
+When the answer depends on what was actually *said* (the user's exact words, a
+correction, what the assistant promised), use the `get_transcript_segment` MCP
+tool with an observation ID you already have:
+
+```
+get_transcript_segment(observation_id=11131, query="rollback")
+```
+
+**Do not start here.** Use it only after search / timeline / get_observations
+pointed you at the observation.
+
+**Parameters:**
+
+- `observation_id` (number, required) - Observation whose turn to fetch
+- `query` (string, optional) - Keep only the parts of that turn that mention these words
+- `project` (string, optional) - Project name filter
+
+**Returns:** The user's prompt and the assistant's last reply for that turn.
+Only turns recorded on this device, while "Keep conversation transcripts" is
+on, have one; anything else says that no conversation was kept.
+
 ## Examples
 
 **Find recent bug fixes:**

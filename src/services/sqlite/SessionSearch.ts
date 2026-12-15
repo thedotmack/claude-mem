@@ -36,6 +36,7 @@ import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import type { DocKind } from '../vector/doc-kind.js';
 import { eventLoopSlices } from '../vector/event-loop-slices.js';
+import { branchScopeSql } from '../git/branch-visibility.js';
 
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
 type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
@@ -493,6 +494,13 @@ export class SessionSearch {
     }
 
     if (requireCriterion && conditions.length === 0) return '';
+
+    // Branch-scoped memory narrows a search; it is never a criterion by itself.
+    const branchFilter = branchScopeSql(`${tableAlias}.commit_sha`, filters.branchScope);
+    if (branchFilter) {
+      conditions.push(branchFilter.sql);
+      params.push(...branchFilter.params);
+    }
 
     // The viewer feed requires a session for summaries and keeps orphaned observations.
     if (filters.viewerSearch && tableAlias === 's') {

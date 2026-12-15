@@ -368,7 +368,8 @@ describe('ModeManager user modes', () => {
 describe('chill combined with each bundled language', () => {
   const languages = readdirSync(path.join(projectRoot, 'plugin/modes'))
     .map(file => /^code--(.+)\.json$/.exec(file)?.[1])
-    .filter((id): id is string => id !== undefined && id !== 'chill')
+    // code--gstack is a recording mode like chill, not an output language.
+    .filter((id): id is string => id !== undefined && id !== 'chill' && id !== 'gstack')
     .sort();
 
   afterAll(() => {

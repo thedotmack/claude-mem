@@ -20,8 +20,8 @@ export const viewerRu: Record<string, string> = {
   'Filter memories by project': 'Фильтровать память по проекту',
   'Show welcome card': 'Показать приветственную карточку',
   'Settings': 'Настройки',
-  '30 Day Free Trial': '30 дней бесплатно',
-  '30 Day Free Trial — memory runs off-plan. Get up to 100% more usage from your plan': '30 дней бесплатно — память не расходует лимиты тарифа. До 100% дополнительного использования вашего тарифа',
+  'Try Cloud Sync free for 30 days': 'Попробуйте Cloud Sync бесплатно 30 дней',
+  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': 'Попробуйте Cloud Sync бесплатно на 30 дней. Карта не нужна. Если решите продолжить, стоимость составит 12 долларов в месяц.',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain: видно, кто в вашей команде чем занят, прямо в каждой сессии',
   'Memory timeline': 'Хронология памяти',
   'Sessions': 'Сессии',
@@ -322,4 +322,5 @@ export const viewerRu: Record<string, string> = {
   'Tool error ({count} validation issue)': 'Ошибка инструмента (проблем валидации: {count})',
   'Tool error ({count} validation issues)': 'Ошибка инструмента (проблем валидации: {count})',
   'Tool errors': 'Ошибки инструментов',
+  'Learned on branch {branch}': 'Записано в ветке {branch}',
 };

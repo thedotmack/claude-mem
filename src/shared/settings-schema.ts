@@ -5,6 +5,7 @@ import {
   CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
+import { WORK_VIEW_AGENT_OPTIONS } from './work-view-agent-options.js';
 
 export const SETTINGS_GROUPS = ['start', 'next-session', 'record-and-summarize', 'search', 'privacy', 'backups', 'appearance', 'advanced'] as const;
 export type SettingsGroup = typeof SETTINGS_GROUPS[number];
@@ -104,6 +105,8 @@ export const SETTINGS_SCHEMA = {
     "Show the startup memory banner in the terminal on supported clients.", boolean),
   CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: field('next-session', "Main agent only",
     "Exclude observations created by subagents from startup context. Turn this off to include them.", boolean),
+  CLAUDE_MEM_BRANCH_SCOPED_MEMORY: field('next-session', 'Branch-scoped memory',
+    "In a git checkout, leave memories made on your other unmerged local branches out of startup context and search. Merged, deleted and non-git work stays visible.", boolean),
   CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: field('next-session', "Memory instructions",
     "Add memory-search guidance to the MCP instructions and the Rules + Tools file.", boolean),
   CLAUDE_MEM_WELCOME_HINT_ENABLED: field('next-session', "Welcome hint",
@@ -160,6 +163,10 @@ export const SETTINGS_SCHEMA = {
     "Token budget for each HTTP observer reply ({min}-{max}). OpenRouter can add a separate reasoning budget.", { kind: 'count', ...OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS }, { visibleFor: ['gemini', 'openrouter', 'openai-compatible'], presets: { standard: 'default', 'lower-cost': '3072', thorough: '8192' } }),
   CLAUDE_MEM_FIELD_CONDENSE_ENABLED: field('record-and-summarize', 'Summarize long tool outputs',
     'For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.', boolean),
+  CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: field('record-and-summarize', 'Keep conversation transcripts',
+    'Keep the words of each turn on this computer so search can show the conversation behind a memory. Turning this off stops keeping new turns.', boolean),
+  CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: field('record-and-summarize', 'Conversation signals',
+    'After each turn, make one extra observer call to note corrections, commitments, frustration and overconfident claims. Turning this off skips that call.', boolean),
   CLAUDE_MEM_SKIP_TOOLS: field('record-and-summarize', 'Tools excluded from recording',
     'Enter tool names separated by commas.', { kind: 'list' }),
   CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: field('record-and-summarize', 'Quota Fallback',
@@ -190,6 +197,8 @@ export const SETTINGS_SCHEMA = {
     "Hours between automatic snapshots ({min}-{max})", { kind: 'number', min: 1, max: 168 }, restart),
   CLAUDE_MEM_BACKUP_RETAIN_COUNT: field('backups', "Snapshots to keep",
     "How many local snapshots to retain before old ones are deleted ({min}-{max})", { kind: 'count', min: 1, max: 100 }, restart),
+  CLAUDE_MEM_WORK_VIEW_AGENT: field('advanced', 'My Work refresh agent',
+    "Runs the refresh that groups, reviews and titles your work, on that agent's own login. It does not change the AI provider that writes memories. If that provider is an API, following it uses the first signed-in agent.", { kind: 'select', options: WORK_VIEW_AGENT_OPTIONS }),
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: field('advanced', 'My Work summary provider',
     'Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.', { kind: 'select', options: options({"": "OpenRouter when it is the primary provider", "openrouter": "OpenRouter", "openai-compatible": "OpenAI-compatible endpoint", "off": "Off (recorded wording only)"}) }),
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: field('advanced', 'My Work summary model override',

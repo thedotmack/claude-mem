@@ -20,8 +20,8 @@ export const viewerZh: Record<string, string> = {
   'Filter memories by project': '按项目筛选记忆',
   'Show welcome card': '显示欢迎卡片',
   'Settings': '设置',
-  '30 Day Free Trial': '免费试用 30 天',
-  '30 Day Free Trial — memory runs off-plan. Get up to 100% more usage from your plan': '免费试用 30 天——记忆使用不计入套餐，套餐用量最多提升 100%',
+  'Try Cloud Sync free for 30 days': '免费试用 Cloud Sync 30 天',
+  'Try Cloud Sync free for 30 days. No card required. $12/month if you choose to continue.': '免费试用 Cloud Sync 30 天。无需银行卡。如果选择继续使用，每月 12 美元。',
   'TeamBrain: see who on your team is working on what, inside every session': 'TeamBrain：在每个会话中查看团队成员正在进行的工作',
   'Memory timeline': '记忆时间线',
   'Sessions': '会话',
@@ -322,4 +322,5 @@ export const viewerZh: Record<string, string> = {
   'Tool error ({count} validation issue)': '工具错误（{count} 项校验问题）',
   'Tool error ({count} validation issues)': '工具错误（{count} 项校验问题）',
   'Tool errors': '工具错误',
+  'Learned on branch {branch}': '记录于分支 {branch}',
 };

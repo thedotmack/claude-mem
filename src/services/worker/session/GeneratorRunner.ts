@@ -26,7 +26,14 @@ import {
 } from './response-pacer.js';
 import { telemetryBuffer } from '../../telemetry/buffer.js';
 import { observerUsageLogFields } from '../observer-usage.js';
-import { AMBIGUOUS_QUOTA_MESSAGE, CLAUDE_LOGIN_UNREADABLE_CODE, recordObserverFailure, type ObserverQuotaReason } from '../../../shared/observer-health.js';
+import {
+  AMBIGUOUS_QUOTA_MESSAGE,
+  CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+  CLAUDE_LOGIN_UNREADABLE_CODE,
+  recordObserverFailure,
+  type ObserverQuotaReason,
+} from '../../../shared/observer-health.js';
+import { MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
 import { explainQuotaAbort, globalRateLimitStore } from '../RateLimitStore.js';
 import {
   CODEX_CLI_SETUP_REMEDIATION,
@@ -186,6 +193,7 @@ export async function startGeneratorWithProvider(
   // keep the session out of every automatic sweep for good.
   session.pausedReason = null;
   session.providerSwitchPending = false;
+  session.modeSwitchPending = false;
 
   if (session.abortController.signal.aborted) {
     logger.debug('SESSION', 'Resetting aborted AbortController before starting generator', {
@@ -548,13 +556,19 @@ export async function startGeneratorWithProvider(
       // the notice says that, with the item it read, instead: /login cannot
       // help a user whose terminal is already signed in to another profile.
       const unreadableLoginReason = session.unusableClaudeLoginReason ?? null;
+      const isMacOsKeychainFailure = unreadableLoginReason?.includes(MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX) ?? false;
       if (reason === 'auth:observer_text' && provider === 'claude' && !failureBooked) {
-        recordObserverFailure(provider, unreadableLoginReason ? {
+        recordObserverFailure(provider, unreadableLoginReason ? (isMacOsKeychainFailure ? {
+          message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
+          kind: 'auth_invalid',
+          code: CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+          action: 'If `claude auth status` says you are logged in, run `npx claude-mem restart` so the worker regains macOS keychain access. If you are logged out, run /login',
+        } : {
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',
           code: CLAUDE_LOGIN_UNREADABLE_CODE,
           action: 'If `claude auth status` says you are logged out, run /login. If it says you are logged in, your terminal uses another credential profile (CLAUDE_CONFIG_DIR / CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token` and put the token in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
-        } : {
+        }) : {
           message: 'Claude Code could not authenticate the observer',
           kind: 'auth_invalid',
           action: 'Run /login in Claude Code (or `claude auth login` in a terminal) to refresh the observer credentials. If you are already signed in, check the worker log for OAUTH credential-store lookup errors',

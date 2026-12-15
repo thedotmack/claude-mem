@@ -1,4 +1,4 @@
-import React, { useState, useId, useLayoutEffect, useRef } from 'react';
+import React, { useState, useId, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
 import { isSettingKey, isValidNumericSetting, PROVIDER_LABELS, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
@@ -60,7 +60,119 @@ export const PRESET_WORDS: Record<PresetId, { title: string; help: string }> = {
   thorough: { title: 'Thorough', help: 'Pass more memories to the next session and allow longer HTTP replies.' },
 };
 
-/** The categories that show observer usage: a compact readout on Start, the full one next to the provider. */
+export interface SettingsSubgroup {
+  title: string;
+  keys: readonly SettingKey[];
+}
+
+export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly SettingsSubgroup[]>> = {
+  'next-session': [
+    {
+      title: 'Context size and sources',
+      keys: [
+        'CLAUDE_MEM_CONTEXT_OBSERVATIONS',
+        'CLAUDE_MEM_CONTEXT_SESSION_COUNT',
+        'CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES',
+        'CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY',
+        'CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE',
+      ],
+    },
+    {
+      title: 'Detail and token display',
+      keys: [
+        'CLAUDE_MEM_CONTEXT_FULL_COUNT',
+        'CLAUDE_MEM_CONTEXT_FULL_FIELD',
+        'CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS',
+        'CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS',
+      ],
+    },
+    {
+      title: 'Agent behavior and startup',
+      keys: [
+        'CLAUDE_MEM_FILE_READ_GATE_ENABLED',
+        'CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY',
+        'CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED',
+        'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT',
+        'CLAUDE_MEM_WELCOME_HINT_ENABLED',
+      ],
+    },
+  ],
+  'record-and-summarize': [
+    {
+      title: 'Capture and AI provider',
+      keys: [
+        'CLAUDE_MEM_OBSERVER_ENABLED',
+        'CLAUDE_MEM_PROVIDER',
+        'CLAUDE_MEM_MODEL',
+        'CLAUDE_MEM_CLAUDE_AUTH_METHOD',
+        'CLAUDE_MEM_CODEX_MODEL',
+        'CLAUDE_MEM_CODEX_REASONING_EFFORT',
+        'CLAUDE_MEM_GEMINI_API_KEY',
+        'CLAUDE_MEM_GEMINI_MODEL',
+        'CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED',
+        'CLAUDE_MEM_OPENROUTER_API_KEY',
+        'CLAUDE_MEM_OPENROUTER_MODEL',
+        'CLAUDE_MEM_OPENROUTER_BASE_URL',
+        'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT',
+        'CLAUDE_MEM_OPENROUTER_SITE_URL',
+        'CLAUDE_MEM_OPENROUTER_APP_NAME',
+        'CLAUDE_MEM_OPENAI_COMPAT_PRESET',
+        'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
+        'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
+        'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
+        'CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL',
+        'CLAUDE_MEM_OPENAI_COMPAT_REASONING',
+        'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT',
+      ],
+    },
+    {
+      title: 'Quota fallback',
+      keys: [
+        'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER',
+        'CLAUDE_MEM_QUOTA_FALLBACK_MODEL',
+        'CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD',
+      ],
+    },
+    {
+      title: 'Budget and capture filters',
+      keys: [
+        'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW',
+        'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
+        'CLAUDE_MEM_FIELD_CONDENSE_ENABLED',
+        'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED',
+        'CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED',
+        'CLAUDE_MEM_SKIP_TOOLS',
+        'CLAUDE_MEM_PROVIDER_BY_SOURCE',
+      ],
+    },
+  ],
+  advanced: [
+    {
+      title: 'My Work AI models',
+      keys: [
+        'CLAUDE_MEM_WORK_VIEW_AGENT',
+        'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER',
+        'CLAUDE_MEM_WORK_VIEW_COPY_MODEL',
+        'CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER',
+        'CLAUDE_MEM_DREX_API_KEY',
+        'CLAUDE_MEM_DREX_MODEL',
+        'CLAUDE_MEM_DREX_BASE_URL',
+      ],
+    },
+    {
+      title: 'Worker and paths',
+      keys: [
+        'CLAUDE_MEM_LOG_LEVEL',
+        'CLAUDE_MEM_WORKER_PORT',
+        'CLAUDE_MEM_DATA_DIR',
+        'CLAUDE_CODE_PATH',
+        'CLAUDE_MEM_CODEX_PATH',
+      ],
+    },
+  ],
+};
+
+/** The categories that show observer usage, below their fields: a compact readout on Start, the full one on Record and summarize. */
 function showsObserverUsage(section: SettingsSection): boolean {
   return section === 'start' || section === 'record-and-summarize';
 }
@@ -297,11 +409,27 @@ export function SettingsPage({
   };
 
   const [query, setQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [selection, setSelection] = useState<{ key: SettingKey } | null>(null);
   const focusedSelection = useRef<typeof selection>(null);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
   const match = selection?.key;
   const searchResults = findSettingKeys(query, locale, t);
   const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isSearchOpen) return;
+    const closeIfOutside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && searchBoxRef.current?.contains(target)) return;
+      setIsSearchOpen(false);
+    };
+    document.addEventListener('mousedown', closeIfOutside);
+    document.addEventListener('focusin', closeIfOutside);
+    return () => {
+      document.removeEventListener('mousedown', closeIfOutside);
+      document.removeEventListener('focusin', closeIfOutside);
+    };
+  }, [isSearchOpen]);
   // A link that names a field (#/settings/<category>?setting=<key>, from "Ways to lower this") selects it like a search result.
   useLayoutEffect(() => {
     if (route.setting && isSettingKey(route.setting)) setSelection({ key: route.setting });
@@ -345,6 +473,32 @@ export function SettingsPage({
       onReset={() => definition.secret || staleKeys.includes(key) ? discardSetting(key) : updateSetting(key, metadata.defaults[key] ?? '')} />;
   };
 
+  const renderSectionFields = (section: SettingsSection) => {
+    const sectionKeys = SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].group === section);
+    const subgroups = SECTION_SUBGROUPS[section];
+    if (!subgroups?.length) return sectionKeys.map(renderField);
+    const grouped = new Set<SettingKey>();
+    const blocks: React.ReactNode[] = [];
+    for (const subgroup of subgroups) {
+      const visible = subgroup.keys.filter(key => SETTINGS_SCHEMA[key].group === section);
+      visible.forEach(key => grouped.add(key));
+      const rendered = visible.map(renderField).filter(Boolean);
+      if (rendered.length) {
+        blocks.push(
+          <div key={subgroup.title} className="settings-subgroup">
+            <h3 className="settings-subgroup-title">{t(subgroup.title)}</h3>
+            <div className="settings-subgroup-fields">{rendered}</div>
+          </div>
+        );
+      }
+    }
+    const remaining = sectionKeys.filter(key => !grouped.has(key)).map(renderField).filter(Boolean);
+    if (remaining.length) {
+      blocks.push(<div key="__remaining" className="settings-subgroup-fields">{remaining}</div>);
+    }
+    return blocks;
+  };
+
   const panel = (section: SettingsSection, children: React.ReactNode) => (
     <section
       key={section}
@@ -357,15 +511,15 @@ export function SettingsPage({
         <h2 className="mem-panel-title" id={`${idPrefix}-heading-${section}`}>{t(SECTION_WORDS[section].title)}</h2>
         <p>{t(SECTION_WORDS[section].help)}</p>
       </div>
-      {section === activeSection && showsObserverUsage(section) && (
-        <ObserverUsagePanel usage={observerUsage} compact={section === 'start'} />
-      )}
       {section === 'appearance' ? children : (
         // Before the initial load the form holds defaults; saving them would overwrite settings.json. The usage
         // readout sits outside, so its Retry still works while the settings cannot be edited.
         <fieldset className="settings-fields" disabled={isSaving || !isLoaded || !canEdit}>
           {children}
         </fieldset>
+      )}
+      {section === activeSection && showsObserverUsage(section) && (
+        <ObserverUsagePanel usage={observerUsage} compact={section === 'start'} />
       )}
     </section>
   );
@@ -376,20 +530,39 @@ export function SettingsPage({
         <nav className="mem-crumbs" aria-label={t('Breadcrumb')}>
           <a href={timelineHash()} onClick={leaveByLink(timelineHash())}><ChevronLeftIcon size={14} />{t('Memory')}</a>
         </nav>
-        <header className="mem-pagehead">
-          <h1 className="mem-title" id={`${idPrefix}-title`} tabIndex={-1}>{t('Memory settings')}</h1>
-          <label className="settings-search-label" htmlFor={`${idPrefix}-search`}>{t('Find a setting')}</label>
-          <input id={`${idPrefix}-search`} className="mem-input settings-search-input" type="search"
-            value={query} onChange={event => { setQuery(event.target.value); setSelection(null); }} />
-          {query.trim() && <ul className="settings-search-results" aria-label={t('Matching settings')}>
-            {!searchResults.length && <li>{t('No matching settings')}</li>}
-            {searchResults.map(key => <li key={key}>
-              <button type="button" className="mem-textbtn" data-setting-result={key} onClick={() => {
-                setSelection({ key });
-                chooseCategory(SETTINGS_SCHEMA[key].group);
-              }}>{t(SETTINGS_SCHEMA[key].label)} <span>{t(SECTION_WORDS[SETTINGS_SCHEMA[key].group].title)}</span></button>
-            </li>)}
-          </ul>}
+        <header className="mem-pagehead settings-pagehead">
+          <div className="settings-pagehead-row">
+            <h1 className="mem-title" id={`${idPrefix}-title`} tabIndex={-1}>{t('Memory settings')}</h1>
+            <div className="settings-search-box" ref={searchBoxRef}>
+              <label className="visually-hidden" htmlFor={`${idPrefix}-search`}>{t('Find a setting')}</label>
+              <input id={`${idPrefix}-search`} className="mem-input settings-search-input" type="search"
+                placeholder={t('Find a setting')}
+                value={query}
+                onFocus={() => { if (query.trim()) setIsSearchOpen(true); }}
+                onChange={event => {
+                  const next = event.target.value;
+                  setQuery(next);
+                  setSelection(null);
+                  setIsSearchOpen(next.trim().length > 0);
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Escape' && isSearchOpen) {
+                    event.preventDefault();
+                    setIsSearchOpen(false);
+                  }
+                }} />
+              {isSearchOpen && query.trim() && <ul className="settings-search-results" aria-label={t('Matching settings')}>
+                {!searchResults.length && <li className="settings-search-empty">{t('No matching settings')}</li>}
+                {searchResults.map(key => <li key={key}>
+                  <button type="button" className="mem-textbtn" data-setting-result={key} onClick={() => {
+                    setSelection({ key });
+                    setIsSearchOpen(false);
+                    chooseCategory(SETTINGS_SCHEMA[key].group);
+                  }}><strong>{t(SETTINGS_SCHEMA[key].label)}</strong> <span>{t(SECTION_WORDS[SETTINGS_SCHEMA[key].group].title)}</span></button>
+                </li>)}
+              </ul>}
+            </div>
+          </div>
         </header>
 
         <div className="settings-layout">
@@ -400,6 +573,7 @@ export function SettingsPage({
               <ul>
                 {SETTINGS_SECTIONS.map(section => {
                   const hint = categoryHint(section, imagesKeptHint, t);
+                  const dirtyCount = changedKeys.filter(key => SETTINGS_SCHEMA[key].group === section).length;
                   return (
                     <li key={section}>
                       <a
@@ -412,9 +586,10 @@ export function SettingsPage({
                           chooseCategory(section);
                         }}
                       >
-                        <span>{t(SECTION_WORDS[section].navTitle ?? SECTION_WORDS[section].title)}</span>
+                        <span className="settings-category-name">{t(SECTION_WORDS[section].navTitle ?? SECTION_WORDS[section].title)}</span>
                         {/* Images are kept by default (#5426), so whether they are is in view from the list itself. */}
                         {hint && <span className="settings-category-hint">{hint}</span>}
+                        {dirtyCount > 0 && <span className="settings-category-dirty" aria-hidden="true">{formatCount(dirtyCount)}</span>}
                       </a>
                     </li>
                   );
@@ -443,10 +618,10 @@ export function SettingsPage({
             {SETTINGS_SECTIONS.filter(section => section !== 'appearance').map(section => panel(section, <>
               {section === activeSection && section === 'start' && <>
                 {settingsLoaded && <dl className="settings-summary">
-                  <dt>{t('Saved AI provider')}</dt><dd>{savedSettingLabel('CLAUDE_MEM_PROVIDER', settings, providerDefault, t)}</dd>
-                  <dt>{t('Model')}</dt><dd>{savedSettingLabel(modelKey, settings, metadata?.defaults[modelKey], t)}</dd>
-                  <dt>{t('Observations')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_OBSERVATIONS', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_OBSERVATIONS, t)}</dd>
-                  <dt>{t('Sessions')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_SESSION_COUNT', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_SESSION_COUNT, t)}</dd>
+                  <div className="settings-summary-item"><dt>{t('Saved AI provider')}</dt><dd>{savedSettingLabel('CLAUDE_MEM_PROVIDER', settings, providerDefault, t)}</dd></div>
+                  <div className="settings-summary-item"><dt>{t('Model')}</dt><dd>{savedSettingLabel(modelKey, settings, metadata?.defaults[modelKey], t)}</dd></div>
+                  <div className="settings-summary-item"><dt>{t('Observations')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_OBSERVATIONS', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_OBSERVATIONS, t)}</dd></div>
+                  <div className="settings-summary-item"><dt>{t('Sessions')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_SESSION_COUNT', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_SESSION_COUNT, t)}</dd></div>
                 </dl>}
                 <SettingsSearchStatus />
                 {metadata && <section className="settings-presets" aria-label={t('Presets')}>
@@ -482,7 +657,7 @@ export function SettingsPage({
                   <p className="field-help">{hiddenSettingReason(match, formState, t)}</p>
                 </div>
               )}
-              {SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].group === section).map(renderField)}
+              {renderSectionFields(section)}
               {section === 'backups' && <>
                 <Subsection label={t('Status')}>
                   {section === activeSection && <BackupStatusPanel />}
@@ -495,7 +670,7 @@ export function SettingsPage({
         </div>
 
         {/* Stays in view at the foot of the window however long the category is, as the dialog's footer did. */}
-        <footer className="settings-footer">
+        <footer className={`settings-footer${isDirty ? ' settings-footer--dirty' : ''}${activeSection === 'appearance' && !isDirty ? ' settings-footer--browser-only' : ''}`}>
           <LeaveQuestion draft={draft} />
           <div className="mem-footeracts settings-footer-acts" hidden={!!draft.leaveQuestion}>
             <button

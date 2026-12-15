@@ -25,8 +25,9 @@ import {
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
-import { filterToActiveModeIds } from '../../../context/ContextConfigLoader.js';
+import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
+import { platformModeId } from '../../session/session-mode.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
 import {
@@ -45,6 +46,8 @@ interface ContextInjectRequest {
   forHuman: boolean;
   full: boolean;
   cwd?: string;
+  /** The project's own mode, resolved by requestProjectModeId. Absent means the global mode. */
+  projectMode?: string;
   /** The asking host session, excluded when the prior reply is chosen. */
   sessionId?: string;
   /** "Include last message" for this render; false for any block that may be cached. */
@@ -54,6 +57,8 @@ interface ContextInjectRequest {
   standingRules?: RuleSectionInput;
   /** A compaction note in place of the open work-state lists, and the length the whole block may have with it. */
   compactionNote?: { text: string; maxBodyChars: number };
+  /** The asking checkout's branch, as its hook read it; null shows every branch's memory. */
+  branchHead: BranchHead | null;
 }
 
 interface ContextInjectRender {
@@ -102,6 +107,14 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
+import type { ModeConfig } from '../../../domain/types.js';
+import type { ContextConfig } from '../../../context/types.js';
+import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { withGstackTypes } from '../../../context/context-modes.js';
+export { withTypesOf } from '../../../context/context-modes.js';
+import { isValidModeId } from '../../../domain/mode-validation.js';
+import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
+import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../../../shared/conversation-observation-types.js';
 
 const ONBOARDING_EXPLAINER_PATH: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.howItWorks, 'onboarding-explainer.md');
 
@@ -217,6 +230,55 @@ interface OfferedStandingRules {
   rules: SavedRule[];
   section: RuleSectionInput;
   sessionId: string | undefined;
+}
+
+/**
+ * The project's own mode for one context request, when `.claude-mem.json`
+ * picks one. The hook sends that choice as `projectMode`, so a worker on
+ * another computer never needs the folder; without it the worker reads `cwd`
+ * itself. Undefined means the global mode.
+ */
+export function requestProjectModeId(cwd: string | undefined, sentProjectMode: string | undefined): string | undefined {
+  if (sentProjectMode === undefined) return readProjectModeId(cwd);
+  // An empty value is the hook saying its checkout picked no mode.
+  return isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
+}
+
+/** Whether a project's mode builds; resolveMode falls back to the global mode when it doesn't. */
+export function projectModeLoads(modeId: string): boolean {
+  return ModeManager.getInstance().resolveMode(modeId).id === modeId;
+}
+
+/**
+ * The modes session-start context uses. Without a project mode, the global
+ * mode, widened by the GStack mode's types unless it already records them:
+ * ingest switches any such session to GStack when it runs a GStack command.
+ * That widened global is also what the shared Rules + Tools file describes, so
+ * every render writes the same file; a project's own mode adds its own legend
+ * line to its startup block. A platform with its own mode (iMessage chats are
+ * recorded in group-chat) reads that mode when the project picked none, plus
+ * what the widened global recorded before. The global mode itself never changes.
+ */
+export function contextModeOptions(projectModeId: string | undefined, platformSource?: string): {
+  mode?: ModeConfig;
+  globalMode: ModeConfig;
+  config: ContextConfig;
+} {
+  const modes = ModeManager.getInstance();
+  const global = modes.getActiveMode();
+  // The render takes its icons and legend from the mode it is given, so it
+  // gets the global mode with the GStack types added, never the bare global.
+  const globalMode = withGstackTypes(global);
+  if (!projectModeId) {
+    const platformMode = platformModeId(platformSource);
+    const mode = platformMode ? modes.resolveMode(platformMode) : global;
+    if (mode.id !== global.id) return { mode, globalMode, config: loadContextConfig(mode, [globalMode]) };
+  }
+  const mode = projectModeId ? modes.resolveMode(projectModeId) : globalMode;
+  // A project whose mode is the global one reads the same widened mode.
+  const renderMode = mode.id === global.id ? globalMode : mode;
+  if (renderMode === global) return { globalMode, config: loadContextConfig() };
+  return { mode: renderMode, globalMode, config: loadContextConfig(renderMode) };
 }
 
 export class SearchRoutes extends BaseRouteHandler {
@@ -542,6 +604,9 @@ export class SearchRoutes extends BaseRouteHandler {
         session_id: 'preview-' + Date.now(),
         cwd: cwd,
         projects: [projectName],
+        // The preview cwd is made up from the request, so it never picks a
+        // branch: no git runs for it and every memory shows.
+        branchScope: null,
         ...(platformSource ? { platformSource } : {})
       },
       true,
@@ -582,6 +647,10 @@ export class SearchRoutes extends BaseRouteHandler {
     // Repeated `project=` values arrive as an array; each one is an exact key.
     let projectsParam: unknown = req.query.projects || (req.query.project ? [req.query.project].flat() : undefined);
     const hostCwd = typeof req.query.cwd === 'string' ? req.query.cwd : '';
+    // Branch-scoped memory follows the head the hook read, never this worker's
+    // view of the cwd: the worker may be on another machine, and the cache key
+    // must match what the hook looks up.
+    const branchHead = parseBranchHead(req.query.headRepo, req.query.headBranch, req.query.headSha, req.query.headRefs);
     // "Include last message" picks the prior session's reply by excluding the
     // session that asks, so only then is its id used, and that answer stays live.
     const showLastMessage = this.showLastMessageEnabled();
@@ -661,9 +730,11 @@ export class SearchRoutes extends BaseRouteHandler {
       sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
       contextRestarted: req.query.contextRestarted === 'true',
     });
+    // The project's own mode picks the renderer's types and keys the cached variant.
+    const projectMode = requestProjectModeId(hostCwd || undefined, typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined);
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -706,7 +777,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined);
+        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
@@ -748,10 +819,12 @@ export class SearchRoutes extends BaseRouteHandler {
     const rendered = await this.renderContextInjectBody({
       projects: keys.projects,
       cwd: keys.cwd,
+      projectMode: keys.mode,
       platformSource: keys.platformSource === ALL_PLATFORM_SOURCES_CACHE_KEY ? undefined : keys.platformSource,
       forHuman: keys.colors,
       full: false,
       includePriorMessage: false,
+      branchHead: keys.branchHead ?? null,
     });
     return { body: rendered.body, cacheable: rendered.cacheable, ...(rendered.readKeys ? { readKeys: rendered.readKeys } : {}) };
   }
@@ -765,7 +838,10 @@ export class SearchRoutes extends BaseRouteHandler {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
     // session that asked: a block that may carry either is served live only.
-    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === '';
+    // A project mode that can't load renders the global mode; that body must
+    // never be kept under the project mode's cache key.
+    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === ''
+      && (!request.projectMode || projectModeLoads(request.projectMode));
 
     // The agent's open to-do lists and working state go in every answer this
     // route gives a session, the welcome hint included: in the memory block
@@ -835,7 +911,12 @@ export class SearchRoutes extends BaseRouteHandler {
       reserveChars: request.compactionNote ? CONTEXT_OUTPUT_LIMIT - request.compactionNote.maxBodyChars : reserveChars,
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
-    }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
+      branchHead: request.branchHead,
+    }, forHuman, {
+      execution: this.contextReader ? 'worker' : 'inline',
+      reader: this.contextReader ?? undefined,
+      ...contextModeOptions(request.projectMode, platformSource),
+    });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
       ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };
@@ -927,6 +1008,8 @@ export class SearchRoutes extends BaseRouteHandler {
       const raw = process.env[key] ?? settings[key];
       if (!raw?.split(',').some(value => value.trim())) return undefined;
       const modeIds = ModeManager.getInstance().getActiveMode()[kind].map(value => value.id);
+      // TITANS rows (conversation types) belong to no mode but may be named here too.
+      if (kind === 'observation_types') modeIds.push(...CONVERSATION_OBSERVATION_TYPE_IDS);
       return [...filterToActiveModeIds(key, raw, modeIds)];
     };
     const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
@@ -946,6 +1029,9 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
+        // As in searchArgsFromRequest: another browser page never picks the
+        // checkout that `git` runs in.
+        ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
       }, undefined, {
         recencyWindow: true,
         ...(req.body.budgetMs === undefined ? {} : {
@@ -1122,8 +1208,18 @@ export class SearchRoutes extends BaseRouteHandler {
    * A search route's arguments: the query string, with the platform source
    * (from the query or a header) and `projects` parsed into a list.
    */
+  /** Removes the caller's checkout head, so a search runs with no branch scope. */
+  private static dropBranchHead(args: Record<string, any>): void {
+    for (const key of ['headRepo', 'headBranch', 'headSha', 'headRefs', 'branchScope']) delete args[key];
+  }
+
   private searchArgsFromRequest(req: Request): Record<string, any> {
     const searchArgs: Record<string, any> = { ...(req.query as Record<string, any>) };
+    // Branch-scoped memory runs `git` in the head's checkout, so another
+    // browser page must not choose that directory, even with a no-cors fetch
+    // that sends no Origin. Its search still answers, with no branch scope;
+    // hooks, the CLI and the MCP tool send no browser headers.
+    if (isForeignBrowserRead(req)) SearchRoutes.dropBranchHead(searchArgs);
     SearchRoutes.assertValidDateBounds(searchArgs);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     if (platformSource) {

@@ -93,6 +93,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem imessage setup')}       Connect a Photon iMessage line for the group chat observer
   ${styleText('cyan', 'npx claude-mem imessage observe')}     Turn every group chat the line is in into Claude-Mem observations (one project per chat)
   ${styleText('cyan', 'npx claude-mem imessage mac chats')}   List the chats on this Mac; the Claude-Mem Messages app picks which ones to observe
+  ${styleText('cyan', 'npx claude-mem gbrain import [--apply] [--limit N | --all]')}   Preview, then send new or changed GBrain pages as observations in the gbrain project (one observer call per page)
   ${styleText('cyan', 'npx claude-mem aider install|status|uninstall|sync')}   Manage Aider file-based context
   ${styleText('cyan', 'npx claude-mem gemini install|status|uninstall')}   Manage Gemini CLI capture hooks
   ${styleText('cyan', 'npx claude-mem devin connect')}      Connect a Devin cloud organization and its Bots
@@ -121,7 +122,7 @@ ${styleText('bold', 'Claude Code Hooks')}:
 
 ${styleText('bold', 'Agent IDs')} (for --ide):
   claude-code, cursor, grok-bot, opencode, openclaw, omp, hermes, pi, dsh,
-  windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, antigravity, goose,
+  windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, junie, antigravity, goose,
   roo-code, warp, zed, amp, zcode, kiro, mcode, muse-code, atomcode
 `);
 }
@@ -202,7 +203,7 @@ const HELP_AWARE_COMMANDS = new Set([
   'start', 'stop', 'restart', 'status', 'doctor', 'connection', 'mcp', 'hook',
   'adopt', 'cleanup', 'work-state',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
-  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'cursor', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
+  'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'aider', 'devin', 'cursor', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
 async function main(): Promise<void> {
@@ -229,6 +230,11 @@ async function runCommand(): Promise<void> {
     if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
       const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
       console.log(DEVIN_CONNECT_HELP);
+      return;
+    }
+    if (command === 'gbrain') {
+      const { GBRAIN_USAGE } = await import('./commands/gbrain.js');
+      console.log(GBRAIN_USAGE);
       return;
     }
     printHelp();
@@ -425,6 +431,11 @@ async function runCommand(): Promise<void> {
     case 'imessage': {
       const { runImessageCommand } = await import('./commands/imessage.js');
       process.exitCode = await runImessageCommand(args[1]?.toLowerCase(), args.slice(2));
+      break;
+    }
+    case 'gbrain': {
+      const { runGbrainCliCommand } = await import('./commands/gbrain.js');
+      process.exitCode = await runGbrainCliCommand(args[1]?.toLowerCase(), args.slice(2));
       break;
     }
     case 'aider': {

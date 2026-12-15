@@ -1,0 +1,109 @@
+---
+title: "GBrain Export"
+description: "Write each new claude-mem observation into a gbrain brain as a page."
+---
+
+claude-mem can write every newly stored observation into a [gbrain](https://github.com/garrytan/gbrain) brain (MIT, Markdown pages and a typed graph). The pages are then searchable and linkable in gbrain alongside the notes you already keep there.
+
+This is an **export**. claude-mem pushes new observations out through the `gbrain` command you already use. It does not import gbrain pages back into claude-mem (that is the separate [GBrain Import](/gbrain-import) command), and it does not change claude-mem's own capture, search, or recall. The export is off by default, runs in the background, and never slows down or breaks capture: if gbrain is missing or a write fails, the error is logged and capture carries on.
+
+The write goes through `gbrain put`, the command for gbrain's `put_page` operation. That one command is the page write for a local brain and for a thin client that already points `gbrain` at a remote brain. A default local install keeps its data in PGLite, which has a single writer, so the export does not start a second `gbrain serve`.
+
+## Requirements
+
+- gbrain installed and a brain you already use. `gbrain put` has to work from the same account that runs the claude-mem worker. Verified against gbrain 0.60.844.0 (`#stable`).
+- The `gbrain` binary on the worker's `PATH`, or an absolute path in `CLAUDE_MEM_GBRAIN_BIN`.
+- Any OS that runs claude-mem and gbrain.
+
+## Setup
+
+1. **Confirm gbrain.** From a terminal that can see the same home directory as the worker:
+
+```bash
+gbrain --version
+which gbrain
+```
+
+`which gbrain` prints the path you will use if the worker's `PATH` is shorter than your shell's (a common case for a GUI-launched worker). A brain that is not initialized yet needs `gbrain init --pglite --no-embedding` once, from gbrain's own install guide. Skip that when you already use gbrain.
+
+2. **Configure claude-mem** in `~/.claude-mem/settings.json`:
+
+```json
+{
+  "CLAUDE_MEM_GBRAIN_ENABLED": "true",
+  "CLAUDE_MEM_GBRAIN_BIN": "/absolute/path/from/which/gbrain"
+}
+```
+
+`CLAUDE_MEM_GBRAIN_BIN` can stay `"gbrain"` when the worker's `PATH` already finds it. Each setting can also be supplied as an environment variable of the same name.
+
+3. **Restart the worker** so it reloads settings:
+
+```bash
+npx claude-mem restart
+```
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_GBRAIN_ENABLED` | `false` | Turn the export on |
+| `CLAUDE_MEM_GBRAIN_BIN` | `gbrain` | Command name, or an absolute path to the binary |
+| `CLAUDE_MEM_GBRAIN_SLUG_PREFIX` | `claude-mem` | Slug prefix. Letters, digits, `.`, `_`, `-`, and `/` between segments |
+
+These settings are file and environment only. The viewer does not write them.
+
+## What is written
+
+Two kinds of page, both `type: note`:
+
+- **One page per observation**, at `<prefix>/obs/<source id>/<observation id>`. The body is the title, subtitle, narrative, facts, file lists, concepts, and a line with the observation id, type, project, session id, and the time it was stored. A wikilink points at the project page, which is how gbrain records the link.
+- **One project page** per project, at `<prefix>/projects/<name>-<8 hex characters>`, written the first time that project is exported. The hex is a hash of the project name, so `org/repo` and `org-repo` stay on different pages. Its text does not change later. Observations link to it, so `gbrain backlinks` lists them.
+
+The source id is a random id created in `~/.claude-mem/gbrain-export-source-id` the first time a write runs. Observation ids are local to each computer, so the source id keeps two computers that export into one brain from sharing a slug. It is not a secret and it is not tied to an account.
+
+Each write sends a stable `request_id`. Retries of the same page send that same id, which is gbrain's rule for replaying a write instead of applying it again. The export does not pass `--force`, so a page that is already there is left as it is, including a page you edited.
+
+Nothing else is sent: no prompts, no transcripts, no settings, no credentials. The text is the observation claude-mem stored. Existing history is not backfilled, and bulk memory-file ingest is not exported. On a thin client, `gbrain put` sends the page to the brain that client is already connected to.
+
+## How it behaves
+
+- **New observations only.** The export runs from the same save path as the Notion and Hindsight exports, and only for a row that was just stored. A repeated observation that claude-mem merges into an existing row is not sent again.
+- **One page per observation.** The slug is the page. A retry uses the same request id. When gbrain answers `revision_required` (the page is already there) or `idempotency_conflict` (this request id was already used), the export counts that as done and does not write a second page.
+- **Non-blocking.** Observations go onto an in-memory queue (up to 1,000; past that the oldest is dropped and each drop is logged) and are written in order by one background loop. Items still waiting when the worker stops are not sent.
+- **Retries.** Timeouts, a busy local database, and errors gbrain marks retryable are retried up to 5 times with exponential backoff (1s, 2s, 4s, ... capped at 60s). A `retry_after_ms` hint is honored up to 5 minutes. A validation error skips that observation.
+- **Missing command.** If `gbrain` cannot be started, the exporter logs one error listing the observations it dropped, stops calling gbrain until the settings change or the worker restarts, and logs a warning for each observation it skips meanwhile.
+- **Preserves claude-mem's project filter.** Projects excluded from claude-mem's tracking are not exported.
+
+A page longer than 100,000 characters is cut there, and the project wikilink is kept. The cut is logged.
+
+## Verify
+
+With the exporter enabled and the worker restarted, save or capture one observation. Then, from the same machine:
+
+```bash
+gbrain search "a phrase from the observation"
+gbrain get claude-mem/obs/<source-id>/<observation-id>
+gbrain backlinks claude-mem/projects/<name>-<8 hex characters>
+```
+
+Search should list the observation page. `backlinks` on the project page should list it once the project page exists (the export writes that page first). A keyless brain searches by keywords, so use words that appear in the page. The source id is the contents of `~/.claude-mem/gbrain-export-source-id`.
+
+## Disconnect
+
+Set `CLAUDE_MEM_GBRAIN_ENABLED` to `"false"` (or remove the setting) and restart the worker. The exporter adds no hooks, plugins, or MCP entries. claude-mem's own memories stay. Pages already written stay in gbrain; remove one with `gbrain delete <slug>` when you want it gone.
+
+## Limitations
+
+- **One direction.** The export does not read gbrain pages. To bring gbrain pages into claude-mem as observations, run [`claude-mem gbrain import`](/gbrain-import).
+- **New observations only.** History from before you turned the export on stays in claude-mem. The queue is in memory and is dropped when the worker stops. An observation that was skipped is not sent later.
+- **Existing pages stay as first written.** The export does not pass `--force`. A later change to the page template does not rewrite a page that is already in gbrain.
+- **One writer at a time on local PGLite.** A long `gbrain` command can make a put wait and then skip. The next new observation tries again.
+- **The project page is a stable stub.** It names the project. The list of observations is the backlinks, not a list inside that page.
+
+## Troubleshooting
+
+Errors are logged under the `GBRAIN` component in the worker log (`~/.claude-mem/logs/`). The page body is not logged.
+
+- **`gbrain command failed to start (ENOENT)`** — the worker cannot find `gbrain`. Set `CLAUDE_MEM_GBRAIN_BIN` to the absolute path from `which gbrain` and restart the worker.
+- **`invalid gbrain slug` / `invalid_params`** — the slug prefix is not a gbrain slug. Use segments like `claude-mem` or `notes/claude-mem`.
+- **Search finds nothing** — the observation may still be in the queue, or the brain has no embeddings and the query words are not in the page. `gbrain get <slug>` reads the page directly. `gbrain search` on a keyless brain is keyword search.
+- **`revision_required` in the log as a skip** — that code is success (the page is already there) and is not logged as a skip. A skip line is a write gbrain refused. The reason in the log is gbrain's code and message.
