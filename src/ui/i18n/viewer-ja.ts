@@ -52,6 +52,7 @@ export const viewerJa: Record<string, string> = {
   'This list stops at the newest {count} items. Filter by project to see older ones.': 'この一覧には最新の{count}件が表示されます。それ以前の記憶を表示するには、プロジェクトで絞り込んでください。',
   'Merged into {project}': '{project}に統合済み',
   'merged → {project}': '統合先 → {project}',
+  'Learned on branch {branch}': 'ブランチ {branch} で記録',
   'facts': '要点',
   'narrative': '経緯',
   'Untitled': 'タイトルなし',

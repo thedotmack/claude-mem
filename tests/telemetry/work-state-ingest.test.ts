@@ -65,7 +65,7 @@ function rows() {
 
 async function withRoutes(run: (port: number) => Promise<void>) {
   const routes = new SessionRoutes(
-    { getSession: () => undefined, initializeSession: () => ({ project: 'telemetry-work' }) } as any,
+    { getSession: () => undefined, initializeSession: () => ({ project: 'telemetry-work' }), setSessionMode: () => false } as any,
     { getSessionStore: () => store, getCloudSync: () => null } as any,
     {} as any, {} as any, {} as any,
     { broadcastNewPrompt: () => {}, broadcastSessionStarted: () => {} } as any,

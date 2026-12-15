@@ -1,12 +1,13 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { logSafeToolSummary } from '../../utils/tag-stripping.js';
-import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData } from '../worker-types.js';
+import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData, SessionModeSource } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
 import { getSdkProcessForSession, ensureSdkProcessExit, getParkedSlotWaiterCount } from '../../supervisor/process-registry.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
 import { deliverSessionWrapup, type TelegramWrapupFormatter } from '../integrations/TelegramWrapupNotifier.js';
+import type { ConversationObserverCall } from './conversation-observation.js';
 import { MAX_LLM_TIMEOUT_MS, resolveLlmTimeoutMs } from './retry.js';
 import { canCmemGatewayServe } from '../../shared/cmem-gateway.js';
 import { planUnattendedGatewayResume, unattendedGatewayResumesSpent } from './session/response-pacer.js';
@@ -58,11 +59,21 @@ type ReadyTransportResume = {
   state: TransportResumeState;
 };
 
+/** Sessions whose mode is remembered past their live session. */
+const REMEMBERED_MODES_MAX = 1000;
+
 export class SessionManager {
   private dbManager: DatabaseManager;
   private sessions: Map<number, ActiveSession> = new Map();
+  /**
+   * The mode each session was last set to, kept after its live session ends:
+   * a session evicted and created again, or Cursor's observer created lazily
+   * after its first prompt, starts in it. Oldest dropped past the cap.
+   */
+  private readonly rememberedModes = new Map<number, { modeId: string; source: SessionModeSource }>();
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
+  private conversationObserver: ConversationObserverCall | null = null;
   private readonly buffer = new SessionMessageBuffer(() => {
     this.reportInputLoss();
     this.onPendingMutate?.();
@@ -347,6 +358,15 @@ export class SessionManager {
     this.telegramWrapupFormatter = formatter;
   }
 
+  /** The TITANS request sender, registered by SessionRoutes (it holds the providers). */
+  setConversationObserver(observer: ConversationObserverCall): void {
+    this.conversationObserver = observer;
+  }
+
+  getConversationObserver(): ConversationObserverCall | null {
+    return this.conversationObserver;
+  }
+
   /**
    * Note the account a live session exports (#6996). No session is created
    * here: callers run after queueObservation/queueSummarize or an explicit
@@ -356,6 +376,52 @@ export class SessionManager {
   setObserverClaudeConfigDir(sessionDbId: number, configDir: string | null): void {
     const session = this.sessions.get(sessionDbId);
     if (session) session.observerClaudeConfigDir = configDir;
+  }
+
+  /**
+   * Set the mode one live session observes in. The project's
+   * `.claude-mem.json` always wins: `source: 'project'` with no id clears only
+   * a project mode (the file was removed), and a GStack command switches a
+   * session only when its project picked no mode. A change while a generator
+   * runs ends it at the next message boundary; nothing buffered is lost.
+   * Returns whether the session's mode changed.
+   */
+  setSessionMode(sessionDbId: number, modeId: string | undefined, source: SessionModeSource): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (!session) {
+      // Only the project's file is known before a live session exists.
+      if (source === 'project') this.rememberMode(sessionDbId, modeId, source);
+      return false;
+    }
+    if (source === 'gstack' && session.modeSource === 'project') return false;
+    if (!modeId && session.modeSource !== source) return false;
+    const previous = session.modeOverride;
+    session.modeOverride = modeId;
+    session.modeSource = modeId ? source : undefined;
+    this.rememberMode(sessionDbId, modeId, source);
+    if (previous === modeId) return false;
+    if (session.generatorPromise) session.modeSwitchPending = true;
+    logger.info('SESSION', 'Session mode changed', {
+      sessionDbId,
+      mode: modeId ?? 'global',
+      previous: previous ?? 'global',
+      source,
+    });
+    return true;
+  }
+
+  private rememberMode(sessionDbId: number, modeId: string | undefined, source: SessionModeSource): void {
+    if (!modeId) {
+      // A removed project file clears only the project's choice.
+      if (this.rememberedModes.get(sessionDbId)?.source === source) this.rememberedModes.delete(sessionDbId);
+      return;
+    }
+    this.rememberedModes.delete(sessionDbId);
+    this.rememberedModes.set(sessionDbId, { modeId, source });
+    if (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
+      const oldest = this.rememberedModes.keys().next().value;
+      if (oldest !== undefined) this.rememberedModes.delete(oldest);
+    }
   }
 
   initializeSession(
@@ -498,6 +564,12 @@ export class SessionManager {
       lastPromptNumber: promptNumber || this.dbManager.getSessionStore().getPromptNumberFromUserPrompts(dbSession.content_session_id, sessionDbId)
     });
 
+    const remembered = this.rememberedModes.get(sessionDbId);
+    if (remembered) {
+      session.modeOverride = remembered.modeId;
+      session.modeSource = remembered.source;
+    }
+
     this.sessions.set(sessionDbId, session);
 
     logger.info('SESSION', 'Session initialized', {
@@ -617,6 +689,7 @@ export class SessionManager {
       agentId: data.agentId,
       agentType: data.agentType,
       toolUseId: data.toolUseId,
+      ...(data.commitSha ? { branch: data.branch ?? null, commitSha: data.commitSha } : {}),
       // Bounded side references only; tool_input/tool_response stay text and
       // the durable identity lives in media_events, never this RAM buffer ID.
       ...(data.mediaRefs ? { mediaRefs: data.mediaRefs, mediaEventKey: data.mediaEventKey } : {}),
@@ -645,6 +718,7 @@ export class SessionManager {
     promptNumber?: number,
     enqueuedAtEpochMs?: number,
     cwd?: string,
+    gitHead?: { branch: string | null; commitSha: string } | null,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -658,7 +732,9 @@ export class SessionManager {
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
       // has no observation to inherit one from.
-      ...(cwd ? { cwd } : {})
+      ...(cwd ? { cwd } : {}),
+      // Branch-scoped memory: the summary is stamped with the checkout the session stopped on.
+      ...(gitHead ? { branch: gitHead.branch, commitSha: gitHead.commitSha } : {}),
     };
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);
@@ -1184,16 +1260,22 @@ export class SessionManager {
       // whole life, so a Bash/Edit/Write that arrives later ends it here and
       // the next generator routes it to CLAUDE_MEM_MODEL (#4963).
       const leavesSimpleTier = this.leavesSimpleTier(session, message);
-      if (session.providerSwitchPending || standInLapsed || leavesSimpleTier) {
+      // A changed session mode (project file or GStack) ends the run the same
+      // way, so the next generator starts with the new mode's prompts.
+      const modeSwitch = Boolean(session.modeSwitchPending);
+      if (session.providerSwitchPending || standInLapsed || leavesSimpleTier || modeSwitch) {
         logger.info('SESSION', standInLapsed
           ? 'Primary Claude credential may serve again; ending the quota-fallback run at a message boundary'
           : leavesSimpleTier
             ? 'Ending the simple-tier run at a message boundary for a message it should not serve'
-            : 'Ending generator at a message boundary to switch providers', {
+            : modeSwitch && !session.providerSwitchPending
+              ? 'Ending generator at a message boundary to switch modes'
+              : 'Ending generator at a message boundary to switch providers', {
           sessionDbId,
           currentProvider: session.currentProvider,
           ...(standInLapsed ? { credential: session.claudeAuthOverride } : {}),
           ...(leavesSimpleTier ? { messageType: message.type, toolName: message.tool_name } : {}),
+          ...(modeSwitch ? { mode: session.modeOverride ?? 'global' } : {}),
         });
         session.abortReason = PROVIDER_SWITCH_BOUNDARY_ABORT_REASON;
         session.abortController.abort();
@@ -1223,6 +1305,9 @@ export class SessionManager {
   claimNextObservation(sessionDbId: number, accepts: (message: PendingMessageWithId) => boolean): PendingMessageWithId | null {
     const session = this.sessions.get(sessionDbId);
     if (!session || session.abortController.signal.aborted) return null;
+    // A pending mode switch ends this run at the next boundary, so nothing
+    // more joins a request still under the old mode's prompts.
+    if (session.modeSwitchPending) return null;
     const message = this.buffer.claimNextMatching(sessionDbId,
       candidate => candidate.type === 'observation'
         && !this.leavesSimpleTier(session, candidate)

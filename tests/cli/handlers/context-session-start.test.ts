@@ -504,8 +504,8 @@ describe('contextHandler SessionStart path', () => {
         expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
         expect(result.systemMessage).toContain('context from worker');
         expect(calls.map(call => call[0])).toEqual([
-          '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo',
-          '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo&colors=true',
+          '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo&projectMode=',
+          '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo&projectMode=&colors=true',
         ]);
       } finally {
         showTerminalOutput = false;
@@ -515,7 +515,7 @@ describe('contextHandler SessionStart path', () => {
 
   describe('after a compaction (CLAUDE_MEM_COMPACTION_NOTE_ENABLED)', () => {
     const ordinaryUrl = (platformSource: string) =>
-      `/api/context/inject?projects=parent-project%2Crepo-project&platformSource=${platformSource}&cwd=%2Ftmp%2Frepo`;
+      `/api/context/inject?projects=parent-project%2Crepo-project&platformSource=${platformSource}&cwd=%2Ftmp%2Frepo&projectMode=`;
     const cacheKeys = (platformSource: string) => contextCacheKeys(['parent-project', 'repo-project'], platformSource, false, '/tmp/repo');
     const compact = async (input: Record<string, unknown>) => {
       const { contextHandler } = await import('../../../src/cli/handlers/context.js');
@@ -725,7 +725,7 @@ describe('contextHandler SessionStart path', () => {
 
     expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
     expect(calls).toEqual([[
-      '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=codex&cwd=%2Ftmp%2Frepo',
+      '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=codex&cwd=%2Ftmp%2Frepo&projectMode=',
       'GET',
       undefined,
       { workerStartupTimeoutMs: 15_000, timeoutMs: 2_000 },
@@ -735,7 +735,7 @@ describe('contextHandler SessionStart path', () => {
   describe('saved rules (CLAUDE_MEM_RULES_INJECT_MODE)', () => {
     const hosts = ['claude-code', 'codex', 'cursor', 'devin', 'gemini', 'kimi', 'kiro', 'mcode', 'muse-code', 'windsurf', 'zcode', 'antigravity-cli', 'atomcode', 'raw'];
     const plainUrl = (host: string) => '/api/context/inject?projects=parent-project%2Crepo-project'
-      + `&platformSource=${encodeURIComponent(normalizePlatformSource(host))}&cwd=%2Ftmp%2Frepo`;
+      + `&platformSource=${encodeURIComponent(normalizePlatformSource(host))}&cwd=%2Ftmp%2Frepo&projectMode=`;
     const sessionStart = async (input: object) => {
       calls.length = 0;
       const { contextHandler } = await import('../../../src/cli/handlers/context.js');
@@ -834,7 +834,7 @@ describe('contextHandler SessionStart path', () => {
     });
 
     expect(calls).toEqual([[
-      '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo',
+      '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo&projectMode=',
       'GET',
       undefined,
       undefined,
@@ -856,8 +856,8 @@ describe('contextHandler SessionStart path', () => {
       expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
       expect(result.systemMessage).toContain('context from worker');
       expect(calls.map(call => call[0])).toEqual([
-        '/api/context/inject?projects=parent-project%2Crepo-project&cwd=%2Ftmp%2Frepo',
-        '/api/context/inject?projects=parent-project%2Crepo-project&cwd=%2Ftmp%2Frepo&colors=true',
+        '/api/context/inject?projects=parent-project%2Crepo-project&cwd=%2Ftmp%2Frepo&projectMode=',
+        '/api/context/inject?projects=parent-project%2Crepo-project&cwd=%2Ftmp%2Frepo&projectMode=&colors=true',
       ]);
     } finally {
       includeAllSources = false;
@@ -898,7 +898,7 @@ describe('contextHandler SessionStart path', () => {
       });
 
       expect(calls.map(call => call[0])).toEqual([
-        '/api/context/inject?projects=parent-project%2Crepo-project&cwd=%2Ftmp%2Frepo',
+        '/api/context/inject?projects=parent-project%2Crepo-project&cwd=%2Ftmp%2Frepo&projectMode=',
       ]);
     } finally {
       includeAllSources = false;

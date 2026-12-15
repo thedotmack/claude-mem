@@ -52,6 +52,7 @@ export const viewerFr: Record<string, string> = {
   'This list stops at the newest {count} items. Filter by project to see older ones.': 'Cette liste est limitée aux {count} éléments les plus récents. Filtrez par projet pour afficher les éléments plus anciens.',
   'Merged into {project}': 'Fusionné dans {project}',
   'merged → {project}': 'fusionné → {project}',
+  'Learned on branch {branch}': 'Appris sur la branche {branch}',
   'facts': 'faits',
   'narrative': 'récit',
   'Untitled': 'Sans titre',

@@ -55,6 +55,10 @@ export interface SpooledObservationPayload {
   observerClaudeConfigDir?: string | null;
   /** When the tool use happened at its source; see ObservationPayload.eventOccurredAtEpochMs. */
   eventOccurredAtEpochMs?: number | null;
+  /** Checkout branch at capture time (null when detached); see utils/git-head.ts. */
+  branch?: string | null;
+  /** Checkout HEAD commit at capture time; branch-scoped memory filters on it. */
+  commitSha?: string;
 }
 
 export interface SpooledSummarizePayload {
@@ -66,6 +70,9 @@ export interface SpooledSummarizePayload {
   cwd?: string;
   /** The session's own account marker (#6996); see observer-account.ts. */
   observerClaudeConfigDir?: string | null;
+  /** Checkout branch and HEAD commit when the summary was requested; see utils/git-head.ts. */
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export interface SpooledSessionEndPayload {

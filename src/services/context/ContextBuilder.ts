@@ -34,6 +34,7 @@ import { colors } from './types.js';
 import { previewTruncationNote } from '../../ui/context-preview-note.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { loadContextConfig } from './ContextConfigLoader.js';
+import { cutBranchScopeToStamped, resolveBranchScope, stampedCommitShas, type BranchScope } from '../git/branch-visibility.js';
 import { fitContextToBudget, CONTEXT_OUTPUT_LIMIT, TERMINAL_BANNER_RESERVE_CHARS } from './ContextBudget.js';
 import { fitRuleSection, type RuleSectionInput } from './RuleSection.js';
 import { calculateTokenEconomics } from './TokenCalculator.js';
@@ -730,6 +731,18 @@ export async function generateServerSessionStartContext(
   };
 }
 
+/**
+ * Which commits this read leaves out (CLAUDE_MEM_BRANCH_SCOPED_MEMORY), or
+ * null to show everything. A scope already on the input is used as is; a head
+ * on the input (the asking hook's) wins over reading HEAD from the cwd.
+ */
+async function contextBranchScope(input: ContextInput | undefined, config: ContextConfig): Promise<BranchScope | null> {
+  if (input?.branchScope !== undefined) return input.branchScope;
+  if (config.branchScopedMemory === false) return null;
+  if (input?.branchHead !== undefined) return resolveBranchScope(null, { head: input.branchHead });
+  return resolveBranchScope(input?.cwd ?? process.cwd());
+}
+
 export async function generateContextWithStats(
   input?: ContextInput,
   forHuman: boolean = false,
@@ -741,15 +754,21 @@ export async function generateContextWithStats(
   }
 
   if (options.execution === 'worker') {
+    const config = options.config ?? loadContextConfig(options.mode);
+    // Git runs here, never in the read worker: it only reads the database.
+    const branchScope = await contextBranchScope(input, config);
+    const globalMode = options.globalMode ?? ModeManager.getInstance().getActiveMode();
     return (options.reader ?? getContextReadWorker()).render({
-      context: input,
+      context: { ...input, branchScope },
       forHuman,
-      mode: ModeManager.getInstance().getActiveMode(),
-      config: options.config ?? loadContextConfig(),
+      mode: options.mode ?? globalMode,
+      ...(options.mode && options.mode !== globalMode ? { globalMode } : {}),
+      config,
     });
   }
 
-  const scope = resolveContextScope(input, options.config);
+  const scope = resolveContextScope(input, options.config ?? (options.mode ? loadContextConfig(options.mode) : undefined));
+  const branchScope = await contextBranchScope(input, scope.config);
   const rawDb = initializeDatabase();
   if (!rawDb) {
     const workStateSection = forHuman ? '' : input?.workStateSection ?? '';
@@ -763,8 +782,10 @@ export async function generateContextWithStats(
     // Every key these projects are stored under, including one hop of a merge
     // chain, so a `project merge` brings the merged project's adopted rows along.
     const queryProjects = projectReadKeys(rawDb, scope.projects.length > 1 ? scope.projects : [scope.project]);
-    const observations = queryObservationsMulti(db, queryProjects, scope.config, scope.platformSource);
-    const summaries = querySummariesMulti(db, queryProjects, scope.config, scope.platformSource);
+    // Bind only hidden commits some row was made on: the list can run to thousands.
+    const scopedTo = cutBranchScopeToStamped(branchScope, () => stampedCommitShas(rawDb));
+    const observations = queryObservationsMulti(db, queryProjects, scope.config, scope.platformSource, scopedTo);
+    const summaries = querySummariesMulti(db, queryProjects, scope.config, scope.platformSource, scopedTo);
     return { ...renderContextFromRows({ observations, summaries }, input, forHuman, scope), readKeys: queryProjects };
   } finally {
     rawDb.close();

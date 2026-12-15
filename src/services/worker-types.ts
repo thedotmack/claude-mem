@@ -16,6 +16,9 @@ export interface ConversationMessage {
   framing?: boolean;
 }
 
+/** Who picked a session's mode: the project's `.claude-mem.json`, or a GStack command. */
+export type SessionModeSource = 'project' | 'gstack';
+
 export interface ActiveSession {
   sessionDbId: number;
   contentSessionId: string;      
@@ -206,6 +209,21 @@ export interface ActiveSession {
    * sends again, and a fresh one starts on the selected provider.
    */
   providerSwitchPending?: boolean;
+  /**
+   * Mode id this session's observer uses in place of the global
+   * CLAUDE_MEM_MODE: from the project's `.claude-mem.json`, or `code--gstack`
+   * once the session runs GStack. Live session state only, never persisted;
+   * the next session-init or GStack command sets it again.
+   */
+  modeOverride?: string;
+  /** Where `modeOverride` came from. The project file always wins. */
+  modeSource?: SessionModeSource;
+  /**
+   * Set when `modeOverride` changes while a generator runs. The generator
+   * ends at its next message boundary, like a provider switch, and the fresh
+   * one starts with the new mode's prompts. Nothing buffered is dropped.
+   */
+  modeSwitchPending?: boolean;
   respawnTimer?: ReturnType<typeof setTimeout>;
   /** When the latest compression prompt was dispatched to the model — telemetry compression_ms. */
   lastPromptSentAt?: number | null;
@@ -306,6 +324,10 @@ export interface PendingMessage {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** Checkout branch at capture (null when detached); branch-scoped memory. */
+  branch?: string | null;
+  /** Checkout HEAD commit at capture; stamped on the stored rows. */
+  commitSha?: string;
 }
 
 export interface PendingMessageWithId extends PendingMessage {
@@ -325,6 +347,8 @@ export interface ObservationData {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export interface SSEEvent {

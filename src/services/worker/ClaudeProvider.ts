@@ -16,7 +16,6 @@ import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
 import { extendObservationPrompt } from './observation-batch.js';
 import { boundedInteger } from './CodexAppServerPool.js';
-import { ModeManager } from '../domain/ModeManager.js';
 import { processAgentResponse, snapshotResponseContext, takeObserverSchemaReminder, type WorkerRef } from './agents/index.js';
 import {
   createSdkSpawnFactory,
@@ -61,12 +60,14 @@ import {
   resolveFieldOptimizeTimeoutMs,
 } from './retry.js';
 import { buildTelegramWrapupPrompt, type TelegramWrapupFormatterInput } from '../integrations/TelegramWrapupNotifier.js';
+import type { ConversationObserverInput, ConversationObserverReply } from './conversation-observation.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
 import { captureEvent } from '../telemetry/telemetry.js';
 import { clearDependencyStatus, recordClaudeCliSetupRequired, OBSERVER_DIR_UNUSABLE_CODE } from '../../shared/dependency-health.js';
 import { clearClaudeCliSelfHealAttempts } from './stale-spawn-recovery.js';
 import { isClaimedBatchOutOfPaidSends, paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
+import { resolveSessionMode } from './session/session-mode.js';
 
 /**
  * Module-scoped guard so the "effort parameter" hint only fires once per
@@ -690,7 +691,7 @@ export class ClaudeProvider {
           // init/summary text and the observed transcript all arrive as user
           // turns, and a small model can read the summary request as an
           // instruction injected by the session it is observing (#7041).
-          systemPrompt: buildObserverSystemPrompt(ModeManager.getInstance().getActiveMode()),
+          systemPrompt: buildObserverSystemPrompt(resolveSessionMode(session)),
           // #4732: the thinking param is operator-configurable, and a session
           // whose gateway already refused `disabled` sends nothing at all —
           // re-sending a refused request would just reproduce the 400.
@@ -1341,6 +1342,11 @@ export class ClaudeProvider {
       includePartialMessages?: boolean;
       recordFieldCompressionUsage?: boolean;
       /**
+       * Cap the CLI's own API retries (CLAUDE_CODE_MAX_RETRIES). TITANS passes 0
+       * so one conversation observation is one paid send at most.
+       */
+      maxApiRetries?: number;
+      /**
        * Separate streaming hard caps for the condense call (#6503). When either
        * budget is exceeded while streaming, the child is signaled directly and
        * aborted so the CLI never sees a cut and never retries.
@@ -1407,7 +1413,11 @@ export class ClaudeProvider {
             project: context.project,
             model: modelId,
             // A one-turn prompt has no subsequent turn to reuse its cache.
-            env: { ...isolatedEnv, DISABLE_PROMPT_CACHING: '1' },
+            env: {
+              ...isolatedEnv,
+              DISABLE_PROMPT_CACHING: '1',
+              ...(context.maxApiRetries !== undefined ? { CLAUDE_CODE_MAX_RETRIES: String(context.maxApiRetries) } : {}),
+            },
             pathToClaudeCodeExecutable: claudePath,
             abortController: controller,
             // Same thinking policy as the generation path (#4732): the
@@ -1589,6 +1599,37 @@ export class ClaudeProvider {
     return text;
   }
 
+  /**
+   * One TITANS conversation-observation request through the same one-turn
+   * Claude SDK path as the wrap-up. One paid send at most: nothing retries it
+   * here and the CLI's own API retries are turned off, so a failure costs this
+   * turn's observation only. It uses the live session's observer account and
+   * quota stand-in, as the session's own observer would, and records usage.
+   */
+  async observeConversation(
+    input: ConversationObserverInput,
+    activeModelId?: string,
+  ): Promise<ConversationObserverReply> {
+    const claudePath = await findClaudeExecutable('SDK');
+    // Summary tier, as the OpenAI-compatible path does: a running observer's
+    // own model gives way to a cheaper summary model when one is set.
+    const modelId = activeModelId
+      ? resolveSummaryTierModel(activeModelId, SettingsDefaultsManager.loadFromFile(paths.settings()))
+      : this.getSummaryModelId();
+    const session = this.sessionManager.getSession(input.sessionDbId);
+    const reply = await this.runStandaloneObserverPrompt(input.prompt, {
+      ...input,
+      ...(session ? {
+        thinkingStripped: session.observerThinkingStripped,
+        standIn: session.claudeAuthOverride ?? undefined,
+        sessionConfigDir: sessionObserverConfigDir(session),
+      } : {}),
+      recordFieldCompressionUsage: true,
+      maxApiRetries: 0,
+    }, modelId, claudePath);
+    return { text: reply?.text ?? '', model: modelId };
+  }
+
   private async *createMessageGenerator(
     session: ActiveSession,
     cwdTracker: { lastCwd: string | undefined },
@@ -1597,7 +1638,7 @@ export class ClaudeProvider {
     compressField?: FieldCompressor,
     pacer: ObserverResponsePacer = new ObserverResponsePacer(),
   ): AsyncIterableIterator<SDKUserMessage> {
-    const mode = ModeManager.getInstance().getActiveMode();
+    const mode = resolveSessionMode(session);
     const stopIfCaptureDisabled = async (): Promise<boolean> => {
       if (isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) return false;
       const discarded = session.transientMessageSource

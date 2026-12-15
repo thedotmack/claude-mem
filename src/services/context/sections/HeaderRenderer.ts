@@ -1,6 +1,6 @@
 import type { ContextConfig } from '../types.js';
 import { colors } from '../types.js';
-import { ensureRulesAndToolsFile, rulesAndToolsPointerLine } from '../RulesAndToolsFile.js';
+import { ensureRulesAndToolsFile, modeLegendLine, rulesAndToolsPointerLine } from '../RulesAndToolsFile.js';
 
 /**
  * The one line above the timeline: where the rules for reading it and the
@@ -9,6 +9,6 @@ import { ensureRulesAndToolsFile, rulesAndToolsPointerLine } from '../RulesAndTo
  */
 export function renderHeader(config: Pick<ContextConfig, 'fetchByIdSupported'>, forHuman: boolean): string[] {
   ensureRulesAndToolsFile(config.fetchByIdSupported !== false);
-  const pointer = rulesAndToolsPointerLine();
-  return [forHuman ? `${colors.dim}${pointer}${colors.reset}` : pointer, ''];
+  const lines = [rulesAndToolsPointerLine(), modeLegendLine()].filter((line): line is string => line !== null);
+  return [...lines.map(line => (forHuman ? `${colors.dim}${line}${colors.reset}` : line)), ''];
 }

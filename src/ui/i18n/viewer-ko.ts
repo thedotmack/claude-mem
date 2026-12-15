@@ -52,6 +52,7 @@ export const viewerKo: Record<string, string> = {
   'This list stops at the newest {count} items. Filter by project to see older ones.': '이 목록은 최신 항목 {count}개까지만 표시합니다. 이전 항목을 보려면 프로젝트로 필터링하세요.',
   'Merged into {project}': '{project} 프로젝트에 병합됨',
   'merged → {project}': '병합 → {project}',
+  'Learned on branch {branch}': '{branch} 브랜치에서 기록됨',
   'facts': '사실',
   'narrative': '서술',
   'Untitled': '제목 없음',
