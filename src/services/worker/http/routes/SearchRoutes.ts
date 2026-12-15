@@ -25,7 +25,7 @@ import {
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
-import { filterToActiveModeIds } from '../../../context/ContextConfigLoader.js';
+import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
@@ -45,6 +45,8 @@ interface ContextInjectRequest {
   forHuman: boolean;
   full: boolean;
   cwd?: string;
+  /** The project's own mode, resolved by requestProjectModeId. Absent means the global mode. */
+  projectMode?: string;
   /** The asking host session, excluded when the prior reply is chosen. */
   sessionId?: string;
   /** "Include last message" for this render; false for any block that may be cached. */
@@ -104,6 +106,12 @@ import { teamBriefReserveChars } from '../../../../shared/teambrain.js';
 import { ProgressiveMemorySearch } from '../../ProgressiveMemorySearch.js';
 import { progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearchInput } from '../../../../shared/progressive-search.js';
 import { parseProjectList } from '../../../../shared/project-list.js';
+import type { ModeConfig } from '../../../domain/types.js';
+import type { ContextConfig } from '../../../context/types.js';
+import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { withGstackTypes } from '../../../context/context-modes.js';
+export { withTypesOf } from '../../../context/context-modes.js';
+import { isValidModeId } from '../../../domain/mode-validation.js';
 import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../../../shared/conversation-observation-types.js';
 
@@ -221,6 +229,48 @@ interface OfferedStandingRules {
   rules: SavedRule[];
   section: RuleSectionInput;
   sessionId: string | undefined;
+}
+
+/**
+ * The project's own mode for one context request, when `.claude-mem.json`
+ * picks one. The hook sends that choice as `projectMode`, so a worker on
+ * another computer never needs the folder; without it the worker reads `cwd`
+ * itself. Undefined means the global mode.
+ */
+export function requestProjectModeId(cwd: string | undefined, sentProjectMode: string | undefined): string | undefined {
+  if (sentProjectMode === undefined) return readProjectModeId(cwd);
+  // An empty value is the hook saying its checkout picked no mode.
+  return isValidModeId(sentProjectMode) ? sentProjectMode : undefined;
+}
+
+/** Whether a project's mode builds; resolveMode falls back to the global mode when it doesn't. */
+export function projectModeLoads(modeId: string): boolean {
+  return ModeManager.getInstance().resolveMode(modeId).id === modeId;
+}
+
+/**
+ * The modes session-start context uses. Without a project mode, the global
+ * mode, widened by the GStack mode's types unless it already records them:
+ * ingest switches any such session to GStack when it runs a GStack command.
+ * That widened global is also what the shared Rules + Tools file describes, so
+ * every render writes the same file; a project's own mode adds its own legend
+ * line to its startup block. The global mode itself never changes.
+ */
+function contextModeOptions(projectModeId: string | undefined): {
+  mode?: ModeConfig;
+  globalMode: ModeConfig;
+  config: ContextConfig;
+} {
+  const modes = ModeManager.getInstance();
+  const global = modes.getActiveMode();
+  // The render takes its icons and legend from the mode it is given, so it
+  // gets the global mode with the GStack types added, never the bare global.
+  const globalMode = withGstackTypes(global);
+  const mode = projectModeId ? modes.resolveMode(projectModeId) : globalMode;
+  // A project whose mode is the global one reads the same widened mode.
+  const renderMode = mode.id === global.id ? globalMode : mode;
+  if (renderMode === global) return { globalMode, config: loadContextConfig() };
+  return { mode: renderMode, globalMode, config: loadContextConfig(renderMode) };
 }
 
 export class SearchRoutes extends BaseRouteHandler {
@@ -672,9 +722,11 @@ export class SearchRoutes extends BaseRouteHandler {
       sessionId: SearchRoutes.firstString(req.query.sessionId)?.trim() || undefined,
       contextRestarted: req.query.contextRestarted === 'true',
     });
+    // The project's own mode picks the renderer's types and keys the cached variant.
+    const projectMode = requestProjectModeId(hostCwd || undefined, typeof req.query.projectMode === 'string' ? req.query.projectMode : undefined);
     let rendered: ContextInjectRender;
     try {
-      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
+      const request: ContextInjectRequest = { projects, platformSource, forHuman, full, cwd: hostCwd || undefined, projectMode, sessionId: hostSessionId, includePriorMessage: showLastMessage, reserveChars, branchHead, ...(standingRules ? { standingRules: standingRules.section } : {}) };
       rendered = await this.renderContextInjectBody(request);
       if (compactedThread) rendered = await this.withCompactionNote(rendered, request, compactedThread);
     } catch (error) {
@@ -717,7 +769,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const respondedAtEpochMs = Date.now();
     if (!full && this.contextCache) {
       try {
-        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead);
+        const keys = contextCacheKeys(projects, platformSource, forHuman, hostCwd || undefined, branchHead, projectMode);
         if (showLastMessage || reserveChars > 0 || standingRules || compactedThread) {
           await this.contextCache.warmVariant(keys, rendered.readKeys);
         } else {
@@ -759,6 +811,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const rendered = await this.renderContextInjectBody({
       projects: keys.projects,
       cwd: keys.cwd,
+      projectMode: keys.mode,
       platformSource: keys.platformSource === ALL_PLATFORM_SOURCES_CACHE_KEY ? undefined : keys.platformSource,
       forHuman: keys.colors,
       full: false,
@@ -777,7 +830,10 @@ export class SearchRoutes extends BaseRouteHandler {
     const { projects, platformSource, forHuman, full } = request;
     // Health banners change with time, and a prior reply is chosen for the
     // session that asked: a block that may carry either is served live only.
-    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === '';
+    // A project mode that can't load renders the global mode; that body must
+    // never be kept under the project mode's cache key.
+    const cacheable = !request.includePriorMessage && observerHealthWarning(false) === ''
+      && (!request.projectMode || projectModeLoads(request.projectMode));
 
     // The agent's open to-do lists and working state go in every answer this
     // route gives a session, the welcome hint included: in the memory block
@@ -848,7 +904,11 @@ export class SearchRoutes extends BaseRouteHandler {
       timePlaceholders: true,
       includePriorMessage: request.includePriorMessage,
       branchHead: request.branchHead,
-    }, forHuman, { execution: this.contextReader ? 'worker' : 'inline', reader: this.contextReader ?? undefined });
+    }, forHuman, {
+      execution: this.contextReader ? 'worker' : 'inline',
+      reader: this.contextReader ?? undefined,
+      ...contextModeOptions(request.projectMode),
+    });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
       ...(contextResult.shownStandingRuleIndexes ? { shownStandingRuleIndexes: contextResult.shownStandingRuleIndexes } : {}) };

@@ -754,18 +754,20 @@ export async function generateContextWithStats(
   }
 
   if (options.execution === 'worker') {
-    const config = options.config ?? loadContextConfig();
+    const config = options.config ?? loadContextConfig(options.mode);
     // Git runs here, never in the read worker: it only reads the database.
     const branchScope = await contextBranchScope(input, config);
+    const globalMode = options.globalMode ?? ModeManager.getInstance().getActiveMode();
     return (options.reader ?? getContextReadWorker()).render({
       context: { ...input, branchScope },
       forHuman,
-      mode: ModeManager.getInstance().getActiveMode(),
+      mode: options.mode ?? globalMode,
+      ...(options.mode && options.mode !== globalMode ? { globalMode } : {}),
       config,
     });
   }
 
-  const scope = resolveContextScope(input, options.config);
+  const scope = resolveContextScope(input, options.config ?? (options.mode ? loadContextConfig(options.mode) : undefined));
   const branchScope = await contextBranchScope(input, scope.config);
   const rawDb = initializeDatabase();
   if (!rawDb) {

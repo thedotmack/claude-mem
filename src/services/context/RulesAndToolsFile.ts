@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { ModeManager } from '../domain/ModeManager.js';
+import type { ModeConfig } from '../domain/types.js';
+import { withGstackTypes } from './context-modes.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -30,8 +32,10 @@ export function rulesAndToolsDisplayPath(filePath: string = rulesAndToolsFilePat
  * fetch (fetchByIdSupported false) and its own search tools.
  */
 export function renderRulesAndToolsFile(fetchByIdSupported: boolean): string {
-  const mode = ModeManager.getInstance().getActiveMode();
-  const typeLegend = mode.observation_types.map(t => `${t.emoji}${t.id}`).join(' ');
+  // One file for every project and every render (startup, briefings, preview):
+  // the worker's global mode as startup memory reads it. A render in another
+  // mode carries its own legend line (modeLegendLine).
+  const mode = fileMode();
   const fetchLine = fetchByIdSupported
     ? 'Fetch details: get_observations([IDs]) | Search: mem-search skill'
     : 'Fetch details: observation_search by title (short refs are display-only)';
@@ -49,12 +53,33 @@ export function renderRulesAndToolsFile(fetchByIdSupported: boolean): string {
     '## Reading the startup timeline',
     "The SessionStart message is this project's recent claude-mem timeline, grouped by day, oldest first; the newest entry is last.",
     'Format: ID TIME TYPE TITLE (a `"` time is the same as the row above)',
-    `Legend: 🎯session ${typeLegend}`,
-    `Mode: ${mode.name} (${ModeManager.getInstance().getActiveModeId()})`,
+    `Legend: ${typeLegend(mode)}`,
+    `Mode: ${mode.name} (${mode.id})`,
     fetchLine,
     ...(rules ? ['', rules] : []),
     '',
   ].join('\n');
+}
+
+function fileMode(): ModeConfig {
+  return withGstackTypes(ModeManager.getInstance().getGlobalMode());
+}
+
+function typeLegend(mode: ModeConfig): string {
+  return `🎯session ${mode.observation_types.map(t => `${t.emoji}${t.id}`).join(' ')}`;
+}
+
+/**
+ * The startup block's own legend when this render's mode isn't the one the
+ * shared file describes, so each project reads its own types. Null otherwise.
+ */
+export function modeLegendLine(): string | null {
+  const modes = ModeManager.getInstance();
+  const mode = modes.getActiveMode();
+  const file = fileMode();
+  // The global mode itself, widened or not, is what the file describes.
+  if (mode.id === file.id || typeLegend(mode) === typeLegend(file)) return null;
+  return `This project's mode: ${mode.name} (${mode.id}). Legend: ${typeLegend(mode)}`;
 }
 
 /**

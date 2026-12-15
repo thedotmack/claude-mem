@@ -77,7 +77,7 @@ function simpleCommandSegments(command: string): string[] | null {
 // Windows the primary shell arrives as `PowerShell` + `command` (issue #4745 —
 // without this branch the setting silently did nothing there); Antigravity's
 // agy sends `run_command`, and its adapter copies `CommandLine` to `command`.
-function shellCommandOf(toolName: string, toolInput: unknown): string {
+export function shellCommandOf(toolName: string, toolInput: unknown): string {
   if (!toolInput || typeof toolInput !== 'object') return '';
   const input = toolInput as { command?: unknown; cmd?: unknown };
   const command =

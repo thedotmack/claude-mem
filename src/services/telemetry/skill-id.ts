@@ -35,6 +35,7 @@ export const FIRST_PARTY_SKILL_IDS = [
   'release',
   'request-progress',
   'screenpipe',
+  'set-mode',
   'smart-explore',
   'standup',
   'timeline-report',

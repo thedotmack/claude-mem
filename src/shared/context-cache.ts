@@ -108,6 +108,12 @@ export interface ContextCacheKeys {
    * work. Absent when the checkout has no branch or the setting is off.
    */
   branchHead?: BranchHead;
+  /**
+   * The project's own mode (`.claude-mem.json`), when it picked one. A block
+   * rendered in a project mode lists that mode's types, so it is its own
+   * variant; absent means the global mode, as every variant was before.
+   */
+  mode?: string;
 }
 
 export const ALL_PLATFORM_SOURCES_CACHE_KEY = 'all';
@@ -123,6 +129,7 @@ export function contextCacheKeys(
   colors: boolean,
   cwd?: string,
   branchHead?: BranchHead | null,
+  mode?: string,
 ): ContextCacheKeys {
   return {
     projects: projects.filter(project => project.trim().length > 0),
@@ -133,6 +140,7 @@ export function contextCacheKeys(
       repoRoot: branchHead.repoRoot, branch: branchHead.branch, headSha: branchHead.headSha,
       ...(branchHead.refsDigest ? { refsDigest: branchHead.refsDigest } : {}),
     } } : {}),
+    ...(mode ? { mode } : {}),
   };
 }
 
@@ -211,6 +219,8 @@ export function contextCacheVariantId(keys: ContextCacheKeys): string {
       // The other branches' refs decide what's hidden too, so their fingerprint is part of the id.
       ...(keys.branchHead ? [['branchHead', keys.branchHead.repoRoot, keys.branchHead.branch, keys.branchHead.headSha,
         ...(keys.branchHead.refsDigest ? [keys.branchHead.refsDigest] : [])]] : []),
+      // Likewise only when a project picked its own mode.
+      ...(keys.mode ? [{ mode: keys.mode }] : []),
     ]))
     .digest('hex');
 }

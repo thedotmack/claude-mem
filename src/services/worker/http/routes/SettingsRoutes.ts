@@ -5,6 +5,7 @@ import path from 'path';
 import { existsSync, renameSync } from 'fs';
 import { getPackageRoot, paths, expandTilde } from '../../../../shared/paths.js';
 import { logger } from '../../../../utils/logger.js';
+import { ModeManager } from '../../../domain/ModeManager.js';
 import { SettingsManager } from '../../SettingsManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { validateBody } from '../middleware/validateBody.js';
@@ -272,9 +273,32 @@ export class SettingsRoutes extends BaseRouteHandler {
     app.post('/api/settings', validateBody(updateSettingsSchema), this.handleUpdateSettings.bind(this));
     app.get('/api/settings/dependency-health', this.handleGetDependencyHealth.bind(this));
 
+    app.get('/api/modes', this.handleGetModes.bind(this));
+
     app.get('/api/mcp/status', this.handleGetMcpStatus.bind(this));
     app.post('/api/mcp/toggle', validateBody(toggleMcpSchema), this.handleToggleMcp.bind(this));
   }
+
+  /**
+   * Modes a person can pick, globally (CLAUDE_MEM_MODE) or for one project
+   * (`.claude-mem.json`): id, name, description, and whether it ships with
+   * Claude-Mem or was installed by the user. `active` is the global mode.
+   */
+  private handleGetModes = this.wrapHandler((req: Request, res: Response): void => {
+    res.set('Cache-Control', 'no-store');
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: "Modes are only available to the worker's own viewer" });
+      return;
+    }
+    const modes = ModeManager.getInstance();
+    let active: string | null = null;
+    try {
+      active = modes.getActiveModeId();
+    } catch (error) {
+      logger.warn('HTTP', `No global mode loaded for /api/modes: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    res.json({ active, modes: modes.listModes() });
+  });
 
   private handleGetSettings = this.wrapHandler((req: Request, res: Response): void => {
     // Read guard, same rule as /api/settings/metadata: a page other than the

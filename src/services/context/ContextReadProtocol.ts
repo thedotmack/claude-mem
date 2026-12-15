@@ -8,6 +8,10 @@ export interface ContextReadOptions {
   execution?: 'inline' | 'worker';
   reader?: ContextReadExecutor;
   config?: ContextConfig;
+  /** The project's own mode, when its `.claude-mem.json` picked one. */
+  mode?: ModeConfig;
+  /** The mode the shared Rules + Tools file describes; the worker's global mode when absent. */
+  globalMode?: ModeConfig;
 }
 
 export interface ContextReadResult {
@@ -22,6 +26,8 @@ export interface ContextRenderRequest {
   context?: ContextInput;
   forHuman: boolean;
   mode: ModeConfig;
+  /** The worker's global mode, when the render uses another (a project's, or one widened by GStack). */
+  globalMode?: ModeConfig;
   config: ContextConfig;
 }
 

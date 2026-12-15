@@ -99,7 +99,7 @@ const PROJECT_ROOT_MARKERS = ['.claude-mem-project', '.claude-mem.json'] as cons
 /** Upper bound on the marker walk; real directory trees are far shallower. */
 const MAX_MARKER_WALK_DEPTH = 64;
 
-function realpathOrSelf(dir: string): string {
+export function realpathOrSelf(dir: string): string {
   try {
     return realpathSync(dir);
   } catch {
@@ -118,7 +118,7 @@ function isWithin(child: string, parent: string): boolean {
  * non-git directory below it into a single bucket. Claude's config directory
  * (plugins and marketplaces live there) is excluded entirely.
  */
-function markerWalkStops(): string[] {
+export function markerWalkStops(): string[] {
   return [homedir(), tmpdir(), CLAUDE_CONFIG_DIR].flatMap(dir => {
     const resolved = path.resolve(dir);
     return [resolved, realpathOrSelf(resolved)];

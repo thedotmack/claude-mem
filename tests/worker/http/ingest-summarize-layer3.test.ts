@@ -69,6 +69,29 @@ describe('summary ingest feeds Layer 3 and TITANS', () => {
     expect(observer).toHaveBeenCalledTimes(1);
   });
 
+  it("asks the conversation observer with the session's own mode", async () => {
+    store.saveUserPrompt(CONTENT, 1, 'Ship it', sessionDbId);
+    saveTranscriptText(store.db, { sessionDbId, promptNumber: 1, role: 'user', text: 'Ship it' });
+    setIngestContext({
+      sessionManager: {
+        queueSummarize: mock(async () => 1),
+        requestSessionWrapup: mock(async () => {}),
+        getSession: () => ({ modeOverride: 'code--gstack' }),
+        getConversationObserver: () => observer,
+      } as any,
+      dbManager: { getSessionStore: () => store } as any,
+      eventBroadcaster: { broadcastSummarizeQueued: mock(() => {}), broadcastObservationQueued: mock(() => {}) } as any,
+      ensureGeneratorRunning: mock(async () => {}),
+    });
+
+    await summarize();
+    await setImmediate();
+
+    expect(observer).toHaveBeenCalledTimes(1);
+    // A GStack-only concept: the global code mode has none of these.
+    expect((observer.mock.calls[0][0] as { prompt: string }).prompt).toContain('narrowest-wedge');
+  });
+
   it('keeps nothing and calls nothing for a private turn', async () => {
     store.saveUserPrompt(CONTENT, 1, '', sessionDbId);
 
