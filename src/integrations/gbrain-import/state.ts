@@ -1,6 +1,7 @@
 /**
  * Which GBrain pages the worker already queued, so a rerun sends only new or
- * changed pages. `<data dir>/gbrain-import/state.json`:
+ * changed pages. One file per destination project,
+ * `<data dir>/gbrain-import/state-<project>-<hash>.json`:
  *
  *   { "version": 1, "pages": { "<source_id>:<slug>": { "updated": "<iso>", "revision": 12 } } }
  *
@@ -10,17 +11,25 @@
  * explicit, user-started import, not an inference backlog.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { DATA_DIR } from '../../shared/paths.js';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { withFileLedgerLock } from '../../shared/ledger-lock.js';
 import { pageKey, type GbrainImportState, type GbrainListedPage, type ImportLog, type ImportedPageEntry } from './types.js';
 
 export function gbrainImportDir(dataDir: string = DATA_DIR): string {
   return join(dataDir, 'gbrain-import');
 }
 
-export function gbrainImportStatePath(dataDir: string = DATA_DIR): string {
-  return join(gbrainImportDir(dataDir), 'state.json');
+/**
+ * One state file per destination project, so importing into a second
+ * project with --project sends every page there too.
+ */
+export function gbrainImportStatePath(project: string, dataDir: string = DATA_DIR): string {
+  const readable = project.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'project';
+  const hash = createHash('sha256').update(project).digest('hex').slice(0, 8);
+  return join(gbrainImportDir(dataDir), `state-${readable}-${hash}.json`);
 }
 
 export function emptyImportState(): GbrainImportState {
@@ -54,7 +63,7 @@ export function parseImportState(value: unknown): GbrainImportState | null {
 
 /**
  * Read the state. A missing file is empty. A file that cannot be read is set
- * aside as `state.json.corrupt-<time>` and treated as empty, so its contents
+ * aside with a `.corrupt-<time>` suffix and treated as empty, so its contents
  * are kept for the user instead of being overwritten. With `quarantine: false`
  * (a preview) it is left where it is and still treated as empty.
  */
@@ -83,8 +92,15 @@ export function readImportState(path: string, log: ImportLog, options: { quarant
 /** Write the state atomically through the shared helper: a random exclusive temp file, then a rename. */
 export function writeImportState(path: string, state: GbrainImportState): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeJsonFileAtomic(path, state, { mode: 0o600 });
+  // Two imports into one project can overlap. Merge with what is on disk now,
+  // under a lock, so one run's write never drops pages the other recorded.
+  withFileLedgerLock(path, () => {
+    const onDisk = readImportState(path, QUIET, { quarantine: false });
+    writeJsonFileAtomic(path, { version: 1, pages: { ...onDisk.pages, ...state.pages } }, { mode: 0o600 });
+  });
 }
+
+const QUIET: ImportLog = { info: () => {}, warn: () => {} };
 
 /** True when a listed page is not in the state, or its update time or revision changed since it was queued. */
 export function isNewOrChanged(

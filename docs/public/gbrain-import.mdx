@@ -58,7 +58,7 @@ The export writes claude-mem observations into gbrain under `CLAUDE_MEM_GBRAIN_S
 
 ## Reruns and the state file
 
-The import keeps `~/.claude-mem/gbrain-import/state.json` with the source, slug and update time (and gbrain revision, when it has one) of every page the worker queued. Pages with the same slug in two gbrain sources are tracked and sent separately. It is written after each queued page, so a run that stops partway keeps what it sent.
+The import keeps one state file per destination project, `~/.claude-mem/gbrain-import/state-<project>-<hash>.json`, with the source, slug and update time (and gbrain revision, when it has one) of every page the worker queued. Importing into a second project with `--project` sends every page there too. Pages with the same slug in two gbrain sources are tracked and sent separately. It is written after each queued page, so a run that stops partway keeps what it sent, and two imports into the same project that overlap merge their records instead of overwriting each other.
 
 - **Run it again to continue.** Pages already sent are skipped unless their update time in gbrain changed. With the 50-page default, each run picks up the next 50, oldest update first.
 - **A page the worker skipped is not recorded.** The worker's answer is final for that run (for example, the project became excluded). The next run you start sends it again.
@@ -66,7 +66,7 @@ The import keeps `~/.claude-mem/gbrain-import/state.json` with the source, slug 
 - **Pacing.** Before each page the command checks the worker's queue and waits while more than 8 observations are waiting, so it never fills the observer's buffer and nothing it sends sits long enough to expire. If the queue stays full for 10 minutes, the run stops; run it again later.
 - **Start over.** Delete the state file to send every page again on the next run (each one is another observer call).
 
-A state file that cannot be read is moved aside as `state.json.corrupt-<time>` on the next `--apply`, and the import starts with no pages recorded.
+A state file that cannot be read is moved aside with a `.corrupt-<time>` suffix on the next `--apply`, and the import starts with no pages recorded.
 
 ## Search
 

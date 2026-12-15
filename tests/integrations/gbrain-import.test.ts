@@ -15,7 +15,7 @@ import {
 } from '../../src/integrations/gbrain-import/gbrain-source.js';
 import { planImport, runImport } from '../../src/integrations/gbrain-import/importer.js';
 import { PAGE_TEXT_MAX_CHARS, TRUNCATED_MARKER, formatPageText } from '../../src/integrations/gbrain-import/page-text.js';
-import { emptyImportState, isNewOrChanged, readImportState, writeImportState } from '../../src/integrations/gbrain-import/state.js';
+import { emptyImportState, gbrainImportStatePath, isNewOrChanged, readImportState, writeImportState } from '../../src/integrations/gbrain-import/state.js';
 import { GbrainWorkerSink, PLATFORM_SOURCE, TOOL_NAME, type GbrainWorkerSinkOptions } from '../../src/integrations/gbrain-import/worker-sink.js';
 import { WorkerUnavailableError, type GbrainListedPage, type GbrainPage } from '../../src/integrations/gbrain-import/types.js';
 import { DEFAULT_APPLY_LIMIT, parseGbrainImportArgs, runGbrainImport } from '../../src/npx-cli/commands/gbrain.js';
@@ -313,6 +313,25 @@ describe('state file', () => {
     expect(readImportState(path, silent)).toEqual(emptyImportState());
     expect(existsSync(path)).toBe(false);
     expect(readdirSync(dir).some(name => name.startsWith('state.json.corrupt-'))).toBe(true);
+  });
+});
+
+describe('state per project and overlapping runs', () => {
+  it('keeps a separate state file for each destination project', () => {
+    const a = gbrainImportStatePath('gbrain', dir);
+    const b = gbrainImportStatePath('work-brain', dir);
+    expect(a).not.toBe(b);
+    expect(a.startsWith(join(dir, 'gbrain-import'))).toBe(true);
+    expect(gbrainImportStatePath('gbrain', dir)).toBe(a);
+  });
+
+  it('merges with what is on disk, so overlapping runs keep both runs\' pages', () => {
+    const path = join(dir, 'gbrain-import', 'state.json');
+    const start = emptyImportState();
+    // Two runs read the same empty starting state, then each records its own page.
+    writeImportState(path, { version: 1, pages: { ...start.pages, 'default:people/a': { updated: stamp(1) } } });
+    writeImportState(path, { version: 1, pages: { ...start.pages, 'default:companies/b': { updated: stamp(2) } } });
+    expect(Object.keys(readImportState(path, silent).pages).sort()).toEqual(['default:companies/b', 'default:people/a']);
   });
 });
 

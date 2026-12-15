@@ -47,7 +47,7 @@ export interface ImportedPageEntry {
   revision?: number | string;
 }
 
-/** `<data dir>/gbrain-import/state.json`, keyed by `pageKey` (`<source_id>:<slug>`, or the slug when no source is listed). */
+/** `<data dir>/gbrain-import/state-<project>-<hash>.json`, keyed by `pageKey` (`<source_id>:<slug>`, or the slug when no source is listed). */
 export interface GbrainImportState {
   version: 1;
   pages: Record<string, ImportedPageEntry>;

@@ -194,7 +194,7 @@ export async function runGbrainImport(args: string[], deps: GbrainCommandDeps = 
     throw error;
   }
 
-  const statePath = deps.statePath ?? gbrainImportStatePath();
+  const statePath = deps.statePath ?? gbrainImportStatePath(parsed.project);
   // A preview changes nothing on disk, not even a set-aside state file.
   const state = readImportState(statePath, log, { quarantine: parsed.apply });
   const plan = planImport(listed, state, exportPrefix);
