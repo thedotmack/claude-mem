@@ -92,7 +92,11 @@ describe('group-chat mode for iMessage sessions', () => {
     expect(chat.mode?.id).toBe('group-chat');
     const types = [...chat.config.observationTypes];
     expect(types).toEqual(expect.arrayContaining(['decision', 'commitment', 'shared', 'bugfix']));
-    expect(contextModeOptions(undefined, 'claude').mode).toBeUndefined();
+    // Other platforms read the global mode (widened with the GStack types).
+    const code = contextModeOptions(undefined, 'claude');
+    expect(code.mode?.id ?? code.globalMode.id).toBe('code');
+    expect([...code.config.observationTypes]).not.toContain('shared');
+    expect(chat.globalMode.id).toBe('code');
     expect(contextModeOptions('code--chill', 'imessage').mode?.id).toBe('code--chill');
   });
 

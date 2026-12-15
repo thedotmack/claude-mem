@@ -10,6 +10,7 @@
  */
 
 export const FIRST_PARTY_SKILL_IDS = [
+  '2026',
   'agent-cost-report',
   'babysit',
   'backup-setup',

@@ -185,11 +185,28 @@ export function summaryFieldsHaveText(
   });
 }
 
-/**
- * `mode` is the session's mode (per-project or GStack); without it the
- * worker's global mode decides which observation types are known.
- */
-export function parseAgentXml(raw: string, correlationId?: string | number, mode?: ModeConfig): ParseResult {
+export interface ParseAgentXmlOptions {
+  /**
+   * The observation types this reply may use, in place of the mode's.
+   * The conversation observer answers with its own types (conversation-observer.ts).
+   */
+  observationTypes?: readonly string[];
+  /**
+   * The session's mode (per-project or GStack); without it the worker's
+   * global mode decides which observation types are known.
+   */
+  mode?: ModeConfig;
+}
+
+export function parseAgentXml(
+  raw: string,
+  correlationId?: string | number,
+  optionsOrMode: ParseAgentXmlOptions | ModeConfig = {},
+): ParseResult {
+  // A ModeConfig alone is the session's mode (the earlier argument form).
+  const options: ParseAgentXmlOptions = 'observation_types' in optionsOrMode
+    ? { mode: optionsOrMode }
+    : optionsOrMode;
   if (typeof raw !== 'string' || !raw.trim()) {
     return { valid: false };
   }
@@ -225,7 +242,7 @@ export function parseAgentXml(raw: string, correlationId?: string | number, mode
   const rootName = firstRoot[1].toLowerCase();
   if (rootName === 'observation') {
     const schemaDrift = new Set<string>();
-    const observations = parseObservationBlocks(raw, correlationId, schemaDrift, mode);
+    const observations = parseObservationBlocks(raw, correlationId, schemaDrift, options);
     if (observations.length === 0) {
       return { valid: false };
     }
@@ -248,7 +265,7 @@ function parseObservationBlocks(
   text: string,
   correlationId?: string | number,
   schemaDrift?: Set<string>,
-  sessionMode?: ModeConfig,
+  options: ParseAgentXmlOptions = {},
 ): ParsedObservation[] {
   const observations: ParsedObservation[] = [];
 
@@ -269,8 +286,9 @@ function parseObservationBlocks(
     const files_modified = extractArrayElements(obsContent, 'files_modified', 'file');
     const attachments = extractAttachmentLabels(obsContent);
 
-    const mode = sessionMode ?? ModeManager.getInstance().getActiveMode();
-    const validTypes = mode.observation_types.map(t => t.id);
+    const validTypes = options.observationTypes
+      ? [...options.observationTypes]
+      : (options.mode ?? ModeManager.getInstance().getActiveMode()).observation_types.map(t => t.id);
     const fallbackType = validTypes[0];
     let finalType = fallbackType;
     if (type) {

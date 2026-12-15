@@ -708,13 +708,13 @@ describe('context hook reads the precomputed block', () => {
     showLastMessage = true;
     writeContextCache(agentKeys, 'A block without the prior reply', Date.now());
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&sessionId=cache-session']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=&sessionId=cache-session']);
     expect(result.hookSpecificOutput?.additionalContext).toBe('LIVE CONTEXT');
   });
 
   it('takes the live path on a miss, including the observed checkout cwd', async () => {
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=']);
     // Instructions on, and still nothing after the timeline: the MCP server sends them.
     expect(result.hookSpecificOutput?.additionalContext).toBe('LIVE CONTEXT');
   });
@@ -763,7 +763,7 @@ describe('context hook reads the precomputed block', () => {
     const result = await runHook('/tmp/cache-hook-repo/packages/app');
     // The model's block does not depend on the directory. The colored one shows
     // file headings relative to it, so that one is fetched for the new directory.
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo%2Fpackages%2Fapp&colors=true']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo%2Fpackages%2Fapp&projectMode=&colors=true']);
     expect(result.hookSpecificOutput?.additionalContext).toContain('- release: updated about 2 hours ago');
     expect(result.systemMessage).toMatch(/LIVE COLORED\n\nView Observations Live @ [^\n]+$/);
   });
@@ -772,7 +772,7 @@ describe('context hook reads the precomputed block', () => {
     showTerminalOutput = true;
     writeContextCache(agentKeys, cachedBody, Date.now());
     const result = await runHook();
-    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&colors=true']);
+    expect(workerCalls).toEqual(['/api/context/inject?projects=cache-hook-parent%2Ccache-hook-repo&platformSource=claude&cwd=%2Ftmp%2Fcache-hook-repo&projectMode=&colors=true']);
     expect(result.systemMessage).toMatch(/LIVE COLORED\n\nView Observations Live @ [^\n]+$/);
   });
 });

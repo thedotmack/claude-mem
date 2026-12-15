@@ -6,6 +6,7 @@ import { logger } from '../../utils/logger.js';
 import type { ContextConfig } from './types.js';
 import type { ModeConfig } from '../domain/types.js';
 import { parseContextCountValue } from '../../shared/context-count.js';
+import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../shared/conversation-observation-types.js';
 
 /** Reinforcement weight; anything non-numeric or negative means off. */
 function parseReinforcementAlpha(raw: string | undefined): number {
@@ -107,13 +108,14 @@ export function loadContextConfig(projectMode?: ModeConfig, alsoRecordedBy: Mode
   // CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES / _CONCEPTS are documented in
   // configuration.mdx and persisted by SettingsRoutes; they narrow the mode's
   // lists, never widen them. Empty keeps the mode-wide default.
-  // Each mode is narrowed only by the configured ids it has itself, so a filter
-  // written for the coding mode never hides what another mode recorded (an
-  // iMessage chat in group-chat, a GStack session).
+  // Each mode is narrowed only by a filter written for it, so a filter written
+  // for the coding mode never hides what another mode recorded (an iMessage
+  // chat in group-chat).
   const observationTypes = filterEachModeToItsIds(
     'CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES',
     settings.CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES,
-    modes.map(m => m.observation_types.map(t => t.id)),
+    // TITANS rows (conversation types) belong to no mode but are injected too.
+    modes.map(m => [...new Set([...m.observation_types.map(t => t.id), ...CONVERSATION_OBSERVATION_TYPE_IDS])]),
   );
   const observationConcepts = filterEachModeToItsIds(
     'CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS',
@@ -137,5 +139,6 @@ export function loadContextConfig(projectMode?: ModeConfig, alsoRecordedBy: Mode
     showLastMessage: settings.CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE === 'true',
     mainAgentOnly: settings.CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY !== 'false',
     reinforcementAlpha: parseReinforcementAlpha(settings.CLAUDE_MEM_REINFORCE_ALPHA),
+    branchScopedMemory: settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY !== 'false',
   };
 }

@@ -139,6 +139,8 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
         'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW',
         'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
         'CLAUDE_MEM_FIELD_CONDENSE_ENABLED',
+        'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED',
+        'CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED',
         'CLAUDE_MEM_SKIP_TOOLS',
         'CLAUDE_MEM_PROVIDER_BY_SOURCE',
       ],
@@ -148,6 +150,7 @@ export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly Setting
     {
       title: 'My Work AI models',
       keys: [
+        'CLAUDE_MEM_WORK_VIEW_AGENT',
         'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER',
         'CLAUDE_MEM_WORK_VIEW_COPY_MODEL',
         'CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER',

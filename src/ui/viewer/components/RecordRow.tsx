@@ -302,6 +302,10 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
             <span className="mem-sep" aria-hidden="true">·</span>
             <span>{source}</span>
             {!showProject && <><span className="mem-sep" aria-hidden="true">·</span><span>{item.project}</span></>}
+            {item.itemType !== 'prompt' && item.branch && (
+              <><span className="mem-sep" aria-hidden="true">·</span>
+                <span className="mem-record-branch" title={interpolate(t('Learned on branch {branch}'), { branch: item.branch })}>{item.branch}</span></>
+            )}
             {item.itemType === 'observation' && item.merged_into_project && (
               <><span className="mem-sep" aria-hidden="true">·</span>
                 <span title={interpolate(t('Merged into {project}'), { project: item.merged_into_project })}>

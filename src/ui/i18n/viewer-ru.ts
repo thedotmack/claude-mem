@@ -322,4 +322,5 @@ export const viewerRu: Record<string, string> = {
   'Tool error ({count} validation issue)': 'Ошибка инструмента (проблем валидации: {count})',
   'Tool error ({count} validation issues)': 'Ошибка инструмента (проблем валидации: {count})',
   'Tool errors': 'Ошибки инструментов',
+  'Learned on branch {branch}': 'Записано в ветке {branch}',
 };

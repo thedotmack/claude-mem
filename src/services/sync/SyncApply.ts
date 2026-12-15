@@ -1272,6 +1272,16 @@ export class SyncApply {
       for (const { tbl, col } of [...refs, { tbl: 'tool_uses', col: 'session_db_id' }]) {
         this.db.prepare(`UPDATE "${tbl}" SET "${col}" = ? WHERE "${col}" = ?`).run(targetId, other.id);
       }
+      // Layer 3 transcripts key on the session id without a declared foreign
+      // key. Move them too; a turn the target already holds keeps the target's
+      // copy, and the stub delete below forgets the rest.
+      const hasTranscripts = this.db.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_segments'",
+      ).get();
+      if (hasTranscripts) {
+        this.db.prepare('UPDATE OR IGNORE transcript_segments SET session_db_id = ? WHERE session_db_id = ?')
+          .run(targetId, other.id);
+      }
       // Delete first: the target cannot take the content id while the other row
       // still holds it under the (platform_source, content_session_id) index.
       this.db.prepare('DELETE FROM sdk_sessions WHERE id = ?').run(other.id);

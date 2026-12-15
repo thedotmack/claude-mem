@@ -39,6 +39,12 @@ describe('parseAgentXml with a session mode', () => {
 
   it("accepts a type the session's mode declares", () => {
     const gstack = ModeManager.getInstance().resolveMode('code--gstack');
+    expect(firstType(parseAgentXml(xml, 'gstack-session', { mode: gstack }))).toBe('shipped');
+    expect(invalidTypeErrors()).toHaveLength(0);
+  });
+
+  it('still takes the mode itself as the third argument (the earlier form)', () => {
+    const gstack = ModeManager.getInstance().resolveMode('code--gstack');
     expect(firstType(parseAgentXml(xml, 'gstack-session', gstack))).toBe('shipped');
     expect(invalidTypeErrors()).toHaveLength(0);
   });

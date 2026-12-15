@@ -58,6 +58,7 @@ import { projectsQueryString, projectsQueryValues, type ProjectExclusionCatalog 
 import { CONTEXT_OUTPUT_LIMIT } from '../../services/context/ContextBudget.js';
 import { consumeTelemetryNotice } from '../../services/telemetry/consent.js';
 import { awaitSessionStartCardSlotForRequest, writeSessionStartCardSlot } from '../session-start-card-slot-writer.js';
+import { branchHeadQuery, readBranchHead } from '../../utils/git-head.js';
 import {
   fetchTeamBrief,
   formatTeamBrief,
@@ -691,9 +692,13 @@ export const contextHandler: EventHandler = {
     // another computer gets it too. A block rendered in it is its own cached variant.
     const projectModeId = readProjectModeId(cwd);
     const cacheSource = platformSourceParam ? normalizedPlatformSource : undefined;
+    // Branch-scoped memory (#1246): the worker leaves out what was learned on
+    // another branch's unmerged commits. The head is read here, from files
+    // only, and sent along, so a worker elsewhere keys the cache the same way.
+    const branchHead = serverRuntime || settings.CLAUDE_MEM_BRANCH_SCOPED_MEMORY === 'false' ? null : readBranchHead(cwd);
     const readCachedVariant = (projects: string[], colors: boolean): string | null => {
       if (serverRuntime || projects.length === 0) return null;
-      const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd, projectModeId), cacheNowEpochMs);
+      const cached = readContextCache(contextCacheKeys(projects, cacheSource, colors, cwd, branchHead, projectModeId), cacheNowEpochMs);
       if (!cached) return null;
       const filled = fillContextPlaceholders(cached.body, cacheNowEpochMs, cached.placeholderNonce);
       // A cached body was rendered for the full budget, without this session's
@@ -744,10 +749,11 @@ export const contextHandler: EventHandler = {
         + (contextRestarted ? '&contextRestarted=true' : '')
       : rulesAreSent ? '&omitSavedRules=true' : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
-    // Without a project mode the worker reads `cwd` itself, which on another
-    // computer finds nothing: the global mode, as here.
-    const projectModeParam = projectModeId ? `&projectMode=${encodeURIComponent(projectModeId)}` : '';
-    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${projectModeParam}${sessionParam}${rulesParam}${noticeBudgetParam}`;
+    // Always say which mode this checkout picked; an empty value means none,
+    // so a worker on another computer never reads a different checkout at
+    // the same `cwd`. Only older hooks leave it out (the worker reads `cwd`).
+    const projectModeParam = `&projectMode=${encodeURIComponent(projectModeId ?? '')}`;
+    const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${branchHeadQuery(branchHead)}${projectModeParam}${sessionParam}${rulesParam}${noticeBudgetParam}`;
     // The terminal preview is for the person, so only the model's read asks for the note.
     const modelApiPath = wantsCompactionNote
       ? `${apiPath}&compactedSessionId=${encodeURIComponent(input.sessionId)}&compactedSessionPlatformSource=${encodeURIComponent(normalizedPlatformSource!)}`

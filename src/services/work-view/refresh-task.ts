@@ -32,6 +32,8 @@ import { NAV_LABELS } from './nav-words.mjs';
 import { routeUndecided, type RequestJudge } from './request-judge.mjs';
 import type { RefreshReadRequest } from './refresh-needs-reader.mjs';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
+import { WORK_VIEW_AGENT_CHOICES } from '../../shared/work-view-agent-options.js';
+export { WORK_VIEW_AGENT_CHOICES } from '../../shared/work-view-agent-options.js';
 import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES, ownerGoalsCheckpointPath, readOwnerGoalsCheckpoint, renderOwnerGoalsBatch, writeOwnerGoalsCheckpoint, type OwnerGoalsCheckpoint } from './owner-goals-batches.js';
 
 /** claude-mem MCP tools a refresh may call: reads only. Saves go through the skills' scripts and their
@@ -96,9 +98,6 @@ export function resolveStepModels(dataDir: string): Record<Step, StepModels> {
   };
   return Object.fromEntries((Object.keys(STEP_MODELS) as Step[]).map(step => [step, withOverrides(STEP_MODELS[step])])) as Record<Step, StepModels>;
 }
-
-/** The values CLAUDE_MEM_WORK_VIEW_AGENT accepts. The settings route validates against this same list. */
-export const WORK_VIEW_AGENT_CHOICES = ['', 'claude-code', 'codex', 'gemini', 'opencode', 'api', 'off', 'all'] as const;
 
 export interface RefreshAgentChoice {
   apiLimits?: ApiAgentLimits;
