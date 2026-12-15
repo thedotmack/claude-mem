@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { antigravityCliAdapter, resolveAntigravityPreInvocation } from '../../../src/cli/adapters/antigravity-cli.js';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { ingestObservation, setIngestContext } from '../../../src/services/worker/http/shared.js';
@@ -56,6 +60,35 @@ describe('ingestObservation committed tool-use marker', () => {
     const result = await ingestObservation(payload());
     expect(result).toEqual({ ok: true, status: 'skipped', reason: 'already_processed' });
     expect(queueObservation).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 0])('distinguishes identical Antigravity turns at different transcript positions with boundary %s', async initialNumSteps => {
+    const cwd = mkdtempSync(join(tmpdir(), 'agy-committed-'));
+    const transcriptPath = join(cwd, 'turns.jsonl');
+    const fields = { conversationId: 'repeated', transcriptPath, cwd, lastUserInput: 'continue', invocationNum: 0, initialNumSteps };
+    const lines: string[] = [];
+    function append(type: string, content: string) {
+      lines.push(JSON.stringify({ type, content }));
+      writeFileSync(transcriptPath, lines.join('\n') + '\n');
+    }
+    function turn() {
+      append('USER_INPUT', 'continue');
+      resolveAntigravityPreInvocation(antigravityCliAdapter.normalizeInput({ ...fields, hookEventName: 'PreInvocation' }));
+      append('PLANNER_RESPONSE', 'same answer');
+      const { toolUseId, toolName, toolInput, toolResponse } = antigravityCliAdapter.normalizeInput({ ...fields, hookEventName: 'PostInvocation' });
+      expect(toolName).toBe('AntigravityProvider');
+      expect(toolUseId).toBeDefined();
+      return payload({ contentSessionId: fields.conversationId, platformSource: 'antigravity-cli', toolName, toolInput, toolResponse, toolUseId });
+    }
+    try {
+      const first = turn();
+      store.markCommittedToolUses({ platformSource: first.platformSource, contentSessionId: first.contentSessionId, toolUseIds: [first.toolUseId] });
+      expect(await ingestObservation(first)).toMatchObject({ status: 'skipped', reason: 'already_processed' });
+      const second = turn();
+      expect(second.toolUseId).not.toEqual(first.toolUseId);
+      expect((await ingestObservation(second)).ok).toBe(true);
+      expect(queueObservation).toHaveBeenCalledTimes(1);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
   it('queues a tool use whose marker belongs to another platform', async () => {

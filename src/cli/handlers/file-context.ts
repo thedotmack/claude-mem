@@ -395,8 +395,24 @@ export function shouldDenyFullFileRead(
 
 export const fileContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
+    // Antigravity reports an entire completed step. A memory result for one
+    // operation must not hide file history for the others in the same call.
+    if (input.toolOperations?.length) {
+      const [memory, history] = await Promise.all([memorySearchHandler.execute(input), fileHistoryHandler.execute(input)]);
+      const index = memory.hookSpecificOutput?.additionalContext;
+      const files = history.hookSpecificOutput?.additionalContext;
+      if (!index) return history;
+      if (!files) return memory;
+      return { hookSpecificOutput: { hookEventName: 'PreInvocation', additionalContext: `${index}\n\n${files}` } };
+    }
     const memoryContext = await memorySearchHandler.execute(input);
     if (memoryContext.hookSpecificOutput?.additionalContext) return memoryContext;
+    return fileHistoryHandler.execute(input);
+  },
+};
+
+const fileHistoryHandler: EventHandler = {
+  async execute(input: NormalizedHookInput): Promise<HookResult> {
     if (input.agentId) {
       logger.debug('HOOK', 'Skipping file context: subagent context detected', {
         sessionId: input.sessionId,

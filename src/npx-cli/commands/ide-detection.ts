@@ -171,7 +171,8 @@ export function detectInstalledIDEs(): IDEInfo[] {
     {
       id: 'antigravity',
       label: 'Antigravity',
-      detected: existsSync(join(home, '.gemini', 'antigravity')) || isCommandInPath('agy'),
+      detected: ['antigravity', 'antigravity-cli', 'antigravity-ide'].some(dir => existsSync(join(home, '.gemini', dir)))
+        || isCommandInPath('agy'),
       hint: 'hooks + MCP integration',
     },
     {
