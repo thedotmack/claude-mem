@@ -714,7 +714,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.focusSharePublisher = this.focusShares
       ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), background: options.backgroundFocusShares })
       : null;
-    if (this.focusSharePublisher) this.humanCopy?.subscribeCopyAvailable(() => this.focusSharePublisher?.wake());
+    // Accepted display copy is a view change even when public sharing is off.
+    // Reuse the coalesced SSE publication path; it skips reads with no clients.
+    this.humanCopy?.subscribeCopyAvailable(() => {
+      this.focusSharePublisher?.wake();
+      this.publish();
+    });
     if (this.autoRefresh) this.setupScan?.setLocalExtractor(async () => {
       const result = await this.autoRefresh!.runNow({ reason: 'setup-scan' });
       if (result === 'ok' || result === 'idle') return true;

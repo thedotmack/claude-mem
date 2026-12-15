@@ -27,8 +27,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, pollIntervalMs = 20) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, pollIntervalMs = 20, sharingEnabled = true) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs, humanCopy, ledgerDir, autoRefresh: null, focusShares: sharingEnabled ? undefined : null, setupStatePath: join(directory, 'setup-state.json') });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -1072,6 +1072,43 @@ describe('review content versions', () => {
     expect(request.humanCopy.summary).toBe('The viewer is ready to use.');
     expect(request.contentFingerprint).toBe(before.contentFingerprint);
   });
+
+  it('pushes newly generated display copy to a connected viewer without sharing or a snapshot tick', async () => {
+    await stop();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const humanCopy = new HumanCopyWorker({ cachePath: null, quietMs: 0, minIntervalMs: 0, provider: async (input: any) => {
+      await gate;
+      return { output: { title: 'Build a local work viewer', summary: 'Fresh copy delivered by push.', next: '',
+        workstreams: input.workstreams.map((stream: { id: string }) => ({ id: stream.id, title: 'Viewer', summary: 'Ready.' })) } };
+    } });
+    await start(humanCopy, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before generated copy');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      const initial = (await nextView()).humanRequests[0];
+      expect(initial.humanCopy?.state).not.toBe('current');
+      release();
+      let updated = (await nextView()).humanRequests[0];
+      while (updated.humanCopy?.state !== 'current') updated = (await nextView()).humanRequests[0];
+      expect(updated.humanCopy.summary).toBe('Fresh copy delivered by push.');
+      expect(updated.contentFingerprint).toBe(initial.contentFingerprint);
+    } finally { release(); clearTimeout(timeout); controller.abort(); }
+  }, 6000);
 
   it('does not spend user tokens on display copy during hosted setup, then resumes after completion', async () => {
     await stop();
