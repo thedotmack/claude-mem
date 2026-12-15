@@ -66,7 +66,7 @@ LiteLLM is a gateway for the Claude Agent SDK path, not a fourth claude-mem prov
 {
   "CLAUDE_MEM_PROVIDER": "claude",
   "CLAUDE_MEM_CLAUDE_AUTH_METHOD": "gateway",
-  "CLAUDE_MEM_MODEL": "claude-haiku-4-5-20251001"
+  "CLAUDE_MEM_MODEL": "haiku"
 }
 ```
 
@@ -89,7 +89,7 @@ Create a LiteLLM config that defines the model name claude-mem will request:
 ```yaml
 # litellm-config.yaml
 model_list:
-  - model_name: claude-haiku-4-5-20251001
+  - model_name: haiku
     litellm_params:
       model: openai/gpt-4o-mini
       api_key: os.environ/OPENAI_API_KEY
@@ -105,7 +105,7 @@ OPENAI_API_KEY=sk-your-openai-key \
 litellm --config litellm-config.yaml --host 127.0.0.1 --port 4000
 ```
 
-In this example, claude-mem asks the SDK for `claude-haiku-4-5-20251001`, LiteLLM accepts that model alias, and LiteLLM forwards the request to `openai/gpt-4o-mini`.
+In this example, claude-mem asks the SDK for `haiku`, LiteLLM accepts that model alias, and LiteLLM forwards the request to `openai/gpt-4o-mini`.
 
 <Note>
 The alias in `model_name` must match `CLAUDE_MEM_MODEL`, or `CLAUDE_MEM_MODEL` must be changed to match your LiteLLM alias. claude-mem does not translate model names.
@@ -140,7 +140,7 @@ Edit `~/.claude-mem/settings.json`:
 {
   "CLAUDE_MEM_PROVIDER": "claude",
   "CLAUDE_MEM_CLAUDE_AUTH_METHOD": "gateway",
-  "CLAUDE_MEM_MODEL": "claude-haiku-4-5-20251001"
+  "CLAUDE_MEM_MODEL": "haiku"
 }
 ```
 
@@ -181,7 +181,7 @@ Recommended pattern:
 
 ```yaml
 model_list:
-  - model_name: claude-haiku-4-5-20251001
+  - model_name: haiku
     litellm_params:
       model: openai/gpt-4o-mini
       api_key: os.environ/OPENAI_API_KEY
@@ -191,7 +191,7 @@ Then keep:
 
 ```json
 {
-  "CLAUDE_MEM_MODEL": "claude-haiku-4-5-20251001"
+  "CLAUDE_MEM_MODEL": "haiku"
 }
 ```
 
