@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Only what changed:** a state file per destination project remembers each page's revision, so a rerun sends only new or changed pages. Overlapping runs keep each other's progress.
   - **No loop with GBrain export:** pages that claude-mem's own export wrote to GBrain are never read back.
   - **Filters:** `--project`, `--type` and `--slug-prefix`. Pages are sent in sessions of 20 with no summary calls, and the import waits while the worker's queue is busy.
-  - **Private details stay out:** the mode never records anyone's health, family matters, money troubles or home address.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, money troubles or home address.
 - **Known limit:** if your AI provider is out of quota or signed out while an import runs, the worker can drop pages it already accepted, and the import still counts them as done. Delete that project's state file under `~/.claude-mem/gbrain-import/` to send them again.
 
 ## [17.9.0] - 2026-12-15
