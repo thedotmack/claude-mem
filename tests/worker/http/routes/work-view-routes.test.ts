@@ -1167,6 +1167,60 @@ describe('local work view', () => {
     } finally { persistent.controller.abort(); }
   }, 8000);
 
+  it('coalesces sustained raw source wakes and delivers the trailing committed state without idle reads', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    const watches = (routes as any).focusShareInputWatches;
+    const raw = watches.find((watch: any) => watch.directFiles.includes('source.db-wal'));
+    // Supply native notifications deterministically; separate tests cover actual OS delivery.
+    for (const watch of watches) watch.close();
+    const controller = new AbortController(); controllers.push(controller);
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before trailing update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      await nextView();
+      const sourceReader = (routes as any).sourceReader;
+      const read = sourceReader.read.bind(sourceReader);
+      let publications = 0;
+      sourceReader.read = (...args: any[]) => {
+        if (args[2] === 'publish') publications++;
+        return read(...args);
+      };
+      const commit = (outcome: string) => {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        raw.wake();
+      };
+      commit('First burst update.');
+      expect((await nextView()).humanRequests[0].items[0].outcome.text).toBe('First burst update.');
+      for (let i = 1; i <= 4; i++) {
+        commit('Burst update ' + i);
+        await Bun.sleep(100);
+      }
+      let updated = await nextView();
+      while (updated.humanRequests[0].items[0].outcome?.text !== 'Burst update 4') updated = await nextView();
+      expect(publications).toBe(2);
+      await Bun.sleep(1150);
+      expect(publications).toBe(2);
+    } finally { clearTimeout(timer); controller.abort(); }
+  }, 8000);
+
   it('pushes two raw external WAL commits to a connected viewer with sharing disabled', async () => {
     await stop();
     await start(null, null, 60_000, false);

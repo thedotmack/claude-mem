@@ -577,6 +577,9 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
  * measurement as the regression check. Work-state, title-cache and ledger changes always bypass it.
  */
 const ACTIVITY_REFRESH_WINDOW_MS = 120_000;
+// Same leading/trailing gap as the shared focus publisher. Raw WAL notifications
+// are noisy and can force a full projection; owner operations remain immediate.
+const RAW_SOURCE_PUBLISH_GAP_MS = 1_000;
 
 export class WorkViewRoutes extends BaseRouteHandler {
   private readonly saveSharedReview: WorkViewOptions['saveSharedReview'];
@@ -595,6 +598,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private ownerEditsDone: Promise<unknown> = Promise.resolve();
   private freshPublishReading = false;
   private freshPublishWanted = false;
+  private rawSourcePublishWanted = false;
+  private rawSourcePublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRawSourcePublish = -Infinity;
   private reviews: LocalReviewStore;
   private clients = new Set<Response>();
   private overviewClients = new Set<Response>();
@@ -811,7 +817,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
             // sync revision. Auxiliary inputs only affect route enrichment.
             if (invalidateSource) this.sourceReader.invalidateActivity(true);
             this.focusSharePublisher?.wake();
-            if (!this.ownerEditActive) this.publish();
+            if (invalidateSource) this.queueRawSourcePublish();
+            else if (!this.ownerEditActive) this.publish();
           }, name => names.has(normalize(name)), false, [...names]);
           this.focusShareInputWatches.push(watcher);
           watcher.refresh();
@@ -901,6 +908,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
         // can reuse a projection from before the write.
         this.ownerReadFence++;
         this.ownerEditActive = false;
+        if (this.rawSourcePublishWanted) this.queueRawSourcePublish();
       }
     });
     this.ownerEditsDone = result.catch(() => undefined);
@@ -2307,7 +2315,31 @@ export class WorkViewRoutes extends BaseRouteHandler {
       });
   }
 
+  /** A raw source wake retains a trailing publication, not an idle read timer.
+   * Invalidations still reach the reader immediately for direct owner checks. */
+  private queueRawSourcePublish(): void {
+    if (this.closed || !this.clients.size) return;
+    this.rawSourcePublishWanted = true;
+    if (this.ownerEditActive || this.rawSourcePublishTimer) return;
+    const delay = RAW_SOURCE_PUBLISH_GAP_MS - (performance.now() - this.lastRawSourcePublish);
+    if (delay > 0) {
+      this.rawSourcePublishTimer = setTimeout(() => {
+        this.rawSourcePublishTimer = null;
+        if (this.rawSourcePublishWanted) this.queueRawSourcePublish();
+      }, Math.ceil(delay));
+      this.rawSourcePublishTimer.unref?.();
+      return;
+    }
+    this.rawSourcePublishWanted = false;
+    this.lastRawSourcePublish = performance.now();
+    this.publish();
+  }
+
   private stopTimers(): void {
+    if (this.rawSourcePublishTimer) clearTimeout(this.rawSourcePublishTimer);
+    this.rawSourcePublishTimer = null;
+    this.rawSourcePublishWanted = false;
+    this.lastRawSourcePublish = -Infinity;
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.poll = null; this.heartbeat = null; this.pendingHeartbeatSource = undefined;
