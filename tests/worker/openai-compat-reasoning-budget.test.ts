@@ -25,6 +25,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
   'CLAUDE_MEM_OPENAI_COMPAT_REASONING',
   'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT',
+  'CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT',
   'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
   'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
   'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW',
@@ -370,6 +371,84 @@ describe('OpenAICompatProvider reasoning budget and answer-only behavior', () =>
       }
     });
   }
+
+  it('uses low reasoning effort for summary turns while observation turns keep the configured high effort', async () => {
+    const config = effortSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: 'high' });
+    const bodies: Record<string, unknown>[] = [];
+    refuseWith(bodies, () => false, '');
+    const provider = new OpenAICompatProvider();
+
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'summary', sessionId: 'summary-session',
+    });
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'observation', sessionId: 'observation-session',
+    });
+
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.reasoning_effort).toBe('low');
+    expect(bodies[0]?.max_tokens).toBe(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low,
+    );
+    expect(bodies[1]?.reasoning_effort).toBe('high');
+    expect(bodies[1]?.max_tokens).toBe(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high,
+    );
+  });
+
+  it('uses CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT for summary turns only', async () => {
+    const config = effortSettings({
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: 'high',
+      CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT: 'medium',
+    });
+    const bodies: Record<string, unknown>[] = [];
+    refuseWith(bodies, () => false, '');
+    const provider = new OpenAICompatProvider();
+
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'summary', sessionId: 'summary-session',
+    });
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'observation', sessionId: 'observation-session',
+    });
+
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.reasoning_effort).toBe('medium');
+    expect(bodies[0]?.max_tokens).toBe(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.medium,
+    );
+    expect(bodies[1]?.reasoning_effort).toBe('high');
+  });
+
+  it('defaults summary turns to low when observer reasoning is on without an explicit effort', async () => {
+    const config = effortSettings({
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: '',
+    });
+    const bodies: Record<string, unknown>[] = [];
+    refuseWith(bodies, () => false, '');
+    await (new OpenAICompatProvider() as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'summary', sessionId: 'summary-session',
+    });
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.reasoning_effort).toBe('low');
+    expect(bodies[0]?.max_tokens).toBe(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low,
+    );
+  });
+
+  it('keeps summary reasoning disabled when observer effort is none and no summary override is set', async () => {
+    const config = effortSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: 'none' });
+    const bodies: Record<string, unknown>[] = [];
+    refuseWith(bodies, () => false, '');
+    await (new OpenAICompatProvider() as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'summary', sessionId: 'summary-session',
+    });
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.reasoning_effort).toBe('none');
+    expect(bodies[0]?.max_tokens).toBe(DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS);
+  });
 
   it('leaves room for a prompt whose characters are about one token each', async () => {
     process.env.CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW = '16384';

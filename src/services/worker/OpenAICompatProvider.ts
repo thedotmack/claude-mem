@@ -85,6 +85,8 @@ import {
   type CompatReasoningBody,
   requestDisablesReasoning,
   resolveOpenAICompatReasoningEffort,
+  resolveOpenAICompatSummaryEffort,
+  resolveOpenAICompatSummaryReasoningEffort,
   reasoningBudgetGiveUpMessage,
   reasoningBudgetRetryMessage,
   reasoningBudgetSkippedMessage,
@@ -234,6 +236,8 @@ export interface OpenAICompatConfig {
   reasoningMode?: 'off' | 'on';
   /** Resolved CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT override. */
   reasoningEffort?: OpenAICompatReasoningEffort;
+  /** Resolved CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT override for progress summaries. */
+  summaryReasoningEffort?: OpenAICompatReasoningEffort;
   /**
    * Provider id whose CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS entry chose
    * this config's endpoint. Present only when a session mapping applied; it
@@ -1366,6 +1370,7 @@ export function resolveOpenAICompatConfig(
 
   const reasoningMode = resolveOpenAICompatReasoning(settings.CLAUDE_MEM_OPENAI_COMPAT_REASONING);
   const reasoningEffort = resolveOpenAICompatReasoningEffort(settings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT);
+  const summaryReasoningEffort = resolveOpenAICompatSummaryReasoningEffort(settings.CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT);
   let extraBody = (!useOverride && effective.fromProfile && effective.extraBody)
     ? effective.extraBody
     : resolveCompatExtraBody(settings.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY);
@@ -1386,6 +1391,7 @@ export function resolveOpenAICompatConfig(
     preset,
     reasoningMode,
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(summaryReasoningEffort ? { summaryReasoningEffort } : {}),
     ...(extraBody ? { extraBody } : {}),
     ...(!useOverride && effective.profileName ? { profileName: effective.profileName } : {}),
     ...(!useOverride && effective.keyIndexes ? { profileKeyIndexes: effective.keyIndexes } : {}),
@@ -1893,6 +1899,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     onUsage: ObserverRequestLabel['onUsage'],
     forceReasoningOff: boolean = false,
     answerOnly: boolean = false,
+    requestEffort: OpenAICompatReasoningEffort | undefined = config.reasoningEffort,
   ): Promise<ChatCompletionExchange> {
     const label = config.preset.label;
     const sessionHeader = config.preset.sessionHeader;
@@ -1905,7 +1912,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       liveness,
       reasoning,
       extraBody: config.extraBody,
-      reasoningEffort: config.reasoningEffort,
+      reasoningEffort: requestEffort,
       plainText: config.plainText,
       answerOnly,
       forceReasoningOff,
@@ -2009,10 +2016,20 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const promptTokens = estimateChatMessagesTokens(messages);
     const hasConfigReasoning = config.reasoningMode !== undefined || config.reasoningEffort !== undefined;
     const fallbackSettings = hasConfigReasoning ? undefined : SettingsDefaultsManager.loadFromFile(paths.settings());
-    const effort = config.reasoningEffort
+    const reasoningMode = config.reasoningMode
+      ?? (fallbackSettings ? resolveOpenAICompatReasoning(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING) : 'off');
+    const usePreset = reasoningMode === 'off';
+    const observerEffort = config.reasoningEffort
       ?? (fallbackSettings ? resolveOpenAICompatReasoningEffort(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT) : undefined);
-    const usePreset = (config.reasoningMode
-      ?? (fallbackSettings ? resolveOpenAICompatReasoning(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING) : 'off')) === 'off';
+    const summaryEffort = requestLabel?.kind === 'summary'
+      ? resolveOpenAICompatSummaryEffort(
+        observerEffort,
+        config.summaryReasoningEffort
+          ?? (fallbackSettings ? resolveOpenAICompatSummaryReasoningEffort(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT) : undefined),
+        !usePreset,
+      )
+      : undefined;
+    const effort = requestLabel?.kind === 'summary' ? summaryEffort : observerEffort;
     const alwaysThinking = isDirectMiniMaxM4(config.apiUrl, config.model);
     // Field condensation and plain-text wrap-ups are short rewrites: asking
     // for reasoning there spends the output cap thinking and causes cut-offs
@@ -2055,7 +2072,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       : null;
     let data = await withRetry<ChatCompletionResponse>(async (attemptSignal) => {
       const exchange = await this.requestChatCompletion(
-        config, apiKey, messages, maxOutputTokens, reasoningBudgetTokens(false), clientAttemptId, attemptSignal, liveness, sessionId, reasoning, requestLabel?.onUsage, false, answerOnly,
+        config, apiKey, messages, maxOutputTokens, reasoningBudgetTokens(false), clientAttemptId, attemptSignal, liveness, sessionId, reasoning, requestLabel?.onUsage, false, answerOnly, effort,
       );
       const responseData = exchange.body as ChatCompletionResponse;
 
@@ -2144,7 +2161,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         try {
           const retrySignal = deadline?.signal ?? signal ?? new AbortController().signal;
           const exchange = await this.requestChatCompletion(
-            config, apiKey, messages, maxOutputTokens, 0, clientAttemptId, retrySignal, liveness, sessionId, reasoningOff, requestLabel?.onUsage, true, answerOnly,
+            config, apiKey, messages, maxOutputTokens, 0, clientAttemptId, retrySignal, liveness, sessionId, reasoningOff, requestLabel?.onUsage, true, answerOnly, effort,
           );
           const retryData = exchange.body as ChatCompletionResponse;
           if (retryData.error) {

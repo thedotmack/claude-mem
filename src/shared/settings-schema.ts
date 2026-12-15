@@ -157,6 +157,8 @@ export const SETTINGS_SCHEMA = {
     'Off asks the endpoint to disable reasoning. On uses the endpoint default for the initial request. An explicit reasoning effort takes precedence.', { kind: 'select', options: options({"": "Off (default)", "off": "Off", "on": "On (endpoint decides)"}) }, { visibleFor: ['openai-compatible'] }),
   CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: field('record-and-summarize', 'Reasoning effort',
     'Select an effort supported by your model to override the reasoning setting for the observer and API agent.', { kind: 'select', options: efforts(OPENAI_COMPAT_REASONING_EFFORTS, 'No override') }, { visibleFor: ['openai-compatible'] }),
+  CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT: field('record-and-summarize', 'Summary reasoning effort',
+    'Override the reasoning effort for progress-summary requests. Leave blank to use low when observer reasoning is enabled and keep it disabled when it is not.', { kind: 'select', options: efforts(OPENAI_COMPAT_REASONING_EFFORTS, 'Automatic') }, { visibleFor: ['openai-compatible'] }),
   CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW: field('record-and-summarize', "Observer context window",
     "Set the window used to budget observer prompts (minimum {min} tokens). Leave blank to use the known model window or a built-in fallback.", { kind: 'count', min: MIN_CONTEXT_WINDOW_TOKENS, allowEmpty: true }),
   CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: field('record-and-summarize', "Observer output cap",

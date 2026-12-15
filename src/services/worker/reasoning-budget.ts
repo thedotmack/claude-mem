@@ -109,6 +109,38 @@ export function resolveOpenAICompatReasoningEffort(raw: unknown): OpenAICompatRe
   return undefined;
 }
 
+let lastWarnedCompatSummaryReasoningEffort: string | null = null;
+
+/** CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT for summary requests; same validation as the observer effort. */
+export function resolveOpenAICompatSummaryReasoningEffort(raw: unknown): OpenAICompatReasoningEffort | undefined {
+  const parsed = parseOpenAICompatReasoningEffort(raw);
+  if (parsed) return parsed;
+  const text = typeof raw === 'string' ? raw.trim() : raw == null ? '' : String(raw);
+  if (text && lastWarnedCompatSummaryReasoningEffort !== text) {
+    lastWarnedCompatSummaryReasoningEffort = text;
+    logger.warn('SDK', `Ignoring CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT "${text}": use one of ${OPENAI_COMPAT_REASONING_EFFORTS.join(', ')}, or leave it empty`);
+  }
+  return undefined;
+}
+
+/**
+ * Effort for a progress-summary request. An explicit summary effort wins. With
+ * none, a disabled observer stays disabled and any enabled observer effort is
+ * lowered to "low": summaries are short checkpoints, and high reasoning effort
+ * makes the model keep following the surrounding observation pattern instead
+ * of answering with <summary> (issue #7321).
+ */
+export function resolveOpenAICompatSummaryEffort(
+  observerEffort: OpenAICompatReasoningEffort | undefined,
+  configuredSummaryEffort: OpenAICompatReasoningEffort | undefined,
+  reasoningEnabled: boolean = false,
+): OpenAICompatReasoningEffort | undefined {
+  if (configuredSummaryEffort) return configuredSummaryEffort;
+  if (observerEffort === 'none') return 'none';
+  if (observerEffort) return 'low';
+  return reasoningEnabled ? 'low' : undefined;
+}
+
 /** Empty (or whitespace) assistant text cut off by the output cap. "stop" is not this. */
 export function isLengthTruncatedEmptyReply(content: string | null | undefined, finishReason: string | undefined): boolean {
   if (typeof content === 'string') {

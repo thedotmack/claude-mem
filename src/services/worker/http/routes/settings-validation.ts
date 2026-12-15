@@ -70,6 +70,7 @@ function selectValueAllowed(key: SettingKey, value: unknown, options: readonly {
     case 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT':
       return value === '' || parseOpenRouterReasoningEffort(value) !== undefined;
     case 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT':
+    case 'CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT':
       return typeof value === 'string' && (!value.trim() || parseOpenAICompatReasoningEffort(value) !== undefined);
     case 'CLAUDE_MEM_OPENAI_COMPAT_REASONING':
       return parseOpenAICompatReasoning(value) !== undefined;
@@ -94,7 +95,7 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
       const options = field.options.filter(option => option.value).map(option => option.value).join(', ');
       const prefix = key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT' ? "must be empty (Codex's default) or one of:"
         : key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER' ? 'must be empty (default) or one of:'
-        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT' ? 'must be empty or one of:'
+        : key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT' || key === 'CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT' ? 'must be empty or one of:'
         : 'must be one of:';
       return refuse(key, 'option', `${key} ${legacyOptionErrors[key] ?? `${prefix} ${options}`}`, { options });
     }

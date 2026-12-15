@@ -334,6 +334,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: string;
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: string;
   CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: string;
+  CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT: string;
   CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: string;
   CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: string;
   // Opt-in pre-work failover for openai-compatible (file/env only; '' = off).
@@ -720,6 +721,7 @@ export class SettingsDefaultsManager {
     // JSON provider id → { baseUrl, modelMap?, keyIndexes? }; file/env only; empty = off.
     CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: '',
     CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: '',
+    CLAUDE_MEM_OPENAI_COMPAT_SUMMARY_REASONING_EFFORT: '',
     CLAUDE_MEM_OPENAI_COMPAT_REASONING: '',  // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
     CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: '',
     CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per observer prompt (1-32); opt-in.
