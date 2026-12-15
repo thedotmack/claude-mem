@@ -1,5 +1,5 @@
 /**
- * Cuts worker/plugin PostHog volume without dropping the fields saved insights
+ * Cuts worker/plugin Tinybird volume without dropping the fields saved insights
  * read.
  *
  * High-volume events are summed into one event per install per UTC day and sent
@@ -30,7 +30,7 @@ const DAILY_ROLLUP_EVENTS = new Set([
   'search_performed',
   'skill_invoked',
   // One summed event per feature (or per window outcome) per day, so a busy
-  // tool does not become one PostHog event per call and the day's tools do
+  // tool does not become one Tinybird event per call and the day's tools do
   // not collapse into whichever one was used most.
   'feature_used',
   'mcp_tool_used',

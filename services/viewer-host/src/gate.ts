@@ -18,7 +18,7 @@
  *     and cookies removed.
  */
 import { signToken, verifyToken } from './token.js';
-import { anonymousDistinctId, anonCookie, hostedUsageEvent, requestHostname, sendPostHogEvent, VIEWER_USAGE_PATH } from './usage.js';
+import { anonymousDistinctId, anonCookie, hostedUsageEvent, requestHostname, sendUsageEvent, VIEWER_USAGE_PATH } from './usage.js';
 
 export const SESSION_COOKIE = 'cmem_viewer_session';
 const SESSION_SECONDS = 7 * 24 * 60 * 60;
@@ -96,7 +96,7 @@ export interface GateOptions {
   fetchImpl?: typeof fetch;
   now?: () => number;
   /** Ingestion POST. Defaults to fetch. Tests pass a stub so nothing leaves the process. */
-  posthogFetch?: typeof fetch;
+  telemetryFetch?: typeof fetch;
   /** Random anonymous id minted when the browser has none. Tests pin it. */
   mintAnonymousId?: () => string;
   env?: NodeJS.ProcessEnv;
@@ -224,10 +224,10 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
       const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
       if (anon.setCookie) headers['Set-Cookie'] = anonCookie(anon.id, secure);
       try {
-        await sendPostHogEvent(
+        await sendUsageEvent(
           { event: parsed.event, distinctId: anon.id, properties: parsed.properties },
           options.env ?? process.env,
-          options.posthogFetch ?? fetch,
+          options.telemetryFetch ?? fetch,
         );
       } catch {
         // The page does not retry on a failed ingest; answering 204 keeps the viewer quiet.

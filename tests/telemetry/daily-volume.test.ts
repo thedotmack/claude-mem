@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { postHogCaptureCalls, postHogExceptionCalls } from '../preload';
+import { telemetryCaptureCalls, telemetryExceptionCalls } from '../preload';
 import { captureEvent, captureException, __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
 import { getOrCreateAnonymousDistinctId, getOrCreateInstallId } from '../../src/services/telemetry/consent';
 import {
@@ -30,8 +30,8 @@ function arm(now: number): void {
   __setTelemetryVolumePathForTests(join(directory, 'telemetry-daily.json'));
   __clearTelemetryVolumeFileForTests();
   __setTelemetryVolumeClockForTests(() => now);
-  postHogCaptureCalls.length = 0;
-  postHogExceptionCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
+  telemetryExceptionCalls.length = 0;
 }
 
 afterEach(() => {
@@ -52,20 +52,20 @@ describe('daily telemetry volume', () => {
       arm(DAY);
       captureEvent('hook_failed', { hook_name: 'stop', error_category: 'timeout' });
       captureException(new TypeError('saved before the opt-out'));
-      expect(postHogExceptionCalls).toHaveLength(0);
+      expect(telemetryExceptionCalls).toHaveLength(0);
 
       process.env.CLAUDE_MEM_TELEMETRY_ERRORS = '0';
       __setTelemetryVolumeClockForTests(() => NEXT);
       captureEvent('test_event_flush_errors');
-      expect(postHogExceptionCalls).toHaveLength(0);
+      expect(telemetryExceptionCalls).toHaveLength(0);
       // Only error text is opted out; the anonymous counters still go.
-      expect(postHogCaptureCalls.filter(call => call.event === 'hook_failed')).toHaveLength(1);
+      expect(telemetryCaptureCalls.filter(call => call.event === 'hook_failed')).toHaveLength(1);
 
       // Dropped, not postponed: turning reporting back on must not send what was opted out.
       delete process.env.CLAUDE_MEM_TELEMETRY_ERRORS;
       __setTelemetryVolumeClockForTests(() => NEXT + 24 * 60 * 60_000);
       captureEvent('test_event_flush_errors');
-      expect(postHogExceptionCalls).toHaveLength(0);
+      expect(telemetryExceptionCalls).toHaveLength(0);
     } finally {
       if (saved === undefined) delete process.env.CLAUDE_MEM_TELEMETRY_ERRORS;
       else process.env.CLAUDE_MEM_TELEMETRY_ERRORS = saved;
@@ -82,13 +82,13 @@ describe('daily telemetry volume', () => {
       captureEvent('search_performed', { endpoint: 'by-file', outcome: 'ok', result_count: 5, duration_ms: 30, search_strategy: 'chroma' });
       captureEvent('observer_turn_rollup', { count: 4, total_cost_usd: 0.1, outcomes_ok: 3, outcomes_error: 1, provider: 'claude' });
       captureEvent('observer_turn_rollup', { count: 6, total_cost_usd: 0.2, outcomes_ok: 6, outcomes_error: 0, provider: 'claude' });
-      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('search_performed');
-      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('observer_turn_rollup');
+      expect(telemetryCaptureCalls.map(call => call.event)).not.toContain('search_performed');
+      expect(telemetryCaptureCalls.map(call => call.event)).not.toContain('observer_turn_rollup');
 
       __setTelemetryVolumeClockForTests(() => NEXT);
       captureEvent('test_event_after_midnight');
-      const searches = postHogCaptureCalls.filter(call => call.event === 'search_performed');
-      const turns = postHogCaptureCalls.filter(call => call.event === 'observer_turn_rollup');
+      const searches = telemetryCaptureCalls.filter(call => call.event === 'search_performed');
+      const turns = telemetryCaptureCalls.filter(call => call.event === 'observer_turn_rollup');
       expect(searches).toHaveLength(1);
       expect(searches[0].properties.count).toBe(2);
       expect(searches[0].properties.result_count).toBe(7);
@@ -114,13 +114,13 @@ describe('daily telemetry volume', () => {
       captureEvent('worker_started', { trigger: 'start', runtime_mode: 'worker' });
       captureEvent('worker_started', { trigger: 'start', runtime_mode: 'worker' });
       captureEvent('worker_stopped', { shutdown_reason: 'restart', uptime_seconds: 10 });
-      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('worker_started');
+      expect(telemetryCaptureCalls.map(call => call.event)).not.toContain('worker_started');
 
       // A new process reads the same file. The in-memory module state is the file.
       __setTelemetryVolumeClockForTests(() => NEXT);
       captureEvent('test_event_next_day');
-      const started = postHogCaptureCalls.filter(call => call.event === 'worker_started');
-      const stopped = postHogCaptureCalls.filter(call => call.event === 'worker_stopped');
+      const started = telemetryCaptureCalls.filter(call => call.event === 'worker_started');
+      const stopped = telemetryCaptureCalls.filter(call => call.event === 'worker_stopped');
       expect(started).toHaveLength(1);
       expect(started[0].properties.restart_count).toBe(2);
       expect(stopped).toHaveLength(1);
@@ -143,19 +143,19 @@ describe('daily telemetry volume', () => {
       captureException(new TypeError('first boom'));
       captureException(new TypeError('second boom'));
       captureException(new Error('different type'));
-      expect(postHogCaptureCalls.filter(call => call.event === 'hook_failed')).toHaveLength(0);
-      expect(postHogExceptionCalls).toHaveLength(0);
+      expect(telemetryCaptureCalls.filter(call => call.event === 'hook_failed')).toHaveLength(0);
+      expect(telemetryExceptionCalls).toHaveLength(0);
 
       __setTelemetryVolumeClockForTests(() => NEXT);
       captureEvent('test_event_flush_errors');
-      const hooks = postHogCaptureCalls.filter(call => call.event === 'hook_failed');
-      const starts = postHogCaptureCalls.filter(call => call.event === 'worker_start_failed');
+      const hooks = telemetryCaptureCalls.filter(call => call.event === 'hook_failed');
+      const starts = telemetryCaptureCalls.filter(call => call.event === 'worker_start_failed');
       expect(hooks.map(call => call.properties.count).sort()).toEqual([1, 2]);
       expect(starts).toHaveLength(1);
       expect(starts[0].properties.count).toBe(2);
       expect(starts[0].properties.error_category).toBe('boot_crash');
-      expect(postHogExceptionCalls).toHaveLength(2);
-      const counts = postHogExceptionCalls.map(call => call.additionalProperties?.count).sort();
+      expect(telemetryExceptionCalls).toHaveLength(2);
+      const counts = telemetryExceptionCalls.map(call => call.additionalProperties?.count).sort();
       expect(counts).toEqual([1, 2]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -172,16 +172,16 @@ describe('daily telemetry volume', () => {
       captureEvent('work_view_opened', work);
       captureEvent('work_view_opened', work);
       captureEvent('work_view_opened', { ...work, view: 'rules' });
-      expect(postHogCaptureCalls.filter(call => call.event === 'work_view_opened')).toHaveLength(2);
+      expect(telemetryCaptureCalls.filter(call => call.event === 'work_view_opened')).toHaveLength(2);
 
       now += WORK_VIEW_OPEN_INTERVAL_MS - 1;
       captureEvent('work_view_opened', work);
-      expect(postHogCaptureCalls.filter(call => call.event === 'work_view_opened')).toHaveLength(2);
+      expect(telemetryCaptureCalls.filter(call => call.event === 'work_view_opened')).toHaveLength(2);
 
       now += 2;
       captureEvent('work_view_opened', work);
-      expect(postHogCaptureCalls.filter(call => call.event === 'work_view_opened')).toHaveLength(3);
-      expect(postHogCaptureCalls.filter(call => call.event === 'work_view_opened').every(call => call.properties.viewer_host === 'local')).toBe(true);
+      expect(telemetryCaptureCalls.filter(call => call.event === 'work_view_opened')).toHaveLength(3);
+      expect(telemetryCaptureCalls.filter(call => call.event === 'work_view_opened').every(call => call.properties.viewer_host === 'local')).toBe(true);
 
       // Same file, clock still inside the window: a restarted worker does not send again.
       const again = observeTelemetryVolume('work_view_opened', work, now);
@@ -200,12 +200,12 @@ describe('daily telemetry volume', () => {
       captureEvent('mcp_tool_used', { feature: 'search', outcome: 'error', duration_ms: 2 });
       captureEvent('messages_window', messagesWindowProperties({ outcome: 'sent', messageCount: 3, isGroup: true }, 'mac'));
       captureEvent('messages_window', messagesWindowProperties({ outcome: 'skipped', messageCount: 1, isGroup: false }, 'mac'));
-      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('mcp_tool_used');
+      expect(telemetryCaptureCalls.map(call => call.event)).not.toContain('mcp_tool_used');
 
       __setTelemetryVolumeClockForTests(() => NEXT);
       captureEvent('test_event_after_midnight');
-      const tools = postHogCaptureCalls.filter(call => call.event === 'mcp_tool_used');
-      const windows = postHogCaptureCalls.filter(call => call.event === 'messages_window');
+      const tools = telemetryCaptureCalls.filter(call => call.event === 'mcp_tool_used');
+      const windows = telemetryCaptureCalls.filter(call => call.event === 'messages_window');
       expect(tools.map(call => call.properties.feature).sort()).toEqual(['search', 'timeline']);
       expect(tools.find(call => call.properties.feature === 'search')?.properties.count).toBe(2);
       expect(windows.find(call => call.properties.outcome === 'ok')?.properties.message_count).toBe(3);

@@ -2,8 +2,8 @@
  * Usage-shape telemetry for features that had no event of their own.
  *
  * Pure on purpose: the worker calls captureEvent, the CLI and MCP server call
- * captureCliEvent. This module never imports the PostHog client, so the MCP
- * bundle does not grow by the SDK. Every value is a count, a boolean, or a
+ * captureCliEvent. This module never imports the worker telemetry client, so
+ * the MCP bundle does not grow by the transport. Every value is a count, a boolean, or a
  * closed enum. Names, questions, prompts, paths, phone numbers and message
  * text are not parameters here, so they cannot be sent.
  */

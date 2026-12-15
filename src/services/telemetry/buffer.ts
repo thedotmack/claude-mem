@@ -1,6 +1,6 @@
 /**
  * TelemetryBuffer — aggregate high-volume telemetry events before forwarding to
- * PostHog.
+ * Tinybird.
  *
  * TWO ROLLUP STRATEGIES, deliberately asymmetric:
  *
@@ -88,7 +88,7 @@ interface SessionCompressedBucket {
    * Monotonic partial-flush counter. A session that never trips a safety_flush
    * emits exactly one rollup with window_seq:0. A long-lived session that trips
    * the safety sweep emits window_seq:0,1,2,… so partial rollups are
-   * distinguishable and order-recoverable in PostHog.
+   * distinguishable and order-recoverable in Tinybird.
    */
   windowSeq: number;
 }
@@ -252,7 +252,7 @@ function computeSessionCompressedRollup(
     outcomes_aborted_deadline_exceeded: outcomesAbortedDeadlineExceeded,
     outcomes_invalid_output: outcomesInvalidOutput,
     // Generation-side observation volume + type mix for the session. Lets
-    // PostHog derive cost-per-observation (total_cost_usd / observations_created)
+    // Tinybird derive cost-per-observation (total_cost_usd / observations_created)
     // and observation-type-by-(top_)model directly from the rollup, instead of
     // the decaying legacy session_compressed stream.
     observations_created: observationsCreated,
@@ -297,7 +297,7 @@ function computeSessionCompressedRollup(
   }
 
   // Source fields: only present if at least one record carried them (matches
-  // top_model). Observed-session fields: always present so PostHog can filter
+  // top_model). Observed-session fields: always present so Tinybird can filter
   // on 'unknown' explicitly rather than on a missing property.
   if (lastIde) rollup.ide = lastIde;
   if (lastProvider) rollup.provider = lastProvider;
@@ -436,7 +436,7 @@ export const telemetryBuffer = {
 
   /**
    * Drain EVERY active session bucket as a single rollup each, with the given
-   * reason. Called from shutdownTelemetry() BEFORE the PostHog client is shut
+   * reason. Called from shutdownTelemetry() BEFORE the Tinybird client is shut
    * down — this is the single safe drain point for worker_shutdown (the
    * SessionManager teardown path runs too late; see telemetry.ts shutdown
    * ordering). Snapshot the keys first because flushSession mutates the map.

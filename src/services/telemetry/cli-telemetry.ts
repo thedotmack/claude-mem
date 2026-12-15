@@ -1,16 +1,16 @@
 /**
  * Telemetry capture for the short-lived npx CLI (install / update / uninstall).
  *
- * The worker uses the posthog-node SDK with background batching; a CLI process
- * exits seconds after the event, so instead of bundling the SDK into the npx
- * binary this posts one event directly to the public ingestion endpoint with a
- * hard 2s timeout. Same consent gate, same whitelist scrubber, same anonymous
- * install ID as the worker transport (telemetry.ts).
+ * The worker batches in the background (tinybird.ts); a CLI process exits
+ * seconds after the event, so this posts directly to the Tinybird Events API
+ * with a hard 2s timeout. Same consent gate, same whitelist scrubber, same
+ * anonymous install ID as the worker transport (telemetry.ts). No token
+ * configured => silent no-op.
  */
 
 import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
 import { scrubProperties } from './scrub.js';
-import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet } from './common.js';
+import { getTinybirdToken, getTinybirdHost, getTinybirdDatasource, buildBaseProperties, buildPersonSet } from './common.js';
 import { observeTelemetryVolume } from './daily-volume.js';
 
 const CAPTURE_TIMEOUT_MS = 2000;
@@ -42,7 +42,7 @@ export async function captureCliEvent(
     if (!opts?.bypassVolume) {
       const decision = observeTelemetryVolume(event, properties);
       for (const closed of decision.closed) {
-        posts.push(postCaptureEvent(getTelemetryApiKey(), closed.event, {
+        posts.push(postCaptureEvent(closed.event, {
           ...closed.properties,
           $process_person_profile: false,
         }, signal, getOrCreateAnonymousDistinctId()));
@@ -52,10 +52,10 @@ export async function captureCliEvent(
         return;
       }
     }
-    // Install / uninstall events build the anonymous person profile that
-    // powers retention and cohort insights. Worker and plugin events do not:
-    // `$set` on the install id makes every later event for that id bill as
-    // identified. See telemetry.ts.
+    // Install / uninstall events carry $set person properties on the install
+    // id (preserved in-row for query-side retention/cohort slicing; Tinybird
+    // has no person profiles). Worker and plugin events do not. See
+    // telemetry.ts.
     if (opts?.person) {
       properties.$set = buildPersonSet(properties);
     } else {
@@ -66,7 +66,6 @@ export async function captureCliEvent(
       process.stderr.write('[telemetry] ' + JSON.stringify({ event, properties }) + '\n');
     } else {
       posts.push(postCaptureEvent(
-        getTelemetryApiKey(),
         event,
         properties,
         signal,
@@ -80,27 +79,28 @@ export async function captureCliEvent(
 }
 
 /**
- * POST one event to the public ingestion endpoint.
- *
- * Deliberately no $geoip_disable: the raw capture API geolocates from the
- * request IP at ingest (coarse country/region/city; the IP itself is
- * discarded), matching the worker transport (telemetry.ts).
+ * POST one event row to the Tinybird Events API (NDJSON, one line).
+ * Tinybird derives no GeoIP location at ingest; none is collected here.
  */
 async function postCaptureEvent(
-  apiKey: string,
   event: string,
   properties: Record<string, unknown>,
   signal: AbortSignal,
   distinctId: string,
 ): Promise<void> {
-  await fetch(`${getTelemetryHost()}/capture/`, {
+  const token = getTinybirdToken();
+  if (!token) return;
+  await fetch(`${getTinybirdHost()}/v0/events?name=${encodeURIComponent(getTinybirdDatasource())}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/x-ndjson',
+    },
     body: JSON.stringify({
-      api_key: apiKey,
       event,
       distinct_id: distinctId,
-      properties,
+      timestamp: new Date().toISOString(),
+      properties: JSON.stringify(properties),
     }),
     signal,
   });

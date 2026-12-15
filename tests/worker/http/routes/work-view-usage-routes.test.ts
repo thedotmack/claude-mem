@@ -8,10 +8,10 @@ import type { Server } from 'node:http';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { __resetTelemetryForTests } from '../../../../src/services/telemetry/telemetry.js';
 import { getOrCreateAnonymousDistinctId, getOrCreateInstallId } from '../../../../src/services/telemetry/consent.js';
-import { postHogCaptureCalls } from '../../../preload';
+import { telemetryCaptureCalls } from '../../../preload';
 
 // The viewer reports which page it opened on and which page it switched to; the worker counts that through its
-// own PostHog client (tests/preload.ts mocks posthog-node), so the page loads no analytics SDK and the usual
+// own telemetry client (tests/preload.ts enables the recorder), so the page loads no analytics SDK and the usual
 // consent gate and property whitelist apply.
 const ENV_KEYS = ['CLAUDE_MEM_TELEMETRY', 'CLAUDE_MEM_TELEMETRY_DEBUG', 'DO_NOT_TRACK'] as const;
 const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
@@ -26,7 +26,7 @@ beforeEach(async () => {
   delete process.env.CLAUDE_MEM_TELEMETRY_DEBUG;
   delete process.env.DO_NOT_TRACK;
   __resetTelemetryForTests();
-  postHogCaptureCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
 
   directory = mkdtempSync(join(tmpdir(), 'work-view-usage-test-'));
   const databasePath = join(directory, 'source.db');
@@ -52,12 +52,12 @@ afterEach(async () => {
     else process.env[key] = savedEnv[key];
   }
   __resetTelemetryForTests();
-  postHogCaptureCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
 });
 
 const report = (body: unknown, headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: origin }) =>
   fetch(`${origin}/api/work-view/usage`, { method: 'POST', headers, body: JSON.stringify(body) });
-const captured = () => postHogCaptureCalls.map(call => ({ event: call.event, properties: call.properties as Record<string, unknown> }));
+const captured = () => telemetryCaptureCalls.map(call => ({ event: call.event, properties: call.properties as Record<string, unknown> }));
 
 describe('My Work usage telemetry', () => {
   it('counts the viewer opening on a page: profile-less, not the install person, tagged local', async () => {
@@ -71,8 +71,8 @@ describe('My Work usage telemetry', () => {
     expect(opened.properties.previous_view).toBeUndefined();
     expect(opened.properties.$process_person_profile).toBe(false);
     expect(opened.properties.$set).toBeUndefined();
-    expect(postHogCaptureCalls[0].distinctId).toBe(getOrCreateAnonymousDistinctId());
-    expect(postHogCaptureCalls[0].distinctId).not.toBe(getOrCreateInstallId());
+    expect(telemetryCaptureCalls[0].distinctId).toBe(getOrCreateAnonymousDistinctId());
+    expect(telemetryCaptureCalls[0].distinctId).not.toBe(getOrCreateInstallId());
   });
 
   it('counts a switch together with the page it left', async () => {

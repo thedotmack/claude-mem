@@ -5,7 +5,7 @@ at `/?setup=1`. Count unique setup attempts that render each screen.
 
 The installer creates a
 fresh UUIDv4 `setup_flow_id` for each browser setup attempt and saves it with
-the live setup session. All events use `setup:<UUID>` as their PostHog distinct
+the live setup session. All events use `setup:<UUID>` as their telemetry distinct
 ID. This identity is separate from the worker's persistent anonymous ID.
 Current telemetry consent is checked on every worker request and capture;
 the flow ID is forwarded to installer OAuth only when telemetry is allowed.
@@ -45,7 +45,7 @@ to Finish Setup. Existing configurations can continue with their current plan.
 
 Every event includes `setup_flow_id`, `setup_funnel_version`, `event_id`,
 `visit_id`, `step`, `branch`, `already_pro`, and `branch_confirmed`. The worker
-uses the captured event time for PostHog's timestamp. Identifiers are random;
+uses the captured event time for the event timestamp. Identifiers are random;
 no prompts, paths, URLs, tokens, selected tool lists, or exception text are sent.
 
 - `setup_step_viewed`: a screen actually rendered, with a new `visit_id`.

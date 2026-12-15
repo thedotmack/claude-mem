@@ -4,7 +4,7 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore';
 import { ingestObservation, setIngestContext } from '../../src/services/worker/http/shared';
 import { telemetryBuffer } from '../../src/services/telemetry/buffer';
 import { __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
-import { postHogCaptureCalls } from '../preload';
+import { telemetryCaptureCalls } from '../preload';
 import { recordWorkStatePrivacy, recordWorkStateInstruction } from '../../src/services/telemetry/work-state';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes';
 import express from 'express';
@@ -35,7 +35,7 @@ beforeEach(() => {
   process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
   __resetTelemetryForTests();
   telemetryBuffer.__resetForTests();
-  postHogCaptureCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
   store = new SessionStore(new Database(':memory:'));
   queue = mock(() => {});
   setIngestContext({
@@ -60,7 +60,7 @@ function prompt(text: string) {
 
 function rows() {
   telemetryBuffer.flush();
-  return postHogCaptureCalls.filter(call => call.event === 'work_state_usage_rollup');
+  return telemetryCaptureCalls.filter(call => call.event === 'work_state_usage_rollup');
 }
 
 async function withRoutes(run: (port: number) => Promise<void>) {

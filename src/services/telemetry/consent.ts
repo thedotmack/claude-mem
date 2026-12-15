@@ -11,9 +11,9 @@ export type TelemetryConfig = {
   enabled?: boolean;
   installId: string;
   /**
-   * Distinct id for worker and plugin events that must not create a person.
-   * Never the install id: that id receives `$set` from install events, and
-   * PostHog then bills every later event for it as identified.
+   * Distinct id for worker and plugin events. Never the install id: that id
+   * receives `$set` from install events, and keeping the streams on separate
+   * ids preserves the pre-Tinybird series split for query-side joins.
    */
   anonymousId?: string;
   decidedAt: string;
