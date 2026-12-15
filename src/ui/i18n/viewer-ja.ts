@@ -274,6 +274,8 @@ export const viewerJa: Record<string, string> = {
   'Focus': '注力分野',
   'Review': '確認',
   'Memory': '記憶',
+  'Feed': 'フィード',
+  'Library': 'ライブラリ',
   'Find work': '作業を探す',
   'Review Stack': '確認待ち',
   'Memory views': '記憶の表示',

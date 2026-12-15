@@ -287,6 +287,8 @@ const sessionInit = {
     const runtime = dependencies.resolveRuntimeContext();
     const sessionInitStartedAt = Date.now();
     const sessionInitTimeoutMs = dependencies.getSessionInitRequestTimeoutMs();
+    const liveMainThread = !requireRecordedPrompt && !input.agentId && !input.agentType;
+    const confirmedSubmit = liveMainThread && typeof submittedPrompt === 'string' && submittedPrompt.trim() === prompt.trim();
     // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
     // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
     if (runtime.runtime === 'server') {
@@ -364,6 +366,7 @@ const sessionInit = {
         platformSource,
         telemetryPlatformSource: workStatePlatform(input.platform),
         telemetryPromptEpochMs,
+        ...(confirmedSubmit && {interactiveHumanOrigin:true}),
         eventOccurredAtEpochMs,
         agentId: input.agentId,
         agentType: input.agentType,
@@ -503,6 +506,7 @@ async function startServerSession(
     agentId: input.agentId ?? null,
     agentType: input.agentType ?? null,
     platformSource,
+    turnStartedAtEpoch: input.eventOccurredAtEpochMs ?? Date.now(),
     metadata: { project, prompt },
   }, { timeoutMs });
   logger.info('HOOK', 'session-init: server session started', {

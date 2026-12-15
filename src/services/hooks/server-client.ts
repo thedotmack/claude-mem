@@ -1,3 +1,5 @@
+import { serverLibraryReceipt } from '../../shared/library-output-identity.js';
+import { createHmac } from 'node:crypto';
 // SPDX-License-Identifier: Apache-2.0
 //
 // Phase 7 — Server HTTP client used by hook subcommands when the
@@ -11,6 +13,7 @@
 // API key, etc.) callers receive a typed `ServerClientError` so the
 // hook handler can decide whether to fall back to the worker path.
 
+import type { LibraryOutputsPayload } from '../../shared/library-outputs.js';
 import { fetchWithTimeout } from '../../shared/worker-utils.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../../shared/hook-constants.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -68,6 +71,10 @@ export interface ServerRequestOptions {
 }
 
 export interface ServerStartSessionRequest {
+  nativePromptId?: string;
+  turnStartedAtEpoch?: number;
+  bindLibraryRequest?: boolean;
+  inspectionRequest?: boolean;
   projectId: string;
   externalSessionId?: string | null;
   contentSessionId?: string | null;
@@ -78,6 +85,11 @@ export interface ServerStartSessionRequest {
 }
 
 export interface ServerStartSessionResponse {
+  serverRequestProof?: string;
+  submittedAtEpoch?: number;
+  nativeRetry?: boolean;
+  nativePromptId?: string;
+  requestStartedAtEpoch?: number;
   session: {
     id: string;
     projectId: string;
@@ -279,6 +291,32 @@ export class ServerClient {
     return this.request<ServerRecordEventResponse>('POST', path, body, options);
   }
 
+  libraryRegistrationScope(projectId: string, exclusionPolicy: string): string {
+    return createHmac('sha256', this.apiKey).update(JSON.stringify([this.baseUrl, projectId, exclusionPolicy])).digest('hex');
+  }
+
+  async registerLibraryOutputs(projectId: string, payload: LibraryOutputsPayload, options: ServerRequestOptions = {}): Promise<void> {
+    const result = await this.request<{registered?:boolean; receipt?:string}>('POST', '/v1/library/outputs', { projectId, payload }, { timeoutMs: 2000, ...options });
+    if (result?.registered !== true || result.receipt !== serverLibraryReceipt(projectId, payload)) throw new ServerClientError('invalid_response','Server did not acknowledge the Library registration');
+  }
+
+  async prepareLibraryOutput(projectId: string, payload: LibraryOutputsPayload, options: ServerRequestOptions) {
+    return this.request<{ registered:boolean; upload:boolean; maxBytes:number; available?:boolean }>(
+      'POST', '/v1/library/outputs/prepare', { projectId, payload }, options);
+  }
+
+  async uploadLibraryOutput(projectId: string, payload: LibraryOutputsPayload, bytes: Buffer, options: ServerRequestOptions) {
+    const representation = payload.files[0]?.representation;
+    if (!representation) throw new Error('Missing Library representation');
+    const response = await fetchWithTimeout(this.baseUrl + '/v1/library/outputs/content/' + representation.sha256
+      + '?projectId=' + encodeURIComponent(projectId), {
+      method:'PUT', redirect:'error', body:new Uint8Array(bytes),
+      headers:{ Authorization:'Bearer ' + this.apiKey, 'Content-Type':'application/octet-stream', 'Content-Length':String(bytes.length),
+        'x-library-registration':Buffer.from(JSON.stringify(payload)).toString('base64url') },
+    }, options.timeoutMs ?? this.timeoutMs);
+    if (response.status !== 204) throw new ServerClientError('http_error', 'Library representation was not accepted', {status:response.status});
+  }
+
   async endSession(input: ServerEndSessionRequest): Promise<ServerEndSessionResponse> {
     if (!input.sessionId) {
       throw new ServerClientError('invalid_response', 'sessionId is required for endSession');
@@ -429,7 +467,13 @@ export class ServerClient {
   }
 
   buildStartSessionPayload(input: ServerStartSessionRequest): Record<string, unknown> {
+    const metadata = input.metadata && redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata));
     return {
+      ...(input.turnStartedAtEpoch !== undefined ? { turnStartedAtEpoch: input.turnStartedAtEpoch } : {}),
+      ...(input.bindLibraryRequest && { bindLibraryRequest: true }),
+      ...(input.bindLibraryRequest && input.nativePromptId && {nativePromptId:input.nativePromptId}),
+      ...(input.inspectionRequest && typeof metadata?.prompt === 'string' &&
+        metadata.prompt === input.metadata?.prompt && { inspectionRequest: true }),
       projectId: input.projectId,
       ...(input.externalSessionId !== undefined ? { externalSessionId: input.externalSessionId } : {}),
       ...(input.contentSessionId !== undefined ? { contentSessionId: input.contentSessionId } : {}),
@@ -438,7 +482,7 @@ export class ServerClient {
       ...(input.platformSource !== undefined ? { platformSource: normalizePlatformSourceField(input.platformSource) } : {}),
       // The prompt rides in metadata. Apply the hook's redaction settings
       // before transport as well as removing explicitly private sections.
-      ...(input.metadata !== undefined ? { metadata: redactJsonStrings(stripMemoryTagsFromJsonStrings(input.metadata)) } : {}),
+      ...(metadata && { metadata }),
     };
   }
 
@@ -474,6 +518,7 @@ export class ServerClient {
 
     const url = `${this.baseUrl}${path}`;
     const init: RequestInit = {
+      ...(path.startsWith('/v1/library/') || path === '/v1/sessions/start' ? {redirect:'error' as const} : {}),
       method,
       headers: {
         'Content-Type': 'application/json',

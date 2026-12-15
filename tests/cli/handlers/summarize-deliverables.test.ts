@@ -30,7 +30,9 @@ import { resolveDeliverablesDir } from '../../../src/shared/deliverables.js';
 import { deliverableRoots } from '../../../src/cli/deliverables-capture.js';
 import { outsideTempDir } from '../../helpers/hermetic.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
-import type { SpooledDeliverablesPayload } from '../../../src/shared/hook-spool.js';
+import { createHash } from 'node:crypto';
+import type { LibraryOutputsPayload } from '../../../src/shared/library-outputs.js';
+import { resetHookSettingsCacheForTesting } from '../../../src/shared/hook-settings.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
 let tempSpool: ReturnType<typeof useTempHookSpoolDataDir>;
@@ -39,6 +41,11 @@ let outside: string;
 let transcriptPath: string;
 let elsewhereDir: string | undefined;
 const savedEnabled = process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
+const savedMedia = process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED;
+const digest = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+async function registrations() {
+  return (await spooledEntries('library_outputs')).map(entry => entry.payload as LibraryOutputsPayload);
+}
 
 const user = (content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
 const assistant = (content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'assistant', timestamp: '2026-10-26T20:00:00.000Z', message: { role: 'assistant', content }, ...extra });
@@ -98,6 +105,8 @@ function stopInput(extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   tempSpool = useTempHookSpoolDataDir();
+  process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED = 'false';
+  resetHookSettingsCacheForTesting();
   repo = mkdtempSync(join(tmpdir(), 'claude-mem-deliverables-repo-'));
   outside = mkdtempSync(join(tmpdir(), 'claude-mem-deliverables-outside-'));
   transcriptPath = join(outside, 'transcript.jsonl');
@@ -112,6 +121,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (savedMedia === undefined) delete process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED;
+  else process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED = savedMedia;
+  resetHookSettingsCacheForTesting();
   loggerSpies.forEach(spy => spy.mockRestore());
   tempSpool.restore();
   rmSync(repo, { recursive: true, force: true });
@@ -150,7 +162,7 @@ describe('Stop hook deliverables capture', () => {
     const result = await summarizeHandler.execute(stopInput());
 
     expect(result.continue).toBe(true);
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
     expect(readFileSync(path)).toEqual(before);
     expect(await spooledEntries('summarize')).toHaveLength(1);
@@ -173,49 +185,34 @@ describe('Stop hook deliverables capture', () => {
 
     await summarizeHandler.execute(stopInput());
 
-    const entries = (await spooledEntries('deliverables'));
+    const entries = (await spooledEntries('library_outputs'));
     expect(entries).toHaveLength(1);
-    const payload = entries[0].payload as SpooledDeliverablesPayload;
+    const payload = entries[0].payload as LibraryOutputsPayload;
     expect(payload.files).toHaveLength(1);
-    expect(payload.files[0]).toMatchObject({ sourcePath: report, toolUseId: 'completed', declared: false });
-    expect(readFileSync(payload.files[0].bucketPath)).toEqual(readFileSync(report));
+    expect(payload.files[0]).toMatchObject({ sourcePath: report, signal:'write', declared: false });
+    expect(payload.files[0].contentHash).toBe(digest(report));
   });
 
-  it('copies the turn\'s declared files and its human-openable files outside the source tree into the project bucket, then spools them', async () => {
+  it('registers declared outputs and confirmed writes outside the source tree without copying originals', async () => {
     makeTurn();
     const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
 
     const result = await summarizeHandler.execute(stopInput());
     expect(result.continue).toBe(true);
 
-    const entries = (await spooledEntries('deliverables'));
+    const entries = (await spooledEntries('library_outputs'));
     expect(entries).toHaveLength(1);
     expect(await spooledEntries('summarize')).toHaveLength(1);
-    const payload = entries[0].payload as SpooledDeliverablesPayload;
+    const payload = entries[0].payload as LibraryOutputsPayload;
     expect(payload.contentSessionId).toBe('session-deliverables-1');
     expect(payload.platformSource).toBe('claude');
-    expect(payload.cwd).toBe(repo);
-    expect(payload.project).toBeTruthy();
-    expect(payload.errors).toBeUndefined();
-
     const bySource = new Map(payload.files.map(file => [file.sourcePath, file]));
-    // Attached through work_product: any extension, with the agent's title.
-    expect(bySource.get(join(outside, 'notes.md'))).toMatchObject({ title: 'Launch notes', kind: 'document', declared: true, list: 'launch', field: 'work_product' });
-    // Attached through any field whose value is a file a person opens.
-    expect(bySource.get(join(repo, 'out', 'slides.pdf'))).toMatchObject({ title: 'slides.pdf', kind: 'document', declared: true, field: 'output_pdf' });
-    // Written into a git-ignored folder: inferred.
-    expect(bySource.get(join(repo, '.scratch', 'report.html'))).toMatchObject({ title: 'report.html', kind: 'page', declared: false, toolUseId: 'toolu_1' });
-    // A source file is never a deliverable by inference, nor by a field that is not work product.
-    expect(bySource.has(join(repo, 'src', 'page.html'))).toBe(false);
-    expect(bySource.has(join(repo, 'src', 'index.ts'))).toBe(false);
+    expect(bySource.get(join(outside,'notes.md'))).toMatchObject({name:'Launch notes',assetType:'text',signal:'declaration'});
+    expect(bySource.get(join(repo,'out','slides.pdf'))).toMatchObject({name:'slides.pdf',assetType:'pdf',signal:'declaration'});
+    expect(bySource.get(join(repo,'.scratch','report.html'))).toMatchObject({name:'report.html',assetType:'web',signal:'write'});
     expect(payload.files).toHaveLength(3);
-
-    for (const file of payload.files) {
-      expect(file.bucketPath.startsWith(resolveDeliverablesDir())).toBe(true);
-      expect(file.bucketPath).toMatch(/-[a-f0-9]{8}\.(?:md|pdf|html)$/);
-      expect(file.sha256).toMatch(/^[a-f0-9]{64}$/);
-      expect(readFileSync(file.bucketPath)).toEqual(readFileSync(file.sourcePath));
-    }
+    for (const file of payload.files) expect(file.contentHash).toBe(digest(file.sourcePath!));
+    expect(existsSync(resolveDeliverablesDir())).toBe(false);
   });
 
   it('is a no-op for a turn that made nothing, and spools nothing when turned off', async () => {
@@ -224,7 +221,7 @@ describe('Stop hook deliverables capture', () => {
 
     process.env.CLAUDE_MEM_DELIVERABLES_ENABLED = 'false';
     await summarizeHandler.execute(stopInput());
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
     expect(await spooledEntries('summarize')).toHaveLength(1);
 
@@ -233,7 +230,7 @@ describe('Stop hook deliverables capture', () => {
     tempSpool.restore();
     tempSpool = useTempHookSpoolDataDir();
     await summarizeHandler.execute(stopInput());
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
   });
 
   it.skipIf(process.platform === 'win32')('copies the declared literal filename instead of its trimmed neighbor', async () => {
@@ -254,12 +251,12 @@ describe('Stop hook deliverables capture', () => {
 
     await summarizeHandler.execute(stopInput());
 
-    const [entry] = (await spooledEntries('deliverables'));
-    const payload = entry.payload as SpooledDeliverablesPayload;
+    const [entry] = (await spooledEntries('library_outputs'));
+    const payload = entry.payload as LibraryOutputsPayload;
     expect(payload.files).toHaveLength(1);
     expect(payload.files[0].sourcePath).toBe(source);
     expect(payload.files[0].declared).toBe(true);
-    expect(readFileSync(payload.files[0].bucketPath, 'utf8')).toBe('%PDF-1.4 intended deliverable');
+    expect(payload.files[0].contentHash).toBe(digest(source));
   });
 
   it.skipIf(process.platform === 'win32')('does not infer a different file by trimming a captured Write path', async () => {
@@ -276,9 +273,9 @@ describe('Stop hook deliverables capture', () => {
 
     await summarizeHandler.execute(stopInput());
 
-    // The literal extension is not a recognized work-product kind. Its .html
-    // neighbor was not written this turn and must not be copied in its place.
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    const [payload] = await registrations();
+    expect(payload.files).toHaveLength(1);
+    expect(payload.files[0]).toMatchObject({sourcePath:source,contentHash:digest(source)});
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
   });
 
@@ -296,17 +293,19 @@ describe('Stop hook deliverables capture', () => {
     await subagentStopHandler.execute(input);
 
     expect(await spooledEntries('subagent_stop')).toHaveLength(1);
-    const [entry] = (await spooledEntries('deliverables'));
-    const payload = entry.payload as SpooledDeliverablesPayload;
+    const [entry] = (await spooledEntries('library_outputs'));
+    const payload = entry.payload as LibraryOutputsPayload;
     expect(payload.agentId).toBe('agent-7');
-    expect(payload.files.map(file => file.title).sort()).toEqual(['Launch notes', 'report.html', 'slides.pdf']);
+    expect(payload.requestStartedAtEpoch).toBeUndefined();
+    expect(payload.files.map(file => file.name).sort()).toEqual(['Launch notes', 'report.html', 'slides.pdf']);
+
   });
 
   it('copies nothing for a private turn, at Stop and for the turn\'s subagents', async () => {
     makeTurn({ prompt: '<private>Make me a launch report about the layoffs</private>' });
     const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
     await summarizeHandler.execute(stopInput());
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
 
     // The session's current prompt is private; the subagent's own transcript is scanned only when it is not.
@@ -321,7 +320,7 @@ describe('Stop hook deliverables capture', () => {
     input.platform = 'claude-code';
     await subagentStopHandler.execute(input);
     expect(await spooledEntries('subagent_stop')).toHaveLength(1);
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
   });
 
@@ -331,12 +330,10 @@ describe('Stop hook deliverables capture', () => {
     // from the production function, minus the checkout, so this test cannot drift
     // from the containment rule it proves.
     const roots = deliverableRoots(repo).filter(root => root !== realpathSync(repo));
-    elsewhereDir = outsideTempDir('claude-mem-deliverables-elsewhere', roots);
-    const elsewhere = join(elsewhereDir, 'package.json');
-    writeFileSync(elsewhere, '{"name":"outside-the-roots"}\n');
-    expect(existsSync(elsewhere)).toBe(true);
+    const elsewhere = process.execPath;
+    expect(roots.every(root => !realpathSync(elsewhere).startsWith(root + '/'))).toBe(true);
     let symlinked = false;
-    try { symlinkSync(elsewhere, join(repo, '.scratch', 'leak.md')); symlinked = true; } catch { /* no symlinks on this host */ }
+    try { symlinkSync(elsewhere, join(repo, '.scratch', 'leak.md')); symlinked = true; } catch { /* platform cannot create symlinks */ }
     const workState = { list: 'launch', fields: { task: 'report', status: 'done', work_product: JSON.stringify([{ title: 'Keys', path: elsewhere }, { title: 'Leak', path: '.scratch/leak.md' }, { title: 'Report', path: '.scratch/report.html' }]) } };
     writeFileSync(transcriptPath, [
       user('Make me a launch report'),
@@ -349,13 +346,14 @@ describe('Stop hook deliverables capture', () => {
 
     await summarizeHandler.execute(stopInput());
 
-    const [entry] = (await spooledEntries('deliverables'));
-    const payload = entry.payload as SpooledDeliverablesPayload;
-    expect(payload.files.map(file => file.title)).toEqual(['Report']);
-    const refused = (logger.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls
-      .filter(call => String(call[1]).includes('outside the checkout and the temp folders'))
-      .map(call => (call[2] as { path: string }).path);
-    expect(refused).toEqual(symlinked ? [elsewhere, join(repo, '.scratch', 'leak.md')] : [elsewhere]);
+    const [entry] = (await spooledEntries('library_outputs'));
+    const payload = entry.payload as LibraryOutputsPayload;
+    const known = new Map(payload.files.map(file => [file.name, file]));
+    expect(known.get('Keys')).toMatchObject({availability:'denied'});
+    expect(known.get('Keys')?.sourcePath).toBeUndefined();
+    if (symlinked) expect(known.get('Leak')).toMatchObject({availability:'denied'});
+    expect(known.get('Report')).toMatchObject({availability:'origin-only'});
+    expect(JSON.stringify(payload)).not.toContain(elsewhere);
   });
 
   it('copies nothing when the session transcript, which carries the turn\'s prompt, cannot be read', async () => {
@@ -368,7 +366,7 @@ describe('Stop hook deliverables capture', () => {
     input.platform = 'claude-code';
     await subagentStopHandler.execute(input);
     expect(await spooledEntries('subagent_stop')).toHaveLength(1);
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect(await spooledEntries('library_outputs')).toHaveLength(0);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
   });
 
@@ -387,17 +385,12 @@ describe('Stop hook deliverables capture', () => {
       input.platform = 'codex';
       const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
       await summarizeHandler.execute(input);
-      if (remote) {
-        const [entry] = await spooledEntries('remote_deliverables');
-        expect(entry?.payload).toMatchObject({platformSource:'codex', files:[{name:'Launch brief (v2).pdf'}]});
-        expect(JSON.stringify(entry.payload)).not.toContain(file);
-        expect(JSON.stringify(entry.payload)).not.toContain('delivered content');
-      } else {
-        const [entry] = await spooledEntries('deliverables');
-        const payload = entry?.payload as SpooledDeliverablesPayload;
-        expect(payload).toMatchObject({platformSource:'codex', files:[{sourcePath:file, toolUseId:null}]});
-        expect(readFileSync(payload.files[0].bucketPath,'utf8')).toBe('delivered content');
-      }
+      const [payload] = await registrations();
+      expect(payload).toMatchObject({platformSource:'codex', files:[{name:'Launch brief (v2).pdf',signal:'attachment'}]});
+      expect(payload.files[0].contentHash).toBe(digest(file));
+      if (remote) expect(JSON.stringify(payload)).not.toContain(file);
+      else expect(payload.files[0].sourcePath).toBe(file);
+      expect(JSON.stringify(payload)).not.toContain('delivered content');
     });
   }
 
@@ -406,7 +399,7 @@ describe('Stop hook deliverables capture', () => {
     workerHostForTest = 'memory.example.net';
     const { summarizeHandler } = await import('../../../src/cli/handlers/summarize.js');
     await summarizeHandler.execute(stopInput());
-    const remote = async () => (await spooledEntries('remote_deliverables')).flatMap(entry => entry.kind === 'remote_deliverables' ? entry.payload.files : []);
+    const remote = async () => (await registrations()).flatMap(p => p.files);
     const files = await remote();
     expect(files.map(f => f.name).sort()).toEqual(['notes.md','report.html','slides.pdf']);
     expect(JSON.stringify(files)).not.toContain(repo);
@@ -419,13 +412,13 @@ describe('Stop hook deliverables capture', () => {
     expect((await remote()).filter(f => f.name === 'report.html').every(f => f.version === original.version)).toBe(true);
     writeFileSync(report,'<h1>Revised report</h1>');
     await summarizeHandler.execute(stopInput());
-    expect((await remote()).some(f => f.name === 'report.html' && f.version !== original.version)).toBe(true);
-    expect(await spooledEntries('deliverables')).toHaveLength(0);
+    expect((await remote()).filter(f => f.name === 'report.html').every(f => f.version === original.version)).toBe(true);
+    expect((await remote()).every(file => !file.sourcePath && !file.representation)).toBe(true);
     expect(existsSync(resolveDeliverablesDir())).toBe(false);
     expect(await spooledEntries('summarize')).toHaveLength(3);
   });
 
-  it('copies the first 50 files of an over-full turn and reports the rest within the remote schema\'s bound', async () => {
+  it('registers every file from a large turn in bounded chunks', async () => {
     execFileSync('git', ['init', '-q'], { cwd: repo });
     writeFileSync(join(repo, '.gitignore'), '.scratch/\n');
     mkdirSync(join(repo, '.scratch'));
@@ -442,15 +435,24 @@ describe('Stop hook deliverables capture', () => {
 
     await summarizeHandler.execute(stopInput());
 
-    const [entry] = (await spooledEntries('deliverables'));
-    const payload = entry.payload as SpooledDeliverablesPayload;
-    expect(payload.files).toHaveLength(50);
-    expect(payload.files.map(file => file.title)).toEqual(Array.from({ length: 50 }, (_, i) => `slide-${String(i).padStart(3, '0')}.png`));
-    expect(payload.errors).toHaveLength(128);
-    expect(payload.errors!.slice(0, 127).every(failure => failure.error.includes('over the 50-file limit'))).toBe(true);
-    expect(payload.errors!.at(-1)).toEqual({ sourcePath: '', error: '2 more files were not copied; the hook log names each one' });
-    // The event is one a remote worker would accept, so the 50 records are never lost to the error list.
-    const { remoteSpoolEnvelopeSchema } = await import('../../../src/shared/hook-spool-remote.js');
-    expect(remoteSpoolEnvelopeSchema.safeParse({ protocolVersion: 1, entry }).success).toBe(true);
+    const payloads = await registrations();
+    expect(payloads).toHaveLength(4);
+    expect(payloads.every(payload => payload.files.length <= 50)).toBe(true);
+    const files = payloads.flatMap(payload => payload.files);
+    expect(new Set(files.map(file => file.outputSlot)).size).toBe(total);
+    expect(files).toHaveLength(total);
+    expect(existsSync(resolveDeliverablesDir())).toBe(false);
+  });
+
+  it('records each missing declaration when every registration failed', async () => {
+    const paths = Array.from({length:53}, (_,i) => join(repo, 'missing-'+i+'.odd'));
+    writeFileSync(transcriptPath, [user('Attach the agreed outputs'),
+      assistant([toolUse('decl', 'work_state_write', {fields:{work_products:paths}})]), user([toolResult('decl')])].join('\n'));
+    const {captureDeliverables} = await import('../../../src/cli/deliverables-capture.js');
+    await captureDeliverables(stopInput());
+    const files = (await registrations()).flatMap(p => p.files);
+    expect(files).toHaveLength(53);
+    expect(files.every(f => f.availability === 'missing' && !f.sourcePath && !f.representation)).toBe(true);
+    expect(await spooledEntries('summarize')).toHaveLength(0);
   });
 });

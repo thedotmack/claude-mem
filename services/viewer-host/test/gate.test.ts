@@ -22,6 +22,12 @@ beforeAll(() => {
       request.headers.forEach((value, name) => { headers[name] = value; });
       seen.push({ method: request.method, path: `${url.pathname}${url.search}`, headers, body: await request.text() });
       if (url.pathname === '/api/health') return Response.json({ status: 'ok' });
+      if (url.pathname === '/api/work-view/feed/events') {
+        const data = JSON.stringify({ upserts: [{ headline: 'Build complete' }], removed: [] });
+        return new Response('event: feed-batch\nid: cursor-2\ndata: ' + data + '\n\n', {
+          headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'private, no-store' },
+        });
+      }
       if (url.pathname === '/api/work-view/events') {
         return new Response(new ReadableStream({
           start(controller) {
@@ -142,6 +148,26 @@ describe('gate', () => {
   it("refuses another user's session", async () => {
     const response = await gate()(new Request(`${PUBLIC_ORIGIN}/api/work-view`, { headers: { Cookie: sessionCookie('someone-else') } }));
     expect(response.status).toBe(401);
+  });
+
+  it('streams the owner’s Feed batch with its ID and forwards the reconnect cursor', async () => {
+    seen = [];
+    const g = gate();
+    const path = '/api/work-view/feed/events?collection=entries';
+    const headers = { Cookie: sessionCookie(), 'Last-Event-ID': 'cursor-1', Accept: 'text/event-stream' };
+    const stale = await g(new Request(PUBLIC_ORIGIN + path + '&session=previous-owner', { headers }));
+    expect(stale.status).toBe(409);
+    const alias = await g(new Request(PUBLIC_ORIGIN + '/api/work-view/feed/events/?session=previous-owner', { headers }));
+    expect(alias.status).toBe(409);
+    expect(seen).toHaveLength(0);
+    const response = await g(new Request(PUBLIC_ORIGIN + path + '&session=' + OWNER, { headers }));
+    expect(response.headers.get('content-type')).toBe('text/event-stream');
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(await response.text()).toContain('id: cursor-2\ndata: {"upserts":[{"headline":"Build complete"}],"removed":[]}');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].path).toBe(path);
+    expect(seen[0].headers['last-event-id']).toBe('cursor-1');
+    expect(seen[0].headers.cookie).toBeUndefined();
   });
 
   it('forwards a read as a loopback request: worker Host, no proxy headers, no cookies', async () => {

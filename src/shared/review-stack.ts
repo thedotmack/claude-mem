@@ -3,13 +3,14 @@ export const REVIEW_STACK_MODES = ['browse', 'work'] as const;
 export type ReviewStackMode = typeof REVIEW_STACK_MODES[number];
 export const REVIEW_STACK_MODE_LABELS: Record<ReviewStackMode, string> = { browse: 'Browse', work: 'Work' };
 
-// Unreviewed → skip → seen, or unreviewed → seen. Undo returns the card to the queue.
+// Unreviewed → skip/seen/approve. A later explicit approval can follow Seen or Skip. Undo returns the card to the queue.
 // The review-stack event reducer is the only writer of a card's active review.
-export const REVIEW_STACK_VERDICTS = ['seen', 'skip'] as const;
+export const REVIEW_STACK_VERDICTS = ['seen', 'skip', 'approve'] as const;
 export type ReviewStackVerdict = typeof REVIEW_STACK_VERDICTS[number];
 export const REVIEW_STACK_VERDICT_LABELS: Record<ReviewStackVerdict, string> = {
-  seen: 'Seen', skip: 'Skipped',
+  seen: 'Seen', skip: 'Skipped', approve: 'Approved',
 };
+export const isCompletedReview = (action?:ReviewStackVerdict) => action==='seen' || action==='approve';
 export const REVIEW_STACK_ACTIONS = [
   ...REVIEW_STACK_VERDICTS, 'undo', 'bookmark', 'follow-up', 'set-follow-up', 'seen-group', 'undo-group',
 ] as const;
@@ -56,9 +57,12 @@ export interface ReviewStackCard extends ReviewStackImportCard {
   category?: 'decision';
   /** A past review on a still-visible request. Available only in History. */
   historical?: true;
+  /** The reader can resolve the immutable asset and exact owner ask. */
+  canApprove?: true;
+  findings?: import('./delivery-inspection.js').CriterionFinding[];
 }
 export interface ReviewStackReview {
-  id: string; cardId: string; action: ReviewStackVerdict; createdAt: number; groupId?: string;
+  id: string; cardId: string; action: ReviewStackVerdict; createdAt: number; groupId?: string; reviewerId?:string;
 }
 export interface ReviewStackBookmark { cardId: string; saved: boolean; revision: number }
 export interface ReviewStackFollowUp {

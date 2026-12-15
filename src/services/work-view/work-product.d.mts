@@ -13,3 +13,6 @@ export function recordedFile(read: (sql: string, params: unknown[]) => any[], ki
 export function productsFromDeliverable(row: {
   id: number; title?: string | null; kind?: string | null; bucket_path: string; source_path?: string | null; created_at_epoch?: number | null;
 }): Array<Record<string, unknown>>;
+
+export function isPublicationTool(name: string): boolean;
+export function productsFromToolUse(call: { tool_name: string; tool_input: unknown; tool_response: unknown }): Array<{url?: string; title: string}>;

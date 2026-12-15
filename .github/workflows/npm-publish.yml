@@ -15,6 +15,12 @@ permissions:
   id-token: write
 
 jobs:
+  library-distributions:
+    permissions:
+      contents: read
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/media-runtime.yml
+
   messages:
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -66,6 +72,12 @@ jobs:
           node-version: '24'
           # No registry-url: setup-node would write an _authToken line to .npmrc,
           # and npm would use that token auth instead of trusted publishing.
+      - name: Pin the native archives served by this tag into the npm package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/library-release.json"
+          node scripts/media/library-release-manifest.mjs "$RUNNER_TEMP/library-release.json"
       - name: Install Bun (required by smoke:clean-room)
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -86,7 +98,7 @@ jobs:
           npm publish
 
   attach-messages:
-    needs: [messages, release-notes]
+    needs: [messages, release-notes, library-distributions]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -102,6 +114,11 @@ jobs:
         with:
           name: tagged-release-notes
           path: release-notes
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: library-distribution-*
+          path: library-artifacts
+          merge-multiple: true
       # This job handles the previously verified archive as bytes. It never
       # executes the app or checks out release code with the write credential.
       - name: Attach the Mac app and verify the published download
@@ -155,3 +172,20 @@ jobs:
           digest="sha256:$(sha256sum "$download" | cut -d ' ' -f1)"
           test "$digest" = "$(jq -r '.digest' <<< "$existing")"
           printf '%s %s\n' "$name" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Attach native producer distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for target in linux-{x64,arm64} darwin-{x64,arm64} win32-x64; do
+            name="claude-mem-${GITHUB_REF_NAME#v}-$target.tgz"
+            test -s "library-artifacts/$name"
+            # A rerun can produce new bytes from refreshed native packages.
+            # Preserve a previously verified asset for this exact tag.
+            label="Library producer $target ($GITHUB_SHA)"
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .label')
+            if [[ -n "$existing" ]]; then test "$existing" = "$label"; continue; fi
+            gh release upload "$GITHUB_REF_NAME" "library-artifacts/$name#$label" --repo "$GITHUB_REPOSITORY"
+            digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" | jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest')
+            test "$digest" = "sha256:$(sha256sum "library-artifacts/$name" | cut -d ' ' -f1)"
+          done

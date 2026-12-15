@@ -935,6 +935,13 @@ function resolveReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undef
 }
 
 export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfig> {
+  protected configForFeedModel(config: OpenRouterConfig, model: string): OpenRouterConfig | null {
+    // The managed gateway sets its own model policy. Its existing selection
+    // can be reused, but it cannot promise a different model for this turn.
+    if (isCmemGatewayUrl(config.apiUrl) && model !== config.model) return null;
+    return { ...config, model, fallbackModels: [] };
+  }
+
   protected readonly providerName = 'OpenRouter';
   protected readonly syntheticIdPrefix = 'openrouter';
   protected readonly observerUsageProvider = 'openrouter';

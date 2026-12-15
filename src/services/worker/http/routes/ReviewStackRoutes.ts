@@ -7,7 +7,8 @@ import {
   automaticReviewCards, automaticReviewSources, prepareReviewStackWrite, renderReviewStack, reviewStackImage, reviewStackPage, ReviewStackError,
 } from '../../../work-view/review-stack.js';
 import type { WorkViewSnapshot } from '../../../work-view/data-source.mjs';
-import { decorateLocalDeliverableCards } from '../../../work-view/automatic-deliverable-reviews.js';
+import type { FeedPrincipal } from '../../../work-view/feed-reader.js';
+import { decorateLocalDeliverableCards, libraryReviewCards } from '../../../work-view/automatic-deliverable-reviews.js';
 import { createSharedRecordReader, publishSharedRecords, readSharedRecordValue } from '../../../work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../work-view/shared-projection.mjs';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
@@ -30,9 +31,10 @@ export class ReviewStackRoutes extends BaseRouteHandler {
   private rendered?: { sourceRevision: string; workRevision?: string | number; redactionKey: string; snapshot: ReviewStackSnapshot };
 
   constructor(private readonly db: Database, private readonly deviceId: string, private readonly notify: () => void,
-    private readonly readWork?: () => Promise<WorkViewSnapshot>) {
+    private readonly readWork?: () => Promise<WorkViewSnapshot>,
+    private readonly principal?: () => FeedPrincipal) {
     super();
-    this.readRecords = createSharedRecordReader(db, { deviceId, validateValue: validateReviewValue, reviewStack: 'metadata' });
+    this.readRecords = createSharedRecordReader(db, { deviceId, validateValue: validateReviewValue, reviewStack: 'metadata', excludeFeed: true });
   }
 
   setupRoutes(app: Application): void {
@@ -44,10 +46,15 @@ export class ReviewStackRoutes extends BaseRouteHandler {
       const work = await this.readWork?.();
       const { records, revision } = this.readRecords();
       const policy = getRedactionConfig();
-      const redactionKey = policy.enabled ? JSON.stringify(policy) : 'off';
+      const principal = this.principal?.();
+      // A revoked prompt, local file erasure or grant change may occur without a Review Stack write.
+      const databaseVersion = principal && this.db.query<{v:number;n:number},[]>(
+        'SELECT data_version AS v,total_changes() AS n FROM pragma_data_version').get();
+      const redactionKey = JSON.stringify([policy.enabled && policy,principal,databaseVersion]);
       if (this.rendered?.sourceRevision !== revision || this.rendered.workRevision !== work?.revision || this.rendered.redactionKey !== redactionKey) {
         const snapshot = renderReviewStack(records.values(), {
-          automaticCards: work ? automaticReviewCards(work, { localFiles: true }) : [],
+          automaticCards: [...(work ? automaticReviewCards(work,{localFiles:true}) : []),
+            ...(principal ? libraryReviewCards(this.db,principal) : [])],
           automaticSources: work ? automaticReviewSources(work) : [],
           thumbnailUrl: (id, imageHash) => `${stackPath}/media/${encodeURIComponent(id)}?revision=${imageHash}`,
           redactText: stripMemoryTags,
@@ -84,13 +91,18 @@ export class ReviewStackRoutes extends BaseRouteHandler {
       app.post(`${stackPath}/${operation}`, workViewLoopbackOnly, requireWorkViewOrigin, this.stackHandler(async (req, res) => {
         const id = req.get('Idempotency-Key');
         if (!id) { this.badRequest(res, 'Include an Idempotency-Key for this review change.'); return; }
-        const work = operation === 'action' ? await this.readWork?.() : undefined;
+        if (operation==='action' && req.body?.action==='approve' && (!req.get('origin') || !this.principal)) {
+          res.status(403).json({error:'Open this version in your Review Stack to approve it.'}); return;
+        }
+        const work = operation === 'action' && req.body?.action!=='approve' ? await this.readWork?.() : undefined;
         const automaticCards = work ? automaticReviewCards(work, { localFiles: true }) : [];
         const automaticSources = work ? automaticReviewSources(work) : [];
         this.readRecords();
         // The read, state changes and replay receipt commit under the same SQLite writer lock.
         const { result, changed } = this.db.transaction(() => {
+          if (operation==='action' && this.principal) automaticCards.push(...libraryReviewCards(this.db,this.principal()));
           const write = prepareReviewStackWrite(this.readRecords().records.values(), operation, req.body, id, Date.now(), {
+            reviewerId:operation==='action' && req.body?.action==='approve' ? this.principal?.().readerId : undefined,
             automaticCards, automaticSources, redactText: stripMemoryTags,
           });
           const { changed } = publishSharedRecords(this.db, {

@@ -374,7 +374,7 @@ export class HubStore {
 					continue;
 				}
 				if (socket.deviceId === originDeviceId) continue;
-				try { socket.send(frame); } catch { /* drop */ }
+				try { socket.send(frame); } catch { socket.close(1013, "sync delivery interrupted"); }
 			}
 		} catch (error) {
 			console.error("sync-hub fan-out failed (advisory; push unaffected):", error);

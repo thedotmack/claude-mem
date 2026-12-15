@@ -958,7 +958,19 @@ export class ClaudeProvider {
               'SDK',
               cwdTracker.lastCwd,
               servedModel,
-              activeResponseContext.current,
+              {
+                ...activeResponseContext.current,
+                selectFeedComposer: model => async (prompt, budget, signal) => {
+                  budget.recordPaidSend();
+                  const reply = await this.runStandaloneObserverPrompt(prompt, {
+                    sessionDbId: session.sessionDbId, contentSessionId: session.contentSessionId, project: session.project,
+                    signals: [signal], thinkingStripped: session.observerThinkingStripped,
+                    standIn: session.claudeAuthOverride ?? undefined, sessionConfigDir: sessionObserverConfigDir(session),
+                    recordFieldCompressionUsage: true,
+                  }, model || modelId, claudePath).catch(error => { throw isClassified(error) ? error : classifyClaudeError(error); });
+                  return reply?.text ?? '';
+                },
+              },
               emptyOutputReason
             );
             if (stored) {

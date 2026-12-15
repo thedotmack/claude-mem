@@ -1596,7 +1596,7 @@ for (const scrollbar of SCROLLBAR_MODES) {
           // The strip slides in and its close button springs when a page loads (aceternity/sticky-banner.tsx), running a
           // pixel past the window for its first 50ms or so; the home page draws fast since design pass Phase 6, so the
           // page is measured with the strip at rest, as a person sees it (app-shell.browser.test.ts stripAtRest).
-          await waitFor(`(() => { const strip = document.querySelector('[data-slot="app-bar"]')?.previousElementSibling;
+          await waitFor(`(() => { const strip = document.querySelector('[data-slot="sticky-banner"]');
             return !!strip && [strip, ...strip.querySelectorAll('button, a[href]')].every((node) => getComputedStyle(node).transform === 'none'); })()`, 'the sample strip at rest');
           const fit = pageFitsTheWindow(await page!.evaluate(PAGE_WIDTHS), width);
           console.log(`[focus-area-page] sample${query || ' home'} at ${width} with ${scrollbar.label}: ${JSON.stringify(fit)}`);

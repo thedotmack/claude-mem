@@ -1,4 +1,6 @@
 export const MY_FOCUS_LIST: 'my-focus';
+export function focusAreaTaskName(focusAreaId: string): string;
+export function placementTaskName(anchorConversationKey: string): string;
 export const OTHER_FOCUS_AREA_ID: 'other';
 export type FocusAreaStatus = 'suggested' | 'kept' | 'dismissed' | 'done';
 export type FocusAreaSource = 'owner-goals' | 'clustering' | 'promotion' | 'seed' | 'owner';

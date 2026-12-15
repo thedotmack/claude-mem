@@ -1,11 +1,38 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import type { AuthDependencies } from "../src/auth";
 import { AUTH_EXPIRED_CLOSE_CODE } from "../src/sockets";
-import { authHeaders, observationOp, trackedApp, uniqueUser, waitUntil, stopTrackedApps } from "./helpers";
+import { authHeaders, observationOp, pushRequest, trackedApp, uniqueUser, waitUntil, stopTrackedApps } from "./helpers";
 
 afterAll(stopTrackedApps);
 
 describe("advisory WebSocket", () => {
+	it("announces committed heads from another hub process and limits them to the subscribed account", async () => {
+		const { app: writer } = await trackedApp();
+		const { app: viewer } = await trackedApp();
+		const owner = uniqueUser(), other = uniqueUser();
+		const ws = new WebSocket(viewer.url.replace(/^http/, "ws") + "/v1/sync/ws", {
+			headers: { ...authHeaders(owner, "viewer"), "X-Sync-Feed-Transport": "committed-v1" },
+		});
+		const frames: Array<{type: string; capability?: string; epoch?: string; head_seq?: string}> = [];
+		ws.onmessage = ({data}) => { frames.push(JSON.parse(String(data))); };
+		try {
+			await waitUntil(async () => frames.length > 0, "LISTEN ready");
+			expect(frames.shift()).toEqual({type:"ready", capability:"committed-v1"});
+			const first = await observationOp("1");
+			expect((await pushRequest(writer, other, "dev-a", [first])).status).toBe(200);
+			expect((await pushRequest(writer, owner, "dev-a", [first])).status).toBe(200);
+			await waitUntil(async () => frames.length > 0, "cross-instance commit");
+			expect(frames).toHaveLength(1);
+			expect(frames[0]).toMatchObject({type:"advance",head_seq:"1"});
+
+			const page = await fetch(viewer.url + "/v1/sync/changes?since=0", {headers:authHeaders(owner, "viewer")});
+			expect((await page.json() as {ops: unknown[]}).ops).toMatchObject([{...first, seq:"1"}]);
+			const reset = await writer.store.resetAllState(owner);
+			await waitUntil(async () => frames.length > 1, "cross-instance epoch reset");
+			expect(frames[1]).toEqual({type:"advance",epoch:reset.epoch,head_seq:"0"});
+		} finally { ws.close(); }
+	});
+
 	it("closes a socket whose verdict lapsed instead of feeding it committed ops", async () => {
 		const { app } = await trackedApp();
 		const userId = uniqueUser();

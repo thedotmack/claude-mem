@@ -50,7 +50,7 @@ const ZOD_SPECIFIERS = ['zod', 'zod/v3', 'zod/v4', 'zod/v4-mini'];
 const MODULE_NOT_FOUND_RE = /Cannot find module|MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND|ERR_PACKAGE_PATH_NOT_EXPORTED/;
 
 // Track everything we create so `finally` can clean up unconditionally.
-const cleanup = { tmpPlugin: null, tmpPkg: null, tarball: null };
+const cleanup = { tmpPlugin: null, tmpPkg: null };
 
 function log(msg) {
   console.log(msg);
@@ -80,7 +80,9 @@ function checkMediaRuntime(pluginRoot, failures) {
   try {
     // Sharp0.35's exported entry is dist/index.cjs; anchor resolution in the
     // installed plugin/package rather than the checkout running this script.
-    decoder = path.dirname(path.dirname(require.resolve('sharp', { paths: [pluginRoot] })));
+    const bundledDecoder = path.join(pluginRoot, 'library-runtime', 'node_modules', 'sharp');
+    decoder = fs.existsSync(bundledDecoder) ? bundledDecoder :
+      path.dirname(path.dirname(require.resolve('sharp', { paths: [pluginRoot] })));
   } catch {
     failures.push('Installed plugin is missing its direct Sharp runtime');
     return;
@@ -103,6 +105,12 @@ function checkMediaRuntime(pluginRoot, failures) {
     if (missing.error || missing.status !== 1 || missing.stderr.trim() !== '{"mediaRuntime":"failed","code":"decoder_unavailable"}') {
       failures.push('Missing installed decoder did not fail with bounded JSON and nonzero exit');
     }
+    if (process.platform === 'linux' && process.env.CMEM_VERIFY_LIBRARY_RUNTIME === '1') {
+      const check = spawnSync('bun', [path.join(__dirname,'media/smoke-library-producer.cjs'),pluginRoot,'--missing-sharp'],
+        {cwd:pluginRoot,env,encoding:'utf8',timeout:30_000});
+      if (check.status !== 0) failures.push('Missing Sharp lost its Library outcome: ' + (check.stderr || check.error));
+      else log(check.stdout.trim());
+    }
   } finally { fs.renameSync(decoder + '.disabled', decoder); }
   const result = spawnSync('bun', [worker, 'media-smoke'], {
     cwd: pluginRoot, env, encoding: 'utf8', timeout: 30_000,
@@ -111,6 +119,13 @@ function checkMediaRuntime(pluginRoot, failures) {
     failures.push(`Installed worker decoder invocation failed: ${result.stderr || result.stdout}`);
   } else {
     log(`  Installed worker decoded both WebP variants: ${result.stdout.trim()}`);
+  }
+  if (process.env.CMEM_VERIFY_LIBRARY_RUNTIME === '1') {
+    const library = spawnSync('bun', [path.join(__dirname, 'media/smoke-library-producer.cjs'), pluginRoot], {
+      cwd: pluginRoot, env, encoding: 'utf8', timeout: 180000,
+    });
+    if (library.status !== 0) failures.push(`Installed Library conversion failed: ${library.stderr || library.error}`);
+    else log(library.stdout.trim());
   }
 }
 
@@ -227,35 +242,35 @@ function checkPluginClosure(failures) {
 function checkPackageCompleteness(failures) {
   log('\nPART 2 — npm-package completeness');
 
-  // `npm pack --silent` prints just the tarball filename. Pack from repo root.
-  let tarballName;
+  const tmpPkg = fs.mkdtempSync(path.join(os.tmpdir(), 'cmem-smoke-pkg-'));
+  cleanup.tmpPkg = tmpPkg;
+  // Inspect the archive npm produced. A launcher that redirects stdout must
+  // never turn this check into an install of the checkout directory.
   try {
-    tarballName = execSync('npm pack --silent', {
+    execSync('npm pack --silent', {
       cwd: REPO_ROOT,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-      .trim()
-      .split('\n')
-      .pop()
-      .trim();
+      env: { ...process.env, npm_config_pack_destination: tmpPkg },
+      stdio: 'inherit',
+    });
   } catch (error) {
     failures.push(`npm pack failed: ${error.stderr || error.message}`);
     return;
   }
-  const tarball = path.join(REPO_ROOT, tarballName);
-  cleanup.tarball = tarball;
+  const archives = fs.readdirSync(tmpPkg).filter(name => name.endsWith('.tgz'));
+  if (archives.length !== 1) {
+    failures.push(`Expected one npm tarball, found ${archives.length}`);
+    return;
+  }
+  const [tarballName] = archives;
   log(`  Packed tarball: ${tarballName}`);
-
-  const tmpPkg = fs.mkdtempSync(path.join(os.tmpdir(), 'cmem-smoke-pkg-'));
-  cleanup.tmpPkg = tmpPkg;
+  fs.renameSync(path.join(tmpPkg, tarballName), path.join(tmpPkg, 'package-under-test.tgz'));
   log(`  Temp install prefix: ${tmpPkg}`);
 
   log('  Installing tarball: npm install <tarball> --ignore-scripts --no-audit --no-fund');
   try {
     execSync(
-      `npm install "${tarball}" --prefix "${tmpPkg}" --ignore-scripts --no-audit --no-fund`,
-      { cwd: tmpPkg, stdio: 'pipe', timeout: 180000 }
+      'npm install ./package-under-test.tgz --prefix . --ignore-scripts --no-audit --no-fund',
+      { cwd: tmpPkg, stdio: 'inherit', timeout: 180000 }
     );
   } catch (error) {
     const out = `${error.stdout || ''}${error.stderr || ''}`.trim();
@@ -412,13 +427,6 @@ function main() {
   } finally {
     rmrf(cleanup.tmpPlugin);
     rmrf(cleanup.tmpPkg);
-    if (cleanup.tarball) {
-      try {
-        fs.unlinkSync(cleanup.tarball);
-      } catch {
-        // already gone
-      }
-    }
   }
 
   const seconds = ((Date.now() - started) / 1000).toFixed(1);

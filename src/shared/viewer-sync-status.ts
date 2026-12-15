@@ -10,7 +10,7 @@ export interface SyncDownloadStatus {
   nextRetryAt: number | null;
   epoch: string | null;
   cursor: string;
-  mode: 'polling' | 'realtime';
+  mode: ViewerSyncStatus['mode'];
   realtimeAvailable: boolean | null;
   socketLive: boolean;
   caughtUp: boolean;
@@ -63,6 +63,7 @@ export function composeViewerSyncStatus(upload: SyncUploadEvidence | null, downl
   const state = (name: ViewerSyncStatus['state'], message: string) => Object.assign(value, { state: name, message });
   if (!value.configured) return value;
   if (upload?.authError || download?.authPaused) return state('paused', 'Cloud sync is paused after authentication or subscription was refused.');
+  if (download?.mode === 'disabled') return state('offline', 'Live cloud updates are unavailable. Showing the last saved changes.');
   if (download?.suspended || (download && !download.started)) return state('paused', 'Incoming cloud updates are paused on this device.');
   if (download?.lastError || upload?.lastError || hub?.reachable === false) return state('offline', 'Cloud sync could not finish its latest request. Saved work remains on this device.');
   if (!download || download.lastSuccessAt === null || hub?.reachable !== true || remaining === null || projected === null) return state('unknown', 'Cloud freshness has not been confirmed.');

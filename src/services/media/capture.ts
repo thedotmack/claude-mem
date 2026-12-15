@@ -10,7 +10,7 @@ import {
   type MediaFailureDescriptor,
   type MediaProvenance,
 } from '../../shared/media-contract.js';
-import { scanMediaFields, type MediaCandidate } from '../../shared/media-ingress.js';
+import { decodeInlineCandidate, scanMediaFields, type MediaCandidate } from '../../shared/media-ingress.js';
 import { logger } from '../../utils/logger.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { readContainedFile } from './files.js';
@@ -21,6 +21,7 @@ import { createSourceByteBudget } from './source-budget.js';
 interface CaptureInput {
   enabled: boolean;
   sessionDbId: number;
+  libraryPromptNumber?: number;
   contentSessionId: string;
   platformSource: string;
   toolUseId?: string;
@@ -50,7 +51,6 @@ type MediaStatus = MediaFailureDescriptor | {
 const MAX_STATUS_SUBSTITUTION_DEPTH = 24;
 const CANDIDATE_LABEL_PREFIX = 'event1_image';
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const CANONICAL_BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 
 function looksLikeJsonText(value: string): boolean {
   return value.startsWith('{') || value.startsWith('[') || value.startsWith('"');
@@ -155,16 +155,6 @@ async function reserveCandidateBytes(candidate: MediaCandidate, input: CaptureIn
     release();
     throw error;
   }
-}
-
-function decodeInlineCandidate(candidate: MediaCandidate): Buffer {
-  const encoded = candidate.encoded ?? '';
-  if (!encoded || encoded.length % 4 !== 0 || !CANONICAL_BASE64_PATTERN.test(encoded)) throw new MediaError('invalid_image');
-  if (encoded.length > MEDIA_LIMITS.maxInlineEncodedBytes) throw new MediaError('source_too_large');
-  const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.length > MEDIA_LIMITS.maxSourceBytes) throw new MediaError('source_too_large');
-  if (bytes.toString('base64') !== encoded) throw new MediaError('invalid_image');
-  return bytes;
 }
 
 function candidateBytes(candidate: MediaCandidate, input: CaptureInput): Buffer {
@@ -303,6 +293,7 @@ export async function captureObservationMedia(
       };
       const ref = await mediaStore.capture({
         sessionDbId: input.sessionDbId,
+        libraryPromptNumber:input.libraryPromptNumber,
         provenance,
         label: candidate.label,
         bytes: sourceBytes,

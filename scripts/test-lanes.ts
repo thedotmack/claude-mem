@@ -23,6 +23,7 @@ const INTEGRATION_PATH_PATTERNS: RegExp[] = [
 const INTEGRATION_TIMER_HEAVY_FILES = new Set<string>([
   'tests/infrastructure/context-reader-packaging.test.ts',
   'tests/infrastructure/plugin-distribution.test.ts',
+  'tests/media/library-converter.test.ts',
   'tests/launcher/claude-mem-launcher.test.ts',
   'tests/launcher/dependency-recovery.test.ts',
   'tests/launcher/install-launcher.test.ts',

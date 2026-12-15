@@ -48,9 +48,6 @@ export function lazyUiHtml(
   };
 }
 
-const getViewerHtmlBytes = lazyUiHtml('viewer.html');
-const getWorkViewHtmlBytes = lazyUiHtml('work-view/index.html');
-
 /**
  * Served with a 503 when a UI file is missing from the install. This is an
  * install state, not a worker fault, so it does not go to error tracking. The
@@ -215,25 +212,30 @@ const RESTART_PAGE_HTML = `<!doctype html>
 </html>`;
 
 export class ViewerRoutes extends BaseRouteHandler {
+  private readonly getViewerHtmlBytes: () => Buffer | null;
+  private readonly getWorkViewHtmlBytes: () => Buffer | null;
+
   constructor(
     private sseBroadcaster: SSEBroadcaster,
     private dbManager: DatabaseManager,
     private sessionManager: SessionManager,
     private getSyncStatus?: () => ViewerSyncStatus,
-    private publicViewerUrl = ''
+    private publicViewerUrl = '',
+    private readonly packageRoot = getPackageRoot()
   ) {
     super();
+    this.getViewerHtmlBytes = lazyUiHtml('viewer.html', () => this.packageRoot);
+    this.getWorkViewHtmlBytes = lazyUiHtml('work-view/index.html', () => this.packageRoot);
   }
 
   setupRoutes(app: express.Application): void {
-    const packageRoot = getPackageRoot();
     app.use('/work-view', (_req, res, next) => {
       // The static entry point needs the same clickjacking protection as /.
       res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
       res.setHeader('X-Frame-Options', 'DENY');
       next();
     });
-    app.use(express.static(path.join(packageRoot, 'ui')));
+    app.use(express.static(path.join(this.packageRoot, 'ui')));
 
     app.get('/health', this.handleHealth.bind(this));
     app.get('/', this.handleWorkViewUI.bind(this));
@@ -262,7 +264,7 @@ export class ViewerRoutes extends BaseRouteHandler {
     // own. Refuse framing here like the work-view and restart routes do.
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
     res.setHeader('X-Frame-Options', 'DENY');
-    const viewerHtmlBytes = getViewerHtmlBytes();
+    const viewerHtmlBytes = this.getViewerHtmlBytes();
     if (!viewerHtmlBytes) {
       sendUiMissingPage(res, 'Viewer');
       return;
@@ -272,7 +274,7 @@ export class ViewerRoutes extends BaseRouteHandler {
   });
 
   private handleWorkViewUI = this.wrapHandler((req: Request, res: Response): void => {
-    const html = getWorkViewHtmlBytes();
+    const html = this.getWorkViewHtmlBytes();
     if (!html) {
       sendUiMissingPage(res, 'My Work');
       return;

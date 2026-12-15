@@ -22,7 +22,10 @@ import { ensureLocalDeviceIdentity } from '../sync/local-device-identity.js';
 import { SyncRecoveryReader } from '../sync/SyncRecoveryReader.js';
 import { initializeConflictRecoverySchema, SyncConflictRecovery } from '../sync/SyncConflictRecovery.js';
 
+import type { LiveFeedOrigin } from '../work-view/live-feed-origin.js';
+
 export class DatabaseManager {
+  liveFeed?: LiveFeedOrigin;
   private db: Database | null = null;
   private sessionStore: SessionStore | null = null;
   private sessionSearch: SessionSearch | null = null;
@@ -153,6 +156,7 @@ export class DatabaseManager {
 
   async close(): Promise<void> {
     await this.stopMeaningSearch();
+    this.liveFeed = undefined;
     // Stop any index build in flight, then arm a fresh signal: a busy init
     // retry (db-init-retry.ts) calls initialize() again on this manager.
     this.searchIndexAbort.abort();

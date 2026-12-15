@@ -411,6 +411,11 @@ export function gitProductsFromCommand(command, response, out, { atEpoch = null,
   return products.map((product) => ({ ...product, url: gitUrl(product) }));
 }
 
+export function isPublicationTool(name) {
+  return PUBLISHING_TOOLS.some(tool => tool.match.test(name)) || GITHUB_PULL_REQUEST_TOOL.test(name)
+    || name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL;
+}
+
 /** Work product recorded by one captured tool call. */
 export function productsFromToolUse(call) {
   const input = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
@@ -688,7 +693,7 @@ export function readProductRecords(read, sinceEpoch, limit = 2000, { database } 
     WHERE created_at_epoch >= ? AND (${FILE_EXTENSION_PATTERN}) ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   // Bucket copies the Stop hook made; a database from before the table existed has none (safeRead answers []).
   const productDeliverables = read(`SELECT id, project, content_session_id, platform_source, title, kind, source_path, bucket_path, created_at_epoch
-    FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
+    FROM deliverables WHERE bucket_path IS NOT NULL AND created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
 

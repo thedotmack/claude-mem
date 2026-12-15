@@ -1,6 +1,18 @@
 // Shared My Work is carried inside the existing primitive work_state envelope.
 // The canonical JSON/hash/revision helpers are the same ones used by CloudSync.
 import { canonicalJson, sha256Base64Url, assertCanonicalDecimal } from '../sync/CanonicalContent.js';
+import { createHash } from 'node:crypto';
+
+const digest = parts => createHash('sha256').update(canonicalJson(parts)).digest('hex');
+// Bind the namespace to the origin even on a tombstone, which carries no
+// value. Delimit components with canonical JSON, never a device-specific path.
+const originPrefix = (kind, origin) => kind + '_' + digest([kind, origin]).slice(0, 32);
+const originId = (kind, origin, parts) => originPrefix(kind, origin) + digest(parts).slice(0, 32);
+export const workFeedEntryId = (origin, cause, purpose) => originId('entry', origin, [cause, purpose]);
+export const workFeedAssetId = (origin, sourceEventId, outputSlot, version) => originId('asset', origin, [sourceEventId, outputSlot, version]);
+export const workFeedDefinitionId = (ownerId, nonce) => originId('definition', ownerId, [nonce]);
+export const workFeedSeenKey = (readerId, entryId) => 'seen_' + digest([readerId, entryId]);
+export const workFeedIdBelongsTo = (kind, key, origin) => key.startsWith(originPrefix(kind, origin));
 
 export const SHARED_WORK_PREFIX = '__my_work_v1:';
 export const SHARED_WORK_VERSION = 1;
@@ -57,6 +69,7 @@ export function createSharedEntry({ batchId, writer, kind, key, revision, base =
   assertCanonicalDecimal(revision, { positive: true });
   if (base !== null) hash(base);
   if (typeof deleted !== 'boolean') fail('invalid deletion flag');
+  if (kind === 'feed-seen' && (deleted || value?.seenRevision !== revision)) fail('invalid seen revision');
   const payload = canonicalJson(deleted ? null : value);
   if (bytes(payload) > SHARED_WORK_MAX_VALUE_BYTES) fail('value exceeds byte limit');
   return { version: 1, record: 'entry', batch: batchId, writer, kind, key, revision, base, deleted,
@@ -124,6 +137,7 @@ export function parseSharedRow(row, localDeviceId, { redactionReceipt = null } =
     if (fields.base !== null) hash(fields.base);
     if (typeof fields.deleted !== 'boolean' || typeof fields.payload !== 'string' || bytes(fields.payload) > SHARED_WORK_MAX_VALUE_BYTES) fail('invalid entry payload');
     const value = JSON.parse(fields.payload);
+    if (fields.kind === 'feed-seen' && (fields.deleted || value?.seenRevision !== fields.revision)) fail('invalid seen revision');
     if (canonicalJson(value) !== fields.payload || (fields.deleted && value !== null)) fail('entry hash mismatch');
     const result = { ...fields, value };
     if (sharedValueHash(fields.kind, fields.key, value, fields.deleted) !== fields.hash) {

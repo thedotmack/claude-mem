@@ -103,6 +103,7 @@ const reachedTasks = new Error('OWNED_TASK_BOUNDARY');
 mock.module('@clack/prompts', () => ({
   ...prompts,
   intro: () => {},
+  note: (message: string) => { lines.push(message); },
   multiselect: async (options: { initialValues: string[] }) => {
     initialHosts = [...options.initialValues];
     return selectedHosts;

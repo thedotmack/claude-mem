@@ -125,7 +125,8 @@ export class WorkStateRoutes extends BaseRouteHandler {
       res.status(409).send('Not saved: the task changed during its write check. Read its current state and retry.');
       return;
     }
-    store.appendWorkStateEntry({ project: checkout.primary, listName: list, fields });
+    const id = store.appendWorkStateEntry({ project: checkout.primary, listName: list, fields });
+    this.dbManager.liveFeed?.workState(id);
     logger.debug('WORKER', 'Work state entry saved', { project: checkout.primary, list });
     // The row is a `work_state` sync op: nudge the push drain (null when sync is off).
     this.dbManager.getCloudSync()?.notify();

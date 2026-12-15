@@ -8,6 +8,10 @@ on:
     paths:
       - 'src/services/media/**'
       - 'src/shared/media-contract.ts'
+      - 'src/shared/library-representation.ts'
+      - 'src/npx-cli/install/library-converters.ts'
+      - 'src/npx-cli/install/library-distribution.ts'
+      - 'src/npx-cli/index.ts'
       - 'tests/media/**'
       - 'tests/fixtures/media-v1/**'
       - 'scripts/media/**'
@@ -20,7 +24,10 @@ on:
       - 'scripts/check-postinstall-allowlist.js'
       - 'scripts/postinstall-allowlist.js'
       - 'scripts/build-worker-binary.js'
+      - '.github/workflows/npm-publish.yml'
       - 'scripts/smoke-media-binary.cjs'
+      - 'plugin/library-cmap-probe.pdf'
+      - 'docker/claude-mem/Dockerfile'
       - 'plugin/package.json'
       - 'plugin/bunfig.toml'
       - 'plugin/server-runtime/package.json'
@@ -29,6 +36,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 
 # A newer push to the same branch or PR cancels the older run: its result is
@@ -57,10 +65,11 @@ jobs:
           # Matches windows.yml's VS2022/node-gyp compatibility requirement.
           - windows-2022
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: 'false'
       CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: 'false'
+      CMEM_VERIFY_LIBRARY_RUNTIME: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -81,6 +90,104 @@ jobs:
         run: |
           npm run build
           npm run check:postinstall-allowlist
+      - name: Install Linux packaging inputs and independent PDF reader
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf ffmpeg libreoffice-writer libreoffice-impress libreoffice-calc fonts-liberation poppler-utils poppler-data
+      - name: Install Intel macOS binary packaging inputs
+        if: matrix.runner == 'macos-15-intel'
+        run: bash scripts/media/install-macos-intel-inputs.sh
+      - name: Install Apple Silicon macOS packaging inputs
+        if: matrix.runner == 'macos-15'
+        run: |
+          brew install qpdf ffmpeg poppler
+          brew install --cask libreoffice
+      - name: Install Windows packaging inputs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python tests/media/windows-poppler-data.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          choco install qpdf ffmpeg poppler libreoffice-fresh --yes --no-progress
+          if ($LASTEXITCODE -notin @(0, 3010, 1641)) { exit $LASTEXITCODE }
+          $qpdf = Get-ChildItem "$env:ProgramFiles/qpdf*/bin/qpdf.exe", "$env:ChocolateyInstall/lib/qpdf*/tools/*/bin/qpdf.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (!$qpdf) { throw 'QPDF installation not found' }
+          "CMEM_PACKAGE_QPDF=$($qpdf.FullName)" >> $env:GITHUB_ENV
+          $reader = Get-ChildItem "$env:ChocolateyInstall/lib/poppler*/tools" -Filter pdftotext.exe -Recurse | Select-Object -First 1
+          if (!$reader) { throw 'Missing Poppler distribution' }
+          "CMEM_PACKAGE_PDFTOTEXT=$($reader.FullName)" >> $env:GITHUB_ENV
+          $maps = python scripts/media/package-library-runtime.py --find-windows-poppler-data $reader.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!$maps) {
+            # Some distributions ship only the reader. Provision the same data
+            # release as poppler-windows 26.09.0 before the offline pack step.
+            $archive = Join-Path $env:RUNNER_TEMP 'poppler-data-0.4.12.tar.gz'
+            Invoke-WebRequest 'https://poppler.freedesktop.org/poppler-data-0.4.12.tar.gz' -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'c835b640a40ce357e1b83666aabd95edffa24ddddd49b8daff63adb851cdab74') {
+              throw 'Poppler encoding data checksum mismatch'
+            }
+            & "$env:SystemRoot/System32/tar.exe" -xzf $archive -C $env:RUNNER_TEMP
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "CMEM_PACKAGE_POPPLER_DATA=$env:RUNNER_TEMP/poppler-data-0.4.12" >> $env:GITHUB_ENV
+          }
+          foreach ($tool in @('ffmpeg','ffprobe')) {
+            $file = Get-ChildItem "$env:ChocolateyInstall/lib/ffmpeg*/tools" -Filter "$tool.exe" -Recurse | Select-Object -First 1
+            if (!$file) { throw "Missing $tool distribution" }
+            "CMEM_PACKAGE_$($tool.ToUpper())=$($file.FullName)" >> $env:GITHUB_ENV
+          }
+      - name: Pack and install the native distribution
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/library-install"
+          npm run pack:library-runtime -- "$RUNNER_TEMP/library-release"
+          if [[ -n "${CMEM_PACKAGE_CONDA_PREFIX:-}" ]]; then
+            # Prove the installed tools work after the original dylibs and
+            # character maps have disappeared from their build-time locations.
+            mv "$CMEM_PACKAGE_CONDA_PREFIX" "$CMEM_PACKAGE_CONDA_PREFIX.hidden"
+          fi
+          cd "$RUNNER_TEMP/library-install"
+          npm install "$RUNNER_TEMP"/library-release/*.tgz --ignore-scripts --no-audit --no-fund
+          node node_modules/claude-mem/dist/npx-cli/index.js install --library-converters
+          bun --no-install "$GITHUB_WORKSPACE/scripts/media/smoke-library-producer.cjs" node_modules/claude-mem/plugin
+          bun --no-install node_modules/claude-mem/plugin/scripts/worker-service.cjs media-smoke
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bun --no-install "$GITHUB_WORKSPACE/scripts/media/smoke-library-producer.cjs" node_modules/claude-mem/plugin --missing-sharp
+          fi
+          cd "$GITHUB_WORKSPACE"
+          node scripts/media/smoke-native-installer.mjs "$RUNNER_TEMP"/library-release/*.tgz
+      - name: Check the Linux installer reports missing system character maps
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cli="$RUNNER_TEMP/library-install/node_modules/claude-mem/dist/npx-cli/index.js"
+          # A private mount hides the runner's data. The empty PATH and isolated
+          # network prevent package-manager repairs during this negative probe.
+          sudo unshare --mount --propagation private --net /bin/bash -eu -c '
+            mount -t tmpfs tmpfs /usr/share/poppler
+            if result=$(HOME="$1" PATH=/empty "$2" "$3" install --library-converters 2>&1); then
+              echo "Installer accepted a reader without its character maps"
+              exit 1
+            fi
+            [[ "$result" == *"Library converters unavailable: Poppler character maps"* ]]
+            [[ "$result" == *"poppler-data"* ]]
+          ' bash "$HOME" "$(command -v node)" "$cli"
+      - name: Save the tested native distribution
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: library-distribution-${{ matrix.runner }}
+          path: ${{ runner.temp }}/library-release/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+      - name: Expose Intel tools for the generic plugin smoke
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          mv "$CMEM_PACKAGE_CONDA_PREFIX.hidden" "$CMEM_PACKAGE_CONDA_PREFIX"
+          mkdir "$RUNNER_TEMP/media-path"
+          for tool in qpdf ffmpeg ffprobe pdftotext; do
+            ln -s "$CMEM_PACKAGE_CONDA_PREFIX/bin/$tool" "$RUNNER_TEMP/media-path/$tool"
+          done
+          echo "$RUNNER_TEMP/media-path" >> "$GITHUB_PATH"
       - name: Convert through fresh plugin and installed npm tarball
         # The script installs in fresh temp directories and invokes media-smoke
         # from the shipped worker. It also boots with Sharp removed and flags off.

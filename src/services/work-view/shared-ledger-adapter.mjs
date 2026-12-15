@@ -268,7 +268,7 @@ export class SharedLedgerAdapter {
    * older value replaced the newer one (an owner's Join saved while a CLI apply waited). Each base is the record's hash as
    * this file last held it, so the base check alone cannot see a write that also updated the bases.
    */
-  stageFile(name, value, { resolveKeys = [], resolutionBaseline, readHash } = {}) {
+  stageFile(name, value, { resolveKeys = [], resolutionBaseline, readHash, captureProgressCommit = false } = {}) {
     if (!fileKinds(name).length) return null;
     value = redactJsonStrings(value);
     const updates = this.updatesForFile(name, value);
@@ -333,13 +333,24 @@ export class SharedLedgerAdapter {
       // written since, so each later batch reads again; its records' expectedHash still holds the bases read above.
       // A replica can apply the first batches before the rest, so they are ordered to never claim a conversation twice.
       const reader = this.sharedReader();
-      let published = 0;
+      let published = 0, progressBatch = null;
       for (const [index, batch] of membershipSafeBatches(changes, shared, SHARED_WORK_MAX_UPDATES).entries()) {
-        published += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project,
-          updates: batch, validateValue: isSharedProjectionValue, reader, ...(index === 0 ? { readState: shared } : {}) }).changed;
+        const result = publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project,
+          updates: batch, validateValue: isSharedProjectionValue, reader, ...(index === 0 ? { readState: shared } : {}) });
+        published += result.changed;
+        if (captureProgressCommit && batch.length === 1 && batch[0].kind === 'progress' && !batch[0].deleted) {
+          progressBatch = result.batchId;
+        }
       }
-      this.remember(name, value, updates, this.shared(), true, value === null);
+      const after = this.shared();
+      this.remember(name, value, updates, after, true, value === null);
       if (published) changed = { rules: changes.some(change => change.kind === 'story') };
+      // A progress file owns one group's complete review. Only the live caller requests this receipt.
+      // Capture the revision under this write lock, before a concurrent writer can advance it.
+      if (progressBatch) {
+        const head = after.records.get(sharedRecordKey('progress', value.groupId));
+        if (head?.batchId === progressBatch) changed.progressReview = { key: head.key, revision: head.revision };
+      }
     }).immediate(); }
     catch (error) {
       if (!isTransientSqliteBusy(error)) throw error;

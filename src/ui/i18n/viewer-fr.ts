@@ -277,6 +277,8 @@ export const viewerFr: Record<string, string> = {
   'Focus': 'Priorités',
   'Review': 'Revue',
   'Memory': 'Mémoire',
+  'Feed': 'Fil',
+  'Library': 'Bibliothèque',
   'Find work': 'Rechercher',
   'Review Stack': 'Pile de revue',
   'Memory views': 'Vues de la mémoire',

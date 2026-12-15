@@ -146,137 +146,135 @@ export const summarizeHandler: EventHandler = {
       clearInjected(sessionId);
     }
 
-    // #4734: CLAUDE_MEM_DISABLE_SUMMARY skips the summary (and advisor capture)
-    // for headless read-only runs. Checked here, after the Kimi PreCompact
-    // marker clear above, so a disabled summary never stops Kimi re-injecting
-    // fresh context after a compaction.
-    if (isSummarizeDisabledByEnv('summarize')) {
-      logger.debug('HOOK', 'Skipping summary: CLAUDE_MEM_DISABLE_SUMMARY=1', { sessionId });
-      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-    }
-    // Advisor capture runs before summarize's own early returns (an empty
-    // assistant message must not drop the turn's advisor calls) and is
-    // failure-isolated from it.
-    try {
-      recordAdvisorCalls(sessionId, transcriptPath, input.cwd, normalizePlatformSource(input.platform));
-    } catch (err) {
-      logger.warn('HOOK', 'Advisor-call capture failed; continuing with summary', {
-        sessionId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-
-    // Deliverables capture copies what this turn made for a person into the
-    // project bucket (deliverables-capture.ts). It runs before summarize's own
-    // early returns, like advisor capture: a turn with an empty assistant
-    // message can still have written a deck. Failure-isolated from the summary.
-    try {
-      captureDeliverables(input);
-    } catch (err) {
-      logger.warn('HOOK', 'Deliverables capture failed; continuing with summary', {
-        sessionId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-
-    if (!isObserverCaptureEnabled(loadFromFileOnce())) {
-      logger.debug('HOOK', 'Skipping summary model call: observer capture is disabled', { sessionId });
-      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-    }
-
-    let lastAssistantMessage = '';
-    // Observed-session model for telemetry (NOT the observer model): the model
-    // the user's IDE session is running, read from its transcript.
-    let observedModel: string | undefined;
-
-    // Claude Code sends `last_assistant_message: ""` when a session ends
-    // mid-tool-call. An empty or whitespace-only value is no message at all,
-    // so fall back to the transcript instead of skipping the summary.
-    if (input.lastAssistantMessage?.trim()) {
-      lastAssistantMessage = stripMemoryTags(input.lastAssistantMessage);
-      // The model is telemetry only — a transcript that cannot be read must
-      // never cost the summary Claude Code already handed us.
-      try {
-        observedModel = transcriptPath ? extractLastAssistantModel(transcriptPath) : undefined;
-      } catch (err) {
-        logger.warn('HOOK', `Stop hook: could not read observed model from transcript for session ${sessionId}: ${err instanceof Error ? err.message : err}`);
-      }
-    } else {
-      if (!transcriptPath) {
-        logger.debug('HOOK', `No transcriptPath in Stop hook input for session ${sessionId} - skipping summary`);
-        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-      }
-
-      try {
-        // One read of the transcript yields both the text and the model.
-        const turn = extractLastAssistantTurn(transcriptPath, true);
-        lastAssistantMessage = stripMemoryTags(turn.text);
-        observedModel = turn.model;
-      } catch (err) {
-        logger.warn('HOOK', `Stop hook: failed to extract last assistant message for session ${sessionId}: ${err instanceof Error ? err.message : err}`);
-        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-      }
-    }
-
-    if (!lastAssistantMessage || !lastAssistantMessage.trim()) {
-      logger.debug('HOOK', 'No assistant message available - skipping summary', {
-        sessionId,
-        transcriptPath
-      });
-      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-    }
-
-    logger.dataIn('HOOK', 'Stop: Requesting summary', {
-      hasLastAssistantMessage: !!lastAssistantMessage
+    // Dispatch the live summary before spending this hook's bounded capture
+    // budget. Both paths finish before the host releases the producer process.
+    const summary = dispatchSummary(input, sessionId, transcriptPath);
+    const capture = captureDeliverables(input).catch(() => {
+      logger.warn('HOOK', 'Library registration was unavailable', { sessionId });
     });
-
-    const platformSource = normalizePlatformSource(input.platform);
-
-    // #6996: opt-in per-session observer account. undefined leaves the payload
-    // unchanged, so the default worker-wide billing path is byte-for-byte the
-    // same as before the feature.
-    const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
-
-    // Observed-session billing posture for telemetry (NOT the observer
-    // provider). `.claude.json` is Claude Code specific, so billing detection
-    // is skipped on other platforms.
-    const observedBilling = input.platform === 'claude-code' ? detectObservedBilling() : undefined;
-
-    const runtime = resolveRuntimeContext();
-    // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
-    // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
-    if (runtime.runtime === 'server') {
-      try {
-        return await summarizeViaServer(runtime, sessionId, lastAssistantMessage, platformSource);
-      } catch (error: unknown) {
-        if (isServerClientError(error) && error.isFallbackEligible()) {
-          logServerFallback(error.kind, {
-            status: error.status,
-            message: error.message,
-            route: '/v1/sessions/end',
-          });
-          // fall through to the worker spool
-        } else {
-          logger.error('HOOK', 'Server summarize failed (non-recoverable)', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-          return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-        }
-      }
-    }
-
-    spoolHookEvent('summarize', {
-      contentSessionId: sessionId,
-      platformSource,
-      lastAssistantMessage,
-      observedModel,
-      observedBilling,
-      ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
-      // Branch-scoped memory: the summary belongs to the checkout the session ended on.
-      ...gitHeadFields(input.cwd),
-    });
-
-    logger.debug('HOOK', 'Summary request spooled, exiting hook');
-    return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    const [result] = await Promise.all([summary, capture]);
+    return result;
   },
 };
+
+async function dispatchSummary(input: NormalizedHookInput, sessionId: string, transcriptPath?: string): Promise<HookResult> {
+  // #4734: CLAUDE_MEM_DISABLE_SUMMARY skips the summary (and advisor capture)
+  // for headless read-only runs. Checked here, after the Kimi PreCompact
+  // marker clear above, so a disabled summary never stops Kimi re-injecting
+  // fresh context after a compaction.
+  if (isSummarizeDisabledByEnv('summarize')) {
+    logger.debug('HOOK', 'Skipping summary: CLAUDE_MEM_DISABLE_SUMMARY=1', { sessionId });
+    return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+  }
+  // Advisor capture runs before summarize's own early returns (an empty
+  // assistant message must not drop the turn's advisor calls) and is
+  // failure-isolated from it.
+  try {
+    recordAdvisorCalls(sessionId, transcriptPath, input.cwd, normalizePlatformSource(input.platform));
+  } catch (err) {
+    logger.warn('HOOK', 'Advisor-call capture failed; continuing with summary', {
+      sessionId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  if (!isObserverCaptureEnabled(loadFromFileOnce())) {
+    logger.debug('HOOK', 'Skipping summary model call: observer capture is disabled', { sessionId });
+    return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+  }
+
+  let lastAssistantMessage = '';
+  // Observed-session model for telemetry (NOT the observer model): the model
+  // the user's IDE session is running, read from its transcript.
+  let observedModel: string | undefined;
+
+  // Claude Code sends `last_assistant_message: ""` when a session ends
+  // mid-tool-call. An empty or whitespace-only value is no message at all,
+  // so fall back to the transcript instead of skipping the summary.
+  if (input.lastAssistantMessage?.trim()) {
+    lastAssistantMessage = stripMemoryTags(input.lastAssistantMessage);
+    // The model is telemetry only — a transcript that cannot be read must
+    // never cost the summary Claude Code already handed us.
+    try {
+      observedModel = transcriptPath ? extractLastAssistantModel(transcriptPath) : undefined;
+    } catch (err) {
+      logger.warn('HOOK', `Stop hook: could not read observed model from transcript for session ${sessionId}: ${err instanceof Error ? err.message : err}`);
+    }
+  } else {
+    if (!transcriptPath) {
+      logger.debug('HOOK', `No transcriptPath in Stop hook input for session ${sessionId} - skipping summary`);
+      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    }
+
+    try {
+      // One read of the transcript yields both the text and the model.
+      const turn = extractLastAssistantTurn(transcriptPath, true);
+      lastAssistantMessage = stripMemoryTags(turn.text);
+      observedModel = turn.model;
+    } catch (err) {
+      logger.warn('HOOK', `Stop hook: failed to extract last assistant message for session ${sessionId}: ${err instanceof Error ? err.message : err}`);
+      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    }
+  }
+
+  if (!lastAssistantMessage || !lastAssistantMessage.trim()) {
+    logger.debug('HOOK', 'No assistant message available - skipping summary', {
+      sessionId,
+      transcriptPath
+    });
+    return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+  }
+
+  logger.dataIn('HOOK', 'Stop: Requesting summary', {
+    hasLastAssistantMessage: !!lastAssistantMessage
+  });
+
+  const platformSource = normalizePlatformSource(input.platform);
+
+  // #6996: opt-in per-session observer account. undefined leaves the payload
+  // unchanged, so the default worker-wide billing path is byte-for-byte the
+  // same as before the feature.
+  const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
+
+  // Observed-session billing posture for telemetry (NOT the observer
+  // provider). `.claude.json` is Claude Code specific, so billing detection
+  // is skipped on other platforms.
+  const observedBilling = input.platform === 'claude-code' ? detectObservedBilling() : undefined;
+
+  const runtime = resolveRuntimeContext();
+  // Phase 1a (cmem-sdk rename): `runtime.runtime` is the canonical `'server'`
+  // value. Legacy `'server-beta'` is normalized inside `selectRuntime()`.
+  if (runtime.runtime === 'server') {
+    try {
+      return await summarizeViaServer(runtime, sessionId, lastAssistantMessage, platformSource);
+    } catch (error: unknown) {
+      if (isServerClientError(error) && error.isFallbackEligible()) {
+        logServerFallback(error.kind, {
+          status: error.status,
+          message: error.message,
+          route: '/v1/sessions/end',
+        });
+        // fall through to the worker spool
+      } else {
+        logger.error('HOOK', 'Server summarize failed (non-recoverable)', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      }
+    }
+  }
+
+  spoolHookEvent('summarize', {
+    contentSessionId: sessionId,
+    platformSource,
+    lastAssistantMessage,
+    observedModel,
+    observedBilling,
+    ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+      // Branch-scoped memory: the summary belongs to the checkout the session ended on.
+      ...gitHeadFields(input.cwd),
+  });
+
+  logger.debug('HOOK', 'Summary request spooled, exiting hook');
+  return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+}

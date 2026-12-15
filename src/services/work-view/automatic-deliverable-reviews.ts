@@ -28,6 +28,9 @@ import {
 } from './shared-record-store.mjs';
 import { sharedRecordKey, SHARED_WORK_MAX_UPDATES } from './shared-records.mjs';
 import { prepareReviewStackWrite } from './review-stack.js';
+import { WorkFeedReader, type FeedPrincipal } from './feed-reader.js';
+import { flushFeedIndex } from './feed-index-projector.js';
+import { deliveryReviewCard } from './delivery-review-card.js';
 import { cardId } from './review-stack-schema.js';
 import { fileKind, localProductId } from './work-product.mjs';
 
@@ -104,7 +107,7 @@ function stackReader(db: Database, deviceId: string): SharedRecordReader {
   if (existing?.deviceId === deviceId) return existing.reader;
   const reader = createSharedRecordReader(db, {
     deviceId,
-    reviewStack: 'metadata',
+    reviewStack: 'metadata', excludeFeed: true,
     validateValue: isSharedProjectionValue,
   });
   readers.set(db, { deviceId, reader });
@@ -217,7 +220,7 @@ export function backfillDeliverableReviews(store: SessionStore, settings: Settin
       const rows = store.db
         .query<DeliverableRow, [number]>(
           `SELECT * FROM deliverables
-      WHERE id > COALESCE((SELECT last_id FROM deliverable_review_backfill WHERE singleton=1),0)
+      WHERE bucket_path IS NOT NULL AND id > COALESCE((SELECT last_id FROM deliverable_review_backfill WHERE singleton=1),0)
       ORDER BY id LIMIT ?`,
         )
         .all(batchSize);
@@ -235,6 +238,39 @@ export function backfillDeliverableReviews(store: SessionStore, settings: Settin
       return { more: rows.length === batchSize, changed };
     })
     .immediate();
+}
+
+/**
+ * A Library representation is already an immutable, reviewable version. Let the deck's
+ * existing automatic-card reducer store actions by its portable ID. Copying its
+ * title or pixels into independent stack rows would bypass prompt revocation.
+ */
+export function libraryReviewCards(db: Database, principal: FeedPrincipal): ReviewStackCard[] {
+  return db.transaction(() => {
+    flushFeedIndex(db,principal.deviceId);
+    const reader = new WorkFeedReader(db,principal);
+    const candidates = db.query<{key:string;localHash:string|null;mime:string|null},[]>(`
+      WITH eligible(key) AS (
+        SELECT r.asset_id FROM library_output_details o JOIN library_source_refs r ON r.deliverable_id=o.deliverable_id
+        WHERE o.stored_hash IS NOT NULL
+        UNION
+        SELECT h.key FROM work_feed_heads h JOIN work_state_entries s ON s.id=h.source_id
+        WHERE h.kind='feed-asset' AND h.deleted=0 AND json_type(json_extract(s.fields,'$.payload'),'$.producerId')='text'
+          AND json_type(json_extract(s.fields,'$.payload'),'$.representation')='object'
+      )
+      SELECT e.key,o.stored_hash AS localHash,json_extract(o.manifest,'$.mimeType') AS mime FROM eligible e
+      LEFT JOIN library_source_refs r ON r.asset_id=e.key LEFT JOIN library_output_details o ON o.deliverable_id=r.deliverable_id`);
+    const cards: ReviewStackCard[] = [];
+    for (const candidate of candidates.iterate()) {
+      const item = reader.get('feed-asset',candidate.key);
+      if (item?.kind!=='feed-asset' || !item.value.producerId || !item.value.representation) continue;
+      const localSource = candidate.localHash===item.value.representation.id
+        ? '/api/work-view/feed/assets/'+item.key+'/content?revision='+item.revision : undefined;
+      cards.push({...deliveryReviewCard(item.value),...(localSource && {localSource}),
+        ...(localSource && candidate.mime==='image/webp' && {localPreview:localSource})});
+    }
+    return cards;
+  })();
 }
 
 export function decorateLocalDeliverableCards(db: Database, cards: ReviewStackCard[]): ReviewStackCard[] {

@@ -2,6 +2,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import pg from 'pg';
+import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../src/cli/handlers/session-init.js';
+import { createHash } from 'node:crypto';
 import { Server } from '../../../src/services/server/Server.js';
 import { ServerV1PostgresRoutes } from '../../../src/server/routes/v1/ServerV1PostgresRoutes.js';
 import {
@@ -15,6 +17,10 @@ import { PostgresAgentEventsRepository } from '../../../src/storage/postgres/age
 import { logger } from '../../../src/utils/logger.js';
 import { quoteIdentifier, newApiKey } from '../../sdk/pg-isolation.js';
 import { ServerClient } from '../../../src/services/hooks/server-client.js';
+import { convertLibraryOutput } from '../../../src/services/media/library-converter.js';
+import { libraryOutputIdentity } from '../../../src/shared/library-output-identity.js';
+import { REQUEST_BINDING_REASONS } from '../../../src/shared/delivery-inspection.js';
+import type { LibraryOutput } from '../../../src/shared/library-outputs.js';
 
 const testDatabaseUrl = process.env.CLAUDE_MEM_TEST_POSTGRES_URL;
 
@@ -136,6 +142,253 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
     await storage.auth.createApiKey({ keyHash: key.hash, teamId, projectId, actorId: 'capture', scopes });
     return key.raw;
   }
+
+  it('inspects the exact uploaded version against the acknowledged request from the same capture credential', async () => {
+    const oldMedia = process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED;
+    process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED = 'true';
+    try {
+      const at = Date.now() - 100;
+      const contentSessionId = 'exact-delivery';
+      const ask = 'Deliver "budget.csv" in My Work.\nInclude the exact text "Ops,25".\nInclude the exact text "Absent".';
+      const start = (time:number, prompt:string, nativePromptId='live-claude:turn-'+time) => authedFetch('/v1/sessions/start', {
+        method:'POST',body:JSON.stringify({projectId,contentSessionId,externalSessionId:contentSessionId,
+          platformSource:'custom-ledger',bindLibraryRequest:true,inspectionRequest:true,nativePromptId,turnStartedAtEpoch:time,metadata:{prompt}}),
+      });
+      const receipt = await (await start(at,ask,'turn-42')).json();
+      expect(receipt.requestStartedAtEpoch).toBe(at);
+      expect(receipt.serverRequestProof).toMatch(/^[a-f0-9]{64}$/);
+      expect(await (await start(at+10,ask,receipt.nativePromptId)).json()).toMatchObject({
+        requestStartedAtEpoch:at,nativePromptId:receipt.nativePromptId,serverRequestProof:receipt.serverRequestProof,nativeRetry:true,
+      });
+      const source = Buffer.from('Department,Budget\nOps,25\n');
+      const converted = await convertLibraryOutput(source,'budget.csv');
+      const file: LibraryOutput = {name:'budget.csv',assetType:'spreadsheet',sourceEventId:'attachment',outputSlot:'out',
+        version:converted.sourceSha256,contentHash:converted.sourceSha256,occurredAtEpoch:at+1,declared:false,signal:'attachment',
+        availability:'origin-only',representation:{sha256:converted.sha256,bytes:converted.bytes.length,
+          extension:converted.extension,mimeType:converted.mimeType,recipe:converted.recipe}};
+      const base = '/v1/library/outputs';
+      const payload = {originDeviceId:'producer',platformSource:'custom-ledger',contentSessionId,requestStartedAtEpoch:at,serverRequestProof:receipt.serverRequestProof,files:[file]};
+      const send = (path:string, data:unknown, key=apiKeyRaw) =>
+        authedFetch(base+path,{method:'POST',body:JSON.stringify({projectId,payload:data})},key);
+      const put = (data:unknown, key=apiKeyRaw) => fetch(`http://127.0.0.1:${port}${base}/content/${converted.sha256}?projectId=${projectId}`, {
+        method:'PUT',headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream',
+          'x-library-registration':Buffer.from(JSON.stringify(data)).toString('base64url')},body:new Uint8Array(converted.bytes),
+      });
+      const detail = (id:string) => authedFetch(`${base}/${id}?projectId=${projectId}`);
+      const unboundIds:string[] = [];
+      for (const proof of [undefined,'0'.repeat(64)]) {
+        const unbound = {...payload,serverRequestProof:proof,files:[{...file,sourceEventId:proof ? 'wrong-proof' : 'no-proof'}]};
+        const registration = await send('',unbound);
+        expect(registration.status).toBe(200);
+        const key = (await registration.json()).items[0].id;
+        unboundIds.push(key);
+        expect((await put(unbound)).status).toBe(204);
+        const item = await (await detail(key)).json();
+        expect(item.requestBindingReason).toBe(REQUEST_BINDING_REASONS.missing);
+        expect(item).not.toHaveProperty('inspection');
+      }
+      const id = (await (await send('',payload)).json()).items[0].id;
+      const pending = await (await detail(id)).json();
+      expect(pending).not.toHaveProperty('inspection');
+      expect(pending).not.toHaveProperty('requestBindingReason');
+      const otherKey = await scopedKey(['memories:read','memories:write']);
+      expect((await send('/prepare',payload,otherKey)).status).toBe(404);
+      expect((await put(payload,otherKey)).ok).toBe(false);
+      expect((await put(payload)).status).toBe(204);
+      const {inspection} = await (await detail(id)).json();
+      expect(inspection).toMatchObject({assetVersion:file.version,inspectedHash:converted.sha256,deliveredToLibrary:true,
+        requestHash:createHash('sha256').update(ask).digest('hex'),requestRevision:String(at),
+        sourceHash:converted.sourceSha256,request:{kind:'server-prompt',sessionId:receipt.session.id,startedAtEpoch:at}});
+      expect(await (await authedFetch(inspection.request.href)).json()).toMatchObject({
+        text:ask,revision:inspection.requestRevision,sha256:inspection.requestHash,sessionId:receipt.session.id,
+      });
+      expect((await authedFetch(inspection.request.href,{},await scopedKey(['memories:write']))).status).toBe(403);
+      expect((await send('',{...payload,files:[{...file,inspection}]})).status).toBe(400);
+      expect(inspection.findings.map((finding:{result:string}) => finding.result)).toEqual(['met','met','unmet']);
+      const catalog = await (await authedFetch(base+'?projectId='+projectId)).json();
+      expect(catalog.items.find((item:{id:string})=>item.id===id)?.inspection).toEqual(inspection);
+      for (const [suffix,requestStartedAtEpoch,key] of [['unrelated',at,otherKey]] as const) {
+        const unbound = {...payload,requestStartedAtEpoch,files:[{...file,sourceEventId:suffix}]};
+        const rejectedId = libraryOutputIdentity(unbound,unbound.files[0]).id;
+        expect((await send('',unbound,key)).status).toBe(404);
+        expect((await put(unbound,key)).status).toBe(404);
+        expect((await detail(rejectedId)).status).toBe(404);
+        expect((await authedFetch(`${base}/${rejectedId}/content?projectId=${projectId}`)).status).toBe(404);
+      }
+      const stale = at-120_000;
+      expect(await (await start(stale,ask)).json()).not.toHaveProperty('requestStartedAtEpoch');
+      const late = {...payload,requestStartedAtEpoch:stale,files:[{...file,sourceEventId:'stale',occurredAtEpoch:stale+1}]};
+      expect((await send('',late)).status).toBe(404);
+      expect((await put(late)).status).toBe(404);
+      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items.map((item:{id:string})=>item.id).sort()).toEqual([id,...unboundIds].sort());
+      expect((await client.query('SELECT asset_id FROM library_outputs')).rows.map(row=>row.asset_id).sort()).toEqual([id,...unboundIds].sort());
+      const nextReceipt=await (await start(at+2,'A later request')).json();
+      expect(nextReceipt.serverRequestProof).not.toBe(receipt.serverRequestProof);
+      const adjacent = {...payload,requestStartedAtEpoch:at+2,files:[{...file,sourceEventId:'adjacent',occurredAtEpoch:at+3}]};
+      expect((await send('',adjacent)).status).toBe(200);
+      expect((await send('/prepare',adjacent)).status).toBe(200);
+      expect((await send('/prepare',{...adjacent,serverRequestProof:nextReceipt.serverRequestProof})).status).toBe(200);
+      expect((await put(adjacent)).status).toBe(404);
+      expect((await put({...payload,serverRequestProof:nextReceipt.serverRequestProof})).status).toBe(404);
+      expect(await (await detail(id)).text()).not.toContain(receipt.serverRequestProof);
+      expect((await detail(id)).status).toBe(200);
+      expect((await authedFetch(inspection.request.href,{},receipt.serverRequestProof)).ok).toBe(false);
+      expect(await (await start(at+20,ask,receipt.nativePromptId)).json()).not.toHaveProperty('requestStartedAtEpoch');
+      expect((await send('',{...payload,files:[{...file,occurredAtEpoch:at+3}]})).status).toBe(404);
+      // Read-time checks also cover a request edited by an administrative client.
+      await client.query('UPDATE library_turn_permissions SET request_text=$1 WHERE server_session_id=$2 AND starts_at=$3',
+        ['Changed content',receipt.session.id,at]);
+      expect((await authedFetch(inspection.request.href)).status).toBe(404);
+      const changed = await (await detail(id)).json();
+      expect(changed).not.toHaveProperty('inspection');
+      expect(changed.requestBindingReason).toBe(REQUEST_BINDING_REASONS.changed);
+      await start(at,'<private>Withdrawn</private>');
+      expect((await authedFetch(inspection.request.href)).status).toBe(404);
+      expect((await detail(id)).status).toBe(404);
+      expect((await put(payload)).ok).toBe(false);
+      // A legacy session with independently recorded public privacy permission
+      // can still retain its original file, without associating it to a request.
+      const legacySession = 'legacy-delivery';
+      const serverBaseUrl = `http://127.0.0.1:${port}`;
+      const hookClient = new ServerClient({serverBaseUrl, apiKey:apiKeyRaw});
+      setSessionInitDependenciesForTesting({
+        resolveRuntimeContext: () => ({runtime:'server', projectId, serverBaseUrl, client:hookClient}),
+      });
+      try {
+        await sessionInitHandler.execute({sessionId:legacySession, cwd:process.cwd(), platform:'custom-ledger',
+          eventOccurredAtEpochMs:at, prompt:'Public work'});
+      } finally {
+        setSessionInitDependenciesForTesting();
+      }
+      const permission = await client.query(`SELECT t.permitted FROM library_turn_permissions t
+        JOIN server_sessions s ON s.id=t.server_session_id WHERE s.content_session_id=$1 AND t.starts_at=$2`, [legacySession,at]);
+      expect(permission.rows).toEqual([{permitted:true}]);
+      const legacy = {...payload,contentSessionId:legacySession,requestStartedAtEpoch:undefined,serverRequestProof:undefined};
+      const legacyId = (await (await send('',legacy)).json()).items[0].id;
+      expect((await put(legacy)).status).toBe(204);
+      const oldItem = await (await detail(legacyId)).json();
+      expect(oldItem).not.toHaveProperty('inspection');
+      expect(oldItem).toMatchObject({version:file.version, requestBindingReason:REQUEST_BINDING_REASONS.missing});
+      expect(oldItem).not.toHaveProperty('requestStartedAtEpoch');
+      expect((await authedFetch(`${base}/${legacyId}/request?projectId=${projectId}`)).status).toBe(404);
+      // Two different native submits can carry identical words in a millisecond.
+      // Neither that collision nor a delayed retry can acquire the other's grant.
+      await start(at+4,ask,'live-claude:first');
+      expect(await (await start(at+4,ask,'live-claude:second')).json()).not.toHaveProperty('requestStartedAtEpoch');
+      expect(await (await start(at+5,ask,'live-claude:second')).json()).not.toHaveProperty('requestStartedAtEpoch');
+      expect(await (await start(at+6,ask,'live-claude:first')).json()).not.toHaveProperty('requestStartedAtEpoch');
+      await client.query("UPDATE server_sessions SET agent_type='child' WHERE id=$1",[receipt.session.id]);
+      const childReceipt = await (await start(at+7,ask,'live-claude:child')).json();
+      const child = {...payload,requestStartedAtEpoch:at+7,serverRequestProof:childReceipt.serverRequestProof,files:[{...file,sourceEventId:'child',occurredAtEpoch:at+8}]};
+      const childId = (await (await send('',child)).json()).items[0].id;
+      expect((await put(child)).status).toBe(204);
+      expect(await (await detail(childId)).json()).not.toHaveProperty('inspection');
+      expect(enqueuedEventJobs).toHaveLength(0);
+      expect(enqueuedSummaryJobs).toHaveLength(0);
+    } finally {
+      if (oldMedia === undefined) delete process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED;
+      else process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED=oldMedia;
+    }
+  });
+
+  it('accepts producer metadata and only the negotiated derivative in the owning project', async () => {
+    const oldMedia = process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED;
+    process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED = 'true';
+    try {
+      const contentSessionId = 'workbook-session';
+      const turn = (turnStartedAtEpoch: number, prompt: string) =>
+        authedFetch('/v1/sessions/start', {method:'POST', body:JSON.stringify({
+          projectId, externalSessionId:contentSessionId, contentSessionId, platformSource:'codex', agentId:'worker', turnStartedAtEpoch, bindLibraryRequest:true, metadata:{prompt},
+        })});
+      const hidden = await turn(100,'');
+      expect(hidden.status).toBe(201);
+      expect(await hidden.json()).not.toHaveProperty('requestStartedAtEpoch');
+      const confirmed = await turn(1200,'Produce a budget');
+      expect(confirmed.status).toBe(200);
+      const initialGrant = await confirmed.json();
+      expect(initialGrant).toHaveProperty('requestStartedAtEpoch',1200);
+      expect(await (await turn(90,'Out of order')).json()).not.toHaveProperty('requestStartedAtEpoch');
+      const source = Buffer.from('Department,Budget\nOps,25\n');
+      const converted = await convertLibraryOutput(source, 'budget.csv');
+      const file = {name:'budget.csv',assetType:'spreadsheet',sourceEventId:'write-1',outputSlot:'output-1',
+        version:converted.sourceSha256,contentHash:converted.sourceSha256,occurredAtEpoch:1234,declared:false,
+        availability:'origin-only',representation:{sha256:converted.sha256,bytes:converted.bytes.length,
+          extension:converted.extension,mimeType:converted.mimeType,recipe:converted.recipe}};
+      const payload = {originDeviceId:'origin',platformSource:'codex',agentId:'subagent',contentSessionId,requestStartedAtEpoch:1200,serverRequestProof:initialGrant.serverRequestProof,files:[file]};
+      const base = '/v1/library/outputs';
+      const send = (path: string, data: unknown) => authedFetch(base + path, {method:'POST',body:JSON.stringify({projectId,payload:data})});
+      expect((await send('',{...payload,files:[{...file,occurredAtEpoch:110}]})).status).toBe(404);
+      expect((await send('',{...payload,requestStartedAtEpoch:100})).status).toBe(404);
+      const post = await send('',payload);
+      expect(post.status).toBe(200);
+      const id = (await post.json()).items[0].id;
+      expect((await (await send('',payload)).json()).items[0].id).toBe(id);
+      expect((await send('',{...payload,files:[{...file,sourcePath:'/origin/budget.csv'}]})).status).toBe(400);
+      expect((await (await send('/prepare',payload)).json()).upload).toBe(true);
+      const changedManifest = {...file, representation:{...file.representation, sha256:'f'.repeat(64)}};
+      expect((await send('',{...payload,files:[{...file,representation:undefined,contentHash:undefined,
+        availability:'failed',failureCode:'storage_unavailable'}]})).status).toBe(200);
+      expect((await send('/prepare',{...payload,files:[changedManifest]})).status).toBe(409);
+      const put = (data: Uint8Array) => fetch(`http://127.0.0.1:${port}${base}/content/${converted.sha256}?projectId=${projectId}`, {
+        method:'PUT',headers:{Authorization:'Bearer '+apiKeyRaw,'Content-Type':'application/octet-stream',
+          'x-library-registration':Buffer.from(JSON.stringify(payload)).toString('base64url')},body:new Uint8Array(data),
+      });
+      expect((await put(Buffer.alloc(converted.bytes.length))).status).toBe(422);
+      const content = base + '/' + id + '/content?projectId=' + projectId;
+      expect((await authedFetch(content)).status).toBe(404);
+      expect((await put(converted.bytes)).status).toBe(204);
+      expect((await (await send('/prepare',payload)).json()).available).toBe(true);
+      const conflict = {...file, representation:{...file.representation, sha256:'f'.repeat(64)}};
+      expect((await send('/prepare',{...payload,files:[conflict]})).status).toBe(409);
+      const served = await authedFetch(content);
+      expect(served.headers.get('content-disposition')).toContain('attachment');
+      expect(Buffer.from(await served.arrayBuffer())).toEqual(converted.bytes);
+      expect((await (await authedFetch(base+'?projectId='+projectId)).json()).items).toMatchObject([
+        {id,availability:'available',agentId:'subagent',requestStartedAtEpoch:1200},
+      ]);
+      // Even a byte-identical second occurrence needs its own authorized upload.
+      const other = {...payload,files:[{...file,sourceEventId:'write-2'}]};
+      expect((await (await send('/prepare',other)).json()).upload).toBe(true);
+      const sibling = await storage.projects.create({name:'sibling',teamId});
+      const key = newApiKey();
+      await storage.auth.createApiKey({keyHash:key.hash,teamId,projectId:sibling.id,actorId:'other',scopes:['memories:read']});
+      expect((await authedFetch(content,{},key.raw)).status).toBe(403);
+      expect((await authedFetch(base+'/'+id+'/content?projectId='+sibling.id,{},key.raw)).status).toBe(404);
+      expect(enqueuedEventJobs).toHaveLength(0);
+      expect(enqueuedSummaryJobs).toHaveLength(0);
+      await turn(1240, '');
+      expect((await send('',{...payload,files:[{...file,sourceEventId:'private',occurredAtEpoch:1243}]})).status).toBe(404);
+      const pageGrant=await (await turn(1400,'Another public request')).json();
+      const paged = {...payload,requestStartedAtEpoch:1400,serverRequestProof:pageGrant.serverRequestProof,files:[{...file,sourceEventId:'paged',occurredAtEpoch:1430}]};
+      expect((await send('',{...paged,requestStartedAtEpoch:1200})).status).toBe(404);
+      const newest = (await (await send('',paged)).json()).items[0].id;
+      await send('',{...paged,files:[{...paged.files[0],occurredAtEpoch:1500}]});
+      const first = await (await authedFetch(base+'?projectId='+projectId+'&limit=1')).json();
+      expect(first.items[0]).toMatchObject({id:newest,occurredAtEpoch:1430});
+      const next = await (await authedFetch(base+'?projectId='+projectId+'&limit=1&beforeAt='+first.nextCursor.at+'&beforeId='+first.nextCursor.id)).json();
+      expect(next.items[0].id).not.toBe(newest);
+      // A late public turn also invalidates the old binding.
+      const latestGrant=await (await turn(1420,'Separate task')).json();
+      expect((await authedFetch(base+'/'+newest+'?projectId='+projectId)).status).toBe(404);
+      const latest = {...paged,requestStartedAtEpoch:1420,serverRequestProof:latestGrant.serverRequestProof,files:[{...paged.files[0],sourceEventId:'bound'}]};
+      const bound = (await (await send('',latest)).json()).items[0].id;
+      await turn(1420, 'Separate task');
+      expect((await authedFetch(base+'/'+bound+'?projectId='+projectId)).status).toBe(200);
+      expect(await (await turn(1420, 'Conflicting task at the same instant')).json()).not.toHaveProperty('requestStartedAtEpoch');
+      expect((await authedFetch(base+'/'+bound+'?projectId='+projectId)).status).toBe(404);
+      expect((await send('',latest)).status).toBe(404);
+      expect((await authedFetch('/v1/projects/'+projectId+'/memory',{method:'DELETE'})).status).toBe(200);
+      await turn(Date.now()+1,'Recreated session');
+      expect((await send('',payload)).status).toBe(404);
+      expect((await send('',{...payload,files:[{...file,occurredAtEpoch:Date.now()+5}]})).status).toBe(404);
+      expect((await put(converted.bytes)).status).toBe(404);
+      expect((await authedFetch(content)).status).toBe(404);
+      expect((await client.query('SELECT 1 FROM library_representations')).rowCount).toBe(0);
+    } finally {
+      if (oldMedia === undefined) delete process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED;
+      else process.env.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED = oldMedia;
+    }
+  });
 
   it('returns an existing session receipt without saved metadata to a write-only key', async () => {
     const input = { projectId, externalSessionId: 'shared-session', contentSessionId: 'shared-session',

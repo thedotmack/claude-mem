@@ -60,11 +60,34 @@ const QUEUE_CLEANUP_FOR_DELETED_SESSION = queueCleanupForUnreferencedAttachments
   observationLinksBeingRemovedSql: '0',
 });
 
+const PROMPT_EVENT_KEYS_SQL = 'SELECT event_key FROM media_events WHERE library_prompt_id=OLD.id';
+const QUEUE_CLEANUP_FOR_DELETED_PROMPT = queueCleanupForUnreferencedAttachmentsSql({
+  candidateAttachmentIdsSql: `SELECT attachment_id FROM media_event_refs WHERE event_key IN (${PROMPT_EVENT_KEYS_SQL})`,
+  eventRefsBeingRemovedSql: `r.event_key IN (${PROMPT_EVENT_KEYS_SQL})`,
+  observationLinksBeingRemovedSql: '0',
+});
+
 const QUEUE_CLEANUP_FOR_DELETED_EVENT = queueCleanupForUnreferencedAttachmentsSql({
   candidateAttachmentIdsSql: 'SELECT attachment_id FROM media_event_refs WHERE event_key=$eventKey',
   eventRefsBeingRemovedSql: 'r.event_key=$eventKey',
   observationLinksBeingRemovedSql: '0',
 });
+
+// SQLite validates triggers even when a migration renames an unrelated table.
+// A partially rebuilt database can have delete triggers on surviving prompts,
+// observations or sessions after the media tables they reference are gone.
+export function repairIncompleteMediaSchema(db: Database): void {
+  const needsRepair = db.query(`
+    SELECT 1 WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE type='trigger'
+      AND name IN ('media_library_prompt_delete', 'media_observation_delete', 'media_session_delete'))
+      AND EXISTS (
+        VALUES ('media_events'), ('media_attachments'), ('media_event_refs'), ('observation_media_links'),
+               ('media_cleanup_jobs'), ('media_event_results'), ('media_cloud_deletions')
+        EXCEPT SELECT name FROM sqlite_master WHERE type='table'
+      )
+  `).get();
+  if (needsRepair) ensureMediaSchema(db);
+}
 
 export function ensureMediaSchema(db: Database): void {
   // Same transactional version bookkeeping as SessionStore v60.
@@ -137,6 +160,8 @@ export function ensureMediaSchema(db: Database): void {
     // its events waiting for the next storing turn of that session and prompt.
     // NULL means the event is not waiting.
     addMediaColumn(db, 'media_events', 'carry_prompt_number', 'INTEGER');
+    addMediaColumn(db, 'media_events', 'library_prompt_id', 'INTEGER');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_media_library_prompt ON media_events(library_prompt_id) WHERE library_prompt_id IS NOT NULL');
     db.exec(`CREATE INDEX IF NOT EXISTS idx_media_events_carry ON media_events(session_db_id, carry_prompt_number)
       WHERE carry_prompt_number IS NOT NULL`);
     // Triggers come after the v71 columns they reference.
@@ -147,6 +172,12 @@ export function ensureMediaSchema(db: Database): void {
         ${QUEUE_CLEANUP_FOR_DELETED_OBSERVATION.join(';\n        ')};
         DELETE FROM observation_media_links WHERE observation_id=OLD.id;
         DELETE FROM media_event_results WHERE observation_id=OLD.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS media_library_prompt_delete AFTER DELETE ON user_prompts BEGIN
+        ${QUEUE_CLEANUP_FOR_DELETED_PROMPT.join(';\n        ')};
+        DELETE FROM media_event_refs WHERE event_key IN (${PROMPT_EVENT_KEYS_SQL});
+        DELETE FROM media_event_results WHERE event_key IN (${PROMPT_EVENT_KEYS_SQL});
+        UPDATE media_events SET state='deleted' WHERE library_prompt_id=OLD.id;
       END;
       DROP TRIGGER IF EXISTS media_session_delete;
       CREATE TRIGGER media_session_delete BEFORE DELETE ON sdk_sessions BEGIN

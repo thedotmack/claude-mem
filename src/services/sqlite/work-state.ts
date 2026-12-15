@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { createFeedIndexSchema } from './feed-index-schema.js';
 import { logger } from '../../utils/logger.js';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 
@@ -50,6 +51,13 @@ export function createWorkStateSchema(db: Database): void {
   `);
   db.run('CREATE INDEX IF NOT EXISTS idx_work_state_entries_project ON work_state_entries(project COLLATE NOCASE, list_name, id)');
   ensureWorkStateSyncColumns(db);
+  // Intent selection looks up only owner decisions. Avoid indexing shared
+  // record batches or scanning a person's entire observation history.
+  db.exec(`CREATE INDEX IF NOT EXISTS work_feed_decisions_recent ON work_state_entries(list_name,created_at_epoch DESC,id DESC)
+    WHERE list_name IN ('my-focus','my-rules','owner-goals');
+    CREATE INDEX IF NOT EXISTS work_feed_decisions_by_task ON work_state_entries(list_name,json_extract(fields,'$.task'),created_at_epoch DESC)
+    WHERE list_name IN ('my-focus','my-rules','owner-goals') AND json_valid(fields);`);
+  createFeedIndexSchema(db);
 }
 
 /**

@@ -35,6 +35,10 @@ export class PostgresDataDeletionRepository {
   async purgeProjectMemory(input: { projectId: string; teamId: string }): Promise<PurgeCounts> {
     const { projectId, teamId } = input;
     return withPostgresTransaction(this.pool, async (client) => {
+      // Library admission takes a shared lock on this project first. Hold the
+      // boundary until the last source and its derivative have been erased.
+      await client.query(`UPDATE projects SET library_erased_at_epoch =
+        floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint WHERE id=$1 AND team_id=$2`, [projectId, teamId]);
       const del = async (table: string): Promise<number> => {
         const res = await client.query(
           `DELETE FROM ${table} WHERE project_id = $1 AND team_id = $2`,

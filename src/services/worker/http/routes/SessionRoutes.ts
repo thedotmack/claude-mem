@@ -4,6 +4,11 @@ import { z } from 'zod';
 import { ingestObservation, ingestSummarize, ingestSessionEnd, logDeletedSessionSkip, type IngestContext } from '../shared.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
+import { isLocalhost, hasLoopbackHostHeader, hasForwardedClientHeaders } from '../../../../server/middleware/request-auth-helpers.js';
+import { requestTextHash } from '../../../work-view/delivery-criteria.js';
+import { privateInspectionText } from '../../../work-view/inspection-privacy.js';
+import { trustedLibraryBinding } from './LibraryMediaRoutes.js';
+import { plausibleLiveOwnerPrompt } from '../../../work-view/live-feed-owner-prompt.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
 import { stripMemoryTags, isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../../../utils/tag-stripping.js';
@@ -1002,7 +1007,8 @@ export class SessionRoutes extends BaseRouteHandler {
     // return, so its first observation/summary bills the same login. A session
     // that already exists (retry, duplicate) is updated on the live object.
     // With the opt-in off the marker is dropped here, as ingest drops it.
-    const observerClaudeConfigDir = observerUsesSessionAccount(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))
+    const workerSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const observerClaudeConfigDir = observerUsesSessionAccount(workerSettings)
       ? normalizeSessionObserverConfigDir(SessionRoutes.observerClaudeConfigDirFromBody(req.body))
       : undefined;
 
@@ -1175,15 +1181,25 @@ export class SessionRoutes extends BaseRouteHandler {
       return;
     }
 
+    const requestStartedAtEpoch = req.body.bindLibraryRequest === true && eventOccurredAtEpochMs !== null &&
+      Number.isSafeInteger(eventOccurredAtEpochMs) && eventOccurredAtEpochMs > 0 ? eventOccurredAtEpochMs : undefined;
     const nativePromptId = req.body.nativePromptId as string | undefined;
     const normalizedSdkPrompt = cleanedPrompt.startsWith('/') ? cleanedPrompt.substring(1) : cleanedPrompt;
     // A native slash-only ask is still a real turn. Keep its cleaned text
     // when SDK normalization would erase it; legacy normalization is unchanged.
     const sdkPrompt = nativePromptId ? normalizedSdkPrompt || cleanedPrompt : normalizedSdkPrompt;
+    const liveOwnerInput = req.body.interactiveHumanOrigin === true && (!nativePromptId || /^live-claude:[a-zA-Z0-9_-]{1,128}$/.test(nativePromptId))
+      && !telemetryAttribution.agentId && !telemetryAttribution.agentType
+      && isLocalhost(req) && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req) && !req.header('origin')
+      && typeof telemetryAttribution.enqueuedAtEpochMs === 'number' && Math.abs(Date.now()-telemetryAttribution.enqueuedAtEpochMs)<60_000
+      && plausibleLiveOwnerPrompt(cleanedPrompt);
+    // Bind the human to the signed-in account at submit. Delayed receipts and
+    // later readers may run under a different account on the same device.
+    const liveOwnerId = liveOwnerInput ? this.dbManager.getCloudSync()?.authenticatedUserId(workerSettings) : undefined;
     let nativeAnchor: { id: number; promptNumber: number; duplicate: boolean } | undefined;
     if (nativePromptId) {
       try {
-        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER);
+        nativeAnchor = store.saveNativeUserPrompt(contentSessionId, sessionDbId, nativePromptId, cleanedPrompt, rawPrompt || MEDIA_PROMPT_PLACEHOLDER, {liveOwnerInput, liveOwnerId, createdAtEpoch:requestStartedAtEpoch});
       } catch (error) {
         if (error instanceof Error && error.message === 'Native prompt identity was reused with different text') {
           res.status(409).json({ error: error.message });
@@ -1258,6 +1274,7 @@ export class SessionRoutes extends BaseRouteHandler {
         promptNumber: duplicatePrompt.prompt_number,
         skipped: true,
         reason: 'duplicate',
+        ...(requestStartedAtEpoch && nativeAnchor ? {requestStartedAtEpoch:store.getUserPromptById(nativeAnchor.id)?.created_at_epoch} : {}),
         ...(nativePromptId ? { nativePromptId, nativePromptCurrent:
           store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === duplicatePrompt.prompt_number
           && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? duplicatePrompt.prompt_number) === duplicatePrompt.prompt_number } : {}),
@@ -1284,12 +1301,27 @@ export class SessionRoutes extends BaseRouteHandler {
     } else {
       store.reopenCompletedSession(sessionDbId);
       savedUserPromptId = store.saveUserPrompt(
-        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, undefined,
-        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
+        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, requestStartedAtEpoch,
+        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID, liveOwnerInput, liveOwnerId,
       );
     }
 
+    // A trusted live submit may authorize inspection of its own delivered version.
+    // This receipt carries no owner-direction or reader privileges.
+    if (req.body.inspectionRequest === true && typeof req.body.inspectionBinding === 'string' &&
+        /^[a-f0-9]{64}$/.test(req.body.inspectionBinding) && requestStartedAtEpoch &&
+        Math.abs(Date.now()-requestStartedAtEpoch) < 60_000 &&
+        !telemetryAttribution.agentId && !telemetryAttribution.agentType &&
+        workerSettings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && workerSettings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' &&
+        plausibleLiveOwnerPrompt(cleanedPrompt) && typeof rawPrompt === 'string' && rawPrompt.trim() === cleanedPrompt
+        && !privateInspectionText([rawPrompt])) {
+      const binding=trustedLibraryBinding(req,workerSettings.CLAUDE_MEM_WORKER_INGEST_TOKEN,req.body.inspectionBinding);
+      if (binding) store.db.query('INSERT OR IGNORE INTO library_inspection_requests(prompt_id,binding,request_hash) VALUES (?,?,?)')
+        .run(savedUserPromptId,requestTextHash(binding),requestTextHash(cleanedPrompt));
+    }
+
     recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);
+    if (liveOwnerInput) this.dbManager.liveFeed?.ownerDirection(savedUserPromptId);
 
     // Layer 3: the turn's full words (user_prompts keeps a shortened copy).
     keepTurnTranscript(store.db, SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
@@ -1364,6 +1396,7 @@ export class SessionRoutes extends BaseRouteHandler {
       sessionDbId,
       promptNumber,
       skipped: false,
+      ...(requestStartedAtEpoch && requestStartedAtEpoch === savedUserPrompt?.created_at_epoch ? {requestStartedAtEpoch} : {}),
       ...(nativePromptId ? { nativePromptId, nativePromptCurrent:
         store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === promptNumber
         && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? promptNumber) === promptNumber } : {}),

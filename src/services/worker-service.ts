@@ -1,3 +1,5 @@
+import { LibraryMediaRoutes } from './worker/http/routes/LibraryMediaRoutes.js';
+import { libraryDeviceId, type LibraryPolicy } from './work-view/library-registration.js';
 /**
  * The worker: the small local service that stores and serves memory.
  *
@@ -136,6 +138,9 @@ import { adoptMergedWorktrees, adoptMergedWorktreesForAllKnownRepos, formatAdopt
 import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
+import { AppError } from './server/ErrorHandler.js';
+import { LiveFeedOrigin } from './work-view/live-feed-origin.js';
+import { WorkFeedReader, type FeedPrincipal } from './work-view/feed-reader.js';
 import { InitPhaseTracker } from './server/init-phase.js';
 import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
@@ -206,7 +211,7 @@ import { TimelineService } from './worker/TimelineService.js';
 import { SessionEventBroadcaster } from './worker/events/SessionEventBroadcaster.js';
 import { SessionCompletionHandler } from './worker/session/SessionCompletionHandler.js';
 import { startDeliverableReviewMaintenance } from './work-view/automatic-deliverable-reviews.js';
-import { setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
+import { ingestDeliverables, setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
 import { DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, expandHomePath, scopeNativeHookBackedCodexWatches, loadTranscriptWatchConfig } from './transcripts/config.js';
 import { TranscriptWatcher } from './transcripts/watcher.js';
 import { runMemoryCommand } from './memory/cli.js';
@@ -215,6 +220,7 @@ import { ContextCacheService } from './worker/ContextCacheService.js';
 import { getContextReadWorker, closeContextReadWorker } from './context/ContextReadWorkerClient.js';
 import { DeepSearchClient } from './deep-search/DeepSearchClient.js';
 import { emitContextInvalidation } from '../shared/context-invalidation.js';
+import { feedWorkerConfig } from './work-view/feed-worker-config.js';
 import { SyncClient, keepPullingOptions } from './sync/SyncClient.js';
 
 import { ViewerRoutes } from './worker/http/routes/ViewerRoutes.js';
@@ -428,6 +434,7 @@ export class WorkerService implements WorkerRef {
   private transcriptWatcher: TranscriptWatcher | null = null;
   private memoryFileWatcher: MemoryFileWatcher | null = null;
   private syncClient: SyncClient | null = null;
+  private readonly feedUpstream = new EventTarget();
   private readonly viewerActivity = new ViewerActivity(active => this.syncClient?.setViewerActive(active));
   private readonly viewerSync = new ViewerSyncService({
     cloud: () => this.dbManager.getCloudSync(), pull: () => this.syncClient,
@@ -483,6 +490,7 @@ export class WorkerService implements WorkerRef {
       dbManager: this.dbManager,
       eventBroadcaster: this.sessionEventBroadcaster,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
+      libraryPolicy: () => this.libraryPolicy(),
     });
 
     this.sessionManager.setOnPendingMutate(() => this.broadcastProcessingStatus());
@@ -1113,6 +1121,9 @@ export class WorkerService implements WorkerRef {
       res.status(202).json({ status: 'draining' });
     });
 
+    this.server.registerRoutes(new LibraryMediaRoutes(() => this.dbManager.getSessionStore(),
+      () => this.libraryPolicy(), () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORKER_INGEST_TOKEN,
+      () => this.dbManager.getCloudSync()?.notify(), async (id,bytes) => { this.notifyReviewStackChanged(); await this.dbManager.liveFeed?.completedLibraryOutput(id,bytes); }));
     this.server.registerRoutes(new HookSpoolRoutes(
       this.hookSpool,
       () => hookSpoolConsumedMarkers(this.dbManager.getSessionStore()),
@@ -1134,6 +1145,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new MediaRoutes(
       () => this.dbManager.getMediaStore(),
       id => this.dbManager.getMediaReplicaResolver().resolve(id),
+      id => new WorkFeedReader(this.dbManager.getConnection(), this.workFeedPrincipal()).canReadOriginal({ attachmentId: id }),
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
@@ -1287,6 +1299,30 @@ export class WorkerService implements WorkerRef {
     });
   }
 
+  private libraryPolicy(): LibraryPolicy {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    return { principal:this.workFeedPrincipal(),
+      capture:settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' && feedWorkerConfig(process.env).canAuthor,
+      media:settings.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true',
+      share:settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true' && !!this.dbManager.getSessionStore().getLocalSyncDeviceId() };
+  }
+
+  private workFeedPrincipal(): FeedPrincipal {
+    const deviceId = libraryDeviceId(this.dbManager.getSessionStore());
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const {owner} = feedWorkerConfig(process.env);
+    const account = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID.trim();
+    const active = this.dbManager.getCloudSync();
+    const workspaceAccount = active?.workspaceSyncAccount();
+    // Never reuse the previous account's connection or the dedicated replica's
+    // database as another signed-in owner while settings changes settle.
+    if ((owner && owner !== account) || (active && active.configuredUserId !== account)) {
+      throw new AppError('Reconnect this viewer to its owner account.',403);
+    }
+    return {deviceId,readerId:owner || account || 'local-' + deviceId,workspaceAccount,
+      excludedProjects:settings.CLAUDE_MEM_EXCLUDED_PROJECTS};
+  }
+
   private notifyReviewStackChanged(): void {
     this.workViewRoutes?.publishReviewStackChanged();
     this.dbManager.getCloudSync()?.notify();
@@ -1386,11 +1422,41 @@ export class WorkerService implements WorkerRef {
         // or starts its successor.
         processRegistry: getSupervisor().getRegistry(),
       });
+      const feedConfig = feedWorkerConfig(process.env);
+      const feedWritesEnabled = () => settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true'
+        && SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
+      if (feedWritesEnabled() && feedConfig.canAuthor) {
+        this.dbManager.liveFeed = new LiveFeedOrigin(this.dbManager.getConnection(), () =>
+          feedWritesEnabled() ? this.workFeedPrincipal() : null, () => this.dbManager.getCloudSync()?.notify());
+      }
       this.workViewRoutes = new WorkViewRoutes({
+        workFeed: {
+          settingsPath: USER_SETTINGS_PATH,
+          db: this.dbManager.getConnection(),
+          principal: () => this.workFeedPrincipal(),
+          sharedWritesEnabled: feedWritesEnabled,
+          ...((feedConfig.owner || (feedConfig.feedPushEnabled && this.dbManager.getCloudSync())) && {
+            isUpstreamLive: () => feedConfig.feedPushEnabled && (this.syncClient?.isRealtimeCaughtUp() ?? false),
+            onUpstreamLiveChange: (listener: () => void) => {
+              this.feedUpstream.addEventListener('change', listener);
+              return () => this.feedUpstream.removeEventListener('change', listener);
+            },
+          }),
+          liveDeliverables: async payload => {
+            const origin = this.dbManager.liveFeed;
+            if (!origin) return;
+            let committed: number[] = [];
+            ingestDeliverables(payload, this.dbManager, {}, ids => { committed = ids; });
+            for (const id of committed) await origin.verifiedDeliverable(id);
+          },
+          notifySeen: () => this.dbManager.getCloudSync()?.notify(),
+          readImage: id => this.dbManager.getMediaStore().readVariant(id,'viewer'),
+        },
         ...(settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true' ? {
           persistSharedCopy: (requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => this.sharedWorkSync!.persistCopy(requestId, entry),
           saveSharedLedgerFile: (name: string, value: unknown) => this.sharedWorkSync!.saveFile(name, value),
           wakeSharedLedger: (committed, rulesChanged) => this.sharedWorkSync!.wakeExternalWriter(committed, rulesChanged),
+          onLiveProgressReview: ({ key, revision }) => this.dbManager.liveFeed?.progressReview(key, revision),
           saveSharedReview: input => this.sharedWorkSync!.saveReview(input),
           prepareSharedOwnerAction: () => this.sharedWorkSync!.prepareOwnerAction(),
           answerSharedSuggestion: (conversationKey, action, expectedHash) => this.sharedWorkSync!.answerSuggestion(conversationKey, action, expectedHash),
@@ -1409,7 +1475,11 @@ export class WorkerService implements WorkerRef {
         setupScan: new SetupScan({
           getStore: () => this.dbManager.getSessionStore(),
           // The refresh runner checks the configured agent when the scan has work to organize.
-          saveAgentWrittenPromptIds: promptIds => writeJsonAtomic(path.join(DATA_DIR, 'work-view', AGENT_WRITTEN_PROMPTS_FILE), { promptIds, updatedAt: new Date().toISOString() }),
+          saveAgentWrittenPromptIds: promptIds => {
+            this.dbManager.getSessionStore().db.query(`UPDATE user_prompts SET live_owner_input=0
+              WHERE live_owner_input=1 AND id IN (SELECT value FROM json_each(?))`).run(JSON.stringify(promptIds));
+            writeJsonAtomic(path.join(DATA_DIR, 'work-view', AGENT_WRITTEN_PROMPTS_FILE), { promptIds, updatedAt: new Date().toISOString() });
+          },
         }),
         // Finish Setup's history upload to CMEM Pro, with the setup token checkout saved.
         historyImport: new HistoryImport({
@@ -1421,9 +1491,10 @@ export class WorkerService implements WorkerRef {
       });
       this.server.registerRoutes(this.workViewRoutes);
       this.server.registerRoutes(new ReviewStackRoutes(
-        this.dbManager.getConnection(), this.dbManager.getSessionStore().getLocalSyncDeviceId(),
+        this.dbManager.getConnection(), libraryDeviceId(this.dbManager.getSessionStore()),
         () => this.notifyReviewStackChanged(),
         () => this.workViewRoutes!.readWorkSnapshot(),
+        () => this.workFeedPrincipal(),
       ));
       this.stopDeliverableReviewMaintenance = startDeliverableReviewMaintenance(
         this.dbManager.getSessionStore(), () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH),
@@ -1494,15 +1565,21 @@ export class WorkerService implements WorkerRef {
           deviceId: pullDeviceId,
           deviceName: settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME,
           isSessionActive: () => this.sessionManager.getActiveSessionCount() > 0,
-          // Replica-only workers have no sessions to select the active tier.
-          // Keep their HTTP safety poll at 30s as well as disabling suspension.
+          feedPushEnabled: feedConfig.feedPushEnabled,
+          // Installations outside the opt-in keep their existing pull cadence.
           ...keepPullingOptions(settings.CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING === 'true'),
           // Advisory WebSocket (plan Phase 4): enabled by default alongside
           // the hub URL; CLAUDE_MEM_CLOUD_SYNC_WS='false' pins HTTP-only.
           wsEnabled: settings.CLAUDE_MEM_CLOUD_SYNC_WS !== 'false',
           // While the socket is live, pushes debounce at the fast tier —
           // fan-out makes the push the delivery (Phase 4 task 3).
-          onSocketLiveChange: (live) => cloudSyncForPull.setFastDebounce(live),
+          onSocketLiveChange: (live) => {
+            cloudSyncForPull.setFastDebounce(live);
+            if (feedConfig.feedPushEnabled && !live) this.feedUpstream.dispatchEvent(new Event('change'));
+          },
+          onRealtimeCaughtUpChange: () => {
+            if (feedConfig.feedPushEnabled) this.feedUpstream.dispatchEvent(new Event('change'));
+          },
         });
         // Push piggyback: a flush that reveals unseen hub ops pulls without
         // waiting for the poll timer (free poll for the active device).

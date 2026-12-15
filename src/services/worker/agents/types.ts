@@ -62,6 +62,8 @@ export interface StorageResult {
   mergedIntoExisting?: boolean[];
   /** The ids this turn actually inserted (no duplicates or Tier-0 merges of earlier rows). */
   insertedObservationIds?: number[];
+  /** Last observation row present immediately before this live transaction. */
+  priorObservationId?: number;
   summaryId: number | null;
   createdAtEpoch: number;
   summaryUpdated?: boolean;

@@ -135,7 +135,7 @@ export class MediaStore {
     return null;
   }
 
-  async capture(input: { sessionDbId: number; provenance: Omit<MediaProvenance,'attachment_id'>; label: string; bytes: Buffer; mimeType: string }): Promise<MediaAttachmentRef> {
+  async capture(input: { sessionDbId: number; libraryPromptNumber?: number; provenance: Omit<MediaProvenance,'attachment_id'>; label: string; bytes: Buffer; mimeType: string }): Promise<MediaAttachmentRef> {
     const key = mediaReplayKey({ ...input.provenance, attachment_id: '00000000-0000-4000-8000-000000000000' });
     const eventKey = mediaEventKey(input.provenance.platform,input.provenance.event_identity);
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(input.label)) throw new MediaError('invalid_manifest');
@@ -146,8 +146,9 @@ export class MediaStore {
     const now = Date.now();
     const claimed = this.db.transaction(() => {
       if (!this.db.prepare('SELECT 1 FROM sdk_sessions WHERE id=?').get(input.sessionDbId)) throw new MediaError('media_not_found');
-      this.db.prepare(`INSERT OR IGNORE INTO media_events(event_key,session_db_id,platform,event_identity,created_at) VALUES(?,?,?,?,?)`)
-        .run(eventKey,input.sessionDbId,input.provenance.platform,JSON.stringify(input.provenance.event_identity),now);
+      this.db.prepare(`INSERT OR IGNORE INTO media_events(event_key,session_db_id,platform,event_identity,created_at,library_prompt_id)
+        VALUES(?,?,?,?,?,(SELECT id FROM user_prompts WHERE session_db_id=? AND prompt_number=? AND length(trim(prompt_text))>0))`)
+        .run(eventKey,input.sessionDbId,input.provenance.platform,JSON.stringify(input.provenance.event_identity),now,input.sessionDbId,input.libraryPromptNumber ?? null);
       const event = this.db.prepare('SELECT state,session_db_id FROM media_events WHERE event_key=?').get(eventKey) as {state:string;session_db_id:number};
       if (event.state !== 'retained' || event.session_db_id !== input.sessionDbId) throw new MediaError('media_not_found');
       let row = this.db.prepare('SELECT * FROM media_attachments WHERE replay_key=?').get(key) as AttachmentRow | null;

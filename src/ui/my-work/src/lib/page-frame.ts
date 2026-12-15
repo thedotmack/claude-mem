@@ -22,6 +22,8 @@ export type PageColumn = 'page' | 'compact' | 'reading'
 export interface PageFrame { column?: Exclude<PageColumn, 'page'>; reviewLine?: true; crumb?: Section; groupedCrumb?: Section; headingFocusTarget?: true }
 
 export const PAGE_FRAME: Record<Section, PageFrame> = {
+  feed: {},
+  library: {},
   work: { reviewLine: true, headingFocusTarget: true },
   focus: { reviewLine: true, headingFocusTarget: true },
   requests: { column: 'compact', reviewLine: true, groupedCrumb: 'requests', headingFocusTarget: true },

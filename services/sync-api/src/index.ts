@@ -22,6 +22,7 @@ import {
 	REPAIR_DRAIN_MAX_PAGES,
 } from "./projection";
 import { applyMigrations } from "./schema";
+import { CommitNotifications } from "./commit-notifications";
 import { AUTH_EXPIRED_CLOSE_CODE, SocketRegistry, type RegisteredSocket } from "./sockets";
 import {
 	DEFAULT_USER_TURN_MAX_WAIT_MS,
@@ -160,6 +161,8 @@ export interface SyncApiApp {
 }
 
 interface SocketData {
+	commitNotices: boolean;
+	subscriptionGeneration: number;
 	userId: string;
 	deviceId: string;
 	/** Expiry of the verdict that authorized the upgrade (epoch ms). */
@@ -436,6 +439,7 @@ export async function startSyncApi(
 	if (env.FORWARD_ORIGIN) {
 		throw new Error("FORWARD_ORIGIN is set: start the forward proxy (startForwardProxy), not the hub");
 	}
+	const instanceId = crypto.randomUUID();
 	const sql = postgres(env.DATABASE_URL, {
 		max: 10,
 		idle_timeout: 20,
@@ -448,6 +452,7 @@ export async function startSyncApi(
 		connection: {
 			application_name: "cmem-sync-api",
 			options: [
+				`-c cmem.sync_instance=${instanceId}`,
 				`-c statement_timeout=${timeouts.statementTimeoutMs}`,
 				`-c lock_timeout=${timeouts.lockTimeoutMs}`,
 				`-c idle_in_transaction_session_timeout=${timeouts.idleInTransactionSessionTimeoutMs}`,
@@ -457,6 +462,7 @@ export async function startSyncApi(
 	await applyMigrations(sql);
 	const sockets = new SocketRegistry();
 	const store = new HubStore(sql, sockets, timeouts.userTurnMaxWaitMs);
+	const commits = new CommitNotifications(env.DATABASE_URL, sql, sockets, instanceId);
 
 	const ctx = { env, store, sockets, sql };
 
@@ -523,7 +529,10 @@ export async function startSyncApi(
 				if (!upgradeHeader || upgradeHeader !== "websocket") {
 					return errorResponse(426, "expected Upgrade: websocket");
 				}
+				const commitNotices = request.headers.get("X-Sync-Feed-Transport") === "committed-v1";
+				let generation = commits.generation;
 				try {
+					if (commitNotices) generation = await commits.subscribe();
 					const accepted = await store.acceptWebSocket(auth.userId, auth.deviceId, auth.deviceName, request.signal);
 					if ("refused" in accepted) {
 						return json(409, { error: accepted.error });
@@ -532,8 +541,10 @@ export async function startSyncApi(
 					if (error instanceof Error && error.message === CLIENT_CLOSED_REQUEST_ERROR) return clientClosedRequest();
 					return retryableStoreUnavailable("websocket upgrade", error);
 				}
+				if (commitNotices && generation !== commits.generation) return errorResponse(503, "commit subscription interrupted");
 				const upgraded = server.upgrade(request, {
 					data: {
+						commitNotices, subscriptionGeneration: generation,
 						userId: auth.userId,
 						deviceId: auth.deviceId,
 						authExpiresAtMs: auth.authExpiresAtMs,
@@ -560,15 +571,24 @@ export async function startSyncApi(
 		},
 		websocket: {
 			open(ws) {
+				if (ws.data.commitNotices && ws.data.subscriptionGeneration !== commits.generation) {
+					ws.close(1013, "commit subscription interrupted");
+					return;
+				}
 				const registered: RegisteredSocket = {
+					commitNotices: ws.data.commitNotices,
 					userId: ws.data.userId,
 					deviceId: ws.data.deviceId,
 					authExpiresAtMs: ws.data.authExpiresAtMs,
-					send: (data) => { ws.send(data); },
+					send: (data) => {
+						// If Bun drops a frame the replica must rejoin from its durable cursor.
+						if (ws.send(data) === 0) ws.close(1013, "sync reader fell behind");
+					},
 					close: (code, reason) => { ws.close(code, reason); },
 				};
 				ws.data.registered = registered;
 				sockets.add(registered);
+				if (ws.data.commitNotices) registered.send(JSON.stringify({ type: "ready", capability: "committed-v1" }));
 				// A quiet socket would otherwise never notice that the verdict
 				// behind it lapsed. Liveness gates every send, and this timer closes
 				// the socket (4401) at the deadline so a revoked token stops reading.
@@ -597,7 +617,7 @@ export async function startSyncApi(
 
 	const stop = async (): Promise<void> => {
 		server.stop(true);
-		await sql.end({ timeout: 5 });
+		await Promise.all([commits.close(), sql.end({ timeout: 5 })]);
 	};
 
 	return { env, sql, store, sockets, server, url, stop };

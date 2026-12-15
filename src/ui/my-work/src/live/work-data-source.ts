@@ -1,3 +1,4 @@
+import type { FeedCollection, FeedStreamBatch, FeedStreamPage } from '../../../../shared/work-feed-stream.ts'
 // The one boundary between the screens and where work comes from (plan: "The adapter decision").
 // Screens consume a WorkModel and never see API shapes. Implementations: sampleSource (fixtures) and
 // localSource (the worker at localhost:37777); cloudSource (cmem.ai) comes later.
@@ -105,7 +106,18 @@ export interface ConversationContinuationRead {
  */
 export type ConversationContinuationEvent = ConversationContinuationNotice | 'live-updates-reconnected'
 
+export interface FeedListener {
+  page(page: FeedStreamPage): void
+  batch(changes: FeedStreamBatch, watermark: string): void
+  clear(): void
+  live(connected: boolean): void
+  error(): void
+}
+
 export interface WorkDataSource {
+  /** Subscribe independently from the request overview. The page and its deltas share a cursor. */
+  subscribeFeed?(collection: FeedCollection, query: URLSearchParams,
+    listener: FeedListener): () => void
   readonly sourceKind: SourceKind
   loadWorkModel(): Promise<WorkModel>
   /** Optional for compact sources; old workers and sample data already carry complete request detail. */

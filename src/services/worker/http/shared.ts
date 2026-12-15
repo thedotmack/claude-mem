@@ -1,3 +1,4 @@
+import type { LibraryPolicy } from '../../work-view/library-registration.js';
 
 import { logger } from '../../../utils/logger.js';
 import type { SessionManager } from '../SessionManager.js';
@@ -37,6 +38,7 @@ export interface IngestContext {
   dbManager: DatabaseManager;
   eventBroadcaster: SessionEventBroadcaster;
   notifyReviewStackChanged?: () => void;
+  libraryPolicy?: () => LibraryPolicy;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
 }
 
@@ -297,6 +299,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   const media = await captureObservationMedia({
     enabled: mediaCaptureEnabled,
     sessionDbId,
+    libraryPromptNumber:settings.CLAUDE_MEM_DELIVERABLES_ENABLED !== 'false' ? promptNumber : undefined,
     contentSessionId: payload.contentSessionId,
     platformSource,
     toolUseId: payload.toolUseId,
@@ -627,6 +630,7 @@ export function ingestDeliverables(
   payload: SpooledDeliverablesPayload & { enqueuedAtEpochMs?: number },
   dbManager: DatabaseManager = requireIngestContext().dbManager,
   handoff: IngestHandoff = {},
+  onLiveCopies?: (ids: number[]) => void,
 ): DeliverablesIngestResult {
   const { contentSessionId, cwd, project, agentId, files, errors } = payload;
   const platformSource = normalizePlatformSource(payload.platformSource);
@@ -696,6 +700,7 @@ export function ingestDeliverables(
     }
     return admitDeliverableReviews(store, ids, settings);
   }).immediate();
+  onLiveCopies?.(ids);
   if (reviewChanges && ctx?.dbManager === dbManager) ctx.notifyReviewStackChanged?.();
   if (beforeDeletion > 0) {
     logDeletedSessionSkip(`${beforeDeletion} deliverable(s)`, 'not_newer_than_deletion', platformSource, contentSessionId);

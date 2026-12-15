@@ -32,7 +32,7 @@ import { isServedFromCloud } from '@/live/served-from'
 import { useStore, useWorkspace, type FocusArtwork } from '@/store'
 import { themeChoiceInUse } from '@/store/slices/view-slice'
 import { TEAMBRAIN_START_URL } from '../../../viewer/constants/promo'
-import { MEMORY_PLACE, MEMORY_SETTINGS_ADDRESS } from '../../../app-places'
+import { MEMORY_PLACE, MEMORY_SETTINGS_ADDRESS, OTHER_WORK_PLACES, type MyWorkPlace } from '../../../app-places'
 import { CMEM_ACCOUNT_URL } from '../../../../shared/setup-funnel.ts'
 
 /** Each theme choice's words and mark. "Light mode", not "Light": the catalogs already give "Light" another meaning. */
@@ -102,6 +102,13 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
   )
 }
 
+function WorkspacePlaceLink({ place }: { place: MyWorkPlace }) {
+  const { t } = useI18n()
+  const href = usePageHref(place.id)
+  return <LinkRow icon={ChevronRightIcon} title={t(place.label)} href={href}
+    onPress={() => useStore.getState().goToPage(place.id)} />
+}
+
 export function Workspace() {
   const { t, locale, setLocale } = useI18n()
   const { team } = useWorkspace()
@@ -148,6 +155,9 @@ export function Workspace() {
   const machineMeta = sample ? t('Sample data · not your work') : feedLabel && t(feedLabel)
   return (
     <div className="space-y-8 md:space-y-9">
+      {!sample && <nav aria-label={t('Pages')} className="md:hidden">
+        {OTHER_WORK_PLACES.map(place => <WorkspacePlaceLink key={place.id} place={place} />)}
+      </nav>}
       <PanelPair>
         <Panel title={t('Appearance')}>
           <ChoiceRow icon={SunMoonIcon} title={t('Theme')} value={THEME_CHOICE_LOOK[theme].words(t)} open={open === 'theme'} onToggle={toggle('theme')}>

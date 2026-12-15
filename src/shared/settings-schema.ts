@@ -183,6 +183,8 @@ export const SETTINGS_SCHEMA = {
     "Filter matches by meaning by cosine distance, from 0 to 2. Leave blank to disable the cutoff.", { kind: 'number', min: 0, allowEmpty: true }, restart),
   CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: field('privacy', 'Keep images',
     'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.', boolean),
+  CLAUDE_MEM_LIBRARY_REMOTE_UPLOAD_ENABLED: field('privacy', 'Send Library previews to the remote worker',
+    'Allow this device to send converted output files to your configured remote worker or server for private viewing.', boolean),
   CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: field('privacy', 'Share file previews in Review Stack',
     'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.', boolean),
   CLAUDE_MEM_REDACT_ENABLED: field('privacy', "Redact sensitive text",

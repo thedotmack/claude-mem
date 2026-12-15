@@ -2,6 +2,7 @@ import { workerHttpRequest, getWorkerHost } from '../shared/worker-utils.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { remoteHookSpoolReceipt, type HookSpoolEntry } from '../shared/hook-spool.js';
 import { remoteHookSpoolToken, usesRemoteHookSpool, REMOTE_SPOOL_PROTOCOL_VERSION } from '../shared/hook-spool-remote.js';
+import { scanMediaFields } from '../shared/media-ingress.js';
 import { logger } from '../utils/logger.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { deliverLiveObserverHandoff, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../shared/live-observer-handoff.js';
@@ -31,6 +32,13 @@ export function parseHandoffTimeoutMs(raw: string | undefined): number {
 }
 
 export function sendLiveObserverEvent(entry: HookSpoolEntry): string {
+  const settings = loadFromFileOnce();
+  if ((entry.kind === 'observation' || entry.kind === 'file_edit')
+      && (usesRemoteHookSpool(getWorkerHost(), 'auto', settings.CLAUDE_MEM_WORKER_URL)
+      || usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL))) {
+    const {toolInput, toolResponse} = scanMediaFields(entry.payload.toolInput, entry.payload.toolResponse, 'disabled');
+    entry = {...entry, payload:{...entry.payload, toolInput, toolResponse}};
+  }
   const receipt = remoteHookSpoolReceipt(entry);
   const handoff = deliver(entry).catch(() => {
     // An ambiguous handoff is never resent: the worker may already have it.

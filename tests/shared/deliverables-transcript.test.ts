@@ -119,8 +119,8 @@ describe('extractTranscriptFileActivityFromJsonl', () => {
       const activity = extractTranscriptFileActivity(transcriptPath, { maxTailBytes: 1024 });
       expect(activity).toMatchObject({ promptSeen: true, privateTurn: true });
       expect(activity.writes.map(write => write.path)).toEqual(['/w/.scratch/letters.html', '/w/.scratch/more.html']);
-      // A whole-transcript scan (a subagent's own file) takes the tail as given.
-      expect(extractTranscriptFileActivity(transcriptPath, { maxTailBytes: 1024, currentTurnOnly: false }).promptSeen).toBe(false);
+      // A subagent's whole run includes the earlier public turn and excludes private turns.
+      expect(extractTranscriptFileActivity(transcriptPath, { maxTailBytes: 1024, currentTurnOnly: false }).writes.map(write => write.path)).toEqual(['/w/.scratch/public.html']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

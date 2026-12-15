@@ -71,6 +71,8 @@ const ALLOWED_WRITES = new Set([
   '/api/work-view/agents/mark-finished',
   '/api/work-view/suggestions',
   '/api/work-view/usage',
+  '/api/work-view/feed/seen',
+  '/api/work-view/feed/definitions',
 ]);
 
 /** Never passed to the worker: hop-by-hop, the browser's own identity, and anything a proxy adds. */
@@ -83,6 +85,11 @@ const DROPPED_REQUEST_PREFIXES = ['x-forwarded-', 'fly-'];
 const DROPPED_RESPONSE_HEADERS = new Set([
   'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'content-encoding', 'content-length', 'set-cookie',
 ]);
+
+// Each of these URLs opens My Work, including the worker's static entry point.
+// Serve one complete, personalized copy from the worker's canonical root.
+const WORK_SHELL_PATHS = new Set(['/', '/work', '/work/', '/work-view', '/work-view/', '/work-view/index.html']);
+const SHELL_CACHE_HEADERS = ['if-none-match', 'if-modified-since', 'if-range', 'range'];
 
 export interface GateOptions {
   ownerUserId: string;
@@ -163,10 +170,10 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
   // (the starting page reloads every few seconds); cleared when the worker answers.
   const loggedWorkerFailureKinds = new Set<string>();
 
-  const sessionOwner = (request: Request): boolean => {
+  const session = (request: Request) => {
     const token = readCookie(request, SESSION_COOKIE);
     const claims = token ? verifyToken(options.secret, token, 'session', nowSeconds()) : null;
-    return claims?.sub === options.ownerUserId;
+    return claims?.sub === options.ownerUserId ? claims : null;
   };
 
   return async function gate(request: Request): Promise<Response> {
@@ -205,7 +212,8 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
       return new Response(null, { status: 303, headers: { Location: options.signInUrl, 'Set-Cookie': cookie } });
     }
 
-    if (!sessionOwner(request)) {
+    const claims = session(request);
+    if (!claims) {
       if (wantsHtml(request)) return Response.redirect(options.signInUrl, 302);
       return json(401, { error: 'Sign in at cmem.ai to open your viewer.' });
     }
@@ -239,6 +247,37 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
       return json(403, { error: 'This works only on your own computer.' });
     }
 
+    // The proxy drops browser Origin and Referer. Validate private feed reads here,
+    // before replacing the public host with the worker's loopback address.
+    const path = policyPath(url.pathname);
+    const route = path?.replace(/\/$/, '');
+    const feedStream = route === '/api/work-view/feed/events';
+    const ownerStream = feedStream || route === '/api/work-view/events';
+    const headerOwner = request.headers.get('x-work-session');
+    const pinnedOwners = ownerStream ? url.searchParams.getAll('session') : [];
+    if (headerOwner !== null) pinnedOwners.push(headerOwner);
+    if (pinnedOwners.some(owner => owner !== claims.sub)) {
+      return json(409, { code: 'owner_changed', error: 'Open the viewer again for this account.' });
+    }
+    if (ownerStream) url.searchParams.delete('session');
+    if (request.method === 'GET' && route === '/api/work-view/session') {
+      if (!headerOwner) return json(400, { error: 'A viewer session check requires its displayed account.' });
+      return json(200, { ok: true });
+    }
+    if (path?.startsWith('/api/work-view/feed/')) {
+      const origin = request.headers.get('origin');
+      const referer = request.headers.get('referer');
+      const site = request.headers.get('sec-fetch-site');
+      let foreignReferrer = false;
+      if (referer) {
+        try { foreignReferrer = new URL(referer).origin !== publicOrigin; } catch { foreignReferrer = true; }
+      }
+      if ((origin !== null && origin !== publicOrigin) || foreignReferrer || site === 'cross-site'
+        || (site === 'same-site' && !origin && !referer)) {
+        return json(403, { error: 'Open this work from your viewer.' });
+      }
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       // The worker's own origin check only knows loopback, so the gate checks the browser's here.
       if (request.headers.get('origin') !== publicOrigin || request.headers.get('sec-fetch-site') === 'cross-site') {
@@ -254,19 +293,24 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
     });
     headers.set('host', upstream.host);
     if (request.method !== 'GET' && request.method !== 'HEAD') headers.set('origin', upstream.origin);
+    const workShell = path !== null && WORK_SHELL_PATHS.has(path);
+    if (workShell) for (const name of SHELL_CACHE_HEADERS) headers.delete(name);
 
     let response: Response;
     try {
       // Path and query only: the request can never pick the host.
       const target = new URL(upstream.href);
-      target.pathname = url.pathname;
+      target.pathname = workShell ? '/' : url.pathname;
       target.search = url.search;
       response = await fetchImpl(target, {
         method: request.method,
         headers,
         body: request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer(),
         redirect: 'manual',
-        signal: request.signal,
+        // End the long-lived owner stream when the session which opened it expires.
+        signal: ownerStream ? AbortSignal.any([request.signal, AbortSignal.timeout(
+          Math.max(1, Math.min(SESSION_SECONDS * 1000, claims.exp * 1000 - (options.now?.() ?? Date.now()))),
+        )]) : request.signal,
       });
     } catch (error) {
       const kind = error instanceof Error ? String((error as { code?: unknown }).code ?? error.name) : typeof error;
@@ -305,6 +349,20 @@ export function createGate(options: GateOptions): (request: Request) => Promise<
     });
     responseHeaders.set('X-Frame-Options', 'DENY');
     responseHeaders.set('Referrer-Policy', 'no-referrer');
+    if (workShell && response.status === 200 && responseHeaders.get('content-type')?.startsWith('text/html')) {
+      responseHeaders.set('Cache-Control', 'private, no-store');
+      responseHeaders.delete('etag');
+      responseHeaders.delete('last-modified');
+      responseHeaders.delete('accept-ranges');
+      if (request.method === 'GET') {
+        const html = await response.text();
+        const ownerMeta = `<meta name="cmem-work-owner" data-worker content="${escapeHtmlAttribute(claims.sub)}">`;
+        // Put the verified owner before the first script. Never serve an unpinned My Work document.
+        // A shell with an implicit head can start with just a doctype and title.
+        const opening = /^\s*(?:<!doctype\s+html[^>]*>\s*)?(?:<html\b[^>]*>\s*)?(?:<head\b[^>]*>)?/i;
+        return new Response(html.replace(opening, start => start + ownerMeta), { headers: responseHeaders });
+      }
+    }
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers: responseHeaders });
   };
 }

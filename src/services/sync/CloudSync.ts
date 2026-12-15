@@ -782,6 +782,16 @@ export class CloudSync {
     return this.isConfigured() && this.hubUrl !== '' ? this.hubUrl : null;
   }
 
+  get configuredUserId(): string { return this.userId; }
+
+  /** The last successful authenticated status response belongs to this connection.
+   * A submit can use it without a network request while these credentials still match. */
+  authenticatedUserId(settings: CloudSyncSettingKeys): string | undefined {
+    if (this.stopped || this.authFailure || !this.hubStatus.reachable || this.token !== settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN
+        || this.userId !== settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID || this.hubUrl !== checkCloudSyncHubUrl(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL).url) return;
+    return this.userId;
+  }
+
   workspaceSyncAccount(): string { return workspaceSyncDestinationAccount(this.hubUrl, this.userId); }
 
   recoveryFlags(): SyncQueueFlags {

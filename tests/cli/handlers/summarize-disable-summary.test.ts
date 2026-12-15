@@ -53,7 +53,7 @@ mock.module('../../../src/services/hooks/runtime-selector.js', () => ({
 
 mock.module('../../../src/cli/deliverables-capture.js', () => ({
   ...realDeliverablesCaptureSnapshot,
-  captureDeliverables: (input: { sessionId?: string }) => {
+  captureDeliverables: async (input: { sessionId?: string }) => {
     if (input.sessionId) capturedDeliverableSessions.push(input.sessionId);
   },
 }));
@@ -96,7 +96,7 @@ describe('summarizeHandler with CLAUDE_MEM_DISABLE_SUMMARY (#4734)', () => {
     expect(result.continue).toBe(true);
     expect(result.exitCode).toBe(0);
     expect(spooledEvents).toEqual([]);
-    expect(capturedDeliverableSessions).toEqual([]);
+    expect(capturedDeliverableSessions).toEqual(['stop-disabled']);
   });
 
   it('still clears the Kimi injection marker on PreCompact when the flag is set', async () => {

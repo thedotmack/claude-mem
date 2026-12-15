@@ -1,12 +1,21 @@
 import { afterEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import express from 'express';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, constants, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import { join, resolve } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SQLITE_BUSY_TIMEOUT_MS } from '../../../src/services/sqlite/connection.js';
 import { ensureLocalDeviceIdentity } from '../../../src/services/sync/local-device-identity.js';
+import { SyncApply, type SyncOp } from '../../../src/services/sync/SyncApply.js';
+import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { createLocalApiTokenGuard } from '../../../src/services/worker/http/middleware.js';
+import { LiveFeedOrigin } from '../../../src/services/work-view/live-feed-origin.js';
+import { WorkFeedReader } from '../../../src/services/work-view/feed-reader.js';
+import { listFeedRecords } from '../../../src/services/work-view/feed-index.js';
 import { groupIdFor } from '../../../src/services/work-view/request-groups.mjs';
 import { SharedLedgerAdapter } from '../../../src/services/work-view/shared-ledger-adapter.mjs';
 import { readSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
@@ -72,11 +81,11 @@ function fixture() {
   return { dir, ledger, store, review, holdLock, progressFile, shared, sharedProgress, fileState };
 }
 
-function runCli(f: ReturnType<typeof fixture>, args: string[], env: Record<string, string | undefined> = {}) {
+function runCli(f: ReturnType<typeof fixture>, args: string[], env: Record<string, string | undefined> = {}, preload?: string) {
   const started = performance.now();
   const childEnv = { ...process.env, CLAUDE_MEM_DATA_DIR: f.dir, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'true', ...env };
   for (const key of Object.keys(childEnv)) if (childEnv[key] === undefined) delete childEnv[key];
-  const child = Bun.spawn([process.execPath, resolve('src/services/work-view/request-groups-cli.mjs'), ...args], {
+  const child = Bun.spawn([process.execPath, ...(preload ? ['--preload', preload] : []), resolve('src/services/work-view/request-groups-cli.mjs'), ...args], {
     env: childEnv, stdout: 'pipe', stderr: 'pipe',
   });
   let exited = false;
@@ -86,6 +95,7 @@ function runCli(f: ReturnType<typeof fixture>, args: string[], env: Record<strin
 }
 
 const recordProgress = (f: ReturnType<typeof fixture>, review = f.review) => runCli(f, ['record-progress', review]);
+const firstProgressWake = { committed: true, rulesChanged: false, progressReview: { key: groupId, revision: '1' } };
 
 /** A named pipe for a run's input file: the run blocks reading it until the test writes it. */
 function namedPipe(f: ReturnType<typeof fixture>, name: string) {
@@ -252,7 +262,108 @@ test('a committed CLI decision wakes the local worker once, with token, not the 
   }).done;
   expect(result.exitCode, result.stderr).toBe(0);
   expect(calls).toEqual([{ path: '/api/work-view/shared-ledger/wake', token: 'fixture-token',
-    body: { committed: true, rulesChanged: false }, saved: true }]);
+    body: firstProgressWake, saved: true }]);
+});
+
+test('only the authenticated live CLI commit creates a Feed review and resolves its owner action', async () => {
+  const f = fixture();
+  const principal = { deviceId: DEVICE, readerId: 'owner' };
+  const db = f.store.db;
+  const session = f.store.createSDKSession('a', 'repo', 'Prepare release cards', undefined, 'claude');
+  f.store.saveUserPrompt('a', 1, 'Prepare release cards', session);
+  const adapter = new SharedLedgerAdapter(db, { directory: f.ledger, deviceId: DEVICE });
+  adapter.saveFile('request-groups.json', JSON.parse(readFileSync(join(f.ledger, 'request-groups.json'), 'utf8')));
+
+  const token = 'local-cli-test';
+  const settingsPath = join(f.dir, 'settings.json');
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf8')), CLAUDE_MEM_LOCAL_API_TOKEN: token }));
+  const origin = new LiveFeedOrigin(db, () => principal, () => {});
+  const entries = () => listFeedRecords(db, new WorkFeedReader(db, principal).options('feed-entry')).items
+    .flatMap(row => row.kind === 'feed-entry' ? [row.value] : []);
+  const routes = new WorkViewRoutes({
+    databasePath: join(f.dir, 'claude-mem.db'), ledgerDir: f.ledger, reviewPath: join(f.dir, 'review.db'),
+    humanCopy: null, autoRefresh: null, wakeSharedLedger: () => {},
+    onLiveProgressReview: ({ key, revision }) => origin.progressReview(key, revision),
+  });
+  disposals.push(() => routes.close());
+  const app = express();
+  app.use(createLocalApiTokenGuard({ getToken: () => token }));
+  routes.setupRoutes(app);
+
+  // Keep the real CLI's URL, auth and JSON. Deliver its fetch through Express in process so the test
+  // can hold, repeat and reorder wakes independently of commits, without a listening socket.
+  const preload = join(f.dir, 'capture-wake.mjs'), envelope = join(f.dir, 'wake.json');
+  writeFileSync(preload, `
+    globalThis.fetch = async (url, init) => {
+      await Bun.write(process.env.TEST_WAKE, JSON.stringify({ url, headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) }));
+      return new Response(null, {status: 204});
+    };
+  `);
+  const record = async (patch: object) => {
+    writeFileSync(f.review, JSON.stringify({ ...JSON.parse(reviewJson), evidence: ['The release cards are ready for review.'], ...patch }));
+    const result = await runCli(f, ['record-progress', f.review], {
+      TEST_WAKE: envelope, CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_WORKER_PORT: '37777',
+    }, preload).done;
+    expect(result.exitCode, result.stderr).toBe(0);
+    return JSON.parse(readFileSync(envelope, 'utf8'));
+  };
+  const deliver = (wake: { url: string; headers: Record<string, string>; body: object }, extra: Record<string, string> = {}) =>
+    new Promise<number>((resolve, reject) => {
+      const socket = new Socket();
+      Object.defineProperty(socket, 'remoteAddress', { value: '127.0.0.1' });
+      const url = new URL(wake.url), req = new IncomingMessage(socket);
+      req.method = 'POST';
+      req.url = url.pathname;
+      req.headers = { host: url.host, 'content-length': String(JSON.stringify(wake.body).length), ...wake.headers, ...extra };
+      Object.assign(req, { body: wake.body });
+      const res = new ServerResponse(req);
+      res.end = (() => { resolve(res.statusCode); return res; }) as typeof res.end;
+      app(req, res, err => reject(err ?? new Error('Missing wake route')));
+    });
+  const waiting = await record({ ownerMove: { what: 'Approve the release cards.', since: '2026-11-27' } });
+  expect(waiting.body).toEqual(firstProgressWake);
+  expect(await deliver(waiting, { 'x-claude-mem-token': 'wrong' })).toBe(401);
+  expect(await deliver(waiting, { origin: new URL(waiting.url).origin })).toBe(403);
+  expect(await deliver(waiting, { 'x-forwarded-for': '192.0.2.5' })).toBe(403);
+  expect(await deliver({ ...waiting, body: { ...waiting.body, committed: false } })).toBe(400);
+  expect(await deliver({ ...waiting, body: { ...waiting.body, progressReview: { key: groupId, revision: '01' } } })).toBe(400);
+  adapter.reconcile({ captureActivity: false });
+  expect(await deliver({ ...waiting, body: { committed: true, rulesChanged: false } })).toBe(204);
+  expect(entries()).toEqual([]);
+
+  // A replica receives only the source rows seen at this point; redelivery and reading do not author a Feed.
+  const replica = new SessionStore(':memory:');
+  disposals.push(() => replica.close());
+  const receiver = { ...principal, deviceId: 'receiver' };
+  const sync = new SyncApply(replica.db, receiver);
+  const ops = db.query<{ id: number; list_name: string; fields: string; project: string; created_at: string; created_at_epoch: number }, []>(
+    'SELECT id, list_name, fields, project, created_at, created_at_epoch FROM work_state_entries ORDER BY id'
+  ).all().map(({ id, ...row }, index): SyncOp => ({
+    seq: String(index + 1), kind: 'work_state', origin_device: DEVICE, origin_id: String(id), rev: '1',
+    server_ts: 2, entity_id: String(id), entity_rev: '1', operation_sha256: 'A'.repeat(43), body: JSON.stringify(row),
+  }));
+  sync.applyOps(ops, { epoch: '1' });
+  sync.applyOps(ops, { epoch: '1' });
+  expect(readSharedRecords(replica.db, { deviceId: receiver.deviceId }).records.get(sharedRecordKey('progress', groupId))?.revision).toBe('1');
+  expect(listFeedRecords(replica.db, new WorkFeedReader(replica.db, receiver).options('feed-entry')).items).toEqual([]);
+  expect(replica.db.query("SELECT COUNT(*) AS n FROM work_feed_heads WHERE kind='feed-entry'").get()).toEqual({ n: 0 });
+
+  expect(await deliver(waiting)).toBe(204);
+  expect(await deliver(waiting)).toBe(204);
+  expect(entries().map(e => e.ownerAction?.text)).toEqual(['Approve the release cards.']);
+  const shipped = { summary: 'The owner approved the release cards.', state: 'shipped', percent: 100, shippedAt: '2026-11-28' };
+  const resolved = await record(shipped);
+  expect(resolved.body.progressReview).toEqual({ key: groupId, revision: '2' });
+  expect(await deliver(waiting)).toBe(204);
+  expect(entries().filter(e => e.ownerAction)).toHaveLength(1);
+  expect(await deliver(resolved)).toBe(204);
+  expect(await deliver(resolved)).toBe(204);
+  expect(entries()).toHaveLength(2);
+  expect(entries().filter(e => e.ownerAction)).toHaveLength(0);
+  const checkedAgain = await record(shipped);
+  expect(checkedAgain.body.progressReview).toEqual({ key: groupId, revision: '3' });
+  expect(await deliver(checkedAgain)).toBe(204);
+  expect(entries()).toHaveLength(2);
 });
 
 testWithFilePermissions('a pending CLI decision wakes the worker without a compatibility file event and is not repeated', async () => {
@@ -304,7 +415,7 @@ test('a wildcard IPv4 worker receives the committed CLI wake with its local toke
     CLAUDE_MEM_WORKER_HOST: '0.0.0.0', CLAUDE_MEM_WORKER_PORT: String(server.port),
   }).done;
   expect(result.exitCode, result.stderr).toBe(0);
-  expect(calls).toEqual([{ token: 'wildcard-token', body: { committed: true, rulesChanged: false } }]);
+  expect(calls).toEqual([{ token: 'wildcard-token', body: firstProgressWake }]);
 });
 
 test('a settings-only relocated database uses the worker bind settings and active database token', async () => {
@@ -333,5 +444,5 @@ test('a settings-only relocated database uses the worker bind settings and activ
   }).done;
   expect(result.exitCode, result.stderr).toBe(0);
   expect(wrong).toEqual([]);
-  expect(calls).toEqual([{ token: 'active-token', body: { committed: true, rulesChanged: false }, saved: true }]);
+  expect(calls).toEqual([{ token: 'active-token', body: firstProgressWake, saved: true }]);
 });

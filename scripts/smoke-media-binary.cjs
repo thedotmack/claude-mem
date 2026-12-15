@@ -9,15 +9,11 @@ const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf
 const artifacts = path.join(root, 'dist', 'binaries');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'cmem-media-binary-'));
 try {
-  for (const file of [`worker-service-v${version}-win-x64.exe`, 'package.json', 'package-lock.json']) {
-    fs.copyFileSync(path.join(artifacts, file), path.join(temporary, file));
-  }
-  const install = spawnSync('npm.cmd', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], {
-    cwd: temporary, encoding: 'utf8', shell: true, timeout: 180_000,
-  });
-  if (install.status !== 0) throw new Error(`Native sidecar install failed: ${install.stderr}`);
-  const binary = path.join(temporary, `worker-service-v${version}-win-x64.exe`);
-  const decoder = path.join(temporary, 'node_modules', 'sharp');
+  const name = `worker-service-v${version}-win-x64.exe`;
+  const binary = path.join(temporary, name);
+  fs.copyFileSync(path.join(artifacts, name), binary);
+  fs.cpSync(path.join(artifacts, 'library-runtime'), path.join(temporary, 'library-runtime'), { recursive: true });
+  const decoder = path.join(temporary, 'library-runtime', 'node_modules', 'sharp');
   fs.renameSync(decoder, decoder + '.disabled');
   try {
     const text = spawnSync(binary, ['--version'], { cwd: os.tmpdir(), encoding: 'utf8', timeout: 30_000,

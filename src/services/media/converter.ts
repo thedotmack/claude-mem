@@ -1,3 +1,4 @@
+import { libraryRuntimeDirectory } from './library-native-tools.js';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -98,6 +99,10 @@ export const LOCAL_MAX_SOURCE_BYTES = 96 * 1024 * 1024;
 declare const __CMEM_MEDIA_STANDALONE__: boolean;
 async function loadDecoder(): Promise<Decoder> {
   try {
+    const runtime = libraryRuntimeDirectory();
+    if (runtime) {
+      return createRequire(join(runtime, 'package.json'))(join(runtime, 'node_modules', 'sharp')) as Decoder;
+    }
     // A compiled worker resolves its native sidecar next to the executable,
     // independent of the current working directory or builder checkout.
     // https://bun.sh/docs/bundler#external
@@ -198,18 +203,21 @@ export function createMediaConverter(options: {
   return async function convertMedia(
     source: Uint8Array, claimedMime: string, recipe: MediaRecipe = 'screenshot-v1',
     reviewThumbnail?: { maxDimension: number; maxBytes: number },
+    deadlineAt?: number,
   ): Promise<ConvertedMedia> {
     if (source.byteLength === 0) throw new MediaError('invalid_image');
     if (source.byteLength > LOCAL_MAX_SOURCE_BYTES) throw new MediaError('source_too_large');
     if (!MEDIA_RECIPES.includes(recipe)) throw new MediaError('invalid_manifest');
     await admit();
     const started = performance.now();
+    const remainingMs = deadlineAt === undefined ? deadlineMs : Math.min(deadlineMs, deadlineAt - Date.now());
+    if (!(remainingMs > 0)) { release(); throw new MediaError('conversion_timeout'); }
     let expired = false;
     let timer: ReturnType<typeof setTimeout>;
     const checkDeadline = () => {
-      if (expired || performance.now() - started >= deadlineMs) throw new MediaError('conversion_timeout');
+      if (expired || performance.now() - started >= remainingMs) throw new MediaError('conversion_timeout');
     };
-    const nativeTimeout = () => ({ seconds: Math.max(1, Math.ceil((deadlineMs - (performance.now() - started)) / 1000)) });
+    const nativeTimeout = () => ({ seconds: Math.max(1, Math.ceil((remainingMs - (performance.now() - started)) / 1000)) });
     const work = (async (): Promise<ConvertedMedia> => {
       try {
         const bytes = Buffer.from(source);
@@ -297,7 +305,7 @@ export function createMediaConverter(options: {
       }
     })().finally(release);
     const deadline = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => { expired = true; reject(new MediaError('conversion_timeout')); }, deadlineMs);
+      timer = setTimeout(() => { expired = true; reject(new MediaError('conversion_timeout')); }, remainingMs);
     });
     try { return await Promise.race([work, deadline]); }
     finally { clearTimeout(timer!); }
@@ -307,3 +315,10 @@ export function createMediaConverter(options: {
 // A lazy import occurs only when this function is called; text startup has no
 // eager native dependency; the converter loads on the first captured image.
 export const convertMedia = createMediaConverter();
+
+/** Load the same packaged, native-only decoder for Library TIFF and multi-frame inputs. */
+export async function loadNativeMediaDecoder(): Promise<Decoder> {
+  const decoder = await loadDecoder();
+  assertNativeDecoder(decoder);
+  return decoder;
+}

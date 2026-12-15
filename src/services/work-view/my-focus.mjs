@@ -42,8 +42,8 @@ const SUB_FOCUS_DECIDED_BY = ['owner', 'system'];
 export { SUB_FOCUS_MIN_REQUESTS };
 
 export const isMyFocusList = (name) => name === MY_FOCUS_LIST;
-const focusAreaTaskName = (focusAreaId) => `${FOCUS_AREA_TASK_PREFIX}${focusAreaId}`;
-const placementTaskName = (anchorConversationKey) => `${PLACEMENT_TASK_PREFIX}${anchorConversationKey}`;
+export const focusAreaTaskName = (focusAreaId) => `${FOCUS_AREA_TASK_PREFIX}${focusAreaId}`;
+export const placementTaskName = (anchorConversationKey) => `${PLACEMENT_TASK_PREFIX}${anchorConversationKey}`;
 const subFocusTaskName = (subFocusId) => `${SUB_FOCUS_TASK_PREFIX}${subFocusId}`;
 const subFocusPlacementTaskName = (anchorConversationKey) => `${SUB_FOCUS_PLACEMENT_TASK_PREFIX}${anchorConversationKey}`;
 

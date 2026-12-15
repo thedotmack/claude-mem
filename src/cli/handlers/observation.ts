@@ -121,6 +121,7 @@ export const observationHandler: EventHandler = {
         logger.debug('HOOK', 'Server runtime: command excluded by CLAUDE_MEM_SKIP_BASH_PATTERNS', { toolName });
         return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
       }
+      const sanitized = scanMediaFields(toolInput,toolResponse,'disabled');
       const event: ServerRecordEventRequest = {
         projectId: runtime.projectId,
         contentSessionId: sessionId,
@@ -130,8 +131,8 @@ export const observationHandler: EventHandler = {
         occurredAtEpoch: Date.now(),
         payload: boundObservationDispatch({
           tool_name: toolName,
-          tool_input: toolInput,
-          tool_response: toolResponse,
+          tool_input: sanitized.toolInput,
+          tool_response: sanitized.toolResponse,
           cwd,
           agentId: input.agentId,
           agentType: input.agentType,

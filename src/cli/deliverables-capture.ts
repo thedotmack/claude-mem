@@ -2,62 +2,25 @@
 // SubagentStop handlers, so it is PURE toward stdout/stderr: logger.* only,
 // never process.stdout.write / console.* / process.exit. Errors are caught by
 // the caller and never fail the hook.
-import { createHash } from 'node:crypto';
 import { isProjectExcluded } from '../utils/project-filter.js';
-import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { execFileSync } from 'child_process';
 import { realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
-import { spoolHookEvent } from './spool-hook-event.js';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { logger } from '../utils/logger.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
-import { normalizePlatformSource } from '../shared/platform-source.js';
-import { copyDeliverableIntoBucket, sha256OfFile } from '../shared/deliverables.js';
-import { extractTranscriptFileActivity, type TranscriptWorkStateWrite } from '../shared/deliverables-transcript.js';
-import { DELIVERABLE_ERRORS_PER_EVENT, type SpooledDeliverable, type SpooledDeliverablesPayload, type RemoteDeliverablesPayload } from '../shared/hook-spool.js';
-import { usesRemoteHookSpool } from '../shared/hook-spool-remote.js';
-import { getWorkerHost } from '../shared/worker-utils.js';
-import { resolveRuntimeContext } from '../services/hooks/runtime-selector.js';
-import { getProjectContext } from '../utils/project-name.js';
+import { libraryAssetType, protectedLibraryPath, registerLibraryCandidates, type LibraryCandidate } from './library-output-capture.js';
+import { extractTranscriptFileActivity, isDeliverablesCaptureEnabled, type TranscriptWorkStateWrite, type TranscriptFileActivity } from '../shared/deliverables-transcript.js';
+export { isDeliverablesCaptureEnabled } from '../shared/deliverables-transcript.js';
+import { DELIVERABLE_ERRORS_PER_EVENT } from '../shared/hook-spool.js';
 import { fileKind, isWorkProductField } from '../services/work-view/work-product.mjs';
+import { isToolSkipped } from '../shared/is-tool-skipped.js';
 import type { NormalizedHookInput } from './types.js';
 
-/**
- * Deliverables capture: at Stop, copy what the turn made for a person into
- * the project's bucket (~/.claude-mem/deliverables/<project>/) and tell the
- * worker, which records each copy and links it on the request's card in My
- * Work. Two sources, read from the transcript so no worker call is needed:
- *
- *  - declared: a work_state_write this turn attached a local file — through
- *    `work_product` / `deliverable(s)` (any file, the agent said it is one),
- *    or any other field whose value is a path to a file a person opens
- *    (`output_pdf=/…/slides.pdf`).
- *  - inferred: a Write / Edit this turn made a file a person opens
- *    (work-product.mjs FILE_KINDS: decks, documents, pages, images, video,
- *    spreadsheets) outside the project's source tree — in a git-ignored
- *    folder such as .scratch/, or outside any repository such as a scratchpad.
- *    A source file is never copied by inference; an agent attaches it if it
- *    is a deliverable.
- *
- * Nothing is copied for a turn whose prompt was entirely <private>, the rule
- * the worker applies to observations and summaries. A worker on another host
- * receives only the confirmed filenames and opaque revision identities. A file is
- * copied only from the checkout or the system temp folders (deliverableRoots):
- * a work-state field can name any path without a permission prompt, so a path
- * elsewhere is left out and logged.
- */
-
-/** Each copy runs synchronously inside the Stop hook (120 s host timeout); 50 keeps the worst turn well inside it. Files past the cap are reported, not dropped silently. */
-export const DELIVERABLES_PER_STOP = 50;
 /** git answers rev-parse and check-ignore in milliseconds; 5 s bounds a hung git (a stale index lock) so the hook still exits. */
 const GIT_TIMEOUT_MS = 5_000;
 /** A title from a work-state field, cut like work-product.mjs cuts titles. */
 const MAX_TITLE = 140;
-
-export function isDeliverablesCaptureEnabled(value: string | undefined): boolean {
-  return String(value ?? '').trim().toLowerCase() !== 'false';
-}
 
 /** The kind My Work shows: work-product.mjs's kind for files a person opens, document for text and markdown, otherwise file. */
 export function deliverableKind(path: string): string {
@@ -106,6 +69,14 @@ function isWithinRoots(realPath: string, roots: string[]): boolean {
   return roots.some(root => realPath === root || realPath.startsWith(root + sep));
 }
 
+function candidatePath(value: unknown, cwd: string): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value;
+  if (!text.trim() || text.includes('\0') || /^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return null;
+  const expanded = text.startsWith('~/') ? join(homedir(), text.slice(2)) : text;
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
+}
+
 /**
  * A field value as an existing regular file inside one of `roots`: absolute,
  * `~/…`, or relative to the checkout; URLs and plain words are not files. The
@@ -113,11 +84,8 @@ function isWithinRoots(realPath: string, roots: string[]): boolean {
  * is made on what it resolves to.
  */
 export function resolveCandidatePath(value: unknown, cwd: string, roots: string[] = deliverableRoots(cwd)): string | null {
-  if (typeof value !== 'string') return null;
-  const text = value;
-  if (!text.trim() || text.includes('\0') || /^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return null;
-  const expanded = text.startsWith('~/') ? join(homedir(), text.slice(2)) : text;
-  const path = isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
+  const path = candidatePath(value, cwd);
+  if (!path) return null;
   let real: string;
   try {
     real = realpathSync(path);
@@ -146,14 +114,14 @@ export function declaredCandidates(write: TranscriptWorkStateWrite, cwd: string,
       const decoded = typeof value === 'string' && /^\s*[[{]/.test(value) ? parseJson(value) ?? value : value;
       for (const entry of Array.isArray(decoded) ? decoded : [decoded]) {
         const record: Record<string, unknown> = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : { url: entry };
-        const path = resolveCandidatePath(record.path ?? record.url ?? record.link, cwd, roots);
+        const path = candidatePath(record.path ?? record.url ?? record.link, cwd);
         if (!path) continue;
         // Attached on purpose: any file counts, whatever its extension.
         candidates.push({ ...base, path, title: shortText(record.title ?? record.name) ?? basename(path), kind: shortText(record.kind) ?? deliverableKind(path), field });
       }
       continue;
     }
-    const path = resolveCandidatePath(value, cwd, roots);
+    const path = candidatePath(value, cwd);
     if (path && fileKind(path)) candidates.push({ ...base, path, title: basename(path), kind: deliverableKind(path), field });
   }
   return candidates;
@@ -253,114 +221,78 @@ export interface CaptureDeliverablesOptions {
   subagentTranscriptPath?: string;
 }
 
-/**
- * Copies this turn's deliverables into the project bucket and spools one
- * `deliverables` event for the worker. Returns how many files were copied,
- * reused or failed; nothing when capture is off, when there is no transcript,
- * when the turn is private, or when the
- * turn made nothing for a person.
- */
-export function captureDeliverables(input: NormalizedHookInput, options: CaptureDeliverablesOptions = {}): { copied: number; reused: number; failed: number } | null {
+/** Registers this turn's permitted outputs independently of summary generation. */
+export async function captureDeliverables(input: NormalizedHookInput, options: CaptureDeliverablesOptions = {}): Promise<void> {
   const { sessionId, cwd, transcriptPath } = input;
-  if (!sessionId || !cwd || !(options.subagentTranscriptPath ?? transcriptPath)) return null;
+  if (!sessionId || !cwd) return;
   const settings = loadFromFileOnce();
-  if (!isDeliverablesCaptureEnabled(process.env.CLAUDE_MEM_DELIVERABLES_ENABLED ?? settings.CLAUDE_MEM_DELIVERABLES_ENABLED)) return null;
-  // Server runtime has no local worker to record the copies; the bucket is a worker-runtime feature.
-  if (resolveRuntimeContext().runtime === 'server') return null;
-  const remote = usesRemoteHookSpool(getWorkerHost(), 'auto', settings.CLAUDE_MEM_WORKER_URL);
-  if (remote && isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return null;
+  if (!isDeliverablesCaptureEnabled(process.env.CLAUDE_MEM_DELIVERABLES_ENABLED ?? settings.CLAUDE_MEM_DELIVERABLES_ENABLED)) return;
+  if (isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return;
 
   // The prompt that started the session's current turn decides its privacy, for a subagent's files too: they belong to
   // that turn. A prompt that cannot be read (no session transcript, none in it) decides nothing, and nothing is copied.
   const turn = transcriptPath ? extractTranscriptFileActivity(transcriptPath, {
-    currentTurnOnly: true, codexTurnId: input.turnId,
+    skipTools: settings.CLAUDE_MEM_SKIP_TOOLS, currentTurnOnly: true, codexTurnId: input.turnId,
     codexFinalAnswer: input.platform === 'codex' && input.lastAssistantMessage
       ? { text: input.lastAssistantMessage, at: Date.now() } : undefined,
   }) : null;
   if (!turn?.promptSeen) {
     logger.debug('HOOK', 'Deliverables are not captured when the turn\'s prompt cannot be read', { sessionId, transcriptPath: transcriptPath ?? null });
-    return null;
+    return;
   }
   if (turn.privateTurn) {
     logger.debug('HOOK', 'Deliverables are not captured for a private turn', { sessionId });
-    return null;
+    return;
   }
-  const activity = options.subagentTranscriptPath
-    ? extractTranscriptFileActivity(options.subagentTranscriptPath, { currentTurnOnly: false, includeSidechain: true })
-    : turn;
-  if (!activity || (activity.writes.length === 0 && activity.workStateWrites.length === 0)) return null;
+  if (options.subagentTranscriptPath) {
+    const activity = extractTranscriptFileActivity(options.subagentTranscriptPath, {
+      currentTurnOnly:false, includeSidechain:true, skipTools:settings.CLAUDE_MEM_SKIP_TOOLS,
+    });
+    await captureActivity(input, activity);
+    return;
+  }
+  await captureActivity(input, turn);
+}
 
-  // Declared first: an agent's title and kind win over what a write infers.
+// Generated documents and media are routinely committed. Ordinary source
+// changes still require a declaration, an offered attachment, or output placement.
+function isInferredLibraryOutput(path: string, cwd: string, cache: Map<string, RepositoryLookup>): boolean {
+  const location = relative(cwd, path).split(sep).join('/');
+  if (protectedLibraryPath(path)) return false;
+  try {
+    if (protectedLibraryPath(realpathSync(path))) return false;
+  } catch {
+    // Missing and unreadable outputs still have a discoverable result.
+  }
+  if (isOutsideSourceTree(path, cache)) return true;
+  if (cache.get(dirname(path))?.kind !== 'repository' || location.startsWith('../')) return false;
+  if (/(^|\/)(?:out|outputs?|deliverables|artifacts|exports|reports)\//i.test(location)) return true;
+  const kind = libraryAssetType(path);
+  if (['pdf','image','video','audio','document','slides','spreadsheet'].includes(kind)) return true;
+  return (kind === 'text' || kind === 'web') && !/(^|\/)(?:src|lib|test|tests|fixtures|config|scripts|\.[^/]+)\//i.test(location);
+}
+
+async function captureActivity(input: NormalizedHookInput, activity: TranscriptFileActivity) {
+  const {cwd} = input;
   const roots = deliverableRoots(cwd);
-  const candidates = new Map<string, Candidate>();
+  const candidates = new Map<string, LibraryCandidate>();
   for (const write of activity.workStateWrites) {
-    for (const candidate of declaredCandidates(write, cwd, roots)) if (!candidates.has(candidate.path)) candidates.set(candidate.path, candidate);
+    for (const candidate of declaredCandidates(write, cwd, roots)) {
+      candidates.set(candidate.path, { ...candidate, signal: 'declaration' });
+    }
   }
   const repositoryCache = new Map<string, RepositoryLookup>();
   for (const write of activity.writes) {
-    const path = resolveCandidatePath(write.path, cwd, roots);
-    if (!path || candidates.has(path) || !fileKind(path) || !isOutsideSourceTree(path, repositoryCache)) continue;
-    candidates.set(path, { path, title: basename(path), kind: deliverableKind(path), declared: false, list: null, field: null, toolUseId: write.toolUseId, occurredAtEpoch: write.occurredAtEpoch });
+    if (isToolSkipped(write.toolName, loadFromFileOnce().CLAUDE_MEM_SKIP_TOOLS)) continue;
+    const path = candidatePath(write.path, cwd);
+    if (!path) continue;
+    const offered = write.toolName === 'final_answer';
+    const prior = candidates.get(path);
+    // A later successful write owns the finished bytes. A declaration or
+    // explicit handoff still takes precedence over an inferred write.
+    if (prior && prior.signal !== 'write') continue;
+    if (!prior && !offered && !isInferredLibraryOutput(path, cwd, repositoryCache)) continue;
+    candidates.set(path, { path, signal: offered ? 'attachment' : 'write', occurredAtEpoch: write.occurredAtEpoch, toolUseId: write.toolUseId });
   }
-  if (candidates.size === 0) return null;
-
-  const ordered = [...candidates.values()];
-  if (remote) {
-    const files: RemoteDeliverablesPayload['files'] = [];
-    for (const candidate of ordered.slice(0, DELIVERABLES_PER_STOP)) {
-      if (!Number.isSafeInteger(candidate.occurredAtEpoch) || candidate.occurredAtEpoch <= 0) continue;
-      try {
-        const real = realpathSync(candidate.path);
-        const stat = statSync(real);
-        if (!isWithinRoots(real, roots) || !stat.isFile()) continue;
-        // Repeated Stop deliveries see the same file revision. No file bytes or local paths leave this computer.
-        const contentHash = sha256OfFile(real, stat);
-        if (realpathSync(candidate.path) !== real) continue;
-        const version = createHash('sha256').update(JSON.stringify([real, contentHash])).digest('hex');
-        const rawName = basename(real);
-        const name = rawName.trim() && stripMemoryTags(rawName) === rawName && !/[\\/:<>\x00-\x1f\x7f]/u.test(rawName) && rawName.length <= 255 ? rawName : 'File';
-        files.push({name, version, occurredAtEpoch:candidate.occurredAtEpoch});
-      } catch { /* A file removed between the confirmed tool result and Stop has no current version. */ }
-    }
-    if (files.length) spoolHookEvent('remote_deliverables', {contentSessionId:sessionId, platformSource:normalizePlatformSource(input.platform), files});
-    return { copied:0, reused:0, failed:ordered.length - files.length };
-  }
-  const project = getProjectContext(cwd).primary;
-  const files: SpooledDeliverable[] = [];
-  const errors: Array<{ sourcePath: string; error: string }> = [];
-  let reused = 0;
-  if (ordered.length > DELIVERABLES_PER_STOP) {
-    const leftOut = ordered.slice(DELIVERABLES_PER_STOP);
-    logger.warn('HOOK', `Deliverables: this turn made ${ordered.length} files; only the first ${DELIVERABLES_PER_STOP} are copied in one Stop`, { project, leftOut: leftOut.map(candidate => candidate.path) });
-    for (const candidate of leftOut) errors.push({ sourcePath: candidate.path, error: `over the ${DELIVERABLES_PER_STOP}-file limit for one Stop` });
-  }
-  for (const candidate of ordered.slice(0, DELIVERABLES_PER_STOP)) {
-    try {
-      const copy = copyDeliverableIntoBucket(candidate.path, project);
-      if (copy.reused) reused++;
-      files.push({
-        sourcePath: candidate.path, bucketPath: copy.bucketPath, title: candidate.title, kind: candidate.kind,
-        bytes: copy.bytes, sha256: copy.sha256, declared: candidate.declared, list: candidate.list, field: candidate.field,
-        toolUseId: candidate.toolUseId, occurredAtEpoch: candidate.occurredAtEpoch,
-      });
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      errors.push({ sourcePath: candidate.path, error: message });
-      logger.warn('HOOK', 'Deliverable could not be copied into the project bucket', { path: candidate.path, project, error: message });
-    }
-  }
-  if (files.length === 0) return { copied: 0, reused, failed: errors.length };
-
-  const payload: SpooledDeliverablesPayload = {
-    contentSessionId: sessionId,
-    platformSource: normalizePlatformSource(input.platform),
-    cwd,
-    project,
-    ...(input.agentId ? { agentId: input.agentId } : {}),
-    files,
-    ...(errors.length ? { errors: boundedErrors(errors) } : {}),
-  };
-  spoolHookEvent('deliverables', payload);
-  logger.info('HOOK', 'Deliverables copied into the project bucket', { project, files: files.length, reused, failed: errors.length });
-  return { copied: files.length - reused, reused, failed: errors.length };
+  if (candidates.size) await registerLibraryCandidates(input, candidates, roots);
 }

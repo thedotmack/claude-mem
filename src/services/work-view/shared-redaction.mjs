@@ -120,8 +120,13 @@ export function saveSharedRedactionReceipt(db, row, receipt) {
     .run(row.id, row.origin_device_id, String(row.origin_local_id), String(row.sync_rev), receipt.stored_fields_hash, receipt.original_ref_json);
 }
 
-export function readSharedRedactionReceipts(db) {
-  try { return new Map(db.prepare(`SELECT * FROM ${TABLE}`).all().map(row => [String(row.row_id), row])); }
+export function readSharedRedactionReceipts(db, rowIds) {
+  try {
+    const rows = rowIds
+      ? db.query(`SELECT * FROM ${TABLE} WHERE row_id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(rowIds))
+      : db.query(`SELECT * FROM ${TABLE}`).all();
+    return new Map(rows.map(row => [String(row.row_id), row]));
+  }
   catch (error) { if (/no such table/i.test(String(error.message))) return new Map(); throw error; }
 }
 

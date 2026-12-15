@@ -126,8 +126,8 @@ browserTest('the built phone and desktop reviewer reads private thumbnails and k
     page = await connectToPage(chrome, url);
     await page.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 740, deviceScaleFactor: 1, mobile: true });
     await waitFor(page, `document.querySelector('.stack-empty h2')?.textContent.includes('empty')`);
-    await pressPlace(page, 'My Rules');
-    await waitFor(page, `new URLSearchParams(location.search).get('view') === 'rules'`);
+    await pressPlace(page, 'Focus');
+    await waitFor(page, `new URLSearchParams(location.search).get('view') === 'focus'`);
     await pressPlace(page, 'Review');
     await waitFor(page, `new URLSearchParams(location.search).get('view') === 'review-stack'`);
     await click(page, 'Import');

@@ -54,7 +54,9 @@ if (!bunAvailable()) {
 }
 
 try {
-  execSync('bun install --ignore-scripts', {
+  // The runtime installer hydrates its own node_modules. Building needs only
+  // the resolved lockfile and can reuse it even in an offline checkout.
+  execSync('bun install --lockfile-only --ignore-scripts', {
     cwd: pluginDir,
     stdio: 'inherit',
   });

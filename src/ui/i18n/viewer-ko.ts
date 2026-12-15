@@ -277,6 +277,8 @@ export const viewerKo: Record<string, string> = {
   'Focus': '집중',
   'Review': '리뷰',
   'Memory': '메모리',
+  'Feed': '피드',
+  'Library': '라이브러리',
   'Find work': '작업 찾기',
   'Review Stack': '검토 카드 묶음',
   'Memory views': '메모리 보기',

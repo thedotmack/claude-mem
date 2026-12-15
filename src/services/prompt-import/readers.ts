@@ -1,3 +1,4 @@
+import { geminiTypedText, readGeminiMessageLog } from '../../shared/gemini-chat.js';
 /**
  * One reader per agent: where its transcripts live, which lines are prompts the
  * user typed, and which text the agent wrote (for the agent-written check).
@@ -435,9 +436,6 @@ export function createCodexReader(): AgentPromptReader {
 // typed, before @file expansion), else `content`. A `displayContent` with no
 // text is a tool continuation ("System: Please continue."), not a prompt.
 
-const GEMINI_INJECTED_PREFIXES = ['<hook_context>', '<session_context>', 'System: Please continue.'];
-const GEMINI_REFERENCED_FILES = '\n--- Content from referenced files ---';
-
 function geminiProjectDirectories(homeDirectory: string): Map<string, string> {
   const directories = new Map<string, string>();
   try {
@@ -455,67 +453,7 @@ export async function readGeminiChat(path: string, options: { includeDiscardedMe
     const document = JSON.parse(readFileSync(path, 'utf8'));
     return { header: document, messages: Array.isArray(document.messages) ? document.messages : [] };
   }
-  let header: any = null;
-  const byId = new Map<string, any>();
-  const keep = (message: any) => {
-    if (message && typeof message === 'object' && message.type) byId.set(String(message.id ?? byId.size), message);
-  };
-  const patchMessage = (patch: any) => {
-    const message = byId.get(patch?.id);
-    if (!message) return;
-    if (patch.content !== undefined) message.content = patch.content;
-  };
-  for await (const line of readLines(path)) {
-    const record = parseLine(line);
-    if (!record || typeof record !== 'object') continue;
-    if (header === null) { header = record; continue; }
-    // Native JSONL is an event log: a rewind removes its target and everything
-    // after it, and a checkpoint replaces the live message collection. Usage
-    // and provenance scans retain discarded messages: generated tokens were
-    // spent and the model still authored that text before the rewind.
-    if (typeof record.$rewindTo === 'string') {
-      if (options.includeDiscardedMessages) continue;
-      const ids = [...byId.keys()];
-      const start = ids.indexOf(record.$rewindTo);
-      if (start === -1) byId.clear();
-      else for (const id of ids.slice(start)) byId.delete(id);
-    } else if (record.$patch) {
-      if (options.includeDiscardedMessages) continue;
-      const patch = record.$patch;
-      patchMessage(patch);
-      for (const update of Array.isArray(patch.updates) ? patch.updates : []) patchMessage(update);
-      for (const id of Array.isArray(patch.removeIds) ? patch.removeIds : []) byId.delete(id);
-      const ordered = new Map<string, any>();
-      for (const id of Array.isArray(patch.orderIds) ? patch.orderIds : []) if (byId.has(id)) ordered.set(id, byId.get(id));
-      for (const id of ordered.keys()) byId.delete(id);
-      for (const [id, message] of ordered) byId.set(id, message);
-    } else if (record.$set) {
-      if (Array.isArray(record.$set.messages)) {
-        if (!options.includeDiscardedMessages) byId.clear();
-        for (const message of record.$set.messages) keep(message);
-      }
-      header = { ...header, ...record.$set };
-    } else keep(record);
-  }
-  return { header: header ?? {}, messages: [...byId.values()] };
-}
-
-function geminiTypedText(message: any): string | null {
-  const display = message.displayContent;
-  let text: string;
-  if (typeof display === 'string') {
-    text = display;
-  } else if (Array.isArray(display)) {
-    if (!display.some((part: any) => typeof part?.text === 'string')) return null;
-    text = textOf(display.map((part: any) => ({ type: 'text', ...part })), ['text']);
-  } else {
-    const content = Array.isArray(message.content) ? message.content.map((part: any) => ({ type: 'text', ...part })) : message.content;
-    text = textOf(content, ['text']);
-  }
-  const referenced = text.indexOf(GEMINI_REFERENCED_FILES);
-  text = (referenced === -1 ? text : text.slice(0, referenced)).trim();
-  if (!text || GEMINI_INJECTED_PREFIXES.some(prefix => text.startsWith(prefix))) return null;
-  return text;
+  return readGeminiMessageLog(readLines(path), options);
 }
 
 export function createGeminiCliReader(): AgentPromptReader {

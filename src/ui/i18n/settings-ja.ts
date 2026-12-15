@@ -225,6 +225,8 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   'Enter a whole number from {min} to {max}.': '{min}から{max}までの整数を入力してください。',
   'Show {field}': '{field}を表示',
   'Share file previews in Review Stack': '確認待ちでファイルのプレビューを共有',
+  'Send Library previews to the remote worker': 'ライブラリのプレビューをリモートワーカーに送信',
+  'Allow this device to send converted output files to your configured remote worker or server for private viewing.': 'この端末から変換済みの出力ファイルを設定済みのリモートワーカーまたはサーバーに送信し、非公開で閲覧できるようにします。',
   'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': '保存した PNG、JPEG、WebP の成果物のサムネイルを確認カードに追加します。過去のファイルも対象です。My Work の共有を有効にしている場合、サムネイルはアカウントに同期されます。オフにすると新しいプレビューの追加を停止します。',
   'Keep images': '画像を保存',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': 'エージェントが読み取ったり作成したりしたスクリーンショットや画像を保存し、My Work の依頼に表示します。画像は対応するイベントを削除するまでこの端末に残ります。Cloud Sync がオンの場合は、お使いの cmem.ai アカウントにも非公開でアップロードします。この設定で AI モデルに画像が送信されることはありません。オフにすると新規保存を停止し、保存済みの画像はそのまま残ります。',

@@ -26,9 +26,7 @@ export const subagentStopHandler: EventHandler = {
       return DONE;
     }
     if (!shouldTrackProject(input.cwd ?? '')) return DONE;
-    if (resolveRuntimeContext().runtime === 'server') return DONE;
-
-    spoolHookEvent('subagent_stop', {
+    if (resolveRuntimeContext().runtime !== 'server') spoolHookEvent('subagent_stop', {
       contentSessionId: sessionId,
       platformSource: normalizePlatformSource(input.platform),
       agentId,
@@ -40,7 +38,7 @@ export const subagentStopHandler: EventHandler = {
     // entry in it is one). Failure-isolated.
     if (input.agentTranscriptPath) {
       try {
-        captureDeliverables(input, { subagentTranscriptPath: input.agentTranscriptPath });
+        await captureDeliverables(input, { subagentTranscriptPath: input.agentTranscriptPath });
       } catch (err) {
         logger.warn('HOOK', 'Deliverables capture failed for a subagent; its stop is still recorded', {
           sessionId, agentId, error: err instanceof Error ? err.message : String(err),

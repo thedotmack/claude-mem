@@ -85,3 +85,7 @@ coverage/
 # Downloaded data, embeddings and local reports from the search eval.
 /scripts/eval/.cache/
 /scripts/eval/results/
+
+# Per-platform native distributions produced by pack:library-runtime
+/releases/native/
+/plugin/library-distributions.json

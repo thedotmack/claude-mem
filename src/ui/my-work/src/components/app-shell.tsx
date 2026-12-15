@@ -14,6 +14,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { focusReturnFallback } from '@/components/ui/interaction-behavior'
 import { isServedFromCloud } from '@/live/served-from'
 import { FOCUS_FROM_CODE_CLASS_NAME } from '@/lib/paged-rows'
+import { ACTIVE_SOURCE } from '@/store'
 import { MEMORY_PLACE } from '../../../app-places'
 import { AppBottomBar, AppTopBar, usePageHeadingBeforeLoad } from './app-bar'
 import { TechnicalDetails } from './error-details'
@@ -78,6 +79,7 @@ export function ShellFrame({ above, heading, headingInPage = false, headingFocus
         {t('Skip to content')}
       </a>
       {above}
+      <div className={cn(ACTIVE_SOURCE.sourceKind !== 'sample' && 'md:grid md:grid-cols-[clamp(11rem,18vw,15.5rem)_minmax(0,1fr)] md:items-start')}>
       <AppTopBar />
       <div className={cn('mx-auto w-full px-4 pt-6 md:px-14 md:pt-12 md:pb-16', COLUMN_WIDTH[column])}>
         <main ref={mainRef} id="main-content" tabIndex={-1} className={cn('min-w-0 outline-none', MAIN_SPACING)}>
@@ -86,6 +88,7 @@ export function ShellFrame({ above, heading, headingInPage = false, headingFocus
           {belowHeading}
           {children}
         </main>
+      </div>
       </div>
       <AppBottomBar />
     </div>

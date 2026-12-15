@@ -1,5 +1,6 @@
 import {
   MEDIA_LIMITS,
+  MediaError,
   MEDIA_SOURCE_MIMES,
   type MediaErrorCode,
   type MediaFailureDescriptor,
@@ -160,7 +161,8 @@ function looksLikeJsonText(value: string): boolean {
  * candidates and bounded text descriptors. Anything that holds no image keeps
  * its identity (and a JSON string keeps its exact encoding).
  */
-export function scanMediaFields(toolInput: unknown, toolResponse: unknown, stage: MediaScanStage = 'capture'): MediaScanResult {
+export function scanMediaFields(toolInput: unknown, toolResponse: unknown, stage: MediaScanStage = 'capture',
+  onRejectedImage?: (candidate: MediaCandidate, code: MediaErrorCode) => void): MediaScanResult {
   const candidates: MediaCandidate[] = [];
   const failures: MediaFailureDescriptor[] = [];
   let walkedNodeCount = 0;
@@ -214,6 +216,9 @@ export function scanMediaFields(toolInput: unknown, toolResponse: unknown, stage
     const label = `event1_image${recognizedImageCount}`;
     const encodedLength = image.encodedBytes?.length ?? 0;
     const rejectionCode = rejectionCodeFor(image);
+    if (rejectionCode && image.encodedBytes !== undefined) onRejectedImage?.({
+      shape:image.shape, label, pointer, mimeType:image.declaredMimeType,
+    }, rejectionCode);
     if (!rejectionCode) {
       acceptedEncodedCharacters += encodedLength;
       candidates.push({
@@ -418,4 +423,14 @@ export function boundObservationDispatch<T extends { tool_input?: unknown; tool_
     tool_input: clipSerializedField(boundedBody.tool_input),
     tool_response: clipSerializedField(boundedBody.tool_response),
   };
+}
+
+export function decodeInlineCandidate(candidate: MediaCandidate): Buffer {
+  const encoded = candidate.encoded ?? '';
+  if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new MediaError('invalid_image');
+  if (encoded.length > MEDIA_LIMITS.maxInlineEncodedBytes) throw new MediaError('source_too_large');
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length > MEDIA_LIMITS.maxSourceBytes) throw new MediaError('source_too_large');
+  if (bytes.toString('base64') !== encoded) throw new MediaError('invalid_image');
+  return bytes;
 }

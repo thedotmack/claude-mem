@@ -16,6 +16,11 @@ export const SERVER_POSTGRES_TABLES = [
   'api_keys',
   'audit_log',
   'server_sessions',
+  'library_outputs',
+  'library_turn_permissions',
+  'library_native_requests',
+  'library_erased_outputs',
+  'library_representations',
   'agent_events',
   'observation_generation_jobs',
   'observations',
@@ -340,6 +345,110 @@ CREATE TABLE IF NOT EXISTS server_sessions (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   FOREIGN KEY (project_id, team_id) REFERENCES projects(id, team_id) ON DELETE CASCADE
 );
+
+-- The producer's output belongs to a session. Erasing the session erases
+-- its registrations. The last reference also releases the converted bytes.
+CREATE TABLE IF NOT EXISTS library_representations (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  sha256 TEXT NOT NULL,
+  content BYTEA NOT NULL,
+  PRIMARY KEY (project_id, sha256)
+);
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS library_erased_at_epoch BIGINT;
+CREATE TABLE IF NOT EXISTS library_erased_outputs (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  asset_id TEXT NOT NULL,
+  PRIMARY KEY (project_id, asset_id)
+);
+CREATE TABLE IF NOT EXISTS library_turn_permissions (
+  server_session_id TEXT NOT NULL REFERENCES server_sessions(id) ON DELETE CASCADE,
+  starts_at BIGINT NOT NULL,
+  permitted BOOLEAN NOT NULL,
+  PRIMARY KEY (server_session_id, starts_at)
+);
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS prompt_digest TEXT;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS request_key_id TEXT;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS request_proof TEXT;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS requires_binding BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE library_turn_permissions ADD COLUMN IF NOT EXISTS request_text TEXT;
+CREATE TABLE IF NOT EXISTS library_native_requests (
+  server_session_id TEXT NOT NULL,
+  request_key_id TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  starts_at BIGINT NOT NULL,
+  PRIMARY KEY(server_session_id,request_key_id,native_id),
+  FOREIGN KEY(server_session_id,starts_at) REFERENCES library_turn_permissions(server_session_id,starts_at) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS library_native_request_turn ON library_native_requests(server_session_id,starts_at);
+CREATE TABLE IF NOT EXISTS library_outputs (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  asset_id TEXT NOT NULL,
+  server_session_id TEXT NOT NULL,
+  producer_id TEXT NOT NULL,
+  agent_id TEXT,
+  event_at BIGINT NOT NULL,
+  metadata JSONB NOT NULL,
+  representation_hash TEXT,
+  PRIMARY KEY (project_id, asset_id),
+  FOREIGN KEY (project_id, representation_hash) REFERENCES library_representations(project_id, sha256)
+);
+-- A privacy interval inferred from the event time is never proof of the
+-- producing request. Leave these fields empty on existing rows.
+ALTER TABLE library_outputs ADD COLUMN IF NOT EXISTS bound_request_digest TEXT;
+ALTER TABLE library_outputs ADD COLUMN IF NOT EXISTS explicit_request BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE library_outputs ADD COLUMN IF NOT EXISTS inspection JSONB;
+CREATE UNIQUE INDEX IF NOT EXISTS server_sessions_project_session ON server_sessions(project_id, id);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='library_outputs'::regclass
+      AND attname='request_started_at' AND NOT attisdropped) THEN
+    ALTER TABLE library_outputs ADD COLUMN request_started_at BIGINT;
+    -- Older registrations recorded no request ID or arrival order. A single
+    -- public candidate can be recovered. A second boundary might have arrived
+    -- after registration, even if both prompts are public.
+    UPDATE library_outputs o SET request_started_at=(
+      SELECT min(t.starts_at) FROM library_turn_permissions t
+      WHERE t.server_session_id=o.server_session_id AND t.starts_at<=o.event_at
+      HAVING count(*)=1 AND bool_and(t.permitted))
+    WHERE EXISTS (SELECT 1 FROM server_sessions s
+      WHERE s.id=o.server_session_id AND s.project_id=o.project_id);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'library_outputs'::regclass
+      AND conname = 'library_outputs_project_session_fk') THEN
+    ALTER TABLE library_outputs ADD CONSTRAINT library_outputs_project_session_fk
+      FOREIGN KEY (project_id, server_session_id) REFERENCES server_sessions(project_id, id) ON DELETE CASCADE NOT VALID;
+  END IF;
+  -- Older schemas allowed a mismatched pair. Keep that row inaccessible via
+  -- the project/session join and retain its original erasure constraint.
+  -- New writes are checked immediately, even on a database awaiting repair.
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'library_outputs'::regclass
+      AND conname = 'library_outputs_project_session_fk' AND NOT convalidated)
+    AND NOT EXISTS (SELECT 1 FROM library_outputs o LEFT JOIN server_sessions s
+      ON s.id=o.server_session_id AND s.project_id=o.project_id WHERE s.id IS NULL) THEN
+    ALTER TABLE library_outputs VALIDATE CONSTRAINT library_outputs_project_session_fk;
+    ALTER TABLE library_outputs DROP CONSTRAINT IF EXISTS library_outputs_server_session_id_fkey;
+  END IF;
+END;
+$$;
+CREATE INDEX IF NOT EXISTS library_outputs_session ON library_outputs(server_session_id);
+CREATE INDEX IF NOT EXISTS library_outputs_newest ON library_outputs(project_id, event_at DESC, asset_id DESC);
+CREATE INDEX IF NOT EXISTS library_outputs_representation ON library_outputs(project_id, representation_hash)
+  WHERE representation_hash IS NOT NULL;
+CREATE OR REPLACE FUNCTION cmem_release_library_representation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO library_erased_outputs(project_id,asset_id)
+    SELECT OLD.project_id,OLD.asset_id WHERE EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id)
+    ON CONFLICT DO NOTHING;
+  PERFORM 1 FROM library_representations WHERE project_id=OLD.project_id AND sha256=OLD.representation_hash FOR UPDATE;
+  DELETE FROM library_representations r WHERE r.project_id=OLD.project_id AND r.sha256=OLD.representation_hash
+    AND NOT EXISTS (SELECT 1 FROM library_outputs o WHERE o.project_id=r.project_id AND o.representation_hash=r.sha256);
+  RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS release_library_representation ON library_outputs;
+CREATE TRIGGER release_library_representation AFTER DELETE ON library_outputs
+  FOR EACH ROW EXECUTE FUNCTION cmem_release_library_representation();
 
 CREATE TABLE IF NOT EXISTS agent_events (
   id TEXT PRIMARY KEY,

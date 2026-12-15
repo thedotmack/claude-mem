@@ -1,3 +1,4 @@
+import { withdrawLibraryAtBoundary, withdrawStaleLibraryHeads } from '../work-view/library-prompt-grant.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { Database, type SQLQueryBindings, type Statement } from 'bun:sqlite';
 import { createHash, randomUUID } from 'crypto';
@@ -68,7 +69,8 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION } from './connection.js';
 import { streamRows } from './stream-rows.js';
 import { ensureObserverUsageSchema } from './observer-usage-store.js';
-import { ensureMediaSchema } from './media.js';
+import { createLibraryReferenceIndex, indexLibraryReferences } from './library-references.js';
+import { ensureMediaSchema, repairIncompleteMediaSchema } from './media.js';
 import { OBSERVATIONS_FTS_TRIGGERS_SQL, SESSION_SUMMARIES_FTS_TRIGGERS_SQL } from './SessionSearch.js';
 import { ensureSyncRecoverySchema } from '../sync/SyncRecovery.js';
 import {
@@ -339,6 +341,7 @@ export class SessionStore {
     // worker that stamped after the check above still refuses this one.
     claimSchemaWriter(this.db, LATEST_SCHEMA_VERSION);
 
+    repairIncompleteMediaSchema(this.db);
     this.initializeSchema();
 
     this.ensureWorkerPortColumn();
@@ -401,6 +404,24 @@ export class SessionStore {
     this.ensureHistoryReplayProjects();
     this.ensureBranchScopeColumns();
     ensureMediaSchema(this.db);
+    createLibraryReferenceIndex(this.db);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS library_erased_turns (
+      session_db_id INTEGER NOT NULL, created_at_epoch INTEGER NOT NULL,
+      PRIMARY KEY(session_db_id,created_at_epoch));
+    CREATE TABLE IF NOT EXISTS library_erased_events (event_digest TEXT PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS remember_library_erasure BEFORE DELETE ON user_prompts BEGIN
+      INSERT OR IGNORE INTO library_erased_turns VALUES(OLD.session_db_id,OLD.created_at_epoch);
+      INSERT OR IGNORE INTO library_erased_events SELECT d.source_event_id FROM library_output_details o
+        JOIN deliverables d ON d.id=o.deliverable_id WHERE o.prompt_id=OLD.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS forget_library_output_prompt AFTER DELETE ON user_prompts BEGIN
+      DELETE FROM deliverables WHERE id IN (SELECT deliverable_id FROM library_output_details WHERE prompt_id=OLD.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS forget_library_output_session AFTER DELETE ON sdk_sessions BEGIN
+      DELETE FROM deliverables WHERE platform_source=OLD.platform_source AND content_session_id=OLD.content_session_id
+        AND id IN (SELECT deliverable_id FROM library_output_details);
+    END;`);
+    withdrawStaleLibraryHeads(this.db);
     ensureObserverUsageSchema(this.db, Date.now());
     this.ensureSearchVectors();
     this.ensureTranscriptSegments();
@@ -555,9 +576,14 @@ export class SessionStore {
   private ensureNativePromptIdentity(): void {
     this.db.transaction(() => {
       const columns = this.db.query('PRAGMA table_info(user_prompts)').all() as TableColumnInfo[];
-      for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account', 'submitted_by_agent_id']) {
+      for (const column of ['native_prompt_id', 'native_prompt_hash', 'workspace_sync_account', 'submitted_by_agent_id', 'live_owner_id']) {
         if (!columns.some(existing => existing.name === column)) this.db.run(`ALTER TABLE user_prompts ADD COLUMN ${column} TEXT`);
       }
+      if (!columns.some(column => column.name === 'live_owner_input')) {
+        this.db.run('ALTER TABLE user_prompts ADD COLUMN live_owner_input INTEGER NOT NULL DEFAULT 0');
+      }
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_live_owner_prompt_time ON user_prompts(created_at_epoch DESC,id DESC) WHERE live_owner_input=1');
+      this.db.run('CREATE INDEX IF NOT EXISTS idx_live_owner_prompt_session ON user_prompts(session_db_id,created_at_epoch DESC,id DESC) WHERE live_owner_input=1');
       // A source survives deletion of its local row only as an identity tombstone (never prompt text).
       this.db.run(`CREATE TABLE IF NOT EXISTS workspace_prompt_sources (
         platform_source TEXT NOT NULL, content_session_id TEXT NOT NULL, transcript_id TEXT NOT NULL,
@@ -3790,6 +3816,9 @@ export class SessionStore {
    */
   setLocalSyncDeviceId(deviceId: string): void {
     this.localSyncDeviceId = deviceId;
+    if (deviceId) this.db.query('UPDATE library_local_identity SET device_id=? WHERE singleton=1 AND device_id<>?').run(deviceId,deviceId);
+    indexLibraryReferences(this.db, deviceId);
+    withdrawStaleLibraryHeads(this.db);
   }
 
   getLocalSyncDeviceId(): string {
@@ -4207,6 +4236,7 @@ export class SessionStore {
       const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
       this.db.prepare('INSERT OR IGNORE INTO private_prompt_turns(session_db_id, prompt_number, created_at_epoch) VALUES (?, ?, ?)')
         .run(sessionDbId, promptNumber, at);
+      withdrawLibraryAtBoundary(this.db,sessionDbId,at);
       const row = this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as n FROM private_prompt_turns WHERE session_db_id = ?')
         .get(sessionDbId) as { n: number };
       return row.n;
@@ -4455,7 +4485,7 @@ export class SessionStore {
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
   }
 
-  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string): number {
+  saveUserPrompt(contentSessionId: string, promptNumber: number, promptText: string, sessionDbId?: number, nativePromptId?: string, nativePromptHash?: string, createdAtEpoch?: number, submittedByAgentId?: string, liveOwnerInput = false, liveOwnerId?: string): number {
     const now = new Date(createdAtEpoch ?? Date.now());
     const nowEpoch = now.getTime();
     const storedPromptText = normalizeStoredPromptText(promptText);
@@ -4463,12 +4493,16 @@ export class SessionStore {
 
     const stmt = this.db.prepare(`
       INSERT INTO user_prompts
-      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id, native_prompt_hash, submitted_by_agent_id, live_owner_input, live_owner_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null);
-    const id = Number(result.lastInsertRowid);
+    const id = this.db.transaction(() => {
+      const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null, submittedByAgentId ?? null, Number(liveOwnerInput), liveOwnerInput ? liveOwnerId ?? null : null);
+      const id = Number(result.lastInsertRowid);
+      withdrawLibraryAtBoundary(this.db,resolvedSessionDbId,nowEpoch,id);
+      return id;
+    }).immediate();
     this.promptCommitted('saveUserPrompt', resolvedSessionDbId, id);
     return id;
   }
@@ -4478,7 +4512,7 @@ export class SessionStore {
    * It is scoped by the DB session (platform_source + content_session_id).
    */
   saveNativeUserPrompt(contentSessionId: string, sessionDbId: number, nativePromptId: string, promptText: string, identityPromptText = promptText,
-    options: { createdAtEpoch?: number; reopenSession?: boolean } = {}): {
+    options: { createdAtEpoch?: number; reopenSession?: boolean; liveOwnerInput?: boolean; liveOwnerId?: string } = {}): {
     id: number; promptNumber: number; duplicate: boolean;
   } {
     if (!nativePromptId || nativePromptId.length > 256 || /[\s\x00-\x1f\x7f]/.test(nativePromptId)) {
@@ -4498,7 +4532,7 @@ export class SessionStore {
       }
       const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
       if (options.reopenSession !== false) this.reopenCompletedSession(sessionDbId);
-      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch);
+      const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch, options.liveOwnerInput ? '' : undefined, options.liveOwnerInput, options.liveOwnerId);
       return { id, promptNumber, duplicate: false };
     }).immediate();
     if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId, result.id);
@@ -4548,6 +4582,17 @@ export class SessionStore {
       WHERE session_db_id = ? AND native_prompt_id = ?`).get(sessionDbId, nativePromptId);
     if (sessionDbId !== undefined && !alreadyImported) {
       const texts = [text, ...(prompt.hookTextVariants ?? []).map(normalizeStoredPromptText).filter(Boolean)];
+      // A positive live Claude submission already has its native identity.
+      // An import of the same native turn keeps the hook row and its provenance.
+      if (platformSource === 'claude') {
+        const captured = this.db.prepare(`SELECT id FROM user_prompts WHERE session_db_id=? AND native_prompt_id=?
+          AND origin_device_id IS NULL AND prompt_text IN (${texts.map(() => '?').join(', ')})`)
+          .get(sessionDbId,'live-claude:'+prompt.nativePromptId,...texts) as {id:number}|null;
+        if (captured) {
+          prompt.claimedHookRowIds.add(captured.id);
+          return {reason:'recorded-by-hook',hookRowId:captured.id};
+        }
+      }
       const hookRows = this.db.prepare(`SELECT id, created_at_epoch FROM user_prompts
         WHERE session_db_id = ? AND native_prompt_id IS NULL AND origin_device_id IS NULL
           AND prompt_text IN (${texts.map(() => '?').join(', ')})
@@ -4906,6 +4951,7 @@ export class SessionStore {
       skipTitleDedup?: boolean;
       /** Historical replay records distinct source turns even when the observer gives them identical text. */
       sourceEventKey?: string;
+      includePriorObservationId?: boolean;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
       /** The checkout the summary was requested on; observations carry their own. */
       summaryGitHead?: { branch: string | null; commitSha: string | null } | null;
@@ -4920,6 +4966,7 @@ export class SessionStore {
      * correction to this turn's discovery_tokens.
      */
     insertedObservationIds: number[];
+    priorObservationId?: number;
     summaryId: number | null;
     createdAtEpoch: number;
     summaryUpdated?: boolean;
@@ -4940,6 +4987,11 @@ export class SessionStore {
     );
 
     const storeTx = this.db.transaction(() => {
+      // The live feed may compare this commit to observations already saved.
+      // Freeze that boundary before any sibling insert or post-commit notifier.
+      const prior = options.includePriorObservationId
+        ? this.db.query<{priorObservationId:number},[]>('SELECT coalesce(max(id),0) AS priorObservationId FROM observations').get()
+        : null;
       const observationIds: number[] = [];
       const mergedIntoExisting: boolean[] = [];
       const insertedObservationIds: number[] = [];
@@ -5235,7 +5287,7 @@ export class SessionStore {
       if (options.committedToolUses?.toolUseIds.length) {
         this.markCommittedToolUses(options.committedToolUses);
       }
-      return { observationIds, mergedIntoExisting, insertedObservationIds, summaryId, createdAtEpoch: timestampEpoch, summaryUpdated };
+      return { ...prior, observationIds, mergedIntoExisting, insertedObservationIds, summaryId, createdAtEpoch: timestampEpoch, summaryUpdated };
     });
 
     // Identity reads and their writes share the writer lock, avoiding a stale
@@ -6103,18 +6155,21 @@ export class SessionStore {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(
-      sessionDbId,
-      prompt.content_session_id,
-      prompt.prompt_number,
-      coerceBindValue(prompt.prompt_text),
-      prompt.created_at,
-      prompt.created_at_epoch,
-      prompt.native_prompt_id ?? null,
-      prompt.native_prompt_hash ?? null
-    );
-
-    const id = Number(result.lastInsertRowid);
+    const id = this.db.transaction(() => {
+      const result = stmt.run(
+        sessionDbId,
+        prompt.content_session_id,
+        prompt.prompt_number,
+        coerceBindValue(prompt.prompt_text),
+        prompt.created_at,
+        prompt.created_at_epoch,
+        prompt.native_prompt_id ?? null,
+        prompt.native_prompt_hash ?? null
+      );
+      const id = Number(result.lastInsertRowid);
+      withdrawLibraryAtBoundary(this.db,sessionDbId,prompt.created_at_epoch,id);
+      return id;
+    }).immediate();
     this.promptCommitted('importUserPrompt', sessionDbId, id);
     return { imported: true, id };
   }

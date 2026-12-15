@@ -167,6 +167,7 @@
 //     with status 'completed' and stay
 //     'completed' even if a live local session later adopts them.
 
+import { withdrawLibraryAtBoundary } from '../work-view/library-prompt-grant.js';
 import { emitContextInvalidation } from '../../shared/context-invalidation.js';
 import { syncReplicaMediaLinks } from '../media/replica.js';
 import type { Database } from 'bun:sqlite';
@@ -181,6 +182,7 @@ import {
 } from './CanonicalContent.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive, type RedactionConfig } from '../../utils/redaction.js';
 import { redactSyncDiagnostic } from './diagnostic-redaction.js';
+import { flushInstalledFeedIndex } from '../work-view/feed-index-projector.js';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 import { redactSharedInboundRow, repairReplayedReviewCard, saveSharedRedactionReceipt } from '../work-view/shared-redaction.mjs';
 import {
@@ -661,6 +663,7 @@ export class SyncApply {
           this.db.run('UPDATE sync_state SET v = ? WHERE k = ?', [JSON.stringify(persisted), RESTORE_CATCH_UP_KEY]);
         }
       }
+      if (changedKinds.has('work_state')) flushInstalledFeedIndex(this.db,this.deviceId);
       result.cursor = lastSeq;
     });
     // IMMEDIATE: take the write lock before the first read. A deferred
@@ -864,6 +867,7 @@ export class SyncApply {
         }
         this.db.prepare('DELETE FROM sync_pull_quarantine WHERE id = ?').run(row.id);
       }
+      if (applied) flushInstalledFeedIndex(this.db,this.deviceId);
       this.db.prepare('INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO NOTHING')
         .run(WORK_STATE_REPLAY_MARKER, String(this.now()));
     });
@@ -1544,11 +1548,12 @@ export class SyncApply {
         createdAt, createdAtEpoch, op.rev, this.now(),
         existing.id
       );
+      withdrawLibraryAtBoundary(this.db,sessionDbId,createdAtEpoch,existing.id);
       return 'applied';
     }
 
     const sessionDbId = this.resolvePromptSession(op, body, createdAtEpoch);
-    this.db.prepare(`
+    const result = this.db.prepare(`
       INSERT INTO user_prompts
         (id, session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch,
          synced_at, origin_device_id, origin_local_id, sync_rev)
@@ -1557,6 +1562,7 @@ export class SyncApply {
       nativeId ?? null, sessionDbId, contentSessionId, promptNumber, promptText, createdAt, createdAtEpoch,
       this.now(), nativeId === undefined ? op.origin_device : null, nativeId === undefined ? op.origin_id : null, op.rev
     );
+    withdrawLibraryAtBoundary(this.db,sessionDbId,createdAtEpoch,Number(result.lastInsertRowid));
 
     return 'applied';
   }
@@ -1683,13 +1689,13 @@ export class SyncApply {
     // is a replica keyed by the origin pair.
     const row = (targetDevice === this.deviceId
       ? this.db.prepare(
-          `SELECT id, CAST(sync_rev AS TEXT) AS sync_rev
+          `SELECT id, created_at_epoch, CAST(sync_rev AS TEXT) AS sync_rev
            FROM user_prompts WHERE origin_device_id IS NULL AND id = ?`
         ).get(targetLocalId)
       : this.db.prepare(
-          `SELECT id, CAST(sync_rev AS TEXT) AS sync_rev
+          `SELECT id, created_at_epoch, CAST(sync_rev AS TEXT) AS sync_rev
            FROM user_prompts WHERE origin_device_id = ? AND origin_local_id = ?`
-        ).get(targetDevice, targetLocalId)) as RowIdRev | undefined;
+        ).get(targetDevice, targetLocalId)) as (RowIdRev & {created_at_epoch:number}) | undefined;
     if (!row) return 'stale'; // row not replicated here (yet) — nothing to repair
     if (compareCanonicalDecimals(op.rev, row.sync_rev) < 0) return 'stale'; // stale mutation
 
@@ -1705,6 +1711,7 @@ export class SyncApply {
     this.db.prepare(
       'UPDATE user_prompts SET session_db_id = ?, sync_rev = ? WHERE id = ?'
     ).run(sessionDbId, op.rev, row.id);
+    withdrawLibraryAtBoundary(this.db,sessionDbId,row.created_at_epoch,row.id);
     return 'applied';
   }
 

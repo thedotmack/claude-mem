@@ -1,18 +1,21 @@
 import type { Database } from 'bun:sqlite';
+export interface ProgressReviewCommit { key: string; revision: string }
+interface SharedLedgerChange { rules: boolean; progressReview?: ProgressReviewCommit }
 export interface StagedSharedFile {
   name: string; value: unknown; updates: Array<{ kind: string; key: string; value?: unknown; deleted?: boolean }>;
-  changed: { rules: boolean } | null; notified: boolean;
+  changed: SharedLedgerChange | null; notified: boolean;
 }
 /** 'pending': the decision is saved and the file is left for the reconciler, with why (busy database, failed rename). */
 export type SharedFileMaterialization = { materialization: 'complete' } | { materialization: 'pending'; reason?: string };
 type StageOptions = {
   resolveKeys?: string[]; resolutionBaseline?: unknown;
+  captureProgressCommit?: boolean;
   /** The hash of the file the value was built from (request-groups.mjs readHashOf): refused when the file changed since. */
   readHash?: string;
 };
 export function isSharedLedgerInputFile(name: string): boolean;
 export class SharedLedgerAdapter {
-  constructor(db: Database, options: { directory: string; deviceId: string; project?: string; notify?: (change?: { rules?: boolean }) => void; onPendingMaterialization?: () => void });
+  constructor(db: Database, options: { directory: string; deviceId: string; project?: string; notify?: (change?: SharedLedgerChange) => void; onPendingMaterialization?: () => void });
   /** Commits the shared records; the returned finish writes the file under the write lock (finishWrite). */
   beforeWrite(name: string, value: unknown, options?: StageOptions): (((options?: { writeFile?: boolean }) => SharedFileMaterialization) & { value?: unknown }) | null;
   /** Never throws: the decision is already saved when it runs. */

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { ArrowUpRightIcon, ExpandIcon, SignpostIcon } from 'lucide-react'
+import { CRITERION_LABELS } from '../../../../shared/delivery-inspection.ts'
 import type { ReviewStackCard, ReviewStackMode } from '../../../../shared/review-stack.ts'
 import { withLocalApiTokenQuery } from '../../../local-api-token-client'
 import { workerMediaSource } from './observation-media/worker-media-source'
@@ -59,16 +60,27 @@ function CardOriginal({ card, onInteraction }: { card: ReviewStackCard; onIntera
   const local = localReviewOriginal(card.localSource)
   const source = local ? withLocalApiTokenQuery(local) : originalHttps(card.source)
   const downloads = local && source !== local
+  const libraryVersion = card.key.startsWith('auto-file:asset_')
   return <>
     {preview.url && !broken && <Button variant="bare" type="button" className="stack-preview" aria-label={interpolate(t('Enlarge {title}'), { title: card.title })} onClick={() => setExpanded(true)}>
       <img src={preview.url} alt={card.title} decoding="async" draggable={false} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
       <ExpandIcon aria-hidden="true" className="stack-expand" />
     </Button>}
     {(preview.failed || broken) && <p className="flex items-center gap-2 text-sm">{t('Preview unavailable.')} <Button size="sm" variant="outline" onClick={() => { setBroken(false); setRetry(value => value + 1) }}>{t('Retry preview')}</Button></p>}
+    {card.findings?.length ? <details className="rounded-md border p-3 text-sm">
+      <summary className="cursor-pointer font-medium">{t('Requirement checks')}</summary>
+      <dl className="mt-3 space-y-3">
+        {card.findings.map((finding,index) => <div key={index}>
+          <dt className="font-medium" dir="auto">{finding.criterion}</dt>
+          <dd className="mt-1"><strong>{t(CRITERION_LABELS[finding.result])}</strong></dd>
+          <dd className="text-muted-foreground" dir="auto">{finding.evidence}</dd>
+        </div>)}
+      </dl>
+    </details> : null}
     {card.excerpt && <blockquote className="stack-excerpt" dir="auto">{card.excerpt}</blockquote>}
-    {!source && card.key.startsWith('auto-file:') && <p className="text-sm text-muted-foreground">{t('The original opens on the computer that created it.')}</p>}
+    {!source && card.key.startsWith('auto-file:') && <p className="text-sm text-muted-foreground">{libraryVersion ? t('The viewing copy opens on the computer that captured it.') : t('The original opens on the computer that created it.')}</p>}
     <div className="flex flex-wrap gap-x-4">
-      {source && <a className="stack-source" href={source} target="_blank" rel="noreferrer">{downloads ? t('Download original') : t('Open original')}<ArrowUpRightIcon size={16} aria-hidden="true" /></a>}
+      {source && <a className="stack-source" href={source} target="_blank" rel="noreferrer">{libraryVersion ? t('Open viewing copy') : downloads ? t('Download original') : t('Open original')}<ArrowUpRightIcon size={16} aria-hidden="true" /></a>}
       {card.requestId && <a className="stack-source" href={`?view=requests&request=${encodeURIComponent(card.requestId)}`}>{t('Open request')}</a>}
     </div>
     {expanded && preview.url && <Dialog open onOpenChange={open => { if (!open) setExpanded(false) }}>
@@ -134,7 +146,7 @@ export function ReviewCard({ card, mode, disabled, onSeen, onGroup, onBrowse, on
     consumed.current = false
     const target = event.target as Element
     const button = !!target.closest('[data-review-seen]')
-    if (!button && target.closest('a,input,textarea,select,button:not(.stack-preview)')) return
+    if (!button && target.closest('a,input,textarea,select,details,button:not(.stack-preview)')) return
     press.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY, startedAt: event.timeStamp, width: event.currentTarget.clientWidth, button }
     onInteraction(true)
     if (button) { target.setPointerCapture(event.pointerId); arm() }

@@ -7,6 +7,14 @@ import type { CloudSync } from '../src/services/sync/CloudSync.js';
 import type { SyncClient } from '../src/services/sync/SyncClient.js';
 import { ViewerSyncService } from '../src/services/sync/ViewerSyncService.js';
 import { WorkViewRoutes } from '../src/services/worker/http/routes/WorkViewRoutes.js';
+import { ViewerRoutes } from '../src/services/worker/http/routes/ViewerRoutes.js';
+import { HookSpoolDrainer } from '../src/services/worker/hook-spool-drain.js';
+import { setIngestContext } from '../src/services/worker/http/shared.js';
+import { libraryWriteSpool, libraryIngestContext } from '../tests/fixtures/unmentioned-library-write.js';
+import { WorkStateRoutes } from '../src/services/worker/http/routes/WorkStateRoutes.js';
+import type { feedWorkerConfig } from '../src/services/work-view/feed-worker-config.js';
+import { LiveFeedOrigin } from '../src/services/work-view/live-feed-origin.js';
+import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { DataRoutes } from '../src/services/worker/http/routes/DataRoutes.js';
 import { PaginationHelper } from '../src/services/worker/PaginationHelper.js';
 import { SSEBroadcaster } from '../src/services/worker/SSEBroadcaster.js';
@@ -16,7 +24,7 @@ import { createGate, SESSION_COOKIE } from '../services/viewer-host/src/gate.js'
 import { signToken } from '../services/viewer-host/src/token.js';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, launchChrome,
-  readViewerTemplateHtml, UNTHROTTLED_TIMER_FLAGS,
+  readViewerTemplateHtml, UNTHROTTLED_TIMER_FLAGS, type DevToolsPage,
 } from '../tests/helpers/chrome-devtools.js';
 
 /**
@@ -58,7 +66,8 @@ export function compileMatrixWorkBrowser(hosted = false): string {
 }
 
 /** The real app CSS produced by the repository build, not hand-written test layout. */
-export const MATRIX_WORK_ASSETS = resolve(import.meta.dir, '../plugin/ui/work-view/assets');
+const workViewBundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || resolve(import.meta.dir, '../plugin/ui/work-view');
+export const MATRIX_WORK_ASSETS = join(workViewBundle, 'assets');
 export function readMatrixWorkStyles(): string {
   const assets = MATRIX_WORK_ASSETS;
   const html = readFileSync(resolve(assets, '../index.html'), 'utf8');
@@ -70,6 +79,7 @@ export function readMatrixWorkStyles(): string {
 
 export interface ViewerDevice {
   dir: string; dbPath: string; deviceId: string; store: SessionStore; cloudSync: CloudSync; client: SyncClient;
+  feedConfig: ReturnType<typeof feedWorkerConfig>; upstreamChanges: EventTarget;
 }
 const SECRET = 'matrix-viewer-secret-at-least-32-characters';
 
@@ -79,6 +89,9 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     deviceId: device.deviceId, enabled: true, notify: () => device.cloudSync.notify(), intervalMs: 60_000 });
   const broadcaster = new SSEBroadcaster();
   const invalidation = new MemoryFeedInvalidation(broadcaster); invalidation.start();
+  const settingsPath = join(device.dir, 'settings.json');
+  const principal = () => ({ deviceId: device.deviceId, readerId: owner, workspaceAccount: owner,
+    excludedProjects: SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_EXCLUDED_PROJECTS });
   let routes!: WorkViewRoutes;
   const sync = new ViewerSyncService({ cloud: () => device.cloudSync, pull: () => device.client,
     hasViewers: () => true, refreshMs: 100, onChange: value => {
@@ -86,6 +99,13 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     } });
   routes = new WorkViewRoutes({ databasePath: device.dbPath, ledgerDir: ledger, reviewPath: join(device.dir, 'reviews.db'),
     settingsPath: join(device.dir, 'settings.json'), setupStatePath: join(device.dir, 'setup.json'),
+    workFeed: {db:device.store.db, principal, settingsPath,
+      notifySeen:() => device.cloudSync.notify(), sharedWritesEnabled:() => true,
+      isUpstreamLive:() => device.feedConfig.feedPushEnabled ? device.client.isRealtimeCaughtUp() : !hosted,
+      onUpstreamLiveChange:listener => {
+        device.upstreamChanges.addEventListener('change',listener);
+        return () => device.upstreamChanges.removeEventListener('change',listener);
+      }},
     humanCopy: null, autoRefresh: null, focusShares: null, hostedIntent: null, homeProject: 'matrix-view', pollIntervalMs: 1000, getLocalDeviceId: () => device.deviceId,
     getSharedStatus: () => shared.status(), getSyncStatus: () => sync.getSnapshot(),
     saveSharedReview: input => shared.saveReview(input), prepareSharedOwnerAction: () => shared.prepareOwnerAction(),
@@ -96,48 +116,63 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     focusSharePublishEveryMs: 0,
   });
   sync.start();
-  const app = express(); app.use(express.json()); routes.setupRoutes(app);
+  const feedReads: Array<{path:string; after?:string}> = [];
+  const feedStreams = new Set<express.Response>();
+  const app = express();
+  app.use(express.json());
+  app.use('/api/work-view/feed', (req,res,next) => {
+    if (req.method === 'GET') feedReads.push({path:req.path,after:req.get('Last-Event-ID')});
+    if (req.path === '/events') {
+      feedStreams.add(res);
+      res.once('close',() => feedStreams.delete(res));
+    }
+    next();
+  });
+  routes.setupRoutes(app);
   // Use the production pagination/data route implementations over this exact replica.
-  const manager = { getSessionStore: () => device.store, getCloudSync: () => device.cloudSync };
-  const sessions = { getActiveSessionCount: () => 0 };
+  const manager = { getSessionStore: () => device.store, getCloudSync: () => device.cloudSync,
+    liveFeed: device.feedConfig.canAuthor ? new LiveFeedOrigin(device.store.db, principal, () => device.cloudSync.notify()) : undefined };
+  if (!hosted) new WorkStateRoutes(manager as ConstructorParameters<typeof WorkStateRoutes>[0],
+    join(device.dir, 'work-state-write-guard.json')).setupRoutes(app);
+  const drainer = new HookSpoolDrainer(libraryWriteSpool(device.dir));
+  if (!hosted) app.post('/api/spool/nudge', (_req, res) => { void drainer.requestDrain(); res.sendStatus(202); });
+  const sessions = { getActiveSessionCount: () => 0, getTotalQueueDepth: () => 0 };
   new DataRoutes(new PaginationHelper(manager as any), manager as any, sessions as any, broadcaster, {} as any, Date.now()).setupRoutes(app);
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.get('/api/sync/status', async (_req, res) => res.json(await sync.statusWithProbe()));
-  app.get('/stream', (_req, res) => {
-    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-    broadcaster.addClient(res);
-    broadcaster.broadcast({ type: 'initial_load', ...device.store.getProjectCatalog() });
-    broadcaster.broadcast({ type: 'processing_status', isProcessing: false, queueDepth: 0 });
-  });
   let workBundle = '', classicBundle = '', workStyles = '';
-  app.get('/', (_req, res) => res.type('html').send('<!doctype html><link rel="stylesheet" href="/matrix-work.css"><div id="root"></div><script src="/matrix-work.js"></script>'));
+  app.get('/matrix-overview', (_req, res) => res.type('html').send('<!doctype html><link rel="stylesheet" href="/matrix-work.css"><div id="root"></div><script src="/matrix-work.js"></script>'));
   app.get('/matrix-work.js', (_req, res) => res.type('js').send(workBundle));
   app.get('/matrix-work.css', (_req, res) => res.type('css').send(workStyles));
   app.get('/viewer', (_req, res) => res.type('html').send(readViewerTemplateHtml()));
   app.get('/viewer-bundle.js', (_req, res) => res.type('js').send(classicBundle));
-  app.use('/work-view/assets', express.static(MATRIX_WORK_ASSETS, { index: false }));
-  app.use(express.static(MATRIX_WORK_ASSETS, { index: false }));
+  // The packaged Feed opens through the same root and static file handlers as an installed worker.
+  new ViewerRoutes(broadcaster, manager as ConstructorParameters<typeof ViewerRoutes>[1],
+    sessions as ConstructorParameters<typeof ViewerRoutes>[2], () => sync.getSnapshot(), '',
+    resolve(workViewBundle, '../..')).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const upstream = `http://127.0.0.1:${(server.address() as any).port}`;
   let gateServer: ReturnType<typeof Bun.serve> | null = null;
   let gateOrigin = upstream;
   if (hosted) {
-    gateServer = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => gate(request) });
+    gateServer = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch: request => gate(request) });
     gateOrigin = `http://127.0.0.1:${gateServer.port}`;
   }
   const gate = createGate({ ownerUserId: owner, secret: SECRET, upstreamOrigin: upstream, publicOrigin: gateOrigin,
-    signInUrl: `${upstream}/not-a-real-sign-in`, posthogFetch: (async () => new Response(null, { status: 204 })) as typeof fetch,
+    signInUrl: `${upstream}/not-a-real-sign-in`, posthogFetch: (async (_input: Parameters<typeof fetch>[0]) => new Response(null, { status: 204 })) as typeof fetch,
     env: {}, fetchImpl: ((input: any, init: any) => {
       const url = new URL(String(input));
       if (url.origin !== upstream) throw new Error('viewer gate escaped its owned upstream');
       return fetch(input, { ...init, redirect: 'error' });
     }) as typeof fetch });
+  let entryUrl = gateOrigin + '/';
   let cookie = '';
   if (hosted) {
     const link = signToken(SECRET, { sub: owner, aud: 'link', exp: Math.floor(Date.now() / 1000) + 120 });
     const granted = await fetch(`${gateOrigin}/auth?t=${encodeURIComponent(link)}`, { redirect: 'manual' });
-    if (granted.status !== 303) throw new Error('Owned hosted viewer did not accept its grant');
+    if (granted.status !== 303 || granted.headers.get('location') !== '/') throw new Error('Owned hosted viewer did not open the Feed');
+    entryUrl = new URL(granted.headers.get('location')!, gateOrigin).href;
     cookie = granted.headers.get('set-cookie')?.split(';')[0] ?? '';
     if (!cookie.startsWith(`${SESSION_COOKIE}=`)) throw new Error('Hosted grant did not issue a session cookie');
     const replay = await fetch(`${gateOrigin}/auth?t=${encodeURIComponent(link)}`, { redirect: 'manual' });
@@ -148,7 +183,12 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body === undefined ? {} : { Origin: gateOrigin, 'Content-Type': 'application/json' }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { device, shared, routes, sync, origin: gateOrigin, upstream, cookie, request,
+  return { device, shared, routes, sync, feedReads, disconnectFeed:() => { for (const res of feedStreams) res.end(); }, origin: gateOrigin, entryUrl, upstream, cookie, request,
+    startLibraryCollector() {
+      if (!device.feedConfig.canAuthor) throw new Error('Only an origin can collect local writes');
+      setIngestContext(libraryIngestContext(device.store, device.cloudSync, principal));
+      drainer.start();
+    },
     snapshot: async () => { const response = await request('/api/work-view'); if (!response.ok) throw new Error(`viewer read ${response.status}`); return response.json(); },
     notify: async () => { await sync.statusWithProbe(); broadcaster.broadcast({ type: 'data_changed', kinds: ['observation', 'work_state'], projects: [] }); },
     malformedGrant: async () => hosted ? fetch(`${gateOrigin}/auth?t=malformed`, { redirect: 'error' }) : null,
@@ -158,7 +198,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
         import {App} from './src/ui/viewer/App'; localStorage.setItem('claude-mem-welcome-dismissed','true');
         createRoot(document.getElementById('root')).render(<App />);`);
     },
-    async close() { invalidation.close(); routes.close(); sync.close(); shared.close(); gateServer?.stop(true); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); },
+    async close() { drainer.stop(); invalidation.close(); routes.close(); sync.close(); shared.close(); gateServer?.stop(true); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); },
   };
 }
 
@@ -166,13 +206,13 @@ export type MatrixViewer = Awaited<ReturnType<typeof openMatrixViewer>>;
 
 /** Three real browser pages follow the same SQLite replicas and production HTTP/SSE routes. */
 export async function runViewerBrowsers(local: MatrixViewer, hosted: MatrixViewer,
-  scenario: (pages: { local: any; hosted: any; classic: any }) => Promise<void>) {
+  scenario: (pages: { local: DevToolsPage; hosted: DevToolsPage; classic: DevToolsPage }) => Promise<void>) {
   if (!chromeExecutablePath) throw new Error('Chrome is required for viewer matrix acceptance');
   local.compileBrowser(); hosted.compileBrowser();
   // A separate owned profile per page keeps the fixture independent from all user tabs.
   const opened: Array<{ chrome: ReturnType<typeof launchChrome>; page: Awaited<ReturnType<typeof connectToPage>> }> = [];
   try {
-    for (const [viewer, suffix] of [[local, '/'], [hosted, '/'], [hosted, '/viewer']] as const) {
+    for (const [viewer, suffix] of [[local, '/matrix-overview'], [hosted, '/matrix-overview'], [hosted, '/viewer']] as const) {
       const url = `${viewer.origin}${suffix}`;
       const browser = launchChrome('about:blank', { remoteDebugging: true, extraFlags: UNTHROTTLED_TIMER_FLAGS });
       const page = await connectToPage(browser, 'about:blank').catch(async error => { await browser.close(); throw error; });
@@ -197,7 +237,7 @@ export async function measureMatrixBrowserPages(origin: string, options: { tabs?
   try {
     if (options.cookie) { const [name, value] = options.cookie.split('='); await control.send('Network.setCookie', { name, value, url: origin, path: '/', httpOnly: true }); }
     for (let i = 0; i < (options.tabs ?? 4); i++) {
-      const pageUrl = new URL(`/?matrixTab=${i}`, origin).href;
+      const pageUrl = new URL(`/matrix-overview?matrixTab=${i}`, origin).href;
       await control.send('Target.createTarget', { url: pageUrl });
       const page = await connectToPage(chrome, pageUrl); pages.push(page);
       await page.send('Performance.enable');

@@ -1,3 +1,4 @@
+import { withdrawLibraryPrompt } from '../../../work-view/library-registration.js';
 
 import express, { Request, Response } from 'express';
 import { z } from 'zod';
@@ -34,6 +35,7 @@ import { listingOffsetCapMessage, capListingPage } from '../../../../shared/list
 import { parseStringListField } from '../../../sync/string-list-field.js';
 import type { DocKind } from '../../../vector/doc-kind.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
+import { eraseLibraryEventReceipts } from '../../../../shared/library-output-receipts.js';
 import { readTranscriptSegment } from '../../transcript-segment.js';
 import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
@@ -560,13 +562,12 @@ export class DataRoutes extends BaseRouteHandler {
     table: 'observations' | 'session_summaries' | 'user_prompts',
     originLocalId: string,
   ): string | null {
-    if (cloudSync?.isConfigured()) {
-      return cloudSync.queueDelete(kind, originLocalId);
-    }
-    store.db.prepare(
-      `DELETE FROM ${table} WHERE id = ? AND origin_device_id IS NULL`
-    ).run(originLocalId);
-    return null;
+    return store.db.transaction(() => {
+      if (kind === 'prompt') withdrawLibraryPrompt(store,originLocalId);
+      if (cloudSync?.isConfigured()) return cloudSync.queueDelete(kind, originLocalId);
+      store.db.prepare(`DELETE FROM ${table} WHERE id = ? AND origin_device_id IS NULL`).run(originLocalId);
+      return null;
+    }).immediate();
   }
 
   /** Production deletion surface: safety check and row delete for a single content row. */
@@ -779,6 +780,10 @@ export class DataRoutes extends BaseRouteHandler {
         }
       }
 
+      const deliverableReferencesRemoved = store.db.prepare(`
+        SELECT COUNT(*) AS n FROM deliverables
+        WHERE content_session_id = ? AND platform_source = ?
+      `).get(contentSessionId, platformSource) as { n: number };
       const deletedCounts = { observations: 0, summaries: 0, prompts: 0, toolUses: 0 };
       // queueDelete's own transaction nests as a savepoint, so a failure
       // part-way rolls back every tombstone and row delete.
@@ -795,10 +800,6 @@ export class DataRoutes extends BaseRouteHandler {
       ).run(sessionRow.id, contentSessionId, platformSource);
       // Count base rows, excluding FTS shadow writes performed by triggers.
       deletedCounts.toolUses = (store.db.query('SELECT changes() AS n').get() as { n: number }).n;
-      const deliverableReferencesRemoved = store.db.prepare(`
-        SELECT COUNT(*) AS n FROM deliverables
-        WHERE content_session_id = ? AND platform_source = ?
-      `).get(contentSessionId, platformSource) as { n: number };
       eraseDeliverableReviews(store, platformSource, contentSessionId);
       store.db.prepare(`
         DELETE FROM deliverables WHERE content_session_id = ? AND platform_source = ?
@@ -812,6 +813,7 @@ export class DataRoutes extends BaseRouteHandler {
       return { deletedCounts, deliverableReferencesRemoved: deliverableReferencesRemoved.n };
     }).immediate();
     if (!deleted) return;
+    eraseLibraryEventReceipts(platformSource, contentSessionId);
     emitContextInvalidation('all', 'delete-session', 'removal');
 
     // Only after the delete committed: open viewer tabs drop the session live.

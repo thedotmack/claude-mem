@@ -5,6 +5,7 @@ import {
   type ReviewStackGroup, type ReviewStackImportCard, type ReviewStackImportResult, type ReviewStackPage,
   type ReviewStackRecordKind, type ReviewStackReview, type ReviewStackSnapshot, type ReviewStackWriteResult,
 } from '../../shared/review-stack.js';
+import { isCompletedReview } from '../../shared/review-stack.js';
 import { canonicalJson, compareCanonicalDecimals } from '../sync/CanonicalContent.js';
 import { SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_VALUE_BYTES } from './shared-records.mjs';
 import {
@@ -25,7 +26,7 @@ export interface ReviewStackRecord {
   valueOmitted?: true;
 }
 export interface ReviewStackUpdate { kind: ReviewStackRecordKind; key: string; value: unknown; expectedHash: string | null }
-type DisclosureOptions = { redactText?: (text: string) => string; automaticCards?: readonly ReviewStackCard[]; automaticSources?: readonly ReviewStackAutomaticSource[] };
+type DisclosureOptions = { reviewerId?:string; redactText?: (text: string) => string; automaticCards?: readonly ReviewStackCard[]; automaticSources?: readonly ReviewStackAutomaticSource[] };
 type ReadOptions = DisclosureOptions & { thumbnailUrl?: (cardId: string, imageHash: string) => string };
 const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const identity = (kind: string, key: string) => kind + '/' + key;
@@ -181,15 +182,18 @@ function changeReview(state: State, id: string, incoming?: ReviewStackReview) {
   if (incoming) state.reviews.set(id, incoming);
   else state.reviews.delete(id);
 }
-function applyAction(state: State, id: string, input: ReviewStackAction, at: number, members: GroupMember[], groupFocusId?: string, replay = false) {
+function applyAction(state: State, id: string, input: ReviewStackAction, at: number, members: GroupMember[], groupFocusId?: string, replay = false, reviewerId?:string) {
   if (input.action !== 'seen-group' && 'cardId' in input && !state.cards.has(input.cardId)) throw missing();
   switch (input.action) {
+    case 'approve':
     case 'seen':
     case 'skip': {
       if (!replay && state.cards.get(input.cardId)?.historical) throw missing();
       const current = state.reviews.get(input.cardId);
-      if ((current?.id ?? null) !== input.expectedReviewId || current?.action === 'seen') throw stale();
-      changeReview(state, input.cardId, { id, cardId: input.cardId, action: input.action, createdAt: at });
+      if (input.action==='approve' && (!reviewerId || !state.cards.get(input.cardId)?.canApprove)) throw missing();
+      if ((current?.id ?? null)!==input.expectedReviewId || current?.action==='approve' ||
+          (current?.action==='seen' && input.action!=='approve')) throw stale();
+      changeReview(state, input.cardId, { id, cardId: input.cardId, action: input.action, createdAt: at, ...(reviewerId && {reviewerId}) });
       break;
     }
     case 'undo': {
@@ -231,7 +235,7 @@ function applyAction(state: State, id: string, input: ReviewStackAction, at: num
         // A projected request can be moved to a different focus after this group was seen. Its
         // durable membership records what was swiped, independent of today's placement.
         if (!card || (card.focusId !== focusId && !(replay && card.requestId && groupFocusId)) ||
-            (old?.id ?? null) !== member.previous || old?.action === 'seen') continue;
+            (old?.id ?? null) !== member.previous || isCompletedReview(old?.action)) continue;
         if (groupFocusId && card.focusId === focusId) label = card.focus;
         displaced.set(card.id, old);
         changeReview(state, card.id, { id: groupReviewId(id, card.id), cardId: card.id, groupId: id, action: 'seen', createdAt: at });
@@ -299,7 +303,7 @@ function readState(index: RecordIndex, options: ReadOptions) {
     if (!complete) continue;
     if ('cardId' in value.input && value.input.cardId) restoreActedCard(value.input.cardId, value.createdAt);
     for (const member of members) restoreActedCard(member.cardId, value.createdAt);
-    try { applyAction(state, id, value.input, value.createdAt, members, value.focusId, true); }
+    try { applyAction(state, id, value.input, value.createdAt, members, value.focusId, true, value.reviewerId); }
     catch (error) {
       // A losing concurrent action is still a receipt. It cannot overwrite the winning decision on replay.
       if (!(error instanceof ReviewStackError)) throw error;
@@ -499,7 +503,7 @@ export function prepareReviewStackWrite(
     const groupCards = [...state.cards.values()].filter(c => !c.historical && c.focusId === scope);
     for (const card of groupCards.sort((a, b) => cmp(a.id, b.id))) {
       const review = state.reviews.get(card.id);
-      if (review?.action !== 'seen') members.push({ cardId: card.id, previous: review?.id ?? null });
+      if (!isCompletedReview(review?.action)) members.push({ cardId: card.id, previous: review?.id ?? null });
     }
     groupFocusId = scope;
     // The anchor is a request precondition. Keep the shared action's original
@@ -507,10 +511,11 @@ export function prepareReviewStackWrite(
     action = { action:'seen-group', focus:action.focus };
   }
   // Check CAS and existence in the same owner transaction in which the adapter commits these records.
-  applyAction(state, mutationId, action, now, members, groupFocusId);
+  const reviewerId=action.action==='approve' ? options.reviewerId : undefined;
+  applyAction(state, mutationId, action, now, members, groupFocusId,false,reviewerId);
   const count = Math.ceil(members.length / GROUP_CHUNK);
   for (let n = 0; n < count; n++) add('stack-group-part', mutationId + ':' + n, members.slice(n * GROUP_CHUNK, (n + 1) * GROUP_CHUNK));
-  add('stack-event', mutationId, { input: action, fingerprint, createdAt: now, order: state.clock + 1, parts: count,
+  add('stack-event', mutationId, { input: action, fingerprint, ...(reviewerId && {reviewerId}), createdAt: now, order: state.clock + 1, parts: count,
     ...(groupFocusId && {focusId:groupFocusId}) } satisfies StoredEvent);
   return { updates, result: { ok: true } };
 }
