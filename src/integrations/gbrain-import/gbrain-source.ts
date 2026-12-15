@@ -34,6 +34,26 @@ export const GBRAIN_INSTALL_URL = 'https://github.com/garrytan/gbrain';
 const NOT_INSTALLED_CODES = new Set(['ENOENT', 'ENOTDIR', 'EACCES']);
 
 /** `gbrain` could not be started. */
+type ListCursor = { updated: string; slug: string };
+
+function cursorOf(row: GbrainListedPage): ListCursor {
+  return { updated: row.updatedAtIso ?? row.updated, slug: row.slug };
+}
+
+/**
+ * The cursor for the next page: the last key before the final row's key, so
+ * rows that tie with the final row in another source are not skipped. A page
+ * whose rows all share one key falls back to that key.
+ */
+export function continueAfter(rows: GbrainListedPage[]): ListCursor {
+  const final = cursorOf(rows[rows.length - 1]!);
+  for (let index = rows.length - 2; index >= 0; index -= 1) {
+    const key = cursorOf(rows[index]!);
+    if (key.updated !== final.updated || key.slug !== final.slug) return key;
+  }
+  return final;
+}
+
 export class GbrainNotInstalledError extends Error {
   constructor(bin: string, code: string) {
     super(`gbrain is not installed or cannot be started (${code}: ${bin}). Install it from ${GBRAIN_INSTALL_URL}, `
@@ -195,8 +215,11 @@ export class GbrainSource {
   }
 
   /**
-   * Every page, oldest update first, paged by keyset (the last row's
-   * `updated_at_iso` and slug) until a short page.
+   * Every page, oldest update first, paged by keyset until a short page.
+   * gbrain's cursor is (update time, slug) with no source, so rows from two
+   * sources can share one key. The next page starts after the last key that
+   * differs from the final row's, so every row tied with the final row is
+   * listed again and none is lost; rows already listed are dropped by pageKey.
    */
   async listAll(filters: GbrainListFilters = {}): Promise<GbrainListedPage[]> {
     const pages: GbrainListedPage[] = [];
@@ -217,7 +240,7 @@ export class GbrainSource {
       if (returned < this.pageSize) break;
       const last = rows[rows.length - 1];
       if (!last) throw new GbrainCommandError('gbrain list returned a full page with no readable row to continue from.');
-      const next = { updated: last.updatedAtIso ?? last.updated, slug: last.slug };
+      const next = continueAfter(rows);
       if (after && next.updated === after.updated && next.slug === after.slug) {
         throw new GbrainCommandError('gbrain list did not move past the last page; stopping instead of listing forever.');
       }

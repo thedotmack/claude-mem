@@ -122,9 +122,12 @@ describe('GbrainSource', () => {
     const all = await new GbrainSource({ bin: 'gbrain', run: gbrain.run, pageSize: 2 }).listAll();
     expect(all.map(row => row.slug)).toEqual(pages.map(row => row.slug));
     const lists = gbrain.calls.filter(call => call.args[0] === 'list').slice(1);
+    // Each next page starts after the second-to-last key, so the final row is listed twice and dropped once.
     expect(lists.map(call => call.args)).toEqual([
       ['list', '--json', '--sort', 'updated_asc', '--limit', '2'],
+      ['list', '--json', '--sort', 'updated_asc', '--limit', '2', '--updated-after', stamp(0), '--updated-after-slug', 'people/p0'],
       ['list', '--json', '--sort', 'updated_asc', '--limit', '2', '--updated-after', stamp(1), '--updated-after-slug', 'people/p1'],
+      ['list', '--json', '--sort', 'updated_asc', '--limit', '2', '--updated-after', stamp(2), '--updated-after-slug', 'people/p2'],
       ['list', '--json', '--sort', 'updated_asc', '--limit', '2', '--updated-after', stamp(3), '--updated-after-slug', 'people/p3'],
     ]);
     expect(gbrain.calls[0].args).toEqual(['list', '--json', '--sort', 'updated_asc', '--limit', '2', '--type', 'person', '--slug-prefix', 'people/']);
@@ -135,7 +138,8 @@ describe('GbrainSource', () => {
     const gbrain = fakeGbrain(Array.from({ length: 4 }, (_, i) => ({ slug: `p${i}`, updated: stamp(i) })));
     const all = await new GbrainSource({ bin: 'gbrain', run: gbrain.run, pageSize: 2 }).listAll();
     expect(all).toHaveLength(4);
-    expect(gbrain.calls).toHaveLength(3);
+    // p0p1, p1p2, p2p3, then p3 alone.
+    expect(gbrain.calls).toHaveLength(4);
   });
 
   it('stops instead of listing forever when gbrain does not move past the cursor', async () => {
@@ -151,6 +155,27 @@ describe('GbrainSource', () => {
     };
     await expect(new GbrainSource({ bin: 'gbrain', run: cycling, pageSize: 2 }).listAll()).rejects.toThrow('already listed');
     expect(n).toBe(2);
+  });
+
+  it('lists a page from a second source that ties with the last row of a full page', async () => {
+    // gbrain's cursor is (update time, slug) with no source: a row after the cursor key is excluded even from another source.
+    const rows = [
+      { slug: 'a', source_id: 'default', updated_at_iso: stamp(1) },
+      { slug: 'shared', source_id: 'default', updated_at_iso: stamp(2) },
+      { slug: 'shared', source_id: 'work', updated_at_iso: stamp(2) },
+      { slug: 'z', source_id: 'default', updated_at_iso: stamp(3) },
+    ];
+    const run = async (request: GbrainRunRequest): Promise<GbrainRunResult> => {
+      const args = request.args;
+      const at = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+      const after = at('--updated-after');
+      const afterSlug = at('--updated-after-slug') ?? '';
+      return ok(rows
+        .filter(row => !after || row.updated_at_iso > after || (row.updated_at_iso === after && row.slug > afterSlug))
+        .slice(0, Number(at('--limit'))));
+    };
+    const all = await new GbrainSource({ bin: 'gbrain', run, pageSize: 2 }).listAll();
+    expect(all.map(row => `${row.sourceId}:${row.slug}`)).toEqual(['default:a', 'default:shared', 'work:shared', 'default:z']);
   });
 
   it('pages at most 100 rows, the cap gbrain applies to a remote brain', () => {
