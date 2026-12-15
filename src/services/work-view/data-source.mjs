@@ -254,6 +254,16 @@ export class WorkStateSource {
     }
   }
 
+  /** An accepted filesystem event can change a progress file in place without
+   * changing the directory identity. Invalidate both the ledger and its
+   * derived projection; resetting just the activity age would reuse the same
+   * signature. Do not rescan the work-state aggregate or add an idle probe. */
+  invalidateLedger() {
+    this.ledgerSignature = null;
+    this.activitySignature = null;
+    this.activityCheckedAt = null;
+  }
+
   snapshot() {
     return {
       ...this.cachedState, generatedAt: new Date().toISOString(),

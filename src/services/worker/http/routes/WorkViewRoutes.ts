@@ -745,7 +745,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       }
     });
     if (this.focusSharePublisher && ledgerDir && options.backgroundFocusShares !== false) {
-      this.focusShareLedgerWatch = new SharedLedgerFileWatch(ledgerDir, () => this.focusSharePublisher?.wake(),
+      this.focusShareLedgerWatch = new SharedLedgerFileWatch(ledgerDir, () => {
+        // The read worker has its own cache; a native file wake can represent
+        // an in-place progress edit invisible to the directory signature.
+        this.sourceReader.invalidateLedger();
+        this.focusSharePublisher?.wake();
+      },
         name => isSharedLedgerInputFile(name) || name === WORK_STATE_LABELS_FILE);
       this.focusShareLedgerWatch.refresh();
     }

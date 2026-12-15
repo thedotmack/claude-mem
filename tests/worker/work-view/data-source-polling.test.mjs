@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
@@ -239,4 +239,27 @@ test('revisions summed past the integer range do not fail the read', () => {
   const snapshot = source.read();
   expect(snapshot.source.error).toBeNull();
   expect(snapshot.source.connected).toBe(true);
+});
+
+test('a ledger invalidation refreshes in-place progress edits and then reuses quiet reads', () => {
+  const groupId = 'g_123456789abc';
+  writeFileSync(join(directory, 'request-groups.json'), JSON.stringify({
+    version: 1, groups: { [groupId]: { title: 'Test work' } }, conversations: {}, ignored: {},
+  }));
+  const progressDir = join(directory, 'progress');
+  mkdirSync(progressDir);
+  const path = join(progressDir, groupId + '.json');
+  const write = percent => writeFileSync(path, JSON.stringify({ groupId, state: 'in-progress', percent }));
+  write(10);
+  const initial = source.read(POLL).agentView.revision;
+  expect(source.ledger.progress[groupId].percent).toBe(10);
+  const signature = source.ledgerSignature;
+  const directoryBefore = statSync(progressDir, { bigint: true });
+  write(20);
+  expect(statSync(progressDir, { bigint: true }).mtimeNs).toBe(directoryBefore.mtimeNs);
+  source.invalidateLedger();
+  expect(source.read(POLL).agentView.revision).toBe(initial + 1);
+  expect(source.ledger.progress[groupId].percent).toBe(20);
+  expect(source.ledgerSignature).toBe(signature);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 1);
 });

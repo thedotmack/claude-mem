@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
-import { boundedDurationMs, WORK_VIEW_READ_PURPOSES, type WorkViewReadDiagnostic, type WorkViewReadPurpose, type WorkViewReaderDiagnostics, type WorkViewReadRequest, type WorkViewReadResponse, type WorkViewReadResult, type WorkViewRulesReadResult } from './WorkViewReadProtocol.js';
+import { boundedDurationMs, WORK_VIEW_READ_PURPOSES, type WorkViewReadDiagnostic, type WorkViewReadPurpose, type WorkViewReaderDiagnostics, type WorkViewReadRequest, type WorkViewReaderMessage, type WorkViewReadResponse, type WorkViewReadResult, type WorkViewRulesReadResult } from './WorkViewReadProtocol.js';
 
 /**
  * A read with no reply by this deadline is a hung work-view reader (#5374).
@@ -21,7 +21,7 @@ export const WORK_VIEW_READ_TERMINATE_TIMEOUT_MS = 2_000;
 type Pending = { resolve(value: WorkViewReadResult): void; reject(error: Error): void; enqueuedAtNs: bigint; startedAtNs: bigint | null; purpose: WorkViewReadPurpose; pendingAtEnqueue: number; timer: ReturnType<typeof setTimeout> };
 
 interface WorkViewReadWorkerHandle {
-  postMessage(message: WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean }): void;
+  postMessage(message: WorkViewReaderMessage): void;
   on(event: 'message', listener: (response: WorkViewReadResponse) => void): void;
   on(event: 'error', listener: (error: Error) => void): void;
   on(event: 'exit', listener: (code: number) => void): void;
@@ -84,6 +84,13 @@ export class WorkViewReadWorkerClient {
     const worker = this.worker;
     if (!worker || this.closed) return; // A new reader has no cached activity.
     try { worker.postMessage({ kind: 'invalidate-activity', workState }); }
+    catch (error) { this.failWorker(worker, error instanceof Error ? error : new Error(String(error))); }
+  }
+
+  invalidateLedger(): void {
+    const worker = this.worker;
+    if (!worker || this.closed) return;
+    try { worker.postMessage({ kind: 'invalidate-ledger' }); }
     catch (error) { this.failWorker(worker, error instanceof Error ? error : new Error(String(error))); }
   }
 

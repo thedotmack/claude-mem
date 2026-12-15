@@ -111,6 +111,7 @@ if (workerData.kind === 'shared-work-sync') {
   const source = new WorkStateSource(workerData);
   parentPort.on('message', (request: WorkViewReaderMessage) => {
     if (request.kind === 'invalidate-activity') { source.invalidateActivity(request.workState); return; }
+    if (request.kind === 'invalidate-ledger') { source.invalidateLedger(); return; }
     const startedAtNs = process.hrtime.bigint();
     parentPort!.postMessage({ id: request.id, started: true } satisfies WorkViewReadStarted);
     const timing = () => ({ readMs: boundedDurationMs(Number(process.hrtime.bigint() - startedAtNs) / 1e6) });

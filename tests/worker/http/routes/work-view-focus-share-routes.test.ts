@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdtempSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
@@ -324,3 +324,64 @@ it('publishes external local review changes without requiring another memory wri
     expect(states.length).toBe(settled);
   } finally { clearTimeout(timeout!); background.close(); external.close(); }
 }, 5000);
+
+it('refreshes the real read worker on a watched in-place progress edit with no database commit', async () => {
+  const ledgerDir = join(directory, 'ledger');
+  const progressDir = join(ledgerDir, 'progress');
+  mkdirSync(progressDir, { recursive: true });
+  const groupId = 'g_123456789abc';
+  writeFileSync(join(ledgerDir, 'request-groups.json'), JSON.stringify({
+    version: 1, groups: { [groupId]: { title: 'Test work' } }, conversations: {}, ignored: {},
+  }));
+  const progressPath = join(progressDir, groupId + '.json');
+  writeFileSync(progressPath, JSON.stringify({ groupId, state: 'in-progress', percent: 10 }));
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  const revisions: number[] = [];
+  let baseline: number | undefined;
+  let first!: () => void, second!: () => void;
+  const initial = new Promise<void>(resolve => { first = resolve; });
+  const changed = new Promise<void>(resolve => { second = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath: join(directory, 'source.db'), reviewPath: join(directory, 'ledger-review.db'),
+    settingsPath: join(directory, 'settings.json'), setupStatePath: join(directory, 'setup-state.json'),
+    rulesFilePath: join(directory, 'MY-RULES.md'), claudeInstructionsPath: join(directory, 'CLAUDE.md'),
+    ledgerDir, humanCopy: null,
+    focusShares: { ...fakeShares, publish: async (_id: string, page: any) => {
+      const revision = Number(page.area.name);
+      revisions.push(revision);
+      if (revisions.length === 1) first();
+      if (baseline !== undefined && revision > baseline) second();
+      return { entry, sent: true };
+    } },
+  });
+  // The real worker reads the ledger; map its derived revision into a page to
+  // isolate the notification/IPC/cache path from unrelated request grouping.
+  (background as any).snapshot = async () => {
+    const read = await (background as any).sourceReader.read(0, '', 'shared-focus');
+    return { ...fixture, source: read.agentView.source, focusAreas: [{
+      focusAreaId: 'area-1', name: String(read.agentRevision), goal: null, status: 'kept',
+      priorityRank: null, ownerRank: null, source: 'owner-goals', mergedInto: null, evidence: null,
+      decidedBy: 'owner', savedAt: null,
+    }] };
+  };
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timeout = setTimeout(() => reject(new Error('Progress edit did not refresh reader: ' + revisions.join(','))), 6500);
+  });
+  try {
+    await Promise.race([initial, deadline]);
+    await Bun.sleep(1_200);
+    baseline = revisions.at(-1)!;
+    const dirBefore = statSync(progressDir, { bigint: true });
+    writeFileSync(progressPath, JSON.stringify({ groupId, state: 'in-progress', percent: 20 }));
+    const dirAfter = statSync(progressDir, { bigint: true });
+    expect(dirAfter.mtimeNs).toBe(dirBefore.mtimeNs);
+    expect(dirAfter.ctimeNs).toBe(dirBefore.ctimeNs);
+    await Promise.race([changed, deadline]);
+    expect(background.getClientCount()).toBe(0);
+    await Bun.sleep(1200);
+    const settled = revisions.length;
+    await Bun.sleep(1200);
+    expect(revisions.length).toBe(settled);
+  } finally { clearTimeout(timeout!); background.close(); }
+}, 10000);

@@ -40,7 +40,7 @@ export interface WorkViewReadRequest {
   localDeviceId: string;
   kind?: 'view' | 'rules';
 }
-export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean };
+export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean } | { kind: 'invalidate-ledger' };
 
 export interface WorkViewRulesReadResult {
   rules: import('./my-rules.mjs').SavedRule[];
