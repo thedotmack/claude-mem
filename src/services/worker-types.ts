@@ -306,6 +306,11 @@ export interface ActiveSession {
   cumulativeCacheReadTokens?: number;
   /** SessionEnd requested one Telegram wrap-up after the latest summary lands. */
   telegramWrapupRequestedAt?: number | null;
+  /**
+   * The prompt number a SessionEnd arrived on while work was still pending, so
+   * completion waited for that work (#6892). A later prompt makes it stale.
+   */
+  sessionEndDeferredAtPromptNumber?: number | null;
   /** One-shot grace timer for a SessionEnd wrap-up request. */
   telegramWrapupTimer?: ReturnType<typeof setTimeout> | null;
 }
