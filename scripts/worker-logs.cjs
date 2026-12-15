@@ -14,9 +14,9 @@ function fileIdentity(fd) {
   return { ino, dev, size: Number(size) };
 }
 
-function todaysLogPath() {
+function todaysLogName() {
   const stamp = new Date().toISOString().slice(0, 10);
-  return path.join(resolveDataDir(), 'logs', `claude-mem-${stamp}.log`);
+  return `claude-mem-${stamp}.log`;
 }
 
 // A single log entry can exceed the heap. Find the byte boundary in reverse
@@ -50,7 +50,8 @@ async function writeRange(fd, offset, end) {
   return offset;
 }
 
-const logPath = todaysLogPath();
+const directory = path.join(resolveDataDir(), 'logs');
+const logPath = path.join(directory, todaysLogName());
 
 async function main() {
   const fd = openSync(logPath, 'r');
@@ -63,8 +64,28 @@ async function main() {
   } finally { closeSync(fd); }
 
   if (!process.argv.includes('--follow')) return;
+  let followedPath = logPath;
   let reading = false;
   let pending = false;
+
+  async function drainFile(target) {
+    let fd;
+    try { fd = openSync(target, 'r'); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    try {
+      // Stat the opened descriptor: rotation may happen after the notification.
+      const current = fileIdentity(fd);
+      if (target !== followedPath || current.ino !== followedIdentity.ino
+          || current.dev !== followedIdentity.dev || current.size < offset) offset = 0;
+      followedPath = target;
+      followedIdentity = current;
+      offset = await writeRange(fd, offset, current.size);
+      // Writing can wait on stdout; read what was appended meanwhile before switching files.
+      for (let size = fileIdentity(fd).size; size > offset; size = fileIdentity(fd).size) {
+        offset = await writeRange(fd, offset, size);
+      }
+    } finally { closeSync(fd); }
+  }
 
   async function drain() {
     if (reading) return;
@@ -72,16 +93,10 @@ async function main() {
     try {
       while (pending) {
         pending = false;
-        let appended;
-        try { appended = openSync(logPath, 'r'); }
-        catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-        try {
-          // Stat the opened descriptor: rotation may happen after the notification.
-          const current = fileIdentity(appended);
-          if (current.ino !== followedIdentity.ino || current.dev !== followedIdentity.dev || current.size < offset) offset = 0;
-          followedIdentity = current;
-          offset = await writeRange(appended, offset, current.size);
-        } finally { closeSync(appended); }
+        // Finish the old file first if notifications arrived together at midnight.
+        await drainFile(followedPath);
+        const today = path.join(directory, todaysLogName());
+        if (today !== followedPath) await drainFile(today);
       }
     } finally { reading = false; }
   }
@@ -97,7 +112,7 @@ async function main() {
     if (failed) return;
     failed = true;
     pending = false;
-    console.error(`Cannot follow worker log ${logPath}: ${error.message}`);
+    console.error(`Cannot follow worker log ${followedPath}: ${error.message}`);
     process.exitCode = 1;
     for (const scope of subscriptions.keys()) drop(scope);
   }
@@ -106,14 +121,15 @@ async function main() {
     pending = true;
     drain().catch(fail);
   }
-  const directory = path.dirname(logPath);
-  const name = path.basename(logPath);
   const directoryName = path.basename(directory);
   const recursiveParent = process.platform === 'win32' || process.platform === 'darwin';
-  const relativeLog = path.join(directoryName, name);
   function matches(filename, target) {
     return !filename || (process.platform === 'win32'
       ? filename.toLowerCase() === target.toLowerCase() : filename === target);
+  }
+  function matchesLog(filename, prefix = '') {
+    const current = path.basename(followedPath);
+    return matches(filename, path.join(prefix, current)) || matches(filename, path.join(prefix, todaysLogName()));
   }
   function identity(target) {
     try {
@@ -168,17 +184,17 @@ async function main() {
       // delete-pending (EPERM). On macOS a rearmed child FSEvents watch
       // can miss the first file creation while it activates. The native
       // recursive watch on the stable data directory avoids both gaps.
-      // Filter nested events to the selected log, not the whole data tree.
+      // Keep listening for today's file even while the previous day is open.
       ensure('parent', path.dirname(directory), (_event, filename) =>
-        matches(filename, directoryName) || (recursiveParent && matches(filename, relativeLog)),
+        matches(filename, directoryName) || (recursiveParent && matchesLog(filename, directoryName)),
       recursiveParent);
-      if (!recursiveParent) ensure('directory', directory, (event, filename) => matches(filename, name)
+      if (!recursiveParent) ensure('directory', directory, (event, filename) => matchesLog(filename)
         || (event === 'rename' && matches(filename, directoryName)));
       // Node uses FSEvents for macOS directories and kqueue for files.
       // The former can become active asynchronously: a direct file watch
       // bridges the startup gap and is rearmed when the file rotates.
       // https://nodejs.org/api/fs.html#availability
-      if (process.platform === 'darwin') ensure('file', logPath, () => true);
+      if (process.platform === 'darwin') ensure('file', path.join(directory, todaysLogName()), () => true);
       // Register before catching up, including when a directory is recreated.
       scheduleDrain();
     } catch (error) { fail(error); }
