@@ -37,7 +37,8 @@ import { parseFile, formatFoldedView, unfoldSymbol, formatAvailableSymbols } fro
 import { treeSitterCliUnavailableMessage } from '../services/smart-file-read/tree-sitter-bin-path.js';
 import { resolveWithinWorkspace } from '../services/smart-file-read/workspace-path.js';
 import { readFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '../services/sync/CanonicalContent.js';
 import { REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT } from '../shared/review-stack.js';
 import { existsSync } from 'node:fs';
 import { marketplaceDirectoryCandidates } from '../shared/known-marketplace-location.js';
@@ -82,6 +83,21 @@ import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
 import { buildWorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
+
+/**
+ * Stable Idempotency-Key for one import_review_cards call: a name-based (v5)
+ * UUID derived from the canonical card payload. Identical cards retry with the
+ * same key, so the worker's stored receipt answers instead of re-importing;
+ * different cards get a different key. A random UUID here made every retry a
+ * fresh import, contradicting the tool's documented stable-key contract.
+ */
+export function reviewCardsIdempotencyKey(cards: unknown[]): string {
+  const digest = createHash('sha256').update(canonicalJson(cards)).digest();
+  digest[6] = (digest[6] & 0x0f) | 0x50; // version 5 (name-based)
+  digest[8] = (digest[8] & 0x3f) | 0x80; // RFC 4122 variant
+  const hex = digest.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 /**
  * The checkout of the running tool call, resolved once per directory. Over stdio that is
@@ -937,7 +953,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler: (args: { cards: unknown[] }) => selectRuntime() === 'server'
       ? mcpTextResult('Use your hosted Claude-Mem MCP connection to add cards to the account’s Review Stack.', true)
-      : callWorker('/api/work-view/review-stack/import', { body: { cards: args.cards }, idempotencyKey: randomUUID() }),
+      : callWorker('/api/work-view/review-stack/import', { body: { cards: args.cards }, idempotencyKey: reviewCardsIdempotencyKey(args.cards) }),
   },
   WORK_STATE_WRITE_FORMS.false,
   {

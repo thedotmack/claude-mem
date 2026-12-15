@@ -19,14 +19,14 @@ type ListedTool = { name: string; description?: string; inputSchema: { propertie
 /** tools/list and a work_state round trip from the real stdio server, against a stub worker. */
 async function withServer(
   runtime: 'worker' | 'server',
-  run: (client: Client, workerRequests: Array<{ path: string; body: any; query: any }>, cwd: string) => Promise<void>,
+  run: (client: Client, workerRequests: Array<{ path: string; body: any; query: any; headers: Record<string, string | string[] | undefined> }>, cwd: string) => Promise<void>,
   autostart = false,
   extraEnv: Record<string, string> = {},
 ): Promise<void> {
-  const workerRequests: Array<{ path: string; body: any; query: any }> = [];
+  const workerRequests: Array<{ path: string; body: any; query: any; headers: Record<string, string | string[] | undefined> }> = [];
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => { workerRequests.push({ path: req.path, body: req.body, query: req.query }); next(); });
+  app.use((req, _res, next) => { workerRequests.push({ path: req.path, body: req.body, query: req.query, headers: req.headers }); next(); });
   app.get('/api/search', (req, res) => {
     const result = {observations: [], sessions: [], prompts: [], totalResults: 0,
       deep: {status: 'ok', complete: true, count: 1, hasMore: false},
@@ -91,6 +91,25 @@ async function withServer(
     rmSync(dataDir, { recursive: true, force: true });
   }
 }
+
+describe('import_review_cards idempotency', () => {
+  const card = { key: 'asset-1', focus: 'proj', title: 'Card title', what: 'What it is', context: 'Where it lives' };
+
+  it('derives a stable Idempotency-Key from the cards so retries do not re-import', async () => {
+    await withServer('worker', async (client, workerRequests) => {
+      await client.callTool({ name: 'import_review_cards', arguments: { cards: [card] } });
+      await client.callTool({ name: 'import_review_cards', arguments: { cards: [card] } });
+      await client.callTool({ name: 'import_review_cards', arguments: { cards: [{ ...card, title: 'Different title' }] } });
+
+      const imports = workerRequests.filter(r => r.path === '/api/work-view/review-stack/import');
+      expect(imports).toHaveLength(3);
+      const keyOf = (i: number) => imports[i].headers['idempotency-key'];
+      expect(keyOf(0)).toBeTruthy();
+      expect(keyOf(1)).toBe(keyOf(0));
+      expect(keyOf(2)).not.toBe(keyOf(0));
+    });
+  }, 30_000);
+});
 
 describe('MCP tool inputSchema declarations', () => {
   let tools: Map<string, ListedTool>;

@@ -104,7 +104,11 @@ export function parseAction(value: unknown): ReviewStackAction {
   return result.data;
 }
 export function assertMutationId(id: string) {
-  if (!uuidPattern.test(id)) throw new ReviewStackError(400, 'Use a fresh UUID in Idempotency-Key.');
+  // Any UUID version: name-based (v5) keys derived from the payload are how
+  // clients make a retry replay the stored receipt instead of re-importing.
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[0-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)) {
+    throw new ReviewStackError(400, 'Use a UUID in Idempotency-Key.');
+  }
 }
 const storedAction = actionBody.or(z.strictObject({ action: z.literal('follow-up'), cardId: asset, body: redactedCopy() }));
 const event = z.strictObject({ input: storedAction, fingerprint: digest, createdAt: time, order: safeInt.min(1),
