@@ -17,8 +17,14 @@ export function externalWorkCommitSignalPath(databasePath: string): string {
  */
 export function signalExternalWorkCommit(db: Database): void {
   if (db.inTransaction || !db.filename || db.filename === ':memory:') return;
+  signalExternalWorkCommitPath(db.filename);
+}
+
+/** For an already committed writer that has closed its SQLite connection. */
+export function signalExternalWorkCommitPath(databasePath: string): void {
+  if (!databasePath || databasePath === ':memory:') return;
   try {
-    writeTextFileAtomic(externalWorkCommitSignalPath(db.filename), randomUUID(), { mode: 0o600 });
+    writeTextFileAtomic(externalWorkCommitSignalPath(databasePath), randomUUID(), { mode: 0o600 });
   } catch (error) {
     logger.warn('WORKER', 'Could not signal a committed external work write', {}, error instanceof Error ? error : undefined);
   }
