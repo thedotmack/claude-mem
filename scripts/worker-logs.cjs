@@ -80,6 +80,10 @@ async function main() {
       followedPath = target;
       followedIdentity = current;
       offset = await writeRange(fd, offset, current.size);
+      // Writing can wait on stdout; read what was appended meanwhile before switching files.
+      for (let size = fileIdentity(fd).size; size > offset; size = fileIdentity(fd).size) {
+        offset = await writeRange(fd, offset, size);
+      }
     } finally { closeSync(fd); }
   }
 

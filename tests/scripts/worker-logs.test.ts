@@ -203,4 +203,53 @@ describe('worker-logs', () => {
       await closed;
     }
   }, 20000);
+
+  // Writing to stdout can wait on a slow reader (a pager, grep). Lines appended
+  // to yesterday's log during that wait still belong before today's first line.
+  it('keeps the previous day\'s last lines that arrive while stdout is blocked', async () => {
+    const directory = join(home, '.claude-mem', 'logs');
+    const previous = join(directory, 'claude-mem-2030-01-01.log');
+    const next = join(directory, 'claude-mem-2030-01-02.log');
+    const midnight = join(home, 'midnight');
+    const clock = join(home, 'clock.cjs');
+    writeFileSync(previous, 'initial\n');
+    writeFileSync(clock, `
+      const { existsSync } = require('node:fs');
+      const NativeDate = Date;
+      global.Date = class extends NativeDate {
+        constructor(...args) {
+          super(...(args.length ? args : [existsSync(${JSON.stringify(midnight)})
+            ? '2030-01-02T00:00:01Z' : '2030-01-01T23:59:59Z']));
+        }
+      };
+    `);
+    const child = spawn('node', ['--require', clock, SCRIPT, '--follow'], {
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: '', HOME: home, USERPROFILE: home },
+    });
+    const closed = once(child, 'close');
+    const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    let output = '';
+    try {
+      // Leave stdout unread so the pipe fills and the follower waits mid-write.
+      await sleep(800);
+      // About 2 MB, far beyond any pipe buffer.
+      appendFileSync(previous, ('x'.repeat(99) + '\n').repeat(20000));
+      await sleep(800);
+      appendFileSync(previous, 'LAST-FROM-YESTERDAY\n');
+      await sleep(300);
+      writeFileSync(midnight, '');
+      writeFileSync(next, 'first from today\n');
+      await sleep(800);
+      child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
+      expect(await waitFor(() => output.includes('first from today\n'), 10000)).toBe(true);
+      appendFileSync(next, 'another from today\n');
+      expect(await waitFor(() => output.includes('another from today\n'), 5000)).toBe(true);
+      const last = output.indexOf('LAST-FROM-YESTERDAY\n');
+      expect(last).toBeGreaterThan(-1);
+      expect(last).toBeLessThan(output.indexOf('first from today\n'));
+    } finally {
+      child.kill();
+      await closed;
+    }
+  }, 30000);
 });
