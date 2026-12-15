@@ -1,4 +1,5 @@
 import * as p from '@clack/prompts';
+import { reconcileReviewShortcuts } from '../install/year-review.js';
 import { styleText } from 'node:util';
 import { existsSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { homedir } from 'os';
@@ -491,6 +492,7 @@ export async function runUninstallCommand(): Promise<void> {
 
   // Shell rc files and the Windows user Path are left alone; the hint names the line to remove.
   const launcherRemovalOutcome: { result: LauncherRemovalResult | null } = { result: null };
+  reconcileReviewShortcuts([], p.log.warn, { uninstall: true });
   await p.tasks([
     {
       title: 'Removing marketplace directory',

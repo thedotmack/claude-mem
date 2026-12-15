@@ -2,6 +2,18 @@
 import { storyOf } from './story.mjs';
 export const kinds = ['discovery', 'change', 'feature', 'decision', 'bugfix', 'refactor'];
 const emptyCounts = () => Object.fromEntries(kinds.map((k) => [k, 0]));
+// Session labels describe capture, not a model, an account or time spent.
+// Unknown sources may be private names. Do not pass them through to HTML.
+const tools = new Map(Object.entries({
+  claude: 'Claude Code', 'claude-code': 'Claude Code', codex: 'Codex', 'codex-cli': 'Codex',
+  'grok-build': 'Grok Build', 'grok-bot': 'Grok Bot', cursor: 'Cursor', devin: 'Devin',
+  opencode: 'OpenCode', qoder: 'Qoder', gemini: 'Gemini CLI', 'gemini-cli': 'Gemini CLI',
+  'copilot-cli': 'Copilot CLI', 'copilot-vscode': 'Copilot in VS Code',
+  windsurf: 'Windsurf', openclaw: 'OpenClaw', pi: 'Pi', hermes: 'Hermes', kimi: 'Kimi',
+  'antigravity-cli': 'Antigravity CLI', kiro: 'Kiro', zcode: 'ZCode', mcode: 'MiniMax Code',
+  qwen: 'Qwen Code', omp: 'Oh My Pi', 'pi-mono': 'Pi', transcript: 'Codex',
+  'muse-code': 'Muse Code', atomcode: 'AtomCode', dsh: 'DeepSeek Harness', aider: 'Aider',
+}));
 const dayIndex = (t) => {
   const d = new Date(t);
   return (Date.UTC(2026, d.getMonth(), d.getDate()) - Date.UTC(2026, 0, 1)) / 86400000;
@@ -60,7 +72,7 @@ export class Summary {
     if (memory_agent || prompt_agent) this.tagged++;
     let session = this.sessions.get(sid);
     if (!session) {
-      session = { counts: emptyCounts(), turns: new Set(), n: 0 };
+      session = { counts: emptyCounts(), turns: new Set(), n: 0, tool: tools.get(record.source) };
       this.sessions.set(sid, session);
     }
     session.counts[kind]++;
@@ -100,7 +112,14 @@ export class Summary {
       if (!peak || peak.count < count) peak = { date, count };
     }
     const largest = [];
+    const byTool = new Map();
     for (const item of this.sessions.values()) {
+      if (item.tool) {
+        const count = byTool.get(item.tool) ?? { name: item.tool, sessions: 0, memories: 0 };
+        count.sessions++;
+        count.memories += item.n;
+        byTool.set(item.tool, count);
+      }
       sessionLeads[leader(item.counts)]++;
       turns += item.turns.size;
       largest.push(item.n);
@@ -122,6 +141,7 @@ export class Summary {
       total: this.total,
       active: days.length,
       sessions: this.sessions.size,
+      tools: [...byTool.values()].sort((a, b) => b.sessions - a.sessions || a.name.localeCompare(b.name, 'en')),
       turns,
       tagged: this.tagged,
       memoryTags: this.memoryTags,

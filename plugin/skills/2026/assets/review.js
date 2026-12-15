@@ -66,7 +66,36 @@
     dialog = el('details'),
     notes = el('notes');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  let cloud = cloudJourney(data.cloud, data.sample);
+  let dismissed = false;
+
+  // Keep the tool comparison local. The card projection below deliberately
+  // receives no tool labels, account status or usage by application.
+  function toolLine(view) {
+    const [first, second] = view.tools;
+    if (!second) return null;
+    if (first.sessions === second.sessions) {
+      const known = view.tools.reduce((sum, tool) => sum + tool.sessions, 0);
+      const line = plural(known, 'labeled session') + ' across ' + plural(view.tools.length, 'tool');
+      return { film: line, detail: line + '.' };
+    }
+    const count = n(first.sessions) + ' of ' + plural(view.sessions, 'session');
+    return { film: first.name + ' · ' + count, detail: count + ' came from <strong>' + first.name + '</strong>.' };
+  }
+
+  function toolBreakdown() {
+    if (!v.tools.length) return '';
+    let sessions = v.sessions, memories = v.total;
+    const line = (label, count, saved) => [label, plural(count, 'session') + ' · ' + plural(saved, 'memory', 'memories')];
+    const list = v.tools.map((tool) => {
+      sessions -= tool.sessions;
+      memories -= tool.memories;
+      return line(tool.name, tool.sessions, tool.memories);
+    });
+    if (sessions) list.push(line('Other or unknown', sessions, memories));
+    return `<details id="tool-mix"><summary>Your AI tools</summary>
+      <p>Each session counts once under its saved tool label. Older sessions can carry a default label. These counts measure recorded sessions. Tool names stay off your cards.</p>
+      ${rows(list)}</details>`;
+  }
 
   function comparison() {
     const { weekdays, weekends, from, to } = v.story.weekend;
@@ -123,7 +152,8 @@
       ${action('counts', 'See what counted', 'secondary')}`;
       return;
     }
-    film = makeFilm(project(v), el('mark'), el('word'));
+    const discovery = toolLine(v);
+    film = makeFilm(project(v), el('mark'), el('word'), discovery?.film);
     deck.append(...film.cards);
     const summary =
       plural(v.total, 'memory', 'memories') +
@@ -133,15 +163,15 @@
       plural(v.sessions, 'session');
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
-    <p class="score">${plural(v.total, 'memory', 'memories')} · ${plural(v.active, 'active day')}<span> · ${plural(v.sessions, 'session')}</span></p>
-    <p class="identity"><strong>${v.story.label}.</strong> ${v.story.proof}</p>
+    <p class="score">${plural(v.total, 'memory', 'memories')} · ${plural(v.active, 'active day')}${discovery ? '' : '<span> · ' + plural(v.sessions, 'session') + '</span>'}</p>
+    <p class="identity">${discovery?.detail ?? '<strong>' + v.story.label + '.</strong> ' + v.story.proof}</p>
     <div class="actions"><div id="featured"></div>${action('export', 'More cards', 'quiet')}${action('replay', 'Replay', 'quiet')}</div>
     <p id="share-note" role="status"></p>
-    ${cloud}`;
+    ${dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools)}`;
     imageActions(film.cards[0], 'identity-portrait', el('featured'), el('share-note'), true);
     el('film').setAttribute(
       'aria-label',
-      `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${cardDescription()}`,
+      `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${discovery ? discovery.film + '. ' : ''}${cardDescription()}`,
     );
   }
 
@@ -229,7 +259,7 @@
 
   stage.addEventListener('click', (event) => {
     if (event.target.closest('[data-cloud="decline"]')) {
-      cloud = '';
+      dismissed = true;
       el('story').querySelector('.carry').remove();
       el('featured').firstElementChild?.focus({ preventScroll: true });
       return;
@@ -287,7 +317,8 @@
   <div aria-live="polite">${sum}</div>${periods}
   ${
     v.total
-      ? `<details><summary>Your memory mix</summary>${categoryList()}</details>
+      ? `${toolBreakdown()}
+  <details><summary>Your memory mix</summary>${categoryList()}</details>
   <details><summary>First and last memories</summary><div id="moments"></div></details>
   <details><summary>Daily counts</summary>${daysList()}</details>`
       : ''

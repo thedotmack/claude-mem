@@ -1,7 +1,16 @@
 -- Metric definition cmem-2026/1. A retained local observation is one row.
 -- No prompt, title, project, file path, agent identifier, or body is returned.
 -- GROUP BY prevents a repeated or imported prompt from multiplying observations.
-WITH prompt_keys AS (
+WITH launch(cmd) AS (
+  VALUES ('npx claude-mem@latest 2026'), ('npx claude-mem 2026'), ('claude-mem 2026')
+), flags(suffix) AS (
+  VALUES (''), (' --no-open'), (' --with-titles'), (' --no-open --with-titles'), (' --with-titles --no-open')
+), recap_turn(cmd) AS (
+  SELECT cmd || suffix FROM launch CROSS JOIN flags
+  UNION ALL VALUES ('/2026'), ('/claude-mem:2026'), ('/2026 --with-titles'), ('/claude-mem:2026 --with-titles'),
+    ('$2026'), ('$claude-mem:2026'), ('$2026 --with-titles'), ('$claude-mem:2026 --with-titles'),
+    ('/skill:2026'), ('/skill:2026 --with-titles')
+), prompt_keys AS (
   SELECT p.session_db_id, p.prompt_number, count(*) AS versions, min(p.id) AS prompt_id,
          max(CASE WHEN typeof(p.created_at_epoch) = 'integer' THEN
            CASE WHEN p.created_at_epoch < 1000000000000 THEN p.created_at_epoch * 1000
@@ -65,8 +74,9 @@ WITH prompt_keys AS (
     -- inside SQLite. Never return its text, or exclude later work in that session.
     WHEN EXISTS (
       SELECT 1 FROM user_prompts p WHERE p.id = admissible.prompt_id
-        AND trim(p.prompt_text, ' '||char(9)||char(10)||char(13)) IN
-          ('/2026', '/claude-mem:2026', '/2026 --with-titles', '/claude-mem:2026 --with-titles')
+        AND (trim(p.prompt_text, ' '||char(9)||char(10)||char(13)) IN (SELECT cmd FROM recap_turn)
+          OR trim(p.prompt_text) GLOB '[[]$2026](*/2026/SKILL.md)'
+          OR trim(p.prompt_text) GLOB '[[]$claude-mem:2026](*/2026/SKILL.md)')
     ) THEN 'recap'
     ELSE 'included' END AS bucket
   FROM admissible
@@ -74,6 +84,8 @@ WITH prompt_keys AS (
 SELECT id, ms, bucket,
   CASE WHEN bucket = 'included' THEN temporary END AS temporary,
   CASE WHEN bucket = 'included' THEN sid END AS sid,
+  CASE WHEN bucket = 'included' AND length(platform_source) <= 40
+       THEN lower(trim(platform_source)) END AS source,
   CASE WHEN bucket = 'included' THEN prompt_number END AS turn,
   CASE WHEN bucket = 'included' THEN type END AS kind,
   CASE WHEN bucket = 'included' THEN memory_agent END AS memory_agent,

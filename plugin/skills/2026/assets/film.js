@@ -80,7 +80,7 @@ function glint(g, x, y, w, a = 1) {
   g.fill();
   g.restore();
 }
-function makeFilm(s, logo, word) {
+function makeFilm(s, logo, word, toolLine = '') {
   const art = foil(s, logo);
   const card = (type, vertical = false) => layoutCard(s, type, art, logo, word, vertical);
   const cards = ['identity', 'run', 'year'].map((type) => card(type));
@@ -350,7 +350,7 @@ function makeFilm(s, logo, word) {
       text(n === '1' ? 'memory' : 'memories', w / 2, y + (P ? 183 : 193) - slide * h * 0.22, P ? 105 : 96, 710, night);
       alpha(after, () =>
         text(
-          s.sessions === 1 ? 'in one session' : 'across ' + nfmt(s.sessions) + ' sessions',
+          toolLine || (s.sessions === 1 ? 'in one session' : 'across ' + nfmt(s.sessions) + ' sessions'),
           w / 2,
           y + (P ? 272 : 273) + 32 * (1 - after) - slide * h * 0.22,
           P ? 60 : 52,

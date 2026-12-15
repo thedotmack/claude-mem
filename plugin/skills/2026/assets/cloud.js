@@ -1,7 +1,7 @@
 'use strict';
 // The recap never sends data or checks an account. A deliberate click opens
 // one fixed, referrer-free URL. The signed-in page resolves current access.
-function cloudJourney(view, sample) {
+function cloudJourney(view, sample, tools) {
   const line = Object.hasOwn(JOURNEYS, view) ? JOURNEYS[view] : null;
   if (!line) return '';
   const [icon, heading, cta, note] = line;
@@ -15,6 +15,10 @@ function cloudJourney(view, sample) {
     check: svg('M9 19H6a4.7 4.7 0 0 1-.4-9.4A6.8 6.8 0 0 1 19 10a4.3 4.3 0 0 1-.6 9H15M8 13l3 3 5-5'),
   };
   const synced = view === 'synced';
+  const apps = tools.length > 2 ? `your ${tools.length} tools` : tools.map((t) => t.name).join(' and ');
+  const context = !apps || synced || view === 'check' ? '' : view === 'connect'
+    ? `Connect once to sync new memories from ${apps}.`
+    : `Keep new memories from ${apps} in sync across computers.`;
   const link = sample ? '<span class="terms">Preview only</span>'
     : `<a class="action ${synced ? 'quiet' : 'primary'}" href="${plan.replaceAll('&', '&amp;')}" target="_blank"
         rel="noopener noreferrer" referrerpolicy="no-referrer" data-cloud="handoff" data-action="cloud">${cta} <span aria-hidden="true">↗</span></a>`;
@@ -23,6 +27,7 @@ function cloudJourney(view, sample) {
     ${view === 'offer' || view === 'options'
       ? '<button type="button" data-cloud="decline" class="dismiss" aria-label="Dismiss Cloud Sync">×</button>' : ''}
     <h2 id="offer-title">${heading}</h2>
+    ${context ? `<p class="sync-context">${context}</p>` : ''}
     <div class="actions">${link}</div>
     ${note ? `<small class="terms">${note}</small>` : ''}
   </section>`;

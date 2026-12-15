@@ -45,10 +45,10 @@ function add(db, i, latest = false) {
   const { lastInsertRowid } = db
     .prepare(
       `INSERT INTO sdk_sessions
-    (content_session_id,memory_session_id,project,cwd,started_at,started_at_epoch,status)
-    VALUES (?,?,'CANARY-project','/projects/CANARY-directory',?,?,'active')`,
+    (content_session_id,memory_session_id,project,cwd,started_at,started_at_epoch,status,platform_source)
+    VALUES (?,?,'CANARY-project','/projects/CANARY-directory',?,?,'active',?)`,
     )
-    .run(sid, mid, stamp, at);
+    .run(sid, mid, stamp, at, i % 5 < 3 ? 'codex' : 'grok-build');
   db.prepare(
     `INSERT INTO user_prompts
     (session_db_id,content_session_id,prompt_number,prompt_text,created_at,created_at_epoch)

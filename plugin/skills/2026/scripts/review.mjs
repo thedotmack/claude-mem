@@ -86,6 +86,32 @@ function tempRoot(path) {
   return root.replaceAll('\\', '/') + '/';
 }
 
+// macOS SQLite may refuse a read-only connection to a checkpointed WAL
+// database once the worker closes and removes its sidecars. Only retry a
+// completely quiescent file. No checkpoint, worker start or database copy.
+function closedFileStamp(path) {
+  for (const suffix of ['-wal', '-shm', '-journal']) {
+    if (fs.lstatSync(path + suffix, { throwIfNoEntry: false })) throw Error('Active journal');
+  }
+  const st = fs.statSync(path, { bigint: true });
+  return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join('/');
+}
+
+function startRead(path) {
+  const db = new Database(path, { readonly: true, create: false, strict: true });
+  try {
+    db.exec(
+      'PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1500; BEGIN',
+    );
+    // A deferred BEGIN alone does not establish a snapshot.
+    db.query('SELECT 1 FROM sqlite_master LIMIT 1').get();
+    return db;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+}
+
 // All times are measured in this device's calendar. endExclusive is a ceiling on event
 // timestamps, not a time-travel copy of data that may have been deleted or backfilled.
 export function readYear(databasePath, endExclusive = Date.now(), { titles = false, cloud = 'none' } = {}) {
@@ -106,14 +132,18 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
   }
   if (!stat.isFile() || !stat.size)
     throw new ReviewError('No readable Claude-Mem database found. Check your active profile.');
-  let db;
+  let db, closedPath, stamp;
   try {
     // The worker's writes finish in milliseconds. Waiting up to 1.5 s rides out a checkpoint; past that, say so
     // instead of looking stuck.
-    db = new Database(databasePath, { readonly: true, create: false, strict: true });
-    db.exec(
-      'PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=1500; BEGIN',
-    );
+    try {
+      db = startRead(databasePath);
+    } catch (e) {
+      if (e.code !== 'SQLITE_CANTOPEN') throw e;
+      closedPath = fs.realpathSync(databasePath);
+      stamp = closedFileStamp(closedPath);
+      db = startRead(pathToFileURL(closedPath).href + '?immutable=1');
+    }
     for (const [table, list] of Object.entries(required)) {
       const tableDef = db.query('SELECT type FROM sqlite_master WHERE name=?').get(table);
       const found = new Set(
@@ -149,6 +179,10 @@ export function readYear(databasePath, endExclusive = Date.now(), { titles = fal
       // An old receipt with missing settings means reconnect, even on a fresh local setup.
       next = next === 'check' ? 'synced' : 'connect';
     }
+    // The fallback bypasses SQLite's locking. Discard the entire snapshot
+    // if the file moved or changed, or a writer opened it during the read.
+    if (closedPath && (fs.realpathSync(databasePath) !== closedPath || closedFileStamp(closedPath) !== stamp))
+      throw Error('Database changed');
     return {
       version: 'cmem-2026/1',
       year: YEAR,

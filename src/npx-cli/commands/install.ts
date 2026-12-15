@@ -6,6 +6,7 @@ import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { applyConfiguredSkillSelection, readDisabledSkills, skillSelectionFailureMessage } from '../../shared/skill-selection.js';
+import { hasEnabledCodexPlugin, reconcileReviewShortcuts } from '../install/year-review.js';
 import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
 import { readProjectAttribution, replaceOwnedFiles } from '../../shared/owned-file-install.js';
@@ -4071,6 +4072,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // (which captures failures that happen AFTER bufferConsole returns), not a
   // stale local count.
   const hasFailures = summary.failedIDEs.length > 0;
+  const installedAgents = selectedIDEs.filter(id => !summary.failedIDEs.includes(id));
+  // Refresh only the shortcut on legacy upgrades, never install hooks for
+  // an agent the user did not select.
+  if (options.update && !options.ide && !selectedIDEs.includes('codex-cli') && hasEnabledCodexPlugin()) {
+    installedAgents.push('codex-cli');
+  }
+  const reviewShortcuts = selectedRuntime === 'worker' ? reconcileReviewShortcuts(installedAgents, log.warn) : [];
   const installStatus = options.update
     ? hasFailures ? 'Update Partial' : 'Update Complete'
     : hasFailures ? 'Installation Partial' : 'Installation Complete';
@@ -4103,6 +4111,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Plugin dir:  ${styleText('cyan', marketplaceDir)}`,
     `Agents:      ${styleText('cyan', selectedIDEs.join(', '))}`,
   ];
+  if (reviewShortcuts.length) {
+    const shortcut = reviewShortcuts.includes('codex-cli') ? '$2026 in Codex' : '2026 in your skills menu';
+    summaryLines.push(`Year in Review: ${shortcut} or npx claude-mem@latest 2026`);
+  }
   summaryLines.push(`Account:     ${styleText('cyan', browserAccountStatus ?? accountStatus)}`);
   summaryLines.push(`Cloud sync:  ${styleText('cyan', cloudSyncConfigured ? 'ON' : 'OFF (local)')}`);
   if (autoMemoryStatus === 'disabled') {

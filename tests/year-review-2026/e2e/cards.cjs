@@ -14,9 +14,13 @@ async function instruments(context) {
     // Openerless links can initialize a fresh window twice in Chromium.
     if (window.drawn instanceof Set) return;
     window.drawn = new Set();
+    window.cardLabels = new Set();
     const { fillText } = CanvasRenderingContext2D.prototype;
     CanvasRenderingContext2D.prototype.fillText = function (...args) {
       window.drawn.add(String(args[0]));
+      // The private film can name tools. Neither the deck nor any rendered
+      // export may use them, including canvases drawn before DOM insertion.
+      if (this.canvas.id !== 'film') window.cardLabels.add(String(args[0]));
       return fillText.apply(this, args);
     };
     window.copies = [];
@@ -129,9 +133,10 @@ async function exportsFor(page, dest, save = false) {
   await page.locator('#details').waitFor({ state: 'hidden' });
   assert.equal(new Set(Object.values(files)).size, 6);
   assert.equal(featured, files['Claude-Mem-2026-identity-portrait.png']);
-  const labels = await page.evaluate(() => [...window.drawn].join('\n'));
-  assert.doesNotMatch(labels, forbidden);
-  assert.doesNotMatch(labels, /Cloud Sync|30 days free|trial|account details/i);
+  assert.doesNotMatch(await page.evaluate(() => [...window.drawn].join('\n')), forbidden);
+  const labels = await page.evaluate(() => [...window.cardLabels].join('\n'));
+  assert.match(labels, /memories/);
+  assert.doesNotMatch(labels, /Cloud Sync|30 days free|trial|account details|Codex|Grok Build/i);
   return files;
 }
 
@@ -240,6 +245,8 @@ async function filmLabels(context, dir) {
       return text;
     });
     assert(labels[0] && labels.slice(1).some(Boolean));
+    assert.match(labels[0], /Codex · 144 of 240 sessions/);
+    assert(labels.slice(1).some((frame) => frame.includes('Codex · 144 of 240 sessions')));
     assert.doesNotMatch(labels.join('\n'), forbidden);
     return labels;
   };
@@ -289,6 +296,12 @@ async function run(dir) {
         assert.match(text, /Try Cloud Sync free for 30 days/);
         assert.match(text, /Already on a trial/);
         await page.click('#info');
+        await page.locator('#tool-mix summary').click();
+        assert.deepEqual(await page.locator('#tool-mix .pair').allTextContents(), [
+          'Codex144 sessions · 144 memories',
+          'Grok Build96 sessions · 96 memories',
+        ]);
+        await page.locator('#tool-mix summary').click();
         await page.locator('summary').filter({ hasText: 'First and last memories' }).click();
         const detail = await page.locator('#moments').innerText();
         if (name === 'titles') {
@@ -302,6 +315,9 @@ async function run(dir) {
         assert.doesNotMatch(await page.locator('body').innerText(), forbidden);
       }
       assert.doesNotMatch(text, /another computer|Trial in Review|phone|Laptop.*Desktop/i);
+      assert.match(text, /144 of 240 sessions came from Codex\./);
+      if (['free', 'titles', 'trial'].includes(name)) assert.match(text, /Codex and Grok Build/);
+      else assert.equal(await page.locator('.sync-context').count(), 0);
       assert.equal(await page.locator('.carry a').count(), 1);
       if (name === 'connected') assert.match(text, /This computer has synced a memory/);
       if (name === 'trial') assert.match(text, /Connect this computer/);

@@ -32,6 +32,26 @@ const build = (setup, stop = now, opts = {}) => {
   expect(hash(file)).toEqual(before);
   return result;
 };
+test('an open WAL includes recent commits and a cleanly closed WAL still opens without a worker', () => {
+  const dir = join(home(), 'calendar #1 %'),
+    db = schema(dir),
+    file = pathOf(dir);
+  try {
+    db.exec('PRAGMA journal_mode=WAL');
+    writer(db)({ platform: 'codex' });
+    expect(fs.statSync(file + '-wal').size).toBeGreaterThan(0);
+    expect(readYear(file, now).views.standard.total).toBe(1);
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } finally {
+    db.close();
+  }
+  // SQLite may leave empty sidecars open until GC finalizes the test writer.
+  const cold = join(dir, 'offline.db');
+  fs.copyFileSync(file, cold);
+  const before = hash(cold);
+  expect(readYear(cold, now).views.standard.total).toBe(1);
+  expect(hash(cold)).toBe(before);
+});
 test('empty history stays empty, with no nickname, no streak and no implied annual savings', () => {
   const x = build(() => {});
   expect(x.views.standard).toMatchObject({ total: 0, active: 0, style: null, peak: null, streak: null, moments: [] });
@@ -210,6 +230,53 @@ test('approval metadata is optional on older databases with complete origin and 
     db.exec('DROP TABLE workspace_prompt_sources; ALTER TABLE user_prompts DROP COLUMN workspace_sync_account');
   });
   expect(x.views.standard.total).toBe(1);
+});
+
+test('one session can produce many memories without changing which tool has the most sessions', () => {
+  const { views } = build((add) => {
+    for (let turn = 1; turn <= 8; turn++) add({ sid: 1, turn, platform: 'cursor' });
+    add({ platform: ' CoDeX ' });
+    add({ platform: 'codex-cli', agent: 'agent' });
+    add({ platform: 'grok-build', cwd: '/tmp/old' });
+    add({ platform: 'grok-bot', cwd: '/tmp/old', promptAgent: 'agent' });
+    for (const platform of ['__proto__', 'private-codex-project', '<script>do-not-leak</script>', '', null]) add({ platform });
+    add({ platform: 'qoder', origin: 'external' });
+    add({ platform: 'devin', metadata: '{"importSource":{"kind":"history"}}' });
+  });
+  const codex = { name: 'Codex', sessions: 2, memories: 2 };
+  const cursor = { name: 'Cursor', sessions: 1, memories: 8 };
+  const grok = { name: 'Grok Build', sessions: 1, memories: 1 };
+  expect(views.standard.sessions).toBe(8);
+  expect(views.standard.tools).toEqual([codex, cursor]);
+  expect(views.untagged.tools).toEqual([{ ...codex, sessions: 1, memories: 1 }, cursor]);
+  expect(views.all.tools).toEqual([codex, cursor, { ...grok, name: 'Grok Bot' }, grok]);
+  expect(views.untaggedAll.tools).toEqual([{ ...codex, sessions: 1, memories: 1 }, cursor, grok]);
+  expect(JSON.stringify(views)).not.toMatch(/private-codex|do-not-leak|__proto__|Qoder|Devin/);
+});
+
+test('eligible activity from six tools shares one recap with no platform gate', () => {
+  const { views } = build((add) => {
+    for (const platform of ['claude', 'codex', 'cursor', 'grok-build', 'devin', 'opencode'])
+      for (let i = 0; i < 40; i++) add({ platform });
+  });
+  expect(views.standard.total).toBe(240);
+  expect(views.standard.tools.map(t => t.name)).toEqual(['Claude Code', 'Codex', 'Cursor', 'Devin', 'Grok Build', 'OpenCode']);
+  expect(views.standard.tools.every(t => t.sessions === 40 && t.memories === 40)).toBe(true);
+});
+
+test('explicit skill mentions and terminal commands cannot add to the next recap', () => {
+  const x = build((add) => {
+    for (const prompt of ['$2026', '$claude-mem:2026', '$2026 --with-titles', '$claude-mem:2026 --with-titles',
+      '/skill:2026', '/skill:2026 --with-titles',
+      'npx claude-mem@latest 2026', 'npx claude-mem 2026', 'claude-mem 2026',
+      'npx claude-mem@latest 2026 --no-open', 'claude-mem 2026 --with-titles --no-open',
+      '[$2026](/private/tools/2026/SKILL.md)', '[$claude-mem:2026](/plugin/skills/2026/SKILL.md)'])
+      add({ platform: 'codex', prompt });
+    add({ platform: 'codex', prompt: 'Budget for $2026 items' });
+    add({ platform: 'codex', prompt: 'Document npx claude-mem@latest 2026' });
+  });
+  expect(x.scope.recap).toBe(13);
+  expect(x.views.standard.tools).toEqual([{ name: 'Codex', sessions: 2, memories: 2 }]);
 });
 
 test('the main-thread sentinel and empty tags do not hide actual local activity', () => {

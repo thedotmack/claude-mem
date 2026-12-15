@@ -32,6 +32,18 @@
   margin: 9px 0;
   font-size: clamp(22px, 2vw, 30px);
 }
+.carry .sync-context {
+  margin: 0;
+  max-width: 35em;
+  color: var(--ice);
+  font-size: clamp(14px, 1.1vw, 16px);
+  line-height: 1.4;
+}
+#tool-mix .pair {
+  align-items: baseline;
+  gap: 0.6em;
+  flex-wrap: wrap;
+}
 .terms {
   display: block;
   color: var(--ice);
