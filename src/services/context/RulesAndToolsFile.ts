@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'fs';
 import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
+import { withGstackTypes } from './context-modes.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -31,9 +32,10 @@ export function rulesAndToolsDisplayPath(filePath: string = rulesAndToolsFilePat
  * fetch (fetchByIdSupported false) and its own search tools.
  */
 export function renderRulesAndToolsFile(fetchByIdSupported: boolean): string {
-  // One file for every project: it describes the worker's global mode. A render
-  // in another mode carries its own legend line (modeLegendLine).
-  const mode = ModeManager.getInstance().getGlobalMode();
+  // One file for every project and every render (startup, briefings, preview):
+  // the worker's global mode as startup memory reads it. A render in another
+  // mode carries its own legend line (modeLegendLine).
+  const mode = fileMode();
   const fetchLine = fetchByIdSupported
     ? 'Fetch details: get_observations([IDs]) | Search: mem-search skill'
     : 'Fetch details: observation_search by title (short refs are display-only)';
@@ -59,6 +61,10 @@ export function renderRulesAndToolsFile(fetchByIdSupported: boolean): string {
   ].join('\n');
 }
 
+function fileMode(): ModeConfig {
+  return withGstackTypes(ModeManager.getInstance().getGlobalMode());
+}
+
 function typeLegend(mode: ModeConfig): string {
   return `🎯session ${mode.observation_types.map(t => `${t.emoji}${t.id}`).join(' ')}`;
 }
@@ -70,8 +76,9 @@ function typeLegend(mode: ModeConfig): string {
 export function modeLegendLine(): string | null {
   const modes = ModeManager.getInstance();
   const mode = modes.getActiveMode();
-  const global = modes.getGlobalMode();
-  if (mode === global || typeLegend(mode) === typeLegend(global)) return null;
+  const file = fileMode();
+  // The global mode itself, widened or not, is what the file describes.
+  if (mode.id === file.id || typeLegend(mode) === typeLegend(file)) return null;
   return `This project's mode: ${mode.name} (${mode.id}). Legend: ${typeLegend(mode)}`;
 }
 

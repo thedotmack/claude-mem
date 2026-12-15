@@ -41,13 +41,23 @@ describe('Rules + Tools file', () => {
       const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');
       expect(text).toContain('Mode: ');
       expect(text).toContain('(code)');
-      expect(text).not.toContain('shipped');
-      // A render in the global mode itself adds no line.
+      // A render in the global mode itself adds no line and leaves the file as it is,
+      // as do briefings and previews that never name a mode.
       modes.useModeSnapshot(global);
       expect(renderHeader({}, false)).toEqual([rulesAndToolsPointerLine(), '']);
+      expect(readFileSync(rulesAndToolsFilePath(), 'utf-8')).toBe(text);
     } finally {
       modes.loadMode('code');
     }
+  });
+
+  it('describes the global mode with the GStack types, whichever render wrote it', () => {
+    const modes = ModeManager.getInstance();
+    modes.loadMode('code');
+    renderHeader({}, false);
+    const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+    expect(text).toContain('shipped');
+    expect(text).toContain('(code)');
   });
 
   it('writes the file the line points to: how to read the timeline, then the rules and tools', () => {

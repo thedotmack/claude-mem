@@ -109,7 +109,8 @@ import { parseProjectList } from '../../../../shared/project-list.js';
 import type { ModeConfig } from '../../../domain/types.js';
 import type { ContextConfig } from '../../../context/types.js';
 import { readProjectModeId } from '../../../../utils/project-mode-file.js';
-import { GSTACK_MODE_ID, isGstackModeId } from '../../../../shared/gstack-detection.js';
+import { withGstackTypes } from '../../../context/context-modes.js';
+export { withTypesOf } from '../../../context/context-modes.js';
 import { isValidModeId } from '../../../domain/mode-validation.js';
 import { branchHeadBody, parseBranchHead, type BranchHead } from '../../../../utils/git-head.js';
 import { CONVERSATION_OBSERVATION_TYPE_IDS } from '../../../../shared/conversation-observation-types.js';
@@ -262,37 +263,14 @@ function contextModeOptions(projectModeId: string | undefined): {
 } {
   const modes = ModeManager.getInstance();
   const global = modes.getActiveMode();
-  // The same test ingest uses before it switches a session to GStack.
-  const globalMode = isGstackModeId(modes.getActiveModeId())
-    ? global
-    // The render takes its icons and legend from the mode it is given, so it
-    // gets the global mode with the GStack types added, never the bare global.
-    : withTypesOf(global, modes.resolveMode(GSTACK_MODE_ID));
+  // The render takes its icons and legend from the mode it is given, so it
+  // gets the global mode with the GStack types added, never the bare global.
+  const globalMode = withGstackTypes(global);
   const mode = projectModeId ? modes.resolveMode(projectModeId) : globalMode;
   // A project whose mode is the global one reads the same widened mode.
   const renderMode = mode.id === global.id ? globalMode : mode;
   if (renderMode === global) return { globalMode, config: loadContextConfig() };
   return { mode: renderMode, globalMode, config: loadContextConfig(renderMode) };
-}
-
-/**
- * `base` with the types and concepts of `extra` it lacks, under base's own id.
- * Each list's guidance comes along, so the mode still validates as one whole.
- */
-export function withTypesOf(base: ModeConfig, extra: ModeConfig): ModeConfig {
-  const add = <T extends { id: string }>(own: T[], more: T[]) =>
-    [...own, ...more.filter(item => !own.some(mine => mine.id === item.id))];
-  const join = (own: string, more: string) => (more && !own.includes(more) ? `${own}\n\n${more}` : own);
-  return {
-    ...base,
-    observation_types: add(base.observation_types, extra.observation_types),
-    observation_concepts: add(base.observation_concepts, extra.observation_concepts),
-    prompts: {
-      ...base.prompts,
-      type_guidance: join(base.prompts.type_guidance, extra.prompts.type_guidance),
-      concept_guidance: join(base.prompts.concept_guidance, extra.prompts.concept_guidance),
-    },
-  };
 }
 
 export class SearchRoutes extends BaseRouteHandler {
