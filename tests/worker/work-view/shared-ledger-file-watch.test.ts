@@ -194,6 +194,59 @@ test('direct file subscriptions re-arm after replacement and close with the dire
   expect(subscriptions.size).toBe(0);
 });
 
+test('a direct rename keeps recovery owed when reopening the existing file is refused', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-direct-retry-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  const name = 'source.db-wal';
+  const file = join(directory, name);
+  writeFileSync(file, 'before');
+  const nativeWatch = fs.watch;
+  let notify!: (event: string, filename: string) => void;
+  let refuse = false;
+  const spy = spyOn(fs, 'watch').mockImplementation(((path: Parameters<typeof nativeWatch>[0], ...args: unknown[]) => {
+    if (path === file) {
+      if (refuse) {
+        refuse = false;
+        throw Object.assign(new Error('simulated watch refusal after rename'), { code: 'ENOSPC' });
+      }
+      notify = args.at(-1) as typeof notify;
+    }
+    return Reflect.apply(nativeWatch, fs, [path, ...args]);
+  }) as typeof nativeWatch);
+  disposals.push(() => spy.mockRestore());
+  let wakes = 0;
+  const watcher = new SharedLedgerFileWatch(directory, () => { wakes++; },
+    filename => filename === name, false, [name]);
+  disposals.push(() => watcher.close());
+  watcher.refresh();
+  const state = watcher as unknown as {
+    subscriptions: Map<string, { watcher: FSWatcher }>;
+    recoveryTimers: Map<string, unknown>;
+  };
+  const key = 'file:' + name;
+  const original = state.subscriptions.get(key)!.watcher;
+  // Deliver the native rename callback without a concurrent directory event
+  // masking the recovery loss. The replacement already exists.
+  refuse = true;
+  notify('rename', name);
+  expect(state.subscriptions.has(key)).toBe(false);
+  expect(state.recoveryTimers.has(key)).toBe(true);
+  const deadline = Date.now() + 2500;
+  while (!state.subscriptions.has(key) && Date.now() < deadline) await Bun.sleep(20);
+  expect(state.subscriptions.get(key)?.watcher).toBeDefined();
+  expect(state.subscriptions.get(key)?.watcher).not.toBe(original);
+  expect(state.recoveryTimers.has(key)).toBe(false);
+  const baseline = wakes;
+  await Bun.sleep(750);
+  expect(wakes).toBe(baseline);
+  writeFileSync(file, 'after recovery');
+  const changed = Date.now() + 3000;
+  while (wakes === baseline && Date.now() < changed) await Bun.sleep(20);
+  expect(wakes).toBeGreaterThan(baseline);
+}, 8000);
+
 test('a parent directory metadata change does not wake unchanged ledger inputs', () => {
   const root = mkdtempSync(join(tmpdir(), 'ledger-parent-watch-'));
   disposals.push(() => removeTempDir(root));

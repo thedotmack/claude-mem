@@ -119,11 +119,16 @@ export class SharedLedgerFileWatch {
             this.refreshDirectFiles();
           }
         } else if (name && !this.acceptsFile(`progress/${name}`)) return;
-        this.recovering.delete(scope);
-        this.recoveryDelays.delete(scope);
-        const pendingRecovery = this.recoveryTimers.get(scope);
-        if (pendingRecovery) clearTimeout(pendingRecovery);
-        this.recoveryTimers.delete(scope);
+        // A rename can retire this handle and fail to subscribe to its
+        // replacement. The old handle's event is not proof of recovery.
+        // Keep the replacement retry owed until a subscription is live.
+        if (this.subscriptions.has(scope)) {
+          this.recovering.delete(scope);
+          this.recoveryDelays.delete(scope);
+          const pendingRecovery = this.recoveryTimers.get(scope);
+          if (pendingRecovery) clearTimeout(pendingRecovery);
+          this.recoveryTimers.delete(scope);
+        }
         this.wake();
       });
       this.subscriptions.set(scope, { watcher, identity });
