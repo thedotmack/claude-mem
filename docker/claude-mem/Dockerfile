@@ -22,7 +22,13 @@ RUN apt-get update \
 
 ARG BUN_VERSION=1.3.12
 ENV BUN_INSTALL="/usr/local/bun"
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
+# Pin the installer script itself by SHA-256 (re-pin when bun.sh ships a new
+# one): the release is already pinned by BUN_VERSION, but piping an
+# unchecksummed script into bash would execute whatever the CDN serves today.
+RUN curl -fsSL https://bun.sh/install -o /tmp/bun-install.sh \
+ && echo "04882bf41679d49d9af108657a1e5515bf04fdf2940d12c0d0b1e5d79dc53be8  /tmp/bun-install.sh" | sha256sum -c - \
+ && bash /tmp/bun-install.sh "bun-v${BUN_VERSION}" \
+ && rm -f /tmp/bun-install.sh \
  && chmod -R a+rX /usr/local/bun
 ENV PATH="/usr/local/bun/bin:${PATH}"
 
