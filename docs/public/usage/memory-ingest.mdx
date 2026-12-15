@@ -63,7 +63,7 @@ npx claude-mem memory ingest --all
 
 | Flag | Effect |
 |------|--------|
-| *(none)* | Source = the memory dir of the repo you run the command in. |
+| *(none)* | Use the repo's memory directory. If you set `CLAUDE_CODE_PROJECT_DIR_NAME`, ingest reads `projects/<name>/memory/` under the Claude Code config directory instead. |
 | `--source <dir>` | Ingest from an explicit `memory/` directory. It must be inside Claude Code's projects directory (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`); anything else, including a symlink that leads outside it, is refused. |
 | `--all` | Sweep every `~/.claude/projects/*/memory/` directory. |
 | `--dry-run` | Zero-spend parse + count only. No worker, no DB writes. Run this first. |
