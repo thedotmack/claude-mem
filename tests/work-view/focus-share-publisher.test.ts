@@ -199,6 +199,74 @@ describe('push-based background focus publication', () => {
     } finally { publisher.close(); interval.mockRestore(); }
   });
 
+  it('pushes a known elapsed-time transition without another work-state read', async () => {
+    const now = Date.now();
+    const view = snapshot({ [first]: 'launch' });
+    const request = view.humanRequests.find(request => request.id === first)!;
+    request.startedAtEpoch = now - 59_100;
+    request.updatedAtEpoch = now;
+    let reads = 0;
+    const fake = shares(['launch']);
+    const publisher = new FocusSharePublisher({ shares: fake, snapshot: () => { reads++; return view; } });
+    try {
+      publisher.start();
+      await until(() => fake.sent.length === 1);
+      expect(fake.sent[0].page.requests[0].runningFor).toBe('Just started');
+      await until(() => fake.sent.length === 2);
+      expect(fake.sent[1].page.requests[0].runningFor).toBe('1 min');
+      expect(reads).toBe(1);
+    } finally { publisher.close(); }
+  }, 5000);
+
+  it('pushes the six-hour idle boundary and does not read the source again', async () => {
+    const now = Date.now();
+    const view = snapshot({ [first]: 'launch' });
+    const request = view.humanRequests.find(request => request.id === first)!;
+    request.startedAtEpoch = null;
+    request.updatedAtEpoch = now - 6 * 60 * 60 * 1000 + 900;
+    request.items = (request.items as any[]).map(item => ({ ...item, lastUpdateEpoch: request.updatedAtEpoch }));
+    let reads = 0;
+    const fake = shares(['launch']);
+    const publisher = new FocusSharePublisher({ shares: fake, snapshot: () => { reads++; return view; } });
+    try {
+      publisher.start();
+      await until(() => fake.sent.length === 1);
+      expect(fake.sent[0].page.requests[0].state).toBe('working');
+      await until(() => fake.sent.length === 2);
+      expect(fake.sent[1].page.requests[0].state).toBe('idle');
+      await Bun.sleep(1100);
+      expect(fake.sent).toHaveLength(2);
+      expect(reads).toBe(1);
+    } finally { publisher.close(); }
+  }, 5000);
+
+  it('supersedes a pending clock transition with a new commit and cancels it on shutdown', async () => {
+    const now = Date.now();
+    let view = snapshot({ [first]: 'launch' });
+    const request = view.humanRequests.find(request => request.id === first)!;
+    request.startedAtEpoch = now - 59_100;
+    request.updatedAtEpoch = now;
+    let reads = 0;
+    const fake = shares(['launch']);
+    const publisher = new FocusSharePublisher({ shares: fake, snapshot: () => { reads++; return view; } });
+    try {
+      publisher.start();
+      await until(() => fake.sent.length === 1);
+      view = snapshot({ [second]: 'launch' });
+      const replacement = view.humanRequests.find(request => request.id === second)!;
+      replacement.startedAtEpoch = Date.now() - 58_100;
+      replacement.updatedAtEpoch = Date.now();
+      publisher.wake();
+      await until(() => fake.sent.length === 2);
+      expect(fake.sent[1].page.requests[0].id).toBe(second);
+      expect(reads).toBe(2);
+      publisher.close();
+      await Bun.sleep(1200);
+      expect(fake.sent).toHaveLength(2);
+      expect(reads).toBe(2);
+    } finally { publisher.close(); }
+  }, 5000);
+
   it('bounds sustained change bursts and still publishes the final dirty state', async () => {
     let view = snapshot({ [first]: 'launch' });
     let reads = 0;

@@ -7,6 +7,8 @@
  */
 import { toSharedFocusPage, type SharedFocusPage } from '../../ui/my-work/src/live/to-shared-focus.ts';
 import { toWorkModel } from '../../ui/my-work/src/live/to-work-model.ts';
+import { STALE_AFTER_MS } from '../../ui/my-work/src/live/status-normalization.ts';
+import { durationIn } from '../../ui/my-work/src/live/running-time.ts';
 import type { WorkViewSnapshot } from './data-source.mjs';
 import { FocusShareError, type FocusShareEntry, type FocusShares } from './focus-share.js';
 import { logger } from '../../utils/logger.js';
@@ -22,6 +24,7 @@ export const NOT_SHAREABLE = 'This area can’t be shared: share a kept or done 
 const LOCAL_WORK_UNAVAILABLE = 'Your local work couldn’t be read, so the page wasn’t updated.';
 
 type ViewerSnapshot = Parameters<typeof toWorkModel>[0];
+type ClockProjection = { snapshot: WorkViewSnapshot; areas: ReadonlyMap<string, string> };
 
 /** The shared page for one area of a work view snapshot. Null when the area cannot be shared. */
 export function sharedFocusPageFrom(snapshot: WorkViewSnapshot, focusAreaId: string, now: number): SharedFocusPage | null {
@@ -44,6 +47,9 @@ export class FocusSharePublisher {
   private retry: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = RETRY_MIN_MS;
   private round: Promise<void> | null = null;
+  // Clock-driven display transitions use the last successful snapshot, not another storage read.
+  private clock: ReturnType<typeof setTimeout> | null = null;
+  private clockSnapshot: ClockProjection | null = null;
   /** Why the last publish of an area failed, by area id. */
   private readonly errors = new Map<string, string>();
   private readonly now: () => number;
@@ -64,8 +70,28 @@ export class FocusSharePublisher {
   /** A committed change, not a clock tick. A change during a read needs a fresh round. */
   wake(): void {
     if (!this.started) return;
+    this.cancelClock();
     this.dirty = true;
     this.schedule();
+  }
+
+  private cancelClock(): void {
+    if (this.clock) clearTimeout(this.clock);
+    this.clock = null;
+    this.clockSnapshot = null;
+  }
+
+  private scheduleClock(projection: ClockProjection, deadline: number): void {
+    const delay = deadline - this.now();
+    if (!this.started || this.dirty || !Number.isFinite(delay) || delay > 2_147_483_647) return;
+    this.clock = setTimeout(() => {
+      this.clock = null;
+      if (!this.started || this.dirty) return;
+      this.clockSnapshot = projection;
+      this.dirty = true;
+      this.schedule();
+    }, Math.max(1, delay));
+    this.clock.unref?.();
   }
 
   private schedule(): void {
@@ -76,7 +102,9 @@ export class FocusSharePublisher {
       if (!this.started || !this.dirty || this.round) return;
       this.dirty = false;
       this.lastBackgroundStart = performance.now();
-      void this.publishAll().catch(error => logger.error('WORKER', 'Shared focus pages could not be published', {}, error));
+      const cached = this.clockSnapshot;
+      this.clockSnapshot = null;
+      void this.runPublication(cached).catch(error => logger.error('WORKER', 'Shared focus pages could not be published', {}, error));
     }, delay);
     this.scheduled.unref?.();
   }
@@ -84,6 +112,7 @@ export class FocusSharePublisher {
   /** Retry only an actual failed delivery/read; never probe a quiet successful share. */
   private retryFailedRound(): void {
     if (!this.started || this.retry) return;
+    this.cancelClock();
     this.dirty = true;
     this.retry = setTimeout(() => { this.retry = null; this.schedule(); }, this.retryDelay);
     this.retry.unref?.();
@@ -92,6 +121,7 @@ export class FocusSharePublisher {
 
   close(): void {
     this.started = false;
+    this.cancelClock();
     this.dirty = false;
     if (this.scheduled) clearTimeout(this.scheduled);
     this.lastBackgroundStart = -Infinity;
@@ -147,9 +177,15 @@ export class FocusSharePublisher {
   /** One round over every shared area. A round already running is joined, not doubled. */
   publishAll(): Promise<void> {
     if (this.round) return this.round;
+    this.cancelClock();
+    return this.runPublication(null);
+  }
+
+  private runPublication(cached: ClockProjection | null): Promise<void> {
+    if (this.round) return this.round;
     const ownerActions = new Set(this.ownerRequestsDone.keys());
     this.ownerActionsDuringRound = ownerActions;
-    this.round = this.runRound(ownerActions).then(failed => {
+    this.round = this.runRound(ownerActions, cached).then(failed => {
       if (failed) this.retryFailedRound();
       else this.retryDelay = RETRY_MIN_MS;
     }, error => {
@@ -163,14 +199,15 @@ export class FocusSharePublisher {
     return this.round;
   }
 
-  private async runRound(ownerActions: ReadonlySet<string>): Promise<boolean> {
+  private async runRound(ownerActions: ReadonlySet<string>, cached: ClockProjection | null): Promise<boolean> {
     const { shares } = this.options;
-    const ids = Object.keys(shares.list());
+    const registry = shares.list();
+    const ids = Object.keys(registry).filter(id => !cached || cached.areas.get(id) === registry[id].token);
     if (!ids.length || !shares.connected()) return false;
     let failed = false;
     let snapshot: WorkViewSnapshot;
     try {
-      snapshot = await this.readSnapshot();
+      snapshot = cached?.snapshot ?? await this.readSnapshot();
     } catch {
       for (const id of ids) this.errors.set(id, LOCAL_WORK_UNAVAILABLE);
       return true;
@@ -184,12 +221,16 @@ export class FocusSharePublisher {
       return true;
     }
     const areas = Array.isArray(snapshot.focusAreas) ? snapshot.focusAreas as Array<{ focusAreaId?: unknown }> : [];
+    const sharedRequestIds = new Set<string>();
+    const publishedAreas = new Map<string, string>();
     for (const id of ids) {
       // A slow read or another area's upload can let the owner publish a newer
       // page first. This round's older snapshot must not replace that page.
+      if (cached && this.dirty) break; // A fresh change supersedes the old clock projection.
       if (ownerActions.has(id)) continue;
       const page = toSharedFocusPage(model, id, now);
       if (!page) {
+        if (cached) continue; // A clock transition must never stop a share from cached data.
         // Still listed but no longer an area the owner keeps: stop its link. Not listed at all may be a partial read.
         // Earlier areas' updates may have taken a while, so the owner could have undone a merge meanwhile: decide
         // again on a fresh read before ending the link for everyone.
@@ -209,13 +250,16 @@ export class FocusSharePublisher {
       }
       try {
         // Update only: a share stopped while this round ran stays stopped.
-        await shares.publish(id, page, { create: false });
+        const published = await shares.publish(id, page, { create: false });
         this.errors.delete(id);
+        publishedAreas.set(id, published.entry.token);
+        for (const request of page.requests) sharedRequestIds.add(request.id);
       } catch (error) {
         this.remember(id, error);
         failed ||= retryable(error);
       }
     }
+    if (!failed) this.scheduleClock({ snapshot, areas: publishedAreas }, nextSharedTransition(snapshot, model, sharedRequestIds, now));
     return failed;
   }
 
@@ -237,6 +281,32 @@ export class FocusSharePublisher {
     if (error instanceof FocusShareError && error.status === 410) this.errors.delete(focusAreaId);
     else this.errors.set(focusAreaId, error instanceof Error ? error.message : String(error));
   }
+}
+
+/** A deadline is a known change in a displayed value, not a periodic source probe. */
+function nextSharedTransition(snapshot: WorkViewSnapshot, model: ReturnType<typeof toWorkModel>, ids: ReadonlySet<string>, now: number): number {
+  let deadline = Infinity;
+  const consider = (at: number) => { if (Number.isFinite(at) && at > now) deadline = Math.min(deadline, at); };
+  const rawById = new Map((snapshot as unknown as ViewerSnapshot).humanRequests.map(request => [request.id, request]));
+  for (const request of model.requests) {
+    if (!ids.has(request.id)) continue;
+    if (request.runningLive && typeof request.runningForMs === 'number') {
+      const elapsed = request.runningForMs;
+      const { unit, count } = durationIn(elapsed);
+      const step = unit === 'days' ? 86_400_000 : unit === 'hours' ? 3_600_000 : 60_000;
+      consider(now - elapsed + (count + 1) * step);
+    }
+    if (request.state === 'working') {
+      const raw = rawById.get(request.id);
+      if (!raw) continue;
+      const itemUpdatedAt = Math.max(0, ...raw.items.map(item => item.lastUpdateEpoch || 0));
+      const updatedAt = raw.updatedAtEpoch ?? itemUpdatedAt;
+      // Both the item normalization and the presentation use a six-hour threshold.
+      consider(updatedAt + STALE_AFTER_MS + 1);
+      if (raw.items.length) consider(itemUpdatedAt + STALE_AFTER_MS + 1);
+    }
+  }
+  return deadline;
 }
 
 function retryable(error: unknown): boolean {
