@@ -139,6 +139,23 @@ describe('Issue #2375: ANTHROPIC_BASE_URL env-var isolation', () => {
     expect(configured.ANTHROPIC_BASE_URL).toBeUndefined();
   });
 
+  it('saveClaudeMemEnv narrows an existing permissive .env to owner-only atomically', () => {
+    // A pre-existing world-readable .env must not stay readable while new keys
+    // land: the write goes through the atomic writer with the mode from the
+    // first byte, and the previous contents survive-or-replace whole.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-old\n', { mode: 0o644 });
+    try { fs.chmodSync(TEST_ENV_FILE, 0o644); } catch { /* Windows: mode is a no-op */ }
+
+    saveClaudeMemEnv({ GEMINI_API_KEY: 'gemini-key' });
+
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(TEST_ENV_FILE).mode & 0o777).toBe(0o600);
+    }
+    expect(loadClaudeMemEnv()).toMatchObject({ ANTHROPIC_API_KEY: 'sk-ant-old', GEMINI_API_KEY: 'gemini-key' });
+    // No temp residue from the atomic write.
+    expect(fs.readdirSync(TEST_DATA_DIR).filter(name => name.endsWith('.tmp'))).toEqual([]);
+  });
+
   it('~/.claude-mem/.env BASE_URL + AUTH_TOKEN reaches isolatedEnv', () => {
     // User intentionally configured a gateway with a gateway-appropriate
     // auth token. Both must be re-injected into isolatedEnv.
