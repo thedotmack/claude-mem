@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, parse, resolve, sep } from 'node:path';
+import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 
 function expandLeadingTilde(filePath: string): string {
   if (filePath === '~') return homedir();
@@ -11,14 +11,33 @@ function expandLeadingTilde(filePath: string): string {
 }
 
 /**
+ * The physical path of `filePath` when the leaf (or an ancestor) does not
+ * exist yet: realpath of the deepest existing ancestor, with the missing tail
+ * appended. A symlink in an existing ancestor therefore still resolves
+ * outside its lexical parent — a lexical fallback would call that "inside"
+ * whenever the link itself sits under the workspace root.
+ */
+async function physicalPathOf(filePath: string): Promise<string> {
+  try {
+    return await realpath(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    const parent = dirname(filePath);
+    if (parent === filePath) return filePath;
+    return join(await physicalPathOf(parent), basename(filePath));
+  }
+}
+
+/**
  * Resolve a caller-supplied path and refuse anything that escapes the workspace.
  *
  * smart_unfold / smart_outline / smart_search used to `resolve()` the argument
  * with no containment check, so an MCP call could read ~/.ssh/id_rsa (and any
  * other file the OS user can read). path.resolve() is lexical only — it does
  * not follow symlinks — so both sides are realpath'd before the comparison.
- * Missing targets fall back to the lexical path so the caller still gets a
- * natural ENOENT, but only after the lexical path itself is known not to escape.
+ * Missing targets resolve through their deepest existing ancestor (see
+ * physicalPathOf) so the caller still gets a natural ENOENT, without a
+ * symlink in an existing ancestor escaping the check.
  *
  * @see thedotmack/claude-mem#3861
  */
@@ -41,12 +60,7 @@ export async function resolveWithinWorkspace(
     );
   }
   const lexicallyResolved = resolve(root, expandLeadingTilde(filePath));
-  let resolved: string;
-  try {
-    resolved = await realpath(lexicallyResolved);
-  } catch {
-    resolved = lexicallyResolved;
-  }
+  const resolved = await physicalPathOf(lexicallyResolved);
 
   if (resolved !== root && !resolved.startsWith(root + sep)) {
     throw new Error(
