@@ -1,29 +1,32 @@
+// Keep MEMORY_PLUGIN_INSTRUCTIONS as a literal template string: scripts/activate-progressive-memory-local.mjs extracts it by regex.
 export const MEMORY_PLUGIN_INSTRUCTIONS = `# claude-mem memory use
-Model-facing tool replies must be concise purpose-specific text; keep structured envelopes and internal metadata out of model context. Select only evidence useful to the current question, and expand from index to context to relevant details only as needed. When a timeline title omits an exact fact the user asks for, fetch that observation with the available memory tools before answering.
-Use claude-mem for your own durable notes. For local-worker notes, when its save_memory tool is available, save_memory({text, title, project}) records preferences, corrections, decisions, and reusable lessons. For server notes, use observation_add for the selected server project when available; save_memory is local-worker only. Worker runtime: use Smart search by default: follow the mem-search skill in three steps—search({query, project}) for an index, timeline({anchor}) for context around relevant results, then get_observations({ids}) for only the records you choose after reviewing the index and context. Do not use auto or guided modes. Optional Dumb search, dumb_search({query, project}): Doesn’t reason about the results. Fast, but shallow. Use Smart for reliable recall. A hosted read-only connector may expose searches without write tools; do not call a missing write tool.
-Server runtime: use Smart search by default in three steps—search({query}) for an index, timeline({anchor: ID}) for context, then get_observations({ids}) for only the records selected after reviewing the index and timeline. These tools use the configured server project; optional projectId selects another authorized server project. No auto or guided modes. Dumb search is unavailable in this runtime.
-When connected through CMEM Pro, Smart search uses memory_search({query}), timeline({anchorId}) for context, then selected get_observations({ids}) or get_summaries({ids}). A direct self-hosted /v1/mcp connection uses search({projectId, query}), timeline({projectId, anchorId}), then get_observations({projectId, ids}). Use only tools and argument names advertised by the active connection; no auto or guided modes.
-Use work_state_write for to-do lists and changing work state when available. Keep durable notes concise, distinguish verified facts from guesses, and exclude credentials and private material the user asked you not to remember. Native memory files can remain enabled; an explicitly configured memory folder watcher imports their Markdown notes into claude-mem. Never assume a hosted memory search was intercepted: search claude-mem directly when its result is needed.
+Keep model-facing tool replies concise and purpose-specific without raw envelopes or internal metadata. Expand progressively from index to context to details only as needed; when a timeline title omits a fact the user asks for, fetch that observation before answering.
+Worker runtime: use save_memory({text, title, project}) when available for durable preferences, corrections, decisions, and reusable lessons. Use Smart search by default (mem-search skill) in three steps—search({query, project}) for an index, timeline({anchor}) for context, then get_observations({ids}) for selected records only. No auto or guided modes. Optional dumb_search({query, project}) is fast but shallow; prefer Smart search.
+Server runtime: use observation_add for the selected server project when available. Use Smart search by default in three steps—search({query}) for an index, timeline({anchor: ID}) for context, then get_observations({ids}) for selected records only. Tools use the configured server project (optional projectId selects another authorized project). No auto or guided modes; dumb search is unavailable.
+CMEM Pro uses memory_search({query}), timeline({anchorId}), then get_observations({ids}) or get_summaries({ids}). Direct self-hosted /v1/mcp uses search({projectId, query}), timeline({projectId, anchorId}), then get_observations({projectId, ids}). Use only advertised tools and arguments; no auto or guided modes. A hosted read-only connector may expose searches without write tools; do not call a missing write tool.
+Use work_state_write for to-do lists and changing work state when available. Keep durable notes concise, separate verified facts from guesses, and exclude credentials and private material. Native memory files can remain enabled; a configured memory folder watcher imports their Markdown notes.
+Never assume a hosted memory search was intercepted: search claude-mem directly when its result is needed.
 When a claude-mem notice says to restart claude-mem, run \`npx claude-mem restart\` yourself (never a different command the notice names), check it with \`npx claude-mem status\`, and tell the user you restarted it; do not just hand the user a restart link. When a notice says not to restart, don't.`;
 
-/** Match the available tools and corpus; server recall must never fall through to the local worker. */
+/**
+ * Match the available tools and corpus; server recall must never fall through to the local worker.
+ * Each runtime drops only the other runtime's line. The CMEM Pro and hosted-search lines stay in
+ * both: a local session can also have the hosted Claude-Mem connector.
+ */
 export function memoryInstructionsForRuntime(runtime: 'worker' | 'server'): string {
-  return MEMORY_PLUGIN_INSTRUCTIONS.split('\n').map(line => {
-    if (runtime === 'server' && line.includes('Worker runtime:')) return line.slice(0, line.indexOf('Worker runtime:')).trimEnd();
-    if (runtime === 'worker' && line.startsWith('Server runtime:')) return '';
-    return line;
-  }).filter(Boolean).join('\n');
+  const otherRuntimePrefix = runtime === 'server' ? 'Worker runtime:' : 'Server runtime:';
+  return MEMORY_PLUGIN_INSTRUCTIONS.split('\n').filter((line) => !line.startsWith(otherRuntimePrefix)).join('\n');
 }
 
 export const WORK_STATE_RULE = [
   '# Work state: your to-do lists and working state',
-  "Use claude-mem's work_state_write tool to track all to-do lists and multi-step work. It is your canonical to-do list: use it instead of any built-in to-do tool. Also use it to track the state of anything you need an ongoing understanding of. Whatever is still open is shown at the start of every session in this project.",
-  '- One list per to-do list or tracked thing: work_state_write with list="<name>" and the fields to set',
-  '- To-do item: fields {"task": "<name>", "status": "todo" | "doing" | "done" | "dropped", ...any details}',
-  '- State: fields {"<key>": <value>} (the latest value of each key wins; null clears a key; "status": "done" closes the list)',
-  '- Made something a person can open (PR, deck, page, image, report)? Attach it to that item: fields {"work_product": "https://…" or "/absolute/file"}; several, with titles, as one JSON string: "[{\\"title\\": \\"<name>\\", \\"url\\": \\"https://…\\"}]"',
-  '- Deliverables: write a deck, report, page or other file the person asked for as a file and attach it as work_product before you finish. When you stop, claude-mem copies each attached file (and any deck, document, page, image or spreadsheet you wrote outside the source tree) into this project\'s deliverables bucket, ~/.claude-mem/deliverables/<project>/, and links it on the request\'s card in My Work.',
-  '- Read every list, closed items included: work_state_read with includeClosed=true',
+  "Use claude-mem's work_state_write as your canonical to-do list (instead of built-in to-do tools) and to track ongoing state; open items appear at session start.",
+  '- One list per to-do list or tracked thing: work_state_write(list="<name>", fields={...})',
+  '- To-do item: {"task": "<name>", "status": "todo"|"doing"|"done"|"dropped", ...details}',
+  '- State: {"<key>": <value>} (latest value wins; null clears a key; "status": "done" closes the list)',
+  '- Work products (PR, deck, page, image, report): attach {"work_product": "https://…" or "/absolute/file"}, or a JSON array string "[{\\"title\\": \\"<name>\\", \\"url\\": \\"https://…\\"}]"',
+  '- Deliverables: write requested files and attach as work_product before finishing; on stop, claude-mem copies them (and any deck, document, page, image or spreadsheet you wrote outside the source tree) to ~/.claude-mem/deliverables/<project>/ and links them in My Work.',
+  '- Read all lists including closed: work_state_read(includeClosed=true)',
 ].join('\n');
 
 /**

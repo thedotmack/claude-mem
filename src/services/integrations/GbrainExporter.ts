@@ -50,6 +50,8 @@ export interface GbrainRunResult {
   timedOut?: boolean;
   /** Set when the process could not be started (`ENOENT` and friends). */
   spawnCode?: string;
+  /** Set when stdout passed the run's output cap and the rest was dropped. */
+  stdoutTruncated?: boolean;
 }
 
 export type GbrainRunner = (request: GbrainRunRequest) => Promise<GbrainRunResult>;
@@ -405,11 +407,20 @@ export function stopTimedOutGbrain(
   child.kill('SIGKILL');
 }
 
+/** Output kept from one gbrain run when the caller names no cap. A put answer is one short JSON document. */
+export const GBRAIN_DEFAULT_OUTPUT_BYTES = 1_000_000;
+
 /**
- * Inherit the worker environment (PATH, HOME, an existing GBRAIN_HOME) and
- * pass no `env` block. The page body goes on stdin, never on the command line.
+ * Run one gbrain command without a shell. Inherit the caller's environment
+ * (PATH, HOME, an existing GBRAIN_HOME) and pass no `env` block. Any body goes
+ * on stdin, never on the command line. stdout and stderr are each kept up to
+ * `maxOutputBytes`; `stdoutTruncated` says the cap cut stdout.
  */
-function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise<GbrainRunResult> {
+export function runGbrainCommand(
+  request: GbrainRunRequest,
+  timeoutMs: number,
+  maxOutputBytes: number = GBRAIN_DEFAULT_OUTPUT_BYTES,
+): Promise<GbrainRunResult> {
   return new Promise(resolve => {
     let child: ChildProcess;
     try {
@@ -428,13 +439,15 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
     const stderr: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
-    // Memory bound on a command that floods its output; a put answer is one short JSON document.
+    let stdoutTruncated = false;
+    // Memory bound on a command that floods its output.
     const capture = (chunks: Buffer[], used: number, chunk: Buffer): number => {
-      if (used >= 1_000_000) return used;
-      const slice = chunk.subarray(0, 1_000_000 - used);
+      if (used >= maxOutputBytes) return used;
+      const slice = chunk.subarray(0, maxOutputBytes - used);
       chunks.push(slice);
       return used + slice.length;
     };
+    const truncatedFlag = (): { stdoutTruncated?: true } => (stdoutTruncated ? { stdoutTruncated: true } : {});
     let settled = false;
     const finish = (result: GbrainRunResult) => {
       if (settled) return;
@@ -451,10 +464,14 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
         timedOut: true,
+        ...truncatedFlag(),
       });
     }, timeoutMs);
 
-    child.stdout?.on('data', (chunk: Buffer) => { stdoutBytes = capture(stdout, stdoutBytes, chunk); });
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdoutBytes + chunk.length > maxOutputBytes) stdoutTruncated = true;
+      stdoutBytes = capture(stdout, stdoutBytes, chunk);
+    });
     child.stderr?.on('data', (chunk: Buffer) => { stderrBytes = capture(stderr, stderrBytes, chunk); });
     child.on('error', error => {
       const code = (error as NodeJS.ErrnoException).code;
@@ -463,6 +480,7 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
         spawnCode: typeof code === 'string' ? code : 'spawn',
+        ...truncatedFlag(),
       });
     });
     child.on('close', code => {
@@ -470,6 +488,7 @@ function defaultRunGbrain(request: GbrainRunRequest, timeoutMs: number): Promise
         exitCode: code,
         stdout: Buffer.concat(stdout).toString('utf8'),
         stderr: Buffer.concat(stderr).toString('utf8'),
+        ...truncatedFlag(),
       });
     });
     child.stdin?.on('error', () => {});
@@ -509,7 +528,7 @@ export class GbrainExporter {
     this.slugPrefix = options.slugPrefix;
     this.sourceId = options.sourceId;
     this.requestTimeoutMs = options.requestTimeoutMs ?? GBRAIN_REQUEST_TIMEOUT_MS;
-    this.run = options.run ?? (request => defaultRunGbrain(request, this.requestTimeoutMs));
+    this.run = options.run ?? (request => runGbrainCommand(request, this.requestTimeoutMs));
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
     this.maxRetries = options.maxRetries ?? GBRAIN_MAX_RETRIES;
     this.baseBackoffMs = options.baseBackoffMs ?? GBRAIN_BASE_BACKOFF_MS;

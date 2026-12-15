@@ -689,21 +689,21 @@ endpoint, set `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` to
 }
 ```
 
-## UberLLM
+## MartLLM
 
-[UberLLM](https://uberllm.dev) serves models from DeepSeek, Z.ai, Moonshot,
+[MartLLM](https://martllm.com) (formerly UberLLM) serves models from DeepSeek, Z.ai, Moonshot,
 Qwen, Google, Anthropic and others through one OpenAI-compatible key, billed
 from prepaid credit. Model ids are vendor-prefixed, such as
 `deepseek/deepseek-v4.1-flash` (the preset's default) or `z-ai/glm-5.2`, and are
 passed verbatim. The model list is public at
-`https://api.uberllm.dev/v1/models`, and keys come from the
-[UberLLM dashboard](https://uberllm.dev/dashboard/keys).
+`https://api.martllm.com/v1/models`, and keys come from the
+[MartLLM dashboard](https://martllm.com/dashboard/keys).
 
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openai-compatible",
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "uberllm",
-  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your UberLLM key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your MartLLM key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek/deepseek-v4.1-flash"
 }
 ```
