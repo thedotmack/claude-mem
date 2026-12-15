@@ -5,7 +5,7 @@ import { notifyNotion } from '../integrations/NotionExporter.js';
 import { notifyHindsight } from '../integrations/HindsightExporter.js';
 import { notifyGbrain } from '../integrations/GbrainExporter.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
-import { retainTextHeadTail } from '../../shared/text-truncation.js';
+import { manualMemoryTitle } from '../../shared/text-truncation.js';
 import { LOOKUP_ONLY_ALTERNATIVE_FINGERPRINT_KEY } from '../../shared/memory-save-replay.js';
 import { getRedactionConfig, redactJsonStrings, redactSensitive } from '../../utils/redaction.js';
 
@@ -102,7 +102,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   const store = dbManager.getSessionStore();
   const sessionId = store.getOrCreateManualSession(project, platformSource);
   const observation = {
-    type: 'discovery', title: title?.trim() || retainTextHeadTail(text, 60, 0).head.trim() + (text.length > 60 ? '...' : ''),
+    type: 'discovery', title: title?.trim() || manualMemoryTitle(text),
     subtitle: 'Manual memory', facts: [] as string[], narrative: text, concepts: [] as string[],
     files_read: [] as string[], files_modified: [] as string[], metadata: storedMetadata ? JSON.stringify(storedMetadata) : null,
   };

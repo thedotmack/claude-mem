@@ -16,6 +16,7 @@ import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
+import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
 import {
@@ -25,6 +26,7 @@ import {
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
+import { observationsForInjection } from '../../../context/ManualMemory.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { platformModeId } from '../../session/session-mode.js';
@@ -969,7 +971,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const receivedAt = Date.now();
-    const query = SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '';
+    const query = stripMemoryTags(SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '');
     let project = SearchRoutes.firstString(req.body?.project) ?? SearchRoutes.firstString(req.query.project);
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || req.query.limit || '5'), 10) || 5, 1), SEMANTIC_CONTEXT_MAX_LIMIT);
@@ -1015,18 +1017,17 @@ export class SearchRoutes extends BaseRouteHandler {
     const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
     const observationConcepts = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS', 'observation_concepts');
 
-    let result: { observations?: ObservationSearchResult[] } | undefined;
-    try {
-      // Nobody asked for these rows, so an old match stays out of the prompt:
-      // both legs keep the recency window (#6539).
-      result = await this.searchManager.search({
+    // Nobody asked for these rows, so an old match stays out of the prompt:
+    // both legs keep the recency window (#6539).
+    const search = (candidateLimit: number): Promise<{ observations?: ObservationSearchResult[] } | undefined> =>
+      this.searchManager.search({
         query,
         type: 'observations',
         project,
         ...(projects.length > 0 ? { projects } : {}),
         ...(observationTypes ? { obs_type: observationTypes } : {}),
         ...(observationConcepts ? { concepts: observationConcepts } : {}),
-        limit: String(searchLimit),
+        limit: String(candidateLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
         // As in searchArgsFromRequest: another browser page never picks the
@@ -1038,6 +1039,23 @@ export class SearchRoutes extends BaseRouteHandler {
           vectorDeadlineMs: receivedAt + req.body.budgetMs - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS,
         }),
       });
+
+    // A fully private note must not consume a session slot or count as a
+    // match, nor crowd a public match out of the candidates. While notes were
+    // dropped and more rows may exist, ask again for twice as many, up to
+    // SEMANTIC_CONTEXT_MAX_LIMIT: at most log2(20 / limit) extra searches, all
+    // under the same vector deadline.
+    let observations: ObservationSearchResult[];
+    try {
+      let candidateLimit = searchLimit;
+      let candidates = (await search(candidateLimit))?.observations ?? [];
+      observations = observationsForInjection(candidates);
+      while (observations.length < searchLimit && candidates.length >= candidateLimit
+          && candidateLimit < SEMANTIC_CONTEXT_MAX_LIMIT) {
+        candidateLimit = Math.min(candidateLimit * 2, SEMANTIC_CONTEXT_MAX_LIMIT);
+        candidates = (await search(candidateLimit))?.observations ?? [];
+        observations = observationsForInjection(candidates);
+      }
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
@@ -1045,7 +1063,6 @@ export class SearchRoutes extends BaseRouteHandler {
       return;
     }
 
-    let observations = result?.observations || [];
     if (!observations.length) {
       res.json({ context: '', count: 0 });
       return;

@@ -9,6 +9,7 @@ import { boundMemoryQuery, memorySearchLookup, memorySearchQuery } from '../../s
 import { saveMemory } from '../../src/services/memory/save-memory.js';
 import type { SaveMemoryInput } from '../../src/services/memory/save-memory.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../src/shared/memory-retrieval-tools.js';
 import { readSearchDocument, writeDocumentVectors } from '../../src/services/sqlite/search-vectors.js';
 
 const directories: string[] = [];
@@ -18,6 +19,21 @@ const hook = (toolName: string, toolInput: unknown) => ({ sessionId: 'session', 
 
 describe('native memory lookup recognition', () => {
   const native = path.join(homedir(), '.claude/projects/project/memory/feedback_testing.md');
+  it.each(['basicmemory', 'docmemory', 'claude-memory', 'mcp-searchable'])(
+    'keeps third-party %s tools available to the bridge and observer', server => {
+      const prefix = `mcp__${server}__`;
+      expect(isRecursiveMemoryTool(prefix + 'memory_search')).toBe(false);
+      expect(isExplicitMemoryWrite(prefix + 'save_memory')).toBe(false);
+      expect(memorySearchQuery(hook(prefix + 'memory_search', { query: 'deploy' }))).toBe('deploy');
+    });
+  it.each(['cmem', 'mcp-search', 'mcp_search', 'claude-mem-ro', 'CLAUDE_MEM_remote', 'plugin_claude-mem_mcp-search'])(
+    'skips the same %s MCP server in the observer and native bridge', server => {
+      const prefix = `mcp__${server}__`;
+      expect(isRecursiveMemoryTool(prefix + 'memory_search')).toBe(true);
+      expect(isExplicitMemoryWrite(prefix + 'save_memory')).toBe(true);
+      expect(memorySearchQuery(hook(prefix + 'memory_search', { query: 'deploy' }))).toBeNull();
+      expect(memorySearchQuery(hook(prefix + 'read_file', { path: native }))).toBeNull();
+    });
   it('recognizes memory Read and scoped Grep but skips unrelated code', () => {
     expect(memorySearchQuery(hook('Read', { file_path: native }))).toBe('feedback testing');
     expect(memorySearchQuery(hook('Grep', { path: path.dirname(native), pattern: 'timeout' }))).toBe('timeout');

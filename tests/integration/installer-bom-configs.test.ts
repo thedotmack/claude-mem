@@ -19,6 +19,8 @@ afterEach(() => {
 });
 const scratch = () => { const root = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-bom-'))); roots.push(root); return root; };
 
+const ANTIGRAVITY_MCP_ENV = { CLAUDE_MEM_PLATFORM_SOURCE: 'antigravity-cli' };
+
 describe('Antigravity installer paths', () => {
   function fixture() {
     const home = scratch();
@@ -77,7 +79,8 @@ describe('Antigravity installer paths', () => {
     expect(Object.keys(hook)).toEqual(['SessionStart', 'PreInvocation', 'PostToolUse', 'PostInvocation', 'Stop']);
     expect(hook.SessionStart).toHaveLength(1);
     expect(hook.SessionStart[0].command).toContain('hook-service.cjs hook antigravity-cli context');
-    expect(read(native, 'mcp_config.json').mcpServers['claude-mem']).toEqual(server);
+    // agy passes `env` to the server, so save_memory notes are stored as Antigravity's.
+    expect(read(native, 'mcp_config.json').mcpServers['claude-mem']).toEqual({ ...server, env: ANTIGRAVITY_MCP_ENV });
     for (const file of ['rules/AGENTS.md', 'skills/mem-search/SKILL.md']) {
       expect(readFileSync(join(native, file), 'utf8')).toMatch(/search.*timeline.*get_observations.*save_memory/s);
     }
@@ -202,6 +205,18 @@ describe('Antigravity installer paths', () => {
     expect(read(native, 'hooks.json')).toEqual({ 'claude-mem': { Stop: [custom] } });
   });
 
+  it('adds the platform source to a native entry installed before it existed', () => {
+    const { native, scripts, run } = fixture();
+    run();
+    const withoutSource = { command: process.execPath, args: [join(scripts, 'mcp-server.cjs')] };
+    writeFileSync(join(native, 'mcp_config.json'), JSON.stringify({ mcpServers: { 'claude-mem': withoutSource } }));
+    writeFileSync(join(native, '.claude-mem-mcp.json'), JSON.stringify(withoutSource));
+    run();
+    expect(read(native, 'mcp_config.json').mcpServers['claude-mem']).toEqual({ ...withoutSource, env: ANTIGRAVITY_MCP_ENV });
+    run('uninstall');
+    expect(existsSync(native)).toBe(false);
+  });
+
   it('updates owned servers after relocation and removes them after marketplace deletion', () => {
     const { home, native, scripts, run } = fixture();
     run();
@@ -245,7 +260,7 @@ describe('Antigravity installer paths', () => {
     writeOld();
     run();
     expect(read(global, 'mcp_config.json')).toEqual({ mcpServers: { other: old } });
-    expect(read(native, 'mcp_config.json').mcpServers['claude-mem']).toEqual({ command: process.execPath, args: [join(scripts, 'mcp-server.cjs')] });
+    expect(read(native, 'mcp_config.json').mcpServers['claude-mem']).toEqual({ command: process.execPath, args: [join(scripts, 'mcp-server.cjs')], env: ANTIGRAVITY_MCP_ENV });
     writeOld();
     run('uninstall');
     expect(read(global, 'mcp_config.json')).toEqual({ mcpServers: { other: old } });

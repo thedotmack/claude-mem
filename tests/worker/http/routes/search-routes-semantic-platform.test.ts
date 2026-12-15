@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
+import type { DatabaseManager } from '../../../../src/services/worker/DatabaseManager.js';
+import { saveMemory } from '../../../../src/services/memory/save-memory.js';
 import type { VectorSearchStrategy } from '../../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
@@ -85,6 +87,78 @@ function flushAsyncHandlers(): Promise<void> {
 const LONG_QUERY = 'Find relevant platform scoped semantic context memories for this project';
 
 describe('/api/context/semantic platform scoping', () => {
+  it.each(['index', 'narrative'])('sanitizes cross-source manual notes before counting and capping %s matches', async format => {
+    const store = new SessionStore(':memory:');
+    const db = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    const capKey = 'CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION';
+    const oldCap = process.env[capKey];
+    try {
+      const project = 'shared-notes';
+      const hidden = `<private>${'hidden'.repeat(15)}</private>`;
+      const privateNote = saveMemory(db, project, { title: 'Omit this note', text: hidden });
+      const explicit = saveMemory(db, project, { title: `Public title ${hidden}`, text: `Visible body ${hidden}public ending` });
+      const derived = saveMemory(db, project, { text: `${hidden}Rebuilt public title` });
+      // Rank the fully private note first in the same Claude session. It must
+      // not consume one of the two slots when another host opts into sharing.
+      const ids = [privateNote.id, explicit.id, derived.id];
+      const vectors = fixedVectorSearch(rankedHits('observation', ids));
+      const manager = new SearchManager(new SessionSearch(store.db), store, vectors, {} as any, {} as any);
+      const handler = captureSemanticHandler(new SearchRoutes(manager));
+      async function render(limit: number, platformSource?: string) {
+        const response = makeResponse();
+        handler(makeRequest({ body: { q: LONG_QUERY, project, limit, format, platformSource } }), response.res);
+        await flushAsyncHandlers();
+        expect(response.json).toHaveBeenCalledTimes(1);
+        return response.json.mock.calls[0][0] as { context: string; count: number };
+      }
+
+      process.env[capKey] = '0';
+      expect(await render(3, 'codex')).toEqual({ context: '', count: 0 });
+      // The private note ranks first; the one slot still goes to a public note.
+      const single = await render(1);
+      expect(single.count).toBe(1);
+      expect(single.context).toContain('Public title');
+      expect(single.context).not.toContain('hidden');
+      const shared = await render(3);
+      expect(shared.count).toBe(2);
+      expect(shared.context).toContain('Public title');
+      expect(shared.context).toContain('Rebuilt public title');
+      expect(shared.context).not.toContain('hidden');
+      expect(shared.context).not.toContain('<private>');
+      expect(shared.context).not.toContain('Omit this note');
+      if (format === 'narrative') expect(shared.context).toContain('Visible body public ending');
+      else expect(shared.context).not.toContain('Visible body');
+      process.env[capKey] = '2';
+      expect(await render(2)).toEqual(shared);
+
+      const raw = await manager.search({ query: LONG_QUERY, type: 'observations', project, format: 'json' });
+      expect(raw.observations).toHaveLength(3);
+      expect(raw.observations).toContainEqual(expect.objectContaining({ id: explicit.id, title: `Public title ${hidden}` }));
+      expect(raw.observations).toContainEqual(expect.objectContaining({ id: derived.id, title: hidden.slice(0, 60) + '...' }));
+      expect(store.getObservationsByIds([privateNote.id], {})[0].narrative).toBe(hidden);
+    } finally {
+      if (oldCap === undefined) delete process.env[capKey];
+      else process.env[capKey] = oldCap;
+      store.close();
+    }
+  });
+
+  for (const location of ['body', 'query']) {
+    it(`strips private and memory blocks from ${location} before the minimum length check and search`, async () => {
+      const search = mock(async () => ({ observations: [] }));
+      const handler = captureSemanticHandler(new SearchRoutes({ search } as any));
+      const hidden = '<private>hidden query text</private><system-reminder>hidden reminder</system-reminder>';
+      for (const q of [hidden, `short ${hidden}`, `${LONG_QUERY} ${hidden}`]) {
+        const response = makeResponse();
+        handler(makeRequest({ [location]: { q } }), response.res);
+        await flushAsyncHandlers();
+        expect(response.json).toHaveBeenCalledWith({ context: '', count: 0 });
+      }
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: LONG_QUERY }), undefined, { recencyWindow: true });
+    });
+  }
+
   const cases: Array<[string, {
     body?: Record<string, unknown>;
     query?: Record<string, unknown>;
@@ -446,7 +520,8 @@ describe('/api/context/semantic search budget', () => {
       expect(searchByMeaning).toHaveBeenCalledTimes(1);
       expect(searchObservations).toHaveBeenCalledTimes(1);
     } finally {
-      server.closeAllConnections();
+      // Bun 1.3.6 also closes the listener in closeAllConnections(). The
+      // response has been consumed, so close the server exactly once.
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }
   });

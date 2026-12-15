@@ -105,6 +105,8 @@ On the local worker (the default runtime), an explicit save stores the text you 
 
 A `<private>` block in an explicit save stays with the saved record. Saved observations can appear in search results, and saved records can be carried by existing Cloud Sync or export settings. If content must not be stored at all, do not send it in an explicit save; `<private>` tags do not remove it.
 
+The local SessionStart timeline and per-prompt semantic injection strip memory tags and their contents from manual note titles and text before displaying them. Both omit notes with no public text left in the body. This leaves the saved record unchanged.
+
 The server runtime (`CLAUDE_MEM_RUNTIME=server`) strips memory tags from explicitly saved memory items.
 
 ### What Doesn't Get Filtered

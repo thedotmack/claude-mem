@@ -12,18 +12,8 @@ import path from 'node:path';
 // HTTP worker mounting the real SearchRoutes + MemoryRoutes, an explicit save
 // over HTTP, then the default-fetch sync a user runs before a session.
 //
-// Known boundary, verified while building this test: a note saved only via
-// POST /api/memory/save (a `manual-<project>` session with no concepts)
-// never reaches /api/context/inject — the SessionStart compiler filters by
-// the mode's observation concepts, and only GrokBotIndexWriter opts into
-// manual saves. The child therefore also seeds a concept-tagged session
-// observation, the shape the observer writes after a real agent session.
-// A second boundary: inject renders the SessionStart index — decision
-// titles and timeline, not full narratives (the full-observation set
-// defaults to zero) — so the assertion is on the title, and full text is
-// retrieved via search. The docs state both honestly: sync refreshes
-// session memory; manual notes are searchable immediately and land in the
-// file only as session memory, never as manual saves.
+// The default SessionStart index shows titles for both concept-tagged
+// observations and explicit notes. Private blocks stay out of the file.
 describe('Aider sync against the real worker routes', () => {
   let tmp: string | undefined;
   afterEach(() => {
@@ -74,9 +64,11 @@ describe('Aider sync against the real worker routes', () => {
     expect(result.searchOk).toBe(true);
     expect(result.searchFoundTitle).toBe(true);
 
-    // The file on disk — not just the child's word for it — holds the
-    // seeded session observation.
     expect(existsSync(memoryFile)).toBe(true);
-    expect(readFileSync(memoryFile, 'utf-8')).toContain('Local persistence choice');
+    const content = readFileSync(memoryFile, 'utf-8');
+    expect(content).toContain('Local persistence choice');
+    expect(content).toContain('Manual persistence note');
+    expect(content).not.toContain('hidden title');
+    expect(content).not.toContain('hidden body');
   }, 30_000);
 });

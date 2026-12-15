@@ -198,13 +198,17 @@ function isPluginDisabledInClaudeSettings() {
   }
 }
 
-// Claude Code's plugin toggle is host-local. Qoder can remain enabled while
-// the Claude plugin is disabled, so a Qoder hook must not inherit that opt-out.
-if (process.env.CLAUDE_MEM_QODER_HOOK !== '1' && isPluginDisabledInClaudeSettings()) {
+const args = process.argv.slice(2);
+
+// Match the launcher's host check (src/shared/claude-plugin-toggle-scope.ts).
+// A bare script is the legacy Claude plugin invocation, and Claude Code's own
+// `start`/`restart` hook carries CLAUDE_PLUGIN_ROOT. Other hosts and --daemon
+// have their own lifecycle.
+const claudeHook = args[1] === 'hook' && (args[2] === 'claude-code' || args[2] === 'claude');
+const claudePluginStart = (args[1] === 'start' || args[1] === 'restart') && Boolean(process.env.CLAUDE_PLUGIN_ROOT);
+if ((!args[1] || claudeHook || claudePluginStart) && process.env.CLAUDE_MEM_QODER_HOOK !== '1' && isPluginDisabledInClaudeSettings()) {
   process.exit(0);
 }
-
-const args = process.argv.slice(2);
 
 if (args.length === 0) {
   console.error('Usage: node bun-runner.js <script> [args...]');

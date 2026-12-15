@@ -7,6 +7,7 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { findLastJsonlEntryBackward } from '../../shared/transcript-parser.js';
 import { CLAUDE_CONFIG_DIR } from '../../shared/paths.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { observationsForInjection } from './ManualMemory.js';
 import { mainAgentRowSql } from '../../shared/subagent-predicate.js';
 import { poolSize, rankByStrength } from '../reinforcement/rank.js';
 import type {
@@ -102,15 +103,28 @@ export function queryObservationsMulti(
   // window. With alpha = 0 the pool is exactly the configured count and the
   // rows come back as queried, i.e. the N most recent.
   const alpha = config.reinforcementAlpha ?? 0;
-  const pool = queryObservationsNewest(db, config, {
-    limit: poolSize(config.totalObservationCount, alpha),
-    platformSource,
-    projects,
-    excludeSubagents: config.mainAgentOnly,
-    withReinforcementDates: alpha > 0,
-    branchScope,
-  });
-  return rankByStrength(pool, config.totalObservationCount, alpha);
+  const wanted = poolSize(config.totalObservationCount, alpha);
+  // observationsForInjection drops private-only manual notes after the SQL
+  // limit, so those notes must not crowd older public rows out of the window.
+  // Widen the window until it is full or the matching rows run out. Doubling
+  // bounds the extra queries at log2(matching rows / wanted).
+  let limit = wanted;
+  let pool: LocalObservation[];
+  for (;;) {
+    const rows = queryObservationsNewest(db, config, {
+      limit,
+      platformSource,
+      projects,
+      includeManualSaves: true,
+      excludeSubagents: config.mainAgentOnly,
+      withReinforcementDates: alpha > 0,
+      branchScope,
+    });
+    pool = observationsForInjection(rows);
+    if (pool.length >= wanted || rows.length < limit) break;
+    limit *= 2;
+  }
+  return rankByStrength(pool.slice(0, wanted), config.totalObservationCount, alpha);
 }
 
 /**
@@ -121,10 +135,9 @@ export function queryObservationsMulti(
  * only by the Grok Bot INDEX writer when a seat diary is thin. Do not add a
  * house-fallback query param to `/api/context/inject`.
  *
- * `includeManualSaves` also admits rows from `/api/memory/save` (session
- * `manual-<project>`), which are stored with no concepts and so never pass the
- * mode concept filter. The Grok Bot seat query sets it so seat self-saves land
- * in the live INDEX.
+ * `includeManualSaves: true` lets explicit notes with no concepts pass the
+ * concept filter. The Grok Bot seat INDEX historically includes every row
+ * in a manual session regardless of mode and requests that with 'all'.
  */
 export function queryObservationsNewest(
   db: DatabaseOwner,
@@ -133,7 +146,7 @@ export function queryObservationsNewest(
     limit: number;
     platformSource?: string;
     projects?: string[];
-    includeManualSaves?: boolean;
+    includeManualSaves?: boolean | 'all';
     excludeSubagents?: boolean;
     /** Also select the reinforcement history (only needed while ranking is on). */
     withReinforcementDates?: boolean;
@@ -157,9 +170,12 @@ export function queryObservationsNewest(
     return newestUniqueRows(batches, options.limit);
   }
 
-  const manualClause = options.includeManualSaves
-    ? `substr(o.memory_session_id, 1, 7) = 'manual-' OR`
-    : '';
+  const manualSession = `substr(o.memory_session_id, 1, 7) = 'manual-'`;
+  // MemoryIngestRoutes also writes to manual sessions. Its concept-tagged
+  // imports must match the configured concepts like any other observation.
+  const manualNote = options.includeManualSaves === true
+    ? `(${manualSession} AND o.concepts = '[]' AND o.subtitle = 'Manual memory') OR` : '';
+  const allManual = options.includeManualSaves === 'all' ? `${manualSession} OR` : '';
 
   // #3274: SessionStart injection opts in. The seat INDEX passes `projects`
   // too, and must keep agent-tagged rows. A subagent row carries BOTH agent_id
@@ -175,12 +191,12 @@ export function queryObservationsNewest(
   const filterSql = `(? IS NULL OR s.platform_source = ?)
       ${agentFilter}
       ${branchFilter ? `AND ${branchFilter.sql}` : ''}
-      AND (${manualClause} (
-        type IN (${typePlaceholders})
-        AND EXISTS (
+      AND (${allManual} (
+        o.type IN (${typePlaceholders})
+        AND (${manualNote} EXISTS (
           SELECT 1 FROM json_each(${CONCEPT_ARRAY_JSON_SQL})
           WHERE type = 'text' AND value IN (${conceptPlaceholders})
-        )
+        ))
       ))`;
   const filterParams = [
     options.platformSource ?? null,

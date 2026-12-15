@@ -27,7 +27,7 @@ worker API (see below), and nothing is refreshed unless you run
 | Capability | Aider |
 |---|---|
 | Automatic capture | **No** — Aider exposes no hooks or transcript events; no transcript watcher ships in this integration |
-| Explicit save | **Via worker API only** — `POST /api/memory/save` (see below). No `save-note` CLI wrapper exists yet, and Aider itself cannot save (no MCP client). Manual notes are searchable immediately but never render into the injected file (no concepts — see Known limitations) |
+| Explicit save | **Via worker API only** — `POST /api/memory/save` (see below). Manual notes are searchable immediately and eligible for the next `aider sync`. |
 | Recall | **Via the injected memory file** + `npx claude-mem search <query>` outside Aider |
 | Injection | **Yes** — `.claude-mem/aider-memory.md` loaded via `.aider.conf.yml` `read:` (read-only, cached) |
 | Export | **`aider sync`** — refreshes the memory file from `GET /api/context/inject` |
@@ -151,11 +151,9 @@ it did not do. An empty result (no memory yet) leaves the file alone.
 
 1. Run `npx claude-mem aider status` — it reports installed and the
    memory file path.
-2. Have a session observation for this project first: finish a session in
-   another agent (Claude Code, Cursor, …) where the decision was made —
-   for example, "The project uses SQLite for local persistence." The
-   observer turns it into a concept-tagged observation, which is what the
-   SessionStart rendering includes.
+2. Save a note for this project with the worker API below, or finish a
+   session in another agent that records the decision. For example, save
+   "The project uses SQLite for local persistence."
 3. Run `npx claude-mem aider sync`, then open
    `.claude-mem/aider-memory.md` and check the decision title is listed
    in it. The file carries the SessionStart index — decision titles and
@@ -187,12 +185,12 @@ curl -X POST http://127.0.0.1:<worker-port>/api/memory/save \
 
 (The worker port is `37700 + uid % 100` by default; check
 `~/.claude-mem/settings.json` or `CLAUDE_MEM_WORKER_PORT` for yours.)
-The note is searchable immediately with `npx claude-mem search` — but
-note the limitation below: a manually saved note has no concepts, so the
-SessionStart compiler does not render it into the memory file. Manual
-notes are for search and the viewer; the injected file carries session
-observations. A `save-note` CLI wrapper does not exist yet — that is an
-open maintainer question, not a hidden feature.
+The note is searchable immediately with `npx claude-mem search`. Run
+`npx claude-mem aider sync` to refresh the file. Manual notes are stored
+as `discovery` observations and need no concept tags for SessionStart.
+The timeline removes `<private>` blocks before displaying a note and
+omits notes whose entire body is private. The original explicit save
+retains those blocks and can still appear in search results.
 
 ## Troubleshooting
 
@@ -215,11 +213,9 @@ open maintainer question, not a hidden feature.
 - **`aider sync` fails with "Worker is not running":** start it with
   `npx claude-mem start`, then sync again. The memory file is untouched
   on failure.
-- **Memory file is empty after sync:** there is no session memory for
-  this project yet. Finish a session in another agent (Claude Code,
-  Cursor, …) where a decision is made, then sync again. A manually
-  saved note does not populate the file (see Known limitations) — it is
-  searchable, not injectable.
+- **Memory file is empty after sync:** check that the saved note belongs
+  to this project, contains public text, and that your observation type
+  filter includes `discovery`. Then run `npx claude-mem aider sync` again.
 - **API key in `.aider.conf.yml`:** never put keys in the config file
   itself if you can avoid it — use environment variables or a `.env`
   file. The installer never prints config contents, but Aider writes a
@@ -253,14 +249,10 @@ remove the entry by hand from `.aider.conf.yml`.
 - No MCP client in Aider as of 0.86.x, so no in-chat recall tools and no
   in-chat explicit save. Recall is the injected file plus
   `npx claude-mem search` outside Aider.
-- The injected file is the SessionStart index — decision titles and
-  timeline, not full narratives (the worker renders full text only for
-  the full-observation set, which defaults to zero). A note saved only
-  via `POST /api/memory/save` never appears in the file: manual saves
-  carry no concepts, and the SessionStart compiler renders only
-  concept-tagged session observations (only the Grok Bot index writer
-  opts into manual saves). Manual notes are searchable immediately; the
-  file carries session memory.
+- The injected file uses the SessionStart timeline. By default it lists
+  titles for recent observations and manual notes. The full-observation
+  count defaults to zero. Older entries can fall outside the timeline
+  window and remain available through search.
 - No `save-note` CLI wrapper exists; explicit save is the worker API
   call above.
 - The live Aider run could not get a model answer on this machine (no

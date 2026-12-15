@@ -21,5 +21,7 @@
  *     (#6761).
  * 7 — quote a .cmd/.bat Bun shim's arguments for cmd.exe per argument ("" for
  *     embedded quotes) instead of shell:true (#6824).
+ * 8 — scope the Claude Code plugin toggle to Claude hooks so installed
+ *     launchers still dispatch other hosts' hooks and shared worker commands.
  */
-export const LAUNCHER_PROTOCOL = 7;
+export const LAUNCHER_PROTOCOL = 8;

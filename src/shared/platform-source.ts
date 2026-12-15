@@ -34,6 +34,13 @@ export function normalizePlatformSourceOrNull(value?: string | null): string | n
   return normalizePlatformSource(value);
 }
 
+/** Preserve caller provenance and leave invalid metadata for the route to reject. */
+export function withDefaultPlatformSource(metadata: Record<string, unknown> | undefined, source?: string) {
+  if (!source?.trim() || metadata?.platformSource !== undefined) return metadata;
+  if (metadata !== undefined && (!metadata || typeof metadata !== 'object' || Array.isArray(metadata))) return metadata;
+  return { ...metadata, platformSource: normalizePlatformSource(source) };
+}
+
 export function sortPlatformSources(sources: string[]): string[] {
   const priority = ['claude', 'codex', 'antigravity-cli', 'cursor', 'kimi'];
 

@@ -5,13 +5,15 @@ const RETRIEVAL_TOOLS = new Set([
   'memory_search', 'memory_context', 'get_review_stack', 'import_review_cards',
 ]);
 
-function claudeMemToolName(name: string): string | null {
+// Match complete slugs inside plugin namespaces and suffixed aliases (e.g.
+// claude-mem-ro). The letters "cmem" also occur inside "basicmemory".
+const CLAUDE_MEM_SERVER = /(?:^|[-_:./])(?:claude[-_]mem|mcp[-_]search|cmem)(?:$|[-_:./])/i;
+
+/** Return the tool segment only for MCP servers owned by claude-mem. */
+export function claudeMemToolName(name: string): string | null {
   if (!name.startsWith('mcp__')) return null;
   const parts = name.split('__');
-  if (parts.length < 3) return null;
-  const server = parts[1].toLowerCase();
-  if (!server.includes('claude-mem') && !server.includes('claude_mem')
-      && !server.includes('mcp-search') && !server.includes('mcp_search') && !server.includes('cmem')) return null;
+  if (parts.length < 3 || !CLAUDE_MEM_SERVER.test(parts[1])) return null;
   return parts.slice(2).join('__');
 }
 
