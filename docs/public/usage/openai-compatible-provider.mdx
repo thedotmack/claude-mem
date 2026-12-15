@@ -45,6 +45,19 @@ the reasoning field as unknown gets the request once more without it. `max_token
 is `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS` (4096 by default); a model that only
 accepts `max_completion_tokens` gets the request again with that field.
 
+Reasoning counts against `max_tokens`, so an effort adds its own room on top of
+that cap: 1,024 tokens for `low`, 4,096 for `medium`, and 16,384 for `high`,
+`xhigh` and `max`. The room shrinks when the prompt, the answer and the
+reasoning would not fit the model's context window together. claude-mem cannot
+ask these endpoints for their window and assumes 131,072 tokens, so for a model
+with a smaller one, such as a local server, set
+`CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW`.
+
+Short rewrites (condensing an oversized field, and plain-text wrap-ups) always
+ask for no reasoning, whatever effort or toggle you set. A model that refuses
+that gets the request once more without the reasoning field. `MiniMax-M4` on
+MiniMax's own endpoints always thinks, so it is asked for `low` instead.
+
 A claude-mem observer key (`cm_pro_…`) is never sent to these endpoints. Use the
 key the endpoint issued.
 
