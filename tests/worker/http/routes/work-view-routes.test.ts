@@ -1005,6 +1005,43 @@ describe('local work view', () => {
     } finally { globalThis.setInterval = originalInterval; controller.abort(); }
   });
 
+  it('pushes ledger labels to a connected viewer without sharing or a snapshot tick', async () => {
+    await stop();
+    source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+      task: 'Build the local viewer', status: 'doing', request_id: 'viewer-request',
+      human_request: 'Build a local work viewer', progress: 'Merged and verified.',
+    }));
+    const ledgerDir = join(directory, 'work-view');
+    mkdirSync(ledgerDir, { recursive: true });
+    await start(null, ledgerDir, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before ledger label');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      const initial = (await nextView()).humanRequests[0];
+      expect(initial.items[0].judgedStatus).toBeNull();
+      writeFileSync(join(ledgerDir, 'work-state-labels.json'), JSON.stringify({ schemaVersion: 1, failures: {}, labels: {
+        1: { at: new Date().toISOString(), model: 'typesafe/jev-1.14-test', state: 'finished', stateP: 0.9, nextField: null, nextP: null, resultField: null, resultP: null },
+      } }));
+      let updated = (await nextView()).humanRequests[0];
+      while (updated.items[0].judgedStatus !== 'needs-review') updated = (await nextView()).humanRequests[0];
+      expect(updated.items[0].judgedStatus).toBe('needs-review');
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
   it('streams genuine external source changes and releases disconnected clients', async () => {
     const controller = new AbortController(); controllers.push(controller);
     const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
