@@ -27,8 +27,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, pollIntervalMs = 20) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -947,6 +947,62 @@ describe('local work view', () => {
     expect((await review(request)).status).toBe(409);
     expect(liveSource.agentRevision).toBeGreaterThan(initialRevision);
     controller.abort();
+  });
+
+  it('sends transport heartbeats without starting or repeating source reads', async () => {
+    await stop();
+    await start(null, null, 60_000);
+    const originalInterval = globalThis.setInterval;
+    let tick: (() => void) | undefined;
+    globalThis.setInterval = ((callback: () => void, delay: number, ...args: unknown[]) => {
+      if (delay === 15_000) tick = callback;
+      return originalInterval(callback, delay, ...args);
+    }) as typeof setInterval;
+    const controller = new AbortController(); controllers.push(controller);
+    try {
+      const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextFrame = async (event: string): Promise<any> => {
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          for (;;) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              if (frame.startsWith(`event: ${event}\n`)) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+            } else {
+              const part = await reader.read(); if (part.done) throw new Error('stream ended');
+              buffer += decoder.decode(part.value, { stream: true });
+            }
+          }
+        } finally { clearTimeout(timeout); }
+      };
+      const initial = await nextFrame('work-view');
+      expect(tick).toBeDefined();
+      const worker = (routes as any).sourceReader;
+      const originalRead = worker.read.bind(worker);
+      let reads = 0;
+      let syncReads = 0;
+      (routes as any).getSyncStatus = () => { syncReads++; return undefined; };
+      worker.read = (...args: unknown[]) => { reads++; return originalRead(...args); };
+      // A heartbeat before the next data read is transport-only.
+      tick!();
+      expect(await nextFrame('heartbeat')).not.toHaveProperty('source');
+      expect(reads).toBe(0);
+      expect(syncReads).toBe(0);
+      // The existing refresh path can provide actual source health once.
+      const refreshed = await (routes as any).backgroundSnapshot();
+      (routes as any).publish(refreshed);
+      tick!();
+      const fresh = await nextFrame('heartbeat');
+      expect(fresh.source.lastCheckedAt).toBe(refreshed.source.lastCheckedAt);
+      tick!();
+      expect(await nextFrame('heartbeat')).not.toHaveProperty('source');
+      expect(reads).toBe(1);
+      expect(syncReads).toBe(1); // Only the explicit refresh can inspect sync.
+      expect(initial.source.connected).toBe(true);
+    } finally { globalThis.setInterval = originalInterval; controller.abort(); }
   });
 
   it('streams genuine external source changes and releases disconnected clients', async () => {

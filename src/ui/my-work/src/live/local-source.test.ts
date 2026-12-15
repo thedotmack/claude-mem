@@ -757,6 +757,35 @@ describe('compact local source', () => {
     }
   }
 
+  it('keeps transport-only heartbeats alive without renewing source freshness', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+    const originalNow = performance.now
+    performance.now = () => Date.now()
+    let gets = 0
+    const { local, streams } = harness(async () => { gets++; return json(overview()) })
+    const connections: Array<WorkModel['connection']> = []
+    const stop = local.subscribeToLiveUpdates(() => {}, connection => connections.push(connection))
+    try {
+      const first = overview()
+      streams[0].emit('work-view-overview', first)
+      for (let i = 0; i < 3; i++) {
+        t.mock.timers.tick(15_000)
+        streams[0].emit('heartbeat', { at: new Date().toISOString() })
+      }
+      assert.equal(streams.length, 1)
+      assert.equal(streams[0].closed, false)
+      assert.equal(gets, 0)
+      assert.equal(connections.at(-1)?.eventAgeMs, 0)
+      assert.equal(connections.at(-1)?.sourceAgeMs, 45_000)
+      assert.equal(connections.at(-1)?.lastSuccessfulCheckAt, first.source.lastCheckedAt)
+      assert.equal(connections.at(-1)?.state, 'stale')
+      const checkedAt = new Date().toISOString()
+      streams[0].emit('heartbeat', { at: checkedAt, source: { ...source, lastCheckedAt: checkedAt } })
+      assert.equal(connections.at(-1)?.sourceAgeMs, 0)
+      assert.equal(connections.at(-1)?.state, 'live')
+    } finally { stop(); performance.now = originalNow }
+  })
+
   it('reopens a silent connected transport for a fresh snapshot instead of polling', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
     const originalNow = performance.now

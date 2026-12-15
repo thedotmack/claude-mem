@@ -600,6 +600,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private pendingHeartbeatSource: WorkViewSnapshot['source'] | undefined;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
@@ -1337,7 +1338,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   /**
-   * The event stream's tick and heartbeat, the only reads that may share a result: nothing they send promises to show
+   * The event stream's background tick may share a result: nothing it sends promises to show
    * a write. Every other read posts its own request, so it starts after any write that came before it (the reader
    * answers strictly in order). That order also means a tick's older read can never arrive after a newer publish.
    */
@@ -2166,9 +2167,15 @@ export class WorkViewRoutes extends BaseRouteHandler {
         .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
-      void this.backgroundSnapshot().then(snapshot => {
-        for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
-      }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
+      // Transport liveness is independent of reading saved work. A completed
+      // publication can supply health evidence once; a quiet or blocked reader
+      // must not have its old source check renewed by repeated heartbeats.
+      const source = this.pendingHeartbeatSource;
+      this.pendingHeartbeatSource = undefined;
+      // Sync diagnostics already have their own sync_status event and may probe
+      // the source when requested. Do not invoke that getter from a heartbeat.
+      const frame = { at: new Date().toISOString(), ...(source ? { source } : {}) };
+      for (const client of this.clients) this.send(client, 'heartbeat', frame);
     }, 15000);
     this.poll?.unref(); this.heartbeat?.unref();
   };
@@ -2191,6 +2198,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
+    this.pendingHeartbeatSource = snapshot.source;
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
     const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
     if (signature !== this.signature) {
@@ -2232,7 +2240,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private stopTimers(): void {
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
-    this.poll = null; this.heartbeat = null;
+    this.poll = null; this.heartbeat = null; this.pendingHeartbeatSource = undefined;
   }
 
   getClientCount(): number { return this.clients.size; }
