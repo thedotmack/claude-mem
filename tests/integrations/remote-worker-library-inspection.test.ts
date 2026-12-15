@@ -32,8 +32,12 @@ function send(app:express.Application, path:string, method:string, body:Buffer, 
   });
 }
 
-it.each(['producer-alpha', 'studio-agent-42', 'arbitrary-runner'])(
-  'accepts observations and checks bound and unbound Library outputs from %s', async platformSource => {
+it.each([
+  ['producer-alpha', 'turn-42'],
+  ['studio-agent-42', 'hook-turn:' + 'a'.repeat(64)],
+  ['arbitrary-runner', undefined],
+] as const)(
+  'accepts observations and checks bound and unbound Library outputs from %s', async (platformSource, nativePromptId) => {
     const token = 'test-ingest-' + randomUUID();
     const settings = {
       CLAUDE_MEM_WORKER_INGEST_TOKEN:token, CLAUDE_MEM_OBSERVER_ENABLED:'true',
@@ -63,7 +67,7 @@ it.each(['producer-alpha', 'studio-agent-42', 'arbitrary-runner'])(
     const prompt = 'Deliver "budget.csv" in My Work.\nInclude the exact text "Ops,25".';
     const binding = createHash('sha256').update(randomUUID()).digest('hex');
     try {
-      const init = await post('/api/sessions/init',{contentSessionId, platformSource, project:'project', prompt,
+      const init = await post('/api/sessions/init',{contentSessionId, platformSource, project:'project', prompt, nativePromptId,
         bindLibraryRequest:true, inspectionRequest:true, inspectionBinding:binding, eventOccurredAtEpochMs:at});
       expect(await init.json()).toMatchObject({requestStartedAtEpoch:at});
       const observation = await post('/api/sessions/observations',{contentSessionId, platformSource, tool_name:'GenerateReport',

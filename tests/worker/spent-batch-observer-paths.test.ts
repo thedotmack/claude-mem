@@ -204,6 +204,24 @@ describe('a batch whose paid sends are spent', () => {
     }
   });
 
+  it('reports one failure when transport resumes a silent exit without a new event', async () => {
+    process.env.CLAUDE_MEM_PROVIDER = 'claude';
+    let turn = 0;
+    const claude = answerClaude(sdk => (turn++ === 0 ? sdk.end() : sdk.answer('I will wait for more work.')));
+    try {
+      const h = build();
+      await h.capture();
+      await until(() => h.session.generatorPromise === null && claude.prompts.length === 1, 'the first generation ended');
+      await h.resume();
+      await until(() => readObserverHealth(healthPath)?.consecutiveFailures === 1, 'the failure recorded');
+      expect(claude.prompts.map(prompt => prompt.match(/step \d+ end/g))).toEqual([
+        ['step 0 end'], ['step 0 end'],
+      ]);
+    } finally {
+      claude.stop();
+    }
+  });
+
   it('reports a failure when a silent exit and one unusable answer used both sends', async () => {
     process.env.CLAUDE_MEM_PROVIDER = 'claude';
     let turn = 0;

@@ -506,6 +506,7 @@ async function startServerSession(
     agentId: input.agentId ?? null,
     agentType: input.agentType ?? null,
     platformSource,
+    turnStartedAtEpoch: input.eventOccurredAtEpochMs ?? Date.now(),
     metadata: { project, prompt },
   }, { timeoutMs });
   logger.info('HOOK', 'session-init: server session started', {

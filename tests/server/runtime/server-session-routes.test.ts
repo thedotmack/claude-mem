@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import pg from 'pg';
+import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../../src/cli/handlers/session-init.js';
 import { createHash } from 'node:crypto';
 import { Server } from '../../../src/services/server/Server.js';
 import { ServerV1PostgresRoutes } from '../../../src/server/routes/v1/ServerV1PostgresRoutes.js';
@@ -153,7 +154,7 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
         method:'POST',body:JSON.stringify({projectId,contentSessionId,externalSessionId:contentSessionId,
           platformSource:'custom-ledger',bindLibraryRequest:true,inspectionRequest:true,nativePromptId,turnStartedAtEpoch:time,metadata:{prompt}}),
       });
-      const receipt = await (await start(at,ask)).json();
+      const receipt = await (await start(at,ask,'turn-42')).json();
       expect(receipt.requestStartedAtEpoch).toBe(at);
       expect(receipt.serverRequestProof).toMatch(/^[a-f0-9]{64}$/);
       expect(await (await start(at+10,ask,receipt.nativePromptId)).json()).toMatchObject({
@@ -248,8 +249,20 @@ describe('ServerV1PostgresRoutes Phase 6 session endpoints', () => {
       // A legacy session with independently recorded public privacy permission
       // can still retain its original file, without associating it to a request.
       const legacySession = 'legacy-delivery';
-      await authedFetch('/v1/sessions/start',{method:'POST',body:JSON.stringify({projectId,contentSessionId:legacySession,
-        externalSessionId:legacySession,platformSource:'custom-ledger',turnStartedAtEpoch:at,metadata:{prompt:'Public work'}})});
+      const serverBaseUrl = `http://127.0.0.1:${port}`;
+      const hookClient = new ServerClient({serverBaseUrl, apiKey:apiKeyRaw});
+      setSessionInitDependenciesForTesting({
+        resolveRuntimeContext: () => ({runtime:'server', projectId, serverBaseUrl, client:hookClient}),
+      });
+      try {
+        await sessionInitHandler.execute({sessionId:legacySession, cwd:process.cwd(), platform:'custom-ledger',
+          eventOccurredAtEpochMs:at, prompt:'Public work'});
+      } finally {
+        setSessionInitDependenciesForTesting();
+      }
+      const permission = await client.query(`SELECT t.permitted FROM library_turn_permissions t
+        JOIN server_sessions s ON s.id=t.server_session_id WHERE s.content_session_id=$1 AND t.starts_at=$2`, [legacySession,at]);
+      expect(permission.rows).toEqual([{permitted:true}]);
       const legacy = {...payload,contentSessionId:legacySession,requestStartedAtEpoch:undefined,serverRequestProof:undefined};
       const legacyId = (await (await send('',legacy)).json()).items[0].id;
       expect((await put(legacy)).status).toBe(204);

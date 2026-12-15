@@ -821,7 +821,7 @@ export class ServerV1PostgresRoutes implements RouteHandler {
         projectId: z.string().min(1),
         bindLibraryRequest: z.boolean().optional(),
         inspectionRequest: z.boolean().optional(),
-        nativePromptId: z.string().regex(/^(?:live-claude:[A-Za-z0-9_-]{1,128}|hook-turn:[a-f0-9]{64})$/).optional(),
+        nativePromptId: z.string().min(1).max(256).regex(/^[^\s\x00-\x1f\x7f]+$/).optional(),
         turnStartedAtEpoch: z.number().int().positive().max(8_640_000_000_000_000).optional(),
         externalSessionId: z.string().min(1).optional(),
         contentSessionId: z.string().min(1).nullable().optional(),
