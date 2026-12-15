@@ -9,6 +9,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { isLoopbackHostname } from './worker-url.js';
 
 const CHAT_COMPLETIONS_PATH = '/chat/completions';
 const HTTP_URL_PROTOCOLS = new Set(['http:', 'https:']);
@@ -88,6 +89,15 @@ export function resolveChatCompletionsUrl(
   // URL that carries a query string or fragment would push the suffix into the
   // query/hash and leave the request pointing at the bare base path.
   const url = new URL(trimmed);
+
+  // Inference requests carry API keys. Plain http off-loopback would send them
+  // in cleartext - the same transport rule normalizeWorkerBaseUrl and
+  // checkCloudSyncHubUrl enforce for their token-bearing URLs. Refuse (empty
+  // URL, requests fail) rather than silently substituting another host.
+  if (url.protocol === 'http:' && !isLoopbackHostname(url.hostname)) {
+    warnUnusableBaseUrl(trimmed, options?.settingName || 'Base URL');
+    return '';
+  }
   // Normalize trailing slashes so `.../v1/` and `.../v1` behave identically.
   const path = url.pathname.replace(TRAILING_SLASHES, '');
 

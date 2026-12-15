@@ -46,6 +46,16 @@ describe('resolveChatCompletionsUrl', () => {
     expect(resolveChatCompletionsUrl(input)).toBe(expected);
   });
 
+  // Inference requests carry API keys. Plain http to a non-loopback host would
+  // send them in cleartext - the same rule normalizeWorkerBaseUrl and
+  // checkCloudSyncHubUrl already enforce for their token-bearing URLs.
+  it('refuses plain http to a non-loopback host instead of resolving it for keyed requests', () => {
+    expect(resolveChatCompletionsUrl('http://gateway.example.com/v1')).toBe('');
+    expect(resolveChatCompletionsUrl('http://192.168.1.20:1234/v1')).toBe('');
+    expect(resolveChatCompletionsUrl('http://127.0.0.1:1234/v1')).toBe('http://127.0.0.1:1234/v1/chat/completions');
+    expect(resolveChatCompletionsUrl('https://gateway.example.com/v1')).toBe('https://gateway.example.com/v1/chat/completions');
+  });
+
   it('logs a warning naming options.settingName for malformed URLs, deduplicated per settingName', () => {
     const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
     try {
