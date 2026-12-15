@@ -62,6 +62,7 @@ The import keeps one state file per destination project, `~/.claude-mem/gbrain-i
 
 - **Run it again to continue.** Pages already sent are skipped unless their update time in gbrain changed. With the 50-page default, each run picks up the next 50, oldest update first.
 - **A page the worker skipped is not recorded.** The worker's answer is final for that run (for example, the project became excluded). The next run you start sends it again.
+- **A provider hold can drop accepted pages.** If your AI provider is out of quota or signed out during a run, the worker can drop pages it already accepted, and the import still records them as sent. Delete the state file to send them again.
 - **Nothing retries on its own.** There is no background import, queue or replay. If the worker cannot be reached, the run stops and says how many pages it did not send.
 - **Pacing.** Before each page the command checks the worker's queue and waits while more than 8 observations are waiting, so it never fills the observer's buffer and nothing it sends sits long enough to expire. If the queue stays full for 10 minutes, the run stops; run it again later.
 - **Start over.** Delete the state file to send every page again on the next run (each one is another observer call).
