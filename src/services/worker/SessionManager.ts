@@ -25,6 +25,7 @@ import {
   type ObserverInputLossKind,
 } from '../../shared/observer-work-policy.js';
 import { recordObserverInputLosses } from '../../shared/observer-loss.js';
+import type { SessionCompletionHandler } from './session/SessionCompletionHandler.js';
 
 export const SESSION_END_WRAPUP_GRACE_MS = 5_000;
 // Coalesces a burst of input losses into one locked write of observer-loss.json per second.
@@ -74,6 +75,8 @@ export class SessionManager {
   private readonly rememberedModes = new Map<number, RememberedMode>();
   /** Saves rememberedModes after each change, so a worker restart keeps them. */
   private persistRememberedModes: ((entries: RememberedModeEntries) => void) | null = null;
+  /** The file is behind memory after a failed save; the next mode set of any kind saves again. */
+  private rememberedModesUnsaved = false;
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
   private conversationObserver: ConversationObserverCall | null = null;
@@ -109,6 +112,7 @@ export class SessionManager {
   private lastObservedLoss: { kind: ObserverInputLossKind; at: number } | null = null;
   private inputLossFlushTimer: NodeJS.Timeout | null = null;
   private recordLoss: typeof recordObserverInputLosses | null = null;
+  private completionHandler: Pick<SessionCompletionHandler, 'finalizeSession'> | null = null;
 
   constructor(
     dbManager: DatabaseManager,
@@ -153,6 +157,59 @@ export class SessionManager {
    */
   setLossLedgerRecorder(recorder: typeof recordObserverInputLosses): void {
     this.recordLoss = recorder;
+  }
+
+  /** Single completion writer for sessions dropped without a generator exit (#6892). */
+  setCompletionHandler(handler: Pick<SessionCompletionHandler, 'finalizeSession'>): void {
+    this.completionHandler = handler;
+  }
+
+  /**
+   * Whether this session still has a running generator, live buffered work, or
+   * a scheduled/active resume that will eventually finalize it (#6892).
+   */
+  hasActiveOrPendingWork(sessionDbId: number): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (session?.generatorPromise) return true;
+    if (this.buffer.getPendingCount(sessionDbId) > 0) return true;
+    if (
+      session?.scheduledResumeTimer !== undefined
+      || session?.stallResumeTimer !== undefined
+      || session?.respawnTimer !== undefined
+    ) {
+      return true;
+    }
+    if (
+      this.transportResumes.get(sessionDbId)?.timer !== undefined
+      || this.activeTransportResume?.sessionDbId === sessionDbId
+      || this.transportResumeReady.some(ready => ready.sessionDbId === sessionDbId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /** SessionEnd found pending work: completion waits for it (#6892). */
+  deferSessionEndCompletion(sessionDbId: number): void {
+    const session = this.sessions.get(sessionDbId);
+    if (session) session.sessionEndDeferredAtPromptNumber = session.lastPromptNumber;
+  }
+
+  /**
+   * True, once, when a deferred SessionEnd's pending work is gone and no later
+   * prompt reopened the session. A deferred retry that finds an empty queue
+   * uses this to complete the session instead of leaving it active (#6892).
+   */
+  takeIdleDeferredSessionEnd(sessionDbId: number): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (session?.sessionEndDeferredAtPromptNumber == null) return false;
+    if (session.sessionEndDeferredAtPromptNumber !== session.lastPromptNumber) {
+      session.sessionEndDeferredAtPromptNumber = null;
+      return false;
+    }
+    if (this.hasActiveOrPendingWork(sessionDbId)) return false;
+    session.sessionEndDeferredAtPromptNumber = null;
+    return true;
   }
 
   /**
@@ -421,8 +478,14 @@ export class SessionManager {
       if (source === 'project') this.rememberMode(sessionDbId, modeId, source);
       return false;
     }
-    if (source === 'gstack' && session.modeSource === 'project') return false;
-    if (!modeId && session.modeSource !== source) return false;
+    if (
+      (source === 'gstack' && session.modeSource === 'project') ||
+      (!modeId && session.modeSource !== source)
+    ) {
+      // Nothing changes, but a set still writes a file a failed save left behind.
+      this.retryUnsavedModes();
+      return false;
+    }
     const previous = session.modeOverride;
     session.modeOverride = modeId;
     session.modeSource = modeId ? source : undefined;
@@ -442,7 +505,10 @@ export class SessionManager {
     const before = this.rememberedModes.get(sessionDbId);
     if (!modeId) {
       // A removed project file clears only the project's choice.
-      if (before?.source !== source) return;
+      if (before?.source !== source) {
+        this.retryUnsavedModes();
+        return;
+      }
       this.rememberedModes.delete(sessionDbId);
       this.saveRememberedModes();
       return;
@@ -451,8 +517,8 @@ export class SessionManager {
     this.rememberedModes.delete(sessionDbId);
     this.rememberedModes.set(sessionDbId, { modeId, source });
     // Re-setting an unchanged mode keeps the session last in line for removal;
-    // the order reaches the file with the next real change.
-    if (unchanged) return;
+    // the order reaches the file with the next real change, or now if a save failed.
+    if (unchanged && !this.rememberedModesUnsaved) return;
     if (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
       const oldest = this.rememberedModes.keys().next().value;
       if (oldest !== undefined) this.rememberedModes.delete(oldest);
@@ -460,12 +526,18 @@ export class SessionManager {
     this.saveRememberedModes();
   }
 
+  private retryUnsavedModes(): void {
+    if (this.rememberedModesUnsaved) this.saveRememberedModes();
+  }
+
   private saveRememberedModes(): void {
     if (!this.persistRememberedModes) return;
     try {
       this.persistRememberedModes([...this.rememberedModes]);
+      this.rememberedModesUnsaved = false;
     } catch (error) {
-      logger.warn('SESSION', 'Could not save session modes; they last until the worker restarts', {}, error as Error);
+      this.rememberedModesUnsaved = true;
+      logger.warn('SESSION', 'Could not save session modes; the next mode set tries again', {}, error as Error);
     }
   }
 
@@ -1100,7 +1172,14 @@ export class SessionManager {
       }
     }
     try {
-      await Promise.all(sessionIds.map(id => this.deleteSession(id)));
+      const results = await Promise.allSettled(sessionIds.map(async id => {
+        await this.deleteSession(id);
+        if (!this.sessions.has(id)) {
+          await this.completionHandler?.finalizeSession(id);
+        }
+      }));
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (rejected) throw rejected.reason;
     } finally {
       // Persist losses from dispose() on stop/signal/idle too, and retry any
       // delta a failed write left pending.

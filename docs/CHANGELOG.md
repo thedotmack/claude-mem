@@ -4,6 +4,29 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.10.0] - 2026-12-15
+
+## Search your GBrain with mem-search
+
+- **New `gbrain` mode and `claude-mem gbrain import`** (#7273). The command reads the pages in your [GBrain](https://github.com/garrytan/gbrain) brain and sends each new or changed page to the local worker as one observation. The observer reads them in the new `gbrain` mode, which records people, companies, projects, meetings, decisions, ideas and facts and cites each page's slug. The notes land in a `gbrain` project, so mem-search finds them next to your coding memory.
+  - **Preview first:** without `--apply` it only counts new, changed and unchanged pages and sends nothing. `--apply` sends at most 50 pages unless you pass `--limit N` or `--all`, because each page is one observer call.
+  - **Only what changed:** a state file per destination project remembers each page's revision, so a rerun sends only new or changed pages. Overlapping runs keep each other's progress.
+  - **No loop with GBrain export:** pages that claude-mem's own export wrote to GBrain are never read back.
+  - **Filters:** `--project`, `--type` and `--slug-prefix`. Pages are sent in sessions of 20 with no summary calls, and the import waits while the worker's queue is busy.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, money troubles or home address.
+- **Known limit:** if your AI provider is out of quota or signed out while an import runs, the worker can drop pages it already accepted, and the import still counts them as done. Delete that project's state file under `~/.claude-mem/gbrain-import/` to send them again.
+
+## [17.9.0] - 2026-12-15
+
+## Group chats get their own mode
+
+- **iMessage group chats are recorded in a new `group-chat` mode** (#7248). The iMessage observer used to take notes on a group chat in the coding mode, looking for bug fixes and features. It now records what matters in a conversation: decisions, commitments, requests, plans, ideas, updates and shared links.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, relationships, money troubles, where someone lives, or anything said in confidence.
+  - **A project mode still wins:** a mode set in the project's `.claude-mem.json` is used instead.
+  - **Startup context and a restarted observer keep the chat notes,** so iMessage sessions see their own decisions and commitments.
+- **Context filters only narrow the modes they are written for** (#7248). A type or concept filter written for coding notes, such as `bugfix,decision,discovery`, no longer hides group-chat notes when both kinds are shown together.
+- **A failed session-mode save is tried again** (#7260). If the worker couldn't save which sessions run in a project or GStack mode, the next mode set saves it again instead of waiting for the next real change.
+
 ## [17.8.0] - 2026-12-15
 
 ## A mode for each project, and GStack mode

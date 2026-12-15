@@ -14,7 +14,7 @@ import { logger } from '../utils/logger.js';
 import { killProcessTree } from './kill-process-tree.js';
 import { isPidAlive, type PidInfo } from '../supervisor/process-registry.js';
 import { readOwnedWorkerPidInfo } from '../supervisor/index.js';
-import { waitForHealth } from '../services/infrastructure/HealthMonitor.js';
+import { probePortBind, waitForHealth, type PortBindProbe } from '../services/infrastructure/HealthMonitor.js';
 import { captureProcessStartToken, isSameProcess, isSameProcessStartToken } from './process-identity.js';
 import { readWedgedWorkerUptimeSeconds } from './hook-constants.js';
 import { DATA_DIR, USER_SETTINGS_PATH, paths } from './paths.js';
@@ -308,6 +308,21 @@ const WEDGED_HEALTH_PROBE_SPACING_MS = 1_000;
  * without a deadline (the MCP server, SessionStart, the daemon gate) does it.
  */
 const RECLAIM_KILL_BUDGET_MS = 5_500;
+
+/**
+ * After the legacy Chroma kills, netstat can keep listing the dead owner PID
+ * for a moment: `taskkill /F` ends processes with TerminateProcess, which is
+ * asynchronous, so the socket is released after taskkill returns (#7276). A
+ * dead PID in netstat is not proof the port is free, because reclaim runs only
+ * after a bind already failed with EADDRINUSE, and a live process that
+ * inherited the socket still holds it. So the port counts as reclaimed only
+ * when a real bind succeeds within this wait. It reuses the 1 s bound of
+ * TASKKILL_PARTIAL_FAILURE_SETTLE_MS in kill-process-tree.ts, which exists to
+ * outlast the same asynchronous teardown; no measurement backs either number.
+ */
+const DEAD_OWNER_SOCKET_RELEASE_WAIT_MS = 1_000;
+/** Spacing between bind probes in that wait: each probe is one local bind and close. */
+const DEAD_OWNER_SOCKET_RELEASE_POLL_MS = 100;
 const RECLAIM_MIN_BUDGET_MS = 2 * WEDGED_HEALTH_PROBE_TIMEOUT_MS + WEDGED_HEALTH_PROBE_SPACING_MS + RECLAIM_KILL_BUDGET_MS;
 
 /**
@@ -340,6 +355,8 @@ export interface WorkerPortReclaimDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Deadline (read with `now`) of a caller spending a hook budget; absent or null for none. */
   deadlineAt?: number | null;
+  /** One bounded bind probe of `port` (probePortBind by default). */
+  probeBind?: (port: number, capMs?: number) => Promise<PortBindProbe>;
 }
 
 interface WedgedReclaimDeps {
@@ -654,9 +671,35 @@ export async function reclaimUnresponsiveWorkerPort(
     }
   }
   const remaining = await listOwners(port);
-  return remaining?.length === 0
-    ? { reclaimed: true, killedPids }
-    : { reclaimed: false, reason: 'still-bound', killedPids };
+  if (remaining === null || remaining.some(isPidAlive)) {
+    logger.warn('PROCESS', 'Legacy Chroma reclaim killed its targets but a live process still holds the port', {
+      port, killedPids, stillOwnedBy: remaining,
+    });
+    return { reclaimed: false, reason: 'still-bound', killedPids };
+  }
+  if (remaining.length === 0) return { reclaimed: true, killedPids };
+
+  // Windows can keep listing the dead owner after the kill. Only dead PIDs are
+  // listed, so trust a real bind, not process liveness.
+  const probeBind = deps.probeBind ?? ((p: number, capMs?: number) => probePortBind(p, capMs));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const waitUntil = now() + DEAD_OWNER_SOCKET_RELEASE_WAIT_MS;
+  for (;;) {
+    const probe = await probeBind(port, readCapMs());
+    if (probe.occupancy === 'free') {
+      logger.info('PROCESS', 'Legacy Chroma listener reclaimed: the port binds again', { port, killedPids });
+      return { reclaimed: true, killedPids };
+    }
+    if (now() >= waitUntil || lacksBudget(DEAD_OWNER_SOCKET_RELEASE_POLL_MS)) {
+      logger.warn('PROCESS', 'Port is still bound after the legacy Chroma reclaim, although netstat lists only dead owners. '
+        + 'A live process that inherited the socket handle (for example a child of the old worker) still owns it. '
+        + 'Run `npx claude-mem doctor` to see which process owns the port.', {
+        port, killedPids, deadOwners: remaining, lastProbe: probe.occupancy,
+      });
+      return { reclaimed: false, reason: 'still-bound', killedPids };
+    }
+    await sleep(DEAD_OWNER_SOCKET_RELEASE_POLL_MS);
+  }
 }
 
 export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;

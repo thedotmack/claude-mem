@@ -158,14 +158,14 @@ export const observationWithPendingTimelineHandler: EventHandler = {
 // Antigravity CLI has no prompt-submit hook, so its PreInvocation, which fires
 // before every model call, is wired to session-init. Only the first call of a
 // user turn records the prompt; a follow-up call after a tool step gets
-// file-context for the files that step read instead, and nothing else.
+// memory search and file-context for the reads in that step.
 export async function runAntigravityPreInvocation(input: NormalizedHookInput): Promise<HookResult> {
   const resolved = resolveAntigravityPreInvocation(input);
   if (resolved.submittedPrompt !== null) {
     return sessionInitHandler.execute(resolved);
   }
   const filePaths = (resolved.toolInput as { filePaths?: string[] } | undefined)?.filePaths ?? [];
-  if (filePaths.length === 0) {
+  if (!resolved.toolOperations?.length) {
     return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
   }
   const history = await fileContextHandler.execute(resolved);

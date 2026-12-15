@@ -76,8 +76,14 @@ export function readProjectModeId(cwd: string | undefined | null, stops: string[
   if (!cwd || typeof cwd !== 'string') return undefined;
   try {
     // Windows paths compare without case: C:\Users\x and c:\users\x are one folder.
+    // A stop can be given as a path that resolves through a link (macOS $TMPDIR is
+    // /var/folders/..., a link to /private/var/folders/...). The walk below is on
+    // physical directories, so a stop counts under both its own and its real path.
     const key = (dir: string) => process.platform === 'win32' ? dir.toLowerCase() : dir;
-    const stopKeys = new Set(stops.map(stop => key(path.resolve(stop))));
+    const stopKeys = new Set(stops.flatMap(stop => {
+      const resolved = path.resolve(stop);
+      return [key(resolved), key(realpathOrSelf(resolved))];
+    }));
     let dir = realpathOrSelf(path.resolve(cwd));
     for (let depth = 0; depth < MAX_WALK_DEPTH && !stopKeys.has(key(dir)); depth++) {
       const file = path.join(dir, PROJECT_MODE_FILE);

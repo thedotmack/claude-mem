@@ -7,6 +7,7 @@ import {
   buildCodexAppServerEnv,
   buildCodexAppServerThreadConfig,
   CodexAppServerClient,
+  resolveCodexAppServerCommand,
   sweepStaleAppServerWorkdirs,
   CODEX_ISOLATION_UNATTESTED_CODE,
   CODEX_NO_AGENT_MESSAGE_CODE,
@@ -826,6 +827,46 @@ describe('CodexAppServerClient transport', () => {
       expect(readTrace(fake.trace).filter(entry => entry.method === 'process/start')).toHaveLength(2);
       await client.close();
       expect(existsSync(currentRoot)).toBe(false);
+    } finally {
+      await client.close();
+      for (const start of readTrace(fake.trace).filter(entry => entry.method === 'process/start')) {
+        rmSync(dirname(start.codexHome), { recursive: true, force: true });
+      }
+      rmSync(fake.root, { recursive: true, force: true });
+    }
+  });
+
+  itPosix('resolves the codex command once per child, not on every turn', async () => {
+    const fake = createFakeCodex({ writeOnShutdown: true, privateExecutable: true });
+    let windowsLookups = 0;
+    // Resolve the way Windows does, where the lookup is a where.exe spawn.
+    const client = new CodexAppServerClient({
+      nativeCodexHome: fake.authHome,
+      resolveCodexCommand: codexPath => resolveCodexAppServerCommand(codexPath, 'win32', () => {
+        windowsLookups++;
+        return fake.executable;
+      }),
+    });
+    const options = {
+      codexPath: 'codex',
+      model: 'test-model',
+      reasoningEffort: 'low',
+      prompt: 'Return one durable observation.',
+      timeoutMs: 5_000,
+    } as const;
+    try {
+      await client.runTurn(options);
+      await client.runTurn(options);
+      await client.runTurn(options);
+      expect(windowsLookups).toBe(1);
+      expect(readTrace(fake.trace).filter(entry => entry.method === 'process/start')).toHaveLength(1);
+
+      // The live child is checked against the resolved file, so an in-place
+      // upgrade still restarts it, and only that restart resolves again.
+      writeFileSync(fake.executable, `${readFileSync(fake.executable, 'utf8')}\n`);
+      await client.runTurn(options);
+      expect(readTrace(fake.trace).filter(entry => entry.method === 'process/start')).toHaveLength(2);
+      expect(windowsLookups).toBe(2);
     } finally {
       await client.close();
       for (const start of readTrace(fake.trace).filter(entry => entry.method === 'process/start')) {

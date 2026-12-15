@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { describe, expect, it } from 'bun:test';
 import {
   CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS,
@@ -8,13 +10,26 @@ import {
 } from '../../src/shared/memory-instructions.js';
 
 describe('runtime-specific memory instructions', () => {
-  it('keeps worker recall on the three-step Smart workflow', () => {
+  it('keeps worker recall on the three-step Smart workflow without server-runtime instructions', () => {
     const text = memoryInstructionsForRuntime('worker');
     expect(text).toContain('Smart search by default');
     expect(text).toContain('search({query, project})');
     expect(text).toContain('timeline({anchor})');
     expect(text).toContain('get_observations({ids})');
+    expect(text).toContain('save_memory({text, title, project})');
     expect(text).not.toContain('Server runtime:');
+    expect(text).not.toContain('observation_add');
+  });
+  it('keeps the hosted connector guidance in the worker runtime too', () => {
+    // A local session can also have the hosted Claude-Mem connector (cmem.ai
+    // Pro), so the worker keeps the CMEM Pro and hosted-search lines.
+    const text = memoryInstructionsForRuntime('worker');
+    expect(text).toContain('CMEM Pro');
+    expect(text).toContain('memory_search({query})');
+    expect(text).toContain('/v1/mcp');
+    expect(text).toContain('hosted read-only connector');
+    expect(text).toContain('do not call a missing write tool');
+    expect(text).toContain('Never assume a hosted memory search was intercepted');
   });
   it('does not direct server recall into the local corpus', () => {
     const text = memoryInstructionsForRuntime('server');
@@ -22,8 +37,13 @@ describe('runtime-specific memory instructions', () => {
     expect(text).toContain('timeline({anchor: ID})');
     expect(text).toContain('get_observations({ids})');
     expect(text).toContain('configured server project');
+    expect(text).toContain('observation_add');
+    expect(text).toContain('CMEM Pro');
+    expect(text).toContain('/v1/mcp');
     expect(text).not.toContain('search({query, project})');
     expect(text).not.toContain('timeline({anchor})');
+    expect(text).not.toContain('save_memory');
+    expect(text).not.toContain('dumb_search');
     expect(MEMORY_PLUGIN_INSTRUCTIONS).toContain('Worker runtime:');
     expect(MEMORY_PLUGIN_INSTRUCTIONS).toContain('Server runtime:');
   });
@@ -66,5 +86,20 @@ describe('MCP server instructions', () => {
       const text = mcpServerInstructions({ runtime, workStateEnabled: true, memoryInstructionsEnabled: true });
       expect(text.length).toBeLessThanOrEqual(CLAUDE_CODE_MCP_INSTRUCTIONS_MAX_CHARS);
     }
+    expect(WORK_STATE_RULE).toContain('work_state_write');
+    expect(WORK_STATE_RULE).toContain('work_product');
+    expect(WORK_STATE_RULE).toContain('deliverables');
+    expect(WORK_STATE_RULE).toContain('includeClosed=true');
+    // The stop hook copies these too, so the rule names them.
+    expect(WORK_STATE_RULE).toContain('any deck, document, page, image or spreadsheet you wrote outside the source tree');
+  });
+
+  it('keeps MEMORY_PLUGIN_INSTRUCTIONS extractable as a literal template string for local activation', () => {
+    const source = readFileSync(join(import.meta.dir, '../../src/shared/memory-instructions.ts'), 'utf8');
+    const extracted = source.match(/MEMORY_PLUGIN_INSTRUCTIONS = `([\s\S]*?)`;/)?.[1];
+    expect(extracted).toBeDefined();
+    expect(extracted).toContain('# claude-mem memory use');
+    expect(extracted).toContain('Worker runtime:');
+    expect(extracted).toContain('Server runtime:');
   });
 });

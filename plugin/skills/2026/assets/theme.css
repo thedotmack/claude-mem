@@ -186,8 +186,7 @@ header,
 .brand,
 .actions,
 .action,
-.label,
-.offer-actions {
+.label {
   display: flex;
   align-items: center;
 }
@@ -303,8 +302,7 @@ p {
   font-weight: 600;
   color: var(--peach);
 }
-.actions,
-.offer-actions {
+.actions {
   gap: 7px 20px;
   flex-wrap: wrap;
   margin-top: 16px;
@@ -405,9 +403,6 @@ body:has(dialog[open]) {
   margin-bottom: 16px;
   font-size: clamp(27px, 3.3vw, 36px);
   outline: none;
-}
-#cloudLabel:empty {
-  display: none;
 }
 dialog p {
   font-size: 15px;
@@ -559,6 +554,18 @@ th {
   height: auto;
   max-height: min(52svh, 610px);
   border-radius: 4%;
+}
+#featured:empty,
+#share-note:empty {
+  display: none;
+}
+#share-note {
+  font-size: 14px;
+  margin-top: 8px;
+  color: var(--lilac);
+}
+#story .quiet {
+  font-size: 14px;
 }
 #image-preview .actions {
   justify-content: center;

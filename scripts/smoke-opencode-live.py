@@ -21,6 +21,8 @@ MODEL = "fixture/local"
 CAPTURE = "Capture the fixture ledger identifier"
 AUTO = "Recall the fixture note using supplied context"
 EXPLICIT = "Search the memory index for the fixture note"
+SEMANTIC_HEADER = "Relevant Past Work (semantic match)"
+RECALL_IN_USER_TURN = "recall-in-user-turn"
 # The whole OpenCode 2 run, with worker startup and five turns, takes 13 seconds on the
 # CI runner, so one wait on the local worker that lasts this long is stuck, not slow.
 WORKER_WAIT_SECONDS = 40
@@ -59,6 +61,11 @@ def local_model(project, automatic, query, detail, model_log):
             elif not tools and AUTO not in user:
                 # Some releases issue a separate title-generation request.
                 answer = "Fixture smoke test"
+            elif query in user:
+                # Per-prompt recall rides on the user turn; the system prompt stays the same across turns.
+                system = " ".join(str(m["content"]) for m in messages if m["role"] in {"system", "developer"})
+                answer = (RECALL_IN_USER_TURN if SEMANTIC_HEADER in user and automatic in user
+                          and SEMANTIC_HEADER not in system else "RECALL-MISSING")
             elif CAPTURE in user:
                 answer = "Fixture read complete"
                 if not tool_results and "read" in tools:
@@ -272,7 +279,14 @@ def run_smoke(binary, root):
                         raise RuntimeError("Another checkout was given the fixture observation")
                     if detail not in turn(EXPLICIT):
                         raise RuntimeError("Fresh OpenCode session did not retrieve the exact detail")
-                    print(f"OpenCode {version[1]} passed capture, automatic context, project isolation, and native search.")
+                    # Opt in to per-prompt recall for the last turn only; the plugin reads it at startup.
+                    settings = Path(env["CLAUDE_MEM_DATA_DIR"]) / "settings.json"
+                    current = json.loads(settings.read_text()) if settings.is_file() else {}
+                    settings.write_text(json.dumps({**current, "CLAUDE_MEM_SEMANTIC_INJECT": "true"}))
+                    if RECALL_IN_USER_TURN not in turn(query):
+                        raise RuntimeError("Per-prompt recall did not reach the user turn, or it reached the system prompt")
+                    print(f"OpenCode {version[1]} passed capture, automatic context, project isolation, native search, "
+                          "and per-prompt recall on the user turn.")
                 finally:
                     worker.terminate()
                     try:

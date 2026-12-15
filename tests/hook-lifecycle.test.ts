@@ -76,17 +76,14 @@ describe('Codex CLI Compatibility (#744)', () => {
       expect(input.sessionId).toBe('camel-789');
     });
 
-    it('should return undefined when no session ID field is present', async () => {
+    it('rejects a payload with no session ID field instead of recording it', async () => {
       const { claudeCodeAdapter } = await import('../src/cli/adapters/claude-code.js');
-      const input = claudeCodeAdapter.normalizeInput({ cwd: '/tmp' });
-      expect(input.sessionId).toBeUndefined();
+      expect(() => claudeCodeAdapter.normalizeInput({ cwd: '/tmp' })).toThrow(/missing_session_id/);
     });
 
-    it('should handle undefined input gracefully', async () => {
+    it('rejects undefined input instead of recording a session-less event', async () => {
       const { claudeCodeAdapter } = await import('../src/cli/adapters/claude-code.js');
-      const input = claudeCodeAdapter.normalizeInput(undefined);
-      expect(input.sessionId).toBeUndefined();
-      expect(input.cwd).toBe(process.cwd());
+      expect(() => claudeCodeAdapter.normalizeInput(undefined)).toThrow(/missing_session_id/);
     });
   });
 

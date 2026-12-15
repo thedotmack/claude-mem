@@ -3,6 +3,7 @@ import { logger } from '../../../utils/logger.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
 import type { SessionEventBroadcaster } from '../events/SessionEventBroadcaster.js';
+import type { SessionCompletionHandler } from '../session/SessionCompletionHandler.js';
 import { stripMemoryTags } from '../../../utils/tag-stripping.js';
 import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
@@ -39,6 +40,8 @@ export interface IngestContext {
   sessionManager: SessionManager;
   dbManager: DatabaseManager;
   eventBroadcaster: SessionEventBroadcaster;
+  completionHandler?: Pick<SessionCompletionHandler, 'finalizeSession'>;
+  hasPendingGeneratorStart?: (sessionDbId: number) => boolean;
   notifyReviewStackChanged?: () => void;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
 }
@@ -724,7 +727,7 @@ export function ingestDeliverables(
 
 export async function ingestSessionEnd(
   payload: SessionEndPayload,
-  deps: Pick<IngestContext, 'sessionManager' | 'dbManager'> = requireIngestContext(),
+  deps: Pick<IngestContext, 'sessionManager' | 'dbManager' | 'completionHandler' | 'hasPendingGeneratorStart'> = requireIngestContext(),
   handoff: IngestHandoff = {},
 ): Promise<SessionIngestOutcome> {
   const store = deps.dbManager.getSessionStore();
@@ -738,6 +741,13 @@ export async function ingestSessionEnd(
   }
 
   await deps.sessionManager.requestSessionWrapup(sessionDbId);
+  const hasWork = deps.sessionManager.hasActiveOrPendingWork?.(sessionDbId)
+    ?? Boolean(deps.sessionManager.getSession?.(sessionDbId)?.generatorPromise);
+  if (!hasWork && !deps.hasPendingGeneratorStart?.(sessionDbId)) {
+    await deps.completionHandler?.finalizeSession?.(sessionDbId);
+  } else {
+    deps.sessionManager.deferSessionEndCompletion?.(sessionDbId);
+  }
   // Wrap-up requested (no provider-bound work follows here).
   handoff.markHandedOff?.();
   return { status: 'accepted' };

@@ -5,7 +5,7 @@
 //
 // Fail-open throughout: a filesystem error must never break a hook. Errors are
 // logged and reported as "no marker"; each gate documents what that means for it.
-import { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { dirname, join } from 'path';
 import { resolveDataDir } from './paths.js';
@@ -16,7 +16,10 @@ const SAFE_MARKER_KEY = /^[A-Za-z0-9_-]{1,128}$/;
 export interface SessionMarkerFiles {
   /** True when the key's marker exists. */
   has(key: string): boolean;
-  mark(key: string): void;
+  /** Writes the key's marker. `contents` defaults to the current time. */
+  mark(key: string, contents?: string): void;
+  /** The key's marker contents, or undefined when there is no marker. */
+  read(key: string): string | undefined;
   /**
    * Creates the key's marker and reports whether this call created it. When
    * several hook processes race, exactly one of them gets true. A filesystem
@@ -59,13 +62,22 @@ export function sessionMarkerFiles(directoryName: string, logLabel: string): Ses
       }
     },
 
-    mark(key) {
+    mark(key, contents = new Date().toISOString()) {
       try {
         const marker = markerPath(key);
         mkdirSync(dirname(marker), { recursive: true });
-        writeFileSync(marker, new Date().toISOString());
+        writeFileSync(marker, contents);
       } catch (error) {
         warnFailedOpen('mark', error);
+      }
+    },
+
+    read(key) {
+      try {
+        return readFileSync(markerPath(key), 'utf8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') warnFailedOpen('read', error);
+        return undefined;
       }
     },
 

@@ -14,6 +14,12 @@ The installer uses a temporary home, a new project, a local marketplace and disa
 
 The fixture creates two local SQLite profiles. It checks a Free profile, a local trial marker, configured sync without a receipt, and a confirmed past sync. The real writer, downloader, apply logic and search use an in-memory test transport. Only the new synthetic decision and its prompt cross to the second store. Replay must leave one search hit. The receiving profile must not get credit for its imported record. Each render checks the unchanged database, private file modes, local link and excluded data. The optional title run calls the installed renderer with the literal `--with-titles` flag and checks that only selected moments contain the synthetic titles.
 
+## Local command
+
+The installed test also runs the npm executable with `2026 --no-open` and checks the same private result, invalid arguments and database integrity. This uses the packed build, independent of what the public npm registry currently serves.
+
+The mixed-tool browser fixture has 144 Codex and 96 Grok Build sessions. The private film and end screen can use those labels. The PNGs and the Cloud Sync destination must stay free of them.
+
 ## Optional browser checks
 
 Use an existing Playwright installation with its matching Chromium. Set `PW` to the absolute path of the Playwright package if the module is outside the checkout. Then run the following command in the same shell.
@@ -22,6 +28,8 @@ Use an existing Playwright installation with its matching Chromium. Set `PW` to 
 node tests/year-review-2026/e2e/cards.cjs "$run/reports"
 ```
 
-Headless Chromium opens only the synthetic local HTML and blocks network requests. The test opens the private details to confirm the title opt-in, compares film labels and each downloaded portrait and story PNG with aggregate-only runs across account states, simulates image sharing and clipboard failure, checks phone and desktop layouts and plays the film through to the end. Find the PNGs and screenshots in `reports/screens` and their export hashes in `reports/card-hashes.json`.
+Headless Chromium opens only the synthetic local HTML and blocks network requests. It plays the film to the end and checks reduced motion, replay, desktop and narrow layouts. A single click must send only the front card PNG to the test share sheet. The test compares it byte for byte with the displayed card and the download, checks cancellation, denial, copying and saving, then changes the filters and verifies that the PNG changes too.
+
+The optional private titles must stay inside the details panel. The film labels and all six PNGs must match across Free, trial, registered and connected profiles with the same records. Only the Cloud Sync action changes. Find the images in `reports/screens` and their export hashes in `reports/card-hashes.json`.
 
 No live model, install hooks, Cloud Sync account, browser handoff, OS share sheet or payment service participates in these checks.

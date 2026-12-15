@@ -53,6 +53,9 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem version')}              Print version
   ${styleText('cyan', 'claude-mem messages status|enable|disable')}   Show or change the "Messages from Claude-Mem" note (on by default)
 
+${styleText('bold', 'Year in Review')} (requires Bun and local Claude-Mem history):
+  ${styleText('cyan', 'npx claude-mem@latest 2026')}         Open your private 2026 recap from any terminal
+
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
   ${styleText('cyan', 'npx claude-mem sync setup')}           Connect your existing Cloud Sync account and import this workspace's last 30 days of prompts
   ${styleText('cyan', 'npx claude-mem start')}                Start worker service
@@ -93,6 +96,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem imessage setup')}       Connect a Photon iMessage line for the group chat observer
   ${styleText('cyan', 'npx claude-mem imessage observe')}     Turn every group chat the line is in into Claude-Mem observations (one project per chat)
   ${styleText('cyan', 'npx claude-mem imessage mac chats')}   List the chats on this Mac; the Claude-Mem Messages app picks which ones to observe
+  ${styleText('cyan', 'npx claude-mem gbrain import [--apply] [--limit N | --all]')}   Preview, then send new or changed GBrain pages as observations in the gbrain project (one observer call per page)
   ${styleText('cyan', 'npx claude-mem aider install|status|uninstall|sync')}   Manage Aider file-based context
   ${styleText('cyan', 'npx claude-mem gemini install|status|uninstall')}   Manage Gemini CLI capture hooks
   ${styleText('cyan', 'npx claude-mem devin connect')}      Connect a Devin cloud organization and its Bots
@@ -202,10 +206,17 @@ const HELP_AWARE_COMMANDS = new Set([
   'start', 'stop', 'restart', 'status', 'doctor', 'connection', 'mcp', 'hook',
   'adopt', 'cleanup', 'work-state',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
-  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'cursor', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
+  'gemini', 'kimi', 'hermes', 'imessage', 'gbrain', 'aider', 'devin', 'cursor', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
 async function main(): Promise<void> {
+  // A private review runs entirely from this package, even before the worker
+  // is started. Keep it out of installation, account and CLI telemetry paths.
+  if (command === '2026') {
+    const { runYearReview } = await import('./commands/year-review.js');
+    process.exitCode = runYearReview(args.slice(1));
+    return;
+  }
   // Sent alongside the command, not before it, so a slow network never delays
   // the command; awaited after it, and captureCliEvent bounds itself to one
   // 2s timeout. A command that calls process.exit before the post finishes
@@ -229,6 +240,11 @@ async function runCommand(): Promise<void> {
     if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
       const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
       console.log(DEVIN_CONNECT_HELP);
+      return;
+    }
+    if (command === 'gbrain') {
+      const { GBRAIN_USAGE } = await import('./commands/gbrain.js');
+      console.log(GBRAIN_USAGE);
       return;
     }
     printHelp();
@@ -425,6 +441,11 @@ async function runCommand(): Promise<void> {
     case 'imessage': {
       const { runImessageCommand } = await import('./commands/imessage.js');
       process.exitCode = await runImessageCommand(args[1]?.toLowerCase(), args.slice(2));
+      break;
+    }
+    case 'gbrain': {
+      const { runGbrainCliCommand } = await import('./commands/gbrain.js');
+      process.exitCode = await runGbrainCliCommand(args[1]?.toLowerCase(), args.slice(2));
       break;
     }
     case 'aider': {

@@ -92,13 +92,14 @@ async function executeHookPipeline(
   adapter: ReturnType<typeof getPlatformAdapter>,
   handler: ReturnType<typeof getEventHandler>,
   platform: string,
+  event: string,
   options: HookCommandOptions,
   hookDeadlineAt?: number,
 ): Promise<number> {
   const safetyTimeoutMs = hookDeadlineAt === undefined ? options.stdinSafetyTimeoutMs
     : Math.max(1, Math.min(options.stdinSafetyTimeoutMs ?? Infinity, hookDeadlineAt - Date.now()));
   const rawInput = await readJsonFromStdin({ safetyTimeoutMs });
-  const input = adapter.normalizeInput(rawInput);
+  const input = adapter.normalizeInput(rawInput, event);
   input.platform = hookHostPlatform(platform);
   if (hookDeadlineAt !== undefined) input.hookDeadlineAt = hookDeadlineAt;
   let finishTimeline: ((delivered: boolean) => void) | undefined;
@@ -108,7 +109,7 @@ async function executeHookPipeline(
   try {
     result = await handler.execute(input);
     // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
-    emitModelContext(adapter, result, hookDeadlineAt);
+    emitModelContext(adapter, result, { event, deadlineAt: hookDeadlineAt });
     delivered = await waitForModelContext();
   } finally {
     finishTimeline?.(delivered);
@@ -154,7 +155,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   if (hookDisabled) {
     try {
       const adapter = getPlatformAdapter(platform);
-      emitModelContext(adapter, buildNoOpResult(event), hookDeadlineAt);
+      emitModelContext(adapter, buildNoOpResult(event), { event, deadlineAt: hookDeadlineAt });
       await exitGraceful(options);
       return HOOK_EXIT_CODES.SUCCESS;
     } finally {
@@ -173,20 +174,20 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   const handler = getEventHandler(event);
 
   try {
-    return await executeHookPipeline(adapter, handler, platform, options, hookDeadlineAt);
+    return await executeHookPipeline(adapter, handler, platform, event, options, hookDeadlineAt);
   } catch (error) {
     // A closed or failed stdout pipe cannot accept a replacement envelope.
     // Preserve the delivery failure instead of reporting success or double-emitting.
     if (error instanceof HookStdoutError) throw error;
     if (error instanceof AdapterRejectedInput) {
       logger.warn('HOOK', `Adapter rejected input (${error.reason}), skipping hook`);
-      emitModelContext(adapter, buildNoOpResult(event), hookDeadlineAt);
+      emitModelContext(adapter, buildNoOpResult(event), { event, deadlineAt: hookDeadlineAt });
       await exitGraceful(options);
       return HOOK_EXIT_CODES.SUCCESS;
     }
     if (isNonBlockingHookInputError(error)) {
       logger.warn('HOOK', `Hook input unavailable, skipping hook: ${error instanceof Error ? error.message : error}`);
-      emitModelContext(adapter, buildNoOpResult(event), hookDeadlineAt);
+      emitModelContext(adapter, buildNoOpResult(event), { event, deadlineAt: hookDeadlineAt });
       await exitGraceful(options);
       return HOOK_EXIT_CODES.SUCCESS;
     }
@@ -223,7 +224,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
       }));
     }
     emitDiagnostic(`claude-mem: hook error, continuing without memory: ${errorMessage}\n`);
-    emitModelContext(adapter, buildNoOpResult(event), hookDeadlineAt);
+    emitModelContext(adapter, buildNoOpResult(event), { event, deadlineAt: hookDeadlineAt });
     await exitGraceful(options);
     return HOOK_EXIT_CODES.SUCCESS;
   } finally {

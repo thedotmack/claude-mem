@@ -88,6 +88,7 @@ describe('usage-shape properties', () => {
   it('keeps CLI, MCP, worker, and Messages ids inside the closed sets', () => {
     expect(cliCommandFeature('doctor')).toBe('doctor');
     expect(cliCommandFeature('t3')).toBe('t3code');
+    expect(cliCommandFeature('gbrain')).toBe('gbrain');
     expect(cliCommandFeature('upgrade')).toBeNull();
     expect(cliCommandFeature('hook')).toBeNull();
     expect(cliCommandFeature('start')).toBeNull();

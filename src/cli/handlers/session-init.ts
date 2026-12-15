@@ -282,7 +282,8 @@ const sessionInit = {
     const platformSource = normalizePlatformSource(input.platform);
     const settings = dependencies.loadFromFileOnce();
     const observerClaudeConfigDir = observerConfigDirForHook(settings);
-    const semanticInject =
+    const privateAntigravityTurn = platformSource === 'antigravity-cli' && PRIVATE_TAG.test(prompt);
+    const semanticInject = !privateAntigravityTurn &&
       String(settings.CLAUDE_MEM_SEMANTIC_INJECT).toLowerCase() === 'true';
 
     const runtime = dependencies.resolveRuntimeContext();
@@ -460,7 +461,7 @@ const sessionInit = {
 
     // The transcript watcher records prompts without showing anything to a
     // model, and Windsurf's hook cannot, so neither may use up the session's rules.
-    if (!requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
+    if (!privateAntigravityTurn && !requireRecordedPrompt && input.platform !== 'windsurf' && prompt !== '[media prompt]'
         && parseRulesInjectMode(settings.CLAUDE_MEM_RULES_INJECT_MODE) === 'smart' && !hostLoadsSavedRules(input, dependencies.readHookEnvironment())) {
       const rules = await fetchMatchingRules({
         q: stripMemoryTags(prompt),
