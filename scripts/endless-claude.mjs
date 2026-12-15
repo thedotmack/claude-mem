@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// bun scripts/endless-claude.mjs --demo | --live [Claude Code arguments]
+// bun scripts/endless-claude.mjs --demo | --live [--version]
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ import { sanitizeEnvForUserAgentLaunch } from '../src/supervisor/env-sanitizer.t
 const [mode, ...args] = process.argv.slice(2);
 const demo = mode === '--demo';
 if ((!demo && mode !== '--live') || (demo && args.length)) {
-  console.error('Usage: bun scripts/endless-claude.mjs --demo | --live [Claude arguments]');
+  console.error('Usage: bun scripts/endless-claude.mjs --demo | --live [--version]');
   process.exit(2);
 }
 const claude = Bun.which('claude');
@@ -21,8 +21,9 @@ if (!demo && (!process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
     process.env.ANTHROPIC_CUSTOM_HEADERS || process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR)) {
   throw Error('Use a direct Anthropic API key in a clean shell. Subscription or custom provider routing is not supported.');
 }
-if (!demo && args.some(a => /^--(?:settings?|setting-sources|no-restricted|bare|restricted|mcp-config|tools)(?:=|$)/.test(a))) {
-  throw Error('The preview manages its own restricted mode, configuration and tools.');
+// No arbitrary flag forwarding. Explicit plugins can execute code even with --restricted.
+if (!demo && (args.length > 1 || (args.length === 1 && args[0] !== '--version'))) {
+  throw Error('Use --live for a fresh conversation, or --live --version to check startup.');
 }
 const scratch = mkdtempSync(join(tmpdir(), 'endless-claude-'));
 const session = randomUUID();
@@ -39,6 +40,9 @@ const env = { ...(demo ? {} : sanitizeEnvForUserAgentLaunch(process.env)), HOME:
   ANTHROPIC_API_KEY: demo ? 'offline-fixture-key' : process.env.ANTHROPIC_API_KEY,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', TERM: process.env.TERM || 'xterm' };
 
+for (const name of Object.keys(env)) {
+  if (/^CLAUDE_CODE_PLUGIN_/i.test(name)) delete env[name];
+}
 // Keep the Claude-to-gateway hop local even with a shell proxy.
 env.no_proxy = env.NO_PROXY = [env.no_proxy, env.NO_PROXY, '127.0.0.1', 'localhost', '::1'].filter(Boolean).join(',');
 
