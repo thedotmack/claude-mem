@@ -277,22 +277,30 @@ export class DataRoutes extends BaseRouteHandler {
   private handleGetObservations = this.wrapHandler((req: Request, res: Response): void => {
     const page = this.parsePaginationParams(req, res);
     if (!page) return;
-    const { offset, limit, project, platformSource, contentSessionId } = page;
-    res.json(capListingPage(this.paginationHelper.getObservations(offset, limit, project, platformSource, contentSessionId), offset, limit));
+    const { offset, limit, project, platformSource, contentSessionId, cursor } = page;
+    // Keyset cursor pages are not offset-capped: the predicate seeks by
+    // (instant, id), so depth costs one index probe instead of a scan.
+    res.json(cursor !== undefined
+      ? this.paginationHelper.getObservationsAfter(cursor, limit, project, platformSource, contentSessionId)
+      : capListingPage(this.paginationHelper.getObservations(offset, limit, project, platformSource, contentSessionId), offset, limit));
   });
 
   private handleGetSummaries = this.wrapHandler((req: Request, res: Response): void => {
     const page = this.parsePaginationParams(req, res);
     if (!page) return;
-    const { offset, limit, project, platformSource, contentSessionId } = page;
-    res.json(capListingPage(this.paginationHelper.getSummaries(offset, limit, project, platformSource, contentSessionId), offset, limit));
+    const { offset, limit, project, platformSource, contentSessionId, cursor } = page;
+    res.json(cursor !== undefined
+      ? this.paginationHelper.getSummariesAfter(cursor, limit, project, platformSource, contentSessionId)
+      : capListingPage(this.paginationHelper.getSummaries(offset, limit, project, platformSource, contentSessionId), offset, limit));
   });
 
   private handleGetPrompts = this.wrapHandler((req: Request, res: Response): void => {
     const page = this.parsePaginationParams(req, res);
     if (!page) return;
-    const { offset, limit, project, platformSource, contentSessionId } = page;
-    res.json(capListingPage(this.paginationHelper.getPrompts(offset, limit, project, platformSource, contentSessionId), offset, limit));
+    const { offset, limit, project, platformSource, contentSessionId, cursor } = page;
+    res.json(cursor !== undefined
+      ? this.paginationHelper.getPromptsAfter(cursor, limit, project, platformSource, contentSessionId)
+      : capListingPage(this.paginationHelper.getPrompts(offset, limit, project, platformSource, contentSessionId), offset, limit));
   });
 
   private handleGetObservationById = this.wrapHandler((req: Request, res: Response): void => {
@@ -864,14 +872,18 @@ export class DataRoutes extends BaseRouteHandler {
     });
   });
 
-  private parsePaginationParams(req: Request, res: Response): { offset: number; limit: number; project?: string; platformSource?: string; contentSessionId?: string } | null {
+  private parsePaginationParams(req: Request, res: Response): { offset: number; limit: number; project?: string; platformSource?: string; contentSessionId?: string; cursor?: string | null } | null {
     const requestedOffset = parseInt(req.query.offset as string, 10) || 0;
     const requestedLimit = parseInt(req.query.limit as string, 10) || 20;
     const offset = Math.max(Number.isSafeInteger(requestedOffset) ? requestedOffset : 0, 0);
+    // ?cursor= switches the feeds to keyset paging (see PaginationHelper);
+    // a present-but-empty value restarts from the newest row.
+    const cursor = req.query.cursor !== undefined ? (req.query.cursor as string) || null : undefined;
     // Same ceiling as the server plane's feeds and the jobs listing: a deep
     // OFFSET makes SQLite scan and discard every skipped row on the shared
-    // connection (#5495 showed how one caller can starve the rest).
-    const listingCap = listingOffsetCapMessage(offset);
+    // connection (#5495 showed how one caller can starve the rest). Cursor
+    // requests carry no offset scan, so the cap does not apply to them.
+    const listingCap = cursor === undefined ? listingOffsetCapMessage(offset) : null;
     if (listingCap !== null) {
       this.badRequest(res, listingCap);
       return null;
@@ -883,7 +895,7 @@ export class DataRoutes extends BaseRouteHandler {
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     const contentSessionId = req.query.contentSessionId as string | undefined;
 
-    return { offset, limit, project, platformSource, contentSessionId };
+    return { offset, limit, project, platformSource, contentSessionId, cursor };
   }
 
   /** A merge re-keys memory on synced devices, so only the local origin may trigger it. */

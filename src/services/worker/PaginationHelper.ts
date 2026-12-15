@@ -147,6 +147,36 @@ export function hydrateViewerSearchRows(db: Database, hits: {
   }))();
 }
 
+/**
+ * Keyset cursor for the DESC feeds below: the normalized instant (`asMs`
+ * epoch) and id of the last row served. Opaque to clients (base64url JSON);
+ * a malformed cursor decodes to null and the feed restarts from the newest
+ * row instead of erroring - a stored cursor is a paging hint, not a contract.
+ */
+export interface FeedCursor { t: number; id: number }
+
+export function encodeFeedCursor(cursor: FeedCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf-8').toString('base64url');
+}
+
+export function decodeFeedCursor(value: string | null | undefined): FeedCursor | null {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(value, 'base64url').toString('utf-8')) as { t?: unknown; id?: unknown };
+    if (typeof parsed?.t !== 'number' || !Number.isFinite(parsed.t) || typeof parsed?.id !== 'number' || !Number.isSafeInteger(parsed.id)) return null;
+    return { t: parsed.t, id: parsed.id };
+  } catch {
+    return null;
+  }
+}
+
+/** SQL predicate for rows strictly after (`<`) the cursor in the DESC feed order. */
+function feedCursorCondition(column: string, cursor: FeedCursor | null): { sql: string; params: number[] } {
+  if (!cursor) return { sql: '', params: [] };
+  const ms = asMs(column);
+  return { sql: `(${ms} < ? OR (${ms} = ? AND ${column.split('.')[0]}.id < ?))`, params: [cursor.t, cursor.t, cursor.id] };
+}
+
 export class PaginationHelper {
   private dbManager: DatabaseManager;
 
@@ -283,6 +313,129 @@ export class PaginationHelper {
       hasMore: results.length > limit,
       offset,
       limit
+    };
+  }
+
+  /**
+   * Cursor pages for the same three feeds. Unlike OFFSET these are not capped
+   * by MAX_LISTING_OFFSET: the predicate seeks by (instant, id), so depth
+   * costs one index probe per page. Offset methods above stay for existing
+   * callers; `nextCursor` is null exactly when no older rows remain.
+   */
+  getObservationsAfter(cursor: string | null, limit: number, project?: string, platformSource?: string, contentSessionId?: string): PaginatedResult<Observation> {
+    const db = this.dbManager.getSessionStore().db;
+    let query = OBSERVATION_FEED_SELECT;
+    const params: SQLQueryBindings[] = [];
+    const conditions: string[] = [];
+    if (project) {
+      conditions.push('(o.project COLLATE NOCASE = ? OR o.merged_into_project COLLATE NOCASE = ?)');
+      params.push(project, project);
+    } else {
+      conditions.push('o.project != ?');
+      params.push(OBSERVER_SESSIONS_PROJECT);
+    }
+    if (platformSource) {
+      conditions.push(`COALESCE(s.platform_source, 'claude') = ?`);
+      params.push(platformSource);
+    }
+    if (contentSessionId) {
+      conditions.push('s.content_session_id = ?');
+      params.push(contentSessionId);
+    }
+    const cursorCond = feedCursorCondition('o.created_at_epoch', decodeFeedCursor(cursor));
+    if (cursorCond.sql) { conditions.push(cursorCond.sql); params.push(...cursorCond.params); }
+    if (conditions.length > 0) query += ` WHERE ${conditions.join(' AND ')}`;
+    query += ` ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC LIMIT ?`;
+    params.push(limit + 1);
+    const results = db.prepare<Observation & { metadata?: unknown }, SQLQueryBindings[]>(query).all(...params);
+    const items = results.slice(0, limit).map(observationFeedRow);
+    const last = items[items.length - 1] as (Observation & { created_at_epoch?: number }) | undefined;
+    const hasMore = results.length > limit;
+    return {
+      items,
+      hasMore,
+      offset: 0,
+      limit,
+      nextCursor: hasMore && last ? encodeFeedCursor({ t: Number(last.created_at_epoch) < 1_000_000_000_000 ? Number(last.created_at_epoch) * 1000 : Number(last.created_at_epoch), id: last.id }) : null,
+    };
+  }
+
+  getSummariesAfter(cursor: string | null, limit: number, project?: string, platformSource?: string, contentSessionId?: string): PaginatedResult<Summary> {
+    const db = this.dbManager.getSessionStore().db;
+    let query = SUMMARY_FEED_SELECT;
+    const params: any[] = [];
+    const conditions: string[] = [];
+    if (project) {
+      conditions.push('(ss.project COLLATE NOCASE = ? OR ss.merged_into_project COLLATE NOCASE = ?)');
+      params.push(project, project);
+    } else {
+      conditions.push('ss.project != ?');
+      params.push(OBSERVER_SESSIONS_PROJECT);
+    }
+    if (platformSource) {
+      conditions.push(`COALESCE(s.platform_source, 'claude') = ?`);
+      params.push(platformSource);
+    }
+    if (contentSessionId) {
+      conditions.push('s.content_session_id = ?');
+      params.push(contentSessionId);
+    }
+    const cursorCond = feedCursorCondition('ss.created_at_epoch', decodeFeedCursor(cursor));
+    if (cursorCond.sql) { conditions.push(cursorCond.sql); params.push(...cursorCond.params); }
+    if (conditions.length > 0) query += ` WHERE ${conditions.join(' AND ')}`;
+    query += ` ORDER BY ${asMs('ss.created_at_epoch')} DESC, ss.id DESC LIMIT ?`;
+    params.push(limit + 1);
+    const results = db.prepare(query).all(...params) as Summary[];
+    const items = results.slice(0, limit);
+    const last = items[items.length - 1] as (Summary & { created_at_epoch?: number }) | undefined;
+    const hasMore = results.length > limit;
+    return {
+      items,
+      hasMore,
+      offset: 0,
+      limit,
+      nextCursor: hasMore && last ? encodeFeedCursor({ t: Number(last.created_at_epoch) < 1_000_000_000_000 ? Number(last.created_at_epoch) * 1000 : Number(last.created_at_epoch), id: last.id }) : null,
+    };
+  }
+
+  getPromptsAfter(cursor: string | null, limit: number, project?: string, platformSource?: string, contentSessionId?: string): PaginatedResult<UserPrompt> {
+    const store = this.dbManager.getSessionStore();
+    const db = store.db;
+    let query = PROMPT_FEED_SELECT;
+    const params: any[] = [];
+    const conditions: string[] = [];
+    if (project) {
+      const scope = projectScopeSql('s', projectReadKeysFor(store, project, undefined), { includeMerged: false });
+      conditions.push(scope.sql);
+      params.push(...scope.params);
+    } else {
+      conditions.push('s.project != ?');
+      params.push(OBSERVER_SESSIONS_PROJECT);
+    }
+    if (platformSource) {
+      conditions.push(`COALESCE(s.platform_source, 'claude') = ?`);
+      params.push(platformSource);
+    }
+    if (contentSessionId) {
+      conditions.push('up.content_session_id = ?');
+      params.push(contentSessionId);
+    }
+    conditions.push(VISIBLE_USER_PROMPT_SQL);
+    const cursorCond = feedCursorCondition('up.created_at_epoch', decodeFeedCursor(cursor));
+    if (cursorCond.sql) { conditions.push(cursorCond.sql); params.push(...cursorCond.params); }
+    if (conditions.length > 0) query += ` WHERE ${conditions.join(' AND ')}`;
+    query += ` ORDER BY ${asMs('up.created_at_epoch')} DESC, up.id DESC LIMIT ?`;
+    params.push(limit + 1);
+    const results = db.prepare(query).all(...params) as UserPrompt[];
+    const items = results.slice(0, limit);
+    const last = items[items.length - 1] as (UserPrompt & { created_at_epoch?: number }) | undefined;
+    const hasMore = results.length > limit;
+    return {
+      items,
+      hasMore,
+      offset: 0,
+      limit,
+      nextCursor: hasMore && last ? encodeFeedCursor({ t: Number(last.created_at_epoch) < 1_000_000_000_000 ? Number(last.created_at_epoch) * 1000 : Number(last.created_at_epoch), id: last.id }) : null,
     };
   }
 }
