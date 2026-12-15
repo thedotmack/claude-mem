@@ -137,7 +137,7 @@ import { adoptMergedWorktrees, adoptMergedWorktreesForAllKnownRepos, formatAdopt
 import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
-import { InitPhaseTracker } from './server/init-phase.js';
+import { INIT_PHASE_STATUS_DETAIL, INIT_PHASE_STATUS_HEADLINE, InitPhaseTracker, readInitPhaseFromHealth } from './server/init-phase.js';
 import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
 import {
@@ -2578,16 +2578,14 @@ export async function main() {
       const explicitWorkerUrl = explicitWorkerUrlOrExit();
       const health = await fetchWorkerHealth(getPlatformTimeout(3000));
       if (health && typeof health.pid === 'number') {
-        // /api/health answers as soon as the server listens, before the
-        // database finishes initializing — on a large store that window is
-        // minutes long and looks hung if it is not named (#7276).
-        const initializing = health.initialized === false;
-        console.log(initializing ? 'Worker is starting' : 'Worker is running');
+        const initPhase = readInitPhaseFromHealth(health);
+        console.log(INIT_PHASE_STATUS_HEADLINE[initPhase.phase]);
         console.log(`  PID: ${health.pid}`);
         console.log(explicitWorkerUrl ? `  URL: ${explicitWorkerUrl}` : `  Port: ${workerPortOr(printAndExit)}`);
-        if (initializing) {
-          console.log('  Status: initializing the database — search and memory writes open up when it finishes; the first start after an upgrade can take minutes on a large store');
-        }
+        const initDetail = initPhase.phase === 'failed'
+          ? initPhase.message ?? null
+          : INIT_PHASE_STATUS_DETAIL[initPhase.phase];
+        if (initDetail) console.log(`  Status: ${initDetail}`);
         if (typeof health.version === 'string') {
           console.log(`  Version: ${health.version}`);
         }
@@ -3054,6 +3052,8 @@ export interface WorkerHealthSnapshot {
   uptime?: unknown;
   /** The worker's own initialization flag: false while the database is still initializing. */
   initialized?: unknown;
+  /** The worker's InitPhaseState (init-phase.ts); absent on workers that predate it. */
+  initPhase?: unknown;
   dependencies?: DependencyHealthSnapshot;
   /** The probe answer: the queue engine, Redis's status and the per-lane counts, never its address. */
   queue?: {

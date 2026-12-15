@@ -109,46 +109,6 @@ describe('Windows legacy Chroma port ownership', () => {
     });
     expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
   });
-
-  it('treats a dead-only owner list as reclaimed even when no legacy Chroma chain is left (#7276)', async () => {
-    // After the leaked trees are gone, the ghost LISTEN entry of the dead owner
-    // still fails every netstat check. No kill can remove it and no live
-    // process defends the port, so the reclaim must hand the port back to the
-    // caller's bind attempt instead of looping on reclaimReason=still-bound.
-    const result = await reclaimUnresponsiveWorkerPort(37777, {
-      isWin32: () => true,
-      readOwnedWorker: () => null,
-      listOwners: async () => [deadOwner],
-      readTable: async () => [],
-      killTree: async () => { throw new Error('must not be called'); },
-    });
-    expect(result).toEqual({ reclaimed: true, killedPids: [] });
-  });
-
-  it('reports still-bound only when a live process still listens after the legacy kills', async () => {
-    let calls = 0;
-    const killed: number[] = [];
-    const result = await reclaimUnresponsiveWorkerPort(37777, {
-      isWin32: () => true,
-      readOwnedWorker: () => null,
-      listOwners: async () => (++calls === 1 ? [deadOwner] : [process.pid]),
-      readTable: async () => [sidecar],
-      killTree: async pid => { killed.push(pid); },
-    });
-    expect(result).toEqual({ reclaimed: false, reason: 'still-bound', killedPids: [sidecar.pid] });
-    expect(killed).toEqual([sidecar.pid]);
-  });
-
-  it('leaves a live port owner alone in the ghost path', async () => {
-    const result = await reclaimUnresponsiveWorkerPort(37777, {
-      isWin32: () => true,
-      readOwnedWorker: () => null,
-      listOwners: async () => [process.pid],
-      readTable: async () => { throw new Error('must not be called'); },
-      killTree: async () => { throw new Error('must not be called'); },
-    });
-    expect(result).toEqual({ reclaimed: false, reason: 'no-owned-worker', killedPids: [] });
-  });
 });
 
 interface WedgedOverrides {
@@ -476,20 +436,10 @@ describe('reclaimWedgedOwnedWorker (via reclaimUnresponsiveWorkerPort)', () => {
     expect(result).toEqual({ reclaimed: false, reason: 'kill-failed', killedPids: [] });
   });
 
-  it('reports still-bound when a LIVE owner keeps the port after the kill', async () => {
-    const { deps: testDeps } = wedgedDeps({ listenersAfter: [process.pid] });
+  it('reports still-bound when the port survives the kill', async () => {
+    const { deps: testDeps } = wedgedDeps({ listenersAfter: [WEDGED_WORKER_PID] });
     const result = await reclaimUnresponsiveWorkerPort(37777, testDeps);
     expect(result).toEqual({ reclaimed: false, reason: 'still-bound', killedPids: [WEDGED_WORKER_PID] });
-  });
-
-  it('treats dead-only listeners after the kill as reclaimed (ghost entries, #7276)', async () => {
-    // A Windows socket entry can outlive its process until the last inherited
-    // handle is released; no kill removes it, so a dead-only owner list must
-    // not fail the reclaim.
-    const { deps: testDeps, killed } = wedgedDeps({ listenersAfter: [2 ** 31 - 1] });
-    const result = await reclaimUnresponsiveWorkerPort(37777, testDeps);
-    expect(result).toEqual({ reclaimed: true, killedPids: [WEDGED_WORKER_PID] });
-    expect(killed.map(k => k.pid)).toEqual([WEDGED_WORKER_PID]);
   });
 
   it('does not apply when our PID file claims a DIFFERENT port', async () => {

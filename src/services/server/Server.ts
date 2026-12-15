@@ -453,6 +453,13 @@ export class Server {
    * response after `ready` or `failed`. A client that reads silence or a close
    * without a terminal phase must treat the worker as wedged, never as ready.
    */
+  private currentInitPhase(): InitPhaseState {
+    const source = this.options.initPhaseSource;
+    return source
+      ? source.getInitPhase()
+      : { phase: this.options.getInitializationComplete() ? 'ready' : 'starting' };
+  }
+
   private handleReadyStream(req: Request, res: Response): void {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -460,9 +467,7 @@ export class Server {
     res.flushHeaders();
 
     const source = this.options.initPhaseSource;
-    const readPhase = (): InitPhaseState => source
-      ? source.getInitPhase()
-      : { phase: this.options.getInitializationComplete() ? 'ready' : 'starting' };
+    const readPhase = (): InitPhaseState => this.currentInitPhase();
 
     let finished = false;
     let lastSentPhase: string | null = null;
@@ -552,6 +557,7 @@ export class Server {
         platform: process.platform,
         pid: process.pid,
         initialized: this.options.getInitializationComplete(),
+        initPhase: this.currentInitPhase(),
         mcpReady: this.options.getMcpReady(),
         // The provider's name is probe state; the auth method says whether
         // authentication is configured at all, so it stays off this route.

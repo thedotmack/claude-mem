@@ -22,18 +22,22 @@
  * state, which is exactly what every earlier version did.
  *
  * Windows reads the same trees from the CIM process table (#7276): processes do not re-parent to
- * an init PID there, so an orphan is a signature root whose parent PID is no longer alive. The
- * candidate set mirrors the POSIX signature — the image name must be uvx, uv, python or
- * chroma-mcp, and the command line must carry chroma-mcp — so a bystander whose command line
- * merely mentions chroma-mcp is never a candidate. Kills go through the shared `killProcessTree`,
- * which is `taskkill /T /F` on Windows and revalidates the root's start token before signalling.
+ * an init PID there, so an orphan is a signature root whose parent PID is no longer alive, or was
+ * reused by a process created after the root. The candidate set mirrors the POSIX signature — the
+ * image name must be uvx, uv, python or chroma-mcp, and the command line must carry chroma-mcp —
+ * so a bystander whose command line merely mentions chroma-mcp is never a candidate. Because
+ * Windows never re-parents, a dead parent is also common for a chroma-mcp a user started by hand,
+ * so a tree counts only when one of its processes names claude-mem's own store
+ * (`--data-dir <DATA_DIR>/chroma`). Every leaked chain in #7276 did; claude-mem stopped spawning
+ * Chroma in v17.5.0, so this only clears trees left by older installs. Kills go through the shared
+ * `killProcessTree` pinned to the root's CIM start token, so a reused root PID is never signalled.
  */
 
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { logger } from '../utils/logger.js';
 import { killProcessTree } from '../shared/kill-process-tree.js';
-import { readWindowsProcessTableWithNames, type WindowsProcessRow } from '../shared/port-reclaim.js';
+import { namesLocalChromaStore, readWindowsProcessTableWithNames, type WindowsProcessRow } from '../shared/port-reclaim.js';
 import { isPidAlive, type ManagedProcessRecord } from './process-registry.js';
 
 const execFileAsync = promisify(execFile);
@@ -62,8 +66,11 @@ export interface SweepDeps {
   readWindowsTable?: () => Promise<WindowsProcessRow[] | null>;
   /** Liveness probe for parent PIDs. */
   isAlive?: (pid: number) => boolean;
-  /** Tree kill for an orphan root; the real one is the shared killProcessTree. */
-  killTree?: (pid: number) => Promise<void>;
+  /**
+   * Tree kill for an orphan root; the real one is the shared killProcessTree. `startToken` is the
+   * root's start token from the same table read (Windows), so the kill refuses a reused PID.
+   */
+  killTree?: (pid: number, startToken?: string) => Promise<void>;
   /** This worker's PID. Trees parented to it are owned, never orphans. */
   selfPid?: number;
   platform?: NodeJS.Platform;
@@ -148,9 +155,11 @@ const WINDOWS_CHROMA_IMAGE = /^(?:uvx?|python[\d.]*|chroma[-_]mcp)(?:\.exe)?$/i;
 const CHROMA_IN_CMDLINE = /\bchroma[-_]mcp\b/i;
 
 /**
- * The Windows counterpart of findOrphanedChromaRoots, over CIM rows that carry the image name
- * and command line. Windows has no PID 1 reparenting: an orphan is a signature root whose
- * parent PID is no longer alive. Pure; exported for tests.
+ * The Windows counterpart of findOrphanedChromaRoots, over CIM rows that carry the image name,
+ * command line and start token. Windows has no PID 1 reparenting: an orphan is a signature root
+ * whose parent PID is no longer alive or now belongs to a newer process, in a tree where some
+ * process names claude-mem's own store. A root without a start token is never an orphan, since its
+ * kill could not be pinned to it. Pure; exported for tests.
  */
 export function findOrphanedWindowsChromaRoots(
   rows: WindowsProcessRow[],
@@ -160,9 +169,30 @@ export function findOrphanedWindowsChromaRoots(
     r.pid !== options.selfPid
     && WINDOWS_CHROMA_IMAGE.test(r.name)
     && CHROMA_IN_CMDLINE.test(r.cmdline ?? ''));
-  const matchedPids = new Set(matched.map((r) => r.pid));
-  const roots = matched.filter((r) => !matchedPids.has(r.ppid));
-  const orphans = roots.filter((r) => r.ppid !== options.selfPid && !options.isAlive(r.ppid));
+  const matchedByPid = new Map(matched.map((r) => [r.pid, r]));
+  const rowsByPid = new Map(rows.map((r) => [r.pid, r]));
+  const roots = matched.filter((r) => !matchedByPid.has(r.ppid));
+  const rootOf = (row: WindowsProcessRow): WindowsProcessRow => {
+    let current = row;
+    const seen = new Set([current.pid]);
+    for (let parent = matchedByPid.get(current.ppid); parent && !seen.has(parent.pid); parent = matchedByPid.get(current.ppid)) {
+      current = parent;
+      seen.add(current.pid);
+    }
+    return current;
+  };
+  const ownStoreRootPids = new Set(matched.filter(namesLocalChromaStore).map((r) => rootOf(r).pid));
+  const parentIsGone = (root: WindowsProcessRow): boolean => {
+    if (!options.isAlive(root.ppid)) return true;
+    // CIM creation tokens sort chronologically. A parent newer than its child reused the PID.
+    const parent = rowsByPid.get(root.ppid);
+    return Boolean(parent?.startToken && root.startToken && parent.startToken > root.startToken);
+  };
+  const orphans = roots.filter((r) =>
+    r.startToken !== null
+    && r.ppid !== options.selfPid
+    && ownStoreRootPids.has(r.pid)
+    && parentIsGone(r));
   return { matched, roots, orphans };
 }
 
@@ -180,12 +210,14 @@ export async function sweepOrphanedChromaTrees(deps: SweepDeps = {}): Promise<Sw
   };
 
   const isAlive = deps.isAlive ?? isPidAlive;
-  const killTree = deps.killTree ?? ((pid: number) => killProcessTree(pid, { signalMode: 'graceful' }));
+  const killTree = deps.killTree ?? ((pid: number, startToken?: string) =>
+    killProcessTree(pid, { signalMode: 'graceful', ...(startToken ? { expectedStartToken: startToken } : {}) }));
   const selfPid = deps.selfPid ?? process.pid;
 
-  let matched: Array<Pick<ProcessRow, 'pid' | 'ppid'>>;
-  let roots: Array<Pick<ProcessRow, 'pid' | 'ppid'>>;
-  let orphans: Array<Pick<ProcessRow, 'pid' | 'ppid'>>;
+  type SweepRow = Pick<ProcessRow, 'pid' | 'ppid'> & { startToken?: string | null };
+  let matched: SweepRow[];
+  let roots: SweepRow[];
+  let orphans: SweepRow[];
   if (platform === 'win32') {
     const readWindowsTable = deps.readWindowsTable ?? readWindowsProcessTableWithNames;
     const rows = await readWindowsTable();
@@ -229,7 +261,7 @@ export async function sweepOrphanedChromaTrees(deps: SweepDeps = {}): Promise<Sw
   const CONCURRENCY = 8;
   for (let i = 0; i < orphans.length; i += CONCURRENCY) {
     const batch = orphans.slice(i, i + CONCURRENCY);
-    const outcomes = await Promise.allSettled(batch.map((r) => killTree(r.pid)));
+    const outcomes = await Promise.allSettled(batch.map((r) => killTree(r.pid, r.startToken ?? undefined)));
     outcomes.forEach((o, idx) => {
       const root = batch[idx]!;
       if (o.status === 'fulfilled') {
