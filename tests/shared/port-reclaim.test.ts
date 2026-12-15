@@ -109,6 +109,33 @@ describe('Windows legacy Chroma port ownership', () => {
     });
     expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
   });
+
+  it('reclaims after killing the legacy listener when netstat still lists only the dead owner', async () => {
+    const killed: number[] = [];
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      listOwners: async () => [deadOwner],
+      readTable: async () => [sidecar],
+      killTree: async pid => { killed.push(pid); },
+    });
+    expect(killed).toEqual([sidecar.pid]);
+    expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
+  });
+
+  it('still reports still-bound when a live listener remains after the legacy kill', async () => {
+    const killed: number[] = [];
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      // The dead owner's legacy listener was killed, but another live process holds the port.
+      listOwners: async () => killed.length ? [process.pid] : [deadOwner],
+      readTable: async () => [sidecar],
+      killTree: async pid => { killed.push(pid); },
+    });
+    expect(killed).toEqual([sidecar.pid]);
+    expect(result).toEqual({ reclaimed: false, reason: 'still-bound', killedPids: [sidecar.pid] });
+  });
 });
 
 interface WedgedOverrides {

@@ -654,9 +654,13 @@ export async function reclaimUnresponsiveWorkerPort(
     }
   }
   const remaining = await listOwners(port);
-  return remaining?.length === 0
-    ? { reclaimed: true, killedPids }
-    : { reclaimed: false, reason: 'still-bound', killedPids };
+  // Windows can keep listing the dead owner after its inherited socket closes.
+  // A PID that no longer exists cannot hold the port; only a live listener means
+  // the port is still bound.
+  const stillBound = remaining === null || remaining.some(isPidAlive);
+  return stillBound
+    ? { reclaimed: false, reason: 'still-bound', killedPids }
+    : { reclaimed: true, killedPids };
 }
 
 export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
