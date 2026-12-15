@@ -76,6 +76,20 @@ describe('readProjectModeId', () => {
     expect(readProjectModeId(project, [])).toBe('gstack');
   });
 
+  it('stops at a stop folder reached through a symlink', () => {
+    if (process.platform === 'win32') return; // creating a directory link needs privileges here
+    const home = path.join(tempDir(), 'home');
+    mkdirSync(home, { recursive: true });
+    writeProjectFile(home, JSON.stringify({ mode: 'gstack' }));
+    const linkedStop = path.join(tempDir(), 'home-link');
+    symlinkSync(home, linkedStop, 'dir');
+    const project = path.join(home, 'work', 'app');
+    mkdirSync(project, { recursive: true });
+    // macOS $TMPDIR is /var/folders/..., a link to /private/var/folders/...: the
+    // walk is on physical folders, so a stop given by its link must count too.
+    expect(readProjectModeId(project, [linkedStop])).toBeUndefined();
+  });
+
   it('falls back to the global mode when there is no file', () => {
     const project = tempDir();
     mkdirSync(path.join(project, '.git'));

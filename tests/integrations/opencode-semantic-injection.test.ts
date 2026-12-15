@@ -399,7 +399,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
       { type: "text", text: "Prompt long enough to trigger V1 semantic recall" },
     ];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-s1" },
+      message: { id: "msg_1", role: "user", sessionID: "v1-s1" },
       parts,
     });
 
@@ -414,6 +414,58 @@ describe("V1 adapter per-prompt semantic injection", () => {
     expect(tracker.getSemanticCalls()).toBe(1);
   });
 
+  it("gives the recall part the id, session and message OpenCode 1.x stores every part under", async () => {
+    // OpenCode 1.x assigns id/sessionID/messageID to the user's parts before
+    // chat.message, then saves every part in output.parts as its own row:
+    // session_id and message_id are NOT NULL and a part id starts with "prt".
+    stubV1Worker();
+    const hooks = createV1Hooks({ directory: "/repo-v1-ids" });
+    const userPartId = "prt_000000000001AAAAAAAAAAAAAA";
+    const parts: Array<{ id?: string; sessionID?: string; messageID?: string; type: string; text?: string; synthetic?: boolean }> = [
+      { id: userPartId, sessionID: "v1-ids", messageID: "msg_ids", type: "text", text: "Prompt long enough to trigger V1 semantic recall" },
+    ];
+    await hooks["chat.message"]({}, {
+      message: { id: "msg_ids", role: "user", sessionID: "v1-ids" },
+      parts,
+    });
+
+    expect(parts).toHaveLength(2);
+    const recall = parts[1];
+    expect(recall.synthetic).toBe(true);
+    expect(recall.sessionID).toBe("v1-ids");
+    expect(recall.messageID).toBe("msg_ids");
+    expect(recall.id).toMatch(/^prt_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    // OpenCode orders a message's parts by id, so the recall follows the prompt.
+    expect(recall.id! > userPartId).toBe(true);
+  });
+
+  it("keeps recall in the system prompt for a turn whose message has no id, instead of a part OpenCode cannot store", async () => {
+    stubV1Worker();
+    const hooks = createV1Hooks({ directory: "/repo-v1-noid" });
+    const parts = [{ type: "text", text: "Prompt long enough to trigger V1 semantic recall" }];
+    await hooks["chat.message"]({}, {
+      message: { role: "user", sessionID: "v1-noid" },
+      parts,
+    });
+    expect(parts).toHaveLength(1);
+
+    const out = { system: ["base"] };
+    await hooks["experimental.chat.system.transform"]({ sessionID: "v1-noid" }, out);
+    expect(out.system[1]).toBe("Recency context block");
+    expect(out.system[2]).toContain("## Relevant Past Work (semantic match)");
+
+    // The next turn with an id goes back to the user message, and the system prompt is stable again.
+    const nextParts = [{ type: "text", text: "Second prompt long enough to trigger V1 semantic recall" }];
+    await hooks["chat.message"]({}, {
+      message: { id: "msg_next", role: "user", sessionID: "v1-noid" },
+      parts: nextParts,
+    });
+    expect(nextParts).toHaveLength(2);
+    const outNext = { system: ["base"] };
+    await hooks["experimental.chat.system.transform"]({ sessionID: "v1-noid" }, outNext);
+    expect(outNext.system).toEqual(["base", "Recency context block"]);
+  });
+
   it("skips semantic requests and injection when disabled", async () => {
     writeFileSync(join(tempDataDir, "settings.json"), JSON.stringify({ CLAUDE_MEM_SEMANTIC_INJECT: "false" }));
     const tracker = stubV1Worker();
@@ -421,7 +473,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
 
     const parts = [{ type: "text", text: "Prompt long enough even though setting is off" }];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-s2" },
+      message: { id: "msg_2", role: "user", sessionID: "v1-s2" },
       parts,
     });
 
@@ -438,12 +490,12 @@ describe("V1 adapter per-prompt semantic injection", () => {
     const hooks = createV1Hooks({ directory: "/repo-v1-stable" });
 
     const parts1 = [{ type: "text", text: "First prompt long enough to trigger V1 semantic recall" }];
-    await hooks["chat.message"]({}, { message: { role: "user", sessionID: "v1-s3" }, parts: parts1 });
+    await hooks["chat.message"]({}, { message: { id: "msg_3", role: "user", sessionID: "v1-s3" }, parts: parts1 });
     const out1 = { system: ["base"] };
     await hooks["experimental.chat.system.transform"]({ sessionID: "v1-s3" }, out1);
 
     const parts2 = [{ type: "text", text: "Second prompt on a different topic to trigger new recall" }];
-    await hooks["chat.message"]({}, { message: { role: "user", sessionID: "v1-s3" }, parts: parts2 });
+    await hooks["chat.message"]({}, { message: { id: "msg_4", role: "user", sessionID: "v1-s3" }, parts: parts2 });
     const out2 = { system: ["base"] };
     await hooks["experimental.chat.system.transform"]({ sessionID: "v1-s3" }, out2);
 
@@ -459,7 +511,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
 
     const parts1 = [{ type: "text", text: "First prompt before compaction clears the cache" }];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-s4" },
+      message: { id: "msg_5", role: "user", sessionID: "v1-s4" },
       parts: parts1,
     });
     expect(parts1.some((p) => p.text?.includes("### Match 1"))).toBe(true);
@@ -472,7 +524,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
 
     const parts2 = [{ type: "text", text: "Second prompt after compaction primes fresh recall" }];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-s4" },
+      message: { id: "msg_6", role: "user", sessionID: "v1-s4" },
       parts: parts2,
     });
     expect(parts2.some((p) => p.text?.includes("### Match 2"))).toBe(true);
@@ -481,7 +533,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
     await hooks.event({ event: { type: "session.deleted", properties: { sessionID: "v1-s4" } } });
     const parts3 = [{ type: "text", text: "Third prompt after deletion primes fresh recall" }];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-s4" },
+      message: { id: "msg_7", role: "user", sessionID: "v1-s4" },
       parts: parts3,
     });
     expect(parts3.some((p) => p.text?.includes("### Match 3"))).toBe(true);
@@ -510,7 +562,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
     const hooks = createV1Hooks({ directory: "/repo-v1-img" });
     const parts1 = [{ type: "text", text: "Prompt long enough to populate semantic context" }];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-img" },
+      message: { id: "msg_8", role: "user", sessionID: "v1-img" },
       parts: parts1,
     });
     expect(parts1.some((p) => p.text?.includes("### Prior"))).toBe(true);
@@ -519,7 +571,7 @@ describe("V1 adapter per-prompt semantic injection", () => {
 
     const parts2 = [{ type: "image" as unknown as "text" }];
     await hooks["chat.message"]({}, {
-      message: { role: "user", sessionID: "v1-img" },
+      message: { id: "msg_9", role: "user", sessionID: "v1-img" },
       parts: parts2,
     });
     expect(parts2).toHaveLength(1);
@@ -783,6 +835,53 @@ describe("V2 adapter per-prompt semantic injection", () => {
       const msgs4 = [{ id: "m1", role: "user", content: [{ type: "text", text: "Post-compaction checkpoint" }] }];
       await contextHook({ sessionID: "v2-cache", system: sys4, messages: msgs4 });
       expect(msgs4[0].content).toHaveLength(1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("keeps a turn's recall only while the host still sends that user message", async () => {
+    // Memory for replayed recall is bounded by the messages the host sends,
+    // not by a fixed turn count.
+    let semanticCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/context/semantic")) {
+        semanticCalls++;
+        return new Response(
+          JSON.stringify({ context: `## Relevant Past Work (semantic match)\n\n### Turn ${semanticCalls}`, count: 1 }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/context/inject")) return new Response("V2 stable recency context", { status: 200 });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const host = createRecordingV2Host();
+    const cleanup = await setupV2(host.context, { resubscribeDelayMs: 5 });
+    try {
+      const promptHook = host.sessionHooks.get("prompt")!;
+      const contextHook = host.sessionHooks.get("context")!;
+      const userMessage = (id: string, text: string) => ({ id, role: "user", content: [{ type: "text", text }] });
+
+      await promptHook({ sessionID: "v2-window", prompt: { text: "First detailed prompt about database migrations" } });
+      const msgs1 = [userMessage("m1", "First detailed prompt about database migrations")];
+      await contextHook({ sessionID: "v2-window", system: [{ type: "text", text: "base" }], messages: msgs1 });
+      expect(msgs1[0].content[1].text).toContain("### Turn 1");
+
+      // The host stops sending m1.
+      await promptHook({ sessionID: "v2-window", prompt: { text: "Second unrelated prompt about CSS layout grids" } });
+      const msgs2 = [userMessage("m2", "Second unrelated prompt about CSS layout grids")];
+      await contextHook({ sessionID: "v2-window", system: [{ type: "text", text: "base" }], messages: msgs2 });
+      expect(msgs2[0].content[1].text).toContain("### Turn 2");
+
+      const msgs3 = [
+        userMessage("m1", "First detailed prompt about database migrations"),
+        userMessage("m2", "Second unrelated prompt about CSS layout grids"),
+      ];
+      await contextHook({ sessionID: "v2-window", system: [{ type: "text", text: "base" }], messages: msgs3 });
+      expect(msgs3[0].content).toHaveLength(1);
+      expect(msgs3[1].content[1].text).toContain("### Turn 2");
     } finally {
       await cleanup();
     }

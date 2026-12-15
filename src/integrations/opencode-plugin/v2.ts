@@ -151,11 +151,6 @@ const OBSERVER_MODEL_READ_TIMEOUT_MS = 250;
 // bounds its session maps.
 const MAX_TRACKED_SESSIONS = 1000;
 
-// Bounds the per-session map of user-turn keys to their injected semantic
-// blocks so an uncompacted session cannot grow memory without limit; when
-// exceeded, the oldest turn key is evicted.
-const MAX_TRACKED_SEMANTIC_TURNS = 200;
-
 // Abuse bound: the host's "Arguments provided" block is JSON-parsed only for
 // its top-level key names, so a block past this size is not parsed at all.
 const MAX_PROVIDED_ARGUMENTS_CHARS = 8 * 1024;
@@ -652,14 +647,13 @@ export async function setupV2(
     semanticTurnsBySession.set(sessionID, turns);
     return turns;
   };
+  // No per-session turn cap: each context build drops the entries for user
+  // messages the host no longer sends, so a session holds at most one entry per
+  // user message in its current request (and compaction clears them all).
   const getOrCreateTurnEntry = (sessionID: string, key: string): TurnInjection => {
     const turns = getOrCreateSemanticTurns(sessionID);
     let entry = turns.get(key);
     if (entry) return entry;
-    if (turns.size >= MAX_TRACKED_SEMANTIC_TURNS) {
-      const oldest = turns.keys().next().value;
-      if (oldest !== undefined) turns.delete(oldest);
-    }
     entry = {};
     turns.set(key, entry);
     return entry;
@@ -912,15 +906,21 @@ export async function setupV2(
           }
           const turns = semanticTurnsBySession.get(event.sessionID);
           if (turns && turns.size > 0) {
+            const sentUserKeys = new Set<string>();
             for (let index = 0; index < messages.length; index++) {
               const message = messages[index];
               if (message?.role !== "user") continue;
-              const entry = turns.get(messageKey(message, index));
+              const key = messageKey(message, index);
+              sentUserKeys.add(key);
+              const entry = turns.get(key);
               if (!entry) continue;
               let updated = message;
               if (entry.semantic) updated = appendTextToMessage(updated, formatContextBlock(entry.semantic));
               if (entry.reminder) updated = appendTextToMessage(updated, entry.reminder);
               messages[index] = updated;
+            }
+            for (const key of turns.keys()) {
+              if (!sentUserKeys.has(key)) turns.delete(key);
             }
           }
         } else {
