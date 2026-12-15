@@ -20,6 +20,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { executableFingerprint } from '../../shared/executable-fingerprint.js';
+import { resolveCodexExecutable } from './codex-executable.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand, spawnHidden } from '../../shared/spawn.js';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../../supervisor/env-sanitizer.js';
@@ -160,9 +161,10 @@ export function buildCodexAppServerLaunch(
   codexPath: string,
   platform: NodeJS.Platform = process.platform,
   findCommand: (command: string) => string | null = lookupWindowsCommand,
+  findPosixCommand: (command: string) => string = command => resolveCodexExecutable(command, { platform }),
 ): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
-  const command = platform === 'win32' && codexPath === 'codex'
-    ? findCommand('codex') ?? 'codex.cmd'
+  const command = codexPath === 'codex'
+    ? (platform === 'win32' ? findCommand('codex') ?? 'codex.cmd' : findPosixCommand(codexPath))
     : codexPath;
   const invocation = buildSpawnSyncInvocation(command, buildCodexAppServerArgs(), { encoding: 'utf-8' }, platform);
   return {
@@ -946,14 +948,15 @@ export class CodexAppServerClient {
   private async ensureStarted(codexPath: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (this.closed) throw new Error('Codex app-server client closed');
 
-    const fingerprint = executableFingerprint(codexPath);
-    if (this.child && (this.codexPath !== codexPath || this.binaryFingerprint !== fingerprint)) {
+    const resolvedPath = resolveCodexExecutable(codexPath);
+    const fingerprint = executableFingerprint(resolvedPath);
+    if (this.child && (this.codexPath !== resolvedPath || this.binaryFingerprint !== fingerprint)) {
       this.invalidate(new Error('Codex executable changed; restarting app-server'));
     }
     if (this.child) return;
     if (this.startPromise) return this.startPromise;
 
-    this.startPromise = this.start(codexPath, fingerprint, timeoutMs, signal)
+    this.startPromise = this.start(resolvedPath, fingerprint, timeoutMs, signal)
       .finally(() => { this.startPromise = null; });
     return this.startPromise;
   }
