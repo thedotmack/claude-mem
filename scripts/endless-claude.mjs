@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { sanitizeEnvForUserAgentLaunch } from '../src/supervisor/env-sanitizer.ts';
 
 const [mode, ...args] = process.argv.slice(2);
 const demo = mode === '--demo';
@@ -30,7 +31,7 @@ const seen = [];
 const file = join(scratch, 'sample.txt');
 // Keep project settings and the user's normal tool environment for live work.
 // The scripted offline run must never inherit credentials from that shell.
-const env = { ...(demo ? {} : process.env), HOME: demo ? scratch : process.env.HOME, PATH: process.env.PATH,
+const env = { ...(demo ? {} : sanitizeEnvForUserAgentLaunch(process.env)), HOME: demo ? scratch : process.env.HOME, PATH: process.env.PATH,
   CLAUDE_CONFIG_DIR: demo ? join(scratch, '.claude') : (process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude')),
   ANTHROPIC_API_KEY: demo ? 'offline-fixture-key' : process.env.ANTHROPIC_API_KEY,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', TERM: process.env.TERM || 'xterm' };
