@@ -157,6 +157,29 @@ describe('session modes across a worker restart', () => {
     sm.setSessionMode(207, 'code--chill', 'project');
     expect(saved.length).toBe(1);
   });
+
+  it('after a failed removal, clearing again saves it, with or without a live session', () => {
+    for (const live of [true, false]) {
+      const sm = new SessionManager(makeDbManager());
+      let fail = false;
+      const saved: RememberedModeEntries[] = [];
+      sm.setRememberedModesPersistence([], (entries) => {
+        if (fail) throw new Error('disk full');
+        saved.push(entries);
+      });
+      if (live) sm.initializeSession(208, 'a', 1);
+      sm.setSessionMode(208, 'code--chill', 'project');
+      fail = true;
+      sm.setSessionMode(208, undefined, 'project');
+      fail = false;
+      sm.setSessionMode(208, undefined, 'project');
+      expect(saved.at(-1)).toEqual([]);
+      const writes = saved.length;
+      // Once saved, clearing again writes nothing more.
+      sm.setSessionMode(208, undefined, 'project');
+      expect(saved.length).toBe(writes);
+    }
+  });
 });
 
 describe('session modes file', () => {

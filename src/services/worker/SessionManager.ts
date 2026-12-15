@@ -74,7 +74,7 @@ export class SessionManager {
   private readonly rememberedModes = new Map<number, RememberedMode>();
   /** Saves rememberedModes after each change, so a worker restart keeps them. */
   private persistRememberedModes: ((entries: RememberedModeEntries) => void) | null = null;
-  /** The file is behind memory after a failed save; the next set of any mode saves again. */
+  /** The file is behind memory after a failed save; the next mode set of any kind saves again. */
   private rememberedModesUnsaved = false;
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
@@ -423,8 +423,14 @@ export class SessionManager {
       if (source === 'project') this.rememberMode(sessionDbId, modeId, source);
       return false;
     }
-    if (source === 'gstack' && session.modeSource === 'project') return false;
-    if (!modeId && session.modeSource !== source) return false;
+    if (
+      (source === 'gstack' && session.modeSource === 'project') ||
+      (!modeId && session.modeSource !== source)
+    ) {
+      // Nothing changes, but a set still writes a file a failed save left behind.
+      this.retryUnsavedModes();
+      return false;
+    }
     const previous = session.modeOverride;
     session.modeOverride = modeId;
     session.modeSource = modeId ? source : undefined;
@@ -444,7 +450,10 @@ export class SessionManager {
     const before = this.rememberedModes.get(sessionDbId);
     if (!modeId) {
       // A removed project file clears only the project's choice.
-      if (before?.source !== source) return;
+      if (before?.source !== source) {
+        this.retryUnsavedModes();
+        return;
+      }
       this.rememberedModes.delete(sessionDbId);
       this.saveRememberedModes();
       return;
@@ -460,6 +469,10 @@ export class SessionManager {
       if (oldest !== undefined) this.rememberedModes.delete(oldest);
     }
     this.saveRememberedModes();
+  }
+
+  private retryUnsavedModes(): void {
+    if (this.rememberedModesUnsaved) this.saveRememberedModes();
   }
 
   private saveRememberedModes(): void {
