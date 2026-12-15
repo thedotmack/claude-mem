@@ -120,6 +120,15 @@ describe('TeamBrain client requests', () => {
     });
   });
 
+  it('refuses a valid-JSON response body past the cap instead of buffering it whole', async () => {
+    // A brief is capped at 2,500 chars server-side; a multi-MiB JSON body means
+    // a broken or hostile origin. The timeout bounds time, not bytes, so the
+    // read itself must stop at a cap — a parse error after buffering helps no one.
+    mock.state.brief = { body: { team: MOCK_TEAM, text: 'x'.repeat(2 * 1024 * 1024) } };
+    const result = await fetchTeamBrief(connection, 'my-app', 10_000);
+    expect(result).toMatchObject({ ok: false, kind: 'bad_response' });
+  });
+
   it('says why a 200 answer is not JSON', async () => {
     mock.state.brief = { raw: '<html>maintenance</html>' };
     const result = await fetchTeamBrief(connection, 'my-app', 2_000);
