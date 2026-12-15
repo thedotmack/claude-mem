@@ -1,4 +1,6 @@
 import { afterEach, describe, test, expect, jest } from 'bun:test';
+import { expiryFingerprint } from '../../../src/shared/observer-expiry.js';
+import { logger } from '../../../src/utils/logger.js';
 import { SessionMessageBuffer } from '../../../src/services/worker/SessionMessageBuffer.js';
 import type { PendingMessage, PendingMessageWithId } from '../../../src/services/worker-types.js';
 import { LIVE_OBSERVER_MAX_SESSION_MESSAGES, LIVE_OBSERVER_MAX_TOTAL_MESSAGES } from '../../../src/shared/observer-work-policy.js';
@@ -364,6 +366,54 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
       // the one that triggered the prune stay buffered.
       expect(buffer.getPendingCount(1)).toBe(2);
       expect(buffer.getExpiredInputCount()).toBe(1);
+    });
+
+    test('warns once in the last minute for unclaimed live work, measuring buffer time only', () => {
+      const now = startClock();
+      const warn = jest.spyOn(logger, 'warn');
+      const buffer = new SessionMessageBuffer();
+      buffer.enqueue(1, obs('Read', 'claimed'));
+      buffer.claimNextMatching(1, () => true);
+      const parked = buffer.enqueue(1, obs('Read', 'parked'));
+      buffer.park(1, [parked], 'attempt');
+      buffer.enqueue(1, obs('Read', 'pending'), START_MS - 900_000);
+      now.mockReturnValue(START_MS + 239_999);
+      expect(buffer.getTotalDepth()).toBe(2);
+      expect(warn).not.toHaveBeenCalled();
+      now.mockReturnValue(START_MS + 240_000);
+      expect(buffer.getTotalDepth()).toBe(2);
+      now.mockReturnValue(START_MS + 299_999);
+      expect(buffer.getTotalDepth()).toBe(2);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('QUEUE', 'Live observer inputs approaching expiry', { atRisk: 1, windowMs: 60_000 });
+      expect(buffer.getExpiredInputCount()).toBe(0);
+    });
+
+    test('logs bounded fingerprints only for identifiable expired live inputs, without replay', () => {
+      const now = startClock();
+      const warn = jest.spyOn(logger, 'warn');
+      const buffer = new SessionMessageBuffer();
+      buffer.enqueue(1, obs('Read', 'secret-claimed'));
+      buffer.claimNextMatching(1, () => true);
+      const parked = buffer.enqueue(1, obs('Read', 'secret-parked'));
+      buffer.park(1, [parked], 'secret-attempt');
+      buffer.enqueue(1, obs('secret-tool'));
+      buffer.enqueue(1, { type: 'summarize', last_assistant_message: 'secret-text' });
+      const ids = Array.from({ length: 17 }, (_, i) => 'secret-id-' + i);
+      for (const id of ids) buffer.enqueue(1, { ...obs('secret-tool', id), tool_response: 'secret-response' });
+      expect(buffer.enqueue(1, obs('Read', ids[0]))).toBe(0);
+      buffer.enqueue(2, obs('Read', ids[0]));
+      now.mockReturnValue(START_MS + 300_000);
+      expect(buffer.getTotalDepth()).toBe(1);
+      expect(buffer.getExpiredInputCount()).toBe(21);
+      expect(buffer.claimNextMatching(2, () => true)).toBeNull();
+      expect(buffer.enqueue(1, obs('Read', ids[0]))).toBe(0);
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls[0][2]).toEqual({ skipped: 21, total: 21, parked: 1, unidentified: 2 });
+      const chunks = warn.mock.calls.slice(1).map(call => String(call[2]?.fingerprints).split(':'));
+      expect(chunks.map(chunk => chunk.length)).toEqual([16, 2]);
+      expect(chunks.flat()).toEqual([...ids.map(id => expiryFingerprint(1, id)), expiryFingerprint(2, ids[0]!)]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
     });
 
     test('never expires claimed work: an in-flight paid request may finish', () => {

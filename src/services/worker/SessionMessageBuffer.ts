@@ -1,3 +1,4 @@
+import { expiryFingerprint } from '../../shared/observer-expiry.js';
 import { EventEmitter } from 'events';
 import type { PendingMessage, PendingMessageWithId } from '../worker-types.js';
 import { logger } from '../../utils/logger.js';
@@ -8,6 +9,9 @@ import {
   type LiveObserverInputLossSnapshot,
   type ObserverInputLossKind,
 } from '../../shared/observer-work-policy.js';
+
+const EXPIRY_WARNING_WINDOW_MS = LIVE_OBSERVER_MAX_AGE_MS / 5;
+const FINGERPRINTS_PER_LINE = 16;
 
 export const IDLE_TIMEOUT_MS = 3 * 60 * 1000;
 
@@ -80,6 +84,7 @@ export class SessionMessageBuffer {
   private readonly events = new Map<number, EventEmitter>();
   private readonly seenToolUseIds = new Map<number, Set<string>>();
   private nextId = 1;
+  private nextExpiryWarningAt = 0;
   /** Live-input losses over this worker's lifetime, by kind. */
   private inputLossCounts: Record<ObserverInputLossKind, number> = {
     expired: 0,
@@ -496,13 +501,32 @@ export class SessionMessageBuffer {
 
   /** Expire only unsent work. A paid request already in flight may finish. */
   private pruneExpired(): void {
-    const cutoff = Date.now() - LIVE_OBSERVER_MAX_AGE_MS;
-    let skipped = 0;
+    const now = Date.now();
+    const cutoff = now - LIVE_OBSERVER_MAX_AGE_MS;
+    let atRisk = 0;
+    let parked = 0;
+    let unidentified = 0;
+    const fingerprints: string[] = [];
     for (const [sessionDbId, list] of this.buffers) {
-      const live = list.filter(message => isLiveMessage(message, cutoff));
-      skipped += list.length - live.length;
+      const live = list.filter(entry => {
+        if (isLiveMessage(entry, cutoff)) {
+          if (!entry.claimed && !entry.parked && entry.bufferedAt <= cutoff + EXPIRY_WARNING_WINDOW_MS) atRisk++;
+          return true;
+        }
+        const { type, toolUseId } = entry.message;
+        if (entry.parked) parked++;
+        else if (type !== 'observation' || typeof toolUseId !== 'string' || !toolUseId.trim()) unidentified++;
+        else fingerprints.push(expiryFingerprint(sessionDbId, toolUseId));
+        return false;
+      });
       if (live.length !== list.length) this.buffers.set(sessionDbId, live);
     }
+    // Activity-driven only. A quiet worker does not wake up to check or resend work.
+    if (atRisk && now >= this.nextExpiryWarningAt) {
+      this.nextExpiryWarningAt = now + EXPIRY_WARNING_WINDOW_MS;
+      logger.warn('QUEUE', 'Live observer inputs approaching expiry', { atRisk, windowMs: EXPIRY_WARNING_WINDOW_MS });
+    }
+    const skipped = fingerprints.length + parked + unidentified;
     if (skipped > 0) {
       // No replay is scheduled: the input is gone, so the only thing this can
       // still do is make the loss visible (#6391).
@@ -510,7 +534,15 @@ export class SessionMessageBuffer {
       logger.warn('QUEUE', 'Skipped expired live observer inputs; no replay scheduled', {
         skipped,
         total: this.inputLossCounts.expired,
+        parked,
+        unidentified,
       });
+      // Bound individual log lines. No raw source identifiers, prompts or tool data.
+      for (let i = 0; i < fingerprints.length; i += FINGERPRINTS_PER_LINE) {
+        logger.warn('QUEUE', 'Expired observer fingerprints', {
+          fingerprints: fingerprints.slice(i, i + FINGERPRINTS_PER_LINE).join(':'),
+        });
+      }
       this.onMutate?.();
     }
   }
