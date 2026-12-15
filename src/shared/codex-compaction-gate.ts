@@ -21,10 +21,40 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sessionMarkerPath } from './session-marker-files.js';
+import { CODEX_POST_TOOL_USE_HOOK_TIMEOUT_MS } from '../cli/hook-deadline.js';
 
 // Only a fresh compaction can cause another read. Failed reads never refresh
 // this timestamp, schedule retries or store any observer input.
+// Why 2 minutes: Codex sends SessionStart(compact) in the same turn as
+// PostCompact, and a compacted subagent's next tool call follows in that turn
+// too. A marker older than that belongs to a thread that ended or was
+// interrupted, and re-injecting a whole timeline into some later turn would
+// spend context tokens nobody asked for. Not measured; it is a freshness bound.
 export const PENDING_TIMELINE_TTL_MS = 2 * 60_000;
+
+// A hook holds a claim only from "context ready" to stdout delivery, inside
+// one process. PostToolUse is killed at its hook timeout, so a claim older
+// than that belongs to a hook that died before releasing it.
+const STALE_TIMELINE_CLAIM_MS = CODEX_POST_TOOL_USE_HOOK_TIMEOUT_MS;
+
+function reserve(claim: string): boolean {
+  try {
+    writeFileSync(claim, '', { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+  }
+  // Without this, a dead hook's claim would block every later delivery until
+  // the generation expired undelivered.
+  try {
+    if (Date.now() - statSync(claim).mtimeMs <= STALE_TIMELINE_CLAIM_MS) return false;
+    unlinkSync(claim);
+    writeFileSync(claim, '', { flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function threadDirectory(sessionId: string, agentId: string | undefined): string {
   const key = agentId ? JSON.stringify([sessionId, agentId]) : sessionId;
@@ -96,7 +126,7 @@ export function pendingTimeline(sessionId: string, agentId: string | undefined):
   }
   return defer => {
     const claim = `${marker}.claim`;
-    try { writeFileSync(claim, '', { flag: 'wx' }); } catch { return false; }
+    if (!reserve(claim)) return false;
     // Another hook may have finished or superseded the marker during fetch.
     if (!existsSync(marker)) {
       unlink(claim);

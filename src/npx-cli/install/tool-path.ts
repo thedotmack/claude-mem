@@ -104,19 +104,14 @@ export function isCodexOnPath(): boolean {
   return false;
 }
 
-export const MACOS_CODEX_BUNDLE_PATHS = [
-  '/Applications/ChatGPT.app/Contents/Resources/codex',
-  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
-  '/Applications/Codex.app/Contents/Resources/codex',
-];
-
 /** Common locations for the Codex CLI executable across macOS and Windows. */
 export function codexCommonPaths(): string[] {
   if (IS_WINDOWS) {
     return [];
   }
   return [
-    ...MACOS_CODEX_BUNDLE_PATHS,
+    '/Applications/ChatGPT.app/Contents/Resources/codex',
+    '/Applications/Codex.app/Contents/Resources/codex',
     '/usr/local/bin/codex',
     '/opt/homebrew/bin/codex',
   ];

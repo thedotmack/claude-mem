@@ -13,7 +13,6 @@ import {
   readFileSync,
 } from 'fs';
 import { fileURLToPath } from 'url';
-import { MACOS_CODEX_BUNDLE_PATHS } from '../../npx-cli/install/tool-path.js';
 import { logger } from '../../utils/logger.js';
 import { findContextBlockRange } from '../../utils/context-injection.js';
 import { readJsonFileWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
@@ -51,6 +50,12 @@ export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boo
 }
 
 const WINDOWS_CODEX_EXTENSIONS = new Set(['.cmd', '.exe', '.bat', '.com']);
+const MACOS_CODEX_BUNDLE_PATHS = [
+  '/Applications/ChatGPT.app/Contents/Resources/codex',
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+  '/Applications/Codex.app/Contents/Resources/codex',
+];
+
 export function isExecutableFile(
   candidate: string,
   access: (path: string, mode: number) => void = accessSync,

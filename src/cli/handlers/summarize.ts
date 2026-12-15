@@ -209,7 +209,7 @@ export const summarizeHandler: EventHandler = {
 
       try {
         // One read of the transcript yields both the text and the model.
-        const turn = input.platform === 'codex' || input.platform === 'codex-cli'
+        const turn = input.platform === 'codex'
           ? extractCodexAssistantTurn(transcriptPath, input.turnId)
           : extractLastAssistantTurn(transcriptPath, true);
         lastAssistantMessage = stripMemoryTags(turn.text);

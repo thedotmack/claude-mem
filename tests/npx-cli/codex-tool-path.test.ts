@@ -2,13 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { join, relative } from 'path';
-import { codexCommonPaths, findCodexExecutablePath } from '../../src/npx-cli/install/tool-path.js';
+import { findCodexExecutablePath } from '../../src/npx-cli/install/tool-path.js';
 
 describe.skipIf(process.platform === 'win32')('findCodexExecutablePath with a configured path', () => {
-  it('includes the nested ChatGPT Desktop CLI in doctor discovery', () => {
-    expect(codexCommonPaths()).toContain('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
-  });
-
   let directory: string;
 
   beforeEach(() => {

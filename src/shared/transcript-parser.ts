@@ -273,8 +273,14 @@ function extractLastTurnBackward(
 
 /** A Stop can race the rollout flush. Only trust the current turn in one
  * bounded tail. Never widen the scan to find an earlier assistant message. */
+// The Codex Stop hook reads this on every turn, and the current turn sits at
+// the end of the rollout. Same budget and reason as ADVISOR_SCAN_TAIL_BYTES
+// (advisor-transcript.ts), which the same Stop hook reads: whole
+// multi-megabyte rollouts would slow the hook as the session grows.
+const CODEX_STOP_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
+
 export function extractCodexAssistantTurn(transcriptPath: string, expectedTurnId?: string): { text: string; model?: string } {
-  const { text, startOffset } = readTranscriptTail(transcriptPath, 2 * 1024 * 1024);
+  const { text, startOffset } = readTranscriptTail(transcriptPath, CODEX_STOP_SCAN_TAIL_BYTES);
   // Without a paired id a partial tail could be copied fork/import history.
   if (startOffset && !expectedTurnId) return { text: '' };
   let answer = '';

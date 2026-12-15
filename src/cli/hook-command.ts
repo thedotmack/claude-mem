@@ -122,8 +122,7 @@ async function executeHookPipeline(
 }
 
 export async function hookCommand(rawPlatform: string, event: string, options: HookCommandOptions = {}): Promise<number> {
-  // The installer uses codex-cli, while hook handlers and the plugin toggle use codex.
-  const platform = rawPlatform === 'codex-cli' ? 'codex' : canonicalIntegrationId(rawPlatform);
+  const platform = canonicalIntegrationId(rawPlatform);
   const hookDeadlineAt = platform === 'codex' && event === 'observation'
     ? Date.now() + CODEX_POST_TOOL_USE_BUDGET_MS : undefined;
   resetHookIoState();

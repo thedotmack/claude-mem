@@ -107,6 +107,20 @@ describe('codex-compaction-gate', () => {
     expect(takeTimelinePending(ROOT_SESSION)).toBe(false);
   });
 
+  it('reclaims a claim left by a hook that died, and respects a live one', () => {
+    markTimelinePending(ROOT_SESSION, undefined);
+    const directory = join(dataDir, 'state', 'codex-compaction-pending', `${ROOT_SESSION}.d`);
+    const claim = join(directory, `${readdirSync(directory)[0]}.claim`);
+    // A hook reserved the delivery and is still writing stdout.
+    writeFileSync(claim, '');
+    expect(takeTimelinePending(ROOT_SESSION)).toBe(false);
+    // The same claim, older than the PostToolUse hook timeout: its hook was killed.
+    const old = new Date(Date.now() - 6_000);
+    utimesSync(claim, old, old);
+    expect(takeTimelinePending(ROOT_SESSION)).toBe(true);
+    expect(takeTimelinePending(ROOT_SESSION)).toBe(false);
+  });
+
   it.each([true, false])('does not restore or consume a replacement when the earlier write settles with %s', delivered => {
     markTimelinePending(ROOT_SESSION, undefined);
     const stale = pendingTimeline(ROOT_SESSION, undefined)!;

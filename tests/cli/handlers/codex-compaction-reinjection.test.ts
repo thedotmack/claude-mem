@@ -138,7 +138,7 @@ describe('Codex PostToolUse after a compaction', () => {
       expect(result.continue).toBe(true);
     });
 
-    it.each(['codex', 'codex-cli'])('reaches the handler through hookCommand for %s with capture off', async platform => {
+    it.each(['codex'])('reaches the handler through hookCommand for %s with capture off', async platform => {
       await getEventHandler('post-compact').execute(codexCompaction());
       installFakeStdin(JSON.stringify({
         session_id: ROOT_SESSION,
@@ -392,7 +392,7 @@ describe('Codex compaction with the real worker client', () => {
         return false;
       }) as typeof process.stdout.write;
       const started = performance.now();
-      const command = hookCommand('codex-cli', 'observation', { skipExit: true });
+      const command = hookCommand('codex', 'observation', { skipExit: true });
       if (outcome === 'EPIPE') await expect(command).rejects.toBeInstanceOf(HookStdoutError);
       else expect(await command).toBe(0);
       expect(performance.now() - started).toBeLessThan(5_000);
@@ -411,7 +411,7 @@ describe('Codex compaction with the real worker client', () => {
     }
   }, 8_000);
 
-  it('bounds codex-cli settlement even when the live transport ignores the configured timeout', async () => {
+  it('bounds Codex settlement even when the live transport ignores the configured timeout', async () => {
     const worker = await import('../../../src/shared/worker-utils.js');
     const { HookSpool } = await import('../../../src/shared/hook-spool.js');
     const { settleHookSpoolNudges } = await import('../../../src/cli/spool-hook-event.js');
@@ -435,7 +435,7 @@ describe('Codex compaction with the real worker client', () => {
         output.push(String(chunk)); callback(); return true;
       }) as typeof process.stdout.write;
       const started = performance.now();
-      expect(await hookCommand('codex-cli', 'observation', { skipExit: true })).toBe(0);
+      expect(await hookCommand('codex', 'observation', { skipExit: true })).toBe(0);
       expect(performance.now() - started).toBeLessThan(5_000);
       expect(output.join('')).toContain('usable timeline');
       expect(transport).toHaveBeenCalledTimes(1);

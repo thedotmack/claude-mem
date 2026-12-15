@@ -599,7 +599,7 @@ export function codexHooksCheck(options: {
   }
   const warn = (detail: string): CheckResult => ({
     name, status: 'warn', required: false,
-    detail: `${detail} — run \`claude-mem install --ide codex-cli\``,
+    detail: `${detail} — run \`npx claude-mem install --ide codex-cli\``,
   });
   if (!options.hookDefinitionsPath || !existsSync(options.hookDefinitionsPath)) {
     return warn('Missing global Codex lifecycle hook definitions. MCP alone does not capture chats');

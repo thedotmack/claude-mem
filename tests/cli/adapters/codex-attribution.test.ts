@@ -77,11 +77,6 @@ describe('codexAdapter native attribution', () => {
 });
 
 describe('Codex hook contract', () => {
-  it('uses the native adapter for codex-cli', async () => {
-    const { getPlatformAdapter } = await import('../../../src/cli/adapters/index.js');
-    expect(getPlatformAdapter('codex-cli')).toBe(codexAdapter);
-  });
-
   it.each(['SessionEnd', 'SubagentStop', 'PostCompact'])('keeps %s metadata and emits no context', hookEventName => {
     const input = codexAdapter.normalizeInput(hookInput({ hook_event_name: hookEventName, reason: 'other', agent_id: 'child' }));
     expect(input).toMatchObject({ hookEventName, reason: 'other', agentId: 'child' });

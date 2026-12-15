@@ -366,6 +366,13 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         'Stop.0.0': codexHookPair(['hook', 'codex', 'summarize']),
         'PostCompact.0.0': codexHookPair(['hook', 'codex', 'post-compact']),
         'SubagentStart.0.0': codexHookPair(['hook', 'codex', 'subagent-context']),
+        // SubagentStop and SessionEnd only spool session metadata (no server
+        // attempt, no model call), so they need just the cold start measured
+        // above (~0.46 s) plus the spool write. SubagentStop keeps the same
+        // 5 s as PostToolUse because it runs mid-session, where a slow first
+        // start would otherwise lose the event. SessionEnd gets 1 s so closing
+        // Codex is never held up; a missed end is metadata only. Windows cold
+        // start was not measured.
         'SubagentStop.0.0': codexHookPair(['hook', 'codex', 'subagent-stop'], { timeout: 5 }),
         'SessionEnd.0.0': codexHookPair(['hook', 'codex', 'session-end'], { timeout: 1 }),
       },
