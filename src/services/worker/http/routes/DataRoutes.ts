@@ -642,7 +642,9 @@ export class DataRoutes extends BaseRouteHandler {
         port: getWorkerPort()
       },
       database: {
-        path: dbPath,
+        // Not the absolute path: /api/stats is reachable by any caller that
+        // can reach the worker, and an OS path (home dir, username) is
+        // deployment detail no consumer reads - only size and counts.
         size: dbSize,
         observations: totalObservations.count,
         sessions: totalSessions.count,
