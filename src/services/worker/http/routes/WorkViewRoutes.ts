@@ -815,7 +815,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
           const watcher = new SharedLedgerFileWatch(directory, () => {
             // Raw source writes can edit a row without advancing its ID or
             // sync revision. Auxiliary inputs only affect route enrichment.
-            if (invalidateSource) this.sourceReader.invalidateActivity(true);
+            if (invalidateSource) this.sourceReader.invalidateRawSource();
             this.focusSharePublisher?.wake();
             if (invalidateSource) this.queueRawSourcePublish();
             else if (!this.ownerEditActive) this.publish();

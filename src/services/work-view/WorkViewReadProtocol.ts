@@ -41,7 +41,7 @@ export interface WorkViewReadRequest {
   kind?: 'view' | 'rules';
   reconcileWorkState?: boolean;
 }
-export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean } | { kind: 'invalidate-ledger' };
+export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean } | { kind: 'invalidate-ledger' } | { kind: 'invalidate-raw-source' };
 
 export interface WorkViewRulesReadResult {
   rules: import('./my-rules.mjs').SavedRule[];

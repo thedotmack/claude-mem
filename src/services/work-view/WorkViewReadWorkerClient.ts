@@ -87,6 +87,13 @@ export class WorkViewReadWorkerClient {
     catch (error) { this.failWorker(worker, error instanceof Error ? error : new Error(String(error))); }
   }
 
+  invalidateRawSource(): void {
+    const worker = this.worker;
+    if (!worker || this.closed) return;
+    try { worker.postMessage({ kind: 'invalidate-raw-source' }); }
+    catch (error) { this.failWorker(worker, error instanceof Error ? error : new Error(String(error))); }
+  }
+
   invalidateLedger(): void {
     const worker = this.worker;
     if (!worker || this.closed) return;

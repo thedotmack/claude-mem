@@ -263,3 +263,25 @@ test('a ledger invalidation refreshes in-place progress edits and then reuses qu
   expect(source.ledgerSignature).toBe(signature);
   expect(source.read(POLL).agentView.revision).toBe(initial + 1);
 });
+
+test('raw WAL notifications reconcile each committed version once, including in-place rows', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'todo' }), START);
+  const initial = source.read(POLL);
+  // A native file event is not necessarily a commit.
+  source.invalidateRawSource();
+  expect(source.read().agentView.revision).toBe(initial.agentView.revision);
+  for (const status of ['doing', 'done']) {
+    writer.prepare('UPDATE work_state_entries SET fields = ? WHERE id = 1')
+      .run(JSON.stringify({ task: 'Review the result', status }));
+    source.invalidateRawSource();
+    const changed = source.read(POLL);
+    expect(changed.lists[0].tasks[0].status).toBe(status);
+    // Directory and direct WAL watchers may both report this same commit.
+    for (let repeat = 0; repeat < 3; repeat++) {
+      source.invalidateRawSource();
+      expect(source.read().agentView.revision).toBe(changed.agentView.revision);
+    }
+  }
+  expect(source.agentRevision).toBe(initial.agentView.revision + 2);
+});

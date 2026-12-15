@@ -27,6 +27,7 @@ export class WorkStateSource {
   read(options?: { maxActivityAgeMs?: number; reconcileWorkState?: boolean }): { agentView: WorkViewSnapshot; [key: string]: unknown };
   readRules(): { rules: import('./my-rules.mjs').SavedRule[]; source: { connected: boolean; error: string | null; lastCheckedAt: string } };
   invalidateActivity(workState?: boolean): void;
+  invalidateRawSource(): void;
   invalidateLedger(): void;
   evidence(kind: string, id: number): Record<string, unknown> | null;
   file(kind: string, id: number, index: number, localDeviceId?: string): string | null;

@@ -94,6 +94,7 @@ export class WorkStateSource {
     this.workStateRevision = null;
     this.workStateDataVersion = null;
     this.workStateVerifiedDataVersion = null;
+    this.rawSourceDirty = false;
     this.sharedState = null;
     this.source = {
       kind: 'claude-mem-work-state', mode: 'read-only-sqlite', connected: false,
@@ -139,7 +140,7 @@ export class WorkStateSource {
       // counts, IDs and sync revisions unchanged. The version checked when
       // computing the aggregate is not proof that the rows were reduced.
       // Reconcile once per changed SQLite version, never on an idle timer.
-      const reconcile = reconcileWorkState && dataVersion !== this.workStateVerifiedDataVersion;
+      const reconcile = (reconcileWorkState || this.rawSourceDirty) && dataVersion !== this.workStateVerifiedDataVersion;
       const previousTitles = this.titleCacheSignature;
       const previousLedger = this.ledgerSignature;
       const previousLabels = this.labelsSignature;
@@ -151,7 +152,7 @@ export class WorkStateSource {
       // Only background polling opts into this window. Direct reads (including
       // review writes) must still notice evidence edits that retain row IDs.
       // Owner edits and generated copy bypass it, even during a busy session.
-      const reuseActivity = this.source.connected && signature === this.signature
+      const reuseActivity = !reconcile && this.source.connected && signature === this.signature
         && previousTitles === this.titleCacheSignature && previousLedger === this.ledgerSignature && previousLabels === this.labelsSignature
         && this.activityCheckedAt !== null && now >= this.activityCheckedAt
         && now - this.activityCheckedAt < maxActivityAgeMs;
@@ -214,6 +215,7 @@ export class WorkStateSource {
           throw error;
         }
       }
+      this.rawSourceDirty = false;
       if (!reuseActivity) this.activityCheckedAt = now;
       this.source.activityCheckedAt = this.activityCheckedAt === null ? null : new Date(this.activityCheckedAt).toISOString();
       this.source.connected = true;
@@ -259,6 +261,12 @@ export class WorkStateSource {
       this.signature = null;
       this.workStateRevision = null;
     }
+  }
+
+  /** Raw WAL notifications can be duplicates or precede commit. Reconcile on
+   * the next ordered read only if the committed SQLite version is new. */
+  invalidateRawSource() {
+    this.rawSourceDirty = true;
   }
 
   /** An accepted filesystem event can change a progress file in place without
