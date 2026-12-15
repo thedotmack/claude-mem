@@ -139,6 +139,9 @@ export class SessionRoutes extends BaseRouteHandler {
     super();
     this.sessionManager.setTelegramWrapupFormatter?.(this.formatTelegramWrapup);
     this.sessionManager.setConversationObserver?.(this.observeConversation);
+    if (typeof completionHandler?.finalizeSession === 'function') {
+      this.sessionManager.setCompletionHandler?.(completionHandler);
+    }
   }
 
   /**
@@ -1009,6 +1012,7 @@ export class SessionRoutes extends BaseRouteHandler {
       sessionManager: this.sessionManager,
       dbManager: this.dbManager,
       eventBroadcaster: this.eventBroadcaster,
+      completionHandler: this.completionHandler,
       ensureGeneratorRunning: (sessionDbId, source) => this.ensureGeneratorRunning(sessionDbId, source),
     };
   }

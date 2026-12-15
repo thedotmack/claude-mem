@@ -25,6 +25,7 @@ import {
   type ObserverInputLossKind,
 } from '../../shared/observer-work-policy.js';
 import { recordObserverInputLosses } from '../../shared/observer-loss.js';
+import type { SessionCompletionHandler } from './session/SessionCompletionHandler.js';
 
 export const SESSION_END_WRAPUP_GRACE_MS = 5_000;
 // Coalesces a burst of input losses into one locked write of observer-loss.json per second.
@@ -111,6 +112,7 @@ export class SessionManager {
   private lastObservedLoss: { kind: ObserverInputLossKind; at: number } | null = null;
   private inputLossFlushTimer: NodeJS.Timeout | null = null;
   private recordLoss: typeof recordObserverInputLosses | null = null;
+  private completionHandler: Pick<SessionCompletionHandler, 'finalizeSession'> | null = null;
 
   constructor(
     dbManager: DatabaseManager,
@@ -155,6 +157,11 @@ export class SessionManager {
    */
   setLossLedgerRecorder(recorder: typeof recordObserverInputLosses): void {
     this.recordLoss = recorder;
+  }
+
+  /** Single completion writer for sessions dropped without a generator exit (#6892). */
+  setCompletionHandler(handler: Pick<SessionCompletionHandler, 'finalizeSession'>): void {
+    this.completionHandler = handler;
   }
 
   /**
@@ -1117,7 +1124,14 @@ export class SessionManager {
       }
     }
     try {
-      await Promise.all(sessionIds.map(id => this.deleteSession(id)));
+      const results = await Promise.allSettled(sessionIds.map(async id => {
+        await this.deleteSession(id);
+        if (!this.sessions.has(id)) {
+          await this.completionHandler?.finalizeSession(id);
+        }
+      }));
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (rejected) throw rejected.reason;
     } finally {
       // Persist losses from dispose() on stop/signal/idle too, and retry any
       // delta a failed write left pending.

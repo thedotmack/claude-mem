@@ -477,12 +477,14 @@ export class WorkerService implements WorkerRef {
       this.sessionEventBroadcaster,
       this.dbManager,
     );
+    this.sessionManager.setCompletionHandler(this.completionHandler);
     this.corpusStore = new CorpusStore();
 
     setIngestContext({
       sessionManager: this.sessionManager,
       dbManager: this.dbManager,
       eventBroadcaster: this.sessionEventBroadcaster,
+      completionHandler: this.completionHandler,
       notifyReviewStackChanged: () => this.notifyReviewStackChanged(),
     });
 
