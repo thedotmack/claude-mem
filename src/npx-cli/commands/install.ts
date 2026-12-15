@@ -6,7 +6,6 @@ import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { applyConfiguredSkillSelection, readDisabledSkills, skillSelectionFailureMessage } from '../../shared/skill-selection.js';
-import { hasEnabledCodexPlugin, reconcileReviewShortcuts } from '../install/year-review.js';
 import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
 import { readProjectAttribution, replaceOwnedFiles } from '../../shared/owned-file-install.js';
@@ -1849,7 +1848,7 @@ type TrialPlan = 'trial' | 'pro' | 'none' | 'teambrain_seat' | 'cloud_sync';
  * What a poll loop waits for. `login` returns once the browser signs in;
  * `enrollment` (CMEM Pro) and `teambrain_join` only once credentials are ready.
  */
-export type InstallerPairingPhase = 'login' | 'enrollment' | 'teambrain_join' | 'sync_connect';
+export type InstallerPairingPhase = 'login' | 'enrollment' | 'teambrain_join';
 
 export interface InstallerOAuthPairing {
   pairingId: string;
@@ -2298,7 +2297,7 @@ export function joinFailedMessage(outcome: { reason: string; message: string | n
   return `Could not join the team: ${said}${reason && reason !== 'unknown' ? ` (${reason})` : ''}`;
 }
 
-async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing, phase: InstallerPairingPhase): Promise<InstallerPollOutcome> {
+async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise<InstallerPollOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OAUTH_POLL_TIMEOUT_MS);
   try {
@@ -2313,7 +2312,6 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing, phase: I
       status?: unknown;
       stage?: unknown;
       user_id?: unknown;
-      plan?: unknown;
       reason?: unknown;
       error?: unknown;
     };
@@ -2341,9 +2339,6 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing, phase: I
     }
     if (response.ok) {
       const ready = parseTrialReadyBody(body);
-      // Existing installers tolerate legacy responses with no recognized plan.
-      // Connecting a running installation requires an explicit entitlement.
-      if (phase === 'sync_connect' && ready && body.plan !== ready.plan) ready.plan = 'none';
       return ready ? { kind: 'ready', ...ready } : { kind: 'unreachable' };
     }
     return { kind: 'unreachable' };
@@ -2378,7 +2373,6 @@ export async function waitForInstallerPairing(
 ): Promise<InstallerPollOutcome | null> {
   const startedAt = Date.now();
   const rerun = phase === 'teambrain_join' ? 'Run npx claude-mem teambrain join again'
-    : phase === 'sync_connect' ? 'Run the same connection command again for a new code'
     : phase === 'enrollment' && pairing.cloudSyncOffer ? 'Reopen Cloud Sync setup in your installer tab for a fresh code'
       : 'Run the installer again';
   // The login phase must never name CMEM Pro. Logging in is required of every
@@ -2393,7 +2387,6 @@ export async function waitForInstallerPairing(
       : 'Waiting for OAuth login in the browser…',
     awaiting_checkout: phase === 'login'
       ? 'Waiting for the browser to finish signing you in…'
-      : phase === 'sync_connect' ? 'Waiting for device approval in the browser…'
       : phase === 'teambrain_join'
         ? 'Waiting for the browser to finish joining the team…'
         : pairing.cloudSyncOffer ? 'Waiting for Cloud Sync setup in the browser…' : 'Waiting for CMEM Pro setup in the browser…',
@@ -2438,7 +2431,7 @@ export async function waitForInstallerPairing(
     const deadline = pairing.expiresAt ?? (startedAt + OAUTH_POLL_BUDGET_MS);
     while (Date.now() < deadline) {
       if (cancelled) return ended('cancelled');
-      const result = await pollInstallerPairingOnce(pairing, phase);
+      const result = await pollInstallerPairingOnce(pairing);
       if (cancelled) return ended('cancelled');
       if (result.kind !== 'unreachable') pairing.answered = true;
 
@@ -2475,8 +2468,9 @@ export async function waitForInstallerPairing(
     }
 
     if (superseded && await superseded()) return null;
-    // Device approvals outside installation do not count as installer events.
-    if (phase === 'login' || phase === 'enrollment') {
+    // The telemetry `phase` enum is the installer's (login / enrollment);
+    // a TeamBrain join is not reported.
+    if (phase !== 'teambrain_join') {
       await captureCliEvent('installer_oauth_timeout', {
         version,
         phase,
@@ -4072,13 +4066,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // (which captures failures that happen AFTER bufferConsole returns), not a
   // stale local count.
   const hasFailures = summary.failedIDEs.length > 0;
-  const installedAgents = selectedIDEs.filter(id => !summary.failedIDEs.includes(id));
-  // Refresh only the shortcut on legacy upgrades, never install hooks for
-  // an agent the user did not select.
-  if (options.update && !options.ide && !selectedIDEs.includes('codex-cli') && hasEnabledCodexPlugin()) {
-    installedAgents.push('codex-cli');
-  }
-  const reviewShortcuts = selectedRuntime === 'worker' ? reconcileReviewShortcuts(installedAgents, log.warn) : [];
   const installStatus = options.update
     ? hasFailures ? 'Update Partial' : 'Update Complete'
     : hasFailures ? 'Installation Partial' : 'Installation Complete';
@@ -4111,10 +4098,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Plugin dir:  ${styleText('cyan', marketplaceDir)}`,
     `Agents:      ${styleText('cyan', selectedIDEs.join(', '))}`,
   ];
-  if (reviewShortcuts.length) {
-    const shortcut = reviewShortcuts.includes('codex-cli') ? '$2026 in Codex' : '2026 in your skills menu';
-    summaryLines.push(`Year in Review: ${shortcut} or npx claude-mem@latest 2026`);
-  }
   summaryLines.push(`Account:     ${styleText('cyan', browserAccountStatus ?? accountStatus)}`);
   summaryLines.push(`Cloud sync:  ${styleText('cyan', cloudSyncConfigured ? 'ON' : 'OFF (local)')}`);
   if (autoMemoryStatus === 'disabled') {

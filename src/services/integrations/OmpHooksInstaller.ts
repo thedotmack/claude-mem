@@ -72,8 +72,8 @@ function ompProfile(value: string | undefined): string | undefined {
 /** Match OMP's getAgentDir() selection (oh-my-pi v18.18.8, utils/src/dirs.ts).
  * Named profiles own their agent directory even with an explicit agent override.
  * XDG moves OMP data, not its hook/config directory. Resolve per invocation. */
-export function ompAgentDir(home = homedir()): string {
-  const configRoot = path.join(home, process.env.PI_CONFIG_DIR || '.omp');
+function ompAgentDir(): string {
+  const configRoot = path.join(homedir(), process.env.PI_CONFIG_DIR || '.omp');
   const profile = ompProfile(process.env.OMP_PROFILE ?? process.env.PI_PROFILE);
   if (profile) {
     return path.join(configRoot, 'profiles', profile, 'agent');

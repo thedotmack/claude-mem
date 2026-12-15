@@ -329,7 +329,7 @@ let cachedApiRequestTimeoutMs: number | null = null;
 let cachedSessionInitRequestTimeoutMs: number | null = null;
 let cachedLocalApiToken: string | null = null;
 
-export function getWorkerSettingsPath(): string {
+function getWorkerSettingsPath(): string {
   return path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
 }
 

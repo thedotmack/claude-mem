@@ -166,54 +166,6 @@ or a TeamBrain seat. Choose one and sign in: the installer accepts your
 account's sync connection and its plan (`CLAUDE_MEM_PRO_PLAN`), does not write
 hosted memory credentials, and keeps your current memory provider.
 
-### Connect from your 2026 review
-
-Run `/2026` to watch your local recap. The featured card is ready to share,
-copy or save as a PNG in one click, depending on your browser. **More cards**
-opens the other designs and sizes. Only the PNG is shared. The recap and
-cards work without an account.
-
-To use Cloud Sync, follow the link after the recap. Sign in to check access.
-Eligible accounts can choose **Start 30 days free**. If your trial or plan
-already includes Cloud Sync, go straight to **Connect this computer**.
-Opening the page and signing in leave your subscription unchanged.
-
-1. On a computer running Claude-Mem, copy the connection command from the
-   signed-in page. It looks like `npx claude-mem@latest sync connect --account <account-id>`.
-   Use the command from your own account and keep it out of shared screenshots.
-2. Run it in Terminal. Check the account and approve this computer with the
-   code shown in Terminal. Approval allows queued records, full prompts,
-   observations, summaries and Work View data to sync. With **Keep images**
-   enabled, saved screenshots and images can sync too. This command leaves
-   capture and model settings alone and does not scan transcripts.
-3. Save a decision you are comfortable syncing. Return to Cloud Sync to check
-   for a memory. Registering a device alone does not confirm delivery.
-
-A past sync in the local recap is a receipt for that computer. **Check sync
-status** checks the signed-in account, which may include other computers.
-
-An already-connected computer checks the current connection without pairing
-again. For an expired code, rerun the same command. For an older worker, run
-`npx claude-mem@latest update` and retry. For a new computer, install Claude-Mem
-first. If you manage your own worker, restart it after approval and run the
-command again to verify it. A different account or custom sync server must be
-resolved before connecting.
-
-### Optional private Trial in Review
-
-If you already use Cloud Sync on more than one computer, you can add a
-synced memory to your [private review](https://cmem.ai/account). Open the
-**Local memory viewer** URL printed by `sync connect` on the receiving
-computer. If you use a local API token, use your usual authenticated viewer
-link instead. Search for the synced observation and open it. Choose
-**Add to Trial in Review** to send its record and device IDs and sync
-version to cmem.ai. Opening a memory alone never adds it to your review.
-
-During a trial, choose a memory saved within that trial. If sync is still
-catching up, wait for the next update and choose **Try again**. Each memory
-counts once, on the day you first added it. Clearing the review leaves your
-memories intact.
-
 ## Settings
 
 | Key | Default | Meaning |

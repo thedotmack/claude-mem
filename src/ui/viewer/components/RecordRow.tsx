@@ -8,7 +8,6 @@ import { parseStoredStringList } from '../utils/stored-string-list';
 import { unwrapLeadingFieldLabel } from '../../../shared/semantic-context.js';
 import type { FeedItemDeletion } from '../hooks/useFeedItemDelete';
 import type { DeletableItemType } from '../utils/feed-deletion';
-import { TrialReviewAction } from './TrialReviewAction';
 import { ObservationMediaSection } from './ObservationMedia';
 import { DELETE_ITEM_LABELS, DeleteConfirmation } from './DeleteButton';
 import { MenuButton, MenuItem, MenuSeparator } from './MenuButton';
@@ -314,9 +313,6 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
                 </span></>
             )}
           </p>
-          {item.itemType === 'observation' && item.reviewVersion && (
-            <TrialReviewAction key={item.reviewVersion} id={item.id} version={item.reviewVersion} />
-          )}
           <div className="mem-record-actions">
             <CopyButton className="mem-textbtn" label={t('Copy text')} text={() => recordText(item, t)} />
             <MenuButton label={t('Record actions')} align="start" triggerClassName="mem-textbtn mem-record-menu"

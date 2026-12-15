@@ -5,7 +5,6 @@ import type { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
 import { withObservationMedia } from '../media/feed.js';
-import { REVIEW_COLUMNS, reviewVersion, type ReviewColumns } from '../sync/TrialReview.js';
 import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
 import { projectScopeSql } from '../sqlite/project-read-keys.js';
 import { asMs } from '../telemetry/common.js';
@@ -34,8 +33,7 @@ const OBSERVATION_FEED_SELECT = `
     o.created_at,
     o.created_at_epoch,
     o.metadata,
-    o.branch,
-    ${REVIEW_COLUMNS}
+    o.branch
   FROM observations o
   LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
 `;
@@ -110,11 +108,7 @@ function stripProjectPaths(filePathsStr: string | null, projectName: string): st
   }
 }
 
-type ObservationRow = Observation & ReviewColumns & { metadata?: unknown };
-
-function observationFeedRow(input: ObservationRow): Observation {
-  const version = reviewVersion(input);
-  const { origin_device_id, origin_local_id, sync_rev, synced_at, review_epoch, ...row } = input;
+function observationFeedRow(row: Observation & { metadata?: unknown }): Observation {
   // Only the validated media refs and privacy-safe tool-error summary belong in the feed.
   const qualification = projectToolErrorQualification(row.metadata);
   const obs = withObservationMedia(row, false);
@@ -123,7 +117,6 @@ function observationFeedRow(input: ObservationRow): Observation {
     files_read: stripProjectPaths(obs.files_read, obs.project),
     files_modified: stripProjectPaths(obs.files_modified, obs.project),
     ...qualification,
-    ...(version ? { reviewVersion: version } : {}),
   };
 }
 
@@ -147,7 +140,7 @@ export function hydrateViewerSearchRows(db: Database, hits: {
   prompts: readonly { id: number }[];
 }) {
   return db.transaction(() => ({
-    observations: feedRowsById<ObservationRow>(db, OBSERVATION_FEED_SELECT, 'o.id', hits.observations)
+    observations: feedRowsById<Observation & { metadata?: unknown }>(db, OBSERVATION_FEED_SELECT, 'o.id', hits.observations)
       .map(observationFeedRow),
     sessions: feedRowsById<Summary>(db, SUMMARY_FEED_SELECT, 'ss.id', hits.sessions),
     prompts: feedRowsById<UserPrompt>(db, PROMPT_FEED_SELECT, 'up.id', hits.prompts),
@@ -192,7 +185,7 @@ export class PaginationHelper {
     query += ` ORDER BY ${asMs('o.created_at_epoch')} DESC, o.id DESC LIMIT ? OFFSET ?`;
     params.push(limit + 1, offset);
 
-    const results = db.prepare<ObservationRow, SQLQueryBindings[]>(query).all(...params);
+    const results = db.prepare<Observation & { metadata?: unknown }, SQLQueryBindings[]>(query).all(...params);
     return {
       items: results.slice(0, limit).map(observationFeedRow),
       hasMore: results.length > limit,

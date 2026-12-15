@@ -5,7 +5,7 @@ description: Open my personal Claude-Mem 2026 Year in Review from local memory. 
 
 # Claude-Mem 2026: Year in Review
 
-Claude Code and Grok Build accept `/2026` with the full plugin. In Codex use `$2026` with the installer shortcut. If a name is taken, use the updated plugin's qualified command, `/claude-mem:2026` or `$claude-mem:2026`.
+Claude Code and Grok Build accept `/2026` with the full plugin. In Codex use `$claude-mem:2026`. If `/2026` is taken, use `/claude-mem:2026`.
 
 Run only for the person requesting their own recap on their computer. In a shared channel, hosted agent or remote workspace, tell them to run `npx claude-mem@latest 2026` in Terminal on the computer that has their local history. Do not inspect the remote machine, send the HTML or post anything on their behalf.
 

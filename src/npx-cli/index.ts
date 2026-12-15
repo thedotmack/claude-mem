@@ -57,7 +57,6 @@ ${styleText('bold', 'Year in Review')} (requires Bun and local Claude-Mem histor
   ${styleText('cyan', 'npx claude-mem@latest 2026')}         Open your private 2026 recap from any terminal
 
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
-  ${styleText('cyan', 'npx claude-mem sync connect --account <account-id>')}   Connect an installed computer without importing history
   ${styleText('cyan', 'npx claude-mem sync setup')}           Connect your existing Cloud Sync account and import this workspace's last 30 days of prompts
   ${styleText('cyan', 'npx claude-mem start')}                Start worker service
   ${styleText('cyan', 'npx claude-mem stop')}                 Stop worker service
