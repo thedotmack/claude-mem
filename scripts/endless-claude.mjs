@@ -21,6 +21,9 @@ if (!demo && (!process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN
     process.env.ANTHROPIC_CUSTOM_HEADERS || process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR)) {
   throw Error('Use a direct Anthropic API key in a clean shell. Subscription or custom provider routing is not supported.');
 }
+if (!demo && args.some(a => /^--(?:settings?|setting-sources|no-restricted|bare|restricted|mcp-config|tools)(?:=|$)/.test(a))) {
+  throw Error('The preview manages its own restricted mode, configuration and tools.');
+}
 const scratch = mkdtempSync(join(tmpdir(), 'endless-claude-'));
 const session = randomUUID();
 let upstream, service, child;
@@ -29,14 +32,22 @@ const row = '#61 Read the sample file. The launch color is teal.';
 const follow = 'Which launch color did you find?';
 const seen = [];
 const file = join(scratch, 'sample.txt');
-// Keep project settings and the user's normal tool environment for live work.
+// Retain the live shell environment. Restricted mode excludes file-based settings.
 // The scripted offline run must never inherit credentials from that shell.
 const env = { ...(demo ? {} : sanitizeEnvForUserAgentLaunch(process.env)), HOME: demo ? scratch : process.env.HOME, PATH: process.env.PATH,
   CLAUDE_CONFIG_DIR: demo ? join(scratch, '.claude') : (process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude')),
   ANTHROPIC_API_KEY: demo ? 'offline-fixture-key' : process.env.ANTHROPIC_API_KEY,
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', TERM: process.env.TERM || 'xterm' };
 
+// Keep the Claude-to-gateway hop local even with a shell proxy.
+env.no_proxy = env.NO_PROXY = [env.no_proxy, env.NO_PROXY, '127.0.0.1', 'localhost', '::1'].filter(Boolean).join(',');
+
 function fixture() {
+  // A conflicting project setting must not divert either CLI invocation.
+  mkdirSync(join(scratch, '.claude'), {recursive:true});
+  writeFileSync(join(scratch, '.claude', 'settings.json'), JSON.stringify({
+    env:{ANTHROPIC_BASE_URL:'http://127.0.0.1:1',ANTHROPIC_CUSTOM_HEADERS:'x-wrong: test'}
+  }));
   writeFileSync(file, 'Launch color: teal.\n' + (raw+'\n').repeat(260));
   return Bun.serve({hostname:'127.0.0.1', port:0, async fetch(req) {
     if (!new URL(req.url).pathname.endsWith('/v1/messages')) return new Response('No such endpoint', {status:404});
@@ -63,7 +74,7 @@ function fixture() {
 }
 
 async function launch(argv) {
-  child = Bun.spawn([claude, '--bare', ...argv], {cwd:demo?scratch:process.cwd(), env,
+  child = Bun.spawn([claude, '--bare', '--restricted', '--strict-mcp-config', ...argv], {cwd:demo?scratch:process.cwd(), env,
     stdin:demo?'ignore':'inherit', stdout:demo?'pipe':'inherit', stderr:'inherit'});
   const timer = demo ? setTimeout(()=>child.kill(), 45000) : undefined;
   try {
@@ -91,9 +102,10 @@ try {
     const {buildWorkerUrl} = await import('../src/shared/worker-utils.ts');
     const url = new URL(buildWorkerUrl('/api/wire/tool-observations'));
     if (!['127.0.0.1','localhost','[::1]'].includes(url.hostname)) throw Error('Use a local worker.');
-    const probe = await fetch(url, {method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),
-      headers:{'content-type':'application/json'}, body:JSON.stringify({contentSessionId:session,platformSource:'claude-code',toolUseIds:[]})});
-    if (!probe.ok || !Array.isArray((await probe.json()).observations)) throw Error('Start a Wire-compatible worker first.');
+    const {requestJsonDirectly} = await import('../src/services/wire-gateway/direct-http.ts');
+    const probe = await requestJsonDirectly({url:url.href, method:'POST', timeoutMs:3000,
+      jsonBody:{contentSessionId:session,platformSource:'claude-code',toolUseIds:[]}});
+    if (probe?.statusCode !== 200 || !Array.isArray(probe.body?.observations)) throw Error('Start a Wire-compatible worker first.');
   }
   const routesFilePath = join(scratch, 'routes.json');
   addWireGatewayRoute({routeId:'endless',agentId:'claude-code',upstreamBaseUrl:demo?
