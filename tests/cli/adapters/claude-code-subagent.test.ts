@@ -72,13 +72,9 @@ describe('claudeCodeAdapter.normalizeInput — subagent fields', () => {
     expect(normalized.agentType).toBeUndefined();
   });
 
-  it('handles null/undefined raw input gracefully (SessionStart hook)', () => {
-    const normalizedNull = claudeCodeAdapter.normalizeInput(null);
-    const normalizedUndef = claudeCodeAdapter.normalizeInput(undefined);
-
-    expect(normalizedNull.agentId).toBeUndefined();
-    expect(normalizedNull.agentType).toBeUndefined();
-    expect(normalizedUndef.agentId).toBeUndefined();
-    expect(normalizedUndef.agentType).toBeUndefined();
+  it('rejects null/undefined raw input as a missing session id', () => {
+    expect(() => claudeCodeAdapter.normalizeInput(null)).toThrow(AdapterRejectedInput);
+    expect(() => claudeCodeAdapter.normalizeInput(undefined)).toThrow(AdapterRejectedInput);
+    expect(() => claudeCodeAdapter.normalizeInput(null)).toThrow(/missing_session_id/);
   });
 });
