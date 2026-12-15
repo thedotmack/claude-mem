@@ -74,6 +74,8 @@ export class SessionManager {
   private readonly rememberedModes = new Map<number, RememberedMode>();
   /** Saves rememberedModes after each change, so a worker restart keeps them. */
   private persistRememberedModes: ((entries: RememberedModeEntries) => void) | null = null;
+  /** The file is behind memory after a failed save; the next mode set of any kind saves again. */
+  private rememberedModesUnsaved = false;
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
   private conversationObserver: ConversationObserverCall | null = null;
@@ -421,8 +423,14 @@ export class SessionManager {
       if (source === 'project') this.rememberMode(sessionDbId, modeId, source);
       return false;
     }
-    if (source === 'gstack' && session.modeSource === 'project') return false;
-    if (!modeId && session.modeSource !== source) return false;
+    if (
+      (source === 'gstack' && session.modeSource === 'project') ||
+      (!modeId && session.modeSource !== source)
+    ) {
+      // Nothing changes, but a set still writes a file a failed save left behind.
+      this.retryUnsavedModes();
+      return false;
+    }
     const previous = session.modeOverride;
     session.modeOverride = modeId;
     session.modeSource = modeId ? source : undefined;
@@ -442,7 +450,10 @@ export class SessionManager {
     const before = this.rememberedModes.get(sessionDbId);
     if (!modeId) {
       // A removed project file clears only the project's choice.
-      if (before?.source !== source) return;
+      if (before?.source !== source) {
+        this.retryUnsavedModes();
+        return;
+      }
       this.rememberedModes.delete(sessionDbId);
       this.saveRememberedModes();
       return;
@@ -451,8 +462,8 @@ export class SessionManager {
     this.rememberedModes.delete(sessionDbId);
     this.rememberedModes.set(sessionDbId, { modeId, source });
     // Re-setting an unchanged mode keeps the session last in line for removal;
-    // the order reaches the file with the next real change.
-    if (unchanged) return;
+    // the order reaches the file with the next real change, or now if a save failed.
+    if (unchanged && !this.rememberedModesUnsaved) return;
     if (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
       const oldest = this.rememberedModes.keys().next().value;
       if (oldest !== undefined) this.rememberedModes.delete(oldest);
@@ -460,12 +471,18 @@ export class SessionManager {
     this.saveRememberedModes();
   }
 
+  private retryUnsavedModes(): void {
+    if (this.rememberedModesUnsaved) this.saveRememberedModes();
+  }
+
   private saveRememberedModes(): void {
     if (!this.persistRememberedModes) return;
     try {
       this.persistRememberedModes([...this.rememberedModes]);
+      this.rememberedModesUnsaved = false;
     } catch (error) {
-      logger.warn('SESSION', 'Could not save session modes; they last until the worker restarts', {}, error as Error);
+      this.rememberedModesUnsaved = true;
+      logger.warn('SESSION', 'Could not save session modes; the next mode set tries again', {}, error as Error);
     }
   }
 

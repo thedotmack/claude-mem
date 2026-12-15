@@ -22,6 +22,7 @@ export const FIRST_PARTY_SKILL_IDS = [
   'codex-setup',
   'design-is',
   'do',
+  'gbrain',
   'handoff',
   'how-it-works',
   'knowledge-agent',

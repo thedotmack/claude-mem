@@ -5,7 +5,7 @@ description: "Write each new claude-mem observation into a gbrain brain as a pag
 
 claude-mem can write every newly stored observation into a [gbrain](https://github.com/garrytan/gbrain) brain (MIT, Markdown pages and a typed graph). The pages are then searchable and linkable in gbrain alongside the notes you already keep there.
 
-This is an **export**. claude-mem pushes new observations out through the `gbrain` command you already use. It does not import gbrain pages back into claude-mem, and it does not change claude-mem's own capture, search, or recall. The export is off by default, runs in the background, and never slows down or breaks capture: if gbrain is missing or a write fails, the error is logged and capture carries on.
+This is an **export**. claude-mem pushes new observations out through the `gbrain` command you already use. It does not import gbrain pages back into claude-mem (that is the separate [GBrain Import](/gbrain-import) command), and it does not change claude-mem's own capture, search, or recall. The export is off by default, runs in the background, and never slows down or breaks capture: if gbrain is missing or a write fails, the error is logged and capture carries on.
 
 The write goes through `gbrain put`, the command for gbrain's `put_page` operation. That one command is the page write for a local brain and for a thin client that already points `gbrain` at a remote brain. A default local install keeps its data in PGLite, which has a single writer, so the export does not start a second `gbrain serve`.
 
@@ -93,7 +93,7 @@ Set `CLAUDE_MEM_GBRAIN_ENABLED` to `"false"` (or remove the setting) and restart
 
 ## Limitations
 
-- **One direction.** gbrain pages are not imported into claude-mem.
+- **One direction.** The export does not read gbrain pages. To bring gbrain pages into claude-mem as observations, run [`claude-mem gbrain import`](/gbrain-import).
 - **New observations only.** History from before you turned the export on stays in claude-mem. The queue is in memory and is dropped when the worker stops. An observation that was skipped is not sent later.
 - **Existing pages stay as first written.** The export does not pass `--force`. A later change to the page template does not rewrite a page that is already in gbrain.
 - **One writer at a time on local PGLite.** A long `gbrain` command can make a put wait and then skip. The next new observation tries again.

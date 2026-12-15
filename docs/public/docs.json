@@ -143,6 +143,7 @@
           "notion-export",
           "hindsight-export",
           "gbrain-export",
+          "gbrain-import",
           "obsidian"
         ]
       },
