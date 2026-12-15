@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Two fixes for workers that would not start, plus 19 community fixes
+
+- **Windows: the worker starts again after an upgrade** (#7277 by @xixi-box, fixes #7276). After a worker stopped, `netstat` could keep listing the dead worker as the owner of port 37777. The launcher then reported the port as still in use, repeated the "Reclaiming a legacy Chroma listener" warnings on every try, and never started a worker. A port held only by a dead process now counts as free.
+  - **Same issue, second path** (#7284 by @LuckVd): the wedged-worker reclaim gets the same rule, and orphaned Chroma process trees are now swept on Windows too.
+- **Codex provider: the default `codex` is found under a minimal PATH** (#7288 by @LuckVd, fixes #7281). On macOS and Linux, a worker started from a GUI app or `launchd` often has a PATH without `~/.local/bin` or `/opt/homebrew/bin`, so launching `codex` failed with `ENOENT` even though it was installed. When PATH has no `codex`, the worker now checks the usual install locations. `doctor` checks the same places.
+
+## Also in this release
+
+- **OpenCode: subagents can skip memory** (#7294 by @maxmad64bis). New opt-in setting `CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT` (off by default) keeps startup memory and recall out of spawned subagent sessions. OpenCode now also honors `CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS`.
+- **OpenCode: recall attaches to the user turn** (#7292 by @maxmad64bis), so the system prompt stays the same between prompts and the model's prompt cache keeps working.
+- **`/2026` recap plays on its own** (#7251 by @ajsai47). An 18-second private recap autoplays and ends on your card, with one-click sharing and an optional Cloud Sync link.
+- **Semantic recall respects `<private>` and source scope** (#7264 by @LI-VIOLIENT). `<private>` text is stripped before recall searches, `save_memory` records which host saved a note, and disabling the plugin in one host no longer disables it in others.
+- **Codex: summaries from nested rollouts, wider read recall, safer PostCompact** (#7263 by @LI-VIOLIENT). Also better Codex Desktop detection in `doctor`.
+- **Antigravity: correct turn boundaries and packaging** (#7262 by @LI-VIOLIENT).
+- **Search stops on time** (#7289 by @wzxsdf). The search deadline now covers index warm-up and scoring, and falls back to keyword matches when it runs out.
+- **`npm run worker:tail` follows the log past UTC midnight** (#7290 by @wzxsdf).
+- **Sessions no longer stay "active" forever** (#7271 by @VIOLETee0). Sessions that end without a generator, or that a worker shutdown drops, are now finalized.
+- **`GET /api/stats` no longer returns the database file path** (#7269 by @DeryFerd), which exposed your username and home folder layout.
+- **A Claude Code hook payload with no session id is skipped with a clear log line** (#7270 by @DeryFerd) instead of failing with a 400 from the worker.
+- **Backfilled telemetry counts read tokens correctly** (#7274 by @FazeelUsmani). It used a column live capture never fills, so it counted zero.
+- **`npx claude-mem` ingest finds notes in a named Claude Code project folder** (#7287 by @xinxuxin, fixes #7286).
+- **Project mode files: stop folders reached through a link are respected** (#7279 by @shuhuNB515), which matters on macOS where `$TMPDIR` is a link.
+- **GBrain import cuts long fields on whole characters** (#7278 by @shuhuNB515), so an emoji at the cut no longer makes the provider reject the request.
+- **Memory instructions are scoped to the runtime and shorter** (#7293 by @maxmad64bis).
+- **New test: the real Claude CLI starts the observer with no tools** (#7280 by @dinesh1301).
+- **Provider guide: UberLLM is now MartLLM** (#7291 by @nhocqn).
+
+Thanks to everyone who contributed: @xixi-box, @LuckVd, @maxmad64bis, @ajsai47, @LI-VIOLIENT, @wzxsdf, @VIOLETee0, @DeryFerd, @FazeelUsmani, @xinxuxin, @shuhuNB515, @dinesh1301 and @nhocqn.
+
 ## [17.10.0] - 2026-12-15
 
 ## Search your GBrain with mem-search
