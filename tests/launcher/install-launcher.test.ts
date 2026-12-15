@@ -441,15 +441,15 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(spawnSync(binaryPath, ['--version'], { encoding: 'utf-8' }).stdout.trim()).toBe(String(LAUNCHER_PROTOCOL));
   });
 
-  // #4934/#4940: the Bun discovery fixes live in the compiled launcher, so a
-  // protocol-1 binary already on PATH must be recompiled, by the installer and
-  // by the SessionStart self-heal alike, for existing installs to get them.
-  it('recompiles a protocol-1 launcher from before the Bun discovery fixes, in both contexts (#4934)', () => {
-    expect(LAUNCHER_PROTOCOL).toBeGreaterThanOrEqual(2);
+  // Protocol 1 predates the Bun discovery fixes (#4934). Protocol 7 still
+  // suppresses other hosts' hooks when Claude Code disables the plugin.
+  it.each([1, 7])('replaces a protocol-%i launcher during both install and SessionStart self-heal', protocol => {
+    expect(LAUNCHER_PROTOCOL).toBeGreaterThan(protocol);
     for (const invocationContext of ['npx-installer', 'session-start-self-heal'] as const) {
       const scratchHome = makeScratchHome();
       const host = posixHost(scratchHome, { PATH: `${path.join(scratchHome, '.local', 'bin')}:/usr/bin` });
-      writeFakeLauncher(resolveLauncherBinaryPath(host), '1');
+      const binaryPath = resolveLauncherBinaryPath(host);
+      writeFakeLauncher(binaryPath, String(protocol));
       const compile = fakeCompile();
 
       const ensureResult = ensureLauncherOnPath({
@@ -458,6 +458,7 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
 
       expect(compile.calls).toHaveLength(1);
       expect(ensureResult.status).toBe('installed');
+      expect(probeLauncherVersion(binaryPath).protocol).toBe(LAUNCHER_PROTOCOL);
     }
   });
 

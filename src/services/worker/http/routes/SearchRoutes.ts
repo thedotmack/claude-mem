@@ -16,6 +16,7 @@ import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
+import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
 import {
@@ -25,6 +26,7 @@ import {
   unwrapLeadingFieldLabel,
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
+import { observationsForInjection } from '../../../context/ManualMemory.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
@@ -961,7 +963,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const receivedAt = Date.now();
-    const query = SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '';
+    const query = stripMemoryTags(SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '');
     let project = SearchRoutes.firstString(req.body?.project) ?? SearchRoutes.firstString(req.query.project);
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
     const limit = Math.min(Math.max(parseInt(String(req.body?.limit || req.query.limit || '5'), 10) || 5, 1), SEMANTIC_CONTEXT_MAX_LIMIT);
@@ -1037,7 +1039,8 @@ export class SearchRoutes extends BaseRouteHandler {
       return;
     }
 
-    let observations = result?.observations || [];
+    // A fully private note must not consume a session slot or count as a match.
+    let observations = observationsForInjection(result?.observations ?? []);
     if (!observations.length) {
       res.json({ context: '', count: 0 });
       return;

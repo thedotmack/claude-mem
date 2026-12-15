@@ -32,6 +32,7 @@ import { buildCmdWrapperInvocation } from './cmd-quote.js';
 import { bunVersionHonoursBunBeBun } from './bun-be-bun-support.js';
 import { findBun } from './bun-runtime.js';
 import { expandHome } from '../shared/expand-home.js';
+import { canonicalIntegrationId } from '../shared/integration-id.js';
 
 const IS_WINDOWS = process.platform === 'win32';
 const STDIN_COLLECTION_TIMEOUT_MS = 5000;
@@ -315,8 +316,10 @@ function neutralBunSpawnCwd(): string {
 }
 
 async function runThroughWorker(workerServiceArguments: string[]): Promise<never> {
-  if (isToolHookDisabledByEnvironment(workerServiceArguments) || isPluginDisabledInClaudeSettings()) {
-    if (isMessagesCommand) exitOnLauncherFailure('plugin is disabled');
+  const claudeHook = workerServiceArguments[0] === 'hook'
+    && canonicalIntegrationId(workerServiceArguments[1]) === 'claude-code'
+    && process.env.CLAUDE_MEM_QODER_HOOK !== '1';
+  if (isToolHookDisabledByEnvironment(workerServiceArguments) || (claudeHook && isPluginDisabledInClaudeSettings())) {
     process.exit(0);
   }
 

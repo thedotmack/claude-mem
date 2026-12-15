@@ -58,7 +58,7 @@ import {
   type SelectedRuntime,
   type ServerRuntimeContext,
 } from '../services/hooks/runtime-selector.js';
-import { normalizePlatformSource } from '../shared/platform-source.js';
+import { normalizePlatformSource, withDefaultPlatformSource } from '../shared/platform-source.js';
 import {
   getAdvertisedMcpToolsForRuntime,
   TEAMBRAIN_TOOL_NAMES,
@@ -697,13 +697,15 @@ const tools: McpToolDefinition[] = [
         text: { type: 'string', description: 'Durable memory text.' },
         title: { type: 'string', description: 'Concise searchable title.' },
         project: { type: 'string', description: 'Project name (e.g. repository folder name or org/repo slug), not a filesystem path; defaults to the active checkout.' },
-        metadata: { type: 'object', additionalProperties: true, description: 'Optional provenance or source metadata.' },
+        metadata: { type: 'object', additionalProperties: true, description: 'Optional provenance or source metadata. platformSource defaults to CLAUDE_MEM_PLATFORM_SOURCE on the MCP server, then claude.' },
       },
       required: ['text'],
       additionalProperties: false,
     },
     handler: async (args: any) => {
       if (selectRuntime() === 'server') return mcpTextResult('save_memory requires worker runtime. To save a note in the selected server, use observation_add with content and optional projectId.', true);
+      // The worker can serve multiple hosts. Only this MCP process knows its launch source.
+      const metadata = withDefaultPlatformSource(args?.metadata, process.env.CLAUDE_MEM_PLATFORM_SOURCE);
       // Send the checkout so the worker applies CLAUDE_MEM_EXCLUDED_PROJECTS to
       // an explicit note exactly as it does to an HTTP save (#6098). The project
       // stays the caller's or the active checkout's; the checkout only gates the
@@ -711,7 +713,7 @@ const tools: McpToolDefinition[] = [
       // this call through X-Claude-Mem-Cwd or roots/list; without either, the
       // server's launch directory is used, which is also what names the project.
       return callWorker('/api/memory/save', {
-        body: { ...args, project: args?.project || currentCheckout().primary, cwd: getRequestCwd() },
+        body: { ...args, metadata, project: args?.project || currentCheckout().primary, cwd: getRequestCwd() },
       });
     },
   },

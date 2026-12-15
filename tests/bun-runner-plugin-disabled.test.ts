@@ -11,7 +11,7 @@ import { join } from 'path';
 // enabled, so every hook started Bun and then the worker refused to start.
 const runner = join(import.meta.dir, '..', 'plugin', 'scripts', 'bun-runner.js');
 
-function runWithSettings(settings: string): { status: number | null; stdout: string } {
+function runWithSettings(settings: string, ...args: string[]): { status: number | null; stdout: string } {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-bun-runner-settings-')));
   try {
     const home = join(root, 'home');
@@ -21,7 +21,7 @@ function runWithSettings(settings: string): { status: number | null; stdout: str
     writeFileSync(join(home, '.claude', 'settings.json'), settings);
     const stub = join(root, 'stub.js');
     writeFileSync(stub, 'process.stdout.write("ran\\n");\n');
-    const result = spawnSync(process.execPath, [runner, stub], {
+    const result = spawnSync(process.execPath, [runner, stub, ...args], {
       cwd: project,
       input: '{}',
       env: { PATH: process.env.PATH ?? '', HOME: home, USERPROFILE: home, BUN_PATH: process.execPath },
@@ -36,6 +36,16 @@ function runWithSettings(settings: string): { status: number | null; stdout: str
 const disabled = JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': false } });
 
 describe('bun-runner.js and the Claude plugin toggle', () => {
+  it('only stops Claude hooks and keeps the shared worker available', () => {
+    for (const platform of ['claude-code', 'claude']) {
+      expect(runWithSettings(disabled, 'hook', platform, 'context')).toEqual({ status: 0, stdout: '' });
+    }
+    for (const platform of ['codex', 'antigravity-cli', 'cursor', 'gemini']) {
+      expect(runWithSettings(disabled, 'hook', platform, 'context').stdout).toBe('ran\n');
+    }
+    expect(runWithSettings(disabled, 'start').stdout).toBe('ran\n');
+  });
+
   it('stops before the script when the plugin is disabled', () => {
     expect(runWithSettings(disabled).stdout).toBe('');
   });

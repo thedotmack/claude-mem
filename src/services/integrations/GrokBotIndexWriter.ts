@@ -205,7 +205,7 @@ export function defaultIndexQueries(): GrokBotIndexQueryFns {
       const db = openReadonlyObservationDb();
       if (!db) return [];
       try {
-        return queryObservationsNewest({ db }, config, { limit, platformSource, projects, includeManualSaves: true });
+        return queryObservationsNewest({ db }, config, { limit, platformSource, projects, includeManualSaves: 'all' });
       } finally {
         db.close();
       }

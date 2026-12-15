@@ -15,9 +15,9 @@ import { logger } from '../../utils/logger.js';
 import { formatMcpPayload } from '../../servers/mcp-text-format.js';
 import { selectRuntime } from '../../services/hooks/runtime-selector.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { claudeMemToolName } from '../../shared/memory-retrieval-tools.js';
 
 const MAX_CONTEXT_CHARS = 10_000;
-const OWN_TOOLS = /(?:mcp_search|claude[_-]mem|claude_mem)/i;
 
 export function boundMemoryQuery(value: string): string {
   let query = value.trim().slice(0, 500);
@@ -101,7 +101,7 @@ function bashSearchPattern(tokens: string[], start: number): string | undefined 
 
 export function memorySearchLookup(input: NormalizedHookInput, roots: string[] = []): { query: string; memoryPath?: string } | null {
   const tool = input.toolName || '';
-  if (OWN_TOOLS.test(tool)) return null;
+  if (claudeMemToolName(tool) !== null) return null;
   const args = (input.toolInput && typeof input.toolInput === 'object' ? input.toolInput : {}) as Record<string, unknown>;
   if (tool === 'memory_search' || /^mcp__.+__memory_search$/.test(tool)) {
     return typeof args.query === 'string' && args.query.trim() ? { query: boundMemoryQuery(args.query) } : null;
