@@ -730,6 +730,7 @@ export class SessionManager {
       tool_input: data.tool_input,
       tool_response: data.tool_response,
       prompt_number: data.prompt_number,
+      userRequest: data.userRequest,
       cwd: data.cwd,
       agentId: data.agentId,
       agentType: data.agentType,
@@ -764,6 +765,7 @@ export class SessionManager {
     enqueuedAtEpochMs?: number,
     cwd?: string,
     gitHead?: { branch: string | null; commitSha: string } | null,
+    userRequest?: string,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -773,6 +775,7 @@ export class SessionManager {
     const message: PendingMessage = {
       type: 'summarize',
       prompt_number: promptNumber ?? session.lastPromptNumber,
+      userRequest,
       last_assistant_message: lastAssistantMessage,
       // Carry the checkout like an observation does: the generator resolves
       // the host/project model from the message's cwd, and a summary-only turn
