@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Memory that follows your git branch
+
+- **Each checkout now sees only its own branch's memories** (#7249, brings back #1246 and #2038). When you work on two branches of the same repo, what claude-mem learned on one no longer shows up in startup context or search on the other until it is merged.
+  - **What gets left out:** only memories learned on commits that sit on another live local branch and are not in your current branch's history. Merged work, work on deleted branches, and anything learned outside git stay visible everywhere.
+  - **Shows everything when it can't tell:** detached HEAD, a shallow clone, an unreadable checkout, or a git error or timeout all fall back to showing every memory.
+  - **Covers startup context, search, timelines and observation search.** The viewer still lists every branch's memories, and each row now shows the branch it was learned on, including rows that arrive live.
+  - **Older memories stay visible.** Only memories saved from this version on carry a branch, so nothing you already have disappears.
+  - **It's on by default.** To turn it off, switch off **Branch-scoped memory** under **Settings → What the next session receives**, or set `CLAUDE_MEM_BRANCH_SCOPED_MEMORY=false`.
+
 ## [17.6.0] - 2026-12-14
 
 ## See the conversation behind a memory
