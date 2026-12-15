@@ -2578,9 +2578,16 @@ export async function main() {
       const explicitWorkerUrl = explicitWorkerUrlOrExit();
       const health = await fetchWorkerHealth(getPlatformTimeout(3000));
       if (health && typeof health.pid === 'number') {
-        console.log('Worker is running');
+        // /api/health answers as soon as the server listens, before the
+        // database finishes initializing — on a large store that window is
+        // minutes long and looks hung if it is not named (#7276).
+        const initializing = health.initialized === false;
+        console.log(initializing ? 'Worker is starting' : 'Worker is running');
         console.log(`  PID: ${health.pid}`);
         console.log(explicitWorkerUrl ? `  URL: ${explicitWorkerUrl}` : `  Port: ${workerPortOr(printAndExit)}`);
+        if (initializing) {
+          console.log('  Status: initializing the database — search and memory writes open up when it finishes; the first start after an upgrade can take minutes on a large store');
+        }
         if (typeof health.version === 'string') {
           console.log(`  Version: ${health.version}`);
         }
@@ -3045,6 +3052,8 @@ export interface WorkerHealthSnapshot {
   pid?: unknown;
   version?: unknown;
   uptime?: unknown;
+  /** The worker's own initialization flag: false while the database is still initializing. */
+  initialized?: unknown;
   dependencies?: DependencyHealthSnapshot;
   /** The probe answer: the queue engine, Redis's status and the per-lane counts, never its address. */
   queue?: {

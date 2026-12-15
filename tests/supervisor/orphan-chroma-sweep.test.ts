@@ -4,11 +4,13 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   findOrphanedChromaRoots,
+  findOrphanedWindowsChromaRoots,
   parseProcessTable,
   readProcessTablePosix,
   sweepOrphanedChromaTrees,
   type ProcessRow,
 } from '../../src/supervisor/orphan-chroma-sweep.js';
+import type { WindowsProcessRow } from '../../src/shared/port-reclaim.js';
 
 const SELF = 4242;
 
@@ -179,15 +181,15 @@ describe('sweepOrphanedChromaTrees', () => {
     expect(result.unregistered).toBe(1);
   });
 
-  it('is a no-op on Windows', async () => {
-    let read = false;
+  it('is a no-op on Windows when the CIM read fails', async () => {
+    let killed = false;
     const result = await sweepOrphanedChromaTrees({
       platform: 'win32',
-      readTable: async () => { read = true; return TABLE; },
-      killTree: async () => { throw new Error('must not be called'); },
+      readWindowsTable: async () => null,
+      killTree: async () => { killed = true; },
     });
-    expect(read).toBe(false);
-    expect(result.skipped).toBe('windows');
+    expect(killed).toBe(false);
+    expect(result.skipped).toBe('unreadable');
     expect(result.killed).toBe(0);
   });
 
@@ -199,5 +201,68 @@ describe('sweepOrphanedChromaTrees', () => {
     });
     expect(result.skipped).toBe('unreadable');
     expect(result.orphans).toBe(0);
+  });
+});
+
+// A Windows CIM table shaped like the one behind #7276: a live worker with no chroma children, an
+// orphaned `uvx -> uv -> python` chain whose worker (pid 7000) is gone, a chroma-mcp whose parent
+// is alive (not ours to judge), and two bystanders that must never match.
+const WIN_TABLE: WindowsProcessRow[] = [
+  { pid: SELF, ppid: 4, name: 'bun.exe', startToken: '20260930120000.000000', cmdline: 'bun.exe worker-service.cjs --daemon' },
+  { pid: 6101, ppid: 7000, name: 'uvx.exe', startToken: '20260930100000.000000',
+    cmdline: 'uvx --with chromadb==1.0.0 chroma-mcp --client-type persistent --data-dir C:\\Users\\x\\.claude-mem\\chroma' },
+  { pid: 6102, ppid: 6101, name: 'uv.exe', startToken: '20260930100001.000000',
+    cmdline: 'uv tool uvx --with chromadb==1.0.0 chroma-mcp --client-type persistent' },
+  { pid: 6103, ppid: 6102, name: 'python.exe', startToken: '20260930100002.000000',
+    cmdline: 'C:\\Users\\x\\AppData\\Local\\Programs\\Python\\Python313\\python.exe -m chroma_mcp --client-type persistent --data-dir C:\\Users\\x\\.claude-mem\\chroma' },
+  { pid: 6201, ppid: 9999, name: 'chroma-mcp.exe', startToken: '20260930110000.000000',
+    cmdline: 'chroma-mcp --client-type persistent --data-dir C:\\other\\chroma' },
+  { pid: 6301, ppid: 7000, name: 'Code.exe', startToken: '20260930090000.000000', cmdline: 'Code.exe chroma-mcp-incident.md' },
+  { pid: 6401, ppid: 7000, name: 'python.exe', startToken: '20260930090001.000000', cmdline: 'python.exe -m http.server 8000' },
+];
+
+const winAlive = (pid: number): boolean => pid === SELF || pid === 9999 || pid === 4;
+
+describe('findOrphanedWindowsChromaRoots', () => {
+  it('flags the chain root whose parent is gone and skips live-parent and non-matching rows', () => {
+    const { matched, roots, orphans } = findOrphanedWindowsChromaRoots(WIN_TABLE, { isAlive: winAlive, selfPid: SELF });
+    expect(matched.map((r) => r.pid).sort()).toEqual([6101, 6102, 6103, 6201]);
+    expect(roots.map((r) => r.pid).sort()).toEqual([6101, 6201]);
+    expect(orphans.map((r) => r.pid)).toEqual([6101]);
+  });
+
+  it('never matches a bystander whose image is not uvx, uv, python or chroma-mcp', () => {
+    const { matched } = findOrphanedWindowsChromaRoots(WIN_TABLE, { isAlive: winAlive, selfPid: SELF });
+    expect(matched.map((r) => r.pid)).not.toContain(6301);
+    expect(matched.map((r) => r.pid)).not.toContain(6401);
+  });
+
+  it('never treats the worker itself as a chroma row even if its command mentions chroma', () => {
+    const rows: WindowsProcessRow[] = [
+      { pid: SELF, ppid: 4, name: 'bun.exe', startToken: 't', cmdline: 'bun.exe worker-service.cjs --chroma-mcp-debug' },
+    ];
+    const { matched } = findOrphanedWindowsChromaRoots(rows, { isAlive: winAlive, selfPid: SELF });
+    expect(matched).toHaveLength(0);
+  });
+});
+
+describe('sweepOrphanedChromaTrees on Windows', () => {
+  it('kills the orphaned chain root through the tree-kill and leaves live-parent trees alone', async () => {
+    const killed: number[] = [];
+    const result = await sweepOrphanedChromaTrees({
+      platform: 'win32',
+      selfPid: SELF,
+      isAlive: winAlive,
+      readWindowsTable: async () => WIN_TABLE,
+      killTree: async (pid) => { killed.push(pid); },
+      registry: {
+        getAll: () => [
+          { id: 'chroma-mcp', pid: 6101, type: 'chroma', startedAt: '2026-09-01T00:00:00Z', pgid: 6101 },
+        ],
+        unregister: () => {},
+      },
+    });
+    expect(killed).toEqual([6101]);
+    expect(result).toMatchObject({ matched: 4, trees: 2, orphans: 1, killed: 1, failed: 0, skipped: null, unregistered: 1 });
   });
 });

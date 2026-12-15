@@ -46,7 +46,7 @@ function cappedTimeoutMs(ownTimeoutMs: number, capMs: number | undefined): numbe
  * kill-process-tree.ts). Command lines may contain commas and quotes, so the
  * rows are transported as JSON rather than CSV.
  */
-async function readWindowsProcessTableWithNames(capMs?: number): Promise<WindowsProcessRow[] | null> {
+export async function readWindowsProcessTableWithNames(capMs?: number): Promise<WindowsProcessRow[] | null> {
   try {
     const result = await execFileAsync(
       'powershell.exe',
@@ -79,7 +79,7 @@ async function readWindowsProcessTableWithNames(capMs?: number): Promise<Windows
   } catch (error) {
     logger.warn(
       'PROCESS',
-      'Cannot enumerate the Windows process table with names — worker port reclaim disabled',
+      'Cannot enumerate the Windows process table with names — the calling feature is disabled for this attempt',
       { error: error instanceof Error ? error.message : String(error) }
     );
     return null;
@@ -262,7 +262,7 @@ export type WorkerPortReclaimResult =
         | 'no-owned-worker'
         | 'netstat-unreadable'
         | 'kill-failed' // a tree-kill genuinely failed
-        | 'still-bound' // everything reclaimable was killed, port stayed bound
+        | 'still-bound' // a live process still listens after everything reclaimable was killed
         // Wedged-worker path refusals — our worker is alive but not provably wedged:
         | 'owner-booting' // inside its boot/migration grace (pid-file age)
         | 'owner-responding' // answered a health re-probe
@@ -336,6 +336,8 @@ export interface WorkerPortReclaimDeps {
   heartbeatStaleMs?: number;
   /** A fresh heartbeat spares the worker only if it finished an HTTP response within this long (ms). */
   maxSilentProtectionMs?: number;
+  /** Liveness probe for an owner PID (#7276). Defaults to isPidAlive. */
+  isAlive?: (pid: number) => boolean;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Deadline (read with `now`) of a caller spending a hook budget; absent or null for none. */
@@ -352,6 +354,8 @@ interface WedgedReclaimDeps {
   readHeartbeat: () => WorkerHeartbeat | null;
   heartbeatStaleMs: number;
   maxSilentProtectionMs: number;
+  /** Liveness probe for a PID still listed after the kill (#7276). */
+  isAlive: (pid: number) => boolean;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   /** False when a kill could no longer finish inside the caller's deadline. */
@@ -507,9 +511,18 @@ async function reclaimWedgedOwnedWorker(
     return { reclaimed: false, reason: 'kill-failed', killedPids: [] };
   }
 
+  // A live owner keeps the port; dead PIDs cannot be signalled, so their
+  // entries prove nothing on their own (#7276): a Windows listener whose
+  // process is gone can stay listed until its inherited socket handles are
+  // released, and no kill removes the entry. Only a LIVE owner means the
+  // port is still defended; a dead-only list means nothing is.
   const after = await deps.listOwners(port);
-  if (after !== null && after.length === 0) {
-    logger.info('PROCESS', 'Wedged worker reclaimed — port is free again', { port, killedPids: [owned.pid] });
+  if (after !== null && after.every(pid => !deps.isAlive(pid))) {
+    logger.info('PROCESS', 'Wedged worker reclaimed — no live process holds the port anymore', {
+      port,
+      killedPids: [owned.pid],
+      ...(after.length > 0 ? { ghostOwners: after } : {}),
+    });
     return { reclaimed: true, killedPids: [owned.pid] };
   }
   logger.warn('PROCESS', 'Wedged-worker reclaim killed the worker but the port is still bound', {
@@ -586,6 +599,7 @@ export async function reclaimUnresponsiveWorkerPort(
   deps: WorkerPortReclaimDeps = {}
 ): Promise<WorkerPortReclaimResult> {
   const isWin32 = deps.isWin32 ?? (() => process.platform === 'win32');
+  const isAlive = deps.isAlive ?? isPidAlive;
   const now = deps.now ?? Date.now;
   const deadlineAt = deps.deadlineAt ?? null;
   const lacksBudget = (needMs: number): boolean => deadlineAt !== null && deadlineAt - now() < needMs;
@@ -622,6 +636,7 @@ export async function reclaimUnresponsiveWorkerPort(
     readHeartbeat: deps.readHeartbeat ?? (() => readWorkerHeartbeat()),
     heartbeatStaleMs: deps.heartbeatStaleMs ?? readWorkerHeartbeatStaleMs(),
     maxSilentProtectionMs: deps.maxSilentProtectionMs ?? MAX_SILENT_PROTECTION_MS,
+    isAlive,
     now,
     sleep: deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))),
     hasKillBudget: () => !lacksBudget(RECLAIM_KILL_BUDGET_MS),
@@ -632,13 +647,17 @@ export async function reclaimUnresponsiveWorkerPort(
   if (!isWin32()) return noOwnedWorker;
   const owners = await listOwners(port);
   if (owners === null) return { reclaimed: false, reason: 'netstat-unreadable', killedPids: [] };
-  if (owners.length === 0 || owners.some(isPidAlive)) return noOwnedWorker;
+  if (owners.length === 0 || owners.some(isAlive)) return noOwnedWorker;
 
-  // Windows can still report the dead PID while a legacy child holds the
-  // inherited socket. Match the local store or a surviving remote Chroma chain.
+  // Every owner is a dead PID (#7276): a Windows socket entry can outlive its
+  // process until the last inherited handle is released, and no kill removes
+  // the entry. Kill the legacy Chroma chains that may still hold the inherited
+  // listener, then treat the port as free of live owners either way — whether
+  // the ghost entry still blocks a bind is decided by the caller's bind
+  // attempt, not by another kill or another wait.
   const table = await readProcessTable(readCapMs());
   const targets = table ? legacyChromaListenerTargets(table, owners) : [];
-  if (!targets.length || owners.some(isPidAlive)) return noOwnedWorker;
+  if (owners.some(isAlive)) return noOwnedWorker;
 
   const killedPids: number[] = [];
   for (const target of targets) {
@@ -654,9 +673,16 @@ export async function reclaimUnresponsiveWorkerPort(
     }
   }
   const remaining = await listOwners(port);
-  return remaining?.length === 0
-    ? { reclaimed: true, killedPids }
-    : { reclaimed: false, reason: 'still-bound', killedPids };
+  if (remaining !== null && remaining.some(isAlive)) {
+    logger.warn('PROCESS', 'A live process still listens after the legacy Chroma reclaim', { port, remaining, killedPids });
+    return { reclaimed: false, reason: 'still-bound', killedPids };
+  }
+  logger.info('PROCESS', 'Legacy Chroma reclaim finished — no live process holds the port', {
+    port,
+    killedPids,
+    ...(remaining && remaining.length > 0 ? { ghostOwners: remaining } : {}),
+  });
+  return { reclaimed: true, killedPids };
 }
 
 export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
