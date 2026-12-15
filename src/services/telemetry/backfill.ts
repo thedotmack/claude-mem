@@ -97,6 +97,9 @@ function uuidV5(name: string, namespace: string): string {
  *
  *   1 — original anonymized daily rollups (#2912).
  *   2 — adds read_tokens / tokens_saved_vs_naive economics.
+ *   3 — read_tokens from the fields live capture stores. Version 2 read
+ *       observations.text, which live capture never writes, so read_tokens
+ *       was 0 and tokens_saved_vs_naive was all of discovery_tokens.
  *
  * A re-run is safe and does NOT double count: every event keeps its
  * deterministic per-(installId, event, day) uuid, so PostHog's
@@ -104,7 +107,17 @@ function uuidV5(name: string, namespace: string): string {
  * copy rather than appending a second row. Markers predating this field are
  * treated as version 1.
  */
-export const BACKFILL_VERSION = 2;
+export const BACKFILL_VERSION = 3;
+
+/**
+ * Characters calculateObservationTokens reads for one observation row. Rows
+ * written before the content columns existed (schema v8) only have `text`.
+ */
+const OBSERVATION_READ_CHARS = `CASE
+    WHEN COALESCE(title, subtitle, narrative, facts) IS NULL THEN COALESCE(LENGTH(text), 0)
+    ELSE COALESCE(LENGTH(title), 0) + COALESCE(LENGTH(subtitle), 0)
+       + COALESCE(LENGTH(narrative), 0) + COALESCE(LENGTH(facts), 0)
+  END`;
 
 /**
  * Mirror of the private STAT_TYPE_BUCKETS set in
@@ -357,7 +370,8 @@ export function collectDailyRollups(
   // live uses (calculateObservationTokens / CHARS_PER_TOKEN_ESTIMATE) so the
   // historical series is consistent with live numbers rather than a new metric.
   //
-  // read_tokens         := ceil(len(text) / CHARS_PER_TOKEN_ESTIMATE) summed
+  // read_tokens         := ceil(len(title + subtitle + narrative + facts) /
+  //                        CHARS_PER_TOKEN_ESTIMATE) summed
   // tokens_saved_vs_naive := discovery_tokens (rolled up above) - read_tokens,
   //                          floored at 0 per day (a day can't have negative
   //                          savings; clamping avoids a handful of summary-less
@@ -374,7 +388,7 @@ export function collectDailyRollups(
     const rows = db
       .query(
         `SELECT ${f.day} AS day,
-                COALESCE(SUM(CAST((LENGTH(text) + ${CHARS_PER_TOKEN_ESTIMATE} - 1) / ${CHARS_PER_TOKEN_ESTIMATE} AS INTEGER)), 0) AS read_tokens
+                COALESCE(SUM(CAST((${OBSERVATION_READ_CHARS} + ${CHARS_PER_TOKEN_ESTIMATE} - 1) / ${CHARS_PER_TOKEN_ESTIMATE} AS INTEGER)), 0) AS read_tokens
            FROM observations WHERE ${f.where} GROUP BY day`
       )
       .all(...params) as Array<{ day: string; read_tokens: number }>;
@@ -383,7 +397,7 @@ export function collectDailyRollups(
   try {
     collectReadTokenSums();
   } catch {
-    // observations.text missing on a partially-migrated install — skip; the
+    // Content columns missing on a partially-migrated install — skip; the
     // savings derivation below simply won't fire for these days.
   }
 
