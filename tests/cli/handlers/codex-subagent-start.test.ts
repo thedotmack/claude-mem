@@ -128,4 +128,21 @@ describe('Codex SubagentStart', () => {
     expect(output).toEqual({ systemMessage: 'claude-mem worker is unavailable' });
     expectOutputCodexAccepts(output);
   });
+
+  it('skips subagent timeline injection when CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT is true', async () => {
+    const prev = process.env.CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT;
+    process.env.CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT = 'true';
+    try {
+      const result = await getEventHandler('subagent-context').execute(
+        subagentStart(subagentRollout({})),
+      );
+      const output = codexAdapter.formatOutput(result) as Record<string, unknown>;
+      expect(output).toEqual({ continue: true });
+      expectOutputCodexAccepts(output);
+      expect(contextSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT;
+      else process.env.CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT = prev;
+    }
+  });
 });
