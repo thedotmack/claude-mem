@@ -137,7 +137,7 @@ import { adoptMergedWorktrees, adoptMergedWorktreesForAllKnownRepos, formatAdopt
 import { runProjectMergeCommand } from './infrastructure/ProjectMerge.js';
 
 import { Server } from './server/Server.js';
-import { InitPhaseTracker } from './server/init-phase.js';
+import { INIT_PHASE_STATUS_DETAIL, INIT_PHASE_STATUS_HEADLINE, InitPhaseTracker, readInitPhaseFromHealth } from './server/init-phase.js';
 import { buildWorkerOriginPolicy, uiStaticPaths } from './worker/http/middleware.js';
 import { BetterAuthRoutes } from '../server/auth/BetterAuthRoutes.js';
 import {
@@ -2581,9 +2581,14 @@ export async function main() {
       const explicitWorkerUrl = explicitWorkerUrlOrExit();
       const health = await fetchWorkerHealth(getPlatformTimeout(3000));
       if (health && typeof health.pid === 'number') {
-        console.log('Worker is running');
+        const initPhase = readInitPhaseFromHealth(health);
+        console.log(INIT_PHASE_STATUS_HEADLINE[initPhase.phase]);
         console.log(`  PID: ${health.pid}`);
         console.log(explicitWorkerUrl ? `  URL: ${explicitWorkerUrl}` : `  Port: ${workerPortOr(printAndExit)}`);
+        const initDetail = initPhase.phase === 'failed'
+          ? initPhase.message ?? null
+          : INIT_PHASE_STATUS_DETAIL[initPhase.phase];
+        if (initDetail) console.log(`  Status: ${initDetail}`);
         if (typeof health.version === 'string') {
           console.log(`  Version: ${health.version}`);
         }
@@ -3048,6 +3053,10 @@ export interface WorkerHealthSnapshot {
   pid?: unknown;
   version?: unknown;
   uptime?: unknown;
+  /** The worker's own initialization flag: false while the database is still initializing. */
+  initialized?: unknown;
+  /** The worker's InitPhaseState (init-phase.ts); absent on workers that predate it. */
+  initPhase?: unknown;
   dependencies?: DependencyHealthSnapshot;
   /** The probe answer: the queue engine, Redis's status and the per-lane counts, never its address. */
   queue?: {

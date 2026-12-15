@@ -46,7 +46,7 @@ function cappedTimeoutMs(ownTimeoutMs: number, capMs: number | undefined): numbe
  * kill-process-tree.ts). Command lines may contain commas and quotes, so the
  * rows are transported as JSON rather than CSV.
  */
-async function readWindowsProcessTableWithNames(capMs?: number): Promise<WindowsProcessRow[] | null> {
+export async function readWindowsProcessTableWithNames(capMs?: number): Promise<WindowsProcessRow[] | null> {
   try {
     const result = await execFileAsync(
       'powershell.exe',
@@ -79,7 +79,7 @@ async function readWindowsProcessTableWithNames(capMs?: number): Promise<Windows
   } catch (error) {
     logger.warn(
       'PROCESS',
-      'Cannot enumerate the Windows process table with names — worker port reclaim disabled',
+      'Cannot enumerate the Windows process table with names — the calling feature is disabled for this attempt',
       { error: error instanceof Error ? error.message : String(error) }
     );
     return null;
@@ -564,7 +564,7 @@ function isLegacyChromaSidecar(row: WindowsProcessRow): boolean {
     && /\bchroma[-_]mcp\b/i.test(row.cmdline));
 }
 
-function namesLocalChromaStore(row: WindowsProcessRow): boolean {
+export function namesLocalChromaStore(row: WindowsProcessRow): boolean {
   // The former local sidecar put its store path last in the command line.
   const dataDir = /(?:^|\s)--data-dir\s+(?:"([^"]+)"|(\S+))\s*$/i.exec(row.cmdline ?? '');
   const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
