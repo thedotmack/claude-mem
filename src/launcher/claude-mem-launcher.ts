@@ -118,8 +118,17 @@ function resolvePluginRootForLauncher(): string | null {
   for (const environmentRoot of [process.env.CLAUDE_PLUGIN_ROOT, process.env.PLUGIN_ROOT]) {
     if (environmentRoot) candidateRoots.push(environmentRoot);
   }
+  // Claude Code caches installs under the plugin's manifest name, which the
+  // #7267 rename changed (claude-mem → cmem): scan both roots, ranked by
+  // version across them, so pre-rename installs keep resolving.
+  const cacheDirectories = [
+    join(claudeConfigDirectory, 'plugins', 'cache', 'thedotmack', 'cmem'),
+    join(claudeConfigDirectory, 'plugins', 'cache', 'thedotmack', 'claude-mem'),
+  ];
   candidateRoots.push(
-    ...listCacheVersionRootsDescending(join(claudeConfigDirectory, 'plugins', 'cache', 'thedotmack', 'claude-mem')),
+    ...cacheDirectories
+      .flatMap((cacheDirectory) => listCacheVersionRootsDescending(cacheDirectory))
+      .sort((leftRoot, rightRoot) => compareCacheVersionNamesDescending(basename(leftRoot), basename(rightRoot))),
   );
   candidateRoots.push(join(claudeConfigDirectory, 'plugins', 'marketplaces', 'thedotmack', 'plugin'));
 
@@ -150,11 +159,13 @@ function isPluginDisabledInClaudeSettings(): boolean {
     // PowerShell) would otherwise fail JSON.parse here, and this fast path
     // would spawn Bun for a plugin the worker then refuses to start.
     const settings = JSON.parse(readFileSync(settingsPath, 'utf-8').replace(/^\uFEFF/, ''));
-    return Boolean(
-      settings &&
-      settings.enabledPlugins &&
-      settings.enabledPlugins['claude-mem@thedotmack'] === false
-    );
+    const enabledPlugins = settings && settings.enabledPlugins;
+    if (!enabledPlugins) return false;
+    // The plugin id changed with the #7267 rename (claude-mem → cmem), so a
+    // disable may be recorded under either id. The current id wins when it has
+    // a value of its own; otherwise a pre-rename explicit disable still counts.
+    if (enabledPlugins['cmem@thedotmack'] === false) return true;
+    return enabledPlugins['cmem@thedotmack'] === undefined && enabledPlugins['claude-mem@thedotmack'] === false;
   } catch {
     return false;
   }

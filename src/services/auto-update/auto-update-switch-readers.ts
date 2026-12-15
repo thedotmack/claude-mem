@@ -11,7 +11,7 @@
  * injected, so `bun test` drives the gates with fixtures instead.
  */
 
-import { claudeSettingsPath, installedPluginsPath, knownMarketplacesPath, marketplaceDirectory, pluginCacheRootDirectory } from '../../npx-cli/utils/paths.js';
+import { claudeSettingsPath, installedPluginsPath, knownMarketplacesPath, marketplaceDirectory, pluginCacheRootDirectories } from '../../npx-cli/utils/paths.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import type { PluginRootResolution } from '../../shared/worker-utils.js';
 import {
@@ -59,7 +59,7 @@ export function productionAutoUpdateSwitchReaders(options: {
       knownMarketplacesPath: knownMarketplacesPath(),
     }),
     resolvePluginRoot: options.resolvePluginRoot,
-    pluginCacheRootDirectory,
+    pluginCacheRootDirectories,
     marketplaceDirectory,
   };
 }

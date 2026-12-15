@@ -131,8 +131,12 @@ function candidateBlock(options: ShellTemplateOptions): string {
   // identically (by version, never mtime) is the restart-storm invariant.
   // (The former `ls -dt` mtime order let an orphan stamp on the OLD version
   // dir make it "newest": the 2026-07-22 restart storm.)
-  lines.push(
-    `for _V in "$_C/plugins/cache/thedotmack/claude-mem"/[0-9]*/; do ` +
+  // Claude Code caches installs under the plugin's manifest name, which the
+  // #7267 rename changed (claude-mem → cmem); both roots are enumerated into
+  // ONE version sort so the ranking stays global across the rename.
+  const cacheScanLoop =
+    `for _D in "$_C/plugins/cache/thedotmack/cmem" "$_C/plugins/cache/thedotmack/claude-mem"; do ` +
+    `for _V in "$_D"/[0-9]*/; do ` +
     `[ -d "$_V" ] || continue; [ -e "\${_V}.orphaned_at" ] && continue; ` +
     `_B=\${_V%/}; _B=\${_B##*/}; ` +
     // Balanced (pattern) case form: an unmatched `)` inside the enclosing
@@ -143,8 +147,8 @@ function candidateBlock(options: ShellTemplateOptions): string {
     `case "$_T" in (*.*) _U=\${_T#*.};; (*) _U=0;; esac; _M3=\${_U%%.*}; ` +
     `_M1=\${_M1%%[!0-9]*}; _M2=\${_M2%%[!0-9]*}; _M3=\${_M3%%[!0-9]*}; ` +
     `printf '%08d%08d%08d%d %s\\n' "\${_M1:-0}" "\${_M2:-0}" "\${_M3:-0}" "$_G" "$_V"; ` +
-    `done 2>/dev/null | sort -r | sed 's/^[^ ]* //';`
-  );
+    `done; done 2>/dev/null | sort -r | sed 's/^[^ ]* //';`
+  lines.push(cacheScanLoop);
   lines.push(`printf '%s\\n' "$_C/plugins/marketplaces/thedotmack/plugin";`);
 
   const fileClause = fileExistsClause(options);
@@ -214,17 +218,22 @@ function shTokenToNode(token: string): string {
  * solely from `requireFile`, and the Node launcher needs no shell scaffolding.
  */
 function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
-  const cacheRoots = [
-    ...(options.mcpExtraCacheRoots ?? []),
-    '$_C/plugins/cache/thedotmack/claude-mem',
-  ].map(shTokenToNode);
+  const cacheRoots = (options.mcpExtraCacheRoots ?? []).map(shTokenToNode);
   const marketplace = shTokenToNode('$_C/plugins/marketplaces/thedotmack/plugin');
   const require = JSON.stringify(options.requireFile);
   const notFound = JSON.stringify(`${options.notFoundMessage}\n`);
 
   const kParts = [
     'E',
+    // #2807's contract, mirrored from the POSIX prelude's discovery order:
+    // env root, then the codex extras, then the Claude cache, then the
+    // marketplace install dir. The codex roots keep their contractual place
+    // ahead of the Claude cache, so a Claude+Codex dual install keeps running
+    // Codex's own cached copy of mcp-search. LCM enumerates BOTH rename-era
+    // Claude cache roots (cmem since #7267, claude-mem before it) into one
+    // version-descending list, so the ranking stays global across the rename.
     ...cacheRoots.map((root) => `...L(${root})`),
+    '...LCM()',
     marketplace,
   ].join(',');
 
@@ -240,6 +249,7 @@ function buildMcpNodeLauncher(options: ShellTemplateOptions): string {
     `const S=n=>{const q=n.split('-')[0].split('.');return[parseInt(q[0],10)||0,parseInt(q[1],10)||0,parseInt(q[2],10)||0]};` +
     `const W=(a,b)=>{const x=S(a),y=S(b);return(y[0]-x[0])||(y[1]-x[1])||(y[2]-x[2])||((a.indexOf('-')<0?0:1)-(b.indexOf('-')<0?0:1))||(a<b?1:a>b?-1:0)};` +
     `const L=x=>{try{return f.readdirSync(x).filter(n=>/^\\d/.test(n)).map(n=>p.join(x,n)).filter(z=>{try{return f.statSync(z).isDirectory()&&!f.existsSync(p.join(z,'.orphaned_at'))}catch{return false}}).sort((a,b)=>W(p.basename(a),p.basename(b)))}catch{return[]}};` +
+    `const LCM=()=>['cmem','claude-mem'].flatMap(n=>L(p.join(C,'plugins','cache','thedotmack',n))).sort((a,b)=>W(p.basename(a),p.basename(b)));` +
     `const K=[${kParts}].filter(Boolean);` +
     `let R=null;` +
     `for(const k of K){const r=f.existsSync(p.join(k,'plugin','scripts'))?p.join(k,'plugin'):k;if(f.existsSync(p.join(r,'scripts',${require}))){R=r;break}}` +
@@ -297,14 +307,16 @@ export function buildCodexWindowsCommand(
     "const roots=[];",
     "for(const v of [process.env.CLAUDE_PLUGIN_ROOT,process.env.PLUGIN_ROOT])if(v)roots.push(v);",
     ...hostRootCount,
-    "const cache=p.join(C,'plugins','cache','thedotmack','claude-mem');",
+    // Both rename-era Claude cache roots (#7267): cmem since the rename,
+    // claude-mem before it. One merged version sort keeps the ranking global.
+    "const caches=['cmem','claude-mem'].map(n=>p.join(C,'plugins','cache','thedotmack',n));",
     // S/W mirror compareVersionsDescending in src/shared/worker-utils.ts and
     // the filter skips .orphaned_at-stamped cache dirs, same as
     // cacheWorkerScriptCandidates — every resolver ranking candidates
     // identically (by version, never mtime) is the restart-storm invariant.
     "const S=n=>{const q=n.split('-')[0].split('.');return[parseInt(q[0],10)||0,parseInt(q[1],10)||0,parseInt(q[2],10)||0]};",
     "const W=(a,b)=>{const x=S(a),y=S(b);return(y[0]-x[0])||(y[1]-x[1])||(y[2]-x[2])||((a.indexOf('-')<0?0:1)-(b.indexOf('-')<0?0:1))||(a<b?1:a>b?-1:0)};",
-    "try{roots.push(...fs.readdirSync(cache).filter(n=>{const ch=n.charAt(0);return ch>='0'&&ch<='9'}).map(n=>p.join(cache,n)).filter(r=>{try{return fs.statSync(r).isDirectory()&&!fs.existsSync(p.join(r,'.orphaned_at'))}catch{return false}}).sort((a,b)=>W(p.basename(a),p.basename(b))))}catch{}",
+    "try{roots.push(...caches.map(k=>{try{return fs.readdirSync(k).filter(n=>{const ch=n.charAt(0);return ch>='0'&&ch<='9'}).map(n=>p.join(k,n)).filter(r=>{try{return fs.statSync(r).isDirectory()&&!fs.existsSync(p.join(r,'.orphaned_at'))}catch{return false}})}catch{return[]}}).flat().sort((a,b)=>W(p.basename(a),p.basename(b))))}catch{}",
     "roots.push(p.join(C,'plugins','marketplaces','thedotmack','plugin'));",
     "let R=null;",
     rootLoop,

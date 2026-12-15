@@ -14,6 +14,7 @@ import {
 } from '../utils/paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import { logger } from '../../utils/logger.js';
+import { CLAUDE_MEM_LEGACY_PLUGIN_KEY, CLAUDE_MEM_PLUGIN_KEY } from '../../shared/claude-code-plugin-paths.js';
 import {
   clearClaudeAutoMemoryOverride,
   forgetClaudeAutoMemoryOwnership,
@@ -78,12 +79,20 @@ function removeMarketplaceDirectory(): boolean {
 }
 
 function removeCacheDirectory(): boolean {
-  const cacheDirectory = join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
-  if (existsSync(cacheDirectory)) {
-    rmSync(cacheDirectory, { recursive: true, force: true });
-    return true;
+  // The cache dir follows the plugin's manifest name, which the #7267 rename
+  // changed: remove the pre-rename location too.
+  const cacheDirectories = [
+    join(pluginsDirectory(), 'cache', 'thedotmack', 'cmem'),
+    join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem'),
+  ];
+  let removed = false;
+  for (const cacheDirectory of cacheDirectories) {
+    if (existsSync(cacheDirectory)) {
+      rmSync(cacheDirectory, { recursive: true, force: true });
+      removed = true;
+    }
   }
-  return false;
+  return removed;
 }
 
 function removeFromKnownMarketplaces(): void {
@@ -96,8 +105,15 @@ function removeFromKnownMarketplaces(): void {
 
 function removeFromInstalledPlugins(): void {
   const installedPlugins = readJsonSafe<Record<string, any>>(installedPluginsPath(), {});
-  if (installedPlugins.plugins?.['claude-mem@thedotmack']) {
-    delete installedPlugins.plugins['claude-mem@thedotmack'];
+  // Remove both ids: pre-rename installs register under the legacy one.
+  let dirty = false;
+  for (const key of [CLAUDE_MEM_PLUGIN_KEY, CLAUDE_MEM_LEGACY_PLUGIN_KEY]) {
+    if (installedPlugins.plugins?.[key]) {
+      delete installedPlugins.plugins[key];
+      dirty = true;
+    }
+  }
+  if (dirty) {
     writeJsonFileAtomic(installedPluginsPath(), installedPlugins);
   }
 }
@@ -248,9 +264,12 @@ export function removeFromClaudeSettings(): string | undefined {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
   let dirty = false;
 
-  if (settings.enabledPlugins?.['claude-mem@thedotmack'] !== undefined) {
-    delete settings.enabledPlugins['claude-mem@thedotmack'];
-    dirty = true;
+  // Remove both ids: pre-rename installs record their toggle under the legacy one.
+  for (const key of [CLAUDE_MEM_PLUGIN_KEY, CLAUDE_MEM_LEGACY_PLUGIN_KEY]) {
+    if (settings.enabledPlugins?.[key] !== undefined) {
+      delete settings.enabledPlugins[key];
+      dirty = true;
+    }
   }
 
   // Symmetric counterpart to disableClaudeAutoMemory() in install.ts. The

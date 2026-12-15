@@ -820,7 +820,7 @@ describe('Spawn-Contract Templating - Rule A shell resolution matrix', () => {
     // Runs the generated `node -e` payload for real. Each candidate root's
     // bun-runner.js is a stub that prints its own plugin root, so stdout names
     // the root the payload resolved and spawned.
-    function runCodexWindowsPayload(hostRootHasDependencies: boolean) {
+    function runCodexWindowsPayload(hostRootHasDependencies: boolean, cacheDirName = 'claude-mem') {
       const sandbox = mkdtempSync(path.join(tmpdir(), 'cm-codex-win-'));
       const makeRoot = (root: string, withDependencies: boolean) => {
         mkdirSync(path.join(root, 'scripts'), { recursive: true });
@@ -836,7 +836,7 @@ describe('Spawn-Contract Templating - Rule A shell resolution matrix', () => {
         const home = path.join(sandbox, 'home');
         const configDir = path.join(home, '.claude');
         const hostRoot = makeRoot(path.join(sandbox, 'codex-plugin'), hostRootHasDependencies);
-        const cacheRoot = makeRoot(path.join(configDir, 'plugins', 'cache', 'thedotmack', 'claude-mem', '99.0.0'), true);
+        const cacheRoot = makeRoot(path.join(configDir, 'plugins', 'cache', 'thedotmack', cacheDirName, '99.0.0'), true);
         const command = buildCodexWindowsCommand(['hook', 'codex', 'session-init'], { requireDependencies: true });
         const env: Record<string, string | undefined> = {
           ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: configDir, CLAUDE_PLUGIN_ROOT: hostRoot,
@@ -858,6 +858,12 @@ describe('Spawn-Contract Templating - Rule A shell resolution matrix', () => {
 
     it('falls back to the cache when the host root has no node_modules', () => {
       const run = runCodexWindowsPayload(false);
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.resolvedRoot).toBe(run.cacheRoot);
+    });
+
+    it('falls back to the renamed cache root (cmem, #7267) as well as the pre-rename one', () => {
+      const run = runCodexWindowsPayload(false, 'cmem');
       expect(run.status, run.stderr).toBe(0);
       expect(run.resolvedRoot).toBe(run.cacheRoot);
     });

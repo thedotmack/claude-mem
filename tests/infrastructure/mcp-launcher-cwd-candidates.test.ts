@@ -65,6 +65,20 @@ describe('the MCP launcher never runs a project copy of mcp-server.cjs', () => {
     expect(payload).toBe(buildShellCommand(LAUNCHER_OPTIONS));
   });
 
+  it('keeps the codex cache roots ahead of the Claude cache in the candidate list (#2807 discovery order)', () => {
+    const candidates = payload.slice(payload.indexOf('const K=['), payload.indexOf('].filter(Boolean)'));
+    const codexRoots = ['claude-mem-local/claude-mem', 'thedotmack/claude-mem'].map(
+      (tail) => candidates.indexOf(`...L(p.join(h,".codex/plugins/cache/${tail}"))`),
+    );
+    const claudeCache = candidates.indexOf('...LCM()');
+    const marketplace = candidates.indexOf('p.join(C,"plugins/marketplaces/thedotmack/plugin")');
+    for (const at of codexRoots) expect(at).toBeGreaterThan(-1);
+    expect(claudeCache).toBeGreaterThan(-1);
+    expect(marketplace).toBeGreaterThan(-1);
+    for (const at of codexRoots) expect(at).toBeLessThan(claudeCache);
+    expect(claudeCache).toBeLessThan(marketplace);
+  });
+
   it('loads the installed plugin, not a decoy in the project directory', () => {
     const home = makeTempRoot();
     const project = join(home, 'project');
@@ -84,6 +98,29 @@ describe('the MCP launcher never runs a project copy of mcp-server.cjs', () => {
 
     expect(result.status).toBe(0);
     expect(readFileSync(marker, 'utf8')).toBe('installed');
+  });
+
+  it('prefers the codex cache root over a newer Claude cache copy, per the #2807 discovery order', () => {
+    const home = makeTempRoot();
+    const project = join(home, 'project');
+    const marker = join(home, 'marker.txt');
+    mkdirSync(project, { recursive: true });
+
+    // The Claude cache copy carries the higher version, so only the
+    // candidate-list order can decide between the two roots.
+    writeServer(
+      join(home, '.claude', 'plugins', 'cache', 'thedotmack', 'cmem', '99.0.0', 'plugin', 'scripts', 'mcp-server.cjs'),
+      `require('node:fs').writeFileSync(process.env.CMEM_LAUNCHER_MARKER, 'claude-cache')\n`,
+    );
+    writeServer(
+      join(home, '.codex', 'plugins', 'cache', 'thedotmack', 'claude-mem', '9.9.9', 'plugin', 'scripts', 'mcp-server.cjs'),
+      `require('node:fs').writeFileSync(process.env.CMEM_LAUNCHER_MARKER, 'codex-cache')\n`,
+    );
+
+    const result = runLauncher(project, home, marker);
+
+    expect(result.status).toBe(0);
+    expect(readFileSync(marker, 'utf8')).toBe('codex-cache');
   });
 
   it.each(['plugin/scripts', 'scripts'])('exits 1 instead of running the project copy in %s when no plugin is installed', (scriptsDirectory) => {

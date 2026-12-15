@@ -181,9 +181,10 @@ function writeRegistrationsClaudeCodeWrote(install: ScratchInstall, entries: Arr
   writeFileSync(install.installedPluginsFile, JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': entries } }));
 }
 
-/** claude-mem@thedotmack's entries in the scratch installed_plugins.json, as written. */
+/** claude-mem's entries in the scratch installed_plugins.json, either id (the pre-rename one and the current one), as written. */
 function readRegistrationEntries(install: ScratchInstall): unknown[] {
-  return JSON.parse(readFileSync(install.installedPluginsFile, 'utf-8')).plugins['claude-mem@thedotmack'];
+  const plugins = JSON.parse(readFileSync(install.installedPluginsFile, 'utf-8')).plugins;
+  return [...(plugins['claude-mem@thedotmack'] ?? []), ...(plugins['cmem@thedotmack'] ?? [])];
 }
 
 /** A complete install of `version`: what a finished `npx claude-mem@<version> update` leaves. */
@@ -1102,10 +1103,10 @@ describe('applyAutoUpdate', () => {
 
     expect(harness.installerRuns).toEqual([TARGET]);
     expect(harness.stored().lastAttemptOutcome).toMatchObject({ result: 'applied' });
-    // The target's installer (registerPlugin) replaced only the user-scope entry, and left Claude Code's in place.
+    // The target's installer (registerPlugin) wrote its user-scope entry under the current id, and left Claude Code's legacy-id entries in place.
     expect(readRegistrationEntries(harness.install)).toEqual([
       ...claudeCodeEntries,
-      { scope: 'user', installPath: path.join(harness.install.cacheRoot, TARGET), version: TARGET, installedAt: expect.any(String), lastUpdated: expect.any(String) },
+      { scope: 'user', installPath: path.join(harness.install.claudeConfig, 'plugins', 'cache', 'thedotmack', 'cmem', TARGET), version: TARGET, installedAt: expect.any(String), lastUpdated: expect.any(String) },
     ]);
   });
 

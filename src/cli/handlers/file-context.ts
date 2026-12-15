@@ -20,6 +20,7 @@ import { resolveWithinWorkspace } from '../../services/smart-file-read/workspace
 import { claimFileContextInjection } from './file-context-dedupe.js';
 import { memorySearchHandler } from './memory-search.js';
 import { isQwenCodeHookEvent } from '../claude-code-host.js';
+import { CLAUDE_MEM_MCP_TOOL_PREFIX } from '../../shared/claude-code-plugin-paths.js';
 import { resolveRuntimeContext } from '../../services/hooks/runtime-selector.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import {
@@ -236,7 +237,7 @@ function formatFullFileReadDenyReason(history: FileObservationHistory): string {
   const displayedIds = history.displayedObservations.map(obs => obs.id).join(', ');
   return [
     `Full-file Read blocked by claude-mem: ${safePath} has prior observations (listed below). Get what you need without reading the whole file:`,
-    `- Current code: call smart_outline(file_path="${safePath}") for its symbols and line numbers, then smart_unfold(file_path="${safePath}", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).`,
+    `- Current code: call smart_outline(file_path="${safePath}") for its symbols and line numbers, then smart_unfold(file_path="${safePath}", symbol_name="<name>") for the ones you need (MCP tools ${CLAUDE_MEM_MCP_TOOL_PREFIX}smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).`,
     `- Past work: call get_observations(ids=[${displayedIds}]) for the observations below that matter (~300 tokens each).`,
     `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. A bounded Read satisfies the built-in Edit tool's read requirement.`,
     `- To turn the gate off instead, set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.`,

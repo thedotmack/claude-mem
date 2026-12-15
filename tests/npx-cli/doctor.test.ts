@@ -453,7 +453,7 @@ describe('npx doctor Auto-update row', () => {
         knownMarketplaces: options.knownMarketplaces ?? INSTALLERS_ENTRY,
       }),
       resolvePluginRoot: () => (options.install !== undefined ? options.install : { root: join(CACHE_ROOT, INSTALLED), version: INSTALLED, missingDependencies: [] }),
-      pluginCacheRootDirectory: () => CACHE_ROOT,
+      pluginCacheRootDirectories: () => [CACHE_ROOT],
       marketplaceDirectory: () => MARKETPLACE,
     };
   }

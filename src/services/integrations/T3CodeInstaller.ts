@@ -12,7 +12,10 @@ import { readJsonFileWithBom, writeJsonFileAtomic } from '../../shared/atomic-js
 import { buildSpawnSyncInvocation, lookupWindowsCommand } from '../../shared/spawn.js';
 import { disableCodexPluginForHome, installCodexPluginForHome, readTomlBooleanInTable } from './CodexCliInstaller.js';
 
-const CLAUDE_PLUGIN = 'claude-mem@thedotmack';
+// The plugin id changed with the #7267 rename (claude-mem → cmem); installs
+// made before the rename may still carry the legacy id in provider homes.
+const CLAUDE_PLUGIN = 'cmem@thedotmack';
+const LEGACY_CLAUDE_PLUGIN = 'claude-mem@thedotmack';
 const CODEX_PLUGIN = 'claude-mem@claude-mem-local';
 type Driver = 'codex' | 'claudeAgent';
 type Document = Record<string, unknown>;
@@ -202,7 +205,9 @@ function pluginEnabled(provider: T3CodeProvider, requireHooks = true): boolean {
   if (!existsSync(file)) return false;
   if (provider.driver === 'claudeAgent') {
     const settings = readDocument(file);
-    return isRecord(settings.enabledPlugins) && settings.enabledPlugins[CLAUDE_PLUGIN] === true;
+    if (!isRecord(settings.enabledPlugins)) return false;
+    return settings.enabledPlugins[CLAUDE_PLUGIN] === true
+      || (settings.enabledPlugins[CLAUDE_PLUGIN] === undefined && settings.enabledPlugins[LEGACY_CLAUDE_PLUGIN] === true);
   }
   const content = readFileSync(file, 'utf-8');
   const enabledInTable = (header: string, key: string): boolean => readTomlBooleanInTable(content, header, key) === true;
@@ -226,7 +231,7 @@ function pluginAssetsPresent(provider: T3CodeProvider, spawn: NonNullable<T3Code
     if (!isRecord(known) || typeof known.installLocation !== 'string' || !existsSync(join(known.installLocation, '.claude-plugin', 'marketplace.json'))) return false;
     const entries = JSON.parse(runProvider(provider, ['plugin', 'list', '--json'], spawn));
     if (!Array.isArray(entries)) return false;
-    const plugin = entries.find(value => isRecord(value) && value.id === CLAUDE_PLUGIN && value.scope === 'user');
+    const plugin = entries.find(value => isRecord(value) && (value.id === CLAUDE_PLUGIN || value.id === LEGACY_CLAUDE_PLUGIN) && value.scope === 'user');
     if (isRecord(plugin)) {
       // Directory marketplaces load their live folder, even when the registry
       // retains a historical cache path. Ask the CLI for the effective root.
@@ -317,6 +322,7 @@ export function uninstallT3Code(options: T3CodeOptions = {}): number {
         const settingsPath = join(provider.homePath, 'settings.json');
         const settings = readDocument(settingsPath);
         (settings.enabledPlugins as Document)[CLAUDE_PLUGIN] = false;
+        (settings.enabledPlugins as Document)[LEGACY_CLAUDE_PLUGIN] = false;
         writeJsonFileAtomic(settingsPath, settings);
       }
     }

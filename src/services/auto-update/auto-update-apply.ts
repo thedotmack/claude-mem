@@ -173,9 +173,10 @@ export interface InstallVersionsRead {
   resolved: string | null;
   /**
    * The versions of the registration the npx installer writes for
-   * claude-mem@thedotmack in Claude Code's installed_plugins.json, its
-   * user-scope entries (prune-cache.ts readUserScopeRegisteredCacheVersions).
-   * Project- and local-scope entries are left out: no installer run writes them.
+   * claude-mem in Claude Code's installed_plugins.json (either plugin id;
+   * cmem@thedotmack since #7267), its user-scope entries
+   * (prune-cache.ts readUserScopeRegisteredCacheVersions). Project- and
+   * local-scope entries are left out: no installer run writes them.
    */
   registered: { kind: 'read'; versions: string[] } | { kind: 'unreadable'; message: string };
   marketplace: MarketplaceCopyRead;

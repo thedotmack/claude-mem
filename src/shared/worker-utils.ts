@@ -685,9 +685,30 @@ function wouldDowngradeWorker(pluginVersion: string, workerVersion: string | nul
     compareVersionsDescending(workerVersion, pluginVersion) < 0;
 }
 
+/**
+ * The versioned cache roots Claude Code may hold claude-mem under. The
+ * #7267 rename (claude-mem → cmem) moved the cache root, so the default scans
+ * both: pre-rename installs keep the old one. A caller may pass one root or
+ * several; candidates are merged and ranked by version by the caller's sort.
+ */
+function defaultCacheRoots(): string[] {
+  const base = path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack');
+  return [path.join(base, 'cmem'), path.join(base, 'claude-mem')];
+}
+
 export function cacheWorkerScriptCandidates(
-  cacheRoot: string = path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'claude-mem')
+  cacheRoot: string | string[] = defaultCacheRoots()
 ): WorkerScriptCandidate[] {
+  const rootsToScan = Array.isArray(cacheRoot) ? cacheRoot : [cacheRoot];
+  try {
+    return rootsToScan
+      .flatMap(root => cacheCandidatesUnderRoot(root));
+  } catch {
+    return [];
+  }
+}
+
+function cacheCandidatesUnderRoot(cacheRoot: string): WorkerScriptCandidate[] {
   try {
     return readdirSync(cacheRoot)
       .filter(name => /^\d/.test(name))
@@ -728,9 +749,9 @@ export function readPackageVersion(packageJsonPath: string): string | null {
   }
 }
 
-/** Where resolveWorkerScript() looks. Injectable so tests can use temp roots. */
+/** Where resolveWorkerScript() looks. Injectable so tests can use temp roots; cacheRoot may name one root or both rename-era roots. */
 export interface WorkerScriptSearchRoots {
-  cacheRoot: string;
+  cacheRoot: string | string[];
   marketplaceRoot: string;
   cwd: string;
   /** The file treated as the running code for the cwd trust check; defaults to this module. */
@@ -739,7 +760,7 @@ export interface WorkerScriptSearchRoots {
 
 function defaultWorkerScriptSearchRoots(): WorkerScriptSearchRoots {
   return {
-    cacheRoot: path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'claude-mem'),
+    cacheRoot: defaultCacheRoots(),
     marketplaceRoot: MARKETPLACE_ROOT,
     cwd: process.cwd(),
   };

@@ -188,11 +188,13 @@ function isPluginDisabledInClaudeSettings() {
     // Node that any host might invoke it with. Some Claude Code installs run
     // hooks under a bundled pre-ES2020 Node whose ESM loader throws
     // "SyntaxError: Unexpected token '.'" on `?.` (issue #2791).
-    return Boolean(
-      settings &&
-      settings.enabledPlugins &&
-      settings.enabledPlugins['claude-mem@thedotmack'] === false
-    );
+    if (!settings || !settings.enabledPlugins) return false;
+    // The plugin id changed with the #7267 rename (claude-mem → cmem): a
+    // disable may be recorded under either id. The current id wins when it has
+    // a value of its own; otherwise a pre-rename explicit disable still counts.
+    if (settings.enabledPlugins['cmem@thedotmack'] === false) return true;
+    return settings.enabledPlugins['cmem@thedotmack'] === undefined &&
+      settings.enabledPlugins['claude-mem@thedotmack'] === false;
   } catch {
     return false;
   }
