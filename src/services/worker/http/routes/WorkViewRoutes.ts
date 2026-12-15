@@ -783,16 +783,19 @@ export class WorkViewRoutes extends BaseRouteHandler {
       this.focusShareInputWatches.push(watcher);
       watcher.refresh();
     }
-    if (this.focusSharePublisher && options.backgroundFocusShares !== false) {
-      // Hooks cover commits in this process; other local writers and settings edits
-      // may not call them. Subscribe to native file changes, excluding SQLite SHM
-      // (readers touch it) and the registry written by publication itself.
+    {
+      // Raw external commits must wake local viewers as well as public shares.
+      // Subscribe independently of sharing; exclude SQLite SHM (readers touch
+      // it) and the registry written by publication itself. Keep the explicit
+      // database marker above for writers whose WAL changes are not reported.
       const namesByDirectory = new Map<string, Set<string>>();
       const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
       // A device-local human review also changes the published status. Older
       // writers may update the separate sidecar without emitting a context event.
       const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal', externalWorkCommitSignalPath(reviewPath)];
-      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', ...reviewFiles]) {
+      const databaseFiles = this.databasePath === ':memory:' ? [] : [this.databasePath, this.databasePath + '-wal'];
+      const settingsFiles = this.focusSharePublisher && options.backgroundFocusShares !== false ? [this.settingsPath] : [];
+      for (const path of [...settingsFiles, ...databaseFiles, ...reviewFiles]) {
         const absolute = resolve(path);
         const directory = dirname(absolute);
         const names = namesByDirectory.get(directory) ?? new Set<string>();
@@ -800,8 +803,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
         namesByDirectory.set(directory, names);
       }
       for (const [directory, names] of namesByDirectory) {
-        const watcher = new SharedLedgerFileWatch(directory, () => this.focusSharePublisher?.wake(),
-          name => names.has(normalize(name)), false,
+        const watcher = new SharedLedgerFileWatch(directory, () => {
+          // The raw notification has no row-level change details. Force the
+          // same invalidation as an explicit commit marker: an external writer
+          // can edit a row without advancing its ID or sync revision.
+          this.sourceReader.invalidateActivity(true);
+          this.focusSharePublisher?.wake();
+          if (!this.ownerEditActive) this.publish();
+        }, name => names.has(normalize(name)), false,
           [...names]);
         this.focusShareInputWatches.push(watcher);
         watcher.refresh();

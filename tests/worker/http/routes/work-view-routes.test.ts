@@ -926,7 +926,11 @@ describe('local work view', () => {
     // afterEach may safely close an already closed handle.
   });
 
-  it('coalesces background activity without accepting stale evidence reviews', async () => {
+  it('coalesces fallback background activity without accepting stale evidence reviews', async () => {
+    // Isolate the remaining compatibility poll, not the native push path.
+    // Push is expected to deliver immediately; the fallback must still bound
+    // its rebuilds and must never allow a stale review when native events fail.
+    for (const watcher of (routes as any).focusShareInputWatches) watcher.close();
     seedLinkedEvidence();
     const request = (await snapshot()).humanRequests[0];
     const controller = new AbortController(); controllers.push(controller);
@@ -1074,6 +1078,43 @@ describe('local work view', () => {
         while (updated.humanRequests[0].contentFingerprint === previous.humanRequests[0].contentFingerprint) updated = await nextView();
         expect(JSON.stringify(updated.humanRequests[0])).toContain(outcome);
         previous = updated;
+      }
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('pushes two raw external WAL commits to a connected viewer with sharing disabled', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before committed update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      let previous = await nextView();
+      for (const outcome of ['First external result.', 'Second external result.']) {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        // Raw SQLite writer: no application commit marker.
+        let updated = await nextView();
+        while (updated.humanRequests[0].items[0].outcome?.text !== outcome) updated = await nextView();
+        expect(updated.humanRequests[0].contentFingerprint).not.toBe(previous.humanRequests[0].contentFingerprint);
+        previous = updated;
+        // Let coalesced filesystem notifications settle before the next commit.
+        await Bun.sleep(250);
       }
     } finally { clearTimeout(timeout); controller.abort(); }
   }, 6000);

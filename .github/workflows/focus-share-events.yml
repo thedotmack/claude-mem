@@ -10,6 +10,7 @@ on:
       - 'src/ui/my-work/test-fixtures/**'
       - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
+      - 'tests/worker/http/routes/work-view-routes.test.ts'
       - 'tests/work-view/focus-share-publisher.test.ts'
       - 'tests/runner-preload.ts'
       - 'bunfig.toml'
@@ -25,6 +26,7 @@ on:
       - 'src/ui/my-work/test-fixtures/**'
       - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
+      - 'tests/worker/http/routes/work-view-routes.test.ts'
       - 'tests/work-view/focus-share-publisher.test.ts'
       - 'tests/runner-preload.ts'
       - 'bunfig.toml'
@@ -53,3 +55,7 @@ jobs:
       - run: npm install --no-audit --no-fund
       # A long-lived SQLite WAL writer must wake the real publisher without closing.
       - run: bun test tests/worker/work-view/shared-ledger-file-watch.test.ts tests/worker/http/routes/work-view-focus-share-routes.test.ts tests/work-view/focus-share-publisher.test.ts --timeout 30000
+      # Check the connected local reader independently, even if the no-viewer
+      # publisher test fails. Do not treat either native gate as optional.
+      - if: success() || failure()
+        run: bun test tests/worker/http/routes/work-view-routes.test.ts -t 'pushes two raw external WAL commits' --timeout 30000
