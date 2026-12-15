@@ -66,10 +66,15 @@ function packagePluginScriptPath(scriptName: string): string {
  * first decode (#5601).
  */
 function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureLabel = 'Bun'): void {
+  const env = sanitizeEnv(process.env);
+  // Only the ingest client needs Claude Code's directory override to locate the caller's notes.
+  if (args[1] === 'memory' && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
+    env.CLAUDE_CODE_PROJECT_DIR_NAME = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+  }
   const child = spawnHidden(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args], {
     stdio: 'inherit',
     cwd,
-    env: sanitizeEnv(process.env),
+    env,
   });
 
   child.on('error', (error) => {

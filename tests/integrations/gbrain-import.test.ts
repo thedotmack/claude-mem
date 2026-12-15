@@ -22,6 +22,11 @@ import { DEFAULT_APPLY_LIMIT, parseGbrainImportArgs, runGbrainImport } from '../
 
 const silent = { info: () => {}, warn: () => {} };
 
+/** Code points that are a half of a surrogate pair: Array.from keeps a valid pair whole, a lone one single. */
+function loneSurrogates(text: string): string[] {
+  return Array.from(text).filter(ch => ch.length === 1 && ch >= '\ud800' && ch <= '\udfff');
+}
+
 interface FakePage {
   slug: string;
   type?: string;
@@ -293,6 +298,19 @@ describe('page text', () => {
     expect(text).toEndWith(TRUNCATED_MARKER);
     expect(TRUNCATED_MARKER).toContain('[truncated');
     expect(formatPageText(page('small'))).not.toContain('[truncated');
+  });
+
+  it('cuts capped fields on code points, leaving no lone surrogate', () => {
+    const title = `${'a'.repeat(299)}😀tail`;
+    const tag = `${'t'.repeat(79)}😀x`;
+    const company = `${'c'.repeat(299)}😀z`;
+    const text = formatPageText(page('people/jane', { title, tags: [tag], frontmatter: { company } }));
+    // A slice at a UTF-16 code unit would keep half of the emoji, and a lone
+    // surrogate makes the provider reject the whole observation request.
+    expect(loneSurrogates(text)).toEqual([]);
+    expect(text).toContain(`# ${'a'.repeat(299)}😀\n`);
+    expect(text).toContain(`Tags: ${'t'.repeat(79)}😀`);
+    expect(text).toContain(`company: ${'c'.repeat(299)}😀`);
   });
 });
 
