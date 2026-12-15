@@ -6,7 +6,7 @@ import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js'
 import { antigravityStopTurn } from '../adapters/antigravity-cli.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
-import { extractLastAssistantTurn, extractLastAssistantModel } from '../../shared/transcript-parser.js';
+import { extractCodexAssistantTurn, extractLastAssistantTurn, extractLastAssistantModel } from '../../shared/transcript-parser.js';
 import { detectObservedBilling } from '../../shared/observed-billing.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { HOOK_EXIT_CODES, isSummarizeDisabledByEnv } from '../../shared/hook-constants.js';
@@ -218,7 +218,9 @@ export const summarizeHandler: EventHandler = {
         // One read of the transcript yields both the text and the model.
         const turn = antigravity
           ? antigravityStopTurn(transcriptPath, input.prompt, sessionId)
-          : extractLastAssistantTurn(transcriptPath, true);
+          : input.platform === 'codex'
+            ? extractCodexAssistantTurn(transcriptPath, input.turnId)
+            : extractLastAssistantTurn(transcriptPath, true);
         lastAssistantMessage = stripMemoryTags(turn.text);
         observedModel = turn.model;
       } catch (err) {

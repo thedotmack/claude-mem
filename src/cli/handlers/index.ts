@@ -8,7 +8,8 @@ import { logger } from '../../utils/logger.js';
 import { contextHandler } from './context.js';
 import { savedRulesForFiles, sessionInitHandler } from './session-init.js';
 import { hasInjected, markInjected } from '../../shared/kimi-context-gate.js';
-import { takeTimelinePending } from '../../shared/codex-compaction-gate.js';
+import { CODEX_POST_TOOL_USE_BUDGET_MS, withinHookDeadline } from '../hook-deadline.js';
+import { pendingTimeline } from '../../shared/codex-compaction-gate.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { observationHandler } from './observation.js';
@@ -115,21 +116,31 @@ export const sessionInitContextHandler: EventHandler = {
 // memory stays on, and hookCommand leaves this case to this handler.
 export const observationWithPendingTimelineHandler: EventHandler = {
   async execute(input) {
-    const observationResult: HookResult = isObserverCaptureEnabled(loadFromFileOnce())
-      ? await observationHandler.execute(input)
-      : { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
-    if (input.platform !== 'codex' || !takeTimelinePending(input.sessionId, input.agentId)) {
-      return observationResult;
-    }
+    if (input.reviewOnly) return { continue: true, suppressOutput: true };
+    const hookDeadlineAt = input.platform === 'codex'
+      ? input.hookDeadlineAt ?? Date.now() + CODEX_POST_TOOL_USE_BUDGET_MS : undefined;
+    const observation = isObserverCaptureEnabled(loadFromFileOnce())
+      ? await withinHookDeadline(hookDeadlineAt, () => observationHandler.execute(
+        hookDeadlineAt === undefined ? input : { ...input, hookDeadlineAt },
+      )) : undefined;
+    const observationResult: HookResult = observation ?? { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    if (hookDeadlineAt === undefined || input.toolTargetIsRemote) return observationResult;
+    const claimTimeline = pendingTimeline(input.sessionId, input.agentId);
+    if (!claimTimeline) return observationResult;
 
-    // The marker says this thread just compacted, so its standing rules and the
-    // note about what it was asked ride the same re-injection.
-    const contextResult = await contextHandler.execute({ ...input, sessionSource: 'compact' });
+    let contextResult: HookResult | undefined;
+    try {
+      contextResult = await withinHookDeadline(hookDeadlineAt, () =>
+        contextHandler.execute({ ...input, sessionSource: 'compact', hookDeadlineAt }));
+    } catch (error) {
+      logger.debug('HOOK', 'Could not restore the Codex timeline', { error: String(error) });
+    }
+    if (!contextResult || Date.now() >= hookDeadlineAt) return observationResult;
     // The once-per-session worker-outage notice, if the context hook consumed
     // it. It is passed on even without a timeline, or nobody would see it.
     const outageNotice = contextResult.systemMessage ? { systemMessage: contextResult.systemMessage } : {};
     const timeline = contextResult.hookSpecificOutput?.additionalContext;
-    if (!timeline) {
+    if (!timeline?.trim() || contextResult.timelineUnavailable || !claimTimeline(input.onTimelineClaim)) {
       return { ...observationResult, ...outageNotice };
     }
     logger.debug('HOOK', 'Re-injecting the memory timeline after a Codex compaction', {

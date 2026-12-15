@@ -648,6 +648,44 @@ describe('PreToolUse memory lookups carry the calling platform source', () => {
     );
   });
 
+  it.each([
+    'grep 2>errors.log README.md', 'grep 2>&1 README.md', 'grep 12>>errors.log README.md',
+    'grep 2>errors.log "$CODEX_HOME/memories/log.md"', 'rg 2>&1 "$CODEX_HOME/memories/log.md"',
+    'grep match README.md > "$CODEX_HOME/memories/log.md"',
+    'rg -g "$CODEX_HOME/memories/options.md" foo README.md',
+    'sed -n 1p README.md > "$CODEX_HOME/memories/log.md"',
+    'echo cat "$CODEX_HOME/memories/log.md"',
+    'cat missing.md\necho "$CODEX_HOME/memories/log.md"',
+    'rg -h foo README.md', 'rg -V foo README.md', 'rg -nh foo test.md', 'grep -V foo test.md',
+    'rg --help foo test.md', 'sed -i 1p "$CODEX_HOME/memories/log.md"',
+  ])('skips both worker lookups for non-read operands in %s', async command => {
+    const { codexAdapter } = await import('../../src/cli/adapters/codex.js');
+    const oldHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = tmpDir;
+    try {
+      // Help/version flags must suppress history even when the file exists.
+      // The redirect fixtures isolate memory lookup from legitimate history.
+      if (/^(?:rg -[hV] |grep \d+>)/.test(command)) writeFileSync(join(tmpDir, 'README.md'), PADDING);
+      const normalized = codexAdapter.normalizeInput({ session_id: 'reads', cwd: tmpDir,
+        hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+      await fileContextHandler.execute({ ...normalized, platform: 'codex' });
+      expect(workerFallbackCalls).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+    }
+  });
+
+  it.each(['grep 2 >errors.log test.md', 'grep "2">errors.log test.md', 'grep 2>&1 2 test.md'])('retains numeric patterns in %s', async command => {
+    const { codexAdapter } = await import('../../src/cli/adapters/codex.js');
+    const normalized = codexAdapter.normalizeInput({ session_id: 'numeric', cwd: tmpDir,
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+    await fileContextHandler.execute({ ...normalized, platform: 'codex' });
+    expect(workerFallbackCalls).toHaveLength(1);
+    expect(workerFallbackCalls[0].url).toStartWith('/api/observations/by-file?');
+  });
+
   it('scopes the memory-search worker request to the calling harness', async () => {
     await memorySearchHandler.execute(inputFor('memory_search'));
 

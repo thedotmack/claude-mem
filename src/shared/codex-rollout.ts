@@ -4,3 +4,115 @@ export const CODEX_INJECTED_PREFIXES = ['# AGENTS.md', '<environment_context', '
  * stamped with the import time. Those messages were typed in the other agent, earlier, and its own reader
  * reports them; the turns after the import are the owner's Codex prompts. */
 export const CODEX_IMPORTED_TURN_PREFIX = 'external-import-turn-';
+
+/** Native rollout boundaries shared by Stop's answer and file readers. A fork
+ * starts with a copy of the parent's history. Only the child's settings event
+ * ends that copy. Yield boundaries even for skipped turns to invalidate any
+ * answer or file evidence accumulated so far. */
+export function* codexRolloutItems(lines: string[]) {
+  let forkThread: string | undefined;
+  let turnId: string | undefined;
+  let completed = false;
+  let aborted = false;
+  let lastPrompt: string | undefined;
+  let answered = false;
+  let superseded = false;
+  // Scoped to this bounded scan. A terminal record may identify an anonymous
+  // turn, but it cannot bring back an id retired by a newer prompt or abort.
+  const retired = new Set<string>();
+  function reset(id?: string) {
+    if (turnId || lastPrompt !== undefined || answered || completed || aborted) superseded = true;
+    if (turnId && turnId !== id) retired.add(turnId);
+    turnId = id;
+    completed = aborted = answered = false;
+    lastPrompt = undefined;
+  }
+  for (const line of lines) {
+    let record;
+    try { record = JSON.parse(line); } catch { continue; }
+    const item = record?.payload;
+    if (!item || typeof item !== 'object') continue;
+    const event = record.type === 'event_msg' ? item.type : undefined;
+    if (record.type === 'session_meta') {
+      if (item.forked_from_id && typeof item.id === 'string') forkThread = item.id;
+      reset();
+      yield { boundary: true } as const;
+      continue;
+    }
+    if (forkThread) {
+      if (event === 'thread_settings_applied' && item.thread_id === forkThread) forkThread = undefined;
+      continue;
+    }
+    const id = typeof item.turn_id === 'string' && item.turn_id.trim() ? item.turn_id : undefined;
+    const terminal = event === 'task_complete' || event === 'turn_aborted';
+    if (id && retired.has(id)) continue;
+    if (id?.startsWith(CODEX_IMPORTED_TURN_PREFIX) || event === 'task_started') {
+      reset(id);
+      yield { boundary: true } as const;
+    } else if (terminal) {
+      if (aborted || (turnId && id && turnId !== id)) continue;
+      // An initial legacy turn may first identify itself at completion. Once
+      // another turn has intervened, both sides must already name the same
+      // turn. An anonymous duplicate cannot supersede a final answer either.
+      if (event === 'task_complete' && ((superseded && (!id || !turnId)) || (!id && (completed || answered)))) continue;
+      turnId ??= id;
+      if (event === 'turn_aborted') {
+        reset();
+        aborted = true;
+        yield { boundary: true } as const;
+        continue;
+      }
+      completed = true;
+    } else if (id && id !== turnId) {
+      // turn_context often supplies the first id *after* the user message.
+      if (turnId || completed || aborted) {
+        reset(id);
+        yield { boundary: true } as const;
+      } else {
+        turnId = id;
+      }
+    }
+    if (turnId?.startsWith(CODEX_IMPORTED_TURN_PREFIX)) continue;
+    const message = record.type === 'response_item' && item.type === 'message' && Array.isArray(item.content);
+    let prompt: string | undefined;
+    if (message && item.role === 'user') {
+      const inputs = item.content.flatMap((part: { type?: string; text?: string } | null) =>
+        part?.type === 'input_text' && typeof part.text === 'string' && !CODEX_INJECTED_PREFIXES.some(prefix => part.text!.trimStart().startsWith(prefix))
+          ? [part.text] : []);
+      const text = inputs.join('\n').trim();
+      if (text || item.content.some((part: { type?: string } | null) => part?.type === 'input_image')) prompt = text;
+    }
+    if (event === 'user_message') {
+      const text = typeof item.message === 'string' ? item.message.trim() : '';
+      if (CODEX_INJECTED_PREFIXES.some(prefix => text.startsWith(prefix))) continue;
+      // An empty echo can invalidate a prior answer, but cannot establish
+      // prompt privacy. A partial scan may have missed a large user record.
+      if (!text) {
+        if (answered || completed) {
+          reset(id);
+          yield { boundary: true } as const;
+        }
+        continue;
+      }
+      prompt = text;
+    }
+    if (prompt !== undefined) {
+      if (!completed && !answered && prompt === lastPrompt) continue;
+      if (completed || aborted || answered || lastPrompt !== undefined) {
+        reset(id);
+        yield { boundary: true } as const;
+      }
+      lastPrompt = prompt;
+    }
+    if (aborted) continue;
+    let answer: string | undefined;
+    if (event === 'task_complete' && typeof item.last_agent_message === 'string') {
+      answer = item.last_agent_message;
+    } else if (message && item.role === 'assistant' && (item.phase == null || item.phase === 'final_answer')) {
+      answer = item.content.flatMap((part: { type?: string; text?: string } | null) =>
+        part?.type === 'output_text' && typeof part.text === 'string' ? [part.text] : []).join('\n');
+    }
+    if (answer?.trim()) answered = true;
+    yield { boundary: false, record, item, event, turnId, prompt, answer } as const;
+  }
+}

@@ -2,29 +2,14 @@ import type { HookResult, NormalizedHookInput, PlatformAdapter } from '../types.
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
 import { extractFilePaths } from './codex-file-context.js';
 
-type CodexEventName =
-  | 'PreToolUse'
-  | 'PermissionRequest'
-  | 'PostToolUse'
-  | 'SessionStart'
-  | 'SubagentStart'
-  | 'UserPromptSubmit'
-  | 'Stop';
-
-const EVENT_NAMES = new Set<CodexEventName>([
-  'PreToolUse',
-  'PermissionRequest',
-  'PostToolUse',
-  'SessionStart',
-  'SubagentStart',
-  'UserPromptSubmit',
-  'Stop',
-]);
+const EVENT_NAMES = [
+  'PreToolUse', 'PermissionRequest', 'PostToolUse', 'SessionStart', 'SessionEnd',
+  'SubagentStart', 'SubagentStop', 'UserPromptSubmit', 'Stop', 'PostCompact',
+] as const;
+type CodexEventName = typeof EVENT_NAMES[number];
 
 function eventName(value: unknown): CodexEventName | undefined {
-  return typeof value === 'string' && EVENT_NAMES.has(value as CodexEventName)
-    ? value as CodexEventName
-    : undefined;
+  return EVENT_NAMES.find(name => name === value);
 }
 
 function stringOrUndefined(value: unknown): string | undefined {
@@ -77,7 +62,9 @@ export const codexAdapter: PlatformAdapter = {
     const toolName = stringOrUndefined(r.tool_name);
     let toolInput = cloneToolInput(r.tool_input);
 
-    if (hookEventName === 'PreToolUse' && toolName) {
+    const reviewOnly = booleanOrUndefined(r.review_only);
+    const toolTargetIsRemote = booleanOrUndefined(r.tool_target_is_remote);
+    if (hookEventName === 'PreToolUse' && toolName && !reviewOnly && !toolTargetIsRemote) {
       const filePaths = extractFilePaths(toolName, toolInput, cwd);
       if (filePaths.length > 0 && toolInput && typeof toolInput === 'object' && !Array.isArray(toolInput)) {
         toolInput = { ...(toolInput as Record<string, unknown>), filePaths };
@@ -97,6 +84,10 @@ export const codexAdapter: PlatformAdapter = {
     return {
       sessionId,
       cwd,
+      hookEventName,
+      reviewOnly,
+      toolTargetIsRemote,
+      reason: stringOrUndefined(r.reason),
       prompt: stringOrUndefined(r.prompt),
       toolName,
       toolInput,
@@ -120,7 +111,7 @@ export const codexAdapter: PlatformAdapter = {
     const hookSpecific = r.hookSpecificOutput;
     const outputEvent = inferOutputEvent(r);
 
-    if (!hookSpecific || !outputEvent || outputEvent === 'Stop') {
+    if (!hookSpecific || !outputEvent || ['Stop', 'SessionEnd', 'SubagentStop', 'PostCompact'].includes(outputEvent)) {
       return output;
     }
 
@@ -138,8 +129,8 @@ export const codexAdapter: PlatformAdapter = {
         if (hookSpecific.permissionDecisionReason) {
           specific.permissionDecisionReason = hookSpecific.permissionDecisionReason;
         }
-      }
-      if (hookSpecific.updatedInput) {
+      } else if (hookSpecific.permissionDecision === 'allow' && hookSpecific.updatedInput) {
+        specific.permissionDecision = 'allow';
         specific.updatedInput = hookSpecific.updatedInput;
       }
     }

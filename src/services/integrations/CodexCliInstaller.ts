@@ -52,6 +52,7 @@ export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boo
 const WINDOWS_CODEX_EXTENSIONS = new Set(['.cmd', '.exe', '.bat', '.com']);
 const MACOS_CODEX_BUNDLE_PATHS = [
   '/Applications/ChatGPT.app/Contents/Resources/codex',
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
   '/Applications/Codex.app/Contents/Resources/codex',
 ];
 

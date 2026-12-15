@@ -2502,6 +2502,8 @@ export function isWorkerFallback<T>(result: WorkerCallResult<T>): result is Work
 }
 
 export interface WorkerFallbackOptions {
+  /** Context renders must never turn a client-error body into model input. */
+  requireOk?: boolean;
   /**
    * With workerStartupTimeoutMs: the request timeout alone. Without it: ONE
    * budget for the whole call, spent by the worker check first and then by
@@ -2568,7 +2570,7 @@ export async function executeWithWorkerFallback<T = unknown>(
   if (!response.ok) {
     const text = await response.text().catch(() => '');
     await resetWorkerFailureCounter();
-    if (response.status === 429 || response.status >= 500) {
+    if (options.requireOk || response.status === 429 || response.status >= 500) {
       logger.warn('SYSTEM', `Worker API ${method} ${url} returned ${response.status}; skipping hook API call`, {
         body: text.substring(0, 200),
       });

@@ -34,15 +34,17 @@ export interface SessionMarkerFiles {
   take(key: string): boolean;
 }
 
+/** Resolve the same safe per-session name for single-file and generation-based gates. */
+export function sessionMarkerPath(directoryName: string, key: string): string {
+  const name = SAFE_MARKER_KEY.test(key)
+    ? key
+    : `sha256-${createHash('sha256').update(key).digest('hex')}`;
+  // Resolve on each call so relocated installs and data-dir overrides work.
+  return join(resolveDataDir(), 'state', directoryName, name);
+}
+
 export function sessionMarkerFiles(directoryName: string, logLabel: string): SessionMarkerFiles {
-  function markerPath(key: string): string {
-    const name = SAFE_MARKER_KEY.test(key)
-      ? key
-      : `sha256-${createHash('sha256').update(key).digest('hex')}`;
-    // resolveDataDir() is consulted per call (not cached at module load) so
-    // CLAUDE_MEM_DATA_DIR overrides work in tests and relocated installs.
-    return join(resolveDataDir(), 'state', directoryName, name);
-  }
+  const markerPath = (key: string) => sessionMarkerPath(directoryName, key);
 
   function warnFailedOpen(operation: string, error: unknown): void {
     logger.warn('HOOK', `${logLabel}: ${operation} failed open`, {

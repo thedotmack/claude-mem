@@ -395,6 +395,9 @@ export function shouldDenyFullFileRead(
 
 export const fileContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
+    // Neither a review nor a remote tool call identifies a local file. Skip
+    // even native memory lookups and host-supplied file_path/filePaths.
+    if (input.reviewOnly || input.toolTargetIsRemote) return { continue: true, suppressOutput: true };
     // Antigravity reports an entire completed step. A memory result for one
     // operation must not hide file history for the others in the same call.
     if (input.toolOperations?.length) {

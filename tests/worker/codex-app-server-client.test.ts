@@ -479,7 +479,7 @@ describe('CodexAppServerClient configuration', () => {
     expect(config.include_environment_context).toBe(false);
     expect(config.hooks).toEqual({
       PreToolUse: [], PermissionRequest: [], PostToolUse: [], PreCompact: [], PostCompact: [],
-      SessionStart: [], UserPromptSubmit: [], SubagentStart: [], SubagentStop: [], Stop: [],
+      SessionStart: [], SessionEnd: [], UserPromptSubmit: [], SubagentStart: [], SubagentStop: [], Stop: [],
     });
     expect(config.mcp_servers).toEqual({ alpha: { enabled: false }, zeta: { enabled: false } });
     expect(config['features.shell_tool']).toBe(false);

@@ -8,8 +8,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import { isAbsolute, join, posix as posixPath, win32 as windowsPath } from 'path';
 import { homedir } from 'os';
-import { readTomlBooleanInTable } from '../../shared/codex-toml.js';
-import { CODEX_PLUGIN_CONFIG_TABLE } from '../../shared/plugin-state.js';
+import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks } from '../../services/integrations/codex-user-hooks.js';
 import { styleText } from 'node:util';
 import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
@@ -571,47 +570,50 @@ export function hookLauncherCheck(
   return { name, status: 'ok', detail, required: true };
 }
 
-/** Where the "Auto-update" row reads from: autoUpdateDoctorSources in production, fixtures in tests. */
-/**
- * Codex runs claude-mem's hooks from the user's own hooks.json. A Codex home
- * that has the plugin switched on but lacks those hooks captures nothing, and
- * nothing else reports it. Null when this home does not use the Codex plugin.
- */
+/** A manual MCP server or marketplace plugin works without the global
+ * lifecycle hooks. Check either installation, respecting explicit opt-outs. */
+function usesCodexMemory(config: string): boolean {
+  const installs = new Map<string, boolean>();
+  for (const { path, value } of tomlConfigPaths(config, 3)) {
+    const [section, name, key] = path;
+    if (!name || !(section === 'mcp_servers' && name === 'claude-mem'
+      || section === 'plugins' && name.startsWith('claude-mem@'))) continue;
+    if (!installs.has(name)) installs.set(name, true);
+    if (path.length === 3 && key === 'enabled' && value !== undefined) installs.set(name, value !== 'false');
+  }
+  return [...installs.values()].some(Boolean);
+}
+
 export function codexHooksCheck(options: {
   codexHome: string;
-  hookDefinitionsPath: string;
+  hookDefinitionsPath?: string;
   launcherPath: string;
   platform?: NodeJS.Platform;
 }): CheckResult | null {
   const name = 'Codex hooks';
   const configPath = join(options.codexHome, 'config.toml');
-  let pluginEnabled: boolean | undefined;
   try {
-    pluginEnabled = readTomlBooleanInTable(readFileSync(configPath, 'utf-8'), CODEX_PLUGIN_CONFIG_TABLE, 'enabled');
+    if (!usesCodexMemory(readFileSync(configPath, 'utf-8'))) return null;
   } catch {
     return null;
   }
-  if (pluginEnabled !== true) return null;
+  const warn = (detail: string): CheckResult => ({
+    name, status: 'warn', required: false,
+    detail: `${detail} — run \`npx claude-mem install --ide codex-cli\``,
+  });
+  if (!options.hookDefinitionsPath || !existsSync(options.hookDefinitionsPath)) {
+    return warn('Missing global Codex lifecycle hook definitions. MCP alone does not capture chats');
+  }
   try {
-    const hooks = registerCodexUserHooks({ ...options, dryRun: true });
+    const hooks = registerCodexUserHooks({ ...options, hookDefinitionsPath: options.hookDefinitionsPath, dryRun: true });
     if (hooks.changed) {
-      return {
-        name,
-        status: 'warn',
-        detail: `claude-mem's hooks are missing or out of date in ${hooks.hooksPath}, so Codex chats are not being captured — run \`npx claude-mem install\``,
-        required: false,
-      };
+      return warn(`Global Codex lifecycle hooks are missing or out of date in ${hooks.hooksPath}. Codex chats are not being captured`);
     }
     // The registered hooks match, so they name exactly this launcher. Codex has
     // no SessionStart self-heal (ensure-launcher.cjs is Claude Code's), so a
     // missing launcher fails every Codex hook until it is reinstalled.
     if (!existsSync(options.launcherPath)) {
-      return {
-        name,
-        status: 'warn',
-        detail: `the hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing, so Codex chats are not being captured — run \`npx claude-mem install\``,
-        required: false,
-      };
+      return warn(`The hooks in ${hooks.hooksPath} run ${options.launcherPath}, which is missing. Codex chats are not being captured`);
     }
     return {
       name,
@@ -620,10 +622,11 @@ export function codexHooksCheck(options: {
       required: false,
     };
   } catch (error: unknown) {
-    return { name, status: 'warn', detail: error instanceof Error ? error.message : String(error), required: false };
+    return warn(error instanceof Error ? error.message : String(error));
   }
 }
 
+/** Where the auto-update row reads from in production and in tests. */
 export interface AutoUpdateDoctorSources {
   now: number;
   /**
@@ -1378,14 +1381,12 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(hookLauncherCheck(currentLauncherHostEnvironment(), process.argv[1], verifyLauncherSignature, bunVersion));
 
   // 3c-2. Codex runs the same launcher from the user's own hooks.json.
-  if (pluginRoot) {
-    const codexHooks = codexHooksCheck({
-      codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
-      hookDefinitionsPath: join(pluginRoot.root, 'hooks', 'codex-hooks.json'),
-      launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
-    });
-    if (codexHooks) checks.push(codexHooks);
-  }
+  const codexHooks = codexHooksCheck({
+    codexHome: process.env.CODEX_HOME || join(homedir(), '.codex'),
+    hookDefinitionsPath: pluginRoot ? join(pluginRoot.root, 'hooks', 'codex-hooks.json') : undefined,
+    launcherPath: resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
+  });
+  if (codexHooks) checks.push(codexHooks);
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.

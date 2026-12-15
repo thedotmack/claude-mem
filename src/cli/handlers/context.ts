@@ -50,7 +50,7 @@ import {
   readContextProjectCatalog,
   saveContextProjectCatalog,
 } from '../../shared/context-cache.js';
-import { clearTimelinePending } from '../../shared/codex-compaction-gate.js';
+import { pendingTimeline } from '../../shared/codex-compaction-gate.js';
 import { claimCursorContext, cursorContextDelivered, cursorRuleHoldsTimeline } from '../../shared/cursor-context-gate.js';
 import { readSetupState, type SetupStateFile } from '../../shared/setup-state.js';
 import { hasPendingInstallSetup } from '../../shared/setup-install.js';
@@ -388,6 +388,7 @@ async function renderSessionStartFromServer(
   withColoredTerminalRender: boolean,
   modeId: string,
   host: string | undefined,
+  deadlineAt?: number,
 ): Promise<{ model: string; terminal: string }> {
   const [{ generateServerSessionStartContext }, { ModeManager }] = await Promise.all([
     import('../../services/context/ContextBuilder.js'),
@@ -399,7 +400,7 @@ async function renderSessionStartFromServer(
   ModeManager.getInstance().loadMode(modeId);
   const { model, terminal } = await generateServerSessionStartContext(runtime, contextInput, {
     withTerminalRender: withColoredTerminalRender,
-    timeoutMs: serverSessionStartBudgetMs(host),
+    timeoutMs: deadlineAt === undefined ? serverSessionStartBudgetMs(host) : Math.max(1, deadlineAt - Date.now()),
   });
   return { model, terminal: terminal ?? model };
 }
@@ -484,6 +485,13 @@ export const SESSION_START_TIMELINE_SKIP_NOTICES: Record<SessionStartTimelineSki
   'catalog-incomplete': '[claude-mem] Recent context skipped: excluded projects could not be checked (the worker is out of date; run `npx claude-mem restart`).',
 };
 
+// Supplying only timeoutMs shares one budget across startup and request.
+function contextWorkerOptions(deadlineAt?: number) {
+  return deadlineAt === undefined
+    ? { workerStartupTimeoutMs: HOOK_TIMEOUTS.POST_SPAWN_WAIT, timeoutMs: 2_000 }
+    : { timeoutMs: Math.max(1, deadlineAt - Date.now()) };
+}
+
 /**
  * The projects SessionStart reads. By default only this checkout's keys.
  * With CLAUDE_MEM_CONTEXT_PROJECTS=all, every project in the local catalog
@@ -498,6 +506,7 @@ export async function resolveSessionStartProjects(
   settings: { CLAUDE_MEM_CONTEXT_PROJECTS?: string; CLAUDE_MEM_EXCLUDED_PROJECTS?: string },
   checkoutProjects: string[],
   runtime: 'worker' | 'server',
+  deadlineAt?: number,
 ): Promise<SessionStartProjectScope> {
   const scope = (projects: string[]): SessionStartProjectScope => ({ projects, timelineSkip: null, cacheFallbackProjects: null });
   if (settings.CLAUDE_MEM_CONTEXT_PROJECTS !== 'all') return scope(checkoutProjects);
@@ -516,10 +525,7 @@ export async function resolveSessionStartProjects(
   };
   try {
     const url = excludedPatterns ? '/api/projects?includeCheckoutPaths=true' : '/api/projects';
-    const catalog = await executeWithWorkerFallback<Partial<ProjectExclusionCatalog> & { projects?: unknown }>(url, 'GET', undefined, {
-      workerStartupTimeoutMs: HOOK_TIMEOUTS.POST_SPAWN_WAIT,
-      timeoutMs: 2_000,
-    });
+    const catalog = await executeWithWorkerFallback<Partial<ProjectExclusionCatalog> & { projects?: unknown }>(url, 'GET', undefined, contextWorkerOptions(deadlineAt));
     if (isWorkerFallback(catalog)) {
       const reason = 'reason' in catalog ? catalog.reason : undefined;
       return fallback(reason === 'worker_unreachable' ? 'worker-unreachable' : 'catalog-unavailable', { reason });
@@ -565,12 +571,10 @@ export const contextHandler: EventHandler = {
       exitCode: HOOK_EXIT_CODES.SUCCESS,
     };
 
-    // This run is the thread's re-injection, so a Codex compaction it was
-    // waiting on is answered and its next tool call does not repeat the
-    // timeline (see src/shared/codex-compaction-gate.ts).
-    if (input.platform === 'codex') {
-      clearTimelinePending(input.sessionId, input.agentId);
-    }
+    // PostToolUse owns its acknowledgement outside the timed read. A late
+    // result must never consume a marker after the hook stopped waiting.
+    const claimTimeline = input.platform === 'codex' && input.hookDeadlineAt === undefined
+      ? pendingTimeline(input.sessionId, input.agentId) : undefined;
 
     if (input.platform === 'cursor' && cursorContextDelivered(input.sessionId)) {
       return emptyResult;
@@ -623,6 +627,7 @@ export const contextHandler: EventHandler = {
       const notice = userNotice(workerNotice);
       return {
         ...emptyResult,
+        ...(input.hookDeadlineAt !== undefined ? { timelineUnavailable: true } : {}),
         hookSpecificOutput: { hookEventName, additionalContext: [onboardingNotice, workerNotice, claimMessage()].filter(Boolean).join('\n\n') },
         ...(notice ? { systemMessage: notice } : {}),
       };
@@ -722,7 +727,7 @@ export const contextHandler: EventHandler = {
     const storedHit = storedScope ? readCachedVariant(storedScope, false) : null;
     const { projects: scopeProjects, timelineSkip, cacheFallbackProjects } = storedScope && storedHit !== null
       ? { projects: storedScope, timelineSkip: null, cacheFallbackProjects: null }
-      : await resolveSessionStartProjects(settings, context.allProjects, runtime.runtime);
+      : await resolveSessionStartProjects(settings, context.allProjects, runtime.runtime, input.hookDeadlineAt);
     // An empty projects parameter would make the renderer rediscover the checkout.
     const hasTimelineScope = scopeProjects.length > 0;
     // A skipped timeline is said out loud, to the model and the user, never dropped silently.
@@ -774,6 +779,7 @@ export const contextHandler: EventHandler = {
           showTerminalOutput && coloredPreview,
           settings.CLAUDE_MEM_MODE,
           input.platform,
+          input.hookDeadlineAt,
         )
       : null;
 
@@ -781,9 +787,10 @@ export const contextHandler: EventHandler = {
 
     // ponytail: Codex's MCP normally starts the worker; this one bounded
     // fallback covers cold sessions without the old startup process chain.
-    const workerOptions = input.platform === 'codex'
-      ? { workerStartupTimeoutMs: HOOK_TIMEOUTS.POST_SPAWN_WAIT, timeoutMs: 2_000 }
-      : undefined;
+    const workerOptions = () => ({
+      requireOk: true,
+      ...(input.platform === 'codex' ? contextWorkerOptions(input.hookDeadlineAt) : {}),
+    });
     let workerOutageNotice: string | null = null;
     if (timelineSkip && timelineSkip !== 'catalog-incomplete') {
       // The catalog call stood in for the inject call, so count the outage as
@@ -792,13 +799,17 @@ export const contextHandler: EventHandler = {
       if (timelineSkip === 'worker-unreachable' && input.platform !== 'codex') await recordWorkerUnreachable();
       workerOutageNotice = await consumeWorkerOutageNotice(input.sessionId);
     }
+    // A cache-first hit is usable. A fallback after a failed live request
+    // lacks the requested session-specific content and cannot clear a marker.
+    let liveRenderFailed = false;
     let contextResult: WorkerCallResult<string>;
     try {
       contextResult = serverRender?.model ?? cachedModelContext ?? (hasTimelineScope
-        ? await executeWithWorkerFallback<string>(modelApiPath, 'GET', undefined, workerOptions)
+        ? await executeWithWorkerFallback<string>(modelApiPath, 'GET', undefined, workerOptions())
         : timelineSkipNotice ?? '');
     } catch (error) {
       if (!isWorkerUnavailableError(error)) throw error;
+      liveRenderFailed = true;
       // Asking for rules or the note must not cost the session the memory it
       // would have read from the cache without them.
       const cachedFallback = asksForRules || wantsCompactionNote ? readCachedRender(false) : null;
@@ -809,6 +820,7 @@ export const contextHandler: EventHandler = {
       contextResult = cachedFallback;
     }
     if (needsLiveRender && isWorkerFallback(contextResult)) {
+      liveRenderFailed = true;
       const cachedFallback = readCachedRender(false);
       if (cachedFallback !== null) {
         contextResult = cachedFallback;
@@ -839,7 +851,7 @@ export const contextHandler: EventHandler = {
         const colorResult = serverRender
           ? serverRender.terminal
           : (showLastMessage ? null : readCachedRender(coloredPreview))
-            ?? await executeWithWorkerFallback<string>(colorApiPath, 'GET', undefined, workerOptions);
+            ?? await executeWithWorkerFallback<string>(colorApiPath, 'GET', undefined, workerOptions());
         if (!isWorkerFallback(colorResult) && typeof colorResult === 'string') {
           coloredTimeline = colorResult.trim();
         } else if (showLastMessage && isWorkerFallback(colorResult)) {
@@ -868,6 +880,7 @@ export const contextHandler: EventHandler = {
     const dispatchedMessage = claimMessage();
     if (dispatchedMessage) notices.push(dispatchedMessage);
     if (workerOutageNotice) notices.push(workerOutageNotice);
+    const timelineBody = hasTimelineScope ? additionalContext : '';
     additionalContext = composeSessionStartContext(additionalContext, notices.join('\n\n'), teamSection);
 
     // Antigravity CLI (like the former Gemini CLI) is hooks-based, not an
@@ -930,7 +943,13 @@ export const contextHandler: EventHandler = {
         coloredPreview,
       );
 
+    const deliveredTimeline = !liveRenderFailed && timelineBody !== '' && additionalContext.includes(timelineBody);
+    // SessionStart can race a PostToolUse fetching the very same marker.
+    if (deliveredTimeline && claimTimeline && !claimTimeline(input.onTimelineClaim)) {
+      return { ...emptyResult, systemMessage };
+    }
     return {
+      ...(input.hookDeadlineAt !== undefined && !deliveredTimeline ? { timelineUnavailable: true } : {}),
       hookSpecificOutput: {
         hookEventName,
         additionalContext

@@ -1,3 +1,5 @@
+import { readTranscriptTail } from './advisor-transcript.js';
+import { codexRolloutItems } from './codex-rollout.js';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs';
 import { logger } from '../utils/logger.js';
 import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
@@ -271,6 +273,48 @@ function extractLastTurnBackward(
 
   if (!result) return { text: '' };
   return wantModel ? result : { text: result.text };
+}
+
+/** A Stop can race the rollout flush. Only trust the current turn in one
+ * bounded tail. Never widen the scan to find an earlier assistant message. */
+// The Codex Stop hook reads this on every turn, and the current turn sits at
+// the end of the rollout. Same budget and reason as ADVISOR_SCAN_TAIL_BYTES
+// (advisor-transcript.ts), which the same Stop hook reads: whole
+// multi-megabyte rollouts would slow the hook as the session grows.
+const CODEX_STOP_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
+
+export function extractCodexAssistantTurn(transcriptPath: string, expectedTurnId?: string): { text: string; model?: string } {
+  const { text, startOffset } = readTranscriptTail(transcriptPath, CODEX_STOP_SCAN_TAIL_BYTES);
+  // Without a paired id a partial tail could be copied fork/import history.
+  if (startOffset && !expectedTurnId) return { text: '' };
+  let answer = '';
+  let model: string | undefined;
+  let promptSeen = false;
+  let privateTurn = false;
+  let answerTurnId: string | undefined;
+  for (const entry of codexRolloutItems(text.split('\n'))) {
+    if (entry.boundary) {
+      answer = '';
+      answerTurnId = undefined;
+      model = undefined;
+      promptSeen = false;
+      privateTurn = false;
+      continue;
+    }
+    const { record, item, turnId, prompt } = entry;
+    if (record.type === 'turn_context' && typeof item.model === 'string') model = item.model;
+    if (prompt !== undefined) {
+      promptSeen = true;
+      privateTurn = prompt !== '' && !stripMemoryTags(prompt).trim();
+    }
+    if (!privateTurn && (promptSeen || turnId) && entry.answer?.trim()) {
+      answer = entry.answer;
+      answerTurnId = turnId;
+    }
+  }
+  // The prompt outside a partial tail may have been private.
+  if ((startOffset && !promptSeen) || (expectedTurnId && answerTurnId !== expectedTurnId)) return { text: '' };
+  return { text: stripSystemReminderBlocks(answer).trim(), model };
 }
 
 /**
