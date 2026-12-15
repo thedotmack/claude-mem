@@ -877,4 +877,180 @@ describe("V2 adapter per-prompt semantic injection", () => {
       await cleanup();
     }
   });
+
+  it("preserves subagent memory injection and capture by default when skip settings are off", async () => {
+    let injectCalls = 0;
+    let initCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/context/inject")) {
+        injectCalls++;
+        return new Response("V2 stable recency context", { status: 200 });
+      }
+      if (url.includes("/api/sessions/init")) {
+        initCalls++;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const host = createRecordingV2Host();
+    host.context.session!.get = async ({ sessionID }) =>
+      sessionID === "ses_child_default" ? { parentID: "ses_root" } : {};
+    const cleanup = await setupV2(host.context, { resubscribeDelayMs: 5 });
+    try {
+      const promptHook = host.sessionHooks.get("prompt")!;
+      const contextHook = host.sessionHooks.get("context")!;
+      await promptHook({ sessionID: "ses_child_default", prompt: { text: "Subagent prompt with defaults off" } });
+      const sys = [{ type: "text", text: "base" }];
+      await contextHook({ sessionID: "ses_child_default", system: sys, messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "hi" }] }] });
+      expect(injectCalls).toBe(1);
+      expect(initCalls).toBe(1);
+      expect(sys).toHaveLength(2);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("skips global memory/semantic injection on child sessions when CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT is true", async () => {
+    writeFileSync(
+      join(tempDataDir, "settings.json"),
+      JSON.stringify({
+        CLAUDE_MEM_SEMANTIC_INJECT: "true",
+        CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT: "true",
+      }),
+    );
+
+    let injectCalls = 0;
+    let semanticCalls = 0;
+    let getCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/context/inject")) {
+        injectCalls++;
+        return new Response("V2 stable recency context", { status: 200 });
+      }
+      if (url.includes("/api/context/semantic")) {
+        semanticCalls++;
+        return new Response(
+          JSON.stringify({ context: "## Relevant Past Work (semantic match)\n\n### Root Match", count: 1 }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const host = createRecordingV2Host();
+    host.context.session!.get = async ({ sessionID }) => {
+      getCalls++;
+      if (sessionID === "ses_child" || sessionID === "ses_child_lazy") return { parentID: "ses_root" };
+      if (sessionID === "ses_whitespace") return { parentID: "   " };
+      if (sessionID === "ses_fail") throw new Error("host unavailable");
+      return { parentID: null };
+    };
+
+    const cleanup = await setupV2(host.context, { resubscribeDelayMs: 5 });
+    try {
+      const promptHook = host.sessionHooks.get("prompt")!;
+      const contextHook = host.sessionHooks.get("context")!;
+
+      // 1. Child session (prompt -> context): no inject, no semantic
+      await promptHook({ sessionID: "ses_child", prompt: { text: "Investigate module X for parent task" } });
+      const childSys = [{ type: "text", text: "base" }];
+      const childMsgs = [{ id: "m1", role: "user", content: [{ type: "text", text: "Investigate module X for parent task" }] }];
+      await contextHook({ sessionID: "ses_child", system: childSys, messages: childMsgs });
+      expect(injectCalls).toBe(0);
+      expect(semanticCalls).toBe(0);
+      expect(childSys).toEqual([{ type: "text", text: "base" }]);
+      expect(childMsgs[0].content).toHaveLength(1);
+
+      // 2. Child session with context-before-prompt + stale memory block: stripped, no inject
+      const lazySys = [
+        { type: "text", text: "base" },
+        { type: "text", text: "<claude-mem-context>\nstale\n</claude-mem-context>" },
+      ];
+      await contextHook({ sessionID: "ses_child_lazy", system: lazySys, messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "start" }] }] });
+      expect(lazySys).toEqual([{ type: "text", text: "base" }]);
+      expect(injectCalls).toBe(0);
+
+      // 3. Whitespace parentID and rejecting session.get() fail open as root
+      const wsSys = [{ type: "text", text: "base" }];
+      await contextHook({ sessionID: "ses_whitespace", system: wsSys, messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "hi" }] }] });
+      expect(wsSys).toHaveLength(2);
+      const failSys = [{ type: "text", text: "base" }];
+      await contextHook({ sessionID: "ses_fail", system: failSys, messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "hi" }] }] });
+      expect(failSys).toHaveLength(2);
+
+      // 4. Root session keeps full inject + semantic recall
+      await promptHook({ sessionID: "ses_root", prompt: { text: "Root prompt long enough for semantic recall" } });
+      const rootSys = [{ type: "text", text: "base" }];
+      const rootMsgs = [{ id: "m1", role: "user", content: [{ type: "text", text: "Root prompt long enough for semantic recall" }] }];
+      await contextHook({ sessionID: "ses_root", system: rootSys, messages: rootMsgs });
+      expect(rootSys).toHaveLength(2);
+      expect(rootMsgs[0].content).toHaveLength(2);
+      expect(semanticCalls).toBe(1);
+
+      // 5. session.deleted purges cached child status
+      const callsBeforeDelete = getCalls;
+      await contextHook({ sessionID: "ses_child", system: [{ type: "text", text: "base" }], messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "again" }] }] });
+      expect(getCalls).toBe(callsBeforeDelete);
+      host.emitBus({ type: "session.deleted", data: { sessionID: "ses_child" }, location: { directory: "/repo-v2" } });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await contextHook({ sessionID: "ses_child", system: [{ type: "text", text: "base" }], messages: [{ id: "m1", role: "user", content: [{ type: "text", text: "after delete" }] }] });
+      expect(getCalls).toBe(callsBeforeDelete + 1);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("skips prompt and tool observation capture on child sessions when CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS is true", async () => {
+    writeFileSync(
+      join(tempDataDir, "settings.json"),
+      JSON.stringify({
+        CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS: "true",
+      }),
+    );
+
+    let initCalls = 0;
+    let obsCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/sessions/init")) {
+        initCalls++;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.includes("/api/sessions/observations")) {
+        obsCalls++;
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const host = createRecordingV2Host();
+    let executeAfter: ((event: unknown) => Promise<void> | void) | undefined;
+    host.context.tool = {
+      hook: async (name: string, cb: (event: unknown) => Promise<void> | void) => {
+        if (name === "execute.after") executeAfter = cb;
+        return { dispose: async () => {} };
+      },
+    } as OpenCodePluginContextV2["tool"];
+    host.context.session!.get = async ({ sessionID }) =>
+      sessionID === "ses_child_obs" ? { parentID: "ses_root_obs" } : {};
+
+    const cleanup = await setupV2(host.context, { resubscribeDelayMs: 5 });
+    try {
+      const promptHook = host.sessionHooks.get("prompt")!;
+      await promptHook({ sessionID: "ses_child_obs", prompt: { text: "Child session prompt skipped" } });
+      await executeAfter!({ sessionID: "ses_child_obs", tool: "read", input: { file_path: "/a" }, result: "ok", status: "completed" });
+      expect(initCalls).toBe(0);
+      expect(obsCalls).toBe(0);
+
+      await promptHook({ sessionID: "ses_root_obs", prompt: { text: "Root session prompt captured" } });
+      await executeAfter!({ sessionID: "ses_root_obs", tool: "read", input: { file_path: "/a" }, result: "ok", status: "completed" });
+      expect(initCalls).toBe(1);
+      expect(obsCalls).toBe(1);
+    } finally {
+      await cleanup();
+    }
+  });
 });
