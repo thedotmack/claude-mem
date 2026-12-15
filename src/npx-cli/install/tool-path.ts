@@ -6,7 +6,7 @@
  */
 import { accessSync, constants, statSync } from 'fs';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'child_process';
-import { join } from 'path';
+import { delimiter, join } from 'path';
 import { homedir } from 'os';
 import { buildSpawnSyncInvocation, lookupWindowsCommand } from '../../shared/spawn.js';
 
@@ -111,10 +111,39 @@ export function codexCommonPaths(): string[] {
   }
   return [
     '/Applications/ChatGPT.app/Contents/Resources/codex',
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
     '/Applications/Codex.app/Contents/Resources/codex',
     '/usr/local/bin/codex',
     '/opt/homebrew/bin/codex',
+    join(homedir(), '.local', 'bin', 'codex'),
   ];
+}
+
+/**
+ * Stat-only lookup over well-known install locations — the `commonPaths`
+ * fallback of `getToolPath` without the `--version` spawn that proves PATH.
+ * This scan never consults PATH: a hit here is an absolute path that would
+ * shadow whatever PATH resolves. Callers spawning a bare command name must
+ * check PATH first (see `findExecutableOnPath`) and only fall back to this
+ * scan when PATH has no executable, mirroring `getToolPath`'s ordering.
+ */
+export function findExecutableInCommonPaths(commonPaths: readonly string[]): string | null {
+  return commonPaths.find(path => isExecutableFile(path)) || null;
+}
+
+/**
+ * Stat-only scan of `$PATH` in declaration order, POSIX only (Windows bare
+ * names resolve through `lookupWindowsCommand` instead). Returns the bare
+ * command name itself when some PATH directory holds an executable file of
+ * that name — callers keep spawning the bare name so exec resolves that same
+ * PATH entry — and null when PATH has none, so the caller can fall back to
+ * well-known install locations. Nothing is executed (no `--version` probe).
+ */
+export function findExecutableOnPath(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (IS_WINDOWS) return null;
+  const dirs = (env.PATH ?? '').split(delimiter).filter(Boolean);
+  const found = dirs.some(dir => isExecutableFile(join(dir, command)));
+  return found ? command : null;
 }
 
 /**

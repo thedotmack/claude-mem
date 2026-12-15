@@ -22,6 +22,7 @@ import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { executableFingerprint } from '../../shared/executable-fingerprint.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand, spawnHidden } from '../../shared/spawn.js';
+import { codexCommonPaths, findExecutableInCommonPaths, findExecutableOnPath } from '../../npx-cli/install/tool-path.js';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { logger } from '../../utils/logger.js';
@@ -160,10 +161,24 @@ export function buildCodexAppServerLaunch(
   codexPath: string,
   platform: NodeJS.Platform = process.platform,
   findCommand: (command: string) => string | null = lookupWindowsCommand,
+  findPosixCommand: (commonPaths: readonly string[]) => string | null = findExecutableInCommonPaths,
 ): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
-  const command = platform === 'win32' && codexPath === 'codex'
-    ? findCommand('codex') ?? 'codex.cmd'
-    : codexPath;
+  let command = codexPath;
+  if (codexPath === 'codex') {
+    if (platform === 'win32') {
+      command = findCommand('codex') ?? 'codex.cmd';
+    } else {
+      // PATH keeps priority, matching getToolPath: when some PATH directory
+      // already holds an executable codex, keep the bare name so spawn
+      // resolves that same entry (an absolute common location would shadow
+      // the user's own build or npm-global install). GUI/launchd sessions
+      // with a minimal PATH that misses ~/.local/bin and /opt/homebrew/bin
+      // spawn the bare name with ENOENT (#7281), so only when PATH has no
+      // executable codex do we probe the well-known install locations; a
+      // miss there keeps the bare name as the spawn's own last chance.
+      command = findExecutableOnPath(codexPath) ?? findPosixCommand(codexCommonPaths()) ?? codexPath;
+    }
+  }
   const invocation = buildSpawnSyncInvocation(command, buildCodexAppServerArgs(), { encoding: 'utf-8' }, platform);
   return {
     command: invocation.command,
@@ -946,19 +961,31 @@ export class CodexAppServerClient {
   private async ensureStarted(codexPath: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (this.closed) throw new Error('Codex app-server client closed');
 
-    const fingerprint = executableFingerprint(codexPath);
+    // Fingerprint the executable that will actually be spawned: the launch
+    // resolution may replace the bare 'codex' default with an absolute
+    // location, and a bare name cannot be realpath'd from the worker cwd,
+    // so fingerprinting it here would degenerate to the literal name and
+    // miss an in-place upgrade of the resolved binary.
+    const launch = buildCodexAppServerLaunch(codexPath);
+    const fingerprint = executableFingerprint(launch.command);
     if (this.child && (this.codexPath !== codexPath || this.binaryFingerprint !== fingerprint)) {
       this.invalidate(new Error('Codex executable changed; restarting app-server'));
     }
     if (this.child) return;
     if (this.startPromise) return this.startPromise;
 
-    this.startPromise = this.start(codexPath, fingerprint, timeoutMs, signal)
+    this.startPromise = this.start(codexPath, launch, fingerprint, timeoutMs, signal)
       .finally(() => { this.startPromise = null; });
     return this.startPromise;
   }
 
-  private async start(codexPath: string, fingerprint: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  private async start(
+    codexPath: string,
+    launch: ReturnType<typeof buildCodexAppServerLaunch>,
+    fingerprint: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const supervisor = getSupervisor();
     supervisor.assertCanSpawn('codex');
     const runtime = createPrivateRuntime(this.nativeCodexHome);
@@ -973,7 +1000,6 @@ export class CodexAppServerClient {
 
     let expectedChild: ChildProcessWithoutNullStreams | undefined;
     try {
-      const launch = buildCodexAppServerLaunch(codexPath);
       const child = spawnHidden(launch.command, launch.args, {
         cwd: this.workspace,
         env: sanitizeEnv(buildCodexAppServerEnv(process.env, runtime.codexHome)),
