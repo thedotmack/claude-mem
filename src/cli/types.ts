@@ -42,6 +42,13 @@ export interface NormalizedHookInput {
   sessionStartCardFile?: string;
   /** Raw hook event name from the payload (e.g. Kimi binds both Stop and PreCompact to the same internal event — handlers use this to tell them apart). */
   hookEventName?: string;
+  /** Antigravity counts model calls per turn and trajectory steps per conversation. */
+  invocationNum?: number;
+  initialNumSteps?: number;
+  terminationReason?: string;
+  continuationActive?: boolean;
+  /** Individual reads and commands from the previous Antigravity planner step. */
+  toolOperations?: { toolName: string; toolInput: Record<string, unknown> }[];
   filePath?: string;
   edits?: unknown[];
   agentId?: string;
@@ -88,8 +95,8 @@ export interface HookResult {
 }
 
 export interface PlatformAdapter {
-  normalizeInput(raw: unknown): NormalizedHookInput;
-  formatOutput(result: HookResult): unknown;
+  normalizeInput(raw: unknown, event?: string): NormalizedHookInput;
+  formatOutput(result: HookResult, event?: string): unknown;
 }
 
 export interface EventHandler {

@@ -72,7 +72,7 @@ function readFully(fd: number, buffer: Buffer, position: number): number {
 function* readTranscriptChunksBackward(
   transcriptPath: string,
   options: TranscriptTailOptions
-): Generator<{ text: string; byteLength: number; isFirstChunkOfFile: boolean }> {
+): Generator<{ text: string; byteLength: number; isFirstChunkOfFile: boolean; textOffset: number }> {
   const maxChunk = Math.max(1, options.maxChunkBytes ?? TRANSCRIPT_TAIL_MAX_CHUNK_BYTES);
   let chunkBytes = Math.min(maxChunk, Math.max(1, options.initialBytes ?? TRANSCRIPT_TAIL_INITIAL_BYTES));
 
@@ -91,7 +91,7 @@ function* readTranscriptChunksBackward(
       const got = readFully(fd, chunk, start);
       const data = got === chunk.length ? chunk : chunk.subarray(0, got);
       if (start === 0) {
-        yield { text: completeLine(data).toString('utf-8'), byteLength: data.length, isFirstChunkOfFile: true };
+        yield { text: completeLine(data).toString('utf-8'), byteLength: data.length, isFirstChunkOfFile: true, textOffset: 0 };
         return;
       }
 
@@ -101,12 +101,12 @@ function* readTranscriptChunksBackward(
         // still report the bytes read so budgets advance.
         carry.push(data);
         carryBytes += data.length;
-        yield { text: '', byteLength: data.length, isFirstChunkOfFile: false };
+        yield { text: '', byteLength: data.length, isFirstChunkOfFile: false, textOffset: start };
       } else {
         const text = completeLine(data.subarray(firstNewline + 1)).toString('utf-8');
         carryBytes = firstNewline;
         carry = firstNewline ? [data.subarray(0, firstNewline)] : [];
-        yield { text, byteLength: data.length, isFirstChunkOfFile: false };
+        yield { text, byteLength: data.length, isFirstChunkOfFile: false, textOffset: start + firstNewline + 1 };
       }
 
       end = start;
@@ -131,7 +131,7 @@ function* readTranscriptChunksBackward(
  */
 function scanTranscriptBackward<T>(
   transcriptPath: string,
-  probe: (chunkText: string, isFirstChunkOfFile: boolean, chunkBytes: number) => T | undefined,
+  probe: (chunkText: string, isFirstChunkOfFile: boolean, chunkBytes: number, textOffset: number) => T | undefined,
   options: TranscriptTailOptions = {}
 ): T | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) {
@@ -142,7 +142,7 @@ function scanTranscriptBackward<T>(
   let sawContent = false;
   for (const chunk of readTranscriptChunksBackward(transcriptPath, options)) {
     if (!sawContent && chunk.text.trim()) sawContent = true;
-    const hit = probe(chunk.text, chunk.isFirstChunkOfFile, chunk.byteLength);
+    const hit = probe(chunk.text, chunk.isFirstChunkOfFile, chunk.byteLength, chunk.textOffset);
     if (hit !== undefined) return hit;
   }
 
@@ -156,10 +156,13 @@ function scanTranscriptBackward<T>(
  * Yield parsed JSONL entries from the last line to the first. Blank lines and
  * lines that fail to parse are skipped so callers only ever see objects.
  */
-function* parseJsonlLinesBackward(content: string): Generator<any> {
+function* parseJsonlLinesBackward(content: string, position?: { offset: number }): Generator<any> {
   const lines = content.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const rawLine = lines[i];
+    // Include skipped lines and the LF separating adjacent lines. The first
+    // complete line in a chunk may start well after the physical read offset.
+    if (position) position.offset -= Buffer.byteLength(rawLine) + (i === lines.length - 1 ? 0 : 1);
     if (!rawLine) continue;
     // Tolerate truncated/malformed JSONL lines (crash mid-write, partial flush).
     // A bad line shouldn't crash the summarization pipeline — skip and move on.
@@ -186,14 +189,15 @@ function* parseJsonlLinesBackward(content: string): Generator<any> {
  */
 export function findLastJsonlEntryBackward<T>(
   transcriptPath: string,
-  pick: (entry: any) => T | undefined,
+  pick: (entry: any, byteOffset: number) => T | undefined,
   options: TranscriptTailOptions = {}
 ): T | undefined {
   return scanTranscriptBackward(
     transcriptPath,
-    (chunkText) => {
-      for (const entry of parseJsonlLinesBackward(chunkText)) {
-        const picked = pick(entry);
+    (chunkText, _first, _bytes, textOffset) => {
+      const position = { offset: textOffset + Buffer.byteLength(chunkText) };
+      for (const entry of parseJsonlLinesBackward(chunkText, position)) {
+        const picked = pick(entry, position.offset);
         if (picked !== undefined) return picked;
       }
       return undefined;
@@ -407,7 +411,7 @@ function unwrapAntigravityArg(value: unknown): string | undefined {
   return trimmed;
 }
 
-function synthesizeAntigravityToolDescription(toolCalls: unknown): string {
+export function synthesizeAntigravityToolDescription(toolCalls: unknown): string {
   if (!Array.isArray(toolCalls) || toolCalls.length === 0) return '';
   const labels = toolCalls
     .filter((t: any) => t && typeof t === 'object' && typeof t.name === 'string' && t.name)

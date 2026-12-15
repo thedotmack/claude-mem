@@ -137,11 +137,11 @@ export function isHookStdoutClosed(error: unknown): boolean {
  * Track the write callback so exitGraceful can wait for piped stdout to flush;
  * console.log followed by process.exit can otherwise truncate the payload.
  */
-export function emitModelContext(adapter: PlatformAdapter, result: HookResult): unknown {
+export function emitModelContext(adapter: PlatformAdapter, result: HookResult, event?: string): unknown {
   if (moduleHasEmitted) {
     throw new Error('emitModelContext called twice');
   }
-  const output = adapter.formatOutput(result);
+  const output = adapter.formatOutput(result, event);
   if (output === '') {
     return output;
   }

@@ -1,13 +1,16 @@
 import { describe, it, expect } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { getPlatformAdapter } from '../src/cli/adapters/index.js';
+import { isRecursiveMemoryTool, isExplicitMemoryWrite } from '../src/shared/memory-retrieval-tools.js';
 import { antigravityCliAdapter } from '../src/cli/adapters/antigravity-cli.js';
 import { extractLastAssistantModel, extractLastAssistantTurn, extractLastMessage } from '../src/shared/transcript-parser.js';
 import {
   buildAntigravityHooksConfig,
   describeAntigravityHooks,
+  healStaleAntigravityHooksConfig,
   mergeHooksIntoConfig,
   removeClaudeMemHooks,
   toSpaceFreePath,
@@ -44,9 +47,9 @@ describe('AntigravityCliHooksInstaller - merge/uninstall migrate and preserve', 
     const existing = {
       'lint-checker': { PostToolUse: [{ matcher: 'run_command', hooks: [{ command: './lint.sh' }] }] },
       'claude-mem': {
-        SessionStart: [{ command: 'stale-command' }],
-        PreInvocation: [{ command: 'legacy-pre-inv' }],
-        PreToolUse: [{ matcher: '*', hooks: [{ command: 'legacy-pre-tool' }] }],
+        SessionStart: [{ command: 'bun worker-service.cjs hook antigravity-cli context' }],
+        PreInvocation: [{ command: 'bun worker-service.cjs hook antigravity-cli context' }],
+        PreToolUse: [{ matcher: '*', hooks: [{ command: 'bun worker-service.cjs hook antigravity-cli observation' }] }],
       },
     } as unknown as Parameters<typeof mergeHooksIntoConfig>[0];
 
@@ -54,10 +57,9 @@ describe('AntigravityCliHooksInstaller - merge/uninstall migrate and preserve', 
 
     expect(merged['lint-checker']).toEqual(existing['lint-checker']);
     expect(merged['claude-mem'].SessionStart).toHaveLength(1);
-    expect(merged['claude-mem'].SessionStart[0].command).not.toBe('stale-command');
+    expect(merged['claude-mem'].SessionStart[0].command).toContain(WORKER);
     expect(merged['claude-mem'].PreInvocation).toHaveLength(1);
     expect(merged['claude-mem'].PreInvocation[0].command).toContain('session-init');
-    expect(merged['claude-mem'].PreInvocation[0].command).not.toContain('legacy-pre-inv');
     expect(merged['claude-mem'].PreToolUse).toBeUndefined();
 
     const twice = mergeHooksIntoConfig(
@@ -70,8 +72,8 @@ describe('AntigravityCliHooksInstaller - merge/uninstall migrate and preserve', 
 
   it('migrates legacy event-keyed claude-mem entries and keeps others', () => {
     const existing = {
-      PreInvocation: [{ matcher: '*', hooks: [{ name: 'claude-mem', type: 'command', command: 'old', timeout: 10000 }] }],
-      PreToolUse: [{ matcher: '*', hooks: [{ name: 'claude-mem', type: 'command', command: 'old' }] }],
+      PreInvocation: [{ matcher: '*', hooks: [{ name: 'claude-mem', type: 'command', command: '"/opt/bun" "/opt/worker-service.cjs" hook antigravity observation', timeout: 10000 }] }],
+      PreToolUse: [{ matcher: '*', hooks: [{ name: 'claude-mem', type: 'command', command: '"/opt/bun" "/opt/worker-service.cjs" hook antigravity observation' }] }],
       'other-tool': { Stop: [{ command: './other.sh' }] },
     } as unknown as Parameters<typeof mergeHooksIntoConfig>[0];
 
@@ -83,14 +85,39 @@ describe('AntigravityCliHooksInstaller - merge/uninstall migrate and preserve', 
     expect(merged['claude-mem'].SessionStart).toHaveLength(1);
   });
 
+  it('preserves custom commands during legacy migration and in-place stale hook repair', () => {
+    const stale = { command: 'bun worker-service.cjs hook antigravity-cli context' };
+    const custom = { command: './my-tool context' };
+    const wrapped = { command: 'bun my-script.js --run /opt/hook-service.cjs hook antigravity-cli observation' };
+    const legacy = { name: 'claude-mem', ...custom };
+    const config = {
+      'claude-mem': {
+        PreInvocation: [custom, { ...stale, enabled: false }],
+        PreToolUse: [{ matcher: '*', hooks: [wrapped, { command: 'bun hook-service.cjs hook antigravity-cli observation' }] }],
+      },
+      Stop: [{ hooks: [legacy, { name: 'claude-mem', command: 'bun worker-service.cjs hook antigravity-cli summarize' }] }],
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'agy-stale-'));
+    const file = join(dir, 'hooks.json');
+    try {
+      writeFileSync(file, JSON.stringify(config));
+      expect(healStaleAntigravityHooksConfig(file)).toBe(true);
+      const healed = JSON.parse(readFileSync(file, 'utf8'));
+      expect(healed['claude-mem'].PreInvocation).toEqual([custom, { command: 'bun worker-service.cjs hook antigravity-cli session-init', enabled: false }]);
+      expect(healed['claude-mem'].PreToolUse[0].hooks).toEqual([wrapped]);
+      expect(healStaleAntigravityHooksConfig(file)).toBe(false);
+      expect(removeClaudeMemHooks(healed).config.Stop).toEqual([{ hooks: [legacy] }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('uninstall removes only claude-mem (named + legacy) and keeps other hooks', () => {
     const config = {
       'lint-checker': { PostToolUse: [{ matcher: 'run_command', hooks: [{ command: './lint.sh' }] }] },
       'claude-mem': {
-        SessionStart: [{ command: 'a' }],
-        PreToolUse: [{ matcher: '*', hooks: [{ command: 'b' }] }],
+        SessionStart: [{ command: 'bun worker-service.cjs hook antigravity-cli context' }],
+        PreToolUse: [{ matcher: '*', hooks: [{ command: 'bun worker-service.cjs hook antigravity-cli observation' }] }],
       },
-      PreToolUse: [{ matcher: '*', hooks: [{ name: 'claude-mem', command: 'c' }, { name: 'other', command: 'd' }] }],
+      PreToolUse: [{ matcher: '*', hooks: [{ name: 'claude-mem', command: 'bun worker-service.cjs hook antigravity-cli observation' }, { name: 'other', command: 'd' }] }],
     } as unknown as Parameters<typeof removeClaudeMemHooks>[0];
 
     const { config: cleaned, removed } = removeClaudeMemHooks(config) as { config: Record<string, any>; removed: number };
@@ -111,8 +138,8 @@ describe('AntigravityCliHooksInstaller - status sees leftover legacy hooks (issu
   it('counts legacy claude-mem handlers next to a current install, without touching the config', () => {
     const config = {
       ...buildAntigravityHooksConfig(BUN, WORKER),
-      PreToolUse: [{ matcher: '*', hooks: [{ name: 'claude-mem', command: 'old' }, { name: 'other', command: 'keep' }] }],
-      Stop: [{ matcher: '*', hooks: [{ name: 'claude-mem', command: 'old', timeout: 10000 }] }],
+      PreToolUse: [{ matcher: '*', hooks: [{ name: 'claude-mem', command: '"/opt/bun" "/opt/worker-service.cjs" hook antigravity observation' }, { name: 'other', command: 'keep' }] }],
+      Stop: [{ matcher: '*', hooks: [{ name: 'claude-mem', command: '"/opt/bun" "/opt/worker-service.cjs" hook antigravity observation', timeout: 10000 }] }],
     } as unknown as Parameters<typeof describeAntigravityHooks>[0];
 
     const { installedEvents, legacyHandlerCount, hasStalePreInvocation } = describeAntigravityHooks(config);
@@ -277,8 +304,8 @@ describe('antigravityCliAdapter - normalizeInput (camelCase protojson stdin)', (
       workspacePaths: [dir],
       conversationId: 'c',
       transcriptPath,
-      invocationNum: 1,
-      initialNumSteps: 0,
+      invocationNum: 0,
+      initialNumSteps: 2,
     });
 
     expect(result.prompt).toBe('fix the bug');
@@ -349,7 +376,7 @@ describe('antigravityCliAdapter - formatOutput (strict protojson stdout)', () =>
   it('emits injectSteps for a context-injection result and strips ANSI', () => {
     expect(antigravityCliAdapter.formatOutput({
       hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: '\u001b[31mpast context\u001b[0m' },
-    })).toEqual({ injectSteps: [{ ephemeralMessage: 'past context' }] });
+    })).toEqual({ injectSteps: [{ systemMessage: { systemMessage: 'past context' } }] });
   });
 
   it('emits a deny decision when the result blocks', () => {
@@ -510,5 +537,69 @@ describe.skipIf(process.platform !== 'win32')('toSpaceFreePath on Windows', () =
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Antigravity active hooks and strict envelopes', () => {
+  it('ignores disabled hooks and empty or disabled grouped handlers', () => {
+    const config = buildAntigravityHooksConfig('bun', '/plugin/hook-service.cjs');
+    const named = config['claude-mem'];
+    named.enabled = false;
+    expect(describeAntigravityHooks(config).installedEvents).toEqual([]);
+    named.enabled = true;
+    named.PostToolUse = [{ matcher: '*', hooks: [] }];
+    named.Stop = [{ command: ' ' }];
+    expect(describeAntigravityHooks(config).installedEvents).toEqual(['SessionStart', 'PreInvocation', 'PostInvocation']);
+    named.PostToolUse = [{ matcher: '*', hooks: [{ command: 'test', enabled: false }] }] as any;
+    expect(describeAntigravityHooks(config).installedEvents).not.toContain('PostToolUse');
+  });
+
+  it('routes aliases and prefers a valid native cwd in multi-root workspaces', () => {
+    for (const alias of ['antigravity', 'antigravity-cli', 'agy', 'antigravity-ide']) {
+      expect(getPlatformAdapter(alias)).toBe(antigravityCliAdapter);
+    }
+    const workspacePaths = ['/first', '/second'];
+    expect(antigravityCliAdapter.normalizeInput({ cwd: '/second', workspacePaths }).cwd).toBe('/second');
+    for (const cwd of [undefined, null, '', '   ', 123, 'relative', '/invalid\0path']) {
+      expect(antigravityCliAdapter.normalizeInput({ cwd, workspacePaths }).cwd).toBe('/first');
+    }
+  });
+
+  it.each(['mcp_claude-mem_search', 'mcp_claude-mem-ro_search', 'mcp_claude-mem_claude-mem_search',
+    'mcp_claude-mem_save_memory', 'mcp_claude-mem_claude-mem_save_memory'])('classifies %s like lazy MCP', name => {
+    const tool = name.endsWith('_search') ? 'search' : 'save_memory';
+    const server = name.slice(4, -tool.length - 1);
+    const args = { text: 'sample' };
+    const eager = antigravityCliAdapter.normalizeInput({ toolCall: { name, args } });
+    const lazy = antigravityCliAdapter.normalizeInput({ toolCall: { name: 'call_mcp_tool',
+      args: { ServerName: server, ToolName: tool, Arguments: args } } });
+    expect(eager.toolName).toBe(lazy.toolName);
+    expect(eager.nativeToolName).toBe(name);
+    expect(eager.toolInput).toEqual(lazy.toolInput);
+    expect(isRecursiveMemoryTool(eager.toolName!)).toBe(tool === 'search');
+    expect(isExplicitMemoryWrite(eager.toolName!)).toBe(tool === 'save_memory');
+    expect(antigravityCliAdapter.normalizeInput({ toolCall: { name: 'mcp_other_search' } }).toolName).toBe('mcp_other_search');
+  });
+
+  it('drops injected text on capture-only routes and always lets Stop end', () => {
+    const result = { systemMessage: 'unexpected text', continue: false, reason: 'ignored' };
+    for (const event of ['observation', 'PostToolUse', 'PostInvocation']) {
+      expect(antigravityCliAdapter.formatOutput(result, event)).toEqual({});
+    }
+    expect(antigravityCliAdapter.formatOutput(result, 'summarize')).toEqual({ decision: '' });
+  });
+
+  it('uses the CLI route for legacy Stop and capture stdout, including early returns', () => {
+    const home = mkdtempSync(join(tmpdir(), 'agy-stdout-'));
+    try {
+      for (const [event, output] of [['summarize', '{"decision":""}'], ['observation', '{}']]) {
+        const run = spawnSync(process.execPath, [join(import.meta.dir, '../src/cli/hook-entry.ts'), 'hook', 'agy', event], {
+          input: JSON.stringify({ conversationId: 'test', cwd: home }), encoding: 'utf8',
+          env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home, CLAUDE_MEM_DATA_DIR: home },
+        });
+        expect(run.status).toBe(0);
+        expect(run.stdout.trim()).toBe(output);
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });
