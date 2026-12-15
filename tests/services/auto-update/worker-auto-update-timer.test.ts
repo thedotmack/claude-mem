@@ -26,7 +26,7 @@ import { autoUpdateStatePath, defaultAutoUpdateState, type AutoUpdateState } fro
 import { FORBID_REAL_AUTO_UPDATE_ENV } from '../../../src/services/auto-update/auto-update-launch.js';
 import * as autoUpdateLaunch from '../../../src/services/auto-update/auto-update-launch.js';
 import * as spawnModule from '../../../src/shared/spawn.js';
-import { claudeSettingsPath, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectory } from '../../../src/npx-cli/utils/paths.js';
+import { claudeSettingsPath, installedPluginsPath, marketplaceDirectory, pluginCacheRootDirectories, pluginCacheRootDirectory } from '../../../src/npx-cli/utils/paths.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { DatabaseManager } from '../../../src/services/worker/DatabaseManager.js';
 import { SessionManager } from '../../../src/services/worker/SessionManager.js';
@@ -612,7 +612,7 @@ describe('WorkerService.buildAutoUpdateCheckDeps', () => {
     const readSettingsFiles = spyOn(autoUpdateCheck, 'readClaudeCodeSettingsEnvBlocks').mockImplementation(() => ({ envBlocks: [], skipped: [], claudeMemMarketplaceDeclarations: [] }));
     const deps: AutoUpdateCheckDeps = workerFixture.worker.buildAutoUpdateCheckDeps(new Set());
     expect(deps.fetchJson).toBe(fetchJsonWithTimeout);
-    expect(deps.pluginCacheRootDirectory).toBe(pluginCacheRootDirectory);
+    expect(deps.pluginCacheRootDirectories).toBe(pluginCacheRootDirectories);
     expect(deps.marketplaceDirectory).toBe(marketplaceDirectory);
     expect(deps.isProcessAlive).toBe(processRegistry.isPidAlive);
     expect(deps.env).toBe(process.env);

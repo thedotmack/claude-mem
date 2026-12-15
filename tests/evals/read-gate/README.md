@@ -54,7 +54,7 @@ The workers' settings keep the eval to the gate:
 - Chroma is off, semantic injection is off, telemetry is off, and logs are at DEBUG in `data/logs/`.
 - `CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH` is off. The workers keep your real HOME, and My Work's scheduled refresh would scan your transcripts and start a Claude Code agent run on your account about ten seconds after boot.
 
-The real MCP server runs (`--mocks off`). The runner grants `mcp__plugin_claude-mem_mcp-search__*`, `Edit` and `ToolSearch` with `--allow-tools`. A grant applies to every case, so the question cases can see Edit too, and with it Write and NotebookEdit, which Claude Code grants along with Edit. They are not asked to edit.
+The real MCP server runs (`--mocks off`). The runner grants `mcp__plugin_cmem_mcp-search__*`, `Edit` and `ToolSearch` with `--allow-tools`. A grant applies to every case, so the question cases can see Edit too, and with it Write and NotebookEdit, which Claude Code grants along with Edit. They are not asked to edit.
 
 Before any model is called, the pre-flight checks four things. The first is D9's precondition as the built hook evaluates it. The tree-sitter CLI that `plugin/scripts/worker-service.cjs` resolves must exist, answer `--version`, and be the plugin's provisioned copy. A `tree-sitter` that this machine happens to have on PATH doesn't count; `npm run` puts the repo's `node_modules/.bin` there. A dormant gate then reports "tree-sitter CLI not provisioned" instead of a missing deny. The other three pipe PreToolUse Read payloads into `node plugin/scripts/bun-runner.js plugin/scripts/worker-service.cjs hook claude-code file-context` against each worker:
 

@@ -1503,8 +1503,8 @@ async function buildHooks() {
     if (!mcpSearchCommand.includes('.codex/plugins/cache/claude-mem-local/claude-mem')) {
       throw new Error('plugin/.mcp.json mcp-search launcher must include Codex cache fallback for hosts that do not inject PLUGIN_ROOT');
     }
-    if (!mcpSearchCommand.includes('plugins/cache/thedotmack/claude-mem')) {
-      throw new Error('plugin/.mcp.json mcp-search launcher must include Claude cache fallback for hosts that do not inject PLUGIN_ROOT');
+    if (!mcpSearchCommand.includes("'plugins','cache','thedotmack'")) {
+      throw new Error('plugin/.mcp.json mcp-search launcher must include both Claude cache fallback roots (cmem and claude-mem) for hosts that do not inject PLUGIN_ROOT');
     }
     console.log('✓ All required distribution files present');
 

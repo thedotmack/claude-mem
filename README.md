@@ -154,7 +154,7 @@ Or install from the plugin marketplace inside Claude Code:
 ```bash
 /plugin marketplace add thedotmack/claude-mem
 
-/plugin install claude-mem
+/plugin install cmem
 ```
 
 Restart Claude Code. Context from previous sessions will automatically appear in new sessions.

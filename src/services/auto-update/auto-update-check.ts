@@ -24,6 +24,7 @@
 import { accessSync, constants as fsConstants, readdirSync, readFileSync } from 'fs';
 import path from 'path';
 import { readUserScopeRegisteredCacheVersions } from '../../npx-cli/utils/prune-cache.js';
+import { CLAUDE_MEM_LEGACY_PLUGIN_KEY, CLAUDE_MEM_PLUGIN_KEY } from '../../shared/claude-code-plugin-paths.js';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { readCappedBodyText } from '../../shared/capped-error-body.js';
 import { SettingsDefaultsManager, coercePersistedSettingValue, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
@@ -129,8 +130,7 @@ const MILLISECONDS_PER_MINUTE = 60_000;
 /** Unit conversion, so the vanished-supervisor message states the live-pid ceiling in hours. */
 const MILLISECONDS_PER_HOUR = 60 * MILLISECONDS_PER_MINUTE;
 
-/** claude-mem's key in Claude Code's enabledPlugins and installed_plugins.json (install.ts registerPlugin, enablePluginInClaudeSettings). */
-const CLAUDE_MEM_PLUGIN_KEY = 'claude-mem@thedotmack';
+/** claude-mem's keys in Claude Code's enabledPlugins and installed_plugins.json: the current id and the pre-#7267-rename one both still read (see claude-code-plugin-paths.ts). */
 
 /**
  * claude-mem's marketplace key in Claude Code's known_marketplaces.json and
@@ -400,15 +400,16 @@ export interface ClaudeCodeSettingsEnvRead {
  * user's choice made there, or stop on a file it cannot read.
  */
 export interface ClaudeCodePluginState {
-  /** enabledPlugins['claude-mem@thedotmack'] in Claude Code's user settings (install.ts enablePluginInClaudeSettings sets it to true). */
+  /** enabledPlugins['cmem@thedotmack'] (or, for installs that predate the #7267 rename, enabledPlugins['claude-mem@thedotmack']) in Claude Code's user settings. */
   userSettings:
-    | { kind: 'explicitly-disabled'; path: string }
+    | { kind: 'explicitly-disabled'; path: string; key: string }
     | { kind: 'not-disabled' }
     | { kind: 'unreadable'; path: string; problem: string };
   /**
-   * claude-mem@thedotmack's user-scope entry in Claude Code's
+   * claude-mem's user-scope entry in Claude Code's
    * installed_plugins.json, the one install.ts registerPlugin writes on every
-   * install, for every host. Entries of other scopes are not read.
+   * install, for every host, under either the current or the pre-rename id.
+   * Entries of other scopes are not read.
    */
   registration:
     | { kind: 'registered'; versions: string[] }
@@ -465,7 +466,8 @@ export interface AutoUpdateCheckDeps {
   readState: () => AutoUpdateState;
   writeState: (state: AutoUpdateState) => void;
   resolvePluginRoot: () => PluginRootResolution | null;
-  pluginCacheRootDirectory: () => string;
+  /** Every cache root a standard install may live under, newest name first (the #7267 rename moved it). */
+  pluginCacheRootDirectories: () => string[];
   marketplaceDirectory: () => string;
   /** Resolves for any HTTP answer; rejects on a network error, a timeout or a 2xx body that is not JSON. */
   fetchJson: (url: string, timeoutMs: number) => Promise<FetchJsonResult>;
@@ -826,7 +828,7 @@ export type AutoUpdateSwitchReaders = Pick<AutoUpdateCheckDeps,
   | 'readClaudeCodeSettingsEnv'
   | 'readClaudeCodePluginState'
   | 'resolvePluginRoot'
-  | 'pluginCacheRootDirectory'
+  | 'pluginCacheRootDirectories'
   | 'marketplaceDirectory'>;
 
 /** A decision gates 1 and 2 end a tick with: auto-update is off, or there is no install it may update. */
@@ -986,7 +988,7 @@ export function autoUpdateDisabledReason(settings: AutoUpdateSettings): string |
 export function claudeCodePluginStateDisabledReason(pluginState: ClaudeCodePluginState, marketplaceInstallLocation: string): string | null {
   const { userSettings, registration, knownMarketplaces } = pluginState;
   if (userSettings.kind === 'explicitly-disabled') {
-    return `claude-mem is turned off in Claude Code (enabledPlugins["${CLAUDE_MEM_PLUGIN_KEY}"] is false in ${userSettings.path}); an update would turn it back on`;
+    return `claude-mem is turned off in Claude Code (enabledPlugins["${userSettings.key}"] is false in ${userSettings.path}); an update would turn it back on`;
   }
   if (userSettings.kind === 'unreadable') {
     return `${userSettings.problem}, so whether claude-mem is turned off in Claude Code cannot be read, and an update would stop on that file`;
@@ -1090,8 +1092,18 @@ function readClaudeCodeUserSettingsToggle(userSettingsPath: string): ClaudeCodeP
   if (read.kind === 'missing') return { kind: 'not-disabled' };
   if (read.kind === 'unusable') return { kind: 'unreadable', path: userSettingsPath, problem: read.problem };
   const enabledPlugins = read.document.enabledPlugins;
-  return isPlainObject(enabledPlugins) && enabledPlugins[CLAUDE_MEM_PLUGIN_KEY] === false
-    ? { kind: 'explicitly-disabled', path: userSettingsPath }
+  if (!isPlainObject(enabledPlugins)) return { kind: 'not-disabled' };
+  // The plugin id changed with the #7267 rename (claude-mem → cmem): a
+  // disable may be recorded under either id. The current id wins when it has
+  // a value of its own; only when it is absent does a pre-rename explicit
+  // disable still count — the same rule plugin-state.ts,
+  // claude-mem-launcher.ts and bun-runner.js apply, so one settings document
+  // cannot read as disabled here and enabled everywhere else.
+  if (enabledPlugins[CLAUDE_MEM_PLUGIN_KEY] === false) {
+    return { kind: 'explicitly-disabled', path: userSettingsPath, key: CLAUDE_MEM_PLUGIN_KEY };
+  }
+  return enabledPlugins[CLAUDE_MEM_PLUGIN_KEY] === undefined && enabledPlugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY] === false
+    ? { kind: 'explicitly-disabled', path: userSettingsPath, key: CLAUDE_MEM_LEGACY_PLUGIN_KEY }
     : { kind: 'not-disabled' };
 }
 
@@ -2283,8 +2295,9 @@ function isSetToAnyNonEmptyValue(value: string | undefined): boolean {
   return value !== undefined && value !== '';
 }
 
-function isStandardInstallRoot(root: string, deps: Pick<AutoUpdateCheckDeps, 'pluginCacheRootDirectory' | 'marketplaceDirectory'>): boolean {
-  return [deps.pluginCacheRootDirectory(), deps.marketplaceDirectory()].some((base) => isPathInside(root, base));
+function isStandardInstallRoot(root: string, deps: Pick<AutoUpdateCheckDeps, 'pluginCacheRootDirectories' | 'marketplaceDirectory'>): boolean {
+  // Inside any cache root counts: pre-rename installs (#7267) live under the legacy one.
+  return [...deps.pluginCacheRootDirectories(), deps.marketplaceDirectory()].some((base) => isPathInside(root, base));
 }
 
 function isPathInside(candidate: string, base: string): boolean {

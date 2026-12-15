@@ -18,6 +18,7 @@ import { everyRequestInOther, focusInputFrom, focusWriter, isOtherPass } from '.
 import { FOCUS_BATCH } from '../../src/services/work-view/request-groups.mjs';
 import { readFocus } from '../../src/services/work-view/data-source.mjs';
 import { OWNER_GOALS_QUESTION_BYTES } from '../../src/services/work-view/owner-goals-batches.js';
+import { CLAUDE_MEM_MCP_TOOL_PREFIX } from '../../src/shared/claude-code-plugin-paths.js';
 import { registerSharedFileWriter } from '../../src/services/work-view/shared-file-hooks.mjs';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SharedLedgerAdapter } from '../../src/services/work-view/shared-ledger-adapter.mjs';
@@ -544,8 +545,10 @@ describe('refresh task', () => {
     // File tools are approved per call, only inside the work-view folder.
     expect(claudeCode.readableFolders).toEqual(['/data/work-view']);
     expect(claudeCode.allowedTools.filter(tool => ['Read', 'Grep', 'Glob'].includes(tool))).toEqual([]);
-    expect(claudeCode.allowedTools).toContain('mcp__plugin_claude-mem_mcp-search__search');
-    expect(claudeCode.allowedTools).toContain('mcp__plugin_claude-mem_mcp-search__work_state_read');
+    // Claude Code names the tools after the plugin's manifest name (#7267 renamed it), so the
+    // allowlist follows the shared prefix constant instead of a literal that could go stale.
+    expect(claudeCode.allowedTools).toContain(`${CLAUDE_MEM_MCP_TOOL_PREFIX}search`);
+    expect(claudeCode.allowedTools).toContain(`${CLAUDE_MEM_MCP_TOOL_PREFIX}work_state_read`);
     // No raw work-state writes: they would skip the skills' validators.
     expect(claudeCode.allowedTools.filter(tool => /Bash|Write|Edit|work_state_write|save_memory|smart_search|smart_outline|smart_unfold|Agent|Skill/.test(tool))).toEqual([]);
     expect(JSON.stringify(task)).not.toMatch(/bypass|dangerous/i);

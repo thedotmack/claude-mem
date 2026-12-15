@@ -8,7 +8,7 @@
   },
   "plugins": [
     {
-      "name": "claude-mem",
+      "name": "cmem",
       "version": "17.9.0",
       "source": "./plugin",
       "description": "Persistent memory for Claude Code: the next session starts where the last one left off."
@@ -22,6 +22,7 @@
     }
   ],
   "renames": {
-    "claude-mem-cowork": "cmem-pro"
+    "claude-mem-cowork": "cmem-pro",
+    "claude-mem": "cmem"
   }
 }

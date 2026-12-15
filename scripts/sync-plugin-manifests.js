@@ -61,7 +61,11 @@ function syncCodexPlugin(plugin, pkg) {
 function syncClaudePlugin(plugin, pkg) {
   return {
     ...plugin,
-    name: pkg.name,
+    // The plugin name is not derived from the npm package name: Claude Code
+    // reserves plugin names starting with "claude-" for its own plugins
+    // (#7267), so the manifest carries its own name ("cmem") and the sync
+    // keeps it. The npm package keeps the name "claude-mem".
+    name: plugin.name,
     version: pkg.version,
     description: pkg.description,
     homepage: pkg.homepage,
@@ -82,11 +86,11 @@ function syncVersionOnly(manifest, pkg) {
   };
 }
 
-function syncClaudeMarketplace(marketplace, pkg) {
+function syncClaudeMarketplace(marketplace, pkg, pluginName) {
   return {
     ...marketplace,
     plugins: marketplace.plugins.map((plugin) =>
-      plugin.name === pkg.name ? { ...plugin, version: pkg.version } : plugin,
+      plugin.name === pluginName ? { ...plugin, version: pkg.version } : plugin,
     ),
   };
 }
@@ -162,7 +166,10 @@ function main() {
   writeJson(bundledDevinPluginPath, syncVersionOnly(bundledDevinPlugin, pkg));
   writeJson(claudePluginPath, syncClaudePlugin(claudePlugin, pkg));
   writeJson(bundledClaudePluginPath, syncClaudePlugin(bundledClaudePlugin, pkg));
-  writeJson(claudeMarketplacePath, syncClaudeMarketplace(claudeMarketplace, pkg));
+  // The marketplace entry whose version tracks the package is the one the
+  // Claude plugin manifest names (not the npm package name, which diverged
+  // when the plugin was renamed, #7267).
+  writeJson(claudeMarketplacePath, syncClaudeMarketplace(claudeMarketplace, pkg, bundledClaudePlugin.name));
   writeJson(grokPluginPath, syncVersionOnly(grokPlugin, pkg));
   writeJson(dshPackagePath, syncVersionOnly(dshPackage, pkg));
   writeJson(openClawPluginPath, syncVersionOnly(openClawPlugin, pkg));

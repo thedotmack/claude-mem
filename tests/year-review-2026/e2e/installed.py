@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 SKILL = Path("skills/2026")
-NAME = "claude-mem@thedotmack"
+NAME = "cmem@thedotmack"
 SENTINELS = ("CANARY-", "fictional observatory", "fixture.invalid", "11454817-4321-4972-b3dd-1f2ab0b6cc11")
 
 

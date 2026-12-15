@@ -6,7 +6,7 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 export { ensureDirectoryExists, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { resolvePluginRoot } from '../../shared/worker-utils.js';
-import { claudeConfigDirectory, pluginsDirectory } from '../../shared/claude-code-plugin-paths.js';
+import { claudeConfigDirectory, claudeMemPluginCacheRootDirectories, CLAUDE_MEM_PLUGIN_NAME, pluginsDirectory } from '../../shared/claude-code-plugin-paths.js';
 
 // Claude Code's config directory and the install locations in it live in one
 // light module the SessionStart launcher can bundle too.
@@ -22,8 +22,14 @@ export function claudeSettingsPath(): string {
   return join(claudeConfigDirectory(), 'settings.json');
 }
 
+/** The cache root installs write to since the #7267 rename (plugins/cache/thedotmack/cmem). */
 export function pluginCacheRootDirectory(): string {
-  return join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
+  return join(pluginsDirectory(), 'cache', 'thedotmack', CLAUDE_MEM_PLUGIN_NAME);
+}
+
+/** Every cache root Claude Code may hold claude-mem under, newest name first; scans must read both. */
+export function pluginCacheRootDirectories(): string[] {
+  return claudeMemPluginCacheRootDirectories();
 }
 
 export function pluginCacheDirectory(version: string): string {

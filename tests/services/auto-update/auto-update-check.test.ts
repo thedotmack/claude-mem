@@ -295,7 +295,7 @@ function buildCheckHarness(scenario: Scenario = {}): CheckHarness {
         ? scenario.install
         : { root: path.join(CACHE_ROOT, INSTALLED), version: INSTALLED, missingDependencies: [] };
     },
-    pluginCacheRootDirectory: () => CACHE_ROOT,
+    pluginCacheRootDirectories: () => [CACHE_ROOT],
     marketplaceDirectory: () => MARKETPLACE,
     fetchJson: async (url, timeoutMs) => {
       fetches.push({ url, timeoutMs });
@@ -598,11 +598,12 @@ describe('runAutoUpdateCheck — one row per gate', () => {
     { name: 'on: CLAUDE_MEM_RUNTIME=" Worker " (read like the hooks read it)', scenario: { settings: { CLAUDE_MEM_RUNTIME: ' Worker ' } }, decision: 'apply' },
     {
       name: 'off: claude-mem turned off in Claude Code (enabledPlugins false), read after Claude Code\'s env switches and before anything else',
-      scenario: { pluginState: { ...REGISTERED_PLUGIN_STATE, userSettings: { kind: 'explicitly-disabled', path: path.join(CLAUDE_CONFIG, 'settings.json') } } },
+      scenario: { pluginState: { ...REGISTERED_PLUGIN_STATE, userSettings: { kind: 'explicitly-disabled', path: path.join(CLAUDE_CONFIG, 'settings.json'), key: 'claude-mem@thedotmack' } } },
       decision: 'disabled',
       verify: (checkHarness, result) => {
         expect(result).toEqual({
           decision: 'disabled',
+          // A pre-rename install disables under the legacy id, and the reason names that id.
           reason: `claude-mem is turned off in Claude Code (enabledPlugins["claude-mem@thedotmack"] is false in ${path.join(CLAUDE_CONFIG, 'settings.json')}); an update would turn it back on`,
         });
         expectNothingTouchedAfterPluginState(checkHarness, result);
@@ -3387,7 +3388,8 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
       }
     };
     const written = (files: ReturnType<typeof fixture>) => JSON.parse(readFileSync(files.installedPluginsPath, 'utf-8'));
-    const cacheFolderOf = (files: ReturnType<typeof fixture>, version: string) => path.join(files.root, 'plugins', 'cache', 'thedotmack', 'claude-mem', version);
+    // registerPlugin writes the renamed cache root (plugins/cache/thedotmack/cmem, #7267).
+    const cacheFolderOf = (files: ReturnType<typeof fixture>, version: string) => path.join(files.root, 'plugins', 'cache', 'thedotmack', 'cmem', version);
     // What Claude Code writes for a project's and a local install, with fields this installer never writes.
     const claudeCodeEntry = (scope: 'project' | 'local', version: string) => ({
       scope,
@@ -3403,23 +3405,26 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
     });
     const otherPlugin = { 'other@market': [{ scope: 'user', installPath: '/elsewhere/1.0.0', version: '1.0.0' }] };
 
-    // A user-scope entry between a project's and a local one: replaced where it was.
+    // A user-scope entry between a project's and a local one: replaced under
+    // the current id, while the legacy id's pre-rename user-scope entry is
+    // retired (this install replaces it) and its other-scope entries stay.
     const between = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { ...otherPlugin, 'claude-mem@thedotmack': [
       claudeCodeEntry('project', '15.10.0'),
       { scope: 'user', installPath: path.join(CACHE_ROOT, '15.10.5'), version: '15.10.5', installedAt: '2026-09-01T00:00:00.000Z', lastUpdated: '2026-09-01T00:00:00.000Z' },
       claudeCodeEntry('local', '15.11.0'),
     ] } }) });
     registerIn(between, INSTALLED);
-    expect(written(between)).toEqual({ version: 2, plugins: { ...otherPlugin, 'claude-mem@thedotmack': [
-      claudeCodeEntry('project', '15.10.0'),
-      userEntryWritten(between, INSTALLED),
-      claudeCodeEntry('local', '15.11.0'),
-    ] } });
+    expect(written(between)).toEqual({ version: 2, plugins: { ...otherPlugin,
+      'cmem@thedotmack': [userEntryWritten(between, INSTALLED)],
+      'claude-mem@thedotmack': [claudeCodeEntry('project', '15.10.0'), claudeCodeEntry('local', '15.11.0')],
+    } });
 
-    // No user-scope entry yet (only a project's own install): added after the others.
+    // No user-scope entry yet (only a project's own install): added under the
+    // current id, the legacy id's project entry untouched.
     const projectOnly = fixture({ installedPlugins: JSON.stringify({ version: 2, plugins: { 'claude-mem@thedotmack': [claudeCodeEntry('project', '15.10.0')] } }) });
     registerIn(projectOnly, INSTALLED);
-    expect(written(projectOnly).plugins['claude-mem@thedotmack']).toEqual([claudeCodeEntry('project', '15.10.0'), userEntryWritten(projectOnly, INSTALLED)]);
+    expect(written(projectOnly).plugins['cmem@thedotmack']).toEqual([userEntryWritten(projectOnly, INSTALLED)]);
+    expect(written(projectOnly).plugins['claude-mem@thedotmack']).toEqual([claudeCodeEntry('project', '15.10.0')]);
     expect(readClaudeCodePluginState(projectOnly).registration).toEqual({ kind: 'registered', versions: [INSTALLED] });
 
     // Two user-scope entries left by hand: one remains, where the first was.
@@ -3429,7 +3434,8 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
       { scope: 'user', installPath: path.join(CACHE_ROOT, '15.10.6'), version: '15.10.6' },
     ] } }) });
     registerIn(twoUserEntries, INSTALLED);
-    expect(written(twoUserEntries).plugins['claude-mem@thedotmack']).toEqual([userEntryWritten(twoUserEntries, INSTALLED), claudeCodeEntry('project', '15.10.0')]);
+    expect(written(twoUserEntries).plugins['cmem@thedotmack']).toEqual([userEntryWritten(twoUserEntries, INSTALLED)]);
+    expect(written(twoUserEntries).plugins['claude-mem@thedotmack']).toEqual([claudeCodeEntry('project', '15.10.0')]);
   });
 
   it('reads a missing installed_plugins.json, and one without claude-mem, as not registered', () => {
@@ -3462,8 +3468,13 @@ describe('readClaudeCodePluginState (Claude Code\'s own files, read as the insta
 
   it('reads enabledPlugins false for claude-mem in the user settings as turned off, and anything else as not', () => {
     const disabled = fixture({ userSettings: JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': false } }), installedPlugins: registered(INSTALLED) });
-    expect(readClaudeCodePluginState(disabled).userSettings).toEqual({ kind: 'explicitly-disabled', path: disabled.userSettingsPath });
-    for (const userSettings of [undefined, '{}', JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': true } }), JSON.stringify({ enabledPlugins: { 'other@market': false } }), '\ufeff{"enabledPlugins": {}}']) {
+    expect(readClaudeCodePluginState(disabled).userSettings).toEqual({ kind: 'explicitly-disabled', path: disabled.userSettingsPath, key: 'claude-mem@thedotmack' });
+    // The renamed id disables too, and names itself in the read.
+    const disabledRenamed = fixture({ userSettings: JSON.stringify({ enabledPlugins: { 'cmem@thedotmack': false } }), installedPlugins: registered(INSTALLED) });
+    expect(readClaudeCodePluginState(disabledRenamed).userSettings).toEqual({ kind: 'explicitly-disabled', path: disabledRenamed.userSettingsPath, key: 'cmem@thedotmack' });
+    // A value under the current id wins: { cmem: true, legacy: false } is enabled, the way
+    // plugin-state.ts, claude-mem-launcher.ts and bun-runner.js read the same document.
+    for (const userSettings of [undefined, '{}', JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': true } }), JSON.stringify({ enabledPlugins: { 'other@market': false } }), JSON.stringify({ enabledPlugins: { 'cmem@thedotmack': true, 'claude-mem@thedotmack': false } }), '\ufeff{"enabledPlugins": {}}']) {
       const files = fixture({ userSettings, installedPlugins: registered(INSTALLED) });
       expect(readClaudeCodePluginState(files)).toEqual({
         userSettings: { kind: 'not-disabled' },

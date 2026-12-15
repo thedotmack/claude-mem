@@ -32,6 +32,7 @@ import { NAV_LABELS } from './nav-words.mjs';
 import { routeUndecided, type RequestJudge } from './request-judge.mjs';
 import type { RefreshReadRequest } from './refresh-needs-reader.mjs';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
+import { CLAUDE_MEM_MCP_TOOL_PREFIX } from '../../shared/claude-code-plugin-paths.js';
 import { WORK_VIEW_AGENT_CHOICES } from '../../shared/work-view-agent-options.js';
 export { WORK_VIEW_AGENT_CHOICES } from '../../shared/work-view-agent-options.js';
 import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES, ownerGoalsCheckpointPath, readOwnerGoalsCheckpoint, renderOwnerGoalsBatch, writeOwnerGoalsCheckpoint, type OwnerGoalsCheckpoint } from './owner-goals-batches.js';
@@ -39,7 +40,9 @@ import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOA
 /** claude-mem MCP tools a refresh may call: reads only. Saves go through the skills' scripts and their
  * validators (save_goals.py, the request-groups CLI), never a raw work_state_write. */
 export const MEMORY_TOOLS = ['search', 'dumb_search', 'timeline', 'get_observations', 'get_tool_uses', 'work_state_read'];
-const PLUGIN_MCP_PREFIX = 'mcp__plugin_claude-mem_mcp-search__';
+// Claude Code names a plugin MCP server's tools after the plugin's manifest name, so this follows
+// the #7267 rename instead of repeating the pre-rename literal.
+const PLUGIN_MCP_PREFIX = CLAUDE_MEM_MCP_TOOL_PREFIX;
 const REVIEW_BATCH = 8;
 /** save_goals.py's FAILED_AFTER_WRITING_EXIT: it failed after its first write, so the goals step must not ask again. */
 const SAVE_GOALS_FAILED_AFTER_WRITING_EXIT = 3;

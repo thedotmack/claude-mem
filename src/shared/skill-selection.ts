@@ -76,10 +76,16 @@ function regularFile(path: string): boolean {
  */
 export function checkInstalledRoot(pluginRoot: string, purpose = 'Skill selection'): void {
   const root = resolve(pluginRoot);
-  const cache = join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
+  // The cache dir follows the plugin's manifest name, which the #7267 rename
+  // changed (claude-mem → cmem): installs from before it keep the old one.
+  const cacheRoots = [
+    join(pluginsDirectory(), 'cache', 'thedotmack', 'cmem'),
+    join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem'),
+  ];
   const marketplace = join(marketplaceDirectory(), 'plugin');
-  const cacheVersion = relative(resolve(cache), root);
-  const inCache = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cacheVersion);
+  const cacheVersions = cacheRoots.map((cache) => relative(resolve(cache), root));
+  const inCache = cacheVersions.some((cacheVersion) =>
+    /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cacheVersion));
   const inMarketplace = relative(resolve(marketplace), root) === '';
   if (!inCache && !inMarketplace) {
     throw new Error(`${purpose} only modifies an installed claude-mem cache or marketplace plugin`);
@@ -101,7 +107,12 @@ export function checkInstalledRoot(pluginRoot: string, purpose = 'Skill selectio
   }
   directory(join(root, '.claude-plugin'));
   const manifestPath = join(root, '.claude-plugin', 'plugin.json');
-  if (!regularFile(manifestPath) || parseJsonWithBom<{ name?: unknown }>(readFileSync(manifestPath, 'utf-8')).name !== 'claude-mem') {
+  const manifestName = regularFile(manifestPath)
+    ? parseJsonWithBom<{ name?: unknown }>(readFileSync(manifestPath, 'utf-8')).name
+    : undefined;
+  // Accept both the renamed name and the pre-rename one: an install that has
+  // not been through the marketplace update yet still ships "claude-mem".
+  if (manifestName !== 'cmem' && manifestName !== 'claude-mem') {
     throw new Error(`${purpose} requires the claude-mem plugin manifest`);
   }
 }

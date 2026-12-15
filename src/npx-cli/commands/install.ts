@@ -168,7 +168,7 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { describeProcessNameOverride, describePrunedVersion, prunePluginCacheSafely } from '../utils/prune-cache.js';
-import { isUserScopeRegistration } from '../../shared/claude-code-plugin-paths.js';
+import { isUserScopeRegistration, CLAUDE_MEM_LEGACY_PLUGIN_KEY, CLAUDE_MEM_PLUGIN_KEY } from '../../shared/claude-code-plugin-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
 import {
   clearClaudeAutoMemoryOverride,
@@ -240,11 +240,12 @@ function claudeCodeBackgroundUpdateToRegister(existingEntry: unknown): unknown {
  * auto-updater reads its presence as "still installed" (auto-update-check.ts
  * readClaudeCodePluginState), which tests pin against this function.
  *
- * Only the user-scope entry is this installer's (claude-code-plugin-paths.ts
- * isUserScopeRegistration): it replaces that one, where it was, or adds it
- * when there is none. Every other entry of claude-mem@thedotmack, a project's
- * or a local install Claude Code registered at a version of its own, is kept
- * exactly as read and in its place, so an update, including an unattended
+ * The registration key is the current plugin id (cmem@thedotmack since the
+ * #7267 rename). The legacy id's user-scope entry is dropped: this install
+ * replaces it, and Claude Code's marketplace `renames` mapping migrates the
+ * host-side record. The legacy id's entries of other scopes (a project's or a
+ * local install Claude Code registered at a version of its own) are kept
+ * exactly as read and in their place, so an update, including an unattended
  * one the auto-updater runs, never unregisters it. Any further user-scope
  * entry is dropped, as before: an install has one.
  */
@@ -264,15 +265,27 @@ export function registerPlugin(version: string): void {
     lastUpdated: now,
   };
 
-  const registered: unknown = installedPlugins.plugins['claude-mem@thedotmack'];
+  const registered: unknown = installedPlugins.plugins[CLAUDE_MEM_PLUGIN_KEY];
   const entriesAsRead: unknown[] = Array.isArray(registered) ? registered : [];
   const userScopeIndex = entriesAsRead.findIndex(isUserScopeRegistration);
-  installedPlugins.plugins['claude-mem@thedotmack'] = userScopeIndex === -1
+  installedPlugins.plugins[CLAUDE_MEM_PLUGIN_KEY] = userScopeIndex === -1
     ? [...entriesAsRead, userScopeEntry]
     : entriesAsRead.flatMap((entry, index) => {
         if (index === userScopeIndex) return [userScopeEntry];
         return isUserScopeRegistration(entry) ? [] : [entry];
       });
+
+  // Retire the pre-rename id's user-scope entry this install replaces; keep
+  // its other-scope entries under the legacy key, as Claude Code wrote them.
+  const legacyEntries: unknown[] = Array.isArray(installedPlugins.plugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY])
+    ? installedPlugins.plugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY]
+    : [];
+  const legacyWithoutUserScope = legacyEntries.filter((entry) => !isUserScopeRegistration(entry));
+  if (legacyWithoutUserScope.length > 0) {
+    installedPlugins.plugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY] = legacyWithoutUserScope;
+  } else if (legacyEntries.length > 0) {
+    delete installedPlugins.plugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY];
+  }
 
   writeJsonFileAtomic(installedPluginsPath(), installedPlugins);
 }
@@ -281,7 +294,12 @@ function enablePluginInClaudeSettings(): void {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
 
   if (!settings.enabledPlugins) settings.enabledPlugins = {};
-  settings.enabledPlugins['claude-mem@thedotmack'] = true;
+  // Carry a pre-rename explicit value over so a user's choice survives the
+  // #7267 rename, then record the install under the current id and retire the
+  // legacy key.
+  const legacyValue = settings.enabledPlugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY];
+  settings.enabledPlugins[CLAUDE_MEM_PLUGIN_KEY] = typeof legacyValue === 'boolean' ? legacyValue : true;
+  delete settings.enabledPlugins[CLAUDE_MEM_LEGACY_PLUGIN_KEY];
 
   writeJsonFileAtomic(claudeSettingsPath(), settings);
 }
