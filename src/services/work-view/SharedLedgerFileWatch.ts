@@ -74,7 +74,7 @@ export class SharedLedgerFileWatch {
     const delay = this.recoveryDelays.get(scope) ?? 250;
     const timer = setTimeout(() => {
       this.recoveryTimers.delete(scope);
-      if (this.closed) return;
+      if (this.closed || this.subscriptions.has(scope)) return;
       this.recovering.add(scope);
       this.ensure(scope, path);
       if (this.subscriptions.has(scope)) this.wake();
@@ -142,6 +142,15 @@ export class SharedLedgerFileWatch {
       };
       watcher.on('error', recover);
       watcher.on('close', recover);
+      // A parent notification or explicit refresh can re-arm this scope before
+      // its owed retry fires. Consume that retry now, and catch up while the
+      // replacement is listening, rather than waking a healthy watcher later.
+      const pendingRecovery = this.recoveryTimers.get(scope);
+      if (pendingRecovery) {
+        clearTimeout(pendingRecovery);
+        this.recoveryTimers.delete(scope);
+        this.wake();
+      }
     } catch (error) {
       this.drop(scope);
       // Missing inputs are normal and their parent can announce creation.

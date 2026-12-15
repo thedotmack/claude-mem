@@ -115,6 +115,30 @@ test('an initial native watch refusal recovers without an external change or idl
   expect(wakes).toBeGreaterThan(baseline);
 }, 8000);
 
+test('an early refresh consumes an owed recovery before its timer can wake a healthy watcher', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  let wakes = 0;
+  const watcher = new SharedLedgerFileWatch(directory, () => { wakes++; });
+  disposals.push(() => watcher.close());
+  watcher.refresh();
+  const subscriptions = (watcher as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  subscriptions.get('ledger')!.watcher.emit('error', new Error('first loss'));
+  subscriptions.get('ledger')!.watcher.emit('error', new Error('repeated loss'));
+  expect(subscriptions.has('ledger')).toBe(false);
+  const before = wakes;
+  watcher.refresh();
+  expect(subscriptions.has('ledger')).toBe(true);
+  expect(wakes).toBe(before + 1); // catch up immediately, not on the old timer
+  const timers = (watcher as unknown as { recoveryTimers: Map<string, unknown> }).recoveryTimers;
+  expect(timers.has('ledger')).toBe(false);
+  const baseline = wakes;
+  await Bun.sleep(750);
+  expect(wakes).toBe(baseline);
+}, 5000);
+
 test('closing a watcher cancels an owed recovery without another wake', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ledger-watch-'));
   disposals.push(() => removeTempDir(root));
