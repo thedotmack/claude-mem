@@ -9,6 +9,7 @@
 
 import { z } from "zod";
 import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
 import { type RealOpenCodeEventType } from "./contract.js";
 
 interface OpenCodeProject {
@@ -127,6 +128,17 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
             typeof providerID === "string" && providerID.trim() ? providerID.trim() : undefined;
           await core.captureUserPrompt(sessionID, promptText, observerModel, observerProvider);
           core.primeSemanticContext(sessionID, promptText);
+          // Attach per-prompt semantic recall as a synthetic part on the user
+          // message instead of mutating `output.system`, preserving prompt KV
+          // cache prefixes across turns.
+          const semantic = (await core.semanticContext(sessionID))?.trim() ?? "";
+          if (semantic && Array.isArray(output.parts)) {
+            output.parts.push({
+              type: "text",
+              text: `${CONTEXT_TAG_OPEN}\n${semantic}\n${CONTEXT_TAG_CLOSE}`,
+              synthetic: true,
+            });
+          }
         } else {
           core.forgetSemanticContext(sessionID);
         }
@@ -148,19 +160,15 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
       await core.captureSummary(input.sessionID);
     },
 
-    // Inject memory context into the system prompt OpenCode builds for each
-    // request: this project's own memory, current, rather than one global
-    // AGENTS.md block shared by every project.
+    // Inject session-level recency context into the system prompt. Per-prompt
+    // semantic recall is attached to the user message in `chat.message` so the
+    // system prefix remains stable across turns for KV-cache reuse.
     "experimental.chat.system.transform": async (
       input: { sessionID?: string },
       output: { system: string[] },
     ): Promise<void> => {
       const context = await core.memoryContext(input.sessionID ?? "");
       if (context?.trim()) output.system.push(context);
-      if (input.sessionID) {
-        const semantic = (await core.semanticContext(input.sessionID))?.trim();
-        if (semantic) output.system.push(semantic);
-      }
     },
 
     // Generic bus events. Only `session.idle` and `session.deleted` are real
