@@ -12,6 +12,10 @@ import { join } from 'path';
 const runner = join(import.meta.dir, '..', 'plugin', 'scripts', 'bun-runner.js');
 
 function runWithSettings(settings: string, ...args: string[]): { status: number | null; stdout: string } {
+  return runWithSettingsAndEnv(settings, {}, ...args);
+}
+
+function runWithSettingsAndEnv(settings: string, extraEnv: Record<string, string>, ...args: string[]): { status: number | null; stdout: string } {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-bun-runner-settings-')));
   try {
     const home = join(root, 'home');
@@ -24,7 +28,7 @@ function runWithSettings(settings: string, ...args: string[]): { status: number 
     const result = spawnSync(process.execPath, [runner, stub, ...args], {
       cwd: project,
       input: '{}',
-      env: { PATH: process.env.PATH ?? '', HOME: home, USERPROFILE: home, BUN_PATH: process.execPath },
+      env: { PATH: process.env.PATH ?? '', HOME: home, USERPROFILE: home, BUN_PATH: process.execPath, ...extraEnv },
       encoding: 'utf-8',
     });
     return { status: result.status, stdout: result.stdout ?? '' };
@@ -44,6 +48,15 @@ describe('bun-runner.js and the Claude plugin toggle', () => {
       expect(runWithSettings(disabled, 'hook', platform, 'context').stdout).toBe('ran\n');
     }
     expect(runWithSettings(disabled, 'start').stdout).toBe('ran\n');
+  });
+
+  it("stops Claude Code's own SessionStart worker start but not another host's daemon", () => {
+    const claudePluginHook = { CLAUDE_PLUGIN_ROOT: '/plugins/claude-mem' };
+    for (const command of ['start', 'restart']) {
+      expect(runWithSettingsAndEnv(disabled, claudePluginHook, command)).toEqual({ status: 0, stdout: '' });
+      expect(runWithSettingsAndEnv(disabled, { ...claudePluginHook, CLAUDE_MEM_QODER_HOOK: '1' }, command).stdout).toBe('ran\n');
+    }
+    expect(runWithSettingsAndEnv(disabled, claudePluginHook, '--daemon').stdout).toBe('ran\n');
   });
 
   it('stops before the script when the plugin is disabled', () => {

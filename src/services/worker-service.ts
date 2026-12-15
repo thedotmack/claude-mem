@@ -89,6 +89,8 @@ import {
 import { knownMarketplacesPath } from '../npx-cli/utils/paths.js';
 
 export { isPluginDisabledInClaudeSettings } from '../shared/plugin-state.js';
+import { isPluginDisabledInClaudeSettings } from '../shared/plugin-state.js';
+import { claudePluginToggleApplies } from '../shared/claude-plugin-toggle-scope.js';
 import { resolveRuntimeContext } from './hooks/runtime-selector.js';
 import { MediaError } from '../shared/media-contract.js';
 import { BUN_NO_AUTO_INSTALL_FLAG } from '../shared/bun-auto-install.js';
@@ -2339,6 +2341,17 @@ export async function main() {
       process.exitCode = 1;
     }
     return;
+  }
+
+  // `hook` is gated per host in runHookSubcommand; this covers Claude Code's
+  // own `claude-mem start` (claude-plugin-toggle-scope.ts).
+  if (command !== 'hook' && claudePluginToggleApplies([command]) && isPluginDisabledInClaudeSettings()) {
+    // Log the reason: a bare exit(0) looks like a crash.
+    logger.info('SYSTEM', 'Worker not starting: claude-mem is disabled in Claude settings (enabledPlugins["claude-mem@thedotmack"] === false). Re-enable the plugin to resume memory capture.', {
+      command,
+      configDir: process.env.CLAUDE_CONFIG_DIR || '~/.claude',
+    });
+    process.exit(0);
   }
 
   // The launcher and bun-runner.js start Bun in a neutral directory (#4628);

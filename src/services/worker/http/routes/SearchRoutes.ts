@@ -1009,18 +1009,17 @@ export class SearchRoutes extends BaseRouteHandler {
     const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
     const observationConcepts = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS', 'observation_concepts');
 
-    let result: { observations?: ObservationSearchResult[] } | undefined;
-    try {
-      // Nobody asked for these rows, so an old match stays out of the prompt:
-      // both legs keep the recency window (#6539).
-      result = await this.searchManager.search({
+    // Nobody asked for these rows, so an old match stays out of the prompt:
+    // both legs keep the recency window (#6539).
+    const search = (candidateLimit: number): Promise<{ observations?: ObservationSearchResult[] } | undefined> =>
+      this.searchManager.search({
         query,
         type: 'observations',
         project,
         ...(projects.length > 0 ? { projects } : {}),
         ...(observationTypes ? { obs_type: observationTypes } : {}),
         ...(observationConcepts ? { concepts: observationConcepts } : {}),
-        limit: String(searchLimit),
+        limit: String(candidateLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
         // As in searchArgsFromRequest: another browser page never picks the
@@ -1032,6 +1031,23 @@ export class SearchRoutes extends BaseRouteHandler {
           vectorDeadlineMs: receivedAt + req.body.budgetMs - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS,
         }),
       });
+
+    // A fully private note must not consume a session slot or count as a
+    // match, nor crowd a public match out of the candidates. While notes were
+    // dropped and more rows may exist, ask again for twice as many, up to
+    // SEMANTIC_CONTEXT_MAX_LIMIT: at most log2(20 / limit) extra searches, all
+    // under the same vector deadline.
+    let observations: ObservationSearchResult[];
+    try {
+      let candidateLimit = searchLimit;
+      let candidates = (await search(candidateLimit))?.observations ?? [];
+      observations = observationsForInjection(candidates);
+      while (observations.length < searchLimit && candidates.length >= candidateLimit
+          && candidateLimit < SEMANTIC_CONTEXT_MAX_LIMIT) {
+        candidateLimit = Math.min(candidateLimit * 2, SEMANTIC_CONTEXT_MAX_LIMIT);
+        candidates = (await search(candidateLimit))?.observations ?? [];
+        observations = observationsForInjection(candidates);
+      }
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
@@ -1039,8 +1055,6 @@ export class SearchRoutes extends BaseRouteHandler {
       return;
     }
 
-    // A fully private note must not consume a session slot or count as a match.
-    let observations = observationsForInjection(result?.observations ?? []);
     if (!observations.length) {
       res.json({ context: '', count: 0 });
       return;

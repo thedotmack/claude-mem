@@ -71,6 +71,27 @@ function config(concept: string): ContextConfig {
 }
 
 describe('manual notes at SessionStart', () => {
+  it('fills the window past private-only notes newer than a public observation', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    const manager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
+    try {
+      mode.loadMode('code');
+      const window = 3;
+      const cfg = { ...loadContextConfig(), totalObservationCount: window, reinforcementAlpha: 0 };
+      const visible = saveMemory(manager, 'notes', { text: 'A public note about the storage layout.' });
+      store.db.run('UPDATE observations SET created_at_epoch = created_at_epoch - 60000 WHERE id = ?', [visible.id]);
+      for (let index = 0; index <= window; index++) saveMemory(manager, 'notes', { text: `<private>secret ${index}</private>` });
+      expect(queryObservationsMulti(store, ['notes'], cfg).map(row => row.id)).toEqual([visible.id]);
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
+    }
+  });
+
   it('strips before deriving the index title and keeps private content out of full narratives without rewriting saves', () => {
     const mode = ModeManager.getInstance();
     const oldMode = Reflect.get(mode, 'activeMode');

@@ -114,7 +114,11 @@ describe('/api/context/semantic platform scoping', () => {
 
       process.env[capKey] = '0';
       expect(await render(3, 'codex')).toEqual({ context: '', count: 0 });
-      expect(await render(1)).toEqual({ context: '', count: 0 });
+      // The private note ranks first; the one slot still goes to a public note.
+      const single = await render(1);
+      expect(single.count).toBe(1);
+      expect(single.context).toContain('Public title');
+      expect(single.context).not.toContain('hidden');
       const shared = await render(3);
       expect(shared.count).toBe(2);
       expect(shared.context).toContain('Public title');

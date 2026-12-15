@@ -103,16 +103,28 @@ export function queryObservationsMulti(
   // window. With alpha = 0 the pool is exactly the configured count and the
   // rows come back as queried, i.e. the N most recent.
   const alpha = config.reinforcementAlpha ?? 0;
-  const pool = queryObservationsNewest(db, config, {
-    limit: poolSize(config.totalObservationCount, alpha),
-    platformSource,
-    projects,
-    includeManualSaves: true,
-    excludeSubagents: config.mainAgentOnly,
-    withReinforcementDates: alpha > 0,
-    branchScope,
-  });
-  return rankByStrength(observationsForInjection(pool), config.totalObservationCount, alpha);
+  const wanted = poolSize(config.totalObservationCount, alpha);
+  // observationsForInjection drops private-only manual notes after the SQL
+  // limit, so those notes must not crowd older public rows out of the window.
+  // Widen the window until it is full or the matching rows run out. Doubling
+  // bounds the extra queries at log2(matching rows / wanted).
+  let limit = wanted;
+  let pool: LocalObservation[];
+  for (;;) {
+    const rows = queryObservationsNewest(db, config, {
+      limit,
+      platformSource,
+      projects,
+      includeManualSaves: true,
+      excludeSubagents: config.mainAgentOnly,
+      withReinforcementDates: alpha > 0,
+      branchScope,
+    });
+    pool = observationsForInjection(rows);
+    if (pool.length >= wanted || rows.length < limit) break;
+    limit *= 2;
+  }
+  return rankByStrength(pool.slice(0, wanted), config.totalObservationCount, alpha);
 }
 
 /**

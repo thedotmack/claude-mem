@@ -200,10 +200,13 @@ function isPluginDisabledInClaudeSettings() {
 
 const args = process.argv.slice(2);
 
-// Match the launcher's host check. A bare script is the legacy Claude plugin
-// invocation. Shared worker commands and other hosts have their own lifecycle.
+// Match the launcher's host check (src/shared/claude-plugin-toggle-scope.ts).
+// A bare script is the legacy Claude plugin invocation, and Claude Code's own
+// `start`/`restart` hook carries CLAUDE_PLUGIN_ROOT. Other hosts and --daemon
+// have their own lifecycle.
 const claudeHook = args[1] === 'hook' && (args[2] === 'claude-code' || args[2] === 'claude');
-if ((!args[1] || claudeHook) && process.env.CLAUDE_MEM_QODER_HOOK !== '1' && isPluginDisabledInClaudeSettings()) {
+const claudePluginStart = (args[1] === 'start' || args[1] === 'restart') && Boolean(process.env.CLAUDE_PLUGIN_ROOT);
+if ((!args[1] || claudeHook || claudePluginStart) && process.env.CLAUDE_MEM_QODER_HOOK !== '1' && isPluginDisabledInClaudeSettings()) {
   process.exit(0);
 }
 

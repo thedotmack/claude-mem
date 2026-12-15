@@ -3,8 +3,8 @@ import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { LocalObservation } from './types.js';
 
 /** Only automatic context gets a sanitized copy. Explicit searches retain the saved text. */
-export function observationsForInjection(rows: LocalObservation[]): LocalObservation[] {
-  return rows.map(row => {
+export function observationsForInjection<Row extends LocalObservation>(rows: Row[]): Row[] {
+  return rows.map((row): Row | null => {
     if (!row.memory_session_id?.startsWith('manual-')) return row;
     const text = row.narrative ?? '';
     const narrative = stripMemoryTags(text);
@@ -18,5 +18,5 @@ export function observationsForInjection(rows: LocalObservation[]): LocalObserva
       narrative,
       subtitle: row.subtitle && stripMemoryTags(row.subtitle),
     };
-  }).filter(row => row !== null);
+  }).filter((row): row is Row => row !== null);
 }
