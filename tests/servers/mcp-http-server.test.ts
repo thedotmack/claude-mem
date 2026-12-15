@@ -3,8 +3,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { request } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, parse, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -201,7 +201,7 @@ describe('mcp http server', () => {
     expect(requests).toBe(2);
   });
 
-  it('keeps overlapping requests of one session in their own directories', async () => {
+  it('binds a session to the cwd of its initialize request and refuses a different one later', async () => {
     const init = await fetch(`http://127.0.0.1:${open.port}/mcp`, {
       method: 'POST',
       headers: { ...JSON_HEADERS, [CWD_HEADER]: projectA },
@@ -214,12 +214,29 @@ describe('mcp http server', () => {
       method: 'POST',
       headers: { ...JSON_HEADERS, 'Mcp-Session-Id': sessionId!, [CWD_HEADER]: cwd },
       body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'whoami', arguments: {} } }),
-    }).then(async (res) => parseRpc(await res.text()).result.content[0].text as string);
+    });
 
-    // The second request arrives while the first is still being handled.
-    const [first, second] = await Promise.all([post(projectA, 2), sleep(10).then(() => post(projectB, 3))]);
-    expect(first).toBe(resolve(projectA));
-    expect(second).toBe(resolve(projectB));
+    // Same cwd as initialize: served, including while another request from the
+    // same session is still in flight.
+    const [first, second] = await Promise.all([post(projectA, 2), sleep(10).then(() => post(projectA, 3))]);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(parseRpc(await first.text()).result.content[0].text).toBe(resolve(projectA));
+    expect(parseRpc(await second.text()).result.content[0].text).toBe(resolve(projectA));
+
+    // A different cwd on an established session is a rebind attempt: refuse it
+    // instead of silently flipping the session's project directory.
+    const rebind = await post(projectB, 4);
+    expect(rebind.status).toBe(400);
+    expect(await rebind.text()).toContain(CWD_HEADER);
+  });
+
+  it('refuses an X-Claude-Mem-Cwd at the filesystem root or the home directory', async () => {
+    for (const cwd of [parse(projectA).root, homedir()]) {
+      const res = await raw(open, { headers: { [CWD_HEADER]: cwd }, body: INITIALIZE });
+      expect(res.status).toBe(400);
+      expect(res.body).toContain(CWD_HEADER);
+    }
   });
 
   it('rejects an X-Claude-Mem-Cwd that is relative or does not exist, instead of falling back', async () => {
