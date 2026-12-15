@@ -562,6 +562,14 @@ function missingNodeRuntime(entry: unknown): boolean {
 // Neither moving the installation nor deleting the marketplace before global
 // uninstall should turn an unchanged generated command into a user server.
 const MCP_RECEIPT = '.claude-mem-mcp.json';
+
+// The MCP server runs as its own process, and only its launch environment
+// says which host started it. agy passes `env` through, and save_memory uses
+// it as the note's default platformSource (src/servers/mcp-server.ts).
+function antigravityMcpEntry(mcpServer: string) {
+  return { ...buildMcpServerEntry(mcpServer), env: { CLAUDE_MEM_PLATFORM_SOURCE: 'antigravity-cli' } };
+}
+type AntigravityMcpEntry = ReturnType<typeof antigravityMcpEntry>;
 function isManagedMcp(entry: unknown, native = false): boolean {
   if (!entry) return false;
   const receipt = path.join(PLUGIN_DIR, MCP_RECEIPT);
@@ -608,7 +616,7 @@ function ownsPlugin(): boolean {
 // Keep the old plugin and the exact bytes of changed standalone configs until
 // promotion succeeds. Roll back in reverse order on any write/rename failure.
 function publishPlugin(
-  hooks: AntigravityHooksConfig, mcp: Record<string, unknown>, receipt: ReturnType<typeof buildMcpServerEntry> | undefined,
+  hooks: AntigravityHooksConfig, mcp: Record<string, unknown>, receipt: AntigravityMcpEntry | undefined,
   updates: Map<string, unknown>,
 ) {
   const parent = path.dirname(PLUGIN_DIR);
@@ -713,12 +721,12 @@ export async function installAntigravityCliHooks(): Promise<number> {
     const mcp = readMcpConfigTolerantly(PLUGIN_MCP);
     const servers = mcp.mcpServers ??= {};
     const managed = isManagedMcp(servers[HOOK_NAME], true);
-    let receipt: ReturnType<typeof buildMcpServerEntry> | undefined;
+    let receipt: AntigravityMcpEntry | undefined;
     if (userServer) {
       if (managed) delete servers[HOOK_NAME];
       console.log('Keeping the existing user-managed claude-mem MCP server.');
     } else if (!(HOOK_NAME in servers) || managed) {
-      receipt = buildMcpServerEntry(mcpServer);
+      receipt = antigravityMcpEntry(mcpServer);
       servers[HOOK_NAME] = receipt;
     }
     publishPlugin(hooks, mcp, receipt, updates);
