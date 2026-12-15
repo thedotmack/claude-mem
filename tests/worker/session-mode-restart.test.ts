@@ -103,6 +103,26 @@ describe('session modes across a worker restart', () => {
     expect(writes).toBe(1);
   });
 
+  it('keeps a recently used session when the remembered modes are full', () => {
+    const sm = new SessionManager(makeDbManager());
+    const saved: number[][] = [];
+    const full: Array<[number, { modeId: string; source: 'project' }]> = [];
+    for (let id = 1; id <= 1000; id++) full.push([id, { modeId: 'code--chill', source: 'project' }]);
+    sm.setRememberedModesPersistence(full, entries => { saved.push(entries.map(([id]) => id)); });
+
+    // The oldest session gets another prompt, then a new session picks a mode.
+    sm.setSessionMode(1, 'code--chill', 'project');
+    expect(saved).toHaveLength(0);
+    sm.initializeSession(1001, 'new', 1);
+    sm.setSessionMode(1001, 'code--gstack', 'gstack');
+
+    const ids = saved.at(-1)!;
+    expect(ids).toHaveLength(1000);
+    expect(ids).toContain(1);
+    expect(ids).not.toContain(2);
+    expect(resolveSessionMode(sm.initializeSession(1, undefined, 3)).id).toBe('code--chill');
+  });
+
   it('applies remembered modes to sessions already live when loaded', () => {
     saveRememberedModes(file, [[205, { modeId: 'code--gstack', source: 'gstack' }]]);
     const sm = new SessionManager(makeDbManager());

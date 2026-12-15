@@ -447,9 +447,12 @@ export class SessionManager {
       this.saveRememberedModes();
       return;
     }
-    if (before?.modeId === modeId && before.source === source) return;
+    const unchanged = before?.modeId === modeId && before.source === source;
     this.rememberedModes.delete(sessionDbId);
     this.rememberedModes.set(sessionDbId, { modeId, source });
+    // Re-setting an unchanged mode keeps the session last in line for removal;
+    // the order reaches the file with the next real change.
+    if (unchanged) return;
     if (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
       const oldest = this.rememberedModes.keys().next().value;
       if (oldest !== undefined) this.rememberedModes.delete(oldest);
