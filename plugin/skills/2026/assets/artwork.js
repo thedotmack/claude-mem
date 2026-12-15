@@ -10,6 +10,10 @@ const spanDates = (a, b) =>
   a === b
     ? date(a, true)
     : date(a, true) + '–' + (a.slice(0, 7) === b.slice(0, 7) ? Number(b.slice(-2)) : date(b, true));
+const titleLines = (label) => {
+  const split = label.lastIndexOf(' ');
+  return [label.slice(0, split), label.slice(split + 1)];
+};
 const kinds = {
   decision: ['A decision', 'Decisions'],
   discovery: ['A discovery', 'Discoveries'],
@@ -297,6 +301,74 @@ function layoutCard(s, mode, print, logo, word, vertical = false) {
   return c;
 }
 
+// Draw both columns from the same baseline and scale. Day labels show which
+// dates contribute to each total. Only the three-week comparison goes here.
+function weekendCard(g, hero, vertical) {
+  const { weekdays, weekends, from, to } = hero.weekend;
+  const [first, last] = titleLines(hero.label);
+  const ink = '#0b0d1c';
+  g.save();
+  g.translate(0, vertical ? 275 : 0);
+  paintType(g, first, 80, 323, 132, 770, '#fff', { max: 906, gap: -0.055 });
+  paintType(g, last + '.', 80, 458, 132, 770, '#fff', { max: 906, gap: -0.055 });
+  paintType(g, hero.line, 84, 551, 49, 570, '#dce6ff', { max: 910 });
+  paintType(g, hero.proof, 84, 609, 49, 570, '#dce6ff', { max: 910 });
+  const steel = ['#f1f5ff', '#a2b0cb', '#e0e6f2', '#929db6'];
+  const foil = ['#faa7d3', '#aaecff', '#bdaeff', '#fff3ba', '#affcdc', '#ffbddd'];
+  function column(x, count, days, colors) {
+    const h = (390 * count) / Math.max(weekdays, weekends);
+    const w = 398;
+    g.save();
+    g.translate(x, 1122 - h);
+    const face = linear(g, 0, 0, w, h, colors);
+    g.fillStyle = face;
+    g.fillRect(0, 0, w, h);
+    g.transform(1, -0.75, 0, 1, w, 0);
+    g.fillRect(0, 0, 30, h);
+    g.fillStyle = '#181a3b80';
+    g.fillRect(0, 0, 30, h);
+    g.restore();
+    g.save();
+    g.translate(x, 1122 - h);
+    g.beginPath();
+    g.moveTo(0, 0);
+    g.lineTo(30, -22.5);
+    g.lineTo(w + 30, -22.5);
+    g.lineTo(w, 0);
+    g.closePath();
+    g.fillStyle = face;
+    g.fill();
+    g.fillStyle = '#ffffff6b';
+    g.fill();
+    g.lineWidth = 2;
+    g.strokeStyle = '#ffffffaa';
+    g.stroke();
+    const label = days.length === 2 ? 'SAT – SUN' : 'MON – FRI';
+    paintType(g, label, 28, 66, 26, 635, ink, { mono: true });
+    paintType(g, nfmt(count), 23, 176, 96, 760, ink, { max: 352, gap: -0.052 });
+    paintType(g, 'memories', 30, 222, 35, 545, ink);
+    for (const [i, day] of days.entries()) {
+      const dx = 30 + i * 67;
+      g.beginPath();
+      g.roundRect(dx, h - 76, 57, 46, 8);
+      g.fillStyle = '#11132618';
+      g.fill();
+      g.strokeStyle = '#11132655';
+      g.stroke();
+      paintType(g, day, dx + 28.5, h - 45, 23, 660, ink, { mono: true, align: 'center' });
+    }
+    g.restore();
+  }
+  column(85, weekdays, ['MO', 'TU', 'WE', 'TH', 'FR'], steel);
+  column(549, weekends, ['SA', 'SU'], foil);
+  g.fillStyle = '#dfe6ff34';
+  g.fillRect(76, 1195, 928, 2);
+  const range = spanDates(from, to).toUpperCase() + ', 2026';
+  paintType(g, range, 82, 1270, 34, 575, '#c1ceee', { max: 655, mono: true });
+  paintType(g, '/2026', 993, 1270, 38, 640, '#f6eeff', { align: 'right', mono: true });
+  g.restore();
+}
+
 function shareCard(story, logo, word, print, vertical) {
   const c = newCanvas(1080, vertical ? 1920 : 1350),
     g = c.getContext('2d'),
@@ -305,9 +377,11 @@ function shareCard(story, logo, word, print, vertical) {
     ink = '#0a0a16',
     muted = '#c1ceee',
     spectrum = ['#ffa990', '#ffb2e4', '#bcb3ff', '#a4edff', '#a7ffd6', '#fff2bb', '#ffb89d'];
+  const [firstLine, secondLine] = titleLines(story.hero.label);
+  const wrap = firstLine.includes(' ');
   const x = 540,
-    cy = vertical ? 815 : 543,
-    scale = vertical ? 1.17 : 1;
+    cy = (vertical ? 815 : 543) - (wrap ? 48 : 0),
+    scale = (vertical ? 1.17 : 1) * (wrap ? 0.86 : 1);
   const type = (
     s,
     xx,
@@ -346,10 +420,14 @@ function shareCard(story, logo, word, print, vertical) {
   const top = vertical ? 216 : 103;
   g.drawImage(logo, 72, top - 32, 68, 65);
   g.drawImage(word, 153, top - 23, 350, 47);
-  type(story.scope + '  /2026', 1000, top + 16, 42, 655, muted, 450, 'right', true, 0.027);
+  type(story.scope + (story.hero.weekend ? '  ·  2026' : '  /2026'), 1000, top + 16, 42, 655, muted, 450, 'right', true, 0.027);
   const yTop = top + 61;
   g.fillStyle = '#dfe6ff34';
   g.fillRect(76, yTop, 928, 2);
+  if (story.hero.weekend) {
+    weekendCard(g, story.hero, vertical);
+    return c;
+  }
   let st = 15005;
   const rnd = () => (st = (Math.imul(1664525, st) + 1013904223) >>> 0) / 4294967296;
   g.save();
@@ -403,7 +481,10 @@ function shareCard(story, logo, word, print, vertical) {
   g.restore();
   const main = vertical ? 144 : 146,
     by = vertical ? 1371 : 1056;
-  type(story.hero.label, x, by, main, 790, milk, 938, 'center', false, -0.041);
+  if (wrap) {
+    type(firstLine, x, by - 100, 105, 790, milk, 938, 'center', false, -0.041);
+    type(secondLine, x, by, 105, 790, milk, 938, 'center', false, -0.041);
+  } else type(story.hero.label, x, by, main, 790, milk, 938, 'center', false, -0.041);
   type(
     story.hero.line,
     x,

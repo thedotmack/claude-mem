@@ -53,6 +53,9 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem version')}              Print version
   ${styleText('cyan', 'claude-mem messages status|enable|disable')}   Show or change the "Messages from Claude-Mem" note (on by default)
 
+${styleText('bold', 'Year in Review')} (requires Bun and local Claude-Mem history):
+  ${styleText('cyan', 'npx claude-mem@latest 2026')}         Open your private 2026 recap from any terminal
+
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
   ${styleText('cyan', 'npx claude-mem sync setup')}           Connect your existing Cloud Sync account and import this workspace's last 30 days of prompts
   ${styleText('cyan', 'npx claude-mem start')}                Start worker service
@@ -207,6 +210,13 @@ const HELP_AWARE_COMMANDS = new Set([
 ]);
 
 async function main(): Promise<void> {
+  // A private review runs entirely from this package, even before the worker
+  // is started. Keep it out of installation, account and CLI telemetry paths.
+  if (command === '2026') {
+    const { runYearReview } = await import('./commands/year-review.js');
+    process.exitCode = runYearReview(args.slice(1));
+    return;
+  }
   // Sent alongside the command, not before it, so a slow network never delays
   // the command; awaited after it, and captureCliEvent bounds itself to one
   // 2s timeout. A command that calls process.exit before the post finishes

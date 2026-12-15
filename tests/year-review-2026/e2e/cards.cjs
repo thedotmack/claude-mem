@@ -14,9 +14,13 @@ async function instruments(context) {
     // Openerless links can initialize a fresh window twice in Chromium.
     if (window.drawn instanceof Set) return;
     window.drawn = new Set();
+    window.cardLabels = new Set();
     const { fillText } = CanvasRenderingContext2D.prototype;
     CanvasRenderingContext2D.prototype.fillText = function (...args) {
       window.drawn.add(String(args[0]));
+      // The private film can name tools. Neither the deck nor any rendered
+      // export may use them, including canvases drawn before DOM insertion.
+      if (this.canvas.id !== 'film') window.cardLabels.add(String(args[0]));
       return fillText.apply(this, args);
     };
     window.copies = [];
@@ -32,6 +36,7 @@ async function instruments(context) {
     Object.defineProperty(navigator, 'canShare', { value: (x) => x.files?.length === 1 });
     Object.defineProperty(navigator, 'share', {
       value: async (item) => {
+        if (!navigator.userActivation.isActive) throw Error('Lost the click');
         if (window.shareError) throw new DOMException('Share failed', window.shareError);
         const f = item.files[0];
         const digest = await crypto.subtle.digest('SHA-256', await f.arrayBuffer());
@@ -58,8 +63,24 @@ async function layout(page) {
   assert.deepEqual(errors, { overflow: false, cut: [] });
 }
 
+async function featuredFor(page) {
+  const button = page.locator('[data-action=featured]');
+  assert.equal(await button.innerText(), 'Share my card');
+  const before = await page.evaluate(() => window.shares.length);
+  await button.click();
+  await page.waitForFunction((n) => window.shares.length === n + 1, before);
+  assert.equal(await page.locator('dialog[open]').count(), 0);
+  const png = await page.locator('#deck canvas').first().evaluate((c) => c.toDataURL().split(',')[1]);
+  const sha = hash(Buffer.from(png, 'base64'));
+  assert.deepEqual(await page.evaluate(() => window.shares.at(-1)), {
+    fields: ['files'], name: 'Claude-Mem-2026-identity-portrait.png', type: 'image/png', count: 1, sha,
+  });
+  return sha;
+}
+
 async function exportsFor(page, dest, save = false) {
   const files = {};
+  const featured = await featuredFor(page);
   await page.click('[data-action=export]');
   await page.waitForSelector('#details[data-panel=export]');
   for (const card of ['identity', 'run', 'year']) {
@@ -111,10 +132,81 @@ async function exportsFor(page, dest, save = false) {
   await page.keyboard.press('Escape');
   await page.locator('#details').waitFor({ state: 'hidden' });
   assert.equal(new Set(Object.values(files)).size, 6);
-  const labels = await page.evaluate(() => [...window.drawn].join('\n'));
-  assert.doesNotMatch(labels, forbidden);
-  assert.doesNotMatch(labels, /Cloud Sync|30 days free|trial|account details/i);
+  assert.equal(featured, files['Claude-Mem-2026-identity-portrait.png']);
+  assert.doesNotMatch(await page.evaluate(() => [...window.drawn].join('\n')), forbidden);
+  const labels = await page.evaluate(() => [...window.cardLabels].join('\n'));
+  assert.match(labels, /memories/);
+  assert.doesNotMatch(labels, /Cloud Sync|30 days free|trial|account details|Codex|Grok Build/i);
   return files;
+}
+
+async function shareFallbacks(browser, page, dir, reference, issues) {
+  const name = 'Claude-Mem-2026-identity-portrait.png';
+  const save = async (p) => {
+    const link = p.locator('[data-action=featured]');
+    assert.equal(await link.innerText(), 'Save my card');
+    const [download] = await Promise.all([p.waitForEvent('download'), link.click()]);
+    assert.equal(download.suggestedFilename(), name);
+    assert.equal(hash(readFileSync(await download.path())), reference[name]);
+    await download.delete();
+  };
+  await page.goto(file(dir, 'free'));
+  const downloads = [];
+  page.on('download', (d) => downloads.push(d));
+  await page.evaluate(() => (window.shareError = 'AbortError'));
+  await page.click('[data-action=featured]');
+  assert.equal(await page.locator('#share-note').innerText(), '');
+  assert.equal(await page.locator('[data-action=featured]').innerText(), 'Share my card');
+  await page.evaluate(() => (window.shareError = 'NotAllowedError'));
+  await page.click('[data-action=featured]');
+  assert.match(await page.locator('#share-note').innerText(), /Sharing is unavailable/);
+  assert.equal(downloads.length, 0);
+  await save(page);
+  assert.equal(downloads.length, 1);
+  await page.reload();
+  await page.click('#info');
+  await page.click('#temp');
+  await page.keyboard.press('Escape');
+  assert.notEqual(await featuredFor(page), reference[name], 'rebuild the PNG after a scope change');
+
+  const fallback = await browser.newContext({ offline: true, reducedMotion: 'reduce', acceptDownloads: true });
+  fallback.setDefaultTimeout(8000);
+  await fallback.route(/^https?:/, (route) => {
+    issues.push(route.request().url());
+    return route.abort();
+  });
+  for (const mode of ['copy', 'save']) {
+    const p = await fallback.newPage();
+    p.on('pageerror', (err) => issues.push(err.message));
+    await p.addInitScript((mode) => {
+      Object.defineProperty(navigator, 'canShare', { value: () => { throw Error('File sharing unavailable'); } });
+      Object.defineProperty(navigator, 'share', { value: () => { throw Error('Unexpected share'); } });
+      Object.defineProperty(navigator, 'clipboard', { value: mode === 'save' ? undefined : {
+        async write(items) {
+          if (window.denyCopy) throw Error('Clipboard unavailable');
+          const png = await items[0].getType('image/png');
+          const bytes = await crypto.subtle.digest('SHA-256', await png.arrayBuffer());
+          window.copied = { count: items.length, types: items[0].types,
+            sha: [...new Uint8Array(bytes)].map((x) => x.toString(16).padStart(2, '0')).join('') };
+        },
+      } });
+    }, mode);
+    await p.goto(file(dir, 'titles'));
+    if (mode === 'copy') {
+      assert.equal(await p.locator('[data-action=featured]').innerText(), 'Copy my card');
+      await p.click('[data-action=featured]');
+      await p.waitForFunction(() => !!window.copied);
+      assert.deepEqual(await p.evaluate(() => window.copied), { count: 1, types: ['image/png'], sha: reference[name] });
+      assert.match(await p.locator('#share-note').innerText(), /Card copied/);
+      await p.evaluate(() => (window.denyCopy = true));
+      await p.click('[data-action=featured]');
+      assert.match(await p.locator('#share-note').innerText(), /Copying is unavailable/);
+    }
+    await save(p);
+    await p.close();
+  }
+  await fallback.close();
+  console.log('PASS one-click PNG, cancel, permission denial, changed filters, clipboard and download fallback');
 }
 
 // Compare the same points in the two films. The ordinary playback test below
@@ -153,6 +245,8 @@ async function filmLabels(context, dir) {
       return text;
     });
     assert(labels[0] && labels.slice(1).some(Boolean));
+    assert.match(labels[0], /Codex · 144 of 240 sessions/);
+    assert(labels.slice(1).some((frame) => frame.includes('Codex · 144 of 240 sessions')));
     assert.doesNotMatch(labels.join('\n'), forbidden);
     return labels;
   };
@@ -194,16 +288,20 @@ async function run(dir) {
       const text = await page.locator('#stage').innerText();
       assert.doesNotMatch(text, forbidden);
       if (name === 'replica') {
-        assert.equal(await page.locator('[data-action=cloud],[data-action=export]').count(), 0);
+        assert.equal(await page.locator('[data-action=cloud],[data-action=export],[data-action=featured]').count(), 0);
         await page.screenshot({ path: join(screens, 'received-only.png'), fullPage: true });
         continue;
       }
       if (name === 'titles' || name === 'free') {
-        const offer = await page.locator('.carry').innerText();
-        assert.match(await page.locator('.carry .example').innerText(), /Laptop[\s\S]*Desktop/i);
-        assert.match(offer, /on your other computer/i);
-        assert.doesNotMatch(offer, /phone|browser/i);
+        assert.match(text, /Try Cloud Sync free for 30 days/);
+        assert.match(text, /Already on a trial/);
         await page.click('#info');
+        await page.locator('#tool-mix summary').click();
+        assert.deepEqual(await page.locator('#tool-mix .pair').allTextContents(), [
+          'Codex144 sessions · 144 memories',
+          'Grok Build96 sessions · 96 memories',
+        ]);
+        await page.locator('#tool-mix summary').click();
         await page.locator('summary').filter({ hasText: 'First and last memories' }).click();
         const detail = await page.locator('#moments').innerText();
         if (name === 'titles') {
@@ -216,54 +314,61 @@ async function run(dir) {
         await page.locator('#details').waitFor({ state: 'hidden' });
         assert.doesNotMatch(await page.locator('body').innerText(), forbidden);
       }
-      if (name !== 'connected') {
-        const link = page.locator('[data-action=cloud][data-cloud=handoff]');
-        assert.equal(
-          await link.getAttribute('href'),
-          'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026',
-        );
-        assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
-        assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
-      }
+      assert.doesNotMatch(text, /another computer|Trial in Review|phone|Laptop.*Desktop/i);
+      assert.match(text, /144 of 240 sessions came from Codex\./);
+      if (['free', 'titles', 'trial'].includes(name)) assert.match(text, /Codex and Grok Build/);
+      else assert.equal(await page.locator('.sync-context').count(), 0);
+      assert.equal(await page.locator('.carry a').count(), 1);
+      if (name === 'connected') assert.match(text, /This computer has synced a memory/);
+      if (name === 'trial') assert.match(text, /Connect this computer/);
+      if (name === 'trial' || name === 'connected' || name === 'waiting')
+        assert.doesNotMatch(text, /Try Cloud Sync|free for 30 days/);
+      const link = page.locator('[data-action=cloud][data-cloud=handoff]');
+      assert.equal(
+        await link.getAttribute('href'),
+        'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026',
+      );
+      assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer');
+      assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
       const files = await exportsFor(page, screens, !reference);
       reference ??= files;
       assert.deepEqual(files, reference);
       for (const [width, height] of [
         [1440, 900],
+        [1280, 720],
         [390, 844],
         [320, 568],
         [844, 390],
       ]) {
         await page.setViewportSize({ width, height });
-        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.evaluate(() => {
+          document.getElementById('scene').focus({ preventScroll: true });
+          window.scrollTo(0, 0);
+        });
         await layout(page);
         if (width === 1440 || width === 390)
           await page.screenshot({ path: join(screens, name + '-' + width + '.png'), fullPage: true });
         await page.click('[data-action=export]');
         await layout(page);
         await page.keyboard.press('Escape');
-        if (name === 'connected') {
-          await page.click('[data-action=cloud]');
-          await layout(page);
-          assert.equal(await page.locator('[data-cloud=connect]').getAttribute('href'), 'https://cmem.ai/account');
-          await page.evaluate(() => (window.denyCopy = true));
-          await page.click('[data-cloud=copy]');
-          assert.match(await page.locator('#copy-status').innerText(), /manual/i);
-          await page.evaluate(() => (window.denyCopy = false));
-          await page.click('[data-cloud=copy]');
-          assert.equal(await page.evaluate(() => window.copies.at(-1)), 'npx claude-mem install');
-          await page.click('[data-cloud=back]');
+        if (width >= 1024) {
+          for (const action of ['featured', 'cloud']) {
+            const bounds = await page.locator('[data-action=' + action + ']').boundingBox();
+            assert(bounds.y > 0 && bounds.y + bounds.height <= height);
+          }
         }
       }
       await page.setViewportSize({ width: 1440, height: 900 });
       if (name === 'free') {
         await page.click('[data-cloud=decline]');
+        assert.equal(await page.evaluate(() => document.activeElement?.dataset?.action), 'featured');
         assert.equal(await page.locator('[data-action=cloud]').count(), 0);
         assert.deepEqual(await exportsFor(page, screens), reference);
       }
       console.log('PASS', name, '• identical six PNGs, responsive actions, no private text');
     }
     writeFileSync(join(dir, 'card-hashes.json'), JSON.stringify(reference, null, 2) + '\n', { mode: 0o600 });
+    await shareFallbacks(browser, page, dir, reference, issues);
     await filmLabels(context, dir);
     console.log('PASS saved titles visible in private details only, identical film labels and six exports');
     await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -292,7 +397,7 @@ async function run(dir) {
   }
 }
 
-module.exports = { exportsFor, instruments, layout, file };
+module.exports = { exportsFor, instruments, featuredFor, layout, file };
 if (require.main === module)
   run(resolve(process.argv[2])).catch((error) => {
     console.error(error);

@@ -80,11 +80,11 @@ function glint(g, x, y, w, a = 1) {
   g.fill();
   g.restore();
 }
-function makeFilm(s, logo, word) {
+function makeFilm(s, logo, word, toolLine = '') {
   const art = foil(s, logo);
   const card = (type, vertical = false) => layoutCard(s, type, art, logo, word, vertical);
   const cards = ['identity', 'run', 'year'].map((type) => card(type));
-  const [firstWord, secondWord] = s.hero.label.split(' ');
+  const [firstLine, secondLine] = titleLines(s.hero.label);
   const gems = [crystal(256), crystal(256, 1), crystal(256, 2), crystal(256, 3)],
     pearl = crystal(920);
   let running = 0;
@@ -350,7 +350,7 @@ function makeFilm(s, logo, word) {
       text(n === '1' ? 'memory' : 'memories', w / 2, y + (P ? 183 : 193) - slide * h * 0.22, P ? 105 : 96, 710, night);
       alpha(after, () =>
         text(
-          s.sessions === 1 ? 'in one session' : 'across ' + nfmt(s.sessions) + ' sessions',
+          toolLine || (s.sessions === 1 ? 'in one session' : 'across ' + nfmt(s.sessions) + ' sessions'),
           w / 2,
           y + (P ? 272 : 273) + 32 * (1 - after) - slide * h * 0.22,
           P ? 60 : 52,
@@ -400,6 +400,11 @@ function makeFilm(s, logo, word) {
           const sz = P ? 113 : 117;
           text(s.hero.lines[0], tx, yp + sz * 0.64 + 55 * (1 - pull), sz, 780, peach, align, mx);
           text(s.hero.lines[1], tx, yp + sz * 1.62 + 55 * (1 - pull), sz, 780, snow, align, mx);
+          if (s.hero.weekend) {
+            const { weekdays, weekends, from, to } = s.hero.weekend;
+            text(nfmt(weekdays) + ' vs. ' + nfmt(weekends) + ' memories', tx, yp + sz * 2.25, 45, 570, snow, align, mx);
+            mono(spanDates(from, to).toUpperCase(), tx, yp + sz * 2.73, 30, icy, align);
+          }
           const ap = fly(6.75, 7.3, t);
           alpha(ap, () => {
             text(
@@ -452,10 +457,10 @@ function makeFilm(s, logo, word) {
           yt = P ? 0.194 * h : 0.459 * h;
         const slide = (1 - fly(9.89, 10.65, t)) * 79 - end * 160;
         mono(s.hasStyle ? 'YOUR 2026 TYPE' : 'YOUR 2026 CARD', tx, yt - sz * 0.6 + slide, P ? 33 : 31, icy, align);
-        text(firstWord, tx, yt + sz * 0.44 + slide, sz, 785, snow, align, w * 0.8);
+        text(firstLine, tx, yt + sz * 0.44 + slide, sz, 785, snow, align, P ? w * 0.9 : w * 0.459);
         const grad = palette(g, P ? 0.21 * w : tx, yt, P ? 0.58 * w : 0.38 * w, sz * 1.6);
         text(
-          secondWord + '.',
+          secondLine + '.',
           tx,
           yt + sz * 1.405 + slide + 37 * (1 - fly(9.98, 10.74, t)),
           sz,

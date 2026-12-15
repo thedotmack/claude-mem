@@ -230,6 +230,23 @@ def exercise(archive, root, server, evidence, transfer=None):
         return model["views"]
 
     base = review("free", "offer")
+    # The same packaged renderer works outside any editor. Exercise the
+    # published bin path from an unrelated directory, without a worker.
+    binary = package / json.loads((package / "package.json").read_text())["bin"]["claude-mem"]
+    terminal = data / "year-in-review/Claude-Mem-2026.html"
+    db = data / "claude-mem.db"
+    before_cli = sha(db)
+    terminal.unlink()
+    assert "--no-open" in run("node", str(binary), "2026", "--help")
+    invalid = subprocess.run([*prefix, programs["node"], str(binary), "2026", "--upload", "--with-titles"],
+                             cwd=work, env=env, capture_output=True, timeout=10)
+    assert invalid.returncode == 2 and not terminal.exists()
+    result = run("node", str(binary), "2026", "--no-open")
+    assert terminal.as_uri() in result and sha(db) == before_cli
+    model = json.loads(base64.b64decode(re.search('octet-stream">([^<]+)<', terminal.read_text())[1]))
+    assert model["views"] == base and not model["titles"] and model["cloud"] == "offer"
+    assert not any(token in result + json.dumps(model) for token in SENTINELS)
+    print("PASS packaged 2026 command • same private recap, strict arguments, no worker", flush=True)
     assert review("titles", "offer", titles=True) == base
     cfg = data / "settings.json"
     local = json.loads(cfg.read_text())
