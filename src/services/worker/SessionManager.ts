@@ -18,6 +18,7 @@ import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { drainLiveObserverWork, type LiveObserverDrainResult } from './live-observer-drain.js';
+import type { RememberedMode, RememberedModeEntries } from './session/remembered-modes-file.js';
 import {
   OBSERVER_INPUT_LOSS_KINDS,
   totalLiveObserverLoss,
@@ -70,7 +71,9 @@ export class SessionManager {
    * a session evicted and created again, or Cursor's observer created lazily
    * after its first prompt, starts in it. Oldest dropped past the cap.
    */
-  private readonly rememberedModes = new Map<number, { modeId: string; source: SessionModeSource }>();
+  private readonly rememberedModes = new Map<number, RememberedMode>();
+  /** Saves rememberedModes after each change, so a worker restart keeps them. */
+  private persistRememberedModes: ((entries: RememberedModeEntries) => void) | null = null;
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
   private conversationObserver: ConversationObserverCall | null = null;
@@ -112,6 +115,31 @@ export class SessionManager {
     private readonly transportResumeClock: TransportResumeClock = defaultTransportResumeClock,
   ) {
     this.dbManager = dbManager;
+  }
+
+  /**
+   * Start from the modes a previous worker remembered and save every change.
+   * Production wires the data directory's file in worker-service.ts; tests
+   * that never call this stay in memory only.
+   */
+  setRememberedModesPersistence(initial: RememberedModeEntries, persist: (entries: RememberedModeEntries) => void): void {
+    for (const [sessionDbId, mode] of initial) {
+      this.rememberedModes.delete(sessionDbId);
+      this.rememberedModes.set(sessionDbId, { modeId: mode.modeId, source: mode.source });
+    }
+    while (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
+      const oldest = this.rememberedModes.keys().next().value;
+      if (oldest === undefined) break;
+      this.rememberedModes.delete(oldest);
+    }
+    for (const [sessionDbId, mode] of this.rememberedModes) {
+      const session = this.sessions.get(sessionDbId);
+      if (session && !session.modeSource) {
+        session.modeOverride = mode.modeId;
+        session.modeSource = mode.source;
+      }
+    }
+    this.persistRememberedModes = persist;
   }
 
   setOnPendingMutate(cb: () => void): void {
@@ -411,16 +439,33 @@ export class SessionManager {
   }
 
   private rememberMode(sessionDbId: number, modeId: string | undefined, source: SessionModeSource): void {
+    const before = this.rememberedModes.get(sessionDbId);
     if (!modeId) {
       // A removed project file clears only the project's choice.
-      if (this.rememberedModes.get(sessionDbId)?.source === source) this.rememberedModes.delete(sessionDbId);
+      if (before?.source !== source) return;
+      this.rememberedModes.delete(sessionDbId);
+      this.saveRememberedModes();
       return;
     }
+    const unchanged = before?.modeId === modeId && before.source === source;
     this.rememberedModes.delete(sessionDbId);
     this.rememberedModes.set(sessionDbId, { modeId, source });
+    // Re-setting an unchanged mode keeps the session last in line for removal;
+    // the order reaches the file with the next real change.
+    if (unchanged) return;
     if (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
       const oldest = this.rememberedModes.keys().next().value;
       if (oldest !== undefined) this.rememberedModes.delete(oldest);
+    }
+    this.saveRememberedModes();
+  }
+
+  private saveRememberedModes(): void {
+    if (!this.persistRememberedModes) return;
+    try {
+      this.persistRememberedModes([...this.rememberedModes]);
+    } catch (error) {
+      logger.warn('SESSION', 'Could not save session modes; they last until the worker restarts', {}, error as Error);
     }
   }
 
