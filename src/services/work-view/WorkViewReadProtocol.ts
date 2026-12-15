@@ -39,6 +39,7 @@ export interface WorkViewReadRequest {
   maxActivityAgeMs: number;
   localDeviceId: string;
   kind?: 'view' | 'rules';
+  reconcileWorkState?: boolean;
 }
 export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean } | { kind: 'invalidate-ledger' };
 

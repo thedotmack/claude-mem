@@ -93,6 +93,7 @@ export class WorkStateSource {
     this.signature = null;
     this.workStateRevision = null;
     this.workStateDataVersion = null;
+    this.workStateVerifiedDataVersion = null;
     this.sharedState = null;
     this.source = {
       kind: 'claude-mem-work-state', mode: 'read-only-sqlite', connected: false,
@@ -119,7 +120,7 @@ export class WorkStateSource {
     return this.database;
   }
 
-  read({ maxActivityAgeMs = 0 } = {}) {
+  read({ maxActivityAgeMs = 0, reconcileWorkState = false } = {}) {
     this.source.lastCheckedAt = new Date().toISOString();
     try {
       const database = this.openDatabase();
@@ -134,13 +135,18 @@ export class WorkStateSource {
         this.workStateDataVersion = dataVersion;
       }
       const signature = `${revision}:${this.localDeviceId}`;
+      // Explicit bootstrap/catch-up reads must detect edits that keep row
+      // counts, IDs and sync revisions unchanged. The version checked when
+      // computing the aggregate is not proof that the rows were reduced.
+      // Reconcile once per changed SQLite version, never on an idle timer.
+      const reconcile = reconcileWorkState && dataVersion !== this.workStateVerifiedDataVersion;
       const previousTitles = this.titleCacheSignature;
       const previousLedger = this.ledgerSignature;
       const previousLabels = this.labelsSignature;
       this.readTitleCache();
       this.readLedger();
       this.readWorkStateLabels();
-      if (!this.sharedState || signature !== this.signature) this.sharedState = readSharedRecords(database, { deviceId: this.localDeviceId, validateValue: isSharedProjectionValue, reviewStack: 'exclude' });
+      if (!this.sharedState || signature !== this.signature || reconcile) this.sharedState = readSharedRecords(database, { deviceId: this.localDeviceId, validateValue: isSharedProjectionValue, reviewStack: 'exclude' });
       const now = Date.now();
       // Only background polling opts into this window. Direct reads (including
       // review writes) must still notice evidence edits that retain row IDs.
@@ -152,20 +158,21 @@ export class WorkStateSource {
       const activity = reuseActivity ? this.activitySignature
         : `${activitySignature(database)}|titles:${this.titleCacheSignature}|ledger:${this.ledgerSignature}|labels:${this.labelsSignature}`;
       const filesChanged = !reuseActivity && productFilesChanged(this.productFiles);
-      if (signature !== this.signature || activity !== this.activitySignature || filesChanged || !this.source.connected) {
+      if (signature !== this.signature || activity !== this.activitySignature || filesChanged || !this.source.connected || reconcile) {
         database.exec('BEGIN');
         try {
           // Resolve shared evidence only when rebuilding. A cached poll needs
           // no per-object lookup; each fresh build resolves again so a prompt
           // or work-state row arriving after its shared reference is visible.
           const sharedLedger = applySharedProjection(database, this.sharedState, { ledger: this.ledger, deviceId: this.localDeviceId }).ledger;
-          if (signature !== this.signature || !this.source.connected) {
+          if (signature !== this.signature || !this.source.connected || reconcile) {
             const entries = readWorkStateRows(database);
             const currentProjectScope = resolveReadScope(database, [this.parentProject, this.currentProject]);
             const requested = new Set([this.parentProject, this.currentProject].map(normalizedKey));
             // Match worker's scope_project only for directly requested legacy keys.
             const scopedEntries = entries.map((entry) => requested.has(normalizedKey(entry.project)) ? { ...entry, scope_project: this.currentProject } : entry);
             this.cachedState = reduceWorkState(scopedEntries, { currentProject: this.currentProject, currentProjectScope, localDeviceId: this.localDeviceId });
+            this.workStateVerifiedDataVersion = dataVersion;
           }
           this.agentRevision++;
           const records = readAgentRecords(database, { workState: this.cachedState, ledger: sharedLedger });
@@ -378,5 +385,6 @@ export class WorkStateSource {
     this.databaseIdentity = null;
     this.workStateRevision = null;
     this.workStateDataVersion = null;
+    this.workStateVerifiedDataVersion = null;
   }
 }

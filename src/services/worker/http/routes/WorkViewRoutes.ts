@@ -598,7 +598,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private reviews: LocalReviewStore;
   private clients = new Set<Response>();
   private overviewClients = new Set<Response>();
-  private pendingBootstrap: { fence: string; promise: Promise<WorkViewSnapshot> } | null = null;
+  private pendingBootstrap: { fence: string; catchUp: boolean; promise: Promise<WorkViewSnapshot> } | null = null;
+  private hasOpenedEventStream = false;
   private ownerReadFence = 0;
   private ownerEditActive = false;
   private overviewSignature = '';
@@ -1391,14 +1392,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Only simultaneous read-only bootstrap callers share this work. Owner edits
    * and every committed context change fence it off; write responses always use
    * their own fresh ordered read. No completed snapshot is cached here. */
-  readWorkSnapshot(): Promise<WorkViewSnapshot> {
+  readWorkSnapshot(catchUp = false): Promise<WorkViewSnapshot> {
     // File-writing agents and the copy worker can finish outside an HTTP edit.
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
       this.ledgerDir ? ledgerSignature(this.ledgerDir) : null, this.humanCopy?.revision ?? 0]);
-    if (this.pendingBootstrap?.fence === fence) return this.pendingBootstrap.promise;
+    // A first group of tabs can share its initial HTTP bootstrap. A later
+    // reconnect must not inherit a normal bootstrap that started before it.
+    if (this.pendingBootstrap?.fence === fence && (!catchUp || this.pendingBootstrap.catchUp || !this.hasOpenedEventStream)) return this.pendingBootstrap.promise;
     const promise = this.snapshot(0, 'overview');
-    this.pendingBootstrap = { fence, promise };
+    this.pendingBootstrap = { fence, catchUp, promise };
     void promise.finally(() => {
       if (this.pendingBootstrap?.promise === promise) this.pendingBootstrap = null;
     }).catch(() => undefined);
@@ -2184,7 +2187,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     socket?.on('close', cleanup);
     res.on('error', () => { cleanup(); res.destroy(); });
     let initial: WorkViewSnapshot;
-    try { initial = await (overview ? this.readWorkSnapshot() : this.snapshot(0, 'event-initial')); }
+    try {
+      // A new transport is an explicit catch-up boundary. A lost native
+      // notification can leave a same-ID work-state edit outside the cached
+      // aggregate signature, even on a normal fresh read. Reconcile before
+      // sending the initial frame; do not wait for a periodic snapshot.
+      initial = await (overview ? this.readWorkSnapshot(true) : this.snapshot(0, 'event-initial'));
+    }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.
       logger.warn('HTTP', 'Could not read work view for a new event stream', { error: error instanceof Error ? error.message : String(error) });
@@ -2194,6 +2203,18 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     if (!this.clients.has(res) || res.destroyed || res.writableEnded) return;
     this.send(res, overview ? 'work-view-overview' : 'work-view', overview ? workViewOverview(initial) : initial);
+    // Other connected tabs may have missed the same change. Publish the
+    // reconciled view to peers, excluding the tab that just received it.
+    // The initial frame already carries source health; never renew it on a
+    // heartbeat just because a new stream opened.
+    if (this.hasOpenedEventStream && this.clients.size > 1) this.publish(initial, res);
+    else {
+      // Seed deduplication from the initial frame so an unchanged reconnect
+      // does not resend the same snapshot to already connected peers.
+      this.signature = this.publicationSignature(initial);
+      this.overviewSignature = `${this.signature}:${Math.floor(Date.now() / 60_000)}`;
+    }
+    this.hasOpenedEventStream = true;
     const scan: SetupScanState | undefined = this.setupScan?.state();
     if (scan && scan.phase !== 'idle') this.send(res, 'setup-scan', scan);
     // A reconnecting setup page may have missed checkout being paid or an import finishing: send where setup stands.
@@ -2238,17 +2259,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
     catch { this.clients.delete(res); this.overviewClients.delete(res); res.destroy(); }
   }
 
-  private publish(snapshot?: WorkViewSnapshot): void {
+  private publicationSignature(snapshot: WorkViewSnapshot): string {
+    return JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
+  }
+
+  private publish(snapshot?: WorkViewSnapshot, exclude?: Response): void {
     // With no event stream open there is no one to send to: skip the rebuild. A stream that opens later
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
-    this.pendingHeartbeatSource = { source: snapshot.source, at: Date.now() };
+    if (!exclude) this.pendingHeartbeatSource = { source: snapshot.source, at: Date.now() };
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
-    const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
+    const signature = this.publicationSignature(snapshot);
     if (signature !== this.signature) {
       this.signature = signature;
-      for (const client of this.clients) if (!this.overviewClients.has(client)) this.send(client, 'work-view', snapshot);
+      for (const client of this.clients) if (client !== exclude && !this.overviewClients.has(client)) this.send(client, 'work-view', snapshot);
     }
     // Mapped time labels age once a minute even while the underlying activity
     // snapshot is cached; this does not renew its source data freshness.
@@ -2261,7 +2286,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.overviewClients.size && overviewSignature !== this.overviewSignature) {
       this.overviewSignature = overviewSignature;
       const overview = workViewOverview(snapshot);
-      for (const client of this.overviewClients) this.send(client, 'work-view-overview', overview);
+      for (const client of this.overviewClients) if (client !== exclude) this.send(client, 'work-view-overview', overview);
     }
   }
 

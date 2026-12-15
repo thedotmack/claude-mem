@@ -113,7 +113,10 @@ export class WorkViewReadWorkerClient {
       this.pending.set(id, pending);
       this.maxPendingCount = Math.max(this.maxPendingCount, this.pending.size);
       worker.ref();
-      try { worker.postMessage({ id, maxActivityAgeMs, localDeviceId, kind } satisfies WorkViewReadRequest); }
+      try {
+        const reconcileWorkState = safePurpose === 'event-initial' || safePurpose === 'overview';
+        worker.postMessage({ id, maxActivityAgeMs, localDeviceId, kind, ...(reconcileWorkState ? { reconcileWorkState } : {}) } satisfies WorkViewReadRequest);
+      }
       catch (error) {
         clearTimeout(pending.timer);
         this.recordRead(this.pending.get(id)!, false);

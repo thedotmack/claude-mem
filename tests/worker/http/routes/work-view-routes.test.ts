@@ -1119,6 +1119,54 @@ describe('local work view', () => {
     } finally { clearTimeout(timeout); controller.abort(); }
   }, 6000);
 
+  it('catches up both viewers when one reconnects after a missed native same-row commit', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const open = async () => {
+      const controller = new AbortController(); controllers.push(controller);
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        const timeout = setTimeout(() => controller.abort(), 2500);
+        try {
+          for (;;) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+            } else {
+              const part = await reader.read(); if (part.done) throw new Error('stream ended before reconnect catch-up');
+              buffer += decoder.decode(part.value, { stream: true });
+            }
+          }
+        } finally { clearTimeout(timeout); }
+      };
+      return { controller, nextView };
+    };
+    const persistent = await open();
+    const initial = await persistent.nextView();
+    const second = await open();
+    await second.nextView();
+    second.controller.abort();
+    try {
+      const outcome = 'Same row corrected while native notifications were lost.';
+      source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+        human_request: 'Build a local work viewer', request_complete: true, outcome,
+      }));
+      const reconnect = await open();
+      try {
+        const fresh = await reconnect.nextView();
+        expect(fresh.humanRequests[0].items[0].outcome?.text).toBe(outcome);
+        expect(fresh.humanRequests[0].contentFingerprint).not.toBe(initial.humanRequests[0].contentFingerprint);
+        let updated = await persistent.nextView();
+        while (updated.humanRequests[0].items[0].outcome?.text !== outcome) updated = await persistent.nextView();
+        expect(updated.humanRequests[0].contentFingerprint).toBe(fresh.humanRequests[0].contentFingerprint);
+      } finally { reconnect.controller.abort(); }
+    } finally { persistent.controller.abort(); }
+  }, 8000);
+
   it('pushes two raw external WAL commits to a connected viewer with sharing disabled', async () => {
     await stop();
     await start(null, null, 60_000, false);
