@@ -768,6 +768,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
         name => isSharedLedgerInputFile(name) || name === WORK_STATE_LABELS_FILE);
       this.focusShareLedgerWatch.refresh();
     }
+    // Standalone writers announce committed source changes by replacing a
+    // database-scoped marker. Subscribe even without public sharing so local
+    // SSE consumers receive those writes without a recurring snapshot read.
+    if (this.databasePath !== ':memory:') {
+      const marker = resolve(externalWorkCommitSignalPath(this.databasePath));
+      const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+      const name = normalize(basename(marker));
+      const watcher = new SharedLedgerFileWatch(dirname(marker), () => {
+        this.sourceReader.invalidateActivity(true);
+        this.focusSharePublisher?.wake();
+        this.publish();
+      }, file => normalize(file) === name, false, [name]);
+      this.focusShareInputWatches.push(watcher);
+      watcher.refresh();
+    }
     if (this.focusSharePublisher && options.backgroundFocusShares !== false) {
       // Hooks cover commits in this process; other local writers and settings edits
       // may not call them. Subscribe to native file changes, excluding SQLite SHM
@@ -777,7 +792,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       // A device-local human review also changes the published status. Older
       // writers may update the separate sidecar without emitting a context event.
       const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal', externalWorkCommitSignalPath(reviewPath)];
-      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', externalWorkCommitSignalPath(this.databasePath), ...reviewFiles]) {
+      for (const path of [this.settingsPath, this.databasePath, this.databasePath + '-wal', ...reviewFiles]) {
         const absolute = resolve(path);
         const directory = dirname(absolute);
         const names = namesByDirectory.get(directory) ?? new Set<string>();

@@ -10,6 +10,7 @@ import { isReportedReadyForCheck, WorkViewRoutes } from '../../../../src/service
 import { contentFingerprint } from '../../../../src/services/work-view/review-store.js';
 import { reduceWorkState } from '../../../../src/services/work-view/data-source.mjs';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
+import { signalExternalWorkCommit } from '../../../../src/services/work-view/external-commit-signal.js';
 import { boundedDurationMs } from '../../../../src/services/work-view/WorkViewReadProtocol.js';
 
 let directory: string;
@@ -1039,6 +1040,41 @@ describe('local work view', () => {
       let updated = (await nextView()).humanRequests[0];
       while (updated.items[0].judgedStatus !== 'needs-review') updated = (await nextView()).humanRequests[0];
       expect(updated.items[0].judgedStatus).toBe('needs-review');
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('pushes two explicit external commit signals to a connected viewer with sharing disabled', async () => {
+    await stop();
+    await start(null, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3500);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before committed update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      let previous = await nextView();
+      for (const outcome of ['First external result.', 'Second external result.']) {
+        source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+          task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+          human_request: 'Build a local work viewer', request_complete: true, outcome,
+        }));
+        signalExternalWorkCommit(source);
+        let updated = await nextView();
+        while (updated.humanRequests[0].contentFingerprint === previous.humanRequests[0].contentFingerprint) updated = await nextView();
+        expect(JSON.stringify(updated.humanRequests[0])).toContain(outcome);
+        previous = updated;
+      }
     } finally { clearTimeout(timeout); controller.abort(); }
   }, 6000);
 
