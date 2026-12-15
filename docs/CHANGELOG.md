@@ -4,7 +4,44 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [17.10.0] - 2026-12-15
+
+## Search your GBrain with mem-search
+
+- **New `gbrain` mode and `claude-mem gbrain import`** (#7273). The command reads the pages in your [GBrain](https://github.com/garrytan/gbrain) brain and sends each new or changed page to the local worker as one observation. The observer reads them in the new `gbrain` mode, which records people, companies, projects, meetings, decisions, ideas and facts and cites each page's slug. The notes land in a `gbrain` project, so mem-search finds them next to your coding memory.
+  - **Preview first:** without `--apply` it only counts new, changed and unchanged pages and sends nothing. `--apply` sends at most 50 pages unless you pass `--limit N` or `--all`, because each page is one observer call.
+  - **Only what changed:** a state file per destination project remembers each page's revision, so a rerun sends only new or changed pages. Overlapping runs keep each other's progress.
+  - **No loop with GBrain export:** pages that claude-mem's own export wrote to GBrain are never read back.
+  - **Filters:** `--project`, `--type` and `--slug-prefix`. Pages are sent in sessions of 20 with no summary calls, and the import waits while the worker's queue is busy.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, money troubles or home address.
+- **Known limit:** if your AI provider is out of quota or signed out while an import runs, the worker can drop pages it already accepted, and the import still counts them as done. Delete that project's state file under `~/.claude-mem/gbrain-import/` to send them again.
+
+## [17.9.0] - 2026-12-15
+
+## Group chats get their own mode
+
+- **iMessage group chats are recorded in a new `group-chat` mode** (#7248). The iMessage observer used to take notes on a group chat in the coding mode, looking for bug fixes and features. It now records what matters in a conversation: decisions, commitments, requests, plans, ideas, updates and shared links.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, relationships, money troubles, where someone lives, or anything said in confidence.
+  - **A project mode still wins:** a mode set in the project's `.claude-mem.json` is used instead.
+  - **Startup context and a restarted observer keep the chat notes,** so iMessage sessions see their own decisions and commitments.
+- **Context filters only narrow the modes they are written for** (#7248). A type or concept filter written for coding notes, such as `bugfix,decision,discovery`, no longer hides group-chat notes when both kinds are shown together.
+- **A failed session-mode save is tried again** (#7260). If the worker couldn't save which sessions run in a project or GStack mode, the next mode set saves it again instead of waiting for the next real change.
+
+## [17.8.0] - 2026-12-15
+
+## A mode for each project, and GStack mode
+
+- **Each project can record in its own mode** (#7247, brings back #1468 and closes #2037). Put a `.claude-mem.json` file in a repo, such as `{"mode": "code--chill"}`, and sessions in that repo are observed in that mode. Two projects with different modes can run at the same time.
+  - **Pick one with `/set-mode`:** it lists the installed modes and writes the file for you. `install-mode.mjs --project <dir>` installs a mode for one project only.
+  - **Falls back safely:** a missing or broken file means the project uses your global mode, the same as before.
+  - **Startup context follows the project's mode,** including when the worker runs on another computer.
+- **GStack sessions are recorded as GStack work.** When a session runs the GStack preamble, claude-mem switches that session to the new `code--gstack` mode, which keeps code notes and adds GStack's strategy notes. It never overrides a mode the project picked.
+  - **New bundled modes:** `code--gstack`, `gstack` and `gstack--chill`.
+- **A worker restart keeps each session's mode** (#7258). The worker saves which sessions run in a project mode or GStack mode, so a session keeps its mode after a restart.
+- **New endpoint:** `GET /api/modes` lists the installed modes and where each came from.
+- **Known limits:** the viewer's mode chips and the status line still show the global mode.
+
+## [17.7.0] - 2026-12-15
 
 ## Memory that follows your git branch
 
