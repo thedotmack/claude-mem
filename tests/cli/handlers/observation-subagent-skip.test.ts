@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, spyOn, mock } fr
 // Capture real exports before mock.module mutates the live namespace, then
 // re-register the snapshots in afterAll so these mocks do not leak into later
 // test files (bun's mock.module is process-global; mock.restore() does NOT undo it).
+import * as gitHead from '../../../src/utils/git-head.js';
 import * as realHookSettings from '../../../src/shared/hook-settings.js';
 import * as realWorkerUtils from '../../../src/shared/worker-utils.js';
 import * as realRuntimeSelector from '../../../src/services/hooks/runtime-selector.js';
@@ -152,6 +153,18 @@ describe('observationHandler — subagent observation filtering (#2736)', () => 
       agentId: 'codex-agent-1',
       agentType: 'explorer',
     });
+  });
+
+  it('keeps a remote Codex observation without probing the local checkout', async () => {
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+    const probe = spyOn(gitHead, 'gitHeadFields');
+    try {
+      await observationHandler.execute({ ...codexInput(), toolTargetIsRemote: true });
+      expect(probe).not.toHaveBeenCalled();
+      expect(await spooled()).toHaveLength(1);
+    } finally {
+      probe.mockRestore();
+    }
   });
 
   it('honors subagent filtering for native Codex hook payloads', async () => {

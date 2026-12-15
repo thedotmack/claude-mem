@@ -131,6 +131,7 @@ describe('Windows #2695 - codex spawn resolves the .cmd shim without a shell', (
 
 describe('macOS Codex Desktop bundle resolution', () => {
   const chatGptBundledCodex = '/Applications/ChatGPT.app/Contents/Resources/codex';
+  const nestedBundledCodex = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
   const legacyBundledCodex = '/Applications/Codex.app/Contents/Resources/codex';
 
   it('rejects bundle files that are not executable', () => {
@@ -151,6 +152,10 @@ describe('macOS Codex Desktop bundle resolution', () => {
     )).toBe(chatGptBundledCodex);
   });
 
+  it('probes the nested ChatGPT Desktop binary', () => {
+    expect(lookupCodexOnMacOS(() => false, path => path === nestedBundledCodex)).toBe(nestedBundledCodex);
+  });
+
   it('falls back to the legacy bundle when the ChatGPT bundled CLI probe fails', () => {
     const probed: string[] = [];
     expect(lookupCodexOnMacOS(
@@ -160,7 +165,7 @@ describe('macOS Codex Desktop bundle resolution', () => {
         return candidate === legacyBundledCodex;
       },
     )).toBe(legacyBundledCodex);
-    expect(probed).toEqual([chatGptBundledCodex, legacyBundledCodex]);
+    expect(probed).toEqual([chatGptBundledCodex, nestedBundledCodex, legacyBundledCodex]);
   });
 
   it('bounds the bundled CLI probe and force-kills a hung candidate', () => {

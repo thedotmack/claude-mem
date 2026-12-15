@@ -89,6 +89,7 @@ const EMPTY_HOOKS = {
   PreCompact: [],
   PostCompact: [],
   SessionStart: [],
+  SessionEnd: [],
   UserPromptSubmit: [],
   SubagentStart: [],
   SubagentStop: [],

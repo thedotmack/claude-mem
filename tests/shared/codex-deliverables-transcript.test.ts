@@ -60,6 +60,30 @@ describe('Codex native Stop deliverables', () => {
     ]);
     expect(scan(batch,'a-different-turn').writes).toEqual([]);
   });
+  it('never attributes an ambiguous completion to a newer prompt or task', () => {
+    const completed = (turn_id?: string, file = 'stale') => row('event_msg', {
+      type: 'task_complete', turn_id, last_agent_message: `[Download](/tmp/${file}.pdf)`,
+    });
+    const old = [turn('old'), user('first'), completed('old')];
+    expect(scan([...old, turn('my-turn'), user('second'), completed('my-turn', 'current'), completed()]).writes)
+      .toMatchObject([{ path: '/tmp/current.pdf' }]);
+    expect(extractTranscriptFileActivityFromJsonl([...old, user('second'), completed()].join('\n')).writes).toEqual([]);
+    expect(scan([turn('old'), row('event_msg', { type: 'turn_aborted', turn_id: 'old' }), turn('my-turn'), user('new'), completed()]).writes).toEqual([]);
+    expect(scan([user('first'), answer('first'), user('second'), completed('old')], 'old').writes).toEqual([]);
+    expect(extractTranscriptFileActivityFromJsonl([user('legacy'), completed(undefined, 'initial')].join('\n')).writes)
+      .toMatchObject([{ path: '/tmp/initial.pdf' }]);
+  });
+
+  it('applies prompt privacy and late turn identity to deliverables as well', () => {
+    const identity = row('turn_context', { turn_id: 'my-turn' });
+    const link = answer('[Report](/workspace/report.pdf)');
+    const privatePrompt = '<private>new</private>';
+    expect(scan([user(privatePrompt), identity, link])).toMatchObject({ privateTurn: true, writes: [] });
+    expect(scan([user('public'), identity, link]).writes).toHaveLength(1);
+    expect(scan([turn('my-turn'), user('public'), row('event_msg', { type: 'user_message', message: privatePrompt }), link]).writes).toEqual([]);
+    expect(scan([turn('my-turn'), user('build'), call('patch'), row('event_msg', { type: 'user_message', message: 'build' }),
+      result('patch', 'Success. Updated the following files:\nA report.pdf')]).writes).toHaveLength(1);
+  });
   it('uses the paired Stop final answer when the native message has not been flushed yet', () => {
     const options = { codexTurnId:'my-turn', codexFinalAnswer:{text:'[Deck](/tmp/new.pdf)', at:99} };
     const current = [turn('my-turn'),user('Make a deck')].join('\n');

@@ -173,7 +173,7 @@ describe('Codex CLI Compatibility (#744)', () => {
       expect(input.toolInput).toBe('cat README.md');
     });
 
-    it('drops PreToolUse allow decisions because Codex only accepts deny', async () => {
+    it('drops standalone PreToolUse allow decisions without an input rewrite', async () => {
       const { codexAdapter } = await import('../src/cli/adapters/codex.js');
       const output = codexAdapter.formatOutput({
         hookSpecificOutput: {

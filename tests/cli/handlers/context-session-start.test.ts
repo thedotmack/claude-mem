@@ -586,6 +586,32 @@ describe('contextHandler SessionStart path', () => {
     });
   });
 
+  it('acknowledges a Codex compaction only after a real timeline, even with a nonempty outage notice', async () => {
+    const { contextHandler } = await import('../../../src/cli/handlers/context.js');
+    const { markTimelinePending, pendingTimeline } = await import('../../../src/shared/codex-compaction-gate.js');
+    const input = { sessionId: 'codex-root', cwd: '/tmp/repo', platform: 'codex', sessionSource: 'compact' } as const;
+    markTimelinePending(input.sessionId, undefined);
+    injectFailure = 'down';
+    try {
+      const result = await contextHandler.execute(input);
+      expect(result.hookSpecificOutput?.additionalContext).toContain('unreachable');
+      expect(pendingTimeline(input.sessionId, undefined)).toBeDefined();
+    } finally {
+      injectFailure = null;
+    }
+    expect((await contextHandler.execute(input)).hookSpecificOutput?.additionalContext).toBe('context from worker');
+    expect(pendingTimeline(input.sessionId, undefined)).toBeUndefined();
+  });
+
+  it('injects once when two compact starts read the same pending generation', async () => {
+    const { contextHandler } = await import('../../../src/cli/handlers/context.js');
+    const { markTimelinePending } = await import('../../../src/shared/codex-compaction-gate.js');
+    const input = { sessionId: 'parallel-codex', cwd: '/tmp/repo', platform: 'codex', sessionSource: 'compact' } as const;
+    markTimelinePending(input.sessionId, undefined);
+    const results = await Promise.all([contextHandler.execute(input), contextHandler.execute(input)]);
+    expect(results.filter(result => result.hookSpecificOutput?.additionalContext === 'context from worker')).toHaveLength(1);
+  });
+
   it('keeps context injection for Codex resume', async () => {
     calls.length = 0;
     const { contextHandler } = await import('../../../src/cli/handlers/context.js');
@@ -728,7 +754,7 @@ describe('contextHandler SessionStart path', () => {
       '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=codex&cwd=%2Ftmp%2Frepo&projectMode=',
       'GET',
       undefined,
-      { workerStartupTimeoutMs: 15_000, timeoutMs: 2_000 },
+      { requireOk: true, workerStartupTimeoutMs: 15_000, timeoutMs: 2_000 },
     ]]);
   });
 
@@ -837,7 +863,7 @@ describe('contextHandler SessionStart path', () => {
       '/api/context/inject?projects=parent-project%2Crepo-project&platformSource=claude&cwd=%2Ftmp%2Frepo&projectMode=',
       'GET',
       undefined,
-      undefined,
+      { requireOk: true },
     ]]);
   });
 

@@ -18,6 +18,7 @@ export function getPlatformAdapter(platform: string): PlatformAdapter {
   switch (platform) {
     case 'claude':
     case 'claude-code': return claudeCodeAdapter;
+    case 'codex-cli':
     case 'codex': return codexAdapter;
     case 'cursor': return cursorAdapter;
     case 'devin': return devinAdapter;

@@ -74,6 +74,19 @@ describe('live observation handoff', () => {
     expect(warn).toHaveBeenCalledWith('HOOK', 'Live observer handoff unavailable; skipped event', { kind: 'observation' });
   });
 
+  it('discards an expired handoff before dispatch and does not send it on later activity', async () => {
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
+    const input = { contentSessionId: 's', platformSource: 'codex', toolName: 'Read' };
+    spoolHookEvent('observation', { ...input, toolUseId: 'expired' }, Date.now() - 1);
+    await settleHookSpoolNudges();
+    expect(post).not.toHaveBeenCalled();
+    expect(new HookSpool().hasEntries()).toBe(false);
+    spoolHookEvent('observation', { ...input, toolUseId: 'current' });
+    await settleHookSpoolNudges();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(post.mock.calls[0][1]?.body)).toolUseId).toBe('current');
+  });
+
   it('uses configured CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS for handoff deadline', async () => {
     const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async () => new Response('{}'));
     spyOn(settings, 'loadFromFileOnce').mockReturnValue({

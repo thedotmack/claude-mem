@@ -9,7 +9,7 @@ describe('codexAdapter SessionStart source', () => {
     // events/session_start.rs) for its experimental attached thread forks.
     // The adapter must carry it, not drop it, so the context hook and any
     // later source-aware handling see a forked thread for what it is.
-    for (const source of ['startup', 'resume', 'clear', 'fork']) {
+    for (const source of ['startup', 'resume', 'clear', 'compact', 'fork']) {
       expect(codexAdapter.normalizeInput({ ...base, source }).sessionSource).toBe(source);
     }
   });

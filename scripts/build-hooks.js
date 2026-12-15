@@ -366,6 +366,8 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         'Stop.0.0': codexHookPair(['hook', 'codex', 'summarize']),
         'PostCompact.0.0': codexHookPair(['hook', 'codex', 'post-compact']),
         'SubagentStart.0.0': codexHookPair(['hook', 'codex', 'subagent-context']),
+        'SubagentStop.0.0': codexHookPair(['hook', 'codex', 'subagent-stop'], { timeout: 5 }),
+        'SessionEnd.0.0': codexHookPair(['hook', 'codex', 'session-end'], { timeout: 1 }),
       },
     },
     'plugin/.mcp.json': {
@@ -1430,6 +1432,8 @@ async function buildHooks() {
       'Stop',
       'PostCompact',
       'SubagentStart',
+      'SubagentStop',
+      'SessionEnd',
     ]);
     const requiredDistributionFiles = [
       'plugin/skills/mem-search/SKILL.md',

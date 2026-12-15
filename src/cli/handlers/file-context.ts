@@ -395,6 +395,9 @@ export function shouldDenyFullFileRead(
 
 export const fileContextHandler: EventHandler = {
   async execute(input: NormalizedHookInput): Promise<HookResult> {
+    // Neither a review nor a remote tool call identifies a local file. Skip
+    // even native memory lookups and host-supplied file_path/filePaths.
+    if (input.reviewOnly || input.toolTargetIsRemote) return { continue: true, suppressOutput: true };
     const memoryContext = await memorySearchHandler.execute(input);
     if (memoryContext.hookSpecificOutput?.additionalContext) return memoryContext;
     if (input.agentId) {
