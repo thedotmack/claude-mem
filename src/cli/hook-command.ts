@@ -91,15 +91,16 @@ async function executeHookPipeline(
   adapter: ReturnType<typeof getPlatformAdapter>,
   handler: ReturnType<typeof getEventHandler>,
   platform: string,
+  event: string,
   options: HookCommandOptions
 ): Promise<number> {
   const rawInput = await readJsonFromStdin({ safetyTimeoutMs: options.stdinSafetyTimeoutMs });
-  const input = adapter.normalizeInput(rawInput);
+  const input = adapter.normalizeInput(rawInput, event);
   input.platform = hookHostPlatform(platform);
   const result = await handler.execute(input);
 
   // MODEL_CONTEXT: the only stdout JSON emit, via the platform adapter.
-  emitModelContext(adapter, result);
+  emitModelContext(adapter, result, event);
   // Await the write before the handoff wait: a pipe closed meanwhile must reach the
   // HookStdoutError path, not become an unhandled rejection.
   await waitForModelContext();
@@ -142,7 +143,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   if (hookDisabled) {
     try {
       const adapter = getPlatformAdapter(platform);
-      emitModelContext(adapter, buildNoOpResult(event));
+      emitModelContext(adapter, buildNoOpResult(event), event);
       await exitGraceful(options);
       return HOOK_EXIT_CODES.SUCCESS;
     } finally {
@@ -161,20 +162,20 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
   const handler = getEventHandler(event);
 
   try {
-    return await executeHookPipeline(adapter, handler, platform, options);
+    return await executeHookPipeline(adapter, handler, platform, event, options);
   } catch (error) {
     // A closed or failed stdout pipe cannot accept a replacement envelope.
     // Preserve the delivery failure instead of reporting success or double-emitting.
     if (error instanceof HookStdoutError) throw error;
     if (error instanceof AdapterRejectedInput) {
       logger.warn('HOOK', `Adapter rejected input (${error.reason}), skipping hook`);
-      emitModelContext(adapter, buildNoOpResult(event));
+      emitModelContext(adapter, buildNoOpResult(event), event);
       await exitGraceful(options);
       return HOOK_EXIT_CODES.SUCCESS;
     }
     if (isNonBlockingHookInputError(error)) {
       logger.warn('HOOK', `Hook input unavailable, skipping hook: ${error instanceof Error ? error.message : error}`);
-      emitModelContext(adapter, buildNoOpResult(event));
+      emitModelContext(adapter, buildNoOpResult(event), event);
       await exitGraceful(options);
       return HOOK_EXIT_CODES.SUCCESS;
     }
@@ -211,7 +212,7 @@ export async function hookCommand(rawPlatform: string, event: string, options: H
       });
     }
     emitDiagnostic(`claude-mem: hook error, continuing without memory: ${errorMessage}\n`);
-    emitModelContext(adapter, buildNoOpResult(event));
+    emitModelContext(adapter, buildNoOpResult(event), event);
     await exitGraceful(options);
     return HOOK_EXIT_CODES.SUCCESS;
   } finally {

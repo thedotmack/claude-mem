@@ -32,11 +32,94 @@ const build = (setup, stop = now, opts = {}) => {
   expect(hash(file)).toEqual(before);
   return result;
 };
+test('an open WAL includes recent commits and a cleanly closed WAL still opens without a worker', () => {
+  const dir = join(home(), 'calendar #1 %'),
+    db = schema(dir),
+    file = pathOf(dir);
+  try {
+    db.exec('PRAGMA journal_mode=WAL');
+    writer(db)({ platform: 'codex' });
+    expect(fs.statSync(file + '-wal').size).toBeGreaterThan(0);
+    expect(readYear(file, now).views.standard.total).toBe(1);
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } finally {
+    db.close();
+  }
+  // SQLite may leave empty sidecars open until GC finalizes the test writer.
+  const cold = join(dir, 'offline.db');
+  fs.copyFileSync(file, cold);
+  const before = hash(cold);
+  expect(readYear(cold, now).views.standard.total).toBe(1);
+  expect(hash(cold)).toBe(before);
+});
 test('empty history stays empty, with no nickname, no streak and no implied annual savings', () => {
   const x = build(() => {});
   expect(x.views.standard).toMatchObject({ total: 0, active: 0, style: null, peak: null, streak: null, moments: [] });
   expect(x.scope.local).toBe(0);
   expect(JSON.stringify(x)).not.toMatch(/tokens|savings|percentile|recalls|rank/i);
+});
+test('opening or replaying the review cannot create a first memory or a Cloud Sync offer', () => {
+  const review = build(
+    (add) => {
+      add({ prompt: '/2026' });
+      add({ prompt: '\t/claude-mem:2026\r\n' });
+      add({ prompt: '/2026 --with-titles' });
+      add({ prompt: ' /claude-mem:2026 --with-titles ' });
+    },
+    now,
+    { cloud: 'offer' },
+  );
+  expect(review.scope).toMatchObject({ local: 4, recap: 4, included: 0 });
+  for (const view of Object.values(review.views)) expect(view.total).toBe(0);
+  expect(review.cloud).toBe('none');
+});
+test('only exact recap turns are excluded, even with several observations and later work in the same session', () => {
+  const work = (add) => {
+    add({ sid: 1, turn: 2, prompt: 'Document /2026', title: 'Guide' });
+    add({ sid: 2, prompt: '/2026 roadmap', title: 'Plan' });
+  };
+  const run = (replay) =>
+    build(
+      (add) => {
+        work(add);
+        if (replay) {
+          add({ sid: 1, prompt: '/2026', type: 'feature', title: 'RECAP-SENTINEL' });
+          add({ sid: 1, skipPrompt: true, title: 'RECAP-SENTINEL' });
+        }
+      },
+      now,
+      { titles: true },
+    );
+  const replay = run(true);
+  expect(replay.views).toEqual(run(false).views);
+  expect(replay.scope).toMatchObject({ local: 4, recap: 2, included: 2 });
+  expect(JSON.stringify(replay)).not.toMatch(/RECAP-SENTINEL|Document \/2026|\/2026 roadmap/);
+});
+test('three complete weeks end at local Monday even across DST and exclude the current partial week', () => {
+  // Feb 23 to Mar 15 crosses the US spring transition. A record in the
+  // next week would dominate if the comparison were a rolling 21 days.
+  const seed = (add) => {
+    for (let i = 0; i < 21; i++) {
+      const count = i % 7 < 5 ? 4 : 10;
+      for (let n = 0; n < count; n++) add({ time: +new Date(2026, 1, 23 + i, 12) });
+    }
+    for (let n = 0; n < 100; n++) add({ time: +new Date(2026, 2, 16, 0, 1) });
+  };
+  const monday = +new Date(2026, 2, 16);
+  const before = build(seed, monday - 1);
+  const at = build(seed, monday);
+  const after = build(seed, +new Date(2026, 2, 22, 23, 59));
+  expect(before.views.standard.story.weekend).toBeUndefined();
+  expect(at.views.standard.story.weekend).toEqual({
+    from: '2026-02-23',
+    to: '2026-03-15',
+    weekdays: 60,
+    weekends: 60,
+  });
+  expect(after.views.standard.total).toBe(220);
+  expect(after.views.standard.story).toEqual(at.views.standard.story);
+  // Inactive dates cannot be bypassed by anchoring to the last known record.
+  expect(build(seed, +new Date(2026, 2, 23)).views.standard.story.weekend).toBeUndefined();
 });
 test('the local year is half open, legacy seconds normalize and late events are excluded', () => {
   const begin = +new Date(2026, 0, 1),
@@ -147,6 +230,53 @@ test('approval metadata is optional on older databases with complete origin and 
     db.exec('DROP TABLE workspace_prompt_sources; ALTER TABLE user_prompts DROP COLUMN workspace_sync_account');
   });
   expect(x.views.standard.total).toBe(1);
+});
+
+test('one session can produce many memories without changing which tool has the most sessions', () => {
+  const { views } = build((add) => {
+    for (let turn = 1; turn <= 8; turn++) add({ sid: 1, turn, platform: 'cursor' });
+    add({ platform: ' CoDeX ' });
+    add({ platform: 'codex-cli', agent: 'agent' });
+    add({ platform: 'grok-build', cwd: '/tmp/old' });
+    add({ platform: 'grok-bot', cwd: '/tmp/old', promptAgent: 'agent' });
+    for (const platform of ['__proto__', 'private-codex-project', '<script>do-not-leak</script>', '', null]) add({ platform });
+    add({ platform: 'qoder', origin: 'external' });
+    add({ platform: 'devin', metadata: '{"importSource":{"kind":"history"}}' });
+  });
+  const codex = { name: 'Codex', sessions: 2, memories: 2 };
+  const cursor = { name: 'Cursor', sessions: 1, memories: 8 };
+  const grok = { name: 'Grok Build', sessions: 1, memories: 1 };
+  expect(views.standard.sessions).toBe(8);
+  expect(views.standard.tools).toEqual([codex, cursor]);
+  expect(views.untagged.tools).toEqual([{ ...codex, sessions: 1, memories: 1 }, cursor]);
+  expect(views.all.tools).toEqual([codex, cursor, { ...grok, name: 'Grok Bot' }, grok]);
+  expect(views.untaggedAll.tools).toEqual([{ ...codex, sessions: 1, memories: 1 }, cursor, grok]);
+  expect(JSON.stringify(views)).not.toMatch(/private-codex|do-not-leak|__proto__|Qoder|Devin/);
+});
+
+test('eligible activity from six tools shares one recap with no platform gate', () => {
+  const { views } = build((add) => {
+    for (const platform of ['claude', 'codex', 'cursor', 'grok-build', 'devin', 'opencode'])
+      for (let i = 0; i < 40; i++) add({ platform });
+  });
+  expect(views.standard.total).toBe(240);
+  expect(views.standard.tools.map(t => t.name)).toEqual(['Claude Code', 'Codex', 'Cursor', 'Devin', 'Grok Build', 'OpenCode']);
+  expect(views.standard.tools.every(t => t.sessions === 40 && t.memories === 40)).toBe(true);
+});
+
+test('explicit skill mentions and terminal commands cannot add to the next recap', () => {
+  const x = build((add) => {
+    for (const prompt of ['$2026', '$claude-mem:2026', '$2026 --with-titles', '$claude-mem:2026 --with-titles',
+      '/skill:2026', '/skill:2026 --with-titles',
+      'npx claude-mem@latest 2026', 'npx claude-mem 2026', 'claude-mem 2026',
+      'npx claude-mem@latest 2026 --no-open', 'claude-mem 2026 --with-titles --no-open',
+      '[$2026](/private/tools/2026/SKILL.md)', '[$claude-mem:2026](/plugin/skills/2026/SKILL.md)'])
+      add({ platform: 'codex', prompt });
+    add({ platform: 'codex', prompt: 'Budget for $2026 items' });
+    add({ platform: 'codex', prompt: 'Document npx claude-mem@latest 2026' });
+  });
+  expect(x.scope.recap).toBe(13);
+  expect(x.views.standard.tools).toEqual([{ name: 'Codex', sessions: 2, memories: 2 }]);
 });
 
 test('the main-thread sentinel and empty tags do not hide actual local activity', () => {

@@ -66,17 +66,43 @@
     dialog = el('details'),
     notes = el('notes');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  const cloud = cloudJourney({
-    view: data.cloud,
-    sample: data.sample,
-    category: () => v.style?.kind ?? v.moments[0]?.kind,
-    show: (title, html, eyebrow) => show('cloud', title, html, eyebrow),
-    close: () => dialog.close(),
-    redraw: drawOffer,
-  });
+  let dismissed = false;
 
-  function drawOffer() {
-    if (el('offer')) el('offer').innerHTML = cloud.row();
+  // Keep the tool comparison local. The card projection below deliberately
+  // receives no tool labels, account status or usage by application.
+  function toolLine(view) {
+    const [first, second] = view.tools;
+    if (!second) return null;
+    if (first.sessions === second.sessions) {
+      const known = view.tools.reduce((sum, tool) => sum + tool.sessions, 0);
+      const line = plural(known, 'labeled session') + ' across ' + plural(view.tools.length, 'tool');
+      return { film: line, detail: line + '.' };
+    }
+    const count = n(first.sessions) + ' of ' + plural(view.sessions, 'session');
+    return { film: first.name + ' · ' + count, detail: count + ' came from <strong>' + first.name + '</strong>.' };
+  }
+
+  function toolBreakdown() {
+    if (!v.tools.length) return '';
+    let sessions = v.sessions, memories = v.total;
+    const line = (label, count, saved) => [label, plural(count, 'session') + ' · ' + plural(saved, 'memory', 'memories')];
+    const list = v.tools.map((tool) => {
+      sessions -= tool.sessions;
+      memories -= tool.memories;
+      return line(tool.name, tool.sessions, tool.memories);
+    });
+    if (sessions) list.push(line('Other or unknown', sessions, memories));
+    return `<details id="tool-mix"><summary>Your AI tools</summary>
+      <p>Each session counts once under its saved tool label. Older sessions can carry a default label. These counts measure recorded sessions. Tool names stay off your cards.</p>
+      ${rows(list)}</details>`;
+  }
+
+  function comparison() {
+    const { weekdays, weekends, from, to } = v.story.weekend;
+    return dayRange(from, to) + ' · ' + n(weekdays) + ' weekday memories and ' + n(weekends) + ' weekend memories.';
+  }
+  function cardDescription() {
+    return [v.story.label + '.', v.story.line, v.story.proof, v.story.weekend ? comparison() : ''].join(' ').trim();
   }
 
   // Explicit allowlist. The title opt-in only affects the private details panel.
@@ -126,7 +152,8 @@
       ${action('counts', 'See what counted', 'secondary')}`;
       return;
     }
-    film = makeFilm(project(v), el('mark'), el('word'));
+    const discovery = toolLine(v);
+    film = makeFilm(project(v), el('mark'), el('word'), discovery?.film);
     deck.append(...film.cards);
     const summary =
       plural(v.total, 'memory', 'memories') +
@@ -136,15 +163,16 @@
       plural(v.sessions, 'session');
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
-    <p class="score">${plural(v.total, 'memory', 'memories')} · ${plural(v.active, 'active day')}<span> · ${plural(v.sessions, 'session')}</span></p>
-    <p class="identity"><strong>${v.story.label}.</strong> ${v.story.proof}</p>
-    <div class="actions">${action('export', 'Share my card', 'secondary')}${action('replay', 'Replay', 'quiet')}</div>
-    <div id="offer"></div>`;
+    <p class="score">${plural(v.total, 'memory', 'memories')} · ${plural(v.active, 'active day')}${discovery ? '' : '<span> · ' + plural(v.sessions, 'session') + '</span>'}</p>
+    <p class="identity">${discovery?.detail ?? '<strong>' + v.story.label + '.</strong> ' + v.story.proof}</p>
+    <div class="actions"><div id="featured"></div>${action('export', 'More cards', 'quiet')}${action('replay', 'Replay', 'quiet')}</div>
+    <p id="share-note" role="status"></p>
+    ${dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools)}`;
+    imageActions(film.cards[0], 'identity-portrait', el('featured'), el('share-note'), true);
     el('film').setAttribute(
       'aria-label',
-      `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${v.story.label}. ${v.story.line} ${v.story.proof}`,
+      `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${discovery ? discovery.film + '. ' : ''}${cardDescription()}`,
     );
-    drawOffer();
   }
 
   // Keep elapsed time while hidden or paused, including a pause during a tab switch.
@@ -158,7 +186,7 @@
     player.hidden = true;
     stage.hidden = false;
     if (focus) el('scene').focus({ preventScroll: true });
-    if (v.total) el('live').textContent = v.story.label + '. ' + v.story.line + ' ' + v.story.proof;
+    if (v.total) el('live').textContent = cardDescription();
   }
   function paint() {
     const canvas = el('film'),
@@ -230,11 +258,13 @@
   });
 
   stage.addEventListener('click', (event) => {
-    if (event.target.closest('[data-cloud]')) return cloud.act(event);
+    if (event.target.closest('[data-cloud="decline"]')) {
+      dismissed = true;
+      el('story').querySelector('.carry').remove();
+      el('featured').firstElementChild?.focus({ preventScroll: true });
+      return;
+    }
     switch (event.target.closest('[data-action]')?.dataset.action) {
-      case 'cloud':
-        cloud.display();
-        break;
       case 'export':
         openExport();
         break;
@@ -262,6 +292,7 @@
       line('Unsupported or sensitive types', s.other),
       line('Ambiguous prompt matches', s.ambiguous),
       line('No eligible prompt link', s.unlinked),
+      line('Opening this review', s.recap),
     ].filter(Boolean);
     const selectedRows = [
       ['Prompt-linked memories', n(s.included)],
@@ -286,17 +317,20 @@
   <div aria-live="polite">${sum}</div>${periods}
   ${
     v.total
-      ? `<details><summary>Your memory mix</summary>${categoryList()}</details>
+      ? `${toolBreakdown()}
+  <details><summary>Your memory mix</summary>${categoryList()}</details>
   <details><summary>First and last memories</summary><div id="moments"></div></details>
   <details><summary>Daily counts</summary>${daysList()}</details>`
       : ''
   }
   <details><summary>How the counts work</summary>
-  <p>One memory means one retained observation in a supported category. Records must match a unique local prompt by session and turn. Both timestamps must fall in the year up to the cutoff, with the prompt first or simultaneous.</p>
+  <p>One memory means one retained observation in a supported category. Records must match a unique local prompt by session and turn. Both timestamps must fall in the year up to the cutoff, with the prompt first or simultaneous. The count skips memories generated by the /2026 command itself.</p>
   <p>Synced-in records, sessions marked private and deleted history are outside the starting count. Manual saves and transcript imports stay separate. A local prompt still counts when you approve it for Cloud Sync. In a resumed session, both the prompt and the memory must be newer than the deletion.</p>
   <p>One prompt can produce several memories. Sessions are distinct local session IDs with qualifying records. Each session and prompt number pair counts once. Counts measure stored activity and do not establish productive time or completed tasks.</p>
   <p>${n(base.memoryTags)} memory tags + ${n(base.promptTags)} prompt tags − ${n(tags)} overlaps = ${n(base.tagged)} tagged records in ${temp ? 'all folders' : 'the selected folders'}. A tag means a nonempty agent ID or type on the memory, or an agent ID on its prompt. A main-thread prompt alone does not count as tagged.</p>
-  <p>A day counts once if it contains a qualifying record. One star on your identity card marks each active day. A streak spans consecutive calendar dates. The earliest streak wins ties. The review uses the generating device’s time zone, including daylight saving changes.</p>
+  <p>A day counts once if it contains a qualifying record. A streak spans consecutive calendar dates. The earliest streak wins ties. The review uses the generating device’s time zone, including daylight saving changes.</p>
+  ${v.story?.weekend ? `<p>${comparison()} The comparison uses the last three complete Monday–Sunday weeks. All 21 days have records. The smaller total is at least 95% of the larger. Excluding agent tags, each side still has at least 45% of the memories.</p>` : ''}
+  <p>For a recurring peak, the same day of the week must lead each of the last three complete weeks, even without agent tags. Each week needs at least four active days. A day with discoveries and decisions counts once if both categories appear that day.</p>
   <p>Exact end, excluded <strong>${localAt(data.endExclusive, true)}</strong>. A later run can change when history is added or removed.</p></details>
   <details><summary>Why some stats are missing</summary>
   <p>This archive cannot establish a global rank, an invoice difference, hours saved or a complete list of memories recalled. None of those claims is inferred from record volume.</p>
@@ -337,11 +371,10 @@
  <p class="fine">${scopeText()}.</p>`;
   }
 
-  function show(key, title, html, eyebrow = '') {
+  function show(key, title, html) {
     panel = key;
     dialog.dataset.panel = key;
     el('detailTitle').textContent = title;
-    el('cloudLabel').textContent = eyebrow;
     notes.innerHTML = html;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
@@ -359,9 +392,6 @@
   el('close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
-    if (panel === 'cloud' && document.activeElement === document.body) {
-      stage.querySelector('[data-action="cloud"]')?.focus({ preventScroll: true });
-    }
     panel = '';
     notes.replaceChildren();
     delete dialog.dataset.panel;
@@ -424,7 +454,7 @@
     preview.height = original.height;
     preview.getContext('2d').drawImage(original, 0, 0);
     const description = {
-      identity: v.story.label + '. ' + v.story.line + ' ' + v.story.proof,
+      identity: cardDescription(),
       run:
         v.streak.length > 1
           ? v.streak.length + ' consecutive days · ' + dayRange(v.streak.from, v.streak.to)
@@ -438,52 +468,83 @@
     };
     preview.setAttribute('role', 'img');
     preview.setAttribute('aria-label', description[card]);
-    const name = 'Claude-Mem-2026-' + card + '-' + format + '.png';
     const actions = document.createElement('div');
     actions.className = 'actions';
     const note = document.createElement('span');
     note.setAttribute('role', 'status');
     note.className = 'fine';
     box.append(preview, actions, note);
+    imageActions(preview, card + '-' + format, actions, note, false);
+  }
+
+  // Prepare the exact visible PNG before the click. Web Share and clipboard
+  // writes must start inside the gesture, even when reduced motion skips the film.
+  function imageActions(canvas, id, actions, note, featured) {
     const link = document.createElement('a');
     link.className = 'action primary';
-    link.textContent = 'Save PNG';
-    link.download = name;
+    link.textContent = featured ? 'Save my card' : 'Save PNG';
+    link.download = 'Claude-Mem-2026-' + id + '.png';
+    if (featured) link.dataset.action = 'featured';
     try {
-      link.href = preview.toDataURL('image/png');
+      link.href = canvas.toDataURL('image/png');
+      if (!link.href.startsWith('data:image/png;base64,')) throw Error('Missing PNG');
     } catch {
       note.textContent = 'This browser blocked PNG export. Try opening the file in a current browser.';
       return;
     }
     actions.append(link);
-    // Prepare the File first. The later native share must run in a user gesture.
-    if (!navigator.canShare || !navigator.share) return;
-    preview.toBlob((blob) => {
-      if (!blob || !actions.isConnected) return;
-      const payload = { files: [new File([blob], name, { type: 'image/png' })] };
+    const copy = featured && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined';
+    const share = navigator.share && navigator.canShare;
+    if (!share && !copy) return;
+
+    let file;
+    try {
+      const png = atob(link.href.split(',')[1]);
+      const bytes = new Uint8Array(png.length);
+      for (let i = 0; i < png.length; i++) bytes[i] = png.charCodeAt(i);
+      file = new File([bytes], link.download, { type: 'image/png' });
+    } catch {
+      return; // The download still works without file APIs.
+    }
+    const payload = { files: [file] };
+    let native = false;
+    try {
+      native = share && navigator.canShare(payload);
+    } catch {
+      // Some browsers expose Web Share but reject file requests.
+    }
+    if (!native && !copy) return;
+    const button = document.createElement('button');
+    button.className = 'action primary';
+    button.textContent = native ? (featured ? 'Share my card' : 'Share image') : 'Copy my card';
+    button.dataset.action = featured ? 'featured' : 'share';
+    button.onclick = async () => {
+      button.disabled = true;
+      note.textContent = '';
       try {
-        if (!navigator.canShare(payload)) return;
-      } catch {
-        return;
-      }
-      const share = document.createElement('button');
-      share.className = 'action primary';
-      share.textContent = 'Share image';
-      share.dataset.action = 'share';
-      share.onclick = async () => {
-        try {
-          await navigator.share(payload);
-        } catch (error) {
-          if (error.name !== 'AbortError')
-            note.textContent = 'Sharing is unavailable. Use Save PNG to keep a local copy.';
+        if (native) await navigator.share(payload);
+        else {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })]);
+          note.textContent = 'Card copied. Paste it into a post or chat.';
         }
-      };
+      } catch (error) {
+        if (native && error?.name === 'AbortError') return;
+        if (featured) {
+          button.replaceWith(link);
+          link.focus({ preventScroll: true });
+          note.textContent = (native ? 'Sharing' : 'Copying') + ' is unavailable. Save your card as a PNG instead.';
+        } else note.textContent = 'Sharing is unavailable. Use Save PNG to keep a local copy.';
+      } finally {
+        button.disabled = false;
+      }
+    };
+    if (featured) link.replaceWith(button);
+    else {
       link.className = 'action quiet';
-      actions.prepend(share);
-    }, 'image/png');
+      actions.prepend(button);
+    }
   }
   notes.addEventListener('click', (event) => {
-    if (panel === 'cloud') return cloud.act(event);
     if (panel !== 'export') return;
     const button = event.target.closest('[data-card],[data-format]');
     if (!button) return;

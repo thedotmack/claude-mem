@@ -38,6 +38,7 @@ export function writer(db) {
       skipSession = false,
       turn = 1,
       skipPrompt = false,
+      prompt = 'DO-NOT-EXPORT-PROMPT',
       type = 'discovery',
       agent = null,
       agentType = null,
@@ -55,7 +56,7 @@ export function writer(db) {
     } = opts;
     if (!skipSession) sess.run(sid, content, mem, platform, cwd);
     if (!skipPrompt)
-      prm.run(id, sid, turn, promptAt, foreign, workspace, promptAgent, transcript, 'DO-NOT-EXPORT-PROMPT');
+      prm.run(id, sid, turn, promptAt, foreign, workspace, promptAgent, transcript, prompt);
     obs.run(
       id,
       mem,

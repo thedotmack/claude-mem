@@ -3,6 +3,7 @@
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
+import { antigravityStopTurn } from '../adapters/antigravity-cli.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
 import { extractLastAssistantTurn, extractLastAssistantModel } from '../../shared/transcript-parser.js';
@@ -112,6 +113,12 @@ export const summarizeHandler: EventHandler = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
+    const platformSource = normalizePlatformSource(input.platform);
+    const antigravity = platformSource === 'antigravity-cli';
+    if (antigravity && input.terminationReason !== undefined && input.terminationReason !== 'NO_TOOL_CALL') {
+      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    }
+
     // Only the Codex adapter maps stop_hook_active; claude-code.ts explains why
     // Claude Code's flag must never suppress a summary.
     if (input.stopHookActive === true) {
@@ -158,7 +165,7 @@ export const summarizeHandler: EventHandler = {
     // assistant message must not drop the turn's advisor calls) and is
     // failure-isolated from it.
     try {
-      recordAdvisorCalls(sessionId, transcriptPath, input.cwd, normalizePlatformSource(input.platform));
+      recordAdvisorCalls(sessionId, transcriptPath, input.cwd, platformSource);
     } catch (err) {
       logger.warn('HOOK', 'Advisor-call capture failed; continuing with summary', {
         sessionId,
@@ -209,7 +216,9 @@ export const summarizeHandler: EventHandler = {
 
       try {
         // One read of the transcript yields both the text and the model.
-        const turn = extractLastAssistantTurn(transcriptPath, true);
+        const turn = antigravity
+          ? antigravityStopTurn(transcriptPath, input.prompt, sessionId)
+          : extractLastAssistantTurn(transcriptPath, true);
         lastAssistantMessage = stripMemoryTags(turn.text);
         observedModel = turn.model;
       } catch (err) {
@@ -229,8 +238,6 @@ export const summarizeHandler: EventHandler = {
     logger.dataIn('HOOK', 'Stop: Requesting summary', {
       hasLastAssistantMessage: !!lastAssistantMessage
     });
-
-    const platformSource = normalizePlatformSource(input.platform);
 
     // #6996: opt-in per-session observer account. undefined leaves the payload
     // unchanged, so the default worker-wide billing path is byte-for-byte the

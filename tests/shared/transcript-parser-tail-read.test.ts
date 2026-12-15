@@ -8,6 +8,7 @@ import {
   extractLastAssistantModel,
   extractLastAssistantModelFromJsonl,
   findLastMessageInJsonl,
+  findLastJsonlEntryBackward,
   TRANSCRIPT_TAIL_INITIAL_BYTES,
   TRANSCRIPT_TAIL_MAX_CHUNK_BYTES,
 } from '../../src/shared/transcript-parser.js';
@@ -78,6 +79,19 @@ describe('transcript-parser tail read', () => {
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('keeps the same UTF-8 entry offset across chunk boundaries, skipped records and line endings', () => {
+    const prefix = `${assistantLine('π🌱')}\r\n\n`;
+    const user = userLine('continue');
+    for (const tail of ['', `\r\n{invalid}\n\n${assistantLine('答'.repeat(90))}\n`]) {
+      writeFileSync(path, prefix + user + tail);
+      for (const size of [7, 64, 4096]) {
+        const offset = findLastJsonlEntryBackward(path, (node, position) => node.type === 'user' ? position : undefined,
+          { initialBytes: size, maxChunkBytes: size });
+        expect(offset).toBe(Buffer.byteLength(prefix));
+      }
+    }
   });
 
   it('exports sane chunk constants (initial ≤ max chunk, max chunk far below the 2^31-1 string cap)', () => {

@@ -12,6 +12,7 @@ import {
   type WorkerPortReclaimDeps,
   type WorkerHeartbeat,
 } from '../../src/shared/port-reclaim.js';
+import type { PortOccupancy } from '../../src/services/infrastructure/HealthMonitor.js';
 
 const SAMPLE_NETSTAT = [
   'Active Connections',
@@ -108,6 +109,84 @@ describe('Windows legacy Chroma port ownership', () => {
       killTree: async pid => { killed.push(pid); },
     });
     expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
+  });
+
+  // netstat keeps listing the dead owner after the kill (#7276). Each test
+  // answers the bind probe from a script, so no real port is ever bound.
+  function deadOwnerAfterKill(probeAnswers: PortOccupancy[]) {
+    const killed: number[] = [];
+    const probes: Array<number | undefined> = [];
+    const sleeps: number[] = [];
+    let clockMs = NOW_MS;
+    const deps: WorkerPortReclaimDeps = {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      listOwners: async () => [deadOwner],
+      readTable: async () => [sidecar],
+      killTree: async pid => { killed.push(pid); },
+      now: () => clockMs,
+      sleep: async ms => { sleeps.push(ms); clockMs += ms; },
+      probeBind: async (_port, capMs) => {
+        probes.push(capMs);
+        return { occupancy: probeAnswers.shift() ?? 'occupied' };
+      },
+    };
+    return { deps, killed, probes, sleeps };
+  }
+
+  it('reclaims after killing the legacy listener when netstat still lists only the dead owner and the port binds', async () => {
+    const { deps, killed, probes } = deadOwnerAfterKill(['free']);
+    const result = await reclaimUnresponsiveWorkerPort(37777, deps);
+    expect(killed).toEqual([sidecar.pid]);
+    expect(probes).toHaveLength(1);
+    expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
+  });
+
+  it('waits for the asynchronous teardown: occupied, then free inside the wait, is reclaimed', async () => {
+    const { deps, probes, sleeps } = deadOwnerAfterKill(['occupied', 'occupied', 'free']);
+    const result = await reclaimUnresponsiveWorkerPort(37777, deps);
+    expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
+    expect(probes).toHaveLength(3);
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1_000);
+  });
+
+  it('stays still-bound when only dead PIDs are listed but the port never binds (a live process holds an inherited handle)', async () => {
+    const { deps, probes, sleeps } = deadOwnerAfterKill([]);
+    const result = await reclaimUnresponsiveWorkerPort(37777, deps);
+    expect(result).toEqual({ reclaimed: false, reason: 'still-bound', killedPids: [sidecar.pid] });
+    // Bounded: it gives up once the 1 s release wait has passed.
+    expect(sleeps.reduce((a, b) => a + b, 0)).toBe(1_000);
+    expect(probes.length).toBeGreaterThan(1);
+  });
+
+  it('stops probing early when the caller\'s hook deadline runs out, and cuts each probe to what is left', async () => {
+    const { deps, probes, sleeps } = deadOwnerAfterKill([]);
+    let clockMs = NOW_MS;
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      ...deps,
+      now: () => clockMs,
+      sleep: async ms => { sleeps.push(ms); clockMs += ms; },
+      // The kill itself uses up all but 50 ms of a 10 s hook deadline.
+      killTree: async () => { clockMs = NOW_MS + 9_950; },
+      deadlineAt: NOW_MS + 10_000,
+    });
+    expect(result).toEqual({ reclaimed: false, reason: 'still-bound', killedPids: [sidecar.pid] });
+    expect(probes).toEqual([50]);
+    expect(sleeps).toEqual([]);
+  });
+
+  it('still reports still-bound when a live listener remains after the legacy kill', async () => {
+    const killed: number[] = [];
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      // The dead owner's legacy listener was killed, but another live process holds the port.
+      listOwners: async () => killed.length ? [process.pid] : [deadOwner],
+      readTable: async () => [sidecar],
+      killTree: async pid => { killed.push(pid); },
+    });
+    expect(killed).toEqual([sidecar.pid]);
+    expect(result).toEqual({ reclaimed: false, reason: 'still-bound', killedPids: [sidecar.pid] });
   });
 });
 

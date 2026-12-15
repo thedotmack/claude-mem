@@ -113,6 +113,54 @@ it('returns keyword matches when refreshing the vector matrix fails', async () =
   expect(telemetry.fallback_reason).toBe('vector_unavailable');
 });
 
+it('returns keyword matches while the vector index is still warming past the deadline', async () => {
+  const literal = save('deadlinefixture', [orthogonal]);
+  save('Only a semantic match', [aligned]);
+  const warming = Promise.withResolvers<void>();
+  const warm = spyOn(cache, 'warm').mockReturnValue(warming.promise);
+  const snapshot = spyOn(cache, 'snapshot');
+  const { manager } = search();
+  const telemetry: import('../../../src/services/worker/SearchManager.js').SearchTelemetryEnvelope = {};
+  // Release the fixture even if the request waits for warming instead of falling back.
+  const release = setTimeout(warming.resolve, 500);
+  try {
+    const result = await manager.search({ query: 'deadlinefixture', type: 'observations', format: 'json' },
+      telemetry, { vectorDeadlineMs: Date.now() + 100 });
+    expect(warm).toHaveBeenCalled();
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([literal]);
+    expect(telemetry.fallback_reason).toBe('vector_timeout');
+    warming.resolve();
+    await warming.promise;
+    expect(snapshot).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(release);
+    warming.resolve();
+    snapshot.mockRestore();
+    warm.mockRestore();
+  }
+});
+
+it('discards partial vector rankings when the deadline passes during scoring', async () => {
+  save('First vector page', [aligned]);
+  store.db.run("UPDATE sqlite_sequence SET seq = 511 WHERE name = 'observations'");
+  save('Second vector page', [aligned]);
+  const { vector } = search();
+  const deadline = Date.now() + 1000;
+  const clock = spyOn(Date, 'now').mockReturnValue(deadline - 100);
+  const allowed = spyOn({ has: (_id: number) => {
+    clock.mockReturnValue(deadline);
+    return true;
+  } }, 'has');
+  try {
+    await expect(vector.searchByMeaning('query', {
+      kinds: ['observation'], allowedIds: new Map([['observation', { has: allowed }]]),
+    }, 10, deadline)).rejects.toMatchObject({ timedOut: true });
+    expect(allowed).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('keeps the exact top candidates and ID tie order across the whole matrix', async () => {
   const scores = [0.5, 1, 0.75, 1, 0.25, 0.5, 1, 0.75, 1, 0.5, 0.75, 1];
   const rows = scores.map((score, i) => ({ id: save(`record ${i}`, [Float32Array.of(score, 0)]), score }));

@@ -9,11 +9,15 @@ import { join } from 'node:path';
 // Missing, conflicting or stale connection evidence never grants a trial.
 export const JOURNEYS = Object.freeze({
   none: null,
-  offer: ['cloud', 'Close your laptop. Keep the answer.', 'Try free for 30 days'],
-  options: ['cloud', 'Your memory goes wherever you are.', 'See Cloud Sync options'],
-  connect: ['laptop', 'Bring your memories with you.', 'Connect this computer'],
-  check: ['cloud', 'Cloud Sync settings found.', 'Check my first sync'],
-  synced: ['check', 'This computer has synced a memory.', 'Add another computer'],
+  offer: ['cloud', 'Your memory goes wherever you are.', 'Try Cloud Sync free for 30 days',
+    'No card needed. Continue for $12/month only if you choose. Already on a trial? Sign in to connect.'],
+  options: ['cloud', 'Take your memories with you.', 'Check Cloud Sync access',
+    'Sign in to connect this computer or see if you can start a free trial.'],
+  connect: ['laptop', 'Pick up where you left off.', 'Connect this computer',
+    'Sign in with your existing account, then approve the device code.'],
+  check: ['cloud', 'Cloud Sync settings found.', 'Check sync status',
+    'Sign in to check whether your account has received a memory.'],
+  synced: ['check', 'This computer has synced a memory.', 'Check sync status', ''],
 });
 export const CLOUD_VIEWS = Object.keys(JOURNEYS);
 

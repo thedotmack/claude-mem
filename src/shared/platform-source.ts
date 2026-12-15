@@ -2,6 +2,11 @@ export const DEFAULT_PLATFORM_SOURCE = 'claude';
 /** Grok Build runs the Claude Code plugin's hooks; its sessions are stored under this source (#6419). */
 export const GROK_BUILD_PLATFORM_SOURCE = 'grok-build';
 
+/** Exact platform names accepted by the Antigravity hook command. */
+export function isAntigravityHookPlatform(platform: string): boolean {
+  return ['antigravity-cli', 'antigravity', 'antigravity-ide', 'agy'].includes(platform);
+}
+
 function sanitizeRawSource(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, '-');
 }
@@ -19,7 +24,7 @@ export function normalizePlatformSource(value?: string | null): string {
   if (source.includes('kimi')) return 'kimi';
   if (source === 'pi-mono') return 'pi';
   // Exact tokens only: a substring match on "agy" would catch unrelated names.
-  if (source === 'agy' || source === 'antigravity' || source.startsWith('antigravity-')) return 'antigravity-cli';
+  if (isAntigravityHookPlatform(source) || source.startsWith('antigravity-')) return 'antigravity-cli';
 
   return source;
 }

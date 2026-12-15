@@ -22,6 +22,7 @@ import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { executableFingerprint } from '../../shared/executable-fingerprint.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand, spawnHidden } from '../../shared/spawn.js';
+import { CODEX_DEFAULT_COMMAND, resolveCodexExecutable } from './codex-executable.js';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { logger } from '../../utils/logger.js';
@@ -129,6 +130,8 @@ interface PrivateRuntime {
 
 export interface CodexAppServerClientOptions {
   nativeCodexHome?: string;
+  /** Resolves the configured codex path to the executable to spawn. Defaults to resolveCodexAppServerCommand; tests count calls through it. */
+  resolveCodexCommand?: (codexPath: string) => string;
 }
 
 export interface CodexAppServerTurnOptions {
@@ -156,14 +159,43 @@ export function buildCodexAppServerArgs(): string[] {
   return ['app-server', '--listen', 'stdio://'];
 }
 
+/**
+ * The executable the app-server runs, before any cmd.exe wrapper. A bare
+ * `codex` resolves through `lookupWindowsCommand` (a `where.exe` spawn) on
+ * Windows and through PATH plus the usual install locations on POSIX (#7281).
+ * An explicit setting is used as given. This is also what the restart
+ * fingerprint reads, so a configured `codex.cmd` is fingerprinted itself and
+ * never as cmd.exe.
+ */
+export function resolveCodexAppServerCommand(
+  codexPath: string,
+  platform: NodeJS.Platform = process.platform,
+  findCommand: (command: string) => string | null = lookupWindowsCommand,
+  findPosixCommand: (command: string) => string = command => resolveCodexExecutable(command, { platform }),
+): string {
+  if (codexPath !== CODEX_DEFAULT_COMMAND) return codexPath;
+  return platform === 'win32'
+    ? findCommand(CODEX_DEFAULT_COMMAND) ?? 'codex.cmd'
+    : findPosixCommand(codexPath);
+}
+
 export function buildCodexAppServerLaunch(
   codexPath: string,
   platform: NodeJS.Platform = process.platform,
   findCommand: (command: string) => string | null = lookupWindowsCommand,
+  findPosixCommand: (command: string) => string = command => resolveCodexExecutable(command, { platform }),
 ): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
-  const command = platform === 'win32' && codexPath === 'codex'
-    ? findCommand('codex') ?? 'codex.cmd'
-    : codexPath;
+  return buildResolvedCodexAppServerLaunch(
+    resolveCodexAppServerCommand(codexPath, platform, findCommand, findPosixCommand),
+    platform,
+  );
+}
+
+/** Launch an already-resolved executable, wrapping a .cmd/.bat shim in cmd.exe on Windows. */
+export function buildResolvedCodexAppServerLaunch(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
   const invocation = buildSpawnSyncInvocation(command, buildCodexAppServerArgs(), { encoding: 'utf-8' }, platform);
   return {
     command: invocation.command,
@@ -586,7 +618,9 @@ export class CodexAppServerClient {
   private workspace: string | null = null;
   private scopedAuth: { native: string; scoped: string; mode: ScopedAuthMode } | null = null;
   private codexPath = '';
+  private resolvedCodexCommand = '';
   private binaryFingerprint = '';
+  private readonly resolveCodexCommand: (codexPath: string) => string;
   private activeTurn: ActiveTurn | null = null;
   private queueTail: Promise<void> = Promise.resolve();
   private closed = false;
@@ -595,6 +629,7 @@ export class CodexAppServerClient {
 
   constructor(options: CodexAppServerClientOptions = {}) {
     this.nativeCodexHome = resolveNativeCodexHome(options.nativeCodexHome);
+    this.resolveCodexCommand = options.resolveCodexCommand ?? (codexPath => resolveCodexAppServerCommand(codexPath));
   }
 
   async runTurn(options: CodexAppServerTurnOptions): Promise<CodexAppServerTurnResult> {
@@ -946,26 +981,35 @@ export class CodexAppServerClient {
   private async ensureStarted(codexPath: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (this.closed) throw new Error('Codex app-server client closed');
 
-    const fingerprint = executableFingerprint(codexPath);
-    if (this.child && (this.codexPath !== codexPath || this.binaryFingerprint !== fingerprint)) {
+    // A live child is checked against the executable it was started from.
+    // That is a stat, never a lookup: resolving a bare `codex` spawns
+    // where.exe on Windows, so it runs only in start(), not on every turn.
+    if (this.child && (
+      this.codexPath !== codexPath
+      || this.binaryFingerprint !== executableFingerprint(this.resolvedCodexCommand)
+    )) {
       this.invalidate(new Error('Codex executable changed; restarting app-server'));
     }
     if (this.child) return;
     if (this.startPromise) return this.startPromise;
 
-    this.startPromise = this.start(codexPath, fingerprint, timeoutMs, signal)
+    this.startPromise = this.start(codexPath, timeoutMs, signal)
       .finally(() => { this.startPromise = null; });
     return this.startPromise;
   }
 
-  private async start(codexPath: string, fingerprint: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+  private async start(codexPath: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     const supervisor = getSupervisor();
     supervisor.assertCanSpawn('codex');
+    const resolvedCommand = this.resolveCodexCommand(codexPath);
+    const fingerprint = executableFingerprint(resolvedCommand);
+    const launch = buildResolvedCodexAppServerLaunch(resolvedCommand);
     const runtime = createPrivateRuntime(this.nativeCodexHome);
     this.privateRoot = runtime.root;
     this.workspace = runtime.workspace;
     this.scopedAuth = { native: runtime.nativeAuth, scoped: runtime.scopedAuth, mode: runtime.authMode };
     this.codexPath = codexPath;
+    this.resolvedCodexCommand = resolvedCommand;
     this.binaryFingerprint = fingerprint;
     this.protocolFragments = [];
     this.protocolLineBytes = 0;
@@ -973,7 +1017,6 @@ export class CodexAppServerClient {
 
     let expectedChild: ChildProcessWithoutNullStreams | undefined;
     try {
-      const launch = buildCodexAppServerLaunch(codexPath);
       const child = spawnHidden(launch.command, launch.args, {
         cwd: this.workspace,
         env: sanitizeEnv(buildCodexAppServerEnv(process.env, runtime.codexHome)),
