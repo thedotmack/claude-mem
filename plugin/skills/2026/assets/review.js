@@ -66,22 +66,7 @@
     dialog = el('details'),
     notes = el('notes');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
-  const cloud = cloudJourney({
-    view: data.cloud,
-    sample: data.sample,
-    context: () => ({
-      category: v.style?.kind ?? v.moments[0]?.kind,
-      weekend: Boolean(v.story.weekend),
-      first: v.total === 1,
-    }),
-    show: (title, html, eyebrow) => show('cloud', title, html, eyebrow),
-    close: () => dialog.close(),
-    redraw: drawOffer,
-  });
-
-  function drawOffer() {
-    if (el('offer')) el('offer').innerHTML = cloud.row();
-  }
+  let cloud = cloudJourney(data.cloud, data.sample);
 
   function comparison() {
     const { weekdays, weekends, from, to } = v.story.weekend;
@@ -150,13 +135,14 @@
     <h1>I remember.</h1>
     <p class="score">${plural(v.total, 'memory', 'memories')} · ${plural(v.active, 'active day')}<span> · ${plural(v.sessions, 'session')}</span></p>
     <p class="identity"><strong>${v.story.label}.</strong> ${v.story.proof}</p>
-    <div class="actions">${action('export', 'Share my card', 'secondary')}${action('replay', 'Replay', 'quiet')}</div>
-    <div id="offer"></div>`;
+    <div class="actions"><div id="featured"></div>${action('export', 'More cards', 'quiet')}${action('replay', 'Replay', 'quiet')}</div>
+    <p id="share-note" role="status"></p>
+    ${cloud}`;
+    imageActions(film.cards[0], 'identity-portrait', el('featured'), el('share-note'), true);
     el('film').setAttribute(
       'aria-label',
       `It started with ${kinds[v.moments[0].kind][0].toLowerCase()} on ${date(v.first, true)}. ${summary}. ${cardDescription()}`,
     );
-    drawOffer();
   }
 
   // Keep elapsed time while hidden or paused, including a pause during a tab switch.
@@ -242,11 +228,13 @@
   });
 
   stage.addEventListener('click', (event) => {
-    if (event.target.closest('[data-cloud]')) return cloud.act(event);
+    if (event.target.closest('[data-cloud="decline"]')) {
+      cloud = '';
+      el('story').querySelector('.carry').remove();
+      el('featured').firstElementChild?.focus({ preventScroll: true });
+      return;
+    }
     switch (event.target.closest('[data-action]')?.dataset.action) {
-      case 'cloud':
-        cloud.display();
-        break;
       case 'export':
         openExport();
         break;
@@ -351,11 +339,10 @@
  <p class="fine">${scopeText()}.</p>`;
   }
 
-  function show(key, title, html, eyebrow = '') {
+  function show(key, title, html) {
     panel = key;
     dialog.dataset.panel = key;
     el('detailTitle').textContent = title;
-    el('cloudLabel').textContent = eyebrow;
     notes.innerHTML = html;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
@@ -373,9 +360,6 @@
   el('close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
-    if (panel === 'cloud' && document.activeElement === document.body) {
-      stage.querySelector('[data-action="cloud"]')?.focus({ preventScroll: true });
-    }
     panel = '';
     notes.replaceChildren();
     delete dialog.dataset.panel;
@@ -452,52 +436,83 @@
     };
     preview.setAttribute('role', 'img');
     preview.setAttribute('aria-label', description[card]);
-    const name = 'Claude-Mem-2026-' + card + '-' + format + '.png';
     const actions = document.createElement('div');
     actions.className = 'actions';
     const note = document.createElement('span');
     note.setAttribute('role', 'status');
     note.className = 'fine';
     box.append(preview, actions, note);
+    imageActions(preview, card + '-' + format, actions, note, false);
+  }
+
+  // Prepare the exact visible PNG before the click. Web Share and clipboard
+  // writes must start inside the gesture, even when reduced motion skips the film.
+  function imageActions(canvas, id, actions, note, featured) {
     const link = document.createElement('a');
     link.className = 'action primary';
-    link.textContent = 'Save PNG';
-    link.download = name;
+    link.textContent = featured ? 'Save my card' : 'Save PNG';
+    link.download = 'Claude-Mem-2026-' + id + '.png';
+    if (featured) link.dataset.action = 'featured';
     try {
-      link.href = preview.toDataURL('image/png');
+      link.href = canvas.toDataURL('image/png');
+      if (!link.href.startsWith('data:image/png;base64,')) throw Error('Missing PNG');
     } catch {
       note.textContent = 'This browser blocked PNG export. Try opening the file in a current browser.';
       return;
     }
     actions.append(link);
-    // Prepare the File first. The later native share must run in a user gesture.
-    if (!navigator.canShare || !navigator.share) return;
-    preview.toBlob((blob) => {
-      if (!blob || !actions.isConnected) return;
-      const payload = { files: [new File([blob], name, { type: 'image/png' })] };
+    const copy = featured && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined';
+    const share = navigator.share && navigator.canShare;
+    if (!share && !copy) return;
+
+    let file;
+    try {
+      const png = atob(link.href.split(',')[1]);
+      const bytes = new Uint8Array(png.length);
+      for (let i = 0; i < png.length; i++) bytes[i] = png.charCodeAt(i);
+      file = new File([bytes], link.download, { type: 'image/png' });
+    } catch {
+      return; // The download still works without file APIs.
+    }
+    const payload = { files: [file] };
+    let native = false;
+    try {
+      native = share && navigator.canShare(payload);
+    } catch {
+      // Some browsers expose Web Share but reject file requests.
+    }
+    if (!native && !copy) return;
+    const button = document.createElement('button');
+    button.className = 'action primary';
+    button.textContent = native ? (featured ? 'Share my card' : 'Share image') : 'Copy my card';
+    button.dataset.action = featured ? 'featured' : 'share';
+    button.onclick = async () => {
+      button.disabled = true;
+      note.textContent = '';
       try {
-        if (!navigator.canShare(payload)) return;
-      } catch {
-        return;
-      }
-      const share = document.createElement('button');
-      share.className = 'action primary';
-      share.textContent = 'Share image';
-      share.dataset.action = 'share';
-      share.onclick = async () => {
-        try {
-          await navigator.share(payload);
-        } catch (error) {
-          if (error.name !== 'AbortError')
-            note.textContent = 'Sharing is unavailable. Use Save PNG to keep a local copy.';
+        if (native) await navigator.share(payload);
+        else {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': file })]);
+          note.textContent = 'Card copied. Paste it into a post or chat.';
         }
-      };
+      } catch (error) {
+        if (native && error?.name === 'AbortError') return;
+        if (featured) {
+          button.replaceWith(link);
+          link.focus({ preventScroll: true });
+          note.textContent = (native ? 'Sharing' : 'Copying') + ' is unavailable. Save your card as a PNG instead.';
+        } else note.textContent = 'Sharing is unavailable. Use Save PNG to keep a local copy.';
+      } finally {
+        button.disabled = false;
+      }
+    };
+    if (featured) link.replaceWith(button);
+    else {
       link.className = 'action quiet';
-      actions.prepend(share);
-    }, 'image/png');
+      actions.prepend(button);
+    }
   }
   notes.addEventListener('click', (event) => {
-    if (panel === 'cloud') return cloud.act(event);
     if (panel !== 'export') return;
     const button = event.target.closest('[data-card],[data-format]');
     if (!button) return;

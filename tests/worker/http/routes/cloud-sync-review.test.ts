@@ -44,7 +44,8 @@ beforeEach(async () => {
       (1, 'memory', 'secret-project', 'discovery', 'private words', '2026-11-06', 1793923200000,
         'other', '9007199254740993', '9007199254740995', 1793923210000),
       (2, 'memory', 'secret-project', 'discovery', 'local', '2026-11-06', 1793923200000,
-        NULL, NULL, '1', 1793923210000);`);
+        NULL, NULL, '1', 1793923210000);
+    UPDATE observations SET branch = 'feature/recap' WHERE id = 1;`);
   sync = makeSync();
   const manager = { getSessionStore: () => store, getCloudSync: () => sync } as any;
   page = new PaginationHelper(manager);
@@ -83,6 +84,7 @@ it('exposes the same opaque replica version in timeline and search, and records 
   const feed = page.getObservations(0, 10).items;
   const search = hydrateViewerSearchRows(store.db, { observations: [{ id: 1 }], sessions: [], prompts: [] });
   expect(search.observations[0]).toEqual(feed.find(row => row.id === 1));
+  expect(search.observations[0].branch).toBe('feature/recap');
   expect(search.observations[0].reviewVersion).toMatch(/^[a-f0-9]{64}$/);
   expect(feed.find(row => row.id === 2)).not.toHaveProperty('reviewVersion');
   for (const key of ['origin_device_id', 'origin_local_id', 'sync_rev', 'synced_at', 'review_epoch']) {
