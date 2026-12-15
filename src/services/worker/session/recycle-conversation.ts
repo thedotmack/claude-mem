@@ -30,13 +30,15 @@ import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
 
 /**
  * The briefing reads what this session recorded: in its own mode (the
- * project's, or GStack's after a switch) and in the global mode it used before.
- * Without a session mode, the default global briefing.
+ * project's, GStack's after a switch, or its platform's, like iMessage's
+ * group-chat) and in the global mode it used before. When the session runs in
+ * the global mode, the default global briefing.
  */
-function sessionContextMode(session: ActiveSession): { mode?: ModeConfig; config?: ContextConfig } {
-  if (!session.modeOverride) return {};
+export function sessionContextMode(session: ActiveSession): { mode?: ModeConfig; config?: ContextConfig } {
+  const global = ModeManager.getInstance().getActiveMode();
   const mode = resolveSessionMode(session);
-  return { mode, config: loadContextConfig(mode, [ModeManager.getInstance().getActiveMode()]) };
+  if (mode === global) return {};
+  return { mode, config: loadContextConfig(mode, [global]) };
 }
 
 /**

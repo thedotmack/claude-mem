@@ -27,6 +27,7 @@ import {
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
+import { platformModeId } from '../../session/session-mode.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
 import {
@@ -254,9 +255,11 @@ export function projectModeLoads(modeId: string): boolean {
  * ingest switches any such session to GStack when it runs a GStack command.
  * That widened global is also what the shared Rules + Tools file describes, so
  * every render writes the same file; a project's own mode adds its own legend
- * line to its startup block. The global mode itself never changes.
+ * line to its startup block. A platform with its own mode (iMessage chats are
+ * recorded in group-chat) reads that mode when the project picked none, plus
+ * what the widened global recorded before. The global mode itself never changes.
  */
-function contextModeOptions(projectModeId: string | undefined): {
+export function contextModeOptions(projectModeId: string | undefined, platformSource?: string): {
   mode?: ModeConfig;
   globalMode: ModeConfig;
   config: ContextConfig;
@@ -266,6 +269,11 @@ function contextModeOptions(projectModeId: string | undefined): {
   // The render takes its icons and legend from the mode it is given, so it
   // gets the global mode with the GStack types added, never the bare global.
   const globalMode = withGstackTypes(global);
+  if (!projectModeId) {
+    const platformMode = platformModeId(platformSource);
+    const mode = platformMode ? modes.resolveMode(platformMode) : global;
+    if (mode.id !== global.id) return { mode, globalMode, config: loadContextConfig(mode, [globalMode]) };
+  }
   const mode = projectModeId ? modes.resolveMode(projectModeId) : globalMode;
   // A project whose mode is the global one reads the same widened mode.
   const renderMode = mode.id === global.id ? globalMode : mode;
@@ -907,7 +915,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }, forHuman, {
       execution: this.contextReader ? 'worker' : 'inline',
       reader: this.contextReader ?? undefined,
-      ...contextModeOptions(request.projectMode),
+      ...contextModeOptions(request.projectMode, platformSource),
     });
     return { body: contextResult.text, stats: contextResult.stats, cacheable,
       ...(contextResult.readKeys ? { readKeys: contextResult.readKeys } : {}),
