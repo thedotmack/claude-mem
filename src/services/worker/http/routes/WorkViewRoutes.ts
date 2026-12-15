@@ -724,8 +724,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Rule rows pulled from another device change what Claude Code should load; rebuild the file then too.
     this.stopRulesSync = onContextInvalidation(({ reason, kind, changes }) => {
       if (kind === 'removal' || reason.startsWith('SyncApply.') || changes?.kinds.some(kind => ['observation', 'summary', 'prompt', 'work_state', 'mutation'].includes(kind))
-        || ['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary'].includes(reason)) {
-        this.sourceReader.invalidateActivity(kind === 'removal' || (!changes && reason.startsWith('SyncApply.'))
+        || ['storeObservations', 'storeSummary', 'importObservation', 'importSessionSummary', 'worktree-adoption'].includes(reason)) {
+        this.sourceReader.invalidateActivity(kind === 'removal' || reason === 'worktree-adoption' || (!changes && reason.startsWith('SyncApply.'))
           || Boolean(changes?.kinds.some(kind => kind === 'work_state' || kind === 'mutation')));
         this.focusSharePublisher?.wake();
         if (!this.ownerEditActive) this.publish();

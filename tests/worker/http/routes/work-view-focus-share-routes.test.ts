@@ -12,6 +12,7 @@ import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/Work
 import { LocalReviewStore, contentFingerprint } from '../../../../src/services/work-view/review-store.js';
 import { focusAreaRowFields } from '../../../../src/services/work-view/my-focus.mjs';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
+import { emitContextInvalidation } from '../../../../src/shared/context-invalidation.js';
 
 // The share list and comments hold secret links: only the viewer's own page may read them.
 let directory: string;
@@ -385,3 +386,40 @@ it('refreshes the real read worker on a watched in-place progress edit with no d
     expect(revisions.length).toBe(settled);
   } finally { clearTimeout(timeout!); background.close(); }
 }, 10000);
+
+// A merged worktree adoption commits through its own connection, then emits
+// the existing process-local event. No filesystem notification is required.
+it('publishes adopted worktree changes on the committed event without a viewer', async () => {
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  let name = 'Before adoption';
+  let resolveFirst!: () => void, resolveChanged!: () => void;
+  const first = new Promise<void>(resolve => { resolveFirst = resolve; });
+  const changed = new Promise<void>(resolve => { resolveChanged = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath: join(directory, 'source.db'), reviewPath: join(directory, 'adoption-review.db'),
+    settingsPath: join(directory, 'settings.json'), humanCopy: null, ledgerDir: null,
+    setupStatePath: join(directory, 'setup-state.json'),
+    focusShares: { ...fakeShares, publish: async (_id: string, page: any) => {
+      if (page.area.name === 'Before adoption') resolveFirst();
+      if (page.area.name === 'After adoption') resolveChanged();
+      return { entry, sent: true };
+    } },
+  });
+  (background as any).snapshot = async () => ({ ...fixture, focusAreas: [{
+    focusAreaId: 'area-1', name, goal: null, status: 'kept', priorityRank: null, ownerRank: null,
+    source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+  }] });
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timeout = setTimeout(() => reject(new Error('Missing worktree adoption publication')), 4000);
+  });
+  try {
+    await Promise.race([first, deadline]);
+    // Isolate the event: no DB or file change can independently wake the publisher.
+    await Bun.sleep(1200);
+    name = 'After adoption';
+    emitContextInvalidation('all', 'worktree-adoption');
+    await Promise.race([changed, deadline]);
+    expect(background.getClientCount()).toBe(0);
+  } finally { clearTimeout(timeout!); background.close(); }
+}, 6000);
