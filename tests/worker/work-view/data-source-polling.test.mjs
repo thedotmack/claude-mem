@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 import { activitySignature } from '../../../src/services/work-view/agent-view.mjs';
+import { AGENT_WRITTEN_PROMPTS_FILE } from '../../../src/services/work-view/request-groups.mjs';
 import { workStateRowsRevision } from '../../../src/services/work-view/shared-record-store.mjs';
 
 const START = Date.parse('2026-10-28T00:00:00Z');
@@ -137,6 +138,25 @@ test('ledger updates bypass the activity window', () => {
   const initial = source.read(POLL).agentView.revision;
   writeFileSync(join(directory, 'refresh.json'), JSON.stringify({ state: 'ok' }));
   expect(source.read(POLL).agentView.revision).toBe(initial + 1);
+});
+
+test('agent-written prompt exclusions refresh the cached ledger without a database write', () => {
+  const initial = source.read(POLL).agentView.revision;
+  const path = join(directory, AGENT_WRITTEN_PROMPTS_FILE);
+  const replace = (ids) => {
+    writeFileSync(path + '.tmp', JSON.stringify({ promptIds: ids }));
+    renameSync(path + '.tmp', path);
+  };
+  replace([1]);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 1);
+  expect([...source.ledger.agentWrittenPromptIds]).toEqual([1]);
+  replace([2]);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 2);
+  expect([...source.ledger.agentWrittenPromptIds]).toEqual([2]);
+  rmSync(path);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 3);
+  expect([...source.ledger.agentWrittenPromptIds]).toEqual([]);
+  expect(source.read(POLL).agentView.revision).toBe(initial + 3);
 });
 
 test('source health is still checked while activity is cached', () => {

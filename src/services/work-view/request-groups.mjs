@@ -1041,10 +1041,11 @@ export function readLedger(dir = LEDGER_DIR) {
  * list did not exist then. */
 export const readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
 
-/** Cheap change detector for the monitor's one-second poll. */
+/** Cheap identity for the ledger inputs; include the prompt exclusions so a
+ * file notification refreshes the cached human requests even without a DB commit. */
 export function ledgerSignature(dir = LEDGER_DIR) {
-  return ['request-groups.json', 'progress', 'story.json', 'refresh.json'].map((name) => {
-    try { const stat = statSync(join(dir, name)); return `${stat.mtimeMs}:${stat.size}`; }
+  return ['request-groups.json', 'progress', 'story.json', 'refresh.json', AGENT_WRITTEN_PROMPTS_FILE].map((name) => {
+    try { const stat = statSync(join(dir, name)); return `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`; }
     catch { return 'missing'; }
   }).join('|');
 }
