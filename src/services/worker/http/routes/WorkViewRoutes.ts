@@ -788,33 +788,36 @@ export class WorkViewRoutes extends BaseRouteHandler {
       // Subscribe independently of sharing; exclude SQLite SHM (readers touch
       // it) and the registry written by publication itself. Keep the explicit
       // database marker above for writers whose WAL changes are not reported.
-      const namesByDirectory = new Map<string, Set<string>>();
       const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
-      // A device-local human review also changes the published status. Older
-      // writers may update the separate sidecar without emitting a context event.
+      // Keep source and auxiliary notifications distinct even when they share
+      // a directory: local reviews and settings are enriched by the route,
+      // not by the source projection. They must not force a source rebuild.
       const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal', externalWorkCommitSignalPath(reviewPath)];
       const databaseFiles = this.databasePath === ':memory:' ? [] : [this.databasePath, this.databasePath + '-wal'];
       const settingsFiles = this.focusSharePublisher && options.backgroundFocusShares !== false ? [this.settingsPath] : [];
-      for (const path of [...settingsFiles, ...databaseFiles, ...reviewFiles]) {
-        const absolute = resolve(path);
-        const directory = dirname(absolute);
-        const names = namesByDirectory.get(directory) ?? new Set<string>();
-        names.add(normalize(basename(absolute)));
-        namesByDirectory.set(directory, names);
-      }
-      for (const [directory, names] of namesByDirectory) {
-        const watcher = new SharedLedgerFileWatch(directory, () => {
-          // The raw notification has no row-level change details. Force the
-          // same invalidation as an explicit commit marker: an external writer
-          // can edit a row without advancing its ID or sync revision.
-          this.sourceReader.invalidateActivity(true);
-          this.focusSharePublisher?.wake();
-          if (!this.ownerEditActive) this.publish();
-        }, name => names.has(normalize(name)), false,
-          [...names]);
-        this.focusShareInputWatches.push(watcher);
-        watcher.refresh();
-      }
+      const subscribe = (paths: string[], invalidateSource: boolean) => {
+        const namesByDirectory = new Map<string, Set<string>>();
+        for (const path of paths) {
+          const absolute = resolve(path);
+          const directory = dirname(absolute);
+          const names = namesByDirectory.get(directory) ?? new Set<string>();
+          names.add(normalize(basename(absolute)));
+          namesByDirectory.set(directory, names);
+        }
+        for (const [directory, names] of namesByDirectory) {
+          const watcher = new SharedLedgerFileWatch(directory, () => {
+            // Raw source writes can edit a row without advancing its ID or
+            // sync revision. Auxiliary inputs only affect route enrichment.
+            if (invalidateSource) this.sourceReader.invalidateActivity(true);
+            this.focusSharePublisher?.wake();
+            if (!this.ownerEditActive) this.publish();
+          }, name => names.has(normalize(name)), false, [...names]);
+          this.focusShareInputWatches.push(watcher);
+          watcher.refresh();
+        }
+      };
+      subscribe(databaseFiles, true);
+      subscribe([...reviewFiles, ...settingsFiles], false);
     }
     this.focusSharePublisher?.start();
     // A MY-RULES.md written by an older version lacks the RULES-AND-TOOLS.md import; bring it up to date

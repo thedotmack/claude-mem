@@ -311,6 +311,8 @@ it('publishes external local review changes without requiring another memory wri
   // Keep the real route snapshot enrichment and review sidecar, substituting only
   // the raw memory projection. A second connection writes the review.
   (background as any).sourceReader.read = async () => ({ agentView: view, agentRevision: 1 });
+  let sourceInvalidations = 0;
+  (background as any).sourceReader.invalidateActivity = () => { sourceInvalidations++; };
   const external = new LocalReviewStore(reviewPath);
   let timeout: ReturnType<typeof setTimeout>;
   const deadline = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error('Missing sidecar publication: ' + states.join(','))), 2500); });
@@ -323,6 +325,7 @@ it('publishes external local review changes without requiring another memory wri
     const settled = states.length;
     await Bun.sleep(1_100);
     expect(states.length).toBe(settled);
+    expect(sourceInvalidations).toBe(0);
   } finally { clearTimeout(timeout!); background.close(); external.close(); }
 }, 5000);
 
