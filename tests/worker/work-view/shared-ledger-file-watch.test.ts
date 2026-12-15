@@ -54,6 +54,50 @@ test('repeated watch loss does not spin; a later refresh can recover it', () => 
   expect(subscriptions.has('ledger')).toBe(true);
 });
 
+test('a repeated native watch loss recovers without another filesystem event or sweep', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  let wakes = 0;
+  const watch = new SharedLedgerFileWatch(directory, () => { wakes++; });
+  disposals.push(() => watch.close());
+  watch.refresh();
+  const subscriptions = (watch as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  subscriptions.get('ledger')!.watcher.emit('error', new Error('first loss'));
+  subscriptions.get('ledger')!.watcher.emit('error', new Error('repeated loss'));
+  expect(subscriptions.has('ledger')).toBe(false); // no immediate spin
+  const deadline = Date.now() + 2500;
+  while (!subscriptions.has('ledger') && Date.now() < deadline) await Bun.sleep(20);
+  expect(subscriptions.has('ledger')).toBe(true);
+  const baseline = wakes;
+  await Bun.sleep(750);
+  expect(wakes).toBe(baseline); // no idle sweep after recovery
+  writeFileSync(join(directory, 'story.json'), '{}');
+  const changed = Date.now() + 3000;
+  while (wakes === baseline && Date.now() < changed) await Bun.sleep(20);
+  expect(wakes).toBeGreaterThan(baseline);
+}, 8000);
+
+test('closing a watcher cancels an owed recovery without another wake', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-watch-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  let wakes = 0;
+  const watch = new SharedLedgerFileWatch(directory, () => { wakes++; });
+  disposals.push(() => watch.close());
+  watch.refresh();
+  const subscriptions = (watch as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  subscriptions.get('ledger')!.watcher.emit('error', new Error('first loss'));
+  subscriptions.get('ledger')!.watcher.emit('error', new Error('repeated loss'));
+  watch.close();
+  const baseline = wakes;
+  await Bun.sleep(500);
+  expect(subscriptions.size).toBe(0);
+  expect(wakes).toBe(baseline);
+});
+
 test('direct file subscriptions re-arm after replacement and close with the directory watcher', async () => {
   const root = mkdtempSync(join(tmpdir(), 'ledger-direct-watch-'));
   disposals.push(() => removeTempDir(root));

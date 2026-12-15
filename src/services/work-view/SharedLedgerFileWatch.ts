@@ -16,6 +16,8 @@ type Subscription = { watcher: FSWatcher; identity: string };
 export class SharedLedgerFileWatch {
   private readonly subscriptions = new Map<Scope, Subscription>();
   private readonly recovering = new Set<Scope>();
+  private readonly recoveryTimers = new Map<Scope, ReturnType<typeof setTimeout>>();
+  private readonly recoveryDelays = new Map<Scope, number>();
   private closed = false;
 
   constructor(private readonly directory: string, private readonly wake: () => void,
@@ -42,6 +44,9 @@ export class SharedLedgerFileWatch {
 
   close(): void {
     this.closed = true;
+    for (const timer of this.recoveryTimers.values()) clearTimeout(timer);
+    this.recoveryTimers.clear();
+    this.recoveryDelays.clear();
     for (const scope of this.subscriptions.keys()) this.drop(scope);
   }
 
@@ -61,6 +66,24 @@ export class SharedLedgerFileWatch {
     return previous !== this.subscriptions.get('ledger')?.watcher;
   }
 
+  /** A retry is owed only after a known lost subscription, never while a
+   * healthy watcher is idle. Re-arm before the catch-up wake. Back off if the
+   * platform repeatedly closes replacements or temporarily refuses to open one. */
+  private retryLost(scope: Scope, path: string): void {
+    if (this.closed || this.recoveryTimers.has(scope)) return;
+    const delay = this.recoveryDelays.get(scope) ?? 250;
+    const timer = setTimeout(() => {
+      this.recoveryTimers.delete(scope);
+      if (this.closed) return;
+      this.recovering.add(scope);
+      this.ensure(scope, path);
+      if (this.subscriptions.has(scope)) this.wake();
+    }, delay);
+    timer.unref?.();
+    this.recoveryTimers.set(scope, timer);
+    this.recoveryDelays.set(scope, Math.min(delay * 2, 30_000));
+  }
+
   private ensure(scope: Scope, path: string): void {
     try {
       const stat = statSync(path);
@@ -77,7 +100,6 @@ export class SharedLedgerFileWatch {
         (process.platform === 'darwin' || process.platform === 'win32');
       const watcher = watch(path, { persistent: false, recursive }, (event, filename) => {
         if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;
-        this.recovering.delete(scope);
         const name = filename?.toString();
         if (scope === 'parent') {
           if (!this.parentChanged(name)) return;
@@ -97,6 +119,11 @@ export class SharedLedgerFileWatch {
             this.refreshDirectFiles();
           }
         } else if (name && !this.acceptsFile(`progress/${name}`)) return;
+        this.recovering.delete(scope);
+        this.recoveryDelays.delete(scope);
+        const pendingRecovery = this.recoveryTimers.get(scope);
+        if (pendingRecovery) clearTimeout(pendingRecovery);
+        this.recoveryTimers.delete(scope);
         this.wake();
       });
       this.subscriptions.set(scope, { watcher, identity });
@@ -105,21 +132,22 @@ export class SharedLedgerFileWatch {
         this.drop(scope);
         // Re-arm before catching up, so edits after the catch-up snapshot
         // reach the replacement subscription. Missing directories still
-        // recover via their parent; unsupported watches retain the sweep.
-        // One immediate replacement per failure burst. A platform that
-        // keeps closing a newly opened watch must not spin indefinitely.
+        // recover via their parent. A second explicit failure must not leave
+        // push-only consumers deaf until an unrelated filesystem event.
         if (!this.recovering.has(scope)) {
           this.recovering.add(scope);
           this.refreshSubscriptions();
-        }
+        } else this.retryLost(scope, path);
         this.wake();
       };
       watcher.on('error', recover);
       watcher.on('close', recover);
-    } catch {
-      // Missing directories are normal before first use. Failed watches are
-      // retried by parent events and the existing compatibility sweep.
+    } catch (error) {
       this.drop(scope);
+      // Missing inputs are normal and their parent can announce creation.
+      // Retry a failed replacement only; do not probe optional absent files.
+      if (this.recovering.has(scope) && (error as NodeJS.ErrnoException).code !== 'ENOENT'
+          && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') this.retryLost(scope, path);
     }
   }
 }
