@@ -1207,7 +1207,14 @@ describe('local work view', () => {
         }));
         raw.wake();
       };
-      commit('First burst update.');
+      // The first raw wake can precede visibility of the only committed
+      // update. No subsequent native notification is available to rescue it.
+      raw.wake();
+      await Bun.sleep(20);
+      source.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the local viewer', status: 'done', request_id: 'viewer-request',
+        human_request: 'Build a local work viewer', request_complete: true, outcome: 'First burst update.',
+      }));
       expect((await nextView()).humanRequests[0].items[0].outcome.text).toBe('First burst update.');
       for (let i = 1; i <= 4; i++) {
         commit('Burst update ' + i);

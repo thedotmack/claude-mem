@@ -580,6 +580,11 @@ const ACTIVITY_REFRESH_WINDOW_MS = 120_000;
 // Same leading/trailing gap as the shared focus publisher. Raw WAL notifications
 // are noisy and can force a full projection; owner operations remain immediate.
 const RAW_SOURCE_PUBLISH_GAP_MS = 1_000;
+// Native WAL writes may be notified before the transaction is visible to a
+// second SQLite connection. Coalesce the notification burst at its leading
+// edge before asking either publisher to read. This is a bounded one-shot
+// event debounce, not a periodic source probe or a commit acknowledgment.
+const RAW_SOURCE_SETTLE_MS = 50;
 
 export class WorkViewRoutes extends BaseRouteHandler {
   private readonly saveSharedReview: WorkViewOptions['saveSharedReview'];
@@ -598,6 +603,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private ownerEditsDone: Promise<unknown> = Promise.resolve();
   private freshPublishReading = false;
   private freshPublishWanted = false;
+  private rawSourceWakeTimer: ReturnType<typeof setTimeout> | null = null;
   private rawSourcePublishWanted = false;
   private rawSourcePublishTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRawSourcePublish = -Infinity;
@@ -815,10 +821,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
           const watcher = new SharedLedgerFileWatch(directory, () => {
             // Raw source writes can edit a row without advancing its ID or
             // sync revision. Auxiliary inputs only affect route enrichment.
-            if (invalidateSource) this.sourceReader.invalidateRawSource();
-            this.focusSharePublisher?.wake();
-            if (invalidateSource) this.queueRawSourcePublish();
-            else if (!this.ownerEditActive) this.publish();
+            if (invalidateSource) {
+              // Direct owner reads must still reconcile immediately. The
+              // publication wake below invalidates again in case a read
+              // between the filesystem event and commit consumed this flag.
+              this.sourceReader.invalidateRawSource();
+              this.scheduleRawSourceWake();
+            } else {
+              this.focusSharePublisher?.wake();
+              if (!this.ownerEditActive) this.publish();
+            }
           }, name => names.has(normalize(name)), false, [...names]);
           this.focusShareInputWatches.push(watcher);
           watcher.refresh();
@@ -2315,6 +2327,20 @@ export class WorkViewRoutes extends BaseRouteHandler {
       });
   }
 
+  /** One bounded delay per native event burst, independent of SSE clients:
+   * disconnected shares also need the committed value. */
+  private scheduleRawSourceWake(): void {
+    if (this.closed || this.rawSourceWakeTimer) return;
+    this.rawSourceWakeTimer = setTimeout(() => {
+      this.rawSourceWakeTimer = null;
+      if (this.closed) return;
+      this.sourceReader.invalidateRawSource();
+      this.focusSharePublisher?.wake();
+      this.queueRawSourcePublish();
+    }, RAW_SOURCE_SETTLE_MS);
+    this.rawSourceWakeTimer.unref?.();
+  }
+
   /** A raw source wake retains a trailing publication, not an idle read timer.
    * Invalidations still reach the reader immediately for direct owner checks. */
   private queueRawSourcePublish(): void {
@@ -2385,6 +2411,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.unsubscribeHistoryImport?.();
     this.stopRulesSync();
     this.stopTimers();
+    if (this.rawSourceWakeTimer) clearTimeout(this.rawSourceWakeTimer);
+    this.rawSourceWakeTimer = null;
     this.focusShareLedgerWatch?.close();
     for (const watcher of this.focusShareInputWatches) watcher.close();
     this.focusSharePublisher?.close();

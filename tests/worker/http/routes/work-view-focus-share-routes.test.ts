@@ -148,6 +148,53 @@ it('wakes a disconnected share when an external process atomically updates setti
   } finally { clearTimeout(timeout!); background.close(); }
 }, 5000);
 
+it('publishes a WAL commit when its only native wake precedes commit visibility', async () => {
+  const databasePath = join(directory, 'early-wake.db');
+  const writer = new Database(databasePath);
+  writer.exec("PRAGMA journal_mode=WAL; CREATE TABLE title (value TEXT); INSERT INTO title VALUES ('Before')");
+  const reader = new Database(databasePath, { readonly: true });
+  const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
+  const pages: string[] = [];
+  let initial!: () => void;
+  let changed!: () => void;
+  const first = new Promise<void>(resolve => { initial = resolve; });
+  const second = new Promise<void>(resolve => { changed = resolve; });
+  const background = new WorkViewRoutes({
+    databasePath, reviewPath: join(directory, 'early-review.db'), humanCopy: null, ledgerDir: null,
+    settingsPath: join(directory, 'settings.json'), setupStatePath: join(directory, 'setup-state.json'),
+    focusShares: { ...fakeShares, publish: async (_id: string, page: any) => {
+      pages.push(page.area.name);
+      if (page.area.name === 'Before') initial();
+      if (page.area.name === 'After') changed();
+      return { entry, sent: true };
+    } },
+  });
+  (background as any).snapshot = async () => ({ ...fixture, focusAreas: [{
+    focusAreaId: 'area-1', name: (reader.query('SELECT value FROM title').get() as { value: string }).value,
+    goal: null, status: 'kept', priorityRank: null, ownerRank: null,
+    source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+  }] });
+  const watches = (background as any).focusShareInputWatches;
+  const raw = watches.find((watch: any) => watch.directFiles.includes('early-wake.db-wal'));
+  // The kernel may report a write before SQLite exposes the commit to readers.
+  // Supply exactly that notification; no later native notification may rescue it.
+  for (const watch of watches) watch.close();
+  let timeout: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timeout = setTimeout(() => reject(new Error('Missing committed page: ' + pages.join(', '))), 3500);
+  });
+  try {
+    await Promise.race([first, deadline]);
+    await Bun.sleep(1100);
+    raw.wake();
+    await Bun.sleep(20);
+    writer.exec("UPDATE title SET value = 'After'");
+    await Promise.race([second, deadline]);
+    await Bun.sleep(1100);
+    expect(pages).toEqual(['Before', 'After']);
+  } finally { clearTimeout(timeout!); background.close(); reader.close(); writer.close(); }
+}, 6000);
+
 // A truly external Bun process holds its WAL connection open across writes.
 // The child acknowledges SQL over stdout, never notifies the product itself.
 async function externalWriter(databasePath: string, initialSql: string) {
@@ -184,6 +231,9 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
   const reader = new Database(databasePath, { readonly: true });
   const fixture = JSON.parse(readFileSync(join(import.meta.dir, '../../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json'), 'utf8'));
   const pages: string[] = [];
+  const trace: string[] = [];
+  const started = performance.now();
+  const note = (event: string) => trace.push(Math.round(performance.now() - started) + 'ms:' + event);
   let first!: () => void;
   let second!: () => void;
   let third!: () => void;
@@ -202,15 +252,21 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
       return { entry, sent: true };
     } },
   });
-  (background as any).snapshot = async () => ({ ...fixture, focusAreas: [{
-    focusAreaId: 'area-1', name: (reader.query('SELECT value FROM title').get() as {value:string}).value,
-    goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals',
-    mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
-  }] });
+  const raw = (background as any).focusShareInputWatches.find((watch: any) => watch.directFiles.includes('external.db-wal'));
+  const wake = raw.wake;
+  raw.wake = () => { note('raw wake'); wake(); };
+  (background as any).snapshot = async () => {
+    const value = (reader.query('SELECT value FROM title').get() as { value: string }).value;
+    note('read ' + value);
+    return { ...fixture, focusAreas: [{
+      focusAreaId: 'area-1', name: value,
+      goal: null, status: 'kept', priorityRank: null, ownerRank: null, source: 'owner-goals', mergedInto: null, evidence: null, decidedBy: 'owner', savedAt: null,
+    }] };
+  };
   async function expectPage(page: Promise<void>, label: string) {
     let timeout: ReturnType<typeof setTimeout>;
     const deadline = new Promise<never>((_, reject) => {
-      timeout = setTimeout(() => reject(new Error('Missing WAL wake for ' + label + '; pages: ' + pages.join(', '))), 6500);
+      timeout = setTimeout(() => reject(new Error('Missing WAL wake for ' + label + '; pages: ' + pages.join(', ') + '; trace: ' + trace.join(', '))), 6500);
     });
     try { await Promise.race([page, deadline]); }
     finally { clearTimeout(timeout!); }
@@ -219,12 +275,16 @@ it('wakes for external SQLite WAL commits without idle or registry-write feedbac
     await expectPage(firstPage, 'initial snapshot');
     await Bun.sleep(100);
     expect(pages).toEqual(['Before']);
+    note('begin first write');
     await writer.exec("UPDATE title SET value = 'After'");
+    note('ack first write');
     await expectPage(secondPage, 'first external commit');
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After']);
     // The same writer remains open: no file close or unrelated change can wake this.
+    note('begin second write');
     await writer.exec("UPDATE title SET value = 'Again'");
+    note('ack second write');
     await expectPage(thirdPage, 'second external commit');
     await Bun.sleep(1_100);
     expect(pages).toEqual(['Before', 'After', 'Again']);
