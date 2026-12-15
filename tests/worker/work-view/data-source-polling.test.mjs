@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 import { activitySignature } from '../../../src/services/work-view/agent-view.mjs';
 import { AGENT_WRITTEN_PROMPTS_FILE } from '../../../src/services/work-view/request-groups.mjs';
+import { WORK_STATE_LABELS_FILE } from '../../../src/services/work-view/work-state-labels.mjs';
 import { workStateRowsRevision } from '../../../src/services/work-view/shared-record-store.mjs';
 
 const START = Date.parse('2026-10-28T00:00:00Z');
@@ -157,6 +158,32 @@ test('agent-written prompt exclusions refresh the cached ledger without a databa
   expect(source.read(POLL).agentView.revision).toBe(initial + 3);
   expect([...source.ledger.agentWrittenPromptIds]).toEqual([]);
   expect(source.read(POLL).agentView.revision).toBe(initial + 3);
+});
+
+test('a same-size, same-mtime atomic label replacement invalidates the live projection', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'doing' }), START);
+  const path = join(directory, WORK_STATE_LABELS_FILE);
+  const fixed = new Date(START);
+  const replace = (state) => {
+    writeFileSync(path + '.tmp', JSON.stringify({ schemaVersion: 1, labels: { 1: { state, stateP: 0.99 } }, failures: {} }) + (state === 'working' ? ' ' : ''));
+    utimesSync(path + '.tmp', fixed, fixed);
+    renameSync(path + '.tmp', path);
+  };
+  replace('finished');
+  const first = source.read(POLL).agentView;
+  expect(first.agents.flatMap(agent => agent.work).find(item => item.title === 'Review the result').judgedStatus).toBe('needs-review');
+  const before = statSync(path);
+  // The replacement has the same mtime and byte length.
+  replace('working');
+  const after = statSync(path);
+  expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
+  const updated = source.read(POLL).agentView;
+  expect(updated.revision).toBe(first.revision + 1);
+  const task = updated.agents.flatMap(agent => agent.work).find(item => item.title === 'Review the result');
+  expect(task.judgment.state).toBe('working');
+  expect(task.judgedStatus).toBeNull();
+  expect(source.read(POLL).agentView.revision).toBe(updated.revision);
 });
 
 test('source health is still checked while activity is cached', () => {

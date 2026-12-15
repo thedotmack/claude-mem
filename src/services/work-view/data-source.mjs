@@ -283,7 +283,12 @@ export class WorkStateSource {
   readWorkStateLabels() {
     let signature = 'disabled';
     if (this.ledgerDir) {
-      try { const stat = statSync(join(this.ledgerDir, WORK_STATE_LABELS_FILE)); signature = `${stat.mtimeMs}:${stat.size}`; }
+      try {
+        // Atomic replacement may preserve size and mtime. Include file identity
+        // so the existing change wake cannot reuse obsolete judgments.
+        const stat = statSync(join(this.ledgerDir, WORK_STATE_LABELS_FILE), { bigint: true });
+        signature = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+      }
       catch (error) { signature = error?.code === 'ENOENT' ? 'missing' : `unreadable:${error?.code ?? 'error'}`; }
     }
     if (signature === this.labelsSignature) return;
