@@ -1,5 +1,6 @@
 
 import { logger } from '../utils/logger.js';
+import { WORKER_JSON_BODY_LIMIT_BYTES } from '../shared/worker-http-limits.js';
 import type { Readable } from 'node:stream';
 
 function isStdinAvailable(stdin: Readable & { isTTY?: boolean }): boolean {
@@ -52,6 +53,8 @@ export const SAFETY_TIMEOUT_MS = 30000;
 export interface ReadJsonFromStdinOptions {
   safetyTimeoutMs?: number;
   stdin?: Readable;
+  /** Refuse accumulated input past this many UTF-16 code units. Defaults to the worker JSON body limit. */
+  maxBytes?: number;
 }
 
 export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}): Promise<unknown> {
@@ -62,6 +65,7 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
   }
 
   const safetyTimeoutMs = options.safetyTimeoutMs ?? SAFETY_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? WORKER_JSON_BODY_LIMIT_BYTES;
 
   return new Promise((resolve, reject) => {
     let input = '';
@@ -116,6 +120,13 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
 
     const onData = (chunk: Buffer | string) => {
       input += chunk;
+      if (input.length > maxBytes) {
+        // Past the worker's own JSON body limit nothing downstream can ingest
+        // this payload; stop buffering instead of growing without bound until
+        // the safety timeout (or OOM) decides.
+        rejectWith(new Error(`Hook stdin exceeds the ${maxBytes} byte cap`));
+        return;
+      }
 
       // EOF and the safety timeout still parse whatever arrived, so other
       // JSON values are read as before; only the early resolve is gated.

@@ -47,6 +47,28 @@ describe('readJsonFromStdin — onEnd contract (#2089)', () => {
   });
 });
 
+describe('readJsonFromStdin — byte cap', () => {
+  // A hook payload larger than the worker will parse can never be ingested;
+  // buffering it unbounded lets one runaway host payload OOM the hook process.
+  it('rejects once accumulated input passes the cap instead of buffering it all', async () => {
+    const input = new PassThrough();
+    try {
+      const pending = readJsonFromStdin({ stdin: input, safetyTimeoutMs: 5000, maxBytes: 1024 });
+      input.write('{"data":"' + 'x'.repeat(4096));
+      await expect(pending).rejects.toThrow(/exceeds the 1024 byte cap/);
+    } finally { input.destroy(); }
+  });
+
+  it('still parses a payload that stays under the cap', async () => {
+    const input = new PassThrough();
+    try {
+      const pending = readJsonFromStdin({ stdin: input, safetyTimeoutMs: 5000, maxBytes: 4096 });
+      input.write('{"ok":true}');
+      expect(await pending).toEqual({ ok: true });
+    } finally { input.destroy(); }
+  });
+});
+
 describe('readJsonFromStdin — chunked large payloads', () => {
   it('does not re-parse the whole buffer on every chunk', async () => {
     const input = new PassThrough();
