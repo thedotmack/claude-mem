@@ -139,9 +139,6 @@ export class SessionRoutes extends BaseRouteHandler {
     super();
     this.sessionManager.setTelegramWrapupFormatter?.(this.formatTelegramWrapup);
     this.sessionManager.setConversationObserver?.(this.observeConversation);
-    if (typeof completionHandler?.finalizeSession === 'function') {
-      this.sessionManager.setCompletionHandler?.(completionHandler);
-    }
   }
 
   /**
@@ -370,6 +367,13 @@ export class SessionRoutes extends BaseRouteHandler {
     session.pausedReason = reason;
   }
 
+  /** A deferred retry found nothing left to do after SessionEnd: complete the session (#6892). */
+  private async completeIdleDeferredSessionEnd(sessionDbId: number, source: string): Promise<void> {
+    if (!this.sessionManager.takeIdleDeferredSessionEnd?.(sessionDbId)) return;
+    logger.debug('SESSION', 'Completing a session whose SessionEnd waited on work that is now gone', { sessionId: sessionDbId, source });
+    await this.completionHandler.finalizeSession(sessionDbId);
+  }
+
   private async ensureGeneratorRunningLocked(sessionDbId: number, source: string): Promise<void> {
     const session = this.sessionManager.getSession(sessionDbId);
     if (!session) return;
@@ -386,6 +390,7 @@ export class SessionRoutes extends BaseRouteHandler {
           discarded,
         });
       }
+      await this.completeIdleDeferredSessionEnd(sessionDbId, source);
       return;
     }
 
@@ -400,6 +405,7 @@ export class SessionRoutes extends BaseRouteHandler {
     // buffered there is nothing to resume.
     if (this.sessionManager.getMessageBuffer().getPendingCount(sessionDbId) === 0) {
       logger.debug('SESSION', 'Skipping generator start with an empty queue', { sessionId: sessionDbId, source });
+      await this.completeIdleDeferredSessionEnd(sessionDbId, source);
       return;
     }
 

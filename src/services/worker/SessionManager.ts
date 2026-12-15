@@ -189,6 +189,29 @@ export class SessionManager {
     return false;
   }
 
+  /** SessionEnd found pending work: completion waits for it (#6892). */
+  deferSessionEndCompletion(sessionDbId: number): void {
+    const session = this.sessions.get(sessionDbId);
+    if (session) session.sessionEndDeferredAtPromptNumber = session.lastPromptNumber;
+  }
+
+  /**
+   * True, once, when a deferred SessionEnd's pending work is gone and no later
+   * prompt reopened the session. A deferred retry that finds an empty queue
+   * uses this to complete the session instead of leaving it active (#6892).
+   */
+  takeIdleDeferredSessionEnd(sessionDbId: number): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (session?.sessionEndDeferredAtPromptNumber == null) return false;
+    if (session.sessionEndDeferredAtPromptNumber !== session.lastPromptNumber) {
+      session.sessionEndDeferredAtPromptNumber = null;
+      return false;
+    }
+    if (this.hasActiveOrPendingWork(sessionDbId)) return false;
+    session.sessionEndDeferredAtPromptNumber = null;
+    return true;
+  }
+
   /**
    * Turn the buffer's cumulative loss counters into pending deltas. Flushes at
    * most once per second, and only when a recorder is wired.

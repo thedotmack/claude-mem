@@ -745,6 +745,8 @@ export async function ingestSessionEnd(
     ?? Boolean(deps.sessionManager.getSession?.(sessionDbId)?.generatorPromise);
   if (!hasWork && !deps.hasPendingGeneratorStart?.(sessionDbId)) {
     await deps.completionHandler?.finalizeSession?.(sessionDbId);
+  } else {
+    deps.sessionManager.deferSessionEndCompletion?.(sessionDbId);
   }
   // Wrap-up requested (no provider-bound work follows here).
   handoff.markHandedOff?.();

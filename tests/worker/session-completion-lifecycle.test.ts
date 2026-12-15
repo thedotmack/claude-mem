@@ -243,6 +243,84 @@ describe('Session completion lifecycle (#6892)', () => {
     }
   });
 
+  it('completes a session whose SessionEnd waited on a retry that then finds nothing to send, without starting a provider', async () => {
+    const { sessionManager, broadcastSessionCompleted, routes } = buildHarness(store);
+    const init = makeRes();
+    (routes as any).handleSessionInitByClaudeId(makeReq('/api/sessions/init', {
+      contentSessionId: 'retry-finds-empty',
+      project: 'proj',
+      prompt: 'prompt',
+      platform_source: 'claude',
+    }), init.res);
+    const id = (await init.done).sessionDbId as number;
+    const session = sessionManager.getSession(id)!;
+    // A rate-limit retry is scheduled when SessionEnd arrives.
+    const timer = setTimeout(() => {}, 60_000);
+    timer.unref?.();
+    session.scheduledResumeTimer = timer;
+
+    const end = makeRes();
+    (routes as any).handleSessionEnd(makeReq('/api/sessions/session-end', {
+      contentSessionId: 'retry-finds-empty',
+      platformSource: 'claude',
+    }), end.res);
+    expect(await end.done).toEqual({ status: 'accepted' });
+    expect(readSessionRow(store, id).status).toBe('active');
+
+    // The retry fires (the timer clears its own handle first) and the buffer is empty.
+    clearTimeout(timer);
+    session.scheduledResumeTimer = undefined;
+    await routes.ensureGeneratorRunning(id, 'rate-limit');
+
+    expect(readSessionRow(store, id).status).toBe('completed');
+    expect(broadcastSessionCompleted).toHaveBeenCalledTimes(1);
+    expect(session.generatorPromise).toBeNull();
+    expect(sessionManager.getTotalQueueDepth()).toBe(0);
+
+    // A second empty retry does not complete it again.
+    await routes.ensureGeneratorRunning(id, 'rate-limit');
+    expect(broadcastSessionCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a session open when a new prompt arrived after the deferred SessionEnd', async () => {
+    const { sessionManager, broadcastSessionCompleted, routes } = buildHarness(store);
+    const first = makeRes();
+    (routes as any).handleSessionInitByClaudeId(makeReq('/api/sessions/init', {
+      contentSessionId: 'reopened-before-retry',
+      project: 'proj',
+      prompt: 'first prompt',
+      platform_source: 'claude',
+    }), first.res);
+    const id = (await first.done).sessionDbId as number;
+    const session = sessionManager.getSession(id)!;
+    const timer = setTimeout(() => {}, 60_000);
+    timer.unref?.();
+    session.scheduledResumeTimer = timer;
+
+    const end = makeRes();
+    (routes as any).handleSessionEnd(makeReq('/api/sessions/session-end', {
+      contentSessionId: 'reopened-before-retry',
+      platformSource: 'claude',
+    }), end.res);
+    await end.done;
+
+    const second = makeRes();
+    (routes as any).handleSessionInitByClaudeId(makeReq('/api/sessions/init', {
+      contentSessionId: 'reopened-before-retry',
+      project: 'proj',
+      prompt: 'the user kept going',
+      platform_source: 'claude',
+    }), second.res);
+    await second.done;
+
+    clearTimeout(timer);
+    session.scheduledResumeTimer = undefined;
+    await routes.ensureGeneratorRunning(id, 'rate-limit');
+
+    expect(readSessionRow(store, id).status).toBe('active');
+    expect(broadcastSessionCompleted).not.toHaveBeenCalled();
+  });
+
   it('finalizes an idle session via ingestSessionEnd (hook spool path) with setIngestContext', async () => {
     const { dbManager, sessionManager, completionHandler, eventBroadcaster, broadcastSessionCompleted } = buildHarness(store);
     const id = store.createSDKSession('spooled-end', 'proj', 'prompt', undefined, 'codex');
