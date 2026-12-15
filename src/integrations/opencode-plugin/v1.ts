@@ -56,7 +56,15 @@ export interface ChatMessageOutput {
     role?: string;
     sessionID?: string;
   };
-  parts: Array<{ type: string; text?: string; synthetic?: boolean; metadata?: Record<string, unknown> }>;
+  parts: Array<{
+    id?: string;
+    sessionID?: string;
+    messageID?: string;
+    type: string;
+    text?: string;
+    synthetic?: boolean;
+    metadata?: Record<string, unknown>;
+  }>;
 }
 
 export interface SessionCompactingInput {
@@ -71,6 +79,28 @@ export interface BusEvent {
   };
 }
 
+let lastPartIdTimestamp = 0;
+let partIdCounter = 0;
+const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/**
+ * A new part id in OpenCode 1.x's ascending format (src/id/id.ts): "prt_", the
+ * millisecond time * 0x1000 plus a counter as 12 hex digits, then 14 random
+ * base62 characters. OpenCode orders a message's parts by id, so a part made
+ * now sorts after the parts the user's prompt already has.
+ */
+function newOpenCodePartId(): string {
+  const now = Date.now();
+  if (now !== lastPartIdTimestamp) {
+    lastPartIdTimestamp = now;
+    partIdCounter = 0;
+  }
+  partIdCounter++;
+  const time = (BigInt(now) * 0x1000n + BigInt(partIdCounter)) & 0xffffffffffffn;
+  const random = crypto.getRandomValues(new Uint8Array(14));
+  return `prt_${time.toString(16).padStart(12, "0")}${Array.from(random, (byte) => BASE62[byte % 62]).join("")}`;
+}
+
 function textOfParts(parts: Array<{ type: string; text?: string }>): string {
   return (parts || [])
     .filter((part) => part.type === "text" && typeof part.text === "string")
@@ -81,6 +111,9 @@ function textOfParts(parts: Array<{ type: string; text?: string }>): string {
 export function createV1Hooks(ctx: OpenCodePluginContextV1) {
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);
   const core: ClaudeMemCore = createCore(ctx);
+  // Sessions whose latest prompt had no message id, so its recall could not
+  // become a stored part; system.transform carries their recall instead.
+  const recallInSystemPrompt = new Set<string>();
 
   return {
     // Capture every tool execution as an observation. This is the primary
@@ -130,10 +163,22 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           core.primeSemanticContext(sessionID, promptText);
           // Attach per-prompt semantic recall as a synthetic part on the user
           // message instead of mutating `output.system`, preserving prompt KV
-          // cache prefixes across turns.
+          // cache prefixes across turns. OpenCode 1.x saves every part here as
+          // its own row under its id, session and message, so the part needs
+          // all three; without a message id the recall stays in the system
+          // prompt for this turn rather than being lost.
+          const messageID = output.message?.id;
+          if (typeof messageID !== "string" || !messageID || !Array.isArray(output.parts)) {
+            recallInSystemPrompt.add(sessionID);
+            return;
+          }
+          recallInSystemPrompt.delete(sessionID);
           const semantic = (await core.semanticContext(sessionID))?.trim() ?? "";
-          if (semantic && Array.isArray(output.parts)) {
+          if (semantic) {
             output.parts.push({
+              id: newOpenCodePartId(),
+              sessionID,
+              messageID,
               type: "text",
               text: `${CONTEXT_TAG_OPEN}\n${semantic}\n${CONTEXT_TAG_CLOSE}`,
               synthetic: true,
@@ -169,6 +214,10 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
     ): Promise<void> => {
       const context = await core.memoryContext(input.sessionID ?? "");
       if (context?.trim()) output.system.push(context);
+      if (input.sessionID && recallInSystemPrompt.has(input.sessionID)) {
+        const semantic = (await core.semanticContext(input.sessionID))?.trim();
+        if (semantic) output.system.push(semantic);
+      }
     },
 
     // Generic bus events. Only `session.idle` and `session.deleted` are real
@@ -188,6 +237,7 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
           break;
         }
         case "session.deleted": {
+          recallInSystemPrompt.delete(sessionID);
           core.forgetSession(sessionID);
           break;
         }
