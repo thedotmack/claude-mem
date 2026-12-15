@@ -206,7 +206,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: field('advanced', 'My Work decision model',
     'Files new conversations under the request they continue, suggests focus areas and labels open work. Empty uses Jev when CMEM Pro or OpenRouter is the observer provider. Drex works with any observer provider and needs a Drex API key; its calls are billed by Nace.', { kind: 'select', options: options({"": "Jev (CMEM Pro or OpenRouter installs)", "drex": "Drex (Nace)"}) }),
   CLAUDE_MEM_DREX_API_KEY: field('advanced', 'Drex API Key',
-    'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used only when the decision model is Drex.', secret, { secret: true }),
+    'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used when Drex is the My Work decision model or picks the memories added to each prompt.', secret, { secret: true }),
   CLAUDE_MEM_DREX_MODEL: field('advanced', 'Drex model',
     'Drex model id. drex-latest follows the current release; a pinned id such as drex-max-v1.2 holds one.', { kind: 'text', maxLength: 200 }),
   CLAUDE_MEM_DREX_BASE_URL: field('advanced', 'Drex base URL',

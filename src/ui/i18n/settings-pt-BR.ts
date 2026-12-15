@@ -151,7 +151,7 @@ export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = 
   'Jev (CMEM Pro or OpenRouter installs)': 'Jev (instalações CMEM Pro ou OpenRouter)',
   'Drex (Nace)': 'Drex (Nace)',
   'Drex API Key': 'Chave de API do Drex',
-  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used only when the decision model is Drex.': 'Sua chave de API do Drex em console.nace.ai (ou defina CLAUDE_MEM_DREX_API_KEY no ambiente do worker). Usada só quando o modelo de decisão é o Drex.',
+  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used when Drex is the My Work decision model or picks the memories added to each prompt.': 'Sua chave de API do Drex em console.nace.ai (ou defina CLAUDE_MEM_DREX_API_KEY no ambiente do worker). Usada quando o Drex é o modelo de decisão do My Work ou escolhe as memórias adicionadas a cada prompt.',
   'Drex model': 'Modelo do Drex',
   'Drex model id. drex-latest follows the current release; a pinned id such as drex-max-v1.2 holds one.': 'ID do modelo do Drex. drex-latest acompanha a versão atual; um ID fixo como drex-max-v1.2 mantém uma versão.',
   'Drex base URL': 'URL base do Drex',
