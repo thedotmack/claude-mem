@@ -24,6 +24,10 @@ import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { observationFieldMaxChars } from '../worker/context-window.js';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
+import { mcpAppFromTool } from '../../shared/mcp-app.js';
+import { readTeamApps, teamAppHold } from '../../shared/team-apps.js';
+import { teamBrainConnection } from '../../shared/teambrain.js';
+import { connectorNames } from '../teambrain/team-app-gate.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
@@ -196,6 +200,12 @@ function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
   return set;
 }
 
+function heldFromTeam(row: RawToolUseRow, settings: SettingsDefaults): boolean {
+  if (!row.tool_name?.startsWith('mcp__') || !teamBrainConnection(settings)) return false;
+  const app = mcpAppFromTool(row.tool_name, connectorNames());
+  return app !== null && teamAppHold(readTeamApps(), row.project ?? 'unknown', app) !== null;
+}
+
 function classifyRow(
   row: RawToolUseRow,
   settings: SettingsDefaults,
@@ -227,6 +237,10 @@ function classifyRow(
     return 'policy_skipped';
   }
   if (isToolSkipped(row.tool_name, settings.CLAUDE_MEM_SKIP_TOOLS)) {
+    return 'policy_skipped';
+  }
+  // Recovery must not write memories from an app left out of a shared folder after this row was kept.
+  if (heldFromTeam(row, settings)) {
     return 'policy_skipped';
   }
   if (isExplicitMemoryWrite(row.tool_name) || isRecursiveMemoryTool(row.tool_name)) {

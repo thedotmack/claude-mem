@@ -549,6 +549,29 @@ export function countToolUses(
   `).all(...params) as Array<{ tool_name: string; uses: number }>;
 }
 
+export interface McpToolUse {
+  project: string;
+  toolName: string;
+  lastUsedAt: number;
+}
+
+/** Bounds the read on a very large log. Most installs never reach it. */
+const MCP_TOOL_USE_ROWS = 100_000;
+
+/**
+ * Each MCP tool with each folder it was used in. The name range ('`' follows
+ * '_') and the id bound are both answered by idx_tool_uses_tool_name.
+ */
+export function listMcpToolUses(db: Database): McpToolUse[] {
+  return db.prepare(`
+    SELECT project, tool_name AS toolName, MAX(created_at_epoch) AS lastUsedAt
+    FROM tool_uses
+    WHERE tool_name >= 'mcp__' AND tool_name < 'mcp_\`'
+      AND id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?
+    GROUP BY project, tool_name
+  `).all(MCP_TOOL_USE_ROWS) as McpToolUse[];
+}
+
 /** Diagnostic helper used by the worker health/stat surfaces. */
 export function toolUsesTableExists(db: Database): boolean {
   const row = db
