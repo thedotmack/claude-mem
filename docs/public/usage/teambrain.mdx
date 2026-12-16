@@ -67,6 +67,11 @@ Limits:
 - If your agent repeats an app's content in its own reply, that reply can still be
   saved in a session summary or a memory.
 - The list can include apps you have since disconnected.
+- claude-mem recognizes an app by the name your coding tool gives its calls. If
+  your coding tool leaves the app out of that name, claude-mem cannot tell, and
+  saves the result like any other tool's.
+- `teambrain join` and your first `teambrain share` need the claude-mem worker,
+  because the worker keeps apps out. If it does not answer, nothing is shared.
 - If you joined before app choices existed, nothing changes until you save this
   page or choose apps in the terminal. Until then, every app used in a shared
   folder is part of it.

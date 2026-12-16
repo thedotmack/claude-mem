@@ -35,6 +35,13 @@ describe('connected apps registered on this computer', () => {
     expect(JSON.stringify(found)).not.toContain(SECRET);
   });
 
+  it('reads names from Gemini, Kiro and both OpenCode config forms', () => {
+    put('.gemini/settings.json', { mcpServers: { github: server } });
+    put('.kiro/settings/mcp.json', { mcpServers: { grafana: server } });
+    put('.config/opencode/opencode.json', { mcp: { linear: server, servers: { notion: server } } });
+    expect(registeredServers(sources()).map(server => server.name)).toEqual(['github', 'grafana', 'linear', 'notion']);
+  });
+
   it('survives files that are missing, broken or the wrong shape', () => {
     expect(registeredServers(sources())).toEqual([]);
     put('.claude.json', '{broken');

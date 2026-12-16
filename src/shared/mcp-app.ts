@@ -40,9 +40,41 @@ export function mcpAppFromServer(server: string, connectorNames?: ReadonlyMap<st
   return { key, label: name };
 }
 
-/** The app behind a tool call (`mcp__<server>__<tool>`), or null when no connected app is involved. */
-export function mcpAppFromTool(toolName: string, connectorNames?: ReadonlyMap<string, string>): McpApp | null {
+/** What this computer knows about app names, to read a tool's name with. */
+export interface McpNames {
+  /** Desktop connector ids to names. */
+  connectors: ReadonlyMap<string, string>;
+  /** Every registered server name. */
+  servers: readonly string[];
+}
+
+/** OpenCode's own tools and claude-mem's records that have an underscore, which otherwise marks `<server>_<tool>` there. */
+const OPENCODE_OWN_TOOLS = new Set(['apply_patch', 'assistant_message', 'plan_enter', 'plan_exit']);
+
+/** `<server>_<tool>`, from a coding tool that does not mark where the server's name ends. */
+function unmarkedMcpName(toolName: string, platform?: string): string | null {
+  if (toolName.startsWith('mcp_') && !toolName.startsWith('mcp__')) return toolName.slice('mcp_'.length);
+  return platform === 'opencode' && toolName.includes('_') && !OPENCODE_OWN_TOOLS.has(toolName) ? toolName : null;
+}
+
+/**
+ * The app behind a tool call, or null when no connected app is involved. Most
+ * coding tools name it `mcp__<server>__<tool>`. For the others the registered
+ * names say where the server ends; with no match the whole name is the app, so
+ * it is never taken for another one the person included.
+ */
+export function mcpAppFromTool(toolName: string, names?: McpNames, platform?: string): McpApp | null {
   const [prefix, server, ...tool] = toolName.split('__');
-  if (prefix !== 'mcp' || !server || tool.length === 0) return null;
-  return mcpAppFromServer(server === CODEX_CONNECTOR_GATEWAY && tool.length > 1 ? tool[0] : server, connectorNames);
+  if (prefix === 'mcp' && server && tool.length > 0) {
+    return mcpAppFromServer(server === CODEX_CONNECTOR_GATEWAY && tool.length > 1 ? tool[0] : server, names?.connectors);
+  }
+  // `<server>__<tool>`, without the prefix.
+  if (prefix && prefix !== 'mcp' && server) return mcpAppFromServer(prefix, names?.connectors);
+  const unmarked = unmarkedMcpName(toolName, platform);
+  if (!unmarked) return null;
+  const spelled = `${appKey(unmarked)}-`;
+  const registered = (names?.servers ?? [])
+    .filter(name => appKey(name) && spelled.startsWith(`${appKey(name)}-`))
+    .sort((a, b) => b.length - a.length)[0];
+  return mcpAppFromServer(registered ?? unmarked, names?.connectors);
 }

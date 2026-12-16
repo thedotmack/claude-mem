@@ -27,7 +27,7 @@ import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { mcpAppFromTool } from '../../shared/mcp-app.js';
 import { readTeamApps, teamAppHold } from '../../shared/team-apps.js';
 import { teamBrainConnection } from '../../shared/teambrain.js';
-import { connectorNames } from '../teambrain/team-app-gate.js';
+import { mcpNames } from '../teambrain/team-app-gate.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
@@ -201,9 +201,9 @@ function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
 }
 
 function heldFromTeam(row: RawToolUseRow, settings: SettingsDefaults): boolean {
-  if (!row.tool_name?.startsWith('mcp__') || !teamBrainConnection(settings)) return false;
-  const app = mcpAppFromTool(row.tool_name, connectorNames());
-  return app !== null && teamAppHold(readTeamApps(), row.project ?? 'unknown', app) !== null;
+  const apps = row.tool_name && teamBrainConnection(settings) ? readTeamApps() : null;
+  const app = apps && mcpAppFromTool(row.tool_name!, mcpNames(), row.platform_source ?? undefined);
+  return app ? teamAppHold(apps, row.project ?? 'unknown', app) !== null : false;
 }
 
 function classifyRow(

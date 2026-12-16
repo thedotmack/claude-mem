@@ -1,9 +1,9 @@
 /** Keeps apps the person did not include out of the folders they share with a TeamBrain. Called once per captured tool use. */
-import { mcpAppFromTool } from '../../shared/mcp-app.js';
+import { mcpAppFromTool, type McpNames } from '../../shared/mcp-app.js';
 import { readTeamApps, recordTeamAppAsk, teamAppHold, withMemberships, writeTeamApps, type TeamAppHold } from '../../shared/team-apps.js';
 import { fetchTeamBrainStatus, teamBrainConnection, type TeamBrainConnection, type TeamBrainSettings } from '../../shared/teambrain.js';
 import { logger } from '../../utils/logger.js';
-import { desktopConnectorNames } from './connected-apps.js';
+import { readMcpNames } from './connected-apps.js';
 
 /** Folders can also be shared on cmem.ai, so what this install knows is checked again when an app is used after this long. */
 const RECHECK_AFTER_MS = 10 * 60_000;
@@ -14,11 +14,11 @@ const RETRY_AFTER_MS = 60_000;
 const NAMES_FRESH_MS = 60_000;
 
 let lastCheck = { account: '', at: 0, done: Promise.resolve() };
-let names = { at: 0, value: new Map<string, string>() };
+let names: { at: number; value: McpNames } = { at: 0, value: { connectors: new Map(), servers: [] } };
 
-/** Desktop connector names, read again at most once a minute. */
-export function connectorNames(now = Date.now()): ReadonlyMap<string, string> {
-  if (now - names.at > NAMES_FRESH_MS) names = { at: now, value: desktopConnectorNames() };
+/** The app names registered on this computer, read again at most once a minute. */
+export function mcpNames(now = Date.now()): McpNames {
+  if (now - names.at > NAMES_FRESH_MS) names = { at: now, value: readMcpNames() };
   return names.value;
 }
 
@@ -34,11 +34,12 @@ async function recheck(connection: TeamBrainConnection, checkedAt: number): Prom
 }
 
 /** Null when the tool's result may be saved for this folder. */
-export async function teamAppGate(toolName: string, project: string, settings: Partial<TeamBrainSettings>): Promise<TeamAppHold | null> {
-  if (!toolName.startsWith('mcp__')) return null;
+export async function teamAppGate(
+  toolName: string, platform: string, project: string, settings: Partial<TeamBrainSettings>,
+): Promise<TeamAppHold | null> {
   const connection = teamBrainConnection(settings);
   const apps = connection && readTeamApps();
-  const app = apps && mcpAppFromTool(toolName, connectorNames());
+  const app = apps && mcpAppFromTool(toolName, mcpNames(), platform);
   if (!connection || !apps || !app) return null;
 
   const now = Date.now();

@@ -45,6 +45,7 @@ import {
   type TeamBrainTeamRef,
 } from '../../shared/teambrain.js';
 import { backfillDays, clearTeamApps, readTeamApps } from '../../shared/team-apps.js';
+import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
 import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
@@ -457,20 +458,21 @@ async function promptShareChoice(teamName: string, current: TeamBrainMembership 
 
 /**
  * Shares the chosen projects, after settling which connected apps are part of
- * them. `joining` starts with no app included; someone who shared before app
- * choices existed keeps what they have until they choose.
+ * them. Someone who shared nothing before starts with every app left out, which
+ * only the worker can do; someone who shared before app choices existed keeps
+ * what they have until they choose.
  */
 async function applyShareChoice(
   connection: TeamBrainConnection,
   team: TeamBrainTeamRef,
   choice: ShareChoice,
-  { appsFlag, ask, joining }: { appsFlag: string | undefined; ask: boolean; joining: boolean },
+  { appsFlag, ask, sharedBefore }: { appsFlag: string | undefined; ask: boolean; sharedBefore: boolean },
 ): Promise<boolean> {
   const { broadcasting, projects } = membershipForChoice(choice);
   const sharing = await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS);
   let result: { ok: true } | { ok: false; reason: string };
   if (sharing) {
-    let apps: Record<string, boolean> | undefined = joining ? {} : undefined;
+    let apps: Record<string, boolean> | undefined = sharedBefore ? undefined : {};
     if (appsFlag !== undefined) {
       const parsed = parseAppsFlag(appsFlag, sharing, projects);
       if (!parsed.ok) { log.error(parsed.error); return false; }
@@ -481,8 +483,8 @@ async function applyShareChoice(
       apps = picked;
     }
     result = await saveWorkerSharing({ teamId: team.id, projects, apps }, TEAMBRAIN_REQUEST_TIMEOUT_MS * 2);
-  } else if (appsFlag !== undefined) {
-    result = { ok: false, reason: 'the claude-mem worker did not answer, and it is what keeps apps out. Restart it with npx claude-mem restart and try again' };
+  } else if (broadcasting && (appsFlag !== undefined || !sharedBefore)) {
+    result = { ok: false, reason: 'the claude-mem worker did not answer, and it is what keeps connected apps out. Nothing is shared. Restart it with npx claude-mem restart, then run: npx claude-mem teambrain share' };
   } else {
     result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
   }
@@ -636,7 +638,8 @@ async function runJoin(argv: string[]): Promise<number> {
   log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
   if (restartNeeded) await restartWorkerForSyncChange(true, log);
 
-  const openPage = !shareFlags.choice && isInteractive && canOpenBrowser()
+  // With a local API token on, the page opens only from a link that carries it, so ask here instead.
+  const openPage = !shareFlags.choice && isInteractive && canOpenBrowser() && !readLocalApiToken()
     && await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS) !== null;
   const choice = shareFlags.choice ?? (isInteractive && !openPage ? await promptShareChoice(team.name, membership) : null);
   if (openPage) {
@@ -645,7 +648,7 @@ async function runJoin(argv: string[]): Promise<number> {
     openBrowser(page);
     log.info('Nothing is shared until you save that page. To choose here instead: npx claude-mem teambrain share');
   } else if (choice) {
-    if (!await applyShareChoice(connection, team, choice, { appsFlag: parsed.values.apps, ask: !shareFlags.choice, joining: true })) return 1;
+    if (!await applyShareChoice(connection, team, choice, { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: false })) return 1;
   } else {
     log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
   }
@@ -681,7 +684,7 @@ async function runShare(argv: string[]): Promise<number> {
     log.info('Nothing changed.');
     return 0;
   }
-  const apps = { appsFlag: parsed.values.apps, ask: !shareFlags.choice, joining: false };
+  const apps = { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: chosen.team.broadcasting && chosen.team.projects?.length !== 0 };
   return await applyShareChoice(connection, chosen.team, choice, apps) ? 0 : 1;
 }
 

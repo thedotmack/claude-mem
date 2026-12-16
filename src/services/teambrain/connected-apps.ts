@@ -10,7 +10,7 @@ import { homedir } from 'os';
 import { basename, join } from 'path';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
-import { mcpAppFromServer, mcpAppFromTool, type McpApp } from '../../shared/mcp-app.js';
+import { mcpAppFromServer, mcpAppFromTool, type McpApp, type McpNames } from '../../shared/mcp-app.js';
 import { teamProjectKey } from '../../shared/teambrain.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { listMcpToolUses, type McpToolUse } from '../sqlite/tool-uses.js';
@@ -89,7 +89,7 @@ export function desktopConnectorNames(sources: AppSources = THIS_COMPUTER()): Ma
   return names;
 }
 
-/** Every app registered with Claude, Codex, Cursor or the Claude desktop app, and the account each came through. */
+/** Every app registered with Claude, Codex, Cursor, Gemini, Kiro, OpenCode or the Claude desktop app, and the account each came through. */
 export function registeredServers(sources: AppSources = THIS_COMPUTER()): RegisteredServer[] {
   const { home, env } = sources;
   const servers: RegisteredServer[] = [];
@@ -108,11 +108,21 @@ export function registeredServers(sources: AppSources = THIS_COMPUTER()): Regist
     }
   }
   for (const { uuid, accountId } of desktopConnectors(sources)) servers.push({ name: uuid, account: addresses.get(accountId), local: false });
-  addLocal(readJson(join(home, '.cursor', 'mcp.json')).mcpServers);
+  for (const file of [['.cursor', 'mcp.json'], ['.gemini', 'settings.json'], ['.kiro', 'settings', 'mcp.json']]) {
+    addLocal(readJson(join(home, ...file)).mcpServers);
+  }
+  const { servers: openCodeV2, ...openCode } = object(readJson(join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode', 'opencode.json')).mcp);
+  addLocal(openCode);
+  addLocal(openCodeV2);
   for (const { path } of tomlConfigPaths(readText(join(env.CODEX_HOME || join(home, '.codex'), 'config.toml')), 2)) {
     if (path[0] === 'mcp_servers' && path[1]) servers.push({ name: path[1], local: true });
   }
   return servers;
+}
+
+export function readMcpNames(sources: AppSources = THIS_COMPUTER()): McpNames {
+  const connectors = desktopConnectorNames(sources);
+  return { connectors, servers: registeredServers(sources).map(({ name }) => connectors.get(name) ?? name) };
 }
 
 /** What this computer knows about its folders and connected apps. */
@@ -153,10 +163,11 @@ export function connectedApps(
     if (account && !app.accounts.includes(account)) app.accounts.push(account);
     if (local) app.local = true;
   }
+  const names: McpNames = { connectors: connectorNames, servers: registered.map(({ name }) => connectorNames.get(name) ?? name) };
   const lastUsed = new Map<string, number>();
   for (const use of [...used].sort((a, b) => b.lastUsedAt - a.lastUsedAt)) {
     const project = teamProjectKey(use.project);
-    const app = project ? row(mcpAppFromTool(use.toolName, connectorNames)) : null;
+    const app = project ? row(mcpAppFromTool(use.toolName, names, use.platform)) : null;
     if (!app) continue;
     if (!app.projects.includes(project)) app.projects.push(project);
     if (!lastUsed.has(app.key)) lastUsed.set(app.key, use.lastUsedAt);

@@ -76,8 +76,9 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const after = withMemberships(before ?? NOTHING_CHOSEN, found.teams.map(other => other.id === team.id ? team : other));
     after.apps = { ...after.apps, ...chosen };
     after.heldSince = heldSince(before, after, after.checkedAt);
-    // Someone who shared before app choices existed keeps what they have until they make one.
-    const keep = before !== null || change.apps !== undefined;
+    // Someone who shared with this team before app choices existed keeps what they have until they make one.
+    const sharedBefore = found.team.broadcasting && found.team.projects?.length !== 0;
+    const keep = before !== null || change.apps !== undefined || !sharedBefore;
 
     // Hold back first, then share: from here on a newly shared folder already
     // leaves out every app that was not included before this save as well.
@@ -133,8 +134,12 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const folders = new Map<string, string>();
     for (const name of [...work.projects, ...(shared ?? [])]) {
       const key = teamProjectKey(name);
+      if (!key) continue;
       const label = folders.get(key);
-      if (key) folders.set(key, label === undefined || label === name ? name : name.split('/')[0].trim());
+      const repository = name.split('/')[0].trim();
+      // The label is sent back as the folder to share, so it must still stand for this one.
+      if (label === undefined) folders.set(key, name);
+      else if (label !== name && teamProjectKey(repository) === key) folders.set(key, repository);
     }
     return {
       configured: true,
@@ -143,7 +148,8 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       projects: shared && [...new Set(shared.map(teamProjectKey))],
       folders: [...folders].map(([key, label]) => ({ key, label })),
       apps: this.apps(saved, work).map(app => {
-        const choice = saved?.apps[app.key];
+        // Choices made for other teams are not this team's: saving for a new team starts over (withMemberships).
+        const choice = saved?.teams.includes(team.id) ? saved.apps[app.key] : undefined;
         return { ...app, choice: choice ? (choice.included ? 'included' : 'left_out') : null };
       }),
     };
