@@ -1434,15 +1434,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Only simultaneous read-only bootstrap callers share this work. Owner edits
    * and every committed context change fence it off; write responses always use
    * their own fresh ordered read. No completed snapshot is cached here. */
-  readWorkSnapshot(catchUp = false): Promise<WorkViewSnapshot> {
+  readWorkSnapshot(): Promise<WorkViewSnapshot> {
     // File-writing agents and the copy worker can finish outside an HTTP edit.
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
       this.ledgerDir ? ledgerSignature(this.ledgerDir) : null, this.humanCopy?.revision ?? 0]);
-    // A first group of tabs can share its initial HTTP bootstrap. Once a
-    // stream has opened, each reconnect needs its own ordered reconciliation:
-    // an earlier reconnect may already have read before a missed commit.
-    if (this.pendingBootstrap?.fence === fence && (!catchUp || !this.hasOpenedEventStream)) return this.pendingBootstrap.promise;
+    if (this.pendingBootstrap?.fence === fence) return this.pendingBootstrap.promise;
     const promise = this.snapshot(0, 'overview');
     this.pendingBootstrap = { fence, promise };
     void promise.finally(() => {
@@ -2240,7 +2237,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       // notification can leave a same-ID work-state edit outside the cached
       // aggregate signature, even on a normal fresh read. Reconcile before
       // sending the initial frame; do not wait for a periodic snapshot.
-      initial = await (overview ? this.readWorkSnapshot(true) : this.snapshot(0, 'event-initial'));
+      initial = await this.snapshot(0, 'event-initial');
     }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.

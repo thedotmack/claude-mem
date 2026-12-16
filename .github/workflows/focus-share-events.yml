@@ -77,4 +77,4 @@ jobs:
       - if: success() || failure()
         run: bun test tests/worker/work-view/shared-work-sync.test.ts -t 'one explicit external writer wake' --timeout 30000
       - if: success() || failure()
-        run: bun test tests/worker/http/routes/work-view-overview-routes.test.ts -t 'overlapping compact reconnects' --timeout 30000
+        run: bun test tests/worker/http/routes/work-view-overview-routes.test.ts -t 'overlapping compact reconnects|overlapping first compact streams|each compact transport reconciles independently' --timeout 30000

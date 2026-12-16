@@ -98,7 +98,7 @@ describe('work view overview and detail', () => {
     expect((await fetch(`${origin}/api/work-view/requests/${encodeURIComponent(card.id)}`)).status).toBe(404);
   });
 
-  it('shares one concurrent bootstrap for four tabs and sends no full snapshot to compact clients', async () => {
+  it('shares concurrent HTTP bootstrap reads while each compact transport reconciles independently', async () => {
     const reader = (routes as any).sourceReader; const read = reader.read.bind(reader);
     let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
     let reads = 0;
@@ -106,7 +106,7 @@ describe('work view overview and detail', () => {
     const http = Promise.all(Array.from({ length: 4 }, () => overview()));
     while (!reads) await Bun.sleep(1);
     const streams = await Promise.all(Array.from({ length: 4 }, () => firstOverviewEvent()));
-    await Bun.sleep(20); expect(reads).toBe(1);
+    await Bun.sleep(20); expect(reads).toBe(5);
     release();
     const [bodies, events] = await Promise.all([http, Promise.all(streams.map(stream => stream.read()))]);
     expect(bodies.every(body => body.revision === events[0].value.revision)).toBe(true);
@@ -116,6 +116,43 @@ describe('work view overview and detail', () => {
     }
     streams.forEach(stream => stream.stop());
   });
+
+  it('reconciles overlapping first compact streams across a missed same-row commit', async () => {
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const reader = (routes as any).sourceReader;
+    const read = reader.read.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>(resolve => { releaseSecond = resolve; });
+    let captured!: () => void;
+    const ready = new Promise<void>(resolve => { captured = resolve; });
+    reader.read = (...args: any[]) => {
+      reader.read = (...next: any[]) => {
+        reader.read = read;
+        return read(...next).then(async (value: unknown) => { await secondGate; return value; });
+      };
+      return read(...args).then(async (value: unknown) => { captured(); await gate; return value; });
+    };
+    const first = await firstOverviewEvent();
+    try {
+      await ready;
+      writer.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the viewer', request_id: 'request-a', human_request: 'Build the viewer', status: 'done',
+        request_complete: true, outcome: 'Committed between the first two stream subscriptions.',
+      }));
+      const second = await firstOverviewEvent();
+      try {
+        release();
+        const older = (await first.read()).value.model.requests[0];
+        releaseSecond();
+        const fresh = (await second.read()).value.model.requests[0];
+        expect(fresh.contentFingerprint).not.toBe(older.contentFingerprint);
+        const updated = (await first.read()).value.model.requests[0];
+        expect(updated.contentFingerprint).toBe(fresh.contentFingerprint);
+      } finally { second.stop(); }
+    } finally { release(); releaseSecond(); first.stop(); }
+  }, 6000);
 
   it('reconciles a same-row commit on compact reconnect without rebuilding unchanged work', async () => {
     // No native notification and no compatibility tick can rescue the view.
