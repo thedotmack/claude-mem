@@ -553,23 +553,28 @@ export interface McpToolUse {
   project: string;
   toolName: string;
   lastUsedAt: number;
+  platform?: string;
 }
 
 /** Bounds the read on a very large log. Most installs never reach it. */
 const MCP_TOOL_USE_ROWS = 100_000;
 
 /**
- * Each MCP tool with each folder it was used in. The name range ('`' follows
- * '_') and the id bound are both answered by idx_tool_uses_tool_name.
+ * Each tool that may belong to an MCP server, with each folder it was used in.
+ * The name range ('`' follows '_') is answered by idx_tool_uses_tool_name.
+ * OpenCode's names have no prefix, so its rows are found by platform.
  */
 export function listMcpToolUses(db: Database): McpToolUse[] {
+  const recent = 'id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?';
   return db.prepare(`
-    SELECT project, tool_name AS toolName, MAX(created_at_epoch) AS lastUsedAt
-    FROM tool_uses
-    WHERE tool_name >= 'mcp__' AND tool_name < 'mcp_\`'
-      AND id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?
+    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(created_at_epoch) AS lastUsedAt
+    FROM tool_uses WHERE tool_name >= 'mcp_' AND tool_name < 'mcp\`' AND ${recent}
+    GROUP BY project, tool_name, platform_source
+    UNION
+    SELECT project, tool_name, platform_source, MAX(created_at_epoch)
+    FROM tool_uses WHERE platform_source = 'opencode' AND instr(tool_name, '_') > 0 AND ${recent}
     GROUP BY project, tool_name
-  `).all(MCP_TOOL_USE_ROWS) as McpToolUse[];
+  `).all(MCP_TOOL_USE_ROWS, MCP_TOOL_USE_ROWS) as McpToolUse[];
 }
 
 /** Diagnostic helper used by the worker health/stat surfaces. */

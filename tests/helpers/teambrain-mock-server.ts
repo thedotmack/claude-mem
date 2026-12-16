@@ -65,6 +65,8 @@ export interface TeamBrainMockState {
   workerPid: number;
   /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
   sharing: MockReply | null;
+  /** Replaces the answer to the POST. */
+  sharingSave: MockReply | null;
   syncConfigured: boolean;
   /** What /api/sync/status reports after a restart. */
   syncConfiguredAfterRestart: boolean;
@@ -153,7 +155,8 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
       if (route === 'POST /api/pro/trial/poll') return state.poll ? reply(state.poll, {}) : json(state.readyBody);
 
       if (url.pathname === '/api/teambrain/sharing') {
-        return state.sharing ? reply(state.sharing, {}) : json({ error: 'Not found' }, 404);
+        const sharing = request.method === 'POST' && state.sharing ? state.sharingSave ?? state.sharing : state.sharing;
+        return sharing ? reply(sharing, {}) : json({ error: 'Not found' }, 404);
       }
       if (url.pathname.startsWith('/api/teambrain/')) {
         if (recorded.authorization !== `Bearer ${state.expectedToken}` || recorded.userId !== state.expectedUserId) {
@@ -231,6 +234,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
     sharing: null,
+    sharingSave: null,
     syncConfigured: false,
     syncConfiguredAfterRestart: true,
     syncStatus: null,

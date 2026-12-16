@@ -42,7 +42,7 @@ describe('which app a tool belongs to', () => {
     const slack = { key: 'slack', label: 'Slack' };
     expect(mcpAppFromTool('mcp__claude_ai_Slack__send_message')).toEqual(slack);
     expect(mcpAppFromServer('claude.ai Slack')).toEqual(slack);
-    expect(mcpAppFromTool(`mcp__${UUID}__slack_send`, new Map([[UUID, 'Slack']]))).toEqual(slack);
+    expect(mcpAppFromTool(`mcp__${UUID}__slack_send`, { connectors: new Map([[UUID, 'Slack']]), servers: [] })).toEqual(slack);
     expect(mcpAppFromTool('mcp__slack__post')?.key).toBe('slack');
     expect(mcpAppFromTool('mcp__claude_ai_Google_Drive__read')).toEqual({ key: 'google-drive', label: 'Google Drive' });
   });

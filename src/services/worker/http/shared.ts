@@ -127,6 +127,8 @@ export interface ObservationPayload {
   toolName: string;
   /** Host spelling before semantic normalization, used only for exclusion matching. */
   nativeToolName?: string;
+  /** `mcp__<server>__<tool>`, when `toolName` alone does not say which app the tool belongs to. */
+  mcpToolName?: string;
   toolInput?: unknown;
   toolResponse?: unknown;
   cwd?: string;
@@ -247,7 +249,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
 
   // TeamBrain shares whole folders, so an app the person did not include is
   // not saved in a shared one: no tool_uses row, no media, no observation.
-  const teamAppHold = await teamAppGate(payload.toolName, project, settings);
+  const teamAppHold = await teamAppGate(payload.mcpToolName ?? payload.toolName, platformSource, project, settings);
   if (teamAppHold) {
     return { ok: true, status: 'skipped', reason: `team_app_${teamAppHold}` };
   }

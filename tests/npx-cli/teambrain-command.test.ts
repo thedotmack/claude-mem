@@ -160,7 +160,8 @@ beforeEach(() => {
   server.state.poll = null;
   server.state.status = null;
   server.state.health = null;
-  server.state.sharing = null;
+  server.state.sharing = { body: SHARING };
+  server.state.sharingSave = null;
   server.state.syncConfiguredAfterRestart = true;
   server.state.syncStatus = null;
   server.state.readyBody = seatReadyBody(server.origin);
@@ -238,10 +239,20 @@ const JOINED = {
   CLAUDE_MEM_CLOUD_SYNC_HUB_URL: MOCK_HUB_URL,
 };
 
+const SHARING = {
+  configured: true, chosen: true, team: MOCK_TEAM, projects: ['proj-a'], folders: [{ key: 'proj-a', label: 'proj-a' }],
+  apps: [
+    { key: 'linear', label: 'Linear', projects: ['proj-a'], accounts: [], local: false, choice: 'included' },
+    { key: 'slack', label: 'Slack', projects: ['proj-a', 'proj-b'], accounts: [], local: false, choice: 'left_out' },
+    { key: 'notion', label: 'Notion', projects: ['proj-b'], accounts: [], local: false, choice: null },
+  ],
+};
+const saved = () => server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST').map(request => request.body);
+
 describe('npx claude-mem teambrain join', () => {
   for (const status of [403, 500]) {
     it(`activates the saved sync connection even when optional sharing returns HTTP ${status}`, async () => {
-      server.state.membership = { status, body: { error: 'sharing_refused', message: 'Sharing could not be enabled.' } };
+      server.state.sharingSave = { status, body: { error: 'Sharing could not be enabled.' } };
       const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share-all'], OWN_OBSERVER);
 
       expect(exitCode, output).toBe(1);
@@ -257,7 +268,7 @@ describe('npx claude-mem teambrain join', () => {
   }
 
   it('does not restart an unchanged sync connection when optional sharing fails', async () => {
-    server.state.membership = { status: 500, body: { error: 'sharing_failed' } };
+    server.state.sharingSave = { status: 500, body: { error: 'sharing_failed' } };
     const { exitCode } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share-all'], JOINED);
     expect(exitCode).toBe(1);
     expect(readSettingsFile().CLAUDE_MEM_TEAMBRAIN_TEAM_ID).toBe(MOCK_TEAM.id);
@@ -285,16 +296,23 @@ describe('npx claude-mem teambrain join', () => {
     });
     expect(output).toContain('Sign in, then approve this device on the page to join the team:');
 
-    const [membership] = server.requestsTo('/api/teambrain/cli/membership');
-    expect(membership.body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: ['proj-a', 'proj-b'] });
-    expect(membership.authorization).toBe(`Bearer ${MOCK_SEAT_SETUP_TOKEN}`);
-    expect(membership.userId).toBe(MOCK_SEAT_USER_ID);
+    expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: ['proj-a', 'proj-b'], apps: {} }]);
 
     expect(server.requestsTo('/api/admin/restart')).toHaveLength(1);
     expect(output).toContain('Joined Acme Eng');
     expect(output).toContain('Sharing proj-a, proj-b with Acme Eng');
     expect(output).toContain('Cloud sync is on');
     expect(output).not.toContain(MOCK_SEAT_SETUP_TOKEN);
+  }, 30_000);
+
+  it('shares nothing when the worker cannot keep apps out, on joining or on a first share', async () => {
+    server.state.sharing = null;
+    const joined = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share-all'], OWN_OBSERVER);
+    expect(joined.exitCode).toBe(1);
+    expect(joined.output).toContain('Nothing is shared.');
+    const first = await runCli(['teambrain', 'share', '--share-all'], readSettingsFile());
+    expect(first.exitCode).toBe(1);
+    expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
   }, 30_000);
 
   it('starts a new member with no connected app included, whatever was used in the shared projects', async () => {
@@ -495,21 +513,13 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(server.requests).toHaveLength(0);
   }, 30_000);
 
-  it('share --share-all sends projects: null for the install team', async () => {
+  it('share --share-all still works without the worker for someone who already shares', async () => {
+    server.state.sharing = null;
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
     const { exitCode, output } = await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
     expect(exitCode, output).toBe(0);
     expect(server.requestsTo('/api/teambrain/cli/membership')[0].body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: null });
   }, 30_000);
-
-  const SHARING = {
-    configured: true, chosen: true, team: MOCK_TEAM, projects: ['proj-a'], folders: [{ key: 'proj-a', label: 'proj-a' }],
-    apps: [
-      { key: 'linear', label: 'Linear', projects: ['proj-a'], accounts: [], local: false, choice: 'included' },
-      { key: 'slack', label: 'Slack', projects: ['proj-a', 'proj-b'], accounts: [], local: false, choice: 'left_out' },
-      { key: 'notion', label: 'Notion', projects: ['proj-b'], accounts: [], local: false, choice: null },
-    ],
-  };
-  const saved = () => server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST').map(request => request.body);
 
   it('share --apps includes the named apps and leaves out the others used in those projects, through the worker', async () => {
     server.state.sharing = { body: SHARING };
@@ -520,8 +530,8 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(output).toContain(`http://localhost:${server.port}/?view=teambrain`);
   }, 30_000);
 
-  it('share without --apps leaves the app choices as they are', async () => {
-    server.state.sharing = { body: SHARING };
+  it('share without --apps leaves the app choices of someone who already shares as they are', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, broadcasting: true, projects: ['proj-a'] }];
     await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
     expect(saved()).toEqual([{ teamId: MOCK_TEAM.id, projects: null }]);
   }, 30_000);
