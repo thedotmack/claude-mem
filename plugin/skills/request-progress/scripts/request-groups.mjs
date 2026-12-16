@@ -535,6 +535,8 @@ var init_paths = __esm({
       serverPort: () => join5(DATA_DIR, ".server-beta.port"),
       serverRuntime: () => join5(DATA_DIR, ".server-beta.runtime.json"),
       settings: () => join5(DATA_DIR, "settings.json"),
+      // Which connected apps may be part of the folders shared with a TeamBrain (shared/team-apps.ts).
+      teamApps: () => join5(DATA_DIR, "teambrain-apps.json"),
       database: () => join5(DATA_DIR, DB_FILENAME),
       // Automatic snapshot target (BackupManager). Nested under backups/auto so
       // the manager's retention sweep never touches the legacy one-off backups
@@ -950,20 +952,22 @@ var init_worker_url = __esm({
 function isLocalNetworkHostname(hostname4) {
   const host = hostname4.toLowerCase();
   if (host.endsWith(".local")) return true;
+  if (!IPV4_LITERAL.test(host)) return false;
   return /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
 }
 function isPrivateNetworkHostname(hostname4) {
   const host = hostname4.toLowerCase().replace(/^\[|\]$/g, "");
   if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
   if (host.includes(":")) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
-  if (/^\d+(\.\d+){3}$/.test(host)) return false;
+  if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
   return !host.includes(".") || /\.(internal|lan|home\.arpa)$/.test(host);
 }
+var IPV4_LITERAL;
 var init_network_failure = __esm({
   "src/shared/network-failure.ts"() {
     "use strict";
     init_worker_url();
+    IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
   }
 });
 
@@ -5831,7 +5835,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.12.0";
+  if (true) return "17.13.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
