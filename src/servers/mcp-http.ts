@@ -30,8 +30,6 @@
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
-import { parse as parsePath, resolve as resolvePath } from 'node:path';
 
 import type { Request as ExpressRequest } from 'express';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -122,18 +120,6 @@ export function parseHttpArgs(argv: readonly string[], env: NodeJS.ProcessEnv): 
     throw new Error(`Invalid MCP HTTP port: ${portText}`);
   }
   return { host, port };
-}
-
-/**
- * A header-named directory that is too broad to be a project sandbox: the
- * filesystem root (the #3861 case on the HTTP path) or the user's home
- * directory itself. Both would scope smart file reads to (nearly) every file
- * the OS user can read, while no real project lives at either path.
- */
-export function isOverbroadCwdHeader(value: string | null): boolean {
-  if (!value) return false;
-  const resolved = resolvePath(value);
-  return resolved === parsePath(resolved).root || resolved === resolvePath(homedir());
 }
 
 /** The project directory a request names in its X-Claude-Mem-Cwd header, if usable. */
@@ -413,9 +399,8 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
     }
 
     const cwdHeader = firstHeader(req.headers[CWD_HEADER]);
-    const normalizedHeaderCwd = cwdHeader !== undefined ? normalizeCwd(cwdHeader) : null;
-    if (cwdHeader !== undefined && (normalizedHeaderCwd === null || isOverbroadCwdHeader(normalizedHeaderCwd))) {
-      refuse(req, res, 400, `Bad Request: ${CWD_HEADER} must be an absolute path to an existing project directory`, { cwd: cwdHeader });
+    if (cwdHeader !== undefined && normalizeCwd(cwdHeader) === null) {
+      refuse(req, res, 400, `Bad Request: ${CWD_HEADER} must be an absolute path to an existing directory`, { cwd: cwdHeader });
       return;
     }
 
@@ -425,15 +410,6 @@ export async function startMcpHttpServer(options: StartMcpHttpOptions): Promise<
       const session = sessions.get(sessionId);
       if (!session) {
         sendJsonRpcError(res, 404, -32001, 'Session not found');
-        return;
-      }
-      // A header-bound session stays bound to the directory its initialize
-      // request named. Per-request header changes are how one client (or a
-      // reused session id) silently flips another session's project scope;
-      // the per-request read in createServer still serves the header a normal
-      // client sends on every request.
-      if (session.cwdSource === 'header' && normalizedHeaderCwd !== null && normalizedHeaderCwd !== session.cwd) {
-        refuse(req, res, 400, `Bad Request: ${CWD_HEADER} differs from this session's project directory; initialize a new session for a different project`, { cwd: cwdHeader });
         return;
       }
       session.lastSeen = Date.now();
