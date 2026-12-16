@@ -7,6 +7,7 @@ import { resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
+import { logger } from '../../utils/logger.js';
 import { defaultEmbeddingThreads } from './LocalEmbedder.js';
 import type { EmbeddingHostDocumentOutcome, EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
 import { LOAD_RETRY_MS, type EmbeddingModelName } from './models.js';
@@ -125,6 +126,7 @@ export class EmbeddingService {
   private hostEntry: string | undefined;
   private failure: { error: EmbeddingHostError; at: number } | undefined;
   private modelLoaded = false;
+  private lastDownloadAnnounced: string | undefined;
   private lastRestartAt = -Infinity;
   private disposed = false;
 
@@ -296,6 +298,7 @@ export class EmbeddingService {
     }
     this.host = host;
     this.modelLoaded = false;
+    this.lastDownloadAnnounced = undefined;
     const id = `embedding-host:${host.pid}`;
     const exited = (error: Error) => {
       supervisor.unregisterProcess(id, host.pid);
@@ -315,6 +318,11 @@ export class EmbeddingService {
     if (this.host !== host) return;
     if (reply.type === 'downloading') {
       for (const pending of this.pending.values()) this.armProcessingDeadline(pending);
+      // One line per file, so a download that never finishes is visible in the log.
+      if (reply.file !== this.lastDownloadAnnounced) {
+        this.lastDownloadAnnounced = reply.file;
+        logger.info('SEARCH', 'Downloading search model file', { file: reply.file });
+      }
       return;
     }
     // The host answers 'processing' once its model has loaded.

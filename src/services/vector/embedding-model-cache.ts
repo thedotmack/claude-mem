@@ -27,7 +27,7 @@ const DOWNLOAD_BODY_IDLE_TIMEOUT_MS = 120_000;
  */
 export async function prepareEmbeddingModel(
   env: TransformerEnvironment, modelsDir: string, { repo, revision, files }: ModelAssets,
-  onDownloadProgress?: () => void, download: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  onDownloadProgress?: (file: string) => void, download: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<void> {
   const revisionDir = join(modelsDir, revision);
   for (const [file, sha256] of Object.entries(files)) {
@@ -38,7 +38,10 @@ export async function prepareEmbeddingModel(
       if (hash.digest('hex') === sha256) continue;
       rmSync(path, { force: true });
     }
-    await downloadFile(`https://huggingface.co/${repo}/resolve/${revision}/${file}`, path, sha256, onDownloadProgress, download);
+    // Name the file before its request, so a download stuck waiting for headers is visible too.
+    onDownloadProgress?.(file);
+    await downloadFile(`https://huggingface.co/${repo}/resolve/${revision}/${file}`, path, sha256,
+      onDownloadProgress && (() => onDownloadProgress(file)), download);
   }
   env.localModelPath = revisionDir;
   env.allowLocalModels = true;
@@ -71,7 +74,14 @@ async function downloadFile(
   try {
     file = await open(partial, 'w', 0o600);
     while (true) {
-      const chunk = await readBodyChunk(reader, request, url);
+      const chunk = await readBodyChunk(reader, request, url).catch((error: unknown) => {
+        // A body can deliver every byte and then never signal its end (#7343). The
+        // pinned SHA-256 proves those bytes are the whole file, so keep it instead
+        // of failing and downloading the same bytes again on every retry.
+        if (hash.copy().digest('hex') === sha256) return undefined;
+        throw error;
+      });
+      if (!chunk) break;
       if (chunk.done) {
         finished = true;
         break;
