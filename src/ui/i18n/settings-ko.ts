@@ -151,7 +151,7 @@ export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   'Jev (CMEM Pro or OpenRouter installs)': 'Jev (CMEM Pro 또는 OpenRouter 설치)',
   'Drex (Nace)': 'Drex (Nace)',
   'Drex API Key': 'Drex API 키',
-  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used only when the decision model is Drex.': 'console.nace.ai에서 받은 Drex API 키입니다(또는 워커 환경에 CLAUDE_MEM_DREX_API_KEY를 설정하세요). 결정 모델이 Drex일 때만 사용됩니다.',
+  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used when Drex is the My Work decision model or picks the memories added to each prompt.': 'console.nace.ai에서 받은 Drex API 키입니다(또는 워커 환경에 CLAUDE_MEM_DREX_API_KEY를 설정하세요). Drex가 My Work의 결정 모델이거나 각 프롬프트에 추가할 기억을 고를 때 사용됩니다.',
   'Drex model': 'Drex 모델',
   'Drex model id. drex-latest follows the current release; a pinned id such as drex-max-v1.2 holds one.': 'Drex 모델 ID입니다. drex-latest는 현재 릴리스를 따르고, drex-max-v1.2 같은 고정 ID는 해당 릴리스를 유지합니다.',
   'Drex base URL': 'Drex 기본 URL',

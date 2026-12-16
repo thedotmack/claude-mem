@@ -151,7 +151,7 @@ export const settingsJa: Record<string, string> & MeaningSearchTranslations = {
   'Jev (CMEM Pro or OpenRouter installs)': 'Jev（CMEM Pro または OpenRouter のインストール）',
   'Drex (Nace)': 'Drex（Nace）',
   'Drex API Key': 'Drex の API キー',
-  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used only when the decision model is Drex.': 'console.nace.ai で取得した Drex の API キー（またはワーカーの環境変数 CLAUDE_MEM_DREX_API_KEY）。判断モデルが Drex のときだけ使います。',
+  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used when Drex is the My Work decision model or picks the memories added to each prompt.': 'console.nace.ai で取得した Drex の API キー（またはワーカーの環境変数 CLAUDE_MEM_DREX_API_KEY）。Drex が My Work の判断モデルのとき、または各プロンプトに追加する記憶を選ぶときに使います。',
   'Drex model': 'Drex のモデル',
   'Drex model id. drex-latest follows the current release; a pinned id such as drex-max-v1.2 holds one.': 'Drex のモデル ID。drex-latest は現在のリリースに追従し、drex-max-v1.2 のような固定 ID はそのリリースを使い続けます。',
   'Drex base URL': 'Drex のベース URL',

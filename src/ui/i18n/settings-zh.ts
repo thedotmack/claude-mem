@@ -151,7 +151,7 @@ export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   'Jev (CMEM Pro or OpenRouter installs)': 'Jev（CMEM Pro 或 OpenRouter 安装）',
   'Drex (Nace)': 'Drex（Nace）',
   'Drex API Key': 'Drex API 密钥',
-  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used only when the decision model is Drex.': '你在 console.nace.ai 获取的 Drex API 密钥（或在工作进程环境中设置 CLAUDE_MEM_DREX_API_KEY）。仅在决策模型为 Drex 时使用。',
+  'Your Drex API key from console.nace.ai (or set CLAUDE_MEM_DREX_API_KEY in the worker environment). Used when Drex is the My Work decision model or picks the memories added to each prompt.': '你在 console.nace.ai 获取的 Drex API 密钥（或在工作进程环境中设置 CLAUDE_MEM_DREX_API_KEY）。在 Drex 作为 My Work 的决策模型，或为每个提示选择要添加的记忆时使用。',
   'Drex model': 'Drex 模型',
   'Drex model id. drex-latest follows the current release; a pinned id such as drex-max-v1.2 holds one.': 'Drex 模型 ID。drex-latest 跟随当前版本；固定 ID（如 drex-max-v1.2）则保持该版本不变。',
   'Drex base URL': 'Drex 基础 URL',
