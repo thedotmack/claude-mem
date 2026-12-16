@@ -8,6 +8,7 @@ on:
       - 'src/services/worker/http/routes/LogFileWatch.ts'
       - 'src/ui/my-work/src/live/**'
       - 'src/ui/my-work/test-fixtures/**'
+      - 'tests/fixtures/work-view-wal-native-probe.ts'
       - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
       - 'tests/worker/http/routes/work-view-routes.test.ts'
@@ -24,6 +25,7 @@ on:
       - 'src/services/worker/http/routes/LogFileWatch.ts'
       - 'src/ui/my-work/src/live/**'
       - 'src/ui/my-work/test-fixtures/**'
+      - 'tests/fixtures/work-view-wal-native-probe.ts'
       - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
       - 'tests/worker/http/routes/work-view-routes.test.ts'
@@ -53,6 +55,10 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: npm install --no-audit --no-fund
+      # Diagnostic only; preserve both product gates below.
+      - name: Trace native WAL notifications by runtime and path
+        continue-on-error: true
+        run: bun tests/fixtures/work-view-wal-native-probe.ts
       # A long-lived SQLite WAL writer must wake the real publisher without closing.
       - run: bun test tests/worker/work-view/shared-ledger-file-watch.test.ts tests/worker/http/routes/work-view-focus-share-routes.test.ts tests/work-view/focus-share-publisher.test.ts --timeout 30000
       # Check the connected local reader independently, even if the no-viewer
