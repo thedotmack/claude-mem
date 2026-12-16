@@ -127,7 +127,7 @@ export async function openMatrixViewer(device: ViewerDevice, hosted: boolean, ow
     gateOrigin = `http://127.0.0.1:${gateServer.port}`;
   }
   const gate = createGate({ ownerUserId: owner, secret: SECRET, upstreamOrigin: upstream, publicOrigin: gateOrigin,
-    signInUrl: `${upstream}/not-a-real-sign-in`, posthogFetch: (async () => new Response(null, { status: 204 })) as typeof fetch,
+    signInUrl: `${upstream}/not-a-real-sign-in`, telemetryFetch: (async () => new Response(null, { status: 204 })) as typeof fetch,
     env: {}, fetchImpl: ((input: any, init: any) => {
       const url = new URL(String(input));
       if (url.origin !== upstream) throw new Error('viewer gate escaped its owned upstream');

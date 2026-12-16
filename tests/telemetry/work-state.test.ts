@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { postHogCaptureCalls } from '../preload';
+import { telemetryCaptureCalls } from '../preload';
 import { __resetTelemetryForTests, hasTelemetryConsent } from '../../src/services/telemetry/telemetry';
 import { telemetryBuffer } from '../../src/services/telemetry/buffer';
 import { recordWorkStateInstruction, recordWorkStateMcp, recordWorkStatePrompt, recordWorkStateTool } from '../../src/services/telemetry/work-state';
@@ -26,7 +26,7 @@ beforeEach(() => {
   delete process.env.DO_NOT_TRACK;
   __resetTelemetryForTests();
   telemetryBuffer.__resetForTests();
-  postHogCaptureCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
   db = new Database(':memory:');
 });
 
@@ -40,7 +40,7 @@ afterEach(() => {
 
 function events() {
   telemetryBuffer.flush();
-  return postHogCaptureCalls.filter(call => call.event === 'work_state_usage_rollup').map(call => call.properties);
+  return telemetryCaptureCalls.filter(call => call.event === 'work_state_usage_rollup').map(call => call.properties);
 }
 
 describe('work-state usage telemetry', () => {

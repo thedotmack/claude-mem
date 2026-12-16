@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
-  postHogExceptionCalls,
-  postHogConstructorCalls,
-  postHogCaptureCalls,
+  telemetryExceptionCalls,
+  telemetryConstructorCalls,
+  telemetryCaptureCalls,
 } from '../preload';
 import {
   captureException,
@@ -19,9 +19,9 @@ import { getOrCreateAnonymousDistinctId, getOrCreateInstallId } from '../../src/
 /**
  * Phase 3 error-capture tests: consent gate, kill-switch, fingerprint
  * rate-limiting (incl. before_send autocapture path), $process_person_profile,
- * and the logger error-sink hook. posthog-node is mocked globally in
+ * and the logger error-sink hook. the Tinybird transport recorder is enabled globally in
  * tests/preload.ts; the mock records captureException calls in
- * postHogExceptionCalls (see preload.ts).
+ * telemetryExceptionCalls (see preload.ts).
  */
 
 let tempDir: string;
@@ -31,7 +31,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_TELEMETRY',
   'CLAUDE_MEM_TELEMETRY_ERRORS',
   'CLAUDE_MEM_TELEMETRY_DEBUG',
-  'CLAUDE_MEM_TELEMETRY_KEY',
+  'CLAUDE_MEM_TINYBIRD_TOKEN',
   'DO_NOT_TRACK',
 ];
 
@@ -42,7 +42,7 @@ beforeAll(() => {
   process.env.CLAUDE_MEM_TELEMETRY = '1';
   delete process.env.CLAUDE_MEM_TELEMETRY_ERRORS;
   delete process.env.CLAUDE_MEM_TELEMETRY_DEBUG;
-  delete process.env.CLAUDE_MEM_TELEMETRY_KEY;
+  delete process.env.CLAUDE_MEM_TINYBIRD_TOKEN;
   delete process.env.DO_NOT_TRACK;
 });
 
@@ -60,9 +60,9 @@ beforeEach(() => {
   // Fresh state per test: clears client, consent cache, shutdown latch, and the
   // error-rate-limit Map.
   __resetTelemetryForTests();
-  postHogConstructorCalls.length = 0;
-  postHogCaptureCalls.length = 0;
-  postHogExceptionCalls.length = 0;
+  telemetryConstructorCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
+  telemetryExceptionCalls.length = 0;
   process.env.CLAUDE_MEM_TELEMETRY = '1';
   delete process.env.CLAUDE_MEM_TELEMETRY_ERRORS;
   delete process.env.DO_NOT_TRACK;
@@ -72,21 +72,21 @@ beforeEach(() => {
 describe('captureException: consent gate', () => {
   it('sends an $exception when consent is ON', () => {
     captureException(new Error('boom'));
-    expect(postHogExceptionCalls.length).toBe(1);
+    expect(telemetryExceptionCalls.length).toBe(1);
   });
 
   it('sends ZERO exceptions when consent is OFF (env)', () => {
     process.env.CLAUDE_MEM_TELEMETRY = '0';
     __resetTelemetryForTests();
     captureException(new Error('boom'));
-    expect(postHogExceptionCalls.length).toBe(0);
+    expect(telemetryExceptionCalls.length).toBe(0);
   });
 
   it('sends ZERO exceptions when DO_NOT_TRACK is set', () => {
     process.env.DO_NOT_TRACK = '1';
     __resetTelemetryForTests();
     captureException(new Error('boom'));
-    expect(postHogExceptionCalls.length).toBe(0);
+    expect(telemetryExceptionCalls.length).toBe(0);
   });
 });
 
@@ -95,7 +95,7 @@ describe('captureException: kill-switch', () => {
     process.env.CLAUDE_MEM_TELEMETRY_ERRORS = '0';
     __resetTelemetryForTests();
     captureException(new Error('boom'));
-    expect(postHogExceptionCalls.length).toBe(0);
+    expect(telemetryExceptionCalls.length).toBe(0);
   });
 
   it('analytics is UNAFFECTED by the error kill-switch', () => {
@@ -103,16 +103,16 @@ describe('captureException: kill-switch', () => {
     __resetTelemetryForTests();
     captureException(new Error('boom'));
     captureEvent('worker_started');
-    expect(postHogExceptionCalls.length).toBe(0);
-    expect(postHogCaptureCalls.length).toBe(1);
+    expect(telemetryExceptionCalls.length).toBe(0);
+    expect(telemetryCaptureCalls.length).toBe(1);
   });
 });
 
 describe('captureException: $exception payload', () => {
   it('carries $process_person_profile:false and the redacted fields', () => {
     captureException(new TypeError('something broke'));
-    expect(postHogExceptionCalls.length).toBe(1);
-    const props = postHogExceptionCalls[0].additionalProperties!;
+    expect(telemetryExceptionCalls.length).toBe(1);
+    const props = telemetryExceptionCalls[0].additionalProperties!;
     expect(props.$process_person_profile).toBe(false);
     expect(props.$exception_type).toBe('TypeError');
     expect(typeof props.$exception_message).toBe('string');
@@ -121,13 +121,13 @@ describe('captureException: $exception payload', () => {
 
   it('passes the anonymous id as the 2nd positional arg (distinctId)', () => {
     captureException(new Error('boom'));
-    expect(postHogExceptionCalls[0].distinctId).toBe(getOrCreateAnonymousDistinctId());
-    expect(postHogExceptionCalls[0].distinctId).not.toBe(getOrCreateInstallId());
+    expect(telemetryExceptionCalls[0].distinctId).toBe(getOrCreateAnonymousDistinctId());
+    expect(telemetryExceptionCalls[0].distinctId).not.toBe(getOrCreateInstallId());
   });
 
   it('redacts secrets out of the message it ships', () => {
     captureException(new Error('token sk-ABCdef1234567890ghij leaked to bob@h.com'));
-    const props = postHogExceptionCalls[0].additionalProperties!;
+    const props = telemetryExceptionCalls[0].additionalProperties!;
     const msg = String(props.$exception_message);
     expect(msg).not.toContain('sk-ABCdef1234567890ghij');
     expect(msg).not.toContain('bob@h.com');
@@ -140,14 +140,14 @@ describe('captureException: fingerprint rate-limit', () => {
       captureException(new Error(`User ${i} not found`));
     }
     // messageTemplate collapses the varying id ⇒ one fingerprint ⇒ 1 send.
-    expect(postHogExceptionCalls.length).toBe(1);
-    expect(postHogExceptionCalls[0].additionalProperties!.occurrence_count).toBe(1);
+    expect(telemetryExceptionCalls.length).toBe(1);
+    expect(telemetryExceptionCalls[0].additionalProperties!.occurrence_count).toBe(1);
   });
 
   it('distinct fingerprints each send once', () => {
     captureException(new Error('alpha failure'));
     captureException(new TypeError('beta failure'));
-    expect(postHogExceptionCalls.length).toBe(2);
+    expect(telemetryExceptionCalls.length).toBe(2);
   });
 });
 
@@ -234,7 +234,7 @@ describe('before_send drops OS working-directory permission faults (chdir EPERM/
 });
 
 describe('before_send FULLY REDACTS SDK-autocaptured $exception (one-way-door)', () => {
-  // posthog-node's addSourceContext reads the user's real source off disk and
+  // an autocapture-shaped $exception may carry raw source context and
   // attaches raw context_line/pre_context/post_context + abs filename + the RAW
   // unredacted message. before_send MUST strip all of it. This test FAILS
   // against the pre-fix code (which returned autocaptured events unchanged).
@@ -303,9 +303,9 @@ describe('before_send sentinel: manual captureException is NOT double-rate-limit
     // event (pass #2). The sentinel must short-circuit pass #2 so the limiter is
     // NOT re-run and occurrence_count is NOT clobbered to 1.
     captureException(new Error('manual two-pass boom'));
-    expect(postHogExceptionCalls.length).toBe(1);
+    expect(telemetryExceptionCalls.length).toBe(1);
 
-    const additional = postHogExceptionCalls[0].additionalProperties as Record<string, unknown>;
+    const additional = telemetryExceptionCalls[0].additionalProperties as Record<string, unknown>;
     // The sentinel actually landed on the additionalProperties (so it reaches
     // before_send via event.properties in production).
     expect(additional.__cm_rate_limited).toBe(true);
@@ -323,7 +323,7 @@ describe('before_send sentinel: manual captureException is NOT double-rate-limit
     // ... occurrence_count is the manual path's accumulated count, NOT clobbered
     // to a fresh pass-#2 value ...
     expect(out.properties.occurrence_count).toBe(accumulatedCount);
-    // ... and the private marker is stripped so it never ships to PostHog.
+    // ... and the private marker is stripped so it never ships to Tinybird.
     expect('__cm_rate_limited' in out.properties).toBe(false);
   });
 });
@@ -349,26 +349,26 @@ describe('logger error-sink hook', () => {
   it('logger.error with an Error routes exactly one exception via the sink', () => {
     logger.setErrorSink((err) => captureException(err));
     logger.error('WORKER', 'something failed', { sessionId: 1 }, new Error('sink boom'));
-    expect(postHogExceptionCalls.length).toBe(1);
-    expect(postHogExceptionCalls[0].additionalProperties!.$exception_type).toBe('Error');
+    expect(telemetryExceptionCalls.length).toBe(1);
+    expect(telemetryExceptionCalls[0].additionalProperties!.$exception_type).toBe('Error');
   });
 
   it('logger.failure with an Error also routes via the sink', () => {
     logger.setErrorSink((err) => captureException(err));
     logger.failure('WORKER', 'op failed', undefined, new Error('failure boom'));
-    expect(postHogExceptionCalls.length).toBe(1);
+    expect(telemetryExceptionCalls.length).toBe(1);
   });
 
   it('does NOT route when data is not an Error', () => {
     logger.setErrorSink((err) => captureException(err));
     logger.error('WORKER', 'plain message', { sessionId: 1 }, { not: 'an error' });
-    expect(postHogExceptionCalls.length).toBe(0);
+    expect(telemetryExceptionCalls.length).toBe(0);
   });
 
   it('logging still works (no throw) with no sink installed', () => {
     logger.setErrorSink(null);
     expect(() => logger.error('WORKER', 'no sink', undefined, new Error('x'))).not.toThrow();
-    expect(postHogExceptionCalls.length).toBe(0);
+    expect(telemetryExceptionCalls.length).toBe(0);
   });
 
   it('a throwing sink never breaks logging', () => {

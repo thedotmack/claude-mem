@@ -1214,12 +1214,11 @@ export class WorkerService implements WorkerRef {
       workerUrl: buildWorkerUrl('/api/health'),
     });
 
-    // Phase 3 telemetry: bridge logged errors into PostHog Error Tracking
+    // Phase 3 telemetry: bridge logged errors into $exception events
     // WITHOUT the logger importing telemetry (no import cycle). captureException
     // enforces consent + kill-switch + rate-limit internally and never throws.
-    // enableExceptionAutocaptureForWorker() must run BEFORE the first capture
-    // constructs the client, since enableExceptionAutocapture is read at
-    // construction — so it is set here at the very top of worker start.
+    // enableExceptionAutocaptureForWorker() installs the process hooks, so it
+    // is set here at the very top of worker start.
     enableExceptionAutocaptureForWorker();
     logger.setErrorSink((err) => captureException(err));
     // Bridge a degraded (unwritable) supervisor registry into a low-volume

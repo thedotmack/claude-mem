@@ -11,7 +11,7 @@ import {
   messagesWindowProperties,
   workerFeature,
 } from '../../src/services/telemetry/usage.js';
-import { postHogCaptureCalls } from '../preload';
+import { telemetryCaptureCalls } from '../preload';
 
 const savedTelemetry = process.env.CLAUDE_MEM_TELEMETRY;
 const savedDoNotTrack = process.env.DO_NOT_TRACK;
@@ -145,10 +145,10 @@ describe('corpus list telemetry', () => {
     __resetTelemetryForTests();
     process.env.CLAUDE_MEM_TELEMETRY = '1';
     delete process.env.DO_NOT_TRACK;
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
     const json = () => {};
     listHandler()({} as Request, { json } as unknown as Response);
-    const call = postHogCaptureCalls.find(entry => entry.event === 'corpus_used');
+    const call = telemetryCaptureCalls.find(entry => entry.event === 'corpus_used');
     expect(call).toBeTruthy();
     const properties = call!.properties as Record<string, unknown>;
     expect(properties.corpus_action).toBe('list');
@@ -164,11 +164,11 @@ describe('corpus list telemetry', () => {
   it('emits nothing when DO_NOT_TRACK is set', () => {
     __resetTelemetryForTests();
     process.env.DO_NOT_TRACK = '1';
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
     listHandler()({} as Request, { json: () => {} } as unknown as Response);
-    expect(postHogCaptureCalls.filter(entry => entry.event === 'corpus_used')).toHaveLength(0);
+    expect(telemetryCaptureCalls.filter(entry => entry.event === 'corpus_used')).toHaveLength(0);
     // The consent gate is what captureEvent itself checks.
     captureEvent('corpus_used', { corpus_action: 'list' });
-    expect(postHogCaptureCalls.filter(entry => entry.event === 'corpus_used')).toHaveLength(0);
+    expect(telemetryCaptureCalls.filter(entry => entry.event === 'corpus_used')).toHaveLength(0);
   });
 });

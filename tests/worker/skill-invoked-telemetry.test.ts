@@ -6,7 +6,7 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { setIngestContext, ingestObservation } from '../../src/services/worker/http/shared.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
 import { logger } from '../../src/utils/logger.js';
-import { postHogCaptureCalls } from '../preload';
+import { telemetryCaptureCalls } from '../preload';
 import { __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -17,7 +17,7 @@ const ENV_KEYS = [
 ];
 
 function skillInvokedCalls(): Array<{ event: string; properties: Record<string, unknown> }> {
-  return postHogCaptureCalls.filter((call) => call.event === 'skill_invoked') as Array<{
+  return telemetryCaptureCalls.filter((call) => call.event === 'skill_invoked') as Array<{
     event: string;
     properties: Record<string, unknown>;
   }>;
@@ -35,7 +35,7 @@ describe('skill_invoked telemetry', () => {
     delete process.env.DO_NOT_TRACK;
 
     __resetTelemetryForTests();
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
 
     loggerSpies = [
       spyOn(logger, 'info').mockImplementation(() => {}),
@@ -69,7 +69,7 @@ describe('skill_invoked telemetry', () => {
       else process.env[key] = savedEnv[key];
     }
     __resetTelemetryForTests();
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
   });
 
   const skillPayload = (overrides: Record<string, unknown> = {}) => ({
@@ -144,7 +144,7 @@ describe('skill_invoked telemetry', () => {
   it('emits nothing when DO_NOT_TRACK is set', async () => {
     process.env.DO_NOT_TRACK = '1';
     __resetTelemetryForTests();
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
 
     const result = await ingestObservation(skillPayload());
     expect(result).toEqual({ ok: true, status: 'skipped', reason: 'tool_excluded' });
@@ -154,7 +154,7 @@ describe('skill_invoked telemetry', () => {
   it('emits nothing when CLAUDE_MEM_TELEMETRY=0', async () => {
     process.env.CLAUDE_MEM_TELEMETRY = '0';
     __resetTelemetryForTests();
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
 
     const result = await ingestObservation(skillPayload());
     expect(result).toEqual({ ok: true, status: 'skipped', reason: 'tool_excluded' });
@@ -175,7 +175,7 @@ describe('skill_invoked from session-init slash prompts', () => {
     delete process.env.DO_NOT_TRACK;
 
     __resetTelemetryForTests();
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
 
     loggerSpies = [
       spyOn(logger, 'info').mockImplementation(() => {}),
@@ -230,7 +230,7 @@ describe('skill_invoked from session-init slash prompts', () => {
       else process.env[key] = savedEnv[key];
     }
     __resetTelemetryForTests();
-    postHogCaptureCalls.length = 0;
+    telemetryCaptureCalls.length = 0;
   });
 
   afterAll(() => {
@@ -274,8 +274,8 @@ describe('skill_invoked from session-init slash prompts', () => {
 
     expect(response.ok).toBe(true);
     expect(skillInvokedCalls()).toHaveLength(0);
-    expect(JSON.stringify(postHogCaptureCalls)).not.toContain('/Users/alice');
-    expect(JSON.stringify(postHogCaptureCalls)).not.toContain('please leak');
+    expect(JSON.stringify(telemetryCaptureCalls)).not.toContain('/Users/alice');
+    expect(JSON.stringify(telemetryCaptureCalls)).not.toContain('please leak');
   });
 
   it('emits nothing when the prompt is not a leading slash skill', async () => {

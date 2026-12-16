@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'fs
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
-  postHogConstructorCalls,
-  postHogCaptureCalls,
-  postHogMockBehavior,
+  telemetryConstructorCalls,
+  telemetryCaptureCalls,
+  telemetryMockBehavior,
 } from '../preload';
 import {
   utcDayString,
@@ -151,8 +151,8 @@ const ENV_KEYS = [
   'CLAUDE_MEM_DATA_DIR',
   'CLAUDE_MEM_TELEMETRY',
   'CLAUDE_MEM_TELEMETRY_DEBUG',
-  'CLAUDE_MEM_TELEMETRY_KEY',
-  'CLAUDE_MEM_TELEMETRY_HOST',
+  'CLAUDE_MEM_TINYBIRD_TOKEN',
+  'CLAUDE_MEM_TINYBIRD_HOST',
   'DO_NOT_TRACK',
 ];
 
@@ -167,17 +167,17 @@ beforeEach(() => {
   process.env.CLAUDE_MEM_DATA_DIR = tempDir;
   process.env.CLAUDE_MEM_TELEMETRY = '1';
   delete process.env.CLAUDE_MEM_TELEMETRY_DEBUG;
-  delete process.env.CLAUDE_MEM_TELEMETRY_KEY;
-  delete process.env.CLAUDE_MEM_TELEMETRY_HOST;
+  delete process.env.CLAUDE_MEM_TINYBIRD_TOKEN;
+  delete process.env.CLAUDE_MEM_TINYBIRD_HOST;
   delete process.env.DO_NOT_TRACK;
-  postHogConstructorCalls.length = 0;
-  postHogCaptureCalls.length = 0;
-  postHogMockBehavior.emitErrorOnShutdown = null;
+  telemetryConstructorCalls.length = 0;
+  telemetryCaptureCalls.length = 0;
+  telemetryMockBehavior.emitErrorOnShutdown = null;
   __resetTelemetryForTests();
 });
 
 afterEach(() => {
-  postHogMockBehavior.emitErrorOnShutdown = null;
+  telemetryMockBehavior.emitErrorOnShutdown = null;
   rmSync(tempDir, { recursive: true, force: true });
 });
 
@@ -466,8 +466,8 @@ describe('runHistoricalBackfill gates', () => {
   it('(j) consent off: no client, no captures, no marker', async () => {
     process.env.CLAUDE_MEM_TELEMETRY = '0';
     await runHistoricalBackfill(seedHistoricalDb());
-    expect(postHogConstructorCalls.length).toBe(0);
-    expect(postHogCaptureCalls.length).toBe(0);
+    expect(telemetryConstructorCalls.length).toBe(0);
+    expect(telemetryCaptureCalls.length).toBe(0);
     expect(existsSync(markerPath())).toBe(false);
   });
 
@@ -483,8 +483,8 @@ describe('runHistoricalBackfill gates', () => {
       })
     );
     await runHistoricalBackfill(seedHistoricalDb());
-    expect(postHogConstructorCalls.length).toBe(0);
-    expect(postHogCaptureCalls.length).toBe(0);
+    expect(telemetryConstructorCalls.length).toBe(0);
+    expect(telemetryCaptureCalls.length).toBe(0);
   });
 
   it('(j) legacy marker without a version re-runs and rewrites at the current version', async () => {
@@ -497,7 +497,7 @@ describe('runHistoricalBackfill gates', () => {
       JSON.stringify({ completedAt: 'x', throughDay: '2026-01-01', eventCount: 1, installId: 'i' })
     );
     await runHistoricalBackfill(seedHistoricalDb());
-    expect(postHogCaptureCalls.length).toBeGreaterThan(0);
+    expect(telemetryCaptureCalls.length).toBeGreaterThan(0);
     expect(readMarker().version).toBe(BACKFILL_VERSION);
   });
 
@@ -508,8 +508,8 @@ describe('runHistoricalBackfill gates', () => {
       await runHistoricalBackfill(db);
     });
     expect(lines.some(l => l.includes('[telemetry-backfill]'))).toBe(true);
-    expect(postHogConstructorCalls.length).toBe(0);
-    expect(postHogCaptureCalls.length).toBe(0);
+    expect(telemetryConstructorCalls.length).toBe(0);
+    expect(telemetryCaptureCalls.length).toBe(0);
     expect(existsSync(markerPath())).toBe(false);
   });
 
@@ -520,14 +520,14 @@ describe('runHistoricalBackfill gates', () => {
       await runHistoricalBackfill(db);
     });
     expect(lines.some(l => l.includes('[telemetry-backfill]'))).toBe(true);
-    expect(postHogCaptureCalls.length).toBe(0);
+    expect(telemetryCaptureCalls.length).toBe(0);
     expect(existsSync(markerPath())).toBe(false);
   });
 
   it('zero events (fresh install): writes the marker without sending', async () => {
     await runHistoricalBackfill(makeDb());
-    expect(postHogConstructorCalls.length).toBe(0);
-    expect(postHogCaptureCalls.length).toBe(0);
+    expect(telemetryConstructorCalls.length).toBe(0);
+    expect(telemetryCaptureCalls.length).toBe(0);
     expect(existsSync(markerPath())).toBe(true);
     expect(readMarker().eventCount).toBe(0);
     expect(readMarker().version).toBe(BACKFILL_VERSION);
@@ -537,10 +537,10 @@ describe('runHistoricalBackfill gates', () => {
     const db = seedHistoricalDb();
     await runHistoricalBackfill(db);
     expect(existsSync(markerPath())).toBe(true);
-    const sentCount = postHogCaptureCalls.length;
+    const sentCount = telemetryCaptureCalls.length;
     expect(sentCount).toBeGreaterThan(0);
     await runHistoricalBackfill(db);
-    expect(postHogCaptureCalls.length).toBe(sentCount);
+    expect(telemetryCaptureCalls.length).toBe(sentCount);
   });
 
   it('(k) happy path: historicalMigration client, uuid + Date timestamps, marker with throughDay', async () => {
@@ -548,36 +548,36 @@ describe('runHistoricalBackfill gates', () => {
     await runHistoricalBackfill(seedHistoricalDb());
     const expectedThroughAfter = utcDayString(Date.now() - 60 * HOUR_MS);
 
-    expect(postHogConstructorCalls.length).toBe(1);
-    const options = postHogConstructorCalls[0].options;
+    expect(telemetryConstructorCalls.length).toBe(1);
+    const options = telemetryConstructorCalls[0].options;
     expect(options.historicalMigration).toBe(true);
     expect(options.flushAt).toBe(5000);
     expect(options.maxBatchSize).toBe(5000);
     expect(options.maxQueueSize).toBe(5000);
-    expect(options.disableGeoip).toBe(false);
+    expect(options.datasource).toBe('claude_mem_events');
 
     // One active day + one install_inferred.
-    expect(postHogCaptureCalls.length).toBe(2);
-    for (const call of postHogCaptureCalls) {
+    expect(telemetryCaptureCalls.length).toBe(2);
+    for (const call of telemetryCaptureCalls) {
       expect(typeof call.uuid).toBe('string');
       expect(call.uuid as string).toMatch(UUID_RE);
       expect(call.timestamp instanceof Date).toBe(true);
       expect(typeof call.distinctId).toBe('string');
     }
-    expect(postHogCaptureCalls.map(c => c.event)).toContain('install_inferred');
+    expect(telemetryCaptureCalls.map(c => c.event)).toContain('install_inferred');
 
     expect(existsSync(markerPath())).toBe(true);
     const marker = readMarker();
     expect([expectedThroughBefore, expectedThroughAfter]).toContain(marker.throughDay as string);
     expect(marker.eventCount).toBe(2);
-    expect(marker.installId).toBe(postHogCaptureCalls[0].distinctId as string);
+    expect(marker.installId).toBe(telemetryCaptureCalls[0].distinctId as string);
     expect(marker.version).toBe(BACKFILL_VERSION);
   });
 
   it('(k) an emitted client error prevents the marker (retry on next start)', async () => {
-    postHogMockBehavior.emitErrorOnShutdown = new Error('delivery failed');
+    telemetryMockBehavior.emitErrorOnShutdown = new Error('delivery failed');
     await runHistoricalBackfill(seedHistoricalDb());
-    expect(postHogCaptureCalls.length).toBe(2);
+    expect(telemetryCaptureCalls.length).toBe(2);
     expect(existsSync(markerPath())).toBe(false);
   });
 });

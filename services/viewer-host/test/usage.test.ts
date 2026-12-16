@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { createGate, SESSION_COOKIE } from '../src/gate.js';
 import { signToken } from '../src/token.js';
-import { FALLBACK_POSTHOG_KEY, hostedUsageEvent, posthogTarget } from '../src/usage.js';
+import { hostedUsageEvent, tinybirdTarget } from '../src/usage.js';
 
 const SECRET = 'x'.repeat(40);
 const OWNER = 'user-owner';
@@ -14,10 +14,18 @@ function sessionCookie(): string {
 }
 
 describe('hosted viewer usage', () => {
-  it('reads the PostHog key from POSTHOG_API_KEY and falls back to the public project key', () => {
-    expect(posthogTarget({}).apiKey).toBe(FALLBACK_POSTHOG_KEY);
-    expect(posthogTarget({ POSTHOG_API_KEY: 'phc_test', POSTHOG_HOST: 'https://eu.i.posthog.com/' }).host).toBe('https://eu.i.posthog.com');
-    expect(posthogTarget({ POSTHOG_API_KEY: '  phc_test  ' }).apiKey).toBe('phc_test');
+  it('reads the Tinybird token/host/datasource from env, with no fallback token', () => {
+    expect(tinybirdTarget({}).token).toBe('');
+    expect(tinybirdTarget({}).host).toBe('https://api.tinybird.co');
+    expect(tinybirdTarget({}).datasource).toBe('claude_mem_events');
+    const target = tinybirdTarget({
+      CLAUDE_MEM_TINYBIRD_TOKEN: '  append-token  ',
+      CLAUDE_MEM_TINYBIRD_HOST: 'https://api.us-east.tinybird.co/',
+      CLAUDE_MEM_TINYBIRD_DATASOURCE: 'events',
+    });
+    expect(target.token).toBe('append-token');
+    expect(target.host).toBe('https://api.us-east.tinybird.co');
+    expect(target.datasource).toBe('events');
   });
 
   it('accepts only the pageview, open, and switch, with no person profile', () => {
@@ -41,7 +49,7 @@ describe('hosted viewer usage', () => {
     expect(hostedUsageEvent({ event: 'pageview' }, 'work.cmem.ai', page)?.properties.$set).toBeUndefined();
   });
 
-  it('posts the hosted events to PostHog and not to the worker', async () => {
+  it('posts the hosted events to Tinybird and not to the worker', async () => {
     const posts: { url: string; body: string }[] = [];
     const upstream: string[] = [];
     const gate = createGate({
@@ -52,12 +60,12 @@ describe('hosted viewer usage', () => {
       signInUrl: 'https://cmem.ai/work',
       now: () => now() * 1000,
       mintAnonymousId: () => '11111111-1111-4111-8111-111111111111',
-      env: { POSTHOG_API_KEY: 'phc_hosted', POSTHOG_HOST: 'https://us.i.posthog.com' },
+      env: { CLAUDE_MEM_TINYBIRD_TOKEN: 'append-hosted' },
       fetchImpl: async (input) => {
         upstream.push(String(input));
         return new Response('nope', { status: 500 });
       },
-      posthogFetch: async (input, init) => {
+      telemetryFetch: async (input, init) => {
         posts.push({ url: String(input), body: String(init?.body ?? '') });
         return new Response('ok', { status: 200 });
       },
@@ -77,15 +85,15 @@ describe('hosted viewer usage', () => {
     expect(opened.status).toBe(204);
     expect(upstream).toHaveLength(0);
     expect(posts).toHaveLength(1);
-    const payload = JSON.parse(posts[0].body) as { api_key: string; event: string; distinct_id: string; properties: Record<string, unknown> };
-    expect(posts[0].url).toBe('https://us.i.posthog.com/capture/');
-    expect(payload.api_key).toBe('phc_hosted');
+    const payload = JSON.parse(posts[0].body) as { event: string; distinct_id: string; properties: string };
+    const properties = JSON.parse(payload.properties) as Record<string, unknown>;
+    expect(posts[0].url).toBe('https://api.tinybird.co/v0/events?name=claude_mem_events');
     expect(payload.event).toBe('work_view_opened');
     expect(payload.distinct_id).toBe('11111111-1111-4111-8111-111111111111');
-    expect(payload.properties.viewer_host).toBe('hosted');
-    expect(payload.properties.hostname).toBe('work.cmem.ai');
-    expect(payload.properties.$process_person_profile).toBe(false);
-    expect(payload.properties.$set).toBeUndefined();
+    expect(properties.viewer_host).toBe('hosted');
+    expect(properties.hostname).toBe('work.cmem.ai');
+    expect(properties.$process_person_profile).toBe(false);
+    expect(properties.$set).toBeUndefined();
     expect(opened.headers.get('set-cookie')).toContain('cmem_viewer_anon=11111111-1111-4111-8111-111111111111');
 
     const pageview = await gate(new Request(`${PUBLIC_ORIGIN}/api/viewer-usage`, {
@@ -107,8 +115,8 @@ describe('hosted viewer usage', () => {
       publicOrigin: PUBLIC_ORIGIN,
       signInUrl: 'https://cmem.ai/work',
       now: () => now() * 1000,
-      env: { POSTHOG_API_KEY: 'phc_hosted' },
-      posthogFetch: async (_input, init) => {
+      env: { CLAUDE_MEM_TINYBIRD_TOKEN: 'append-hosted' },
+      telemetryFetch: async (_input, init) => {
         posts.push(String(init?.body ?? ''));
         return new Response('ok', { status: 200 });
       },

@@ -1,4 +1,4 @@
-import { PostHog, type EventMessage } from 'posthog-node';
+import { TinybirdClient, type TelemetryEventMessage } from './tinybird.js';
 import {
   resolveTelemetryConsent,
   loadTelemetryConfig,
@@ -15,14 +15,14 @@ import {
   redactHomeDir,
   redactAbsolutePaths,
 } from './error-scrub.js';
-import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet, TELEMETRY_SHUTDOWN_FLUSH_TIMEOUT_MS } from './common.js';
+import { getTinybirdToken, getTinybirdHost, getTinybirdDatasource, buildBaseProperties, buildPersonSet, TELEMETRY_SHUTDOWN_FLUSH_TIMEOUT_MS } from './common.js';
 import { telemetryBuffer } from './buffer.js';
 import { parseSetupEvent, type SetupEvent } from '../../shared/setup-funnel.js';
 // logger.warn ONLY in this module — logger.error routes through the error sink
 // back into captureException (logger.ts setErrorSink), which would recurse.
 import { logger } from '../../utils/logger.js';
 
-let client: PostHog | null = null;
+let client: TinybirdClient | null = null;
 let isShutdown = false;
 
 function hasConsent(): boolean {
@@ -49,60 +49,53 @@ export function captureSetupEvent(value: SetupEvent): void {
 
 /**
  * Whether THIS process is the long-lived worker. Only the worker enables
- * uncaught-exception autocapture (enableExceptionAutocapture) — short-lived CLI
- * contexts (cli-telemetry.ts uses its own direct-POST transport, not this
- * client) must never turn it on. The worker flips this on at startup via
- * enableExceptionAutocaptureForWorker() BEFORE the first capture constructs the
- * client. Default off so any non-worker importer of this module (tests, CLI)
- * gets a plain client.
+ * uncaught-exception autocapture — short-lived CLI contexts (cli-telemetry.ts
+ * uses its own direct-POST transport, not this client) must never turn it on.
+ * The worker flips this on at startup via enableExceptionAutocaptureForWorker().
+ * Default off so any non-worker importer of this module (tests, CLI) gets a
+ * plain client.
  */
 let autocaptureEnabled = false;
+let autocaptureInstalled = false;
 
 /**
  * Called once by the worker at startup to opt into uncaught-exception
- * autocapture. Must run before getClient() first constructs the client (the
- * SDK option is read at construction time). Idempotent / never throws.
+ * autocapture. Idempotent / never throws.
+ *
+ * posthog-node installed its own process hooks; the Tinybird transport does
+ * not, so we install ours here. The handlers only CAPTURE (through the same
+ * scrub + fingerprint rate-limit pipeline as manual captureException) and
+ * never exit or rethrow — the worker's own handlers in worker-service.ts own
+ * crash policy ("don't exit — keep the HTTP server running").
  */
 export function enableExceptionAutocaptureForWorker(): void {
   autocaptureEnabled = true;
+  if (autocaptureInstalled) return;
+  autocaptureInstalled = true;
+  const onUncaught = (error: unknown): void => {
+    try {
+      if (autocaptureEnabled && isErrorTelemetryEnabled(process.env) && hasConsent()) {
+        captureException(error);
+      }
+    } catch { /* autocapture must never break the worker */ }
+  };
+  process.on('uncaughtException', onUncaught);
+  process.on('unhandledRejection', onUncaught);
 }
 
-function getClient(): PostHog {
+function getClient(): TinybirdClient {
   if (!client) {
-    // Autocapture is gated by BOTH consent (caller already passed hasConsent())
-    // AND the error kill-switch. Even when enabled, every autocaptured
-    // $exception is funneled through before_send → applyErrorRateLimit, so the
-    // SDK's autocapture can never storm ingest: a fingerprint already sent in
-    // the current window returns null (dropped before ingest = not billed).
-    const enableAutocapture =
-      autocaptureEnabled &&
-      isErrorTelemetryEnabled(process.env) &&
-      hasConsent();
-
-    client = new PostHog(getTelemetryApiKey(), {
-      host: getTelemetryHost(),
+    // No token configured => TinybirdClient captures are silent no-ops.
+    // before_send runs for EVERY event just before ingest; returning null
+    // drops it. We use it ONLY to rate-limit $exception events (see
+    // errorBeforeSend). Non-exception events pass through untouched.
+    // Note: Tinybird derives no GeoIP location at ingest (PostHog did);
+    // coarse location is a query-side follow-up, not collected client-side.
+    client = new TinybirdClient(getTinybirdToken(), {
+      host: getTinybirdHost(),
+      datasource: getTinybirdDatasource(),
       flushAt: 20,
       flushInterval: 10000,
-      // posthog-node assumes server deployments and stamps $geoip_disable: true
-      // on every event by default, which suppresses ingest-side geolocation.
-      // claude-mem's worker runs on the user's own machine, so the ingestion
-      // request already originates from their IP — letting PostHog derive
-      // coarse location (country/region/city) at ingest. The raw IP is still
-      // never attached to events and is discarded on ingest (project setting);
-      // see docs/public/telemetry.mdx. This matches the CLI transport
-      // (cli-telemetry.ts), whose direct POST never suppressed geolocation.
-      disableGeoip: false,
-      // posthog-node 5.x: enableExceptionAutocapture installs process
-      // uncaughtException/unhandledRejection hooks that emit $exception.
-      // (node_modules/posthog-node/dist/types.d.ts:121).
-      enableExceptionAutocapture: enableAutocapture,
-      // before_send runs for EVERY event just before ingest. Returning null
-      // drops the event (types.d.ts:150-155). We use it ONLY to rate-limit
-      // $exception events — both the ones our captureException() queues and any
-      // the SDK's autocapture produces out-of-band — so the rate-limiter is
-      // unconditionally in front of autocapture. Non-exception events pass
-      // through untouched. (BeforeSendFn = (event|null) => event|null,
-      // types.d.ts:116).
       before_send: errorBeforeSend,
     });
   }
@@ -111,8 +104,8 @@ function getClient(): PostHog {
 
 // ---------------------------------------------------------------------------
 // Exception capture: redacted $exception with a MANDATORY in-memory
-// rate-limiter / deduper. posthog-node has NO built-in exception rate limit, so
-// without this an error loop would bill one ingested event per occurrence.
+// rate-limiter / deduper. Tinybird has no built-in exception rate limit, so
+// without this an error loop would ingest one row per occurrence.
 // ---------------------------------------------------------------------------
 
 /** Send at most one $exception per fingerprint per this window. */
@@ -223,7 +216,7 @@ function applyErrorRateLimitInner(
  * (which lands in event.properties before before_send runs). Its presence tells
  * errorBeforeSend "this $exception was ALREADY redacted + rate-limited by the
  * manual path — pass it through unchanged, just strip this marker so it never
- * ships to PostHog." Events WITHOUT it are SDK autocapture and get the full
+ * ships to Tinybird." Events WITHOUT it are autocapture-shaped and get the full
  * redaction + rate-limit treatment. Never sent to ingest.
  */
 const RATE_LIMITED_SENTINEL = '__cm_rate_limited';
@@ -246,11 +239,12 @@ function redactFilename(value: unknown): string {
 }
 
 /**
- * Fully REDACTS an SDK-autocaptured $exception event in place: posthog-node's
- * addSourceContext reads the user's real source files off disk and attaches
- * raw `context_line`/`pre_context`/`post_context` (SOURCE CODE) plus
- * `filename` to every frame, and the RAW unredacted message in `value`. This
- * strips all of it. Mutates and returns the same props object. Never throws.
+ * Fully REDACTS an autocapture-shaped $exception event in place. Our own
+ * autocapture handlers route through captureException (already scrubbed), so
+ * no source context is ever attached; this stays as defense-in-depth for any
+ * $exception carrying raw `context_line`/`pre_context`/`post_context`,
+ * absolute `filename`s, or an unredacted `value`. Mutates and returns the
+ * same props object. Never throws.
  */
 function redactAutocapturedExceptionList(props: Record<string, unknown>): void {
   const list = props.$exception_list;
@@ -317,9 +311,8 @@ function isEnvironmentChdirError(props: Record<string, unknown>): boolean {
  * before_send hook applied to the worker client. It ONLY governs $exception
  * events; every other event passes through unchanged.
  *
- * posthog-node runs before_send for BOTH our manual captureException() events
- * AND the SDK's uncaught-exception autocapture, so this hook MUST distinguish
- * them:
+ * The transport runs before_send for EVERY event, so this hook MUST
+ * distinguish manual $exception captures from autocapture-shaped ones:
  *
  *  - MANUAL (carries RATE_LIMITED_SENTINEL): already redacted by scrubError and
  *    already rate-limited/counted by captureException's applyErrorRateLimit
@@ -327,18 +320,18 @@ function isEnvironmentChdirError(props: Record<string, unknown>): boolean {
  *    occurrence_count) and split the fingerprint keyspace. So we pass it through
  *    UNCHANGED, only deleting the private sentinel so it never reaches ingest.
  *
- *  - AUTOCAPTURE (no sentinel): posthog-node's addSourceContext has attached the
- *    user's RAW source code (context_line/pre_context/post_context) and the RAW
- *    unredacted message + absolute filenames. We FULLY REDACT the
- *    $exception_list, force $process_person_profile:false, then apply the
- *    fingerprint rate-limiter (returning null drops duplicates before billing).
+ *  - AUTOCAPTURE (no sentinel): may carry RAW source code
+ *    (context_line/pre_context/post_context), an unredacted message, and
+ *    absolute filenames. We FULLY REDACT the $exception_list, force
+ *    $process_person_profile:false, then apply the fingerprint rate-limiter
+ *    (returning null drops duplicates before ingest).
  *
  * NEVER throws. On ANY error we return null (DROP) rather than risk shipping an
  * unredacted autocaptured event — failing closed is the safe one-way-door
  * default here. The error-scrub helpers are pure/total so this is belt-and-
  * suspenders.
  */
-function errorBeforeSend(event: EventMessage | null): EventMessage | null {
+function errorBeforeSend(event: TelemetryEventMessage | null): TelemetryEventMessage | null {
   try {
     if (!event || typeof event !== 'object') return event;
     const ev = event;
@@ -374,8 +367,8 @@ function errorBeforeSend(event: EventMessage | null): EventMessage | null {
     props.$process_person_profile = false;
     ev.properties = props;
 
-    // Derive a fingerprint from the (now-redacted) attached data. posthog-node's
-    // autocapture stamps $exception_list; fall back to type/message props.
+    // Derive a fingerprint from the (now-redacted) attached data.
+    // $exception_list may be present; fall back to type/message props.
     let type = 'Error';
     let message = '';
     let stack = '';
@@ -426,7 +419,8 @@ function errorBeforeSend(event: EventMessage | null): EventMessage | null {
 }
 
 /**
- * Capture a REAL exception to PostHog Error Tracking ($exception) with the
+ * Capture a REAL exception as a $exception event (Tinybird has no Error
+ * Tracking product; the event shape is preserved for query-side grouping) with the
  * error message + trimmed stack REDACTED by error-scrub.ts. Fire-and-forget,
  * synchronous, never throws, never blocks. Ordering mirrors captureEvent:
  *
@@ -442,14 +436,8 @@ function errorBeforeSend(event: EventMessage | null): EventMessage | null {
  *      ONLY values that take the error-scrub path.
  *   6. Debug mode prints to stderr and sends nothing.
  *   7. client.captureException(error, distinctId, additionalProperties):
- *      $process_person_profile:false (no person profile for $exception) plus the
- *      redacted fields + whitelisted context.
- *
- * SDK signature (verified node_modules/posthog-node/dist/client.d.ts:1031):
- *   captureException(error: unknown, distinctId?: string,
- *     additionalProperties?: Record<string|number, any>, ...): void
- * distinctId is the 2nd positional arg; directives like
- * $process_person_profile go in additionalProperties (3rd arg).
+ *      $process_person_profile:false plus the redacted fields + whitelisted
+ *      context, sent as one $exception row.
  */
 export function captureException(
   err: unknown,
@@ -517,7 +505,7 @@ function captureExceptionInner(
     // Private sentinel: tells errorBeforeSend this $exception is ALREADY
     // redacted + rate-limited here, so before_send must NOT re-run the limiter
     // (which would double-count occurrence_count and split the keyspace).
-    // before_send deletes it so it never ships to PostHog. (B1 fix.)
+    // before_send deletes it so it never ships to Tinybird. (B1 fix.)
     [RATE_LIMITED_SENTINEL]: true,
   };
 
@@ -528,9 +516,8 @@ function captureExceptionInner(
     return;
   }
 
-  // Pass a redacted Error (not the raw one) so the SDK never re-derives an
-  // un-redacted stack/message: the SDK reads .message/.stack/.name off the
-  // object we hand it.
+  // Pass a redacted Error (not the raw one) so nothing downstream re-derives
+  // an un-redacted stack/message from the object we hand it.
   const safeError = new Error(scrubbed.message);
   safeError.name = scrubbed.type;
   safeError.stack = scrubbed.stack || `${scrubbed.type}: ${scrubbed.message}`;
@@ -547,17 +534,17 @@ function captureExceptionInner(
  *   2. Whitelist scrub — only allowed primitive properties survive.
  *   3. Debug mode (CLAUDE_MEM_TELEMETRY_DEBUG=1) — print payload to stderr,
  *      send nothing.
- *   4. posthog.capture() — SDK queues in memory and batches in background.
+ *   4. client.capture() — transport queues in memory and batches NDJSON.
  *
  * Two event classes (opts.person):
  *   - Install / auth / trial / checkout / subscription events pass person: true.
  *     They are low-volume and build an anonymous person profile keyed to the
  *     install UUID. Person properties are restricted to PERSON_PROPERTY_KEYS.
  *   - Every worker and plugin event stays profile-less: no `$set`, and a
- *     distinct id that has never been identified. `$process_person_profile:
- *     false` alone does not do this — PostHog bills any event whose distinct
- *     id already has a person as identified, which is why a `$set` on
- *     worker_started made the rest of the stream identified.
+ *     distinct id that has never been identified. Tinybird has no person
+ *     profiles or identified-event billing; the split is preserved so the
+ *     install-id series stays joinable to the anonymous series query-side
+ *     exactly as before.
  *
  * `bypassVolume` is internal: the daily rollup's flush sends an already-summed
  * event and must not fold it back into today's bucket.
@@ -603,7 +590,7 @@ function captureEventInner(
     if (!decision.forward) return;
   }
 
-  // $-prefixed PostHog directives are not user data and bypass the whitelist;
+  // $-prefixed directives are not user data and bypass the whitelist;
   // they are added AFTER scrubbing. Profile-less events never carry `$set`:
   // that property is what creates the person later events get billed against.
   if (opts?.person) {
@@ -675,7 +662,7 @@ export function __resetTelemetryForTests(): void {
  * the SDK's autocapture path (which calls before_send out-of-band) without a
  * real client. Never used by production code.
  */
-export function __errorBeforeSendForTests(event: EventMessage | null): EventMessage | null {
+export function __errorBeforeSendForTests(event: TelemetryEventMessage | null): TelemetryEventMessage | null {
   return errorBeforeSend(event);
 }
 
@@ -684,7 +671,7 @@ export function __errorBeforeSendForTests(event: EventMessage | null): EventMess
  * slow/unreachable ingestion host can never hang worker stop. The timer is
  * always cleared, even when the SDK shutdown wins the race.
  */
-async function flushClientWithTimeout(current: PostHog): Promise<void> {
+async function flushClientWithTimeout(current: TinybirdClient): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([

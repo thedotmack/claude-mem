@@ -1,19 +1,20 @@
 /**
  * Hosted My Work usage. The page posts here; we forward three events to the
- * same PostHog project as the local worker. No browser SDK, so there is no
- * session recording and no autocapture. No `$set` and `$process_person_profile:
- * false`, on a random id that is not the cmem user id — that user id is already
- * an identified person on the website.
+ * same Tinybird datasource as the local worker. No browser SDK, so there is
+ * no session recording and no autocapture. No `$set` and
+ * `$process_person_profile: false`, on a random id that is not the cmem user
+ * id — that user id is already an identified person on the website.
  *
- * POSTHOG_API_KEY overrides the publishable project key. POSTHOG_HOST overrides
- * the ingestion host (default https://us.i.posthog.com).
+ * CLAUDE_MEM_TINYBIRD_TOKEN is the append token (no fallback: unset means
+ * hosted usage is a silent no-op). CLAUDE_MEM_TINYBIRD_HOST and
+ * CLAUDE_MEM_TINYBIRD_DATASOURCE override the defaults. The old
+ * POSTHOG_API_KEY / POSTHOG_HOST variables are ignored.
  */
 
 export const VIEWER_USAGE_PATH = '/api/viewer-usage';
 export const VIEWER_ANON_COOKIE = 'cmem_viewer_anon';
-/** Same publishable token as src/services/telemetry/common.ts TELEMETRY_PUBLIC_KEY. */
-export const FALLBACK_POSTHOG_KEY = 'phc_BKJAeNbpj932N9qEiU6qhutZEiu6LLfRpXfTbLM9MLaG';
-const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
+const DEFAULT_TINYBIRD_HOST = 'https://api.tinybird.co';
+const DEFAULT_TINYBIRD_DATASOURCE = 'claude_mem_events';
 /**
  * The views a hosted usage event may name: My Work's WORK_VIEW_USAGE_VIEWS (src/shared/work-view-pages.ts), typed again
  * here because this image carries only services/viewer-host/src (Dockerfile), not src/shared.
@@ -25,16 +26,17 @@ export const HOSTED_USAGE_VIEWS = [
 const VIEWS = new Set<string>(HOSTED_USAGE_VIEWS);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export interface PostHogCapture {
+export interface UsageCapture {
   event: string;
   distinctId: string;
   properties: Record<string, unknown>;
 }
 
-export function posthogTarget(env: NodeJS.ProcessEnv = process.env): { apiKey: string; host: string } {
-  const apiKey = (env.POSTHOG_API_KEY ?? '').trim() || FALLBACK_POSTHOG_KEY;
-  const host = ((env.POSTHOG_HOST ?? '').trim() || DEFAULT_POSTHOG_HOST).replace(/\/+$/, '');
-  return { apiKey, host };
+export function tinybirdTarget(env: NodeJS.ProcessEnv = process.env): { token: string; host: string; datasource: string } {
+  const token = (env.CLAUDE_MEM_TINYBIRD_TOKEN ?? '').trim();
+  const host = ((env.CLAUDE_MEM_TINYBIRD_HOST ?? '').trim() || DEFAULT_TINYBIRD_HOST).replace(/\/+$/, '');
+  const datasource = (env.CLAUDE_MEM_TINYBIRD_DATASOURCE ?? '').trim() || DEFAULT_TINYBIRD_DATASOURCE;
+  return { token, host, datasource };
 }
 
 export function requestHostname(request: Request): string {
@@ -60,7 +62,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** The PostHog event for a valid body, or null when the body is not one of the three hosted events. */
+/** The usage event for a valid body, or null when the body is not one of the three hosted events. */
 export function hostedUsageEvent(body: unknown, hostname: string, pageUrl: string): { event: string; properties: Record<string, unknown> } | null {
   if (!isRecord(body)) return null;
   const keys = Object.keys(body);
@@ -93,21 +95,25 @@ export function anonCookie(id: string, secure: boolean): string {
   return `${VIEWER_ANON_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure ? '; Secure' : ''}`;
 }
 
-/** POST one event. Never throws; a failed ingest still answers the page. */
-export async function sendPostHogEvent(
-  capture: PostHogCapture,
+/** POST one event row to the Tinybird Events API. Never throws; a failed ingest still answers the page. */
+export async function sendUsageEvent(
+  capture: UsageCapture,
   env: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch,
 ): Promise<void> {
-  const { apiKey, host } = posthogTarget(env);
-  await fetchImpl(`${host}/capture/`, {
+  const { token, host, datasource } = tinybirdTarget(env);
+  if (!token) return;
+  await fetchImpl(`${host}/v0/events?name=${encodeURIComponent(datasource)}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/x-ndjson',
+    },
     body: JSON.stringify({
-      api_key: apiKey,
       event: capture.event,
       distinct_id: capture.distinctId,
-      properties: capture.properties,
+      timestamp: new Date().toISOString(),
+      properties: JSON.stringify(capture.properties),
     }),
   });
 }

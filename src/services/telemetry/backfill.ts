@@ -1,7 +1,7 @@
 import { join } from 'path';
 import { mkdirSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
-import { PostHog } from 'posthog-node';
+import { TinybirdClient } from './tinybird.js';
 import type { Database } from 'bun:sqlite';
 import { resolveDataDir } from '../../shared/paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
@@ -16,8 +16,9 @@ import { CHARS_PER_TOKEN_ESTIMATE } from '../context/types.js';
 import { calculateObservationTokens, type ObservationTokenFields } from '../context/TokenCalculator.js';
 import { streamRows } from '../sqlite/stream-rows.js';
 import {
-  getTelemetryApiKey,
-  getTelemetryHost,
+  getTinybirdToken,
+  getTinybirdHost,
+  getTinybirdDatasource,
   buildBaseProperties,
   buildPersonSet,
   asMs,
@@ -25,8 +26,8 @@ import {
 
 /**
  * One-time historical backfill of anonymized daily activity rollups into
- * PostHog (historical-migration ingestion mode), so growth metrics cover
- * activity that predates telemetry shipping.
+ * Tinybird, so growth metrics cover activity that predates telemetry
+ * shipping.
  *
  * What ships (counts/sums only — never titles, text, prompts, project names,
  * or any raw string column):
@@ -35,15 +36,18 @@ import {
  *    install day.
  *
  * Idempotency: a completion marker (~/.claude-mem/backfill.json) is the
- * primary gate; deterministic per-event UUIDs minimize damage in the
- * crash-retry window (PostHog dedupe is best-effort, merge-time).
+ * primary gate. Deterministic per-event UUIDs are preserved in each row,
+ * but the Tinybird Events API is NOT idempotent and does no merge-time
+ * dedupe — a crash-retry can double-insert, and dedupe must happen
+ * query-side on uuid. The marker is written only after an acknowledged
+ * (wait=true) delivery, which keeps that window to a crash mid-delivery.
  */
 
 /**
- * PostHog's historical-migration contract requires event timestamps at least
- * 48 hours in the past. Events are stamped at noon UTC of their day, so the
- * newest includable day is the UTC day of (now - 60h): 48h contract + 12h
- * noon offset. Noon of any included day is then guaranteed >= 48h old.
+ * Events are stamped at noon UTC of their day, and only days fully in the
+ * past are included: the newest includable day is the UTC day of
+ * (now - 60h), so every included noon is at least 48h old and never
+ * overlaps the live stream's current day.
  */
 const BACKFILL_LAG_MS = 60 * 3_600_000;
 
@@ -56,8 +60,8 @@ export const PROJECT_EPOCH_FLOOR = Date.parse('2024-01-01T00:00:00Z');
 
 /**
  * Fixed namespace for deterministic (UUIDv5) backfill event ids. Never change
- * this value: retried events must carry byte-identical uuids for PostHog's
- * dedupe key to match.
+ * this value: retried events must carry byte-identical uuids so query-side
+ * dedupe on uuid can collapse any crash-retry duplicates.
  */
 const BACKFILL_NAMESPACE = '8a9c2f4e-31b7-5d68-9c4a-f02e6d5b8a17';
 
@@ -103,11 +107,10 @@ function uuidV5(name: string, namespace: string): string {
  *       observations.text, which live capture never writes, so read_tokens
  *       was 0 and tokens_saved_vs_naive was all of discovery_tokens.
  *
- * A re-run is safe and does NOT double count: every event keeps its
- * deterministic per-(installId, event, day) uuid, so PostHog's
- * historical-migration dedup replaces each event in place with the enriched
- * copy rather than appending a second row. Markers predating this field are
- * treated as version 1.
+ * A re-run appends a second copy of every event (Tinybird does not dedupe);
+ * every event keeps its deterministic per-(installId, event, day) uuid, so
+ * queries must dedupe on uuid (latest version wins) rather than counting
+ * rows. Markers predating this field are treated as version 1.
  */
 export const BACKFILL_VERSION = 3;
 
@@ -172,8 +175,8 @@ function getBackfillMarkerPath(): string {
  * ever reach fresh installs).
  *
  * A corrupt marker file still counts as complete: a marker was written at some
- * point, and duplicate sends are worse than a gap (PostHog data cannot be
- * selectively deleted). A marker missing the `version` field is a legacy
+ * point, and duplicate sends are worse than a gap (Tinybird rows are
+ * append-only; duplicates need query-side dedupe). A marker missing the `version` field is a legacy
  * version-1 marker.
  */
 function isBackfillComplete(): boolean {
@@ -382,7 +385,7 @@ export function collectDailyRollups(
   //                          savings; clamping avoids a handful of summary-less
   //                          legacy days dragging the series below zero).
   //
-  // Caveat shipped to PostHog via backfilled:true: this is a once-per-observation
+  // Caveat shipped via backfilled:true: this is a once-per-observation
   // lower bound on read cost, not a replay of real injections, so the historical
   // savings curve is conservative relative to live (which re-injects context
   // across many sessions). Generation-side cost (cost_usd / tokens_input /
@@ -494,7 +497,7 @@ export function findFirstActivityEpochMs(db: Database): number | null {
 
 /**
  * Deterministic (UUIDv5) event id so a crash-window retry carries a
- * byte-identical uuid — PostHog's dedupe key is
+ * byte-identical uuid — the query-side dedupe key is
  * (toDate(timestamp), event, distinct_id, uuid).
  */
 export function deterministicEventUuid(installId: string, event: string, day: string): string {
@@ -512,12 +515,11 @@ export function deterministicEventUuid(installId: string, event: string, day: st
  *    person state, so base props are correct here).
  *
  * Noon UTC is load-bearing twice: it keeps each event inside its UTC day for
- * dashboards in UTC-12..+11, and it is retry-stable (the dedupe key needs a
- * byte-identical timestamp).
+ * dashboards in UTC-12..+11, and it is retry-stable (query-side dedupe
+ * needs a byte-identical timestamp).
  *
  * Installs younger than the lag window (installDay > lastFullDay) return []:
- * live telemetry covers their entire life, and shipping a <48h timestamp
- * would violate the historical-migration contract.
+ * live telemetry covers their entire life.
  */
 export function buildBackfillEvents(
   db: Database,
@@ -539,7 +541,7 @@ export function buildBackfillEvents(
       ...rollup.counters,
       backfilled: true,
     });
-    // $-prefixed PostHog directives are not user data and bypass the
+    // $-prefixed directives are not user data and bypass the
     // whitelist; added AFTER scrubbing (same as captureEvent).
     properties.$process_person_profile = false;
     events.push({
@@ -579,9 +581,10 @@ export function buildBackfillEvents(
  *  3. build events
  *  4. CLAUDE_MEM_TELEMETRY_DEBUG=1   -> stderr dry-run, NO send, NO marker
  *  5. zero events                    -> write marker, return
- *  6. dedicated historicalMigration client, single-batch sizing
- *  7. on('error') latch + capture all + await shutdown() (the ONLY delivery barrier)
- *  8. marker ONLY on clean shutdown with zero emitted errors
+ *  6. no Tinybird token               -> return (no marker — retries once configured)
+ *  7. dedicated client, single-batch sizing
+ *  8. on('error') latch + capture all + await shutdown() (the ONLY delivery barrier)
+ *  9. marker ONLY on clean shutdown with zero emitted errors
  */
 export async function runHistoricalBackfill(db: Database): Promise<void> {
   try {
@@ -647,22 +650,26 @@ async function executeHistoricalBackfill(db: Database): Promise<void> {
     return;
   }
 
-  // Dedicated short-lived client — the live singleton lacks
-  // historicalMigration and its shutdown latch must stay untouched. The
-  // 5000s make flushAt unreachable (no swallowed background flushes) and
-  // keep the whole backfill in ONE request at shutdown, with no silent
-  // queue-cap drops for multi-year installs.
-  const client = new PostHog(getTelemetryApiKey(), {
-    host: getTelemetryHost(),
+  // Dedicated short-lived client — the live singleton's shutdown latch must
+  // stay untouched. The 5000s make flushAt unreachable (no background
+  // flushes) and keep the whole backfill in ONE acknowledged request at
+  // shutdown, with no silent queue-cap drops for multi-year installs.
+  // No token configured: captures no-op and shutdown emits no error, which
+  // would write the marker without delivering — so gate on the token here
+  // and retry on a later start once one is configured.
+  if (!getTinybirdToken() && process.env.CLAUDE_MEM_TELEMETRY_TEST_RECORDER !== '1') {
+    return;
+  }
+  const client = new TinybirdClient(getTinybirdToken(), {
+    host: getTinybirdHost(),
+    datasource: getTinybirdDatasource(),
     historicalMigration: true,
     flushAt: 5000,
     maxBatchSize: 5000,
     maxQueueSize: 5000,
-    disableGeoip: false,
   });
 
-  // shutdown() swallows fetch errors internally; the public error emitter
-  // is the only delivery-failure signal.
+  // Delivery failures surface through the client's error emitter.
   const errors: unknown[] = [];
   client.on('error', (err: unknown) => {
     errors.push(err);
@@ -678,9 +685,8 @@ async function executeHistoricalBackfill(db: Database): Promise<void> {
     });
   }
 
-  // shutdown() is the only delivery barrier: it joins pending capture
-  // promises, then loops flush until the queue drains. A bare flush() can
-  // resolve while captures are still un-enqueued.
+  // shutdown() is the delivery barrier: it flushes the queued batch with
+  // wait=true and resolves only after Tinybird acknowledges the write.
   await client.shutdown();
 
   if (errors.length === 0) {
@@ -697,7 +703,8 @@ async function executeHistoricalBackfill(db: Database): Promise<void> {
     });
   } else {
     // No marker: the next worker start retries with byte-identical events
-    // (deterministic uuid + noon-UTC timestamps make the retry dedupable).
+    // (deterministic uuid + noon-UTC timestamps make duplicates dedupable
+    // query-side on uuid).
     logger.warn('SYSTEM', 'Telemetry historical backfill delivery errored; will retry on next worker start', {
       eventCount: events.length,
       errorCount: errors.length,

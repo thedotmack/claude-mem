@@ -1,5 +1,5 @@
 /**
- * Allow-then-redact scrubber for ERROR text/stack bound for PostHog Error
+ * Allow-then-redact scrubber for ERROR text/stack bound for Tinybird Error
  * Tracking ($exception). This is the deliberate OPPOSITE of scrub.ts:
  *
  *   - scrub.ts is a deny-by-default WHITELIST: structured properties survive
@@ -194,7 +194,7 @@ export function redactAssignmentSecrets(text: string): string {
 }
 
 /**
- * Masks secret-shaped substrings: emails, OpenAI-style `sk-...` keys, PostHog
+ * Masks secret-shaped substrings: emails, OpenAI-style `sk-...` keys, Tinybird
  * `phc_...` keys, JWTs, AWS access key IDs (AKIA…), long hex blobs, generic
  * high-entropy tokens, and IPv4 addresses. Each match becomes [REDACTED]. Order
  * within is least-greedy-first so a JWT isn't partially eaten by the generic
@@ -325,7 +325,7 @@ export function scrubStack(stack: unknown): string {
   }
 }
 
-/** The shape we hand to PostHog's exception capture. */
+/** The shape we hand to Tinybird's exception capture. */
 export type ScrubbedError = {
   /** Error constructor name / type (e.g. "TypeError"). */
   type: string;
@@ -405,7 +405,7 @@ function safeReadField(err: unknown, field: 'message' | 'stack'): string {
 
 /**
  * Top-level entry: turn an arbitrary thrown value into a redacted, bounded
- * { type, message, stack } safe to send to PostHog. NEVER throws — every
+ * { type, message, stack } safe to send to Tinybird. NEVER throws — every
  * branch is guarded; hostile input yields a best-effort safe object.
  */
 export function scrubError(err: unknown): ScrubbedError {

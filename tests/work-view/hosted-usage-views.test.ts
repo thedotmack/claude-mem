@@ -12,7 +12,7 @@ describe('hosted usage views', () => {
     expect([...HOSTED_USAGE_VIEWS].sort()).toEqual([...WORK_VIEW_USAGE_VIEWS].sort());
   });
 
-  it('each view My Work counts reaches PostHog through the hosted gate', () => {
+  it('each view My Work counts reaches Tinybird through the hosted gate', () => {
     for (const view of WORK_VIEW_USAGE_VIEWS) {
       expect({ view, event: hostedUsageEvent({ event: 'opened', view }, 'work.cmem.ai', 'https://work.cmem.ai/')?.event }).toEqual({ view, event: 'work_view_opened' });
     }

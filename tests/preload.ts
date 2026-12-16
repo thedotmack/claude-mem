@@ -77,83 +77,28 @@ try {
 }
 
 /**
- * Global posthog-node mock, registered via bunfig.toml [test].preload BEFORE
- * any test file or src module loads. It must be global, not per-file:
+ * Global telemetry recorder, enabled before any test file or src module
+ * loads. The Tinybird transport (src/services/telemetry/tinybird.ts) checks
+ * CLAUDE_MEM_TELEMETRY_TEST_RECORDER at capture time: when set, captures are
+ * recorded synchronously in telemetryTestRecorder and NO network request is
+ * made. This must be global, not per-file:
  *
- *  1. telemetry.ts imports PostHog at module top level, and many src modules
- *     (ResponseProcessor, SessionRoutes, SearchRoutes, worker-service, ...)
- *     transitively import telemetry.ts. The whole suite runs in one bun
- *     process, so a per-file mock.module registers too late once any earlier
- *     test file has touched those modules — the cached telemetry module keeps
- *     the real PostHog binding.
- *  2. Telemetry consent is default-on and the publishable key ships in the
- *     code, so without this mock a full-suite run constructs a REAL PostHog
- *     client and can flush fabricated test events into production analytics
- *     (flushAt: 20 / flushInterval: 10s vs a ~25s suite).
+ *  1. telemetry.ts is imported transitively by many src modules
+ *     (ResponseProcessor, SessionRoutes, SearchRoutes, worker-service, ...).
+ *     The whole suite runs in one bun process.
+ *  2. Telemetry consent is default-on, so without the recorder a full-suite
+ *     run could flush fabricated test events into production analytics if a
+ *     token were configured in the environment.
  *
  * Tests assert against these recorded calls — see
  * tests/telemetry/telemetry-client.test.ts.
  */
-export type PostHogConstructorCall = { apiKey: string; options: Record<string, unknown> };
-export const postHogConstructorCalls: PostHogConstructorCall[] = [];
-export const postHogCaptureCalls: Array<Record<string, unknown>> = [];
-/**
- * Records captureException(error, distinctId, additionalProperties) calls so
- * Phase 3 error-capture tests can assert on the $exception payload (redacted
- * message/stack, $process_person_profile:false, occurrence_count) without a
- * real client. Mirrors postHogCaptureCalls. Reset per-file like the others.
- */
-export type PostHogExceptionCall = {
-  error: unknown;
-  distinctId?: string;
-  additionalProperties?: Record<string | number, unknown>;
-};
-export const postHogExceptionCalls: PostHogExceptionCall[] = [];
-
-/**
- * Behavior knob for the mock below. When `emitErrorOnShutdown` is set, the
- * next shutdown() call emits it through every handler registered via
- * on('error', ...) before resolving — simulating posthog-node's real
- * delivery-failure surface (shutdown() swallows fetch errors internally; the
- * public error emitter is the only failure signal). Tests that set it MUST
- * reset it to null afterwards.
- */
-export const postHogMockBehavior: { emitErrorOnShutdown: unknown | null } = {
-  emitErrorOnShutdown: null,
-};
-
-mock.module('posthog-node', () => ({
-  PostHog: class {
-    private handlers: Record<string, Array<(...args: unknown[]) => void>> = {};
-    constructor(apiKey: string, options: Record<string, unknown>) {
-      postHogConstructorCalls.push({ apiKey, options });
-    }
-    capture(payload: Record<string, unknown>): void {
-      postHogCaptureCalls.push(payload);
-    }
-    captureException(
-      error: unknown,
-      distinctId?: string,
-      additionalProperties?: Record<string | number, unknown>
-    ): void {
-      postHogExceptionCalls.push({ error, distinctId, additionalProperties });
-    }
-    on(event: string, handler: (...args: unknown[]) => void): () => void {
-      (this.handlers[event] ??= []).push(handler);
-      return () => {};
-    }
-    /** Test-only trigger mirroring the real SDK's internal emitter. */
-    emit(event: string, ...args: unknown[]): void {
-      for (const handler of this.handlers[event] ?? []) handler(...args);
-    }
-    async flush(): Promise<void> {}
-    async shutdown(): Promise<void> {
-      if (postHogMockBehavior.emitErrorOnShutdown !== null) {
-        this.emit('error', postHogMockBehavior.emitErrorOnShutdown);
-      }
-    }
-  },
-}));
+process.env.CLAUDE_MEM_TELEMETRY_TEST_RECORDER = '1';
+const { telemetryTestRecorder } = await import('../src/services/telemetry/tinybird.js');
+export const telemetryConstructorCalls = telemetryTestRecorder.constructorCalls;
+export const telemetryCaptureCalls = telemetryTestRecorder.captureCalls;
+export const telemetryExceptionCalls = telemetryTestRecorder.exceptionCalls;
+export const telemetryMockBehavior = telemetryTestRecorder.behavior;
 
 /**
  * The provider fallback defaults to the Anthropic plan and is used only when a

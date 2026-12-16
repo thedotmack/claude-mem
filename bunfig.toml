@@ -1,6 +1,6 @@
 [test]
 smol = true
-# Mocks posthog-node for ALL tests before any module loads — required because
+# Enables the telemetry recorder for ALL tests before any module loads — required because
 # telemetry.ts is a process-wide singleton imported transitively by many test
 # files, and because real captures from tests would pollute production
 # analytics. The runner preload also isolates the application data directory.
