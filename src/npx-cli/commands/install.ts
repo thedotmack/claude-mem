@@ -1078,6 +1078,19 @@ export function copyPluginToMarketplace(): void {
       recursive: true,
       force: true,
     });
+    if (entry === 'openclaw') {
+      // npm omits the two SKILL.md symlinks in openclaw/skills. Materialize
+      // them from this package before the marketplace copy is used or moved.
+      // The 2026 wrapper is OpenClaw-specific and must stay as published.
+      for (const name of ['do', 'make-plan']) {
+        const shared = join(packageRoot, 'plugin', 'skills', name, 'SKILL.md');
+        if (!existsSync(shared)) continue;
+        const wrapper = join(destPath, 'skills', name, 'SKILL.md');
+        ensureDirectoryExists(dirname(wrapper));
+        rmSync(wrapper, { force: true });
+        cpSync(shared, wrapper);
+      }
+    }
   }
 
   replaceOwnedFiles(marketplaceDir, attribution);
