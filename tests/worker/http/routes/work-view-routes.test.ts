@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { isReportedReadyForCheck, WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
-import { contentFingerprint } from '../../../../src/services/work-view/review-store.js';
+import { SharedLedgerFileWatch } from '../../../../src/services/work-view/SharedLedgerFileWatch.js';
+import { LocalReviewStore, contentFingerprint } from '../../../../src/services/work-view/review-store.js';
 import { reduceWorkState } from '../../../../src/services/work-view/data-source.mjs';
 import { HumanCopyWorker } from '../../../../src/services/work-view/human-copy-worker.mjs';
 import { signalExternalWorkCommit } from '../../../../src/services/work-view/external-commit-signal.js';
@@ -48,23 +49,26 @@ async function stop() {
   await closed;
 }
 
-beforeEach(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'work-view-test-'));
-  databasePath = join(directory, 'source.db');
-  reviewPath = join(directory, 'private-review.db');
-  source = new Database(databasePath);
-  source.exec('PRAGMA journal_mode=WAL');
-  source.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
-  nextId = 1; controllers = [];
-  append({ task: 'Build the local viewer', status: 'done', request_id: 'viewer-request', human_request: 'Build a local work viewer', request_complete: true, outcome: 'The local viewer is ready to use.' });
-  await start();
-});
 
-afterEach(async () => {
-  await stop();
-  source.close();
-  rmSync(directory, { recursive: true, force: true });
-});
+function registerWorkViewFixtures() {
+  beforeEach(async () => {
+    directory = mkdtempSync(join(tmpdir(), 'work-view-test-'));
+    databasePath = join(directory, 'source.db');
+    reviewPath = join(directory, 'private-review.db');
+    source = new Database(databasePath);
+    source.exec('PRAGMA journal_mode=WAL');
+    source.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+    nextId = 1; controllers = [];
+    append({ task: 'Build the local viewer', status: 'done', request_id: 'viewer-request', human_request: 'Build a local work viewer', request_complete: true, outcome: 'The local viewer is ready to use.' });
+    await start();
+  });
+
+  afterEach(async () => {
+    await stop();
+    source.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+}
 
 async function snapshot() { return (await fetch(`${origin}/api/work-view`)).json(); }
 async function review(request: any, checked = true, headers: Record<string, string> = {}) {
@@ -111,6 +115,8 @@ function seedLinkedEvidence(promptText = 'Build a local work viewer') {
 }
 
 describe('local work view', () => {
+  registerWorkViewFixtures();
+
   /** A database in rollback-journal mode, where another connection's lock really blocks a reader (WAL readers never wait). */
   async function restartOnLockableDatabase() {
     await stop();
@@ -163,48 +169,6 @@ describe('local work view', () => {
     } finally { release(); await completion; }
     expect(finished).toBe(true);
   });
-
-  // Native Windows teardown isolation: both failing stream fixtures reopen a
-  // route on the same database root after the default route was stopped. The
-  // standalone watcher controls do not exercise this lifetime or SQLite.
-  // These controls have no HTTP listener, no worker read, no public publisher.
-  for (const [label, reopen, withLedger] of [
-    ['fresh route with ledger', false, true],
-    ['reopened route without ledger', true, false],
-    ['reopened route with newly created ledger', true, true],
-  ] as const) {
-    it(`awaits rule evidence watcher shutdown alongside reader shutdown (native control: ${label})`, async () => {
-      const root = mkdtempSync(join(tmpdir(), 'work-view-close-control-'));
-      const dbPath = join(root, 'source.db');
-      const writer = new Database(dbPath);
-      let current: WorkViewRoutes | undefined;
-      const makeRoutes = (ledgerDir: string | null) => new WorkViewRoutes({
-        databasePath: dbPath, reviewPath: join(root, 'private-review.db'),
-        setupStatePath: join(root, 'setup.json'), settingsPath: join(root, 'settings.json'),
-        rulesFilePath: join(root, 'MY-RULES.md'), claudeInstructionsPath: join(root, 'CLAUDE.md'),
-        ledgerDir, pollIntervalMs: 60_000, humanCopy: null, autoRefresh: null, focusShares: null,
-      });
-      try {
-        writer.exec('PRAGMA journal_mode=WAL');
-        writer.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
-        writer.exec("INSERT INTO work_state_entries VALUES (1, 'project', 'work', '{}', 1)");
-        if (reopen) {
-          current = makeRoutes(null);
-          await current.close();
-          current = undefined;
-        }
-        const ledger = withLedger ? join(root, 'ledger') : null;
-        if (ledger) mkdirSync(ledger);
-        current = makeRoutes(ledger);
-        expect((current as any).sourceReader.getDiagnostics().completedReads).toBe(0);
-      } finally {
-        try { await current?.close(); }
-        finally { writer.close(); }
-      }
-      // Do not retry or wait: this is precisely the failing route assertion.
-      rmSync(root, { recursive: true, force: true });
-    });
-  }
 
   it('answers another request while a real read is held open in the worker thread', async () => {
     const lock = await restartOnLockableDatabase();
@@ -1466,7 +1430,95 @@ describe('local work view', () => {
   });
 });
 
+describe('native work view teardown controls', () => {
+  // Real SQLite handles, selectively combined with the exact route input
+  // subscriptions. Synthetic file-only watcher controls already pass Windows.
+  for (const [label, withWriter, withReview, watchInputs] of [
+    ['writer only', true, false, []],
+    ['review only', false, true, []],
+    ['writer and review', true, true, []],
+    ['writer and review with source watch', true, true, ['source.db', 'source.db-wal']],
+    ['writer and review with review watch', true, true, ['private-review.db']],
+    ['writer and review with both watches', true, true, ['source.db', 'source.db-wal', 'private-review.db']],
+  ] as const) {
+    it(`awaits rule evidence watcher shutdown alongside reader shutdown (SQLite control: ${label})`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'work-view-sqlite-control-'));
+      let writer: Database | undefined;
+      let reviews: LocalReviewStore | undefined;
+      const watches: SharedLedgerFileWatch[] = [];
+      try {
+        if (withWriter) {
+          writer = new Database(join(root, 'source.db'));
+          writer.exec('PRAGMA journal_mode=WAL');
+          writer.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY)');
+          writer.exec('INSERT INTO work_state_entries VALUES (1)');
+        }
+        if (withReview) {
+          reviews = new LocalReviewStore(join(root, 'private-review.db'));
+          expect(reviews.read('request', 'fingerprint').available).toBe(true);
+        }
+        // Keep the source and review subscriptions separate, just like the route.
+        for (const names of [watchInputs.filter(name => name.startsWith('source')), watchInputs.filter(name => name.startsWith('private'))]) {
+          if (!names.length) continue;
+          const watch = new SharedLedgerFileWatch(root, () => {}, name => names.some(input => input === name), false, names);
+          watches.push(watch);
+          watch.refresh();
+        }
+      } finally {
+        try { await Promise.all(watches.map(watch => watch.close())); }
+        finally { reviews?.close(); writer?.close(); }
+      }
+      // First attempt, without retries or arbitrary sleeps.
+      rmSync(root, { recursive: true, force: true });
+    });
+  }
+
+  // Independent controls: no concurrent default HTTP fixture, no worker read,
+  // no public publisher. The earlier fresh/reopened controls failed on Windows.
+  for (const [label, reopen, withLedger] of [
+    ['fresh route without ledger', false, false],
+    ['fresh route with ledger', false, true],
+    ['reopened route without ledger', true, false],
+    ['reopened route with newly created ledger', true, true],
+  ] as const) {
+    it(`awaits rule evidence watcher shutdown alongside reader shutdown (native control: ${label})`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'work-view-close-control-'));
+      const dbPath = join(root, 'source.db');
+      const writer = new Database(dbPath);
+      let current: WorkViewRoutes | undefined;
+      const makeRoutes = (ledgerDir: string | null) => new WorkViewRoutes({
+        databasePath: dbPath, reviewPath: join(root, 'private-review.db'),
+        setupStatePath: join(root, 'setup.json'), settingsPath: join(root, 'settings.json'),
+        rulesFilePath: join(root, 'MY-RULES.md'), claudeInstructionsPath: join(root, 'CLAUDE.md'),
+        ledgerDir, pollIntervalMs: 60_000, humanCopy: null, autoRefresh: null, focusShares: null,
+      });
+      try {
+        writer.exec('PRAGMA journal_mode=WAL');
+        writer.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+        writer.exec("INSERT INTO work_state_entries VALUES (1, 'project', 'work', '{}', 1)");
+        if (reopen) {
+          current = makeRoutes(null);
+          await current.close();
+          current = undefined;
+        }
+        const ledger = withLedger ? join(root, 'ledger') : null;
+        if (ledger) mkdirSync(ledger);
+        current = makeRoutes(ledger);
+        expect((current as any).sourceReader.getDiagnostics().completedReads).toBe(0);
+      } finally {
+        try { await current?.close(); }
+        finally { writer.close(); }
+      }
+      // Do not retry or wait: this is precisely the failing route assertion.
+      rmSync(root, { recursive: true, force: true });
+    });
+  }
+
+});
+
 describe('review content versions', () => {
+  registerWorkViewFixtures();
+
   it('matches canonical device and origin-row ordering at the same timestamp', () => {
     const row = { project: 'example', list_name: 'work', created_at_epoch: 1000 };
     const state = reduceWorkState([
