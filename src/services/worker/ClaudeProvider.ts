@@ -1,8 +1,11 @@
-
+import { hasRedactionMarker } from '../../utils/redaction.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
-import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
+import {
+  buildInitPrompt, buildObservationPromptParts, observationInstructions, renderObservedEvent,
+  type ObservationPromptParts, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt,
+} from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
 import {
@@ -1803,7 +1806,7 @@ export class ClaudeProvider {
         // observation request.
         if (await stopIfCaptureDisabled()) return;
 
-        const obsPrompt = buildObservationPrompt({
+        const obsPrompt = buildObservationPromptParts({
           id: 0, // Not used in prompt
           tool_name: message.tool_name!,
           tool_input: JSON.stringify(optimized.toolInput),
@@ -1879,28 +1882,42 @@ export class ClaudeProvider {
   private withQueuedObservations(
     session: ActiveSession,
     first: PendingMessageWithId,
-    firstPrompt: string,
+    parts: ObservationPromptParts,
     fieldMaxChars: number,
   ): string {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    return extendObservationPrompt(first, {
+    // Only accepted events influence the shared footer. A rejected FIFO head
+    // must not leak its redaction status into the current turn.
+    let redacted = hasRedactionMarker(parts.parameters + parts.outcome);
+    const batchGuidance = '\nConsider every event above in order. Skip only if the entire batch is noise.';
+    const instructions = (hint: boolean) => observationInstructions(parts.restateSchema, hint) + batchGuidance;
+    const firstEvent = renderObservedEvent(parts);
+    const events = extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE, 1, 32),
-      firstPrompt,
+      firstPrompt: firstEvent,
       claim: accepts => session.transientMessageSource
         ? session.transientMessageSource.claimNextObservation(accepts)
         : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
-      render: candidate => buildObservationPrompt({
+      render: candidate => renderObservedEvent(buildObservationPromptParts({
         id: 0,
         tool_name: candidate.tool_name!,
         tool_input: JSON.stringify(candidate.tool_input),
         tool_output: JSON.stringify(candidate.tool_response),
         created_at_epoch: session.isTransientRecovery ? candidate._originalTimestamp : Date.now(),
         cwd: candidate.cwd,
-      }, fieldMaxChars),
+      }, fieldMaxChars)),
       needsOwnPass: candidate => [candidate.tool_input, candidate.tool_response].some(field =>
         (JSON.stringify(field, null, 2) ?? '').length > fieldMaxChars),
-      fits: (addition, combined) => combined.length + 2 + addition.length <= 2 * fieldMaxChars,
+      fits: (addition, combined) => {
+        const hint = redacted || hasRedactionMarker(addition);
+        if (combined.length + 2 + addition.length + instructions(hint).length > 2 * fieldMaxChars) return false;
+        redacted = hint;
+        return true;
+      },
     });
+    return events + (events === firstEvent
+      ? observationInstructions(parts.restateSchema, redacted)
+      : instructions(redacted));
   }
 
   /**

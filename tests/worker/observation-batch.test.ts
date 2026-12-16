@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, it, mock } from 'bun:test';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { CodexProvider } from '../../src/services/worker/CodexProvider.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { observationMetadata, boundObservationPrompt } from '../../src/services/worker/codex-observation-prompt.js';
@@ -7,6 +8,8 @@ import { buildObservationPrompt, buildObservationPromptParts, renderObservationP
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import type { PendingMessage, PendingMessageWithId } from '../../src/services/worker-types.js';
+// Acknowledging a response requires the active skip policy even when this suite runs alone.
+beforeAll(() => { ModeManager.getInstance().loadMode('code'); });
 const originalLoad = SettingsDefaultsManager.loadFromFile;
 afterEach(() => { SettingsDefaultsManager.loadFromFile = originalLoad; });
 function observation(m: PendingMessageWithId) {

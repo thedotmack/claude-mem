@@ -63,6 +63,49 @@ A future recovery operation needs explicit authorization, a source
 position that includes valid skips, matching observer state or a specified
 reconstruction boundary, deduplication, and a known spend scope.
 
+## Checking expired inputs locally
+
+During buffer activity, the worker warns when unclaimed, unparked inputs
+reach the last minute of their five-minute lifetime. It logs at most one
+warning per minute. A quiet buffer can pass the deadline without a warning.
+No timer wakes the worker or sends a request.
+
+The expiry warning counts all expired entries and breaks out parked entries
+and other entries without an identifiable observation. Separate
+`Expired observer fingerprints` records contain up to 16 hashes each.
+Each hash uses the numeric session row ID and tool-use ID. These fingerprints
+support matching against the same installation only. Older count-only logs
+cannot establish which source rows expired.
+
+To check a session from the repository root, use a trusted, consistent,
+standalone SQLite backup in rollback-journal mode, named e.g. `backup.db`,
+and a separate copy of the applicable settings. Never copy a running
+database file by itself or remove sidecars. Keep the copies, logs,
+fingerprints and results in a private local directory. Settings may contain
+credentials, and fingerprints can link activity across copies.
+
+1. Find the numeric `sessionDbId` in a relevant `QUEUE` / `ENQUEUED`
+   record or use `sdk_sessions.id` in the backup. Check each possible
+   session separately. A timestamp alone cannot identify the session.
+2. Copy only the value after `fingerprints=` up to but excluding the closing
+   brace into `digests.txt`, one colon-separated list per line. Do not
+   include the rest of the log line.
+3. Run the standalone read-only preview, replacing the example paths and ID.
+
+```sh
+bun scripts/preview-observer-expiry.ts --snapshot backup.db \
+  --settings settings-copy.json --session 42 --fingerprints digests.txt
+```
+
+`matchedIds` contains unique eligible `tool_uses.id` values in this
+snapshot. The preview counts repeated fingerprints, missing or ambiguous
+matches and rows excluded by the recovery manifest. A log line can span
+sessions, so a missing match in one session may belong to another.
+`otherManifestCandidates` counts additional rows that a session-wide
+recovery could include. Even a unique match cannot prove that an in-flight
+request never completed after the snapshot. This command performs no
+inference and grants no recovery authorization.
+
 ## Verified trajectory
 
 Dates below use America/Los_Angeles. These are implementation changes, not
@@ -117,3 +160,10 @@ and assert zero old provider calls. Verify fresh capture still starts. Verify
 bounded buffer capacity and age, in-flight completion, quota/auth admission,
 lost handoff, remote receipt redelivery, and restart with legacy spool files.
 Preserve privacy gates and the latency limit on the hook path.
+
+Local producers can check `oldestUnclaimedInputAgeMs` on
+`GET /api/processing-status` before starting a large new job. It measures
+the oldest live, unclaimed, non-parked input from its arrival in RAM.
+A null value means no such input is waiting. Older workers omit this field.
+The age is a point-in-time signal. A client can defer new work without
+interrupting running requests or triggering inference.

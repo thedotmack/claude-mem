@@ -1295,6 +1295,10 @@ export class SessionManager {
       .map(session => ({ sessionDbId: session.sessionDbId, pendingCount: this.buffer.getPendingCount(session.sessionDbId) }));
   }
 
+  oldestUnclaimedInputAgeMs(): number | null {
+    return this.buffer.oldestUnclaimedInputAgeMs();
+  }
+
   getTotalQueueDepth(): number {
     return this.buffer.getTotalDepth();
   }
