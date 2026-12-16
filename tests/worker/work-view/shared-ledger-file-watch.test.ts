@@ -384,7 +384,7 @@ test('awaits native close events for retired and current handles without waking'
 
 // Isolate the native Windows fixture lock without a route, SQLite, HTTP, or
 // the retrying temp-dir helper masking the first deletion attempt.
-for (const mode of ['native-pair', 'shared-ledger', 'rule-evidence', 'combined'] as const) {
+for (const mode of ['native-pair', 'shared-ledger', 'rule-evidence', 'combined', 'recursive-root', 'combined-inputs'] as const) {
   test(`releases the fixture root immediately after ${mode} watcher closure`, async () => {
     const root = mkdtempSync(join(tmpdir(), 'watch-close-isolation-'));
     disposals.push(() => removeTempDir(root));
@@ -399,15 +399,37 @@ for (const mode of ['native-pair', 'shared-ledger', 'rule-evidence', 'combined']
           closures.push(() => { watcher.close(); return closed; });
         }
       }
-      if (mode === 'shared-ledger' || mode === 'combined') {
+      if (mode === 'recursive-root' || mode === 'combined-inputs') {
+        // Routes watch the data directory recursively on Windows when exact
+        // source/review inputs are configured. The previous bare and combined
+        // cases did not cover that native path or its nested ledger handles.
+        const inputs = ['source.db', 'source.db-wal', 'private-review.db'];
+        for (const name of inputs) writeFileSync(join(root, name), 'synthetic');
+        mkdirSync(join(ledger, 'owner-goals', '2026-12-11'), { recursive: true });
+        writeFileSync(join(ledger, 'owner-goals', '2026-12-11', 'owner-prompts.md'), 'synthetic');
+        if (mode === 'recursive-root') {
+          for (const path of [root, root]) {
+            const watcher = fs.watch(path, { persistent: false, recursive: true }, () => {});
+            const closed = new Promise<void>(resolve => watcher.on('close', resolve));
+            closures.push(() => { watcher.close(); return closed; });
+          }
+        } else {
+          for (const names of [inputs.slice(0, 2), inputs.slice(2), [externalWorkCommitSignalPath('source.db')]]) {
+            const watcher = new SharedLedgerFileWatch(root, () => {}, name => names.includes(name), false, names);
+            closures.push(() => watcher.close());
+            watcher.refresh();
+          }
+        }
+      }
+      if (mode === 'shared-ledger' || mode === 'combined' || mode === 'combined-inputs') {
         const watcher = new SharedLedgerFileWatch(ledger, () => {});
         closures.push(() => watcher.close());
         watcher.refresh();
       }
-      if (mode === 'rule-evidence' || mode === 'combined') {
+      if (mode === 'rule-evidence' || mode === 'combined' || mode === 'combined-inputs') {
         const watcher = new RuleEvidenceFileWatch(ledger, () => {});
         closures.push(() => watcher.close());
-        watcher.refresh(); // owner-goals deliberately absent, as in the shutdown gate test
+        watcher.refresh(); // owner-goals absent except in the combined-inputs case
       }
     } finally {
       await Promise.all(closures.map(close => close()));
