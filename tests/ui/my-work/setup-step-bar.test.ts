@@ -264,8 +264,10 @@ describe('setup checkout', () => {
     expect(fresh).toMatch(/<button[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>Connect your device/);
     expect(fresh).toContain('1. Start your trial in the new tab. 2. Come back here and press Connect your device.');
     // After the press the button reopens setup, so the line no longer tells the person to press Connect.
+    // While a pairing waits, Reopen is outlined: pressing it replaces the waiting code. After a failure it is the way on.
     const waiting = app.renderCheckout({ state: 'waiting', error: null }, false);
-    expect(navyButtons(waiting)).toHaveLength(1);
+    expect(navyButtons(waiting)).toEqual([]);
+    expect(navyButtons(app.renderCheckout({ state: 'failed', error: 'Device unavailable' }, false))).toHaveLength(1);
     expect(waiting).not.toContain('press Connect your device');
     expect(waiting).toContain('Connect this computer after your trial is active.');
     // Paid moves on: no trial link left to press.

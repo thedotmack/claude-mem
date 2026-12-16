@@ -173,7 +173,9 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
       <SetupActions back={back}>
         {/* Paid: the way on. Otherwise "Connect your device" (trial) or "Open checkout", unless no installer is left to open it (the page's alert says how to restart). */}
         {state === 'paid' ? <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
-          : monthlyTrial ? !installerStopped && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Connect your device')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+          // Filled when it is the next step (Connect, or Reopen after a failure); outlined while a pairing waits, so a
+          // reopen that replaces the waiting code is not the screen's main action.
+          : monthlyTrial ? !installerStopped && <SetupButton look={state === 'requested' || state === 'waiting' ? 'outline' : undefined} onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Connect your device')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
           : !installerStopped && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening checkout…') : state ? t('Open checkout again') : t('Open checkout')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
       </SetupActions>
     </section>
