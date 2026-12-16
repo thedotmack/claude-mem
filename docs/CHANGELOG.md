@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Your 2026 recap and Cloud Sync
+
+- **Your year in review.** Open `/2026` in Claude Code, `$claude-mem:2026` in Codex, or run `npx claude-mem@latest 2026` in Terminal on the computer where your memories live. With eligible local history, you can watch your recap and share a card for free. The Cloud Sync offer now reflects the memories in your current view. You can dismiss it and share without signing up. Opening the recap never starts a trial. [#7296](https://github.com/thedotmack/claude-mem/pull/7296)
+- **OpenClaw.** The npm installer includes the Year in Review skill and repairs missing skills on upgrade. Run `openclaw skills list` to check for `2026`, `do` and `make-plan`. In a shared chat or a remote agent, use the Terminal command on your own computer. [#7300](https://github.com/thedotmack/claude-mem/pull/7300)
+- **Codex and OpenClaw updates.** `npx claude-mem@latest update` now refreshes active plugins installed through the Claude-Mem CLI. Disabled plugins stay off. If you disabled a Claude-Mem skill in Codex, the updater skips Codex to preserve that choice. For standalone OpenClaw installations, rerun the shell installer with `--upgrade`.
+- **Connect a computer you already use.** When your signed-in Cloud Sync page offers a connection command, run it locally and approve the code in your browser. The command keeps your capture and model settings and skips transcript import. Approval can sync queued records, full prompts, memories, summaries and Work View data. Saved screenshots and images can sync too if **Keep images** is on. [#7301](https://github.com/thedotmack/claude-mem/pull/7301)
+
 ## [17.11.0] - 2026-12-15
 
 ## Two fixes for workers that would not start, plus 19 community fixes
