@@ -9,7 +9,7 @@
  */
 
 import { logger } from '../utils/logger.js';
-import { isLoopbackHostname } from './worker-url.js';
+import { isPrivateNetworkHostname } from './network-failure.js';
 
 const CHAT_COMPLETIONS_PATH = '/chat/completions';
 const HTTP_URL_PROTOCOLS = new Set(['http:', 'https:']);
@@ -32,7 +32,11 @@ export interface ChatCompletionsUrlOptions {
 /** Last unusable base URL warned about per settingName: once per value, not per status poll. */
 const lastWarnedBaseUrlBySetting = new Map<string, string>();
 
-function warnUnusableBaseUrl(value: string, settingName: string): void {
+function warnUnusableBaseUrl(
+  value: string,
+  settingName: string,
+  reason = 'is not an http(s) URL; requests to it will fail until it is fixed',
+): void {
   if (lastWarnedBaseUrlBySetting.get(settingName) === value) return;
   if (!lastWarnedBaseUrlBySetting.has(settingName) && lastWarnedBaseUrlBySetting.size >= MAX_WARNED_SETTINGS) {
     const oldestKey = lastWarnedBaseUrlBySetting.keys().next().value;
@@ -41,7 +45,7 @@ function warnUnusableBaseUrl(value: string, settingName: string): void {
     }
   }
   lastWarnedBaseUrlBySetting.set(settingName, value);
-  logger.warn('SDK', `${settingName} is not an http(s) URL; requests to it will fail until it is fixed`, { baseUrl: value });
+  logger.warn('SDK', `${settingName} ${reason}`, { baseUrl: value });
 }
 
 export function resetUnusableBaseUrlWarningsForTesting(): void {
@@ -90,12 +94,13 @@ export function resolveChatCompletionsUrl(
   // query/hash and leave the request pointing at the bare base path.
   const url = new URL(trimmed);
 
-  // Inference requests carry API keys. Plain http off-loopback would send them
-  // in cleartext - the same transport rule normalizeWorkerBaseUrl and
-  // checkCloudSyncHubUrl enforce for their token-bearing URLs. Refuse (empty
-  // URL, requests fail) rather than silently substituting another host.
-  if (url.protocol === 'http:' && !isLoopbackHostname(url.hostname)) {
-    warnUnusableBaseUrl(trimmed, options?.settingName || 'Base URL');
+  // Inference requests carry API keys. Plain http to a public host would send
+  // them across the internet in cleartext. Refuse (empty URL, requests fail)
+  // rather than silently substituting another host. Private destinations (a LAN
+  // model server, Tailscale, a docker-compose service) keep working over http.
+  if (url.protocol === 'http:' && !isPrivateNetworkHostname(url.hostname)) {
+    warnUnusableBaseUrl(trimmed, options?.settingName || 'Base URL',
+      `uses plain http to a public host (${url.hostname}), which would send API keys in cleartext; requests to it will fail until it uses https`);
     return '';
   }
   // Normalize trailing slashes so `.../v1/` and `.../v1` behave identically.
