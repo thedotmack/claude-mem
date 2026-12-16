@@ -3,7 +3,7 @@ import express from 'express';
 import type { Server } from 'http';
 import { TeamSharingRoutes } from '../../../../src/services/worker/http/routes/TeamSharingRoutes.js';
 import type { TeamSharing } from '../../../../src/shared/team-sharing.js';
-import { clearTeamApps, readTeamApps, teamAppHold, writeTeamApps, type TeamApps } from '../../../../src/shared/team-apps.js';
+import { clearTeamApps, readTeamApps, recordTeamAppAsk, teamAppHold, writeTeamApps, type TeamApps } from '../../../../src/shared/team-apps.js';
 import { teamProjectKey, type TeamBrainSettings } from '../../../../src/shared/teambrain.js';
 import { MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, startTeamBrainMock, type TeamBrainMock } from '../../../helpers/teambrain-mock-server.js';
 
@@ -128,6 +128,19 @@ describe('saving what a TeamBrain gets', () => {
     await new Promise(resolve => setTimeout(resolve, 60));
     expect(teamAppHold(readTeamApps(), 'anything', slack)).toBe('undecided');
     await saving;
+  });
+
+  it('keeps a question about a new app that capture recorded while cmem.ai was answering', async () => {
+    writeTeamApps(kept);
+    for (const membership of [{ delayMs: 120 }, { delayMs: 120, status: 403, body: { error: 'forbidden' } }, { delayMs: 600 }]) {
+      upstream.state.membership = membership;
+      const saving = save({ teamId: 'team_1', projects: ['acme-web'], apps: { linear: true } });
+      await new Promise(resolve => setTimeout(resolve, 60));
+      recordTeamAppAsk({ key: 'granola', label: 'Granola' }, 'acme-web');
+      await saving;
+      expect(readTeamApps()!.asks.granola).toEqual({ label: 'Granola', project: 'acme-web', told: false });
+      writeTeamApps(kept);
+    }
   });
 
   it('stops sharing when no folder is chosen', async () => {
