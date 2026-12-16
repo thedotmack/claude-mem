@@ -284,7 +284,9 @@ interface CodexListedModel { slug?: string; visibility?: string; priority?: numb
  */
 export function codexModelForLogin(step: StepModel | undefined, env: NodeJS.ProcessEnv): StepModel | undefined {
   if (!step?.model) return step;
-  const home = env.CODEX_HOME || (env.HOME ? join(env.HOME, '.codex') : null);
+  // Windows has no HOME by default; Codex itself resolves ~/.codex from the user profile there.
+  const userHome = env.HOME || env.USERPROFILE;
+  const home = env.CODEX_HOME || (userHome ? join(userHome, '.codex') : null);
   if (!home) return step;
   let listed: CodexListedModel[];
   try { listed = JSON.parse(readFileSync(join(home, 'models_cache.json'), 'utf8')).models; }

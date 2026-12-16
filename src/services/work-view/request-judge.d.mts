@@ -33,7 +33,7 @@ export interface JudgeVerdict extends JudgePick { judge: string; band: JudgeBand
 export interface RequestJudge { name: string; thresholds?: JudgeThresholds; judge(conversation: JudgedConversation, openRequests: JudgedRequest[]): Promise<JudgePick | null> }
 export interface JevAnswer { answers: Record<string, any>; model?: string; usage?: unknown }
 /** A decision model's client: Jev (CMEM Pro gateway or OpenRouter) or Drex (console.nace.ai); `label` starts its error messages. */
-export interface JevClient { name: 'jev' | 'drex'; label?: 'Jev' | 'Drex'; url: string; model: string; thresholds?: JudgeThresholds; decide(state: unknown, questions: Record<string, unknown>): Promise<JevAnswer> }
+export interface JevClient { name: 'jev' | 'drex'; label?: 'Jev' | 'Drex'; url: string; model: string; thresholds?: JudgeThresholds; decide(state: unknown, questions: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<JevAnswer> }
 export type DecisionClient = JevClient;
 
 export function answerOf(result: JevAnswer, id: string, type: string, label?: string): any;

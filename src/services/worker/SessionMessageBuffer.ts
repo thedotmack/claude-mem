@@ -18,6 +18,13 @@ export const IDLE_TIMEOUT_MS = 3 * 60 * 1000;
  */
 const IDLE_WAIT_SLICE_MS = 1_000;
 
+/**
+ * A full buffer drops events by design, and the drop log is the only trace
+ * at the moment of loss (#7320): warn, naming which cap filled, at most once
+ * per interval per binding cap so a saturated buffer cannot flood the log.
+ */
+const FULL_BUFFER_WARN_INTERVAL_MS = 60_000;
+
 interface BufferedMessage {
   id: number;
   message: PendingMessage;
@@ -89,6 +96,8 @@ export class SessionMessageBuffer {
   };
   /** The kind and instant of the most recent loss, not of the last flush. */
   private lastInputLoss: { kind: ObserverInputLossKind; at: number } | null = null;
+  /** When each binding cap last warned about a full-buffer drop (#7320). */
+  private readonly lastFullBufferWarnAtByLimit = new Map<'session' | 'total' | 'session+total', number>();
 
   constructor(private readonly onMutate?: () => void) {}
 
@@ -150,9 +159,10 @@ export class SessionMessageBuffer {
     // up their slots (oldest first) to a live input that has room.
     const sessionLiveCount = (this.buffers.get(sessionDbId) ?? [])
       .filter(message => !message.parked).length;
+    const totalLiveCount = this.liveBufferedCount();
     if (sessionLiveCount >= LIVE_OBSERVER_MAX_SESSION_MESSAGES
-      || this.liveBufferedCount() >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES) {
-      logger.debug('QUEUE', 'Live observer buffer full; skipping event', { sessionId: sessionDbId });
+      || totalLiveCount >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES) {
+      this.warnFullBufferDrop(sessionDbId, sessionLiveCount, totalLiveCount);
       this.recordInputLoss('full_buffer', 1);
       this.onMutate?.();
       return 0;
@@ -165,6 +175,32 @@ export class SessionMessageBuffer {
     this.onMutate?.();
     this.signal(sessionDbId);
     return id;
+  }
+
+  /**
+   * Warn that a live input was dropped at a hard cap, naming which cap
+   * filled (per-session, total, or both) with the current depths (#7320).
+   * Rate-limited to one line per binding cap per interval, tracked per cap so
+   * drops that alternate between caps cannot bypass the limit, so sustained
+   * loss stays visible without one log line per dropped event. The drop itself is still counted per event
+   * via recordInputLoss for the status API.
+   */
+  private warnFullBufferDrop(sessionDbId: number, sessionLiveCount: number, totalLiveCount: number): void {
+    const sessionFull = sessionLiveCount >= LIVE_OBSERVER_MAX_SESSION_MESSAGES;
+    const totalFull = totalLiveCount >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES;
+    const limit = sessionFull && totalFull ? 'session+total' : sessionFull ? 'session' : 'total';
+    const now = Date.now();
+    const lastWarnAt = this.lastFullBufferWarnAtByLimit.get(limit);
+    if (lastWarnAt !== undefined && now - lastWarnAt < FULL_BUFFER_WARN_INTERVAL_MS) return;
+    this.lastFullBufferWarnAtByLimit.set(limit, now);
+    logger.warn('QUEUE', 'Live observer buffer full; dropping events until it drains', {
+      sessionId: sessionDbId,
+      limit,
+      sessionBuffered: sessionLiveCount,
+      totalBuffered: totalLiveCount,
+      sessionCap: LIVE_OBSERVER_MAX_SESSION_MESSAGES,
+      totalCap: LIVE_OBSERVER_MAX_TOTAL_MESSAGES,
+    });
   }
 
   /** Remove a stored message by id. Returns 1 if found, 0 otherwise. */

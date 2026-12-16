@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
 import { meaningSearchResultNotice } from '../../../../ui/meaning-search-state.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
-import { SEARCH_CATEGORIES, SEARCH_CONSTANTS } from '../../search/types.js';
+import { parseSearchRecencyWindowMs, SEARCH_CATEGORIES, SEARCH_CONSTANTS } from '../../search/types.js';
 import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
@@ -27,6 +27,8 @@ import {
 } from '../../../../shared/semantic-context.js';
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { observationsForInjection } from '../../../context/ManualMemory.js';
+import { drexClientFromSettings } from '../../../work-view/request-judge.mjs';
+import { retrieveWithDrex, universeCapsHit, UNIVERSE_OBSERVATIONS, UNIVERSE_SESSIONS } from '../../drex-memory-retrieval.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { platformModeId } from '../../session/session-mode.js';
@@ -177,6 +179,10 @@ This message disappears once the first observation or session summary lands.
 // the slowest read with room for rendering. It equals the hook's own
 // SESSION_INIT_MIN_REMAINING_TIMEOUT_MS, the least budget it starts a call with.
 const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
+
+// Drex retrieval's budget when the caller names none. The prompt hook always
+// sends budgetMs; this keeps another caller inside the hook's default 10 s.
+const DREX_RETRIEVAL_DEFAULT_BUDGET_MS = 8_000;
 
 const semanticContextSchema = z.object({
   q: z.string().optional(),
@@ -1017,22 +1023,30 @@ export class SearchRoutes extends BaseRouteHandler {
     const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
     const observationConcepts = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS', 'observation_concepts');
 
+    const scope = {
+      project,
+      ...(projects.length > 0 ? { projects } : {}),
+      ...(platformSource ? { platformSource } : {}),
+      // As in searchArgsFromRequest: another browser page never picks the
+      // checkout that `git` runs in.
+      ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
+    };
+    const observationFilters = {
+      ...(observationTypes ? { obs_type: observationTypes } : {}),
+      ...(observationConcepts ? { concepts: observationConcepts } : {}),
+    };
+    const drex = this.semanticDrexClient(settings);
+
     // Nobody asked for these rows, so an old match stays out of the prompt:
     // both legs keep the recency window (#6539).
     const search = (candidateLimit: number): Promise<{ observations?: ObservationSearchResult[] } | undefined> =>
       this.searchManager.search({
         query,
         type: 'observations',
-        project,
-        ...(projects.length > 0 ? { projects } : {}),
-        ...(observationTypes ? { obs_type: observationTypes } : {}),
-        ...(observationConcepts ? { concepts: observationConcepts } : {}),
+        ...scope,
+        ...observationFilters,
         limit: String(candidateLimit),
         format: 'json',
-        ...(platformSource ? { platformSource } : {}),
-        // As in searchArgsFromRequest: another browser page never picks the
-        // checkout that `git` runs in.
-        ...(isForeignBrowserRead(req) ? {} : branchHeadBody(parseBranchHead(req.body?.headRepo, req.body?.headBranch, req.body?.headSha))),
       }, undefined, {
         recencyWindow: true,
         ...(req.body.budgetMs === undefined ? {} : {
@@ -1047,7 +1061,8 @@ export class SearchRoutes extends BaseRouteHandler {
     // under the same vector deadline.
     let observations: ObservationSearchResult[];
     try {
-      let candidateLimit = searchLimit;
+      // Drex reads as many candidates as it was measured with.
+      let candidateLimit = drex ? SEMANTIC_CONTEXT_MAX_LIMIT : searchLimit;
       let candidates = (await search(candidateLimit))?.observations ?? [];
       observations = observationsForInjection(candidates);
       while (observations.length < searchLimit && candidates.length >= candidateLimit
@@ -1061,6 +1076,52 @@ export class SearchRoutes extends BaseRouteHandler {
       logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
       res.json({ context: '', count: 0 });
       return;
+    }
+
+    if (drex) {
+      // The rows Drex reads come from the same scope and filters as search, so
+      // it can only pick what search could have injected. Any failure, the
+      // budget running out included, keeps search's own order.
+      const deadline = receivedAt + (req.body.budgetMs ?? DREX_RETRIEVAL_DEFAULT_BUDGET_MS) - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error('the prompt budget ran out')), Math.max(0, deadline - Date.now()));
+      try {
+        const windowMs = parseSearchRecencyWindowMs(process.env.CLAUDE_MEM_SEARCH_RECENCY_DAYS ?? settings.CLAUDE_MEM_SEARCH_RECENCY_DAYS)
+          ?? SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
+        const newest = (type: 'observations' | 'sessions', limit: number, filters: Record<string, unknown> = {}) => this.searchManager.search({
+          type, ...scope, ...filters, limit: String(limit), orderBy: 'date_desc', format: 'json',
+          ...(windowMs > 0 ? { dateStart: Date.now() - windowMs } : {}),
+        });
+        const [universe, sessions] = await Promise.all([
+          newest('observations', UNIVERSE_OBSERVATIONS, observationFilters),
+          newest('sessions', UNIVERSE_SESSIONS),
+        ]);
+        const capsHit = universeCapsHit(universe?.observations?.length ?? 0, sessions?.sessions?.length ?? 0);
+        if (capsHit.length) {
+          logger.info('HTTP', 'Drex memory retrieval read only the newest rows in scope; older ones were not read', { project, capsHit });
+        }
+        const retrieved = await retrieveWithDrex({
+          prompt: query,
+          candidates: observations,
+          universe: observationsForInjection<ObservationSearchResult>(universe?.observations ?? []),
+          summaries: (sessions?.sessions ?? []) as SessionSummarySearchResult[],
+          client: drex,
+          signal: controller.signal,
+        });
+        logger.debug('HTTP', 'Drex memory retrieval', {
+          project, sessionsScored: retrieved.sessionsScored, observationsScored: retrieved.observationsScored, ms: Date.now() - receivedAt,
+        });
+        observations = retrieved.observations;
+      } catch (error) {
+        const normalizedError = error instanceof Error ? error : new Error(String(error));
+        logger.warn('HTTP', 'Drex memory retrieval failed; injecting search results', { project }, normalizedError);
+      } finally {
+        // Retrieval is over either way: cancel any Drex call still running.
+        controller.abort();
+        clearTimeout(timer);
+      }
+      // As many rows as search alone returns, so the session cap and count work as before.
+      observations = observations.slice(0, searchLimit);
     }
 
     if (!observations.length) {
@@ -1104,6 +1165,20 @@ export class SearchRoutes extends BaseRouteHandler {
 
     res.json({ context, count });
   });
+
+  /** Drex for per-prompt retrieval when CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL is `drex` and a key is set, else null: search. */
+  private semanticDrexClient(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>) {
+    const setting = (key: 'CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL' | 'CLAUDE_MEM_DREX_API_KEY' | 'CLAUDE_MEM_DREX_MODEL' | 'CLAUDE_MEM_DREX_BASE_URL') =>
+      process.env[key] ?? settings[key];
+    if (String(setting('CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL') ?? '').trim().toLowerCase() !== 'drex') return null;
+    const client = drexClientFromSettings({
+      CLAUDE_MEM_DREX_API_KEY: setting('CLAUDE_MEM_DREX_API_KEY'),
+      CLAUDE_MEM_DREX_MODEL: setting('CLAUDE_MEM_DREX_MODEL'),
+      CLAUDE_MEM_DREX_BASE_URL: setting('CLAUDE_MEM_DREX_BASE_URL'),
+    });
+    if (!client) logger.debug('HTTP', 'Drex memory retrieval is selected without CLAUDE_MEM_DREX_API_KEY; using search');
+    return client;
+  }
 
   private rulesInjectMode() {
     return parseRulesInjectMode(process.env.CLAUDE_MEM_RULES_INJECT_MODE ?? this.getCachedSettings().CLAUDE_MEM_RULES_INJECT_MODE);

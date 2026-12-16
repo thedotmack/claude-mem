@@ -144,7 +144,7 @@ claude-mem is open source. cmem.ai is the hosted service: cloud sync, plus the i
 1. Changes the installer's provider screen or defaults, exempts a provider from sign-in, or changes the cmem.ai sign-in, trial or activation steps (`src/npx-cli/commands/install.ts`, `src/npx-cli/cmem-memory-credentials.ts`, `src/npx-cli/cmem-pro-costs.ts`).
 2. Lets the cmem.ai memory key reach any host but the gateway, or loosens gateway detection (`src/shared/cmem-gateway.ts`, the `keysForEndpoint` lock).
 3. Routes gateway quota or key failures to another provider before the gateway's own trial-expiry fallback runs (`src/services/worker/provider-dispatch.ts`).
-4. Removes, hides or defaults off a cmem.ai notice or link: installer next steps, the session-start line, the context banner, the viewer header, or renewal notices. Their copy lives in `src/shared/pro-promo.ts`.
+4. Removes, hides or defaults off a cmem.ai notice or link: installer next steps, the session-start line, the context banner, the viewer header, or renewal notices. Their copy lives across `src/shared/pro-promo.ts`, `src/ui/viewer/constants/promo.ts`, `src/shared/sync-health.ts`, `src/shared/cmem-gateway.ts`, and `src/npx-cli/commands/install.ts`.
 5. Adds another sync, backup or remote-memory destination, or a turnkey hosted port of the server runtime.
 6. Changes cloud-sync semantics: data loss, a weaker ack contract, or sync without entitlement (`src/services/sync/`, `services/sync-api/`).
 7. Adds a new default-on path that spends model tokens, such as extra observer calls, backfills or new ingestion. The same feature as an opt-in that defaults off is fine.
@@ -218,7 +218,7 @@ git push "$remote" "HEAD:$head"    # a bare `git push` is refused: the local nam
 If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pull --no-rebase "$remote" "$head"`, re-verify and push again. If their new head already does what you did, drop yours.
 
 **CI.**
-- First-time contributors' runs sit in `action_required`. Read the whole diff for anything that executes in CI (workflows, package scripts, postinstall, tests that shell out). Then approve every waiting run for the PR head except `Claude Code`: `CI` and `Windows` always, plus `Media native runtime` and `Native ODS integration` when the PR's paths start them. Look them up by head SHA: `gh run list --branch` misses fork PRs.
+- First-time contributors' runs sit in `action_required`. Read the whole diff for anything that executes in CI (workflows, package scripts, postinstall, tests that shell out). Then approve every waiting run for the PR head except `Claude Code`. Only `CI` runs on every PR. `Windows`, `Media native runtime`, `Native ODS integration`, `iMessage Mac app`, `Codex experience smoke`, `OpenCode live harness smoke` and `Worker log events` start only when the PR's paths match their `pull_request.paths` in `.github/workflows/`, so the query below, not a fixed list, says which ones are waiting. Look them up by head SHA: `gh run list --branch` misses fork PRs.
 
   ```bash
   sha=$(gh pr view <N> --repo thedotmack/claude-mem --json headRefOid --jq .headRefOid)

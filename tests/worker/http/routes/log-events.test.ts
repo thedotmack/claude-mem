@@ -29,13 +29,18 @@ it('pushes initial catch-up and file changes without idle events, then releases 
     const reader = response.body!.getReader();
     const initial = await reader.read();
     expect(new TextDecoder().decode(initial.value)).toContain('data: changed');
-    let delivered = false;
-    const next = reader.read().then(value => { delivered = true; return value; });
+    let received = '';
+    void (async () => {
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) received += new TextDecoder().decode(chunk.value);
+    })().catch(() => {}); // the abort below ends the read
+    // macOS can still report this test's own first write after the watch began.
+    await Bun.sleep(1000);
+    received = '';
     await Bun.sleep(2200);
-    expect(delivered).toBe(false);
+    expect(received).toBe('');
     appendFileSync(file, 'new\n');
-    const event = await Promise.race([next, Bun.sleep(3000).then(() => { throw Error('No file event'); })]);
-    expect(new TextDecoder().decode(event.value)).toContain('data: changed');
+    for (let n = 0; n < 300 && !received; n++) await Bun.sleep(10);
+    expect(received).toContain('data: changed');
     controller.abort();
     const state = routes as unknown as { logWatch: unknown; logClients: Set<unknown> };
     for (let n = 0; n < 100 && state.logClients.size; n++) await Bun.sleep(10);

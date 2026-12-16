@@ -286,15 +286,28 @@ function parseObservationBlocks(
     const files_modified = extractArrayElements(obsContent, 'files_modified', 'file');
     const attachments = extractAttachmentLabels(obsContent);
 
+    const activeMode = options.observationTypes ? null : (options.mode ?? ModeManager.getInstance().getActiveMode());
     const validTypes = options.observationTypes
       ? [...options.observationTypes]
-      : (options.mode ?? ModeManager.getInstance().getActiveMode()).observation_types.map(t => t.id);
+      : activeMode!.observation_types.map(t => t.id);
     const fallbackType = validTypes[0];
     let finalType = fallbackType;
+    // #3606: a type that is one of the mode's concept keywords (`gotcha`,
+    // `pattern`) is a concept in the wrong field. Context injection only loads
+    // declared types, so file it as `discovery` and keep the keyword as a
+    // concept. Modes without a `discovery` type keep the emitted type as before.
+    let conceptFromType: string | null = null;
     if (type) {
       finalType = type;
       if (!validTypes.includes(type)) {
-        logger.error('PARSER', `Invalid observation type: ${type}, preserving emitted type`, { correlationId });
+        const conceptIds = activeMode?.observation_concepts?.map(c => c.id) ?? [];
+        if (conceptIds.includes(type) && validTypes.includes('discovery')) {
+          finalType = 'discovery';
+          conceptFromType = type;
+          logger.warn('PARSER', `Observation type "${type}" is a concept keyword; filed as "discovery" with concept "${type}"`, { correlationId });
+        } else {
+          logger.error('PARSER', `Invalid observation type: ${type}, preserving emitted type`, { correlationId });
+        }
       }
     } else {
       logger.error('PARSER', `Observation missing type field, defaulting to the first declared type: "${fallbackType}"`, { correlationId });
@@ -344,6 +357,10 @@ function parseObservationBlocks(
         chars: salvageNarrative.length
       });
     }
+
+    // Added after the empty-observation check, so a type alone never makes an
+    // otherwise empty block look like it has content.
+    if (conceptFromType && !cleanedConcepts.includes(conceptFromType)) cleanedConcepts.push(conceptFromType);
 
     observations.push({
       type: finalType,

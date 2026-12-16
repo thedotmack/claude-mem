@@ -4,6 +4,7 @@
 // the bun:sqlite auth backend (see src/server/middleware/auth.ts). The
 // Postgres-backed server-beta runtime uses a separate path
 // (src/server/middleware/postgres-auth.ts).
+import { hasRequiredScopes } from './required-scopes.js';
 
 import { randomBytes } from 'node:crypto';
 import { Database } from 'bun:sqlite';
@@ -221,11 +222,4 @@ export function revokeServerApiKey(db: Database, id: string): ApiKey | null {
     });
   }
   return record;
-}
-
-function hasRequiredScopes(grantedScopes: string[], requiredScopes: string[]): boolean {
-  if (requiredScopes.length === 0 || grantedScopes.includes('*')) {
-    return true;
-  }
-  return requiredScopes.every(scope => grantedScopes.includes(scope));
 }

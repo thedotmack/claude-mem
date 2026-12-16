@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { open, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
 type TransformerEnvironment = Pick<typeof import('@huggingface/transformers').env, 'localModelPath' | 'allowLocalModels' | 'allowRemoteModels'>;
@@ -13,9 +14,10 @@ interface ModelAssets {
 
 // Below the 180 s the worker waits for progress, so the reported error names the download.
 const DOWNLOAD_HEADERS_TIMEOUT_MS = 120_000;
-// A body that stops delivering bytes has stalled: fail it well inside the worker's
-// 180 s deadline so the error names the download instead of an idle retire.
-const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
+// The same bound for a body that stops sending bytes. A host loading its model
+// with no request pending has no worker deadline at all, so without this a stall
+// lasts until the idle retire kills the host (#7343).
+const DOWNLOAD_BODY_IDLE_TIMEOUT_MS = 120_000;
 
 /**
  * Put the pinned files on disk, check them, and leave transformers.js no way to
@@ -25,9 +27,7 @@ const DOWNLOAD_STALL_TIMEOUT_MS = 60_000;
  */
 export async function prepareEmbeddingModel(
   env: TransformerEnvironment, modelsDir: string, { repo, revision, files }: ModelAssets,
-  onDownloadProgress?: (file: string) => void,
-  download: (url: string, init: RequestInit) => Promise<Response> = fetch,
-  stallTimeoutMs: number = DOWNLOAD_STALL_TIMEOUT_MS,
+  onDownloadProgress?: () => void, download: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Promise<void> {
   const revisionDir = join(modelsDir, revision);
   for (const [file, sha256] of Object.entries(files)) {
@@ -38,8 +38,7 @@ export async function prepareEmbeddingModel(
       if (hash.digest('hex') === sha256) continue;
       rmSync(path, { force: true });
     }
-    await downloadFile(`https://huggingface.co/${repo}/resolve/${revision}/${file}`, path, sha256,
-      onDownloadProgress && (() => onDownloadProgress(file)), download, stallTimeoutMs);
+    await downloadFile(`https://huggingface.co/${repo}/resolve/${revision}/${file}`, path, sha256, onDownloadProgress, download);
   }
   env.localModelPath = revisionDir;
   env.allowLocalModels = true;
@@ -48,12 +47,12 @@ export async function prepareEmbeddingModel(
 
 async function downloadFile(
   url: string, path: string, sha256: string, onProgress: (() => void) | undefined,
-  download: (url: string, init: RequestInit) => Promise<Response>, stallTimeoutMs: number,
+  download: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<void> {
-  const headers = new AbortController();
-  const timeout = setTimeout(() => headers.abort(new Error('no answer in time')), DOWNLOAD_HEADERS_TIMEOUT_MS);
+  const request = new AbortController();
+  const timeout = setTimeout(() => request.abort(new Error('no answer in time')), DOWNLOAD_HEADERS_TIMEOUT_MS);
   timeout.unref();
-  const response = await download(url, { signal: headers.signal }).catch((error: unknown) => {
+  const response = await download(url, { signal: request.signal }).catch((error: unknown) => {
     throw new Error(`Could not download the search model from ${url}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }).finally(() => clearTimeout(timeout));
   if (!response.ok || !response.body) throw new Error(`Could not download the search model: HTTP ${response.status} for ${url}`);
@@ -66,70 +65,63 @@ async function downloadFile(
   }
   const partial = `${path}.partial-${process.pid}`;
   const hash = createHash('sha256');
-  const output = createWriteStream(partial, { mode: 0o600 });
-  let digest: string | undefined;
-  let received = 0;
-  let writeError: Error | undefined;
-  let resume: (() => void) | undefined;
-  output.on('drain', () => resume?.());
-  output.on('error', error => { writeError = error; resume?.(); });
-  const write = async (chunk: Uint8Array): Promise<void> => {
-    if (output.write(chunk)) return;
-    await new Promise<void>(resolve => { resume = resolve; });
-  };
-  let outputEnded = false;
-  const flushed = (): Promise<boolean> => {
-    outputEnded = true;
-    return new Promise(resolve => { output.end(() => resolve(!writeError)); });
-  };
-  // Read the body chunk by chunk instead of piping it through Readable.fromWeb:
-  // that conversion can stop short of its end event, which left the pipeline
-  // running with every byte already on disk until the idle retire killed the
-  // host (upstream issue 7343). Reading directly keeps the transfer's end, its
-  // progress, and a stall under our control.
-  const reader = (response.body as import('node:stream/web').ReadableStream<Uint8Array>).getReader();
-  let onStall: ((error: Error) => void) | undefined;
-  const stalled = new Promise<never>((_, reject) => { onStall = reject; });
-  let stallTimer: ReturnType<typeof setTimeout> | undefined;
-  const armStall = (): void => {
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => {
-      const error = new Error(`stalled after ${received} bytes with no data for ${stallTimeoutMs} ms`);
-      headers.abort(error);
-      onStall?.(error);
-    }, stallTimeoutMs);
-    stallTimer.unref();
-  };
+  const reader = response.body.getReader();
+  let file: FileHandle | undefined;
+  let finished = false;
   try {
-    armStall();
-    for (;;) {
-      const next = await Promise.race([reader.read(), stalled]);
-      if (next.done) break;
-      armStall();
-      received += next.value.byteLength;
-      hash.update(next.value);
+    file = await open(partial, 'w', 0o600);
+    while (true) {
+      const chunk = await readBodyChunk(reader, request, url);
+      if (chunk.done) {
+        finished = true;
+        break;
+      }
+      hash.update(chunk.value);
       onProgress?.();
-      await write(next.value);
-      if (writeError) throw writeError;
+      await writeAll(file, chunk.value);
     }
-    if (!await flushed()) throw writeError ?? new Error(`Could not write the search model to ${partial}`);
-    digest ??= hash.digest('hex');
-    if (digest !== sha256) throw new Error(`SHA-256 verification failed for ${url}`);
+    await file.close();
+    file = undefined;
+    if (hash.digest('hex') !== sha256) throw new Error(`SHA-256 verification failed for ${url}`);
     renameSync(partial, path);
-  } catch (error) {
-    clearTimeout(stallTimer);
-    void reader.cancel(error).catch(() => { });
-    // The stall may have hit after every byte arrived: keep a fully written and
-    // verified file instead of deleting it just to download the same bytes again.
-    const recovered = !outputEnded && await flushed();
-    digest ??= hash.digest('hex');
-    if (recovered && digest === sha256) {
-      renameSync(partial, path);
-    } else {
-      throw new Error(`Could not download the search model from ${url}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-    }
   } finally {
-    clearTimeout(stallTimer);
+    if (finished) reader.releaseLock();
+    else await reader.cancel().catch(() => {});
+    if (file) await file.close().catch(() => {});
     rmSync(partial, { force: true });
+  }
+}
+
+type BodyReadResult =
+  | { done: false; value: Uint8Array }
+  | { done: true; value?: undefined };
+
+async function readBodyChunk(
+  reader: { read(): Promise<BodyReadResult> }, request: AbortController, url: string,
+): Promise<BodyReadResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race<BodyReadResult>([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error(`Could not download the search model from ${url}: no answer in time`);
+          request.abort(error);
+          reject(error);
+        }, DOWNLOAD_BODY_IDLE_TIMEOUT_MS);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function writeAll(file: FileHandle, chunk: Uint8Array): Promise<void> {
+  let offset = 0;
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
+    if (bytesWritten === 0) throw new Error('Could not write the search model download');
+    offset += bytesWritten;
   }
 }

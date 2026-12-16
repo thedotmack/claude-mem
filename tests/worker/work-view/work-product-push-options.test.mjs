@@ -47,6 +47,7 @@ for (const [name, options, operation = 'push'] of cases) {
       git('config', 'user.name', 'Push product regression');
       git('config', 'user.email', 'push-product@example.invalid');
       git('config', 'commit.gpgsign', 'false');
+      git('config', 'tag.gpgsign', 'false');
       git('commit', '-q', '--allow-empty', '-m', 'Recorded work');
       git('init', '-q', '--bare', remote);
       git('--git-dir=' + remote, 'config', 'receive.advertisePushOptions', 'true');
@@ -102,6 +103,7 @@ for (const inline of [false, true]) {
       git('config', 'user.name', 'Push product regression');
       git('config', 'user.email', 'push-product@example.invalid');
       git('config', 'commit.gpgsign', 'false');
+      git('config', 'tag.gpgsign', 'false');
       git('config', 'push.default', 'current');
       git('commit', '-q', '--allow-empty', '-m', 'Recorded work');
       git('init', '-q', '--bare', remote);
@@ -161,6 +163,7 @@ for (const [name, command, operation] of redirectedCases) {
       git('config', 'user.name', 'Push product regression');
       git('config', 'user.email', 'push-product@example.invalid');
       git('config', 'commit.gpgsign', 'false');
+      git('config', 'tag.gpgsign', 'false');
       git('commit', '-q', '--allow-empty', '-m', 'Recorded work');
       // Name the bare remote's HEAD something other than main: when a machine's git config sets
       // init.defaultBranch=main (Xcode's git does), receive.denyDeleteCurrent refuses the delete case.

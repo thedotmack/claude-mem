@@ -160,6 +160,28 @@ describe('server API key auth', () => {
     expect(result.ctx).toMatchObject({ mode: 'local-dev', scopes: ['local-dev'] });
   });
 
+  // The bypass is a dev-mode identity (mode: 'local-dev', team-pinned by
+  // downstream checks), gated by mode + opt-in + loopback peer/Host — it is
+  // not a scope and satisfies route requirements by design. What must never
+  // pass is the omission hole in the other direction: an unscoped *key*.
+  it('middleware still honors the loopback bypass on a scoped route in local-dev mode', async () => {
+    const result = await runAuth(
+      { authMode: 'local-dev', allowLocalDevBypass: true, requiredScopes: ['memories:read'] },
+      { headers: { host: '127.0.0.1:37777' } },
+    );
+    expect(result.nexted).toBe(true);
+    expect(result.ctx).toMatchObject({ mode: 'local-dev', scopes: ['local-dev'] });
+  });
+
+  it('middleware refuses a bearer key with no required scopes satisfied', async () => {
+    const created = createServerApiKey(db, { name: 'Unscoped key', scopes: [] });
+    const result = await runAuth({ authMode: 'api-key' }, {
+      ip: '10.0.0.5', headers: { authorization: `Bearer ${created.rawKey}` },
+    });
+    expect(result.nexted).toBe(false);
+    expect(result.status).toBe(403);
+  });
+
   it('middleware requires explicit opt-in before local-dev bypass is honored', async () => {
     const result = await runAuth({ authMode: 'local-dev' }, { headers: { host: 'localhost:37777' } });
     expect(result.nexted).toBe(false);
