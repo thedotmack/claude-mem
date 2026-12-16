@@ -11,6 +11,8 @@ export class RuleEvidenceFileWatch {
   private readonly root: SharedLedgerFileWatch;
   private readonly days = new Map<string, SharedLedgerFileWatch>();
   private closed = false;
+  private closing?: Promise<void>;
+  private readonly retiring = new Set<Promise<void>>();
 
   constructor(private readonly ledgerDir: string, private readonly wake: () => void) {
     this.root = new SharedLedgerFileWatch(join(ledgerDir, 'owner-goals'), () => {
@@ -30,7 +32,7 @@ export class RuleEvidenceFileWatch {
     const wanted = new Set(evidenceCandidateDirectories(this.ledgerDir));
     for (const [path, watcher] of this.days) {
       if (!wanted.has(path)) {
-        watcher.close();
+        this.retire(watcher);
         this.days.delete(path);
       }
     }
@@ -45,10 +47,18 @@ export class RuleEvidenceFileWatch {
     }
   }
 
-  close(): void {
+  private retire(watcher: SharedLedgerFileWatch): void {
+    const completion = watcher.close();
+    this.retiring.add(completion);
+    void completion.then(() => this.retiring.delete(completion));
+  }
+
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
-    this.root.close();
-    for (const watcher of this.days.values()) watcher.close();
+    this.retire(this.root);
+    for (const watcher of this.days.values()) this.retire(watcher);
     this.days.clear();
+    return this.closing = Promise.all(this.retiring).then(() => undefined);
   }
 }

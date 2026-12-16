@@ -350,3 +350,33 @@ test('owned review sidecar commits emit an opaque wake; no-op mutations do not',
   expect(readFileSync(marker, 'utf8')).not.toBe(third);
   expect(store.read('request', 'new').checked).toBe(false);
 });
+
+
+test('awaits native close events for retired and current handles without waking', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ledger-close-'));
+  disposals.push(() => removeTempDir(root));
+  const directory = join(root, 'work-view');
+  mkdirSync(directory);
+  let wakes = 0;
+  const watcher = new SharedLedgerFileWatch(directory, () => { wakes++; });
+  disposals.push(() => watcher.close());
+  watcher.refresh();
+  const subscriptions = (watcher as unknown as { subscriptions: Map<string, { watcher: FSWatcher }> }).subscriptions;
+  const original = subscriptions.get('ledger')!.watcher;
+  // Simulate the retirement path without requiring Windows to rename an
+  // actively watched directory. The handles and close events are real.
+  let observed = 0;
+  original.on('close', () => { observed++; });
+  (watcher as any).drop('ledger');
+  watcher.refresh();
+  const replacement = subscriptions.get('ledger')!.watcher;
+  expect(replacement).not.toBe(original);
+  const remaining = Array.from(subscriptions.values(), sub => sub.watcher);
+  for (const handle of remaining) handle.on('close', () => { observed++; });
+  const baseline = wakes;
+  const closing = watcher.close();
+  expect(watcher.close()).toBe(closing);
+  await closing;
+  expect(observed).toBe(remaining.length + 1);
+  expect(wakes).toBe(baseline);
+});

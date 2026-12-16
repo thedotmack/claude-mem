@@ -2428,15 +2428,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.stopTimers();
     if (this.rawSourceWakeTimer) clearTimeout(this.rawSourceWakeTimer);
     this.rawSourceWakeTimer = null;
-    this.focusShareLedgerWatch?.close();
-    this.ruleEvidenceWatch?.close();
-    for (const watcher of this.focusShareInputWatches) watcher.close();
+    const watchClosures = [this.focusShareLedgerWatch?.close(), this.ruleEvidenceWatch?.close(),
+      ...this.focusShareInputWatches.map(watcher => watcher.close())];
     this.focusSharePublisher?.close();
     for (const client of this.clients) client.end();
     this.clients.clear();
     this.overviewClients.clear();
     this.source.close();
-    this.closing = this.sourceReader.close();
+    this.closing = Promise.all([this.sourceReader.close(), ...watchClosures]).then(() => undefined);
     this.reviews.close();
     this.humanCopy?.close();
     this.autoRefresh?.close();

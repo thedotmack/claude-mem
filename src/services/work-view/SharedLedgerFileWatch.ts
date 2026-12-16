@@ -5,7 +5,7 @@ import { isSharedLedgerInputFile } from './shared-ledger-adapter.mjs';
 
 type Scope = 'parent' | 'ledger' | 'progress' | `file:${string}`;
 type Watch = { on(event: 'error' | 'close', listener: () => void): unknown; close(): void };
-type Subscription = { watcher: Watch; identity: string };
+type Subscription = { watcher: Watch; identity: string; nativeClosed?: Promise<void> };
 
 /**
  * Directory notifications (not file handles) survive atomic file replacement.
@@ -21,6 +21,8 @@ export class SharedLedgerFileWatch {
   private readonly recoveryTimers = new Map<Scope, ReturnType<typeof setTimeout>>();
   private readonly recoveryDelays = new Map<Scope, number>();
   private closed = false;
+  private closing?: Promise<void>;
+  private readonly retiredNative = new Set<Promise<void>>();
 
   constructor(private readonly directory: string, private readonly wake: () => void,
     private readonly acceptsFile: (name: string) => boolean = isSharedLedgerInputFile,
@@ -45,17 +47,26 @@ export class SharedLedgerFileWatch {
     for (const name of this.directFiles) this.ensure(`file:${name}`, join(this.directory, name));
   }
 
-  close(): void {
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
     for (const timer of this.recoveryTimers.values()) clearTimeout(timer);
     this.recoveryTimers.clear();
     this.recoveryDelays.clear();
     for (const scope of this.subscriptions.keys()) this.drop(scope);
+    // Native close() initiates teardown; the close event arrives later. A
+    // replaced handle can still be closing when the final subscriber stops.
+    return this.closing = Promise.all(this.retiredNative).then(() => undefined);
   }
 
   private drop(scope: Scope): void {
     const previous = this.subscriptions.get(scope);
     this.subscriptions.delete(scope);
+    if (previous?.nativeClosed) {
+      const completion = previous.nativeClosed;
+      this.retiredNative.add(completion);
+      void completion.then(() => this.retiredNative.delete(completion));
+    }
     previous?.watcher.close();
   }
 
@@ -134,9 +145,12 @@ export class SharedLedgerFileWatch {
         }
         this.wake();
       };
-      const watcher: Watch = (direct ? this.directWatch(path, changed) : undefined)
-        ?? watch(path, { persistent: false, recursive }, changed);
-      this.subscriptions.set(scope, { watcher, identity });
+      const bridge = direct ? this.directWatch(path, changed) : undefined;
+      const watcher: Watch = bridge ?? watch(path, { persistent: false, recursive }, changed);
+      // The macOS subprocess bridge has its own retirement protocol, not
+      // the native FSWatcher's explicit close-event contract.
+      const nativeClosed = bridge ? undefined : new Promise<void>(resolve => watcher.on('close', resolve));
+      this.subscriptions.set(scope, { watcher, identity, nativeClosed });
       const recover = () => {
         if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;
         this.drop(scope);

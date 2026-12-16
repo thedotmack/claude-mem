@@ -143,6 +143,27 @@ describe('local work view', () => {
     expect(closed).toBe(true);
   });
 
+  it('awaits rule evidence watcher shutdown alongside reader shutdown', async () => {
+    await stop();
+    const ledger = join(directory, 'ledger');
+    mkdirSync(ledger);
+    await start(null, ledger, 60_000, false);
+    const watcher = (routes as any).ruleEvidenceWatch;
+    const closeWatch = watcher.close.bind(watcher);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    watcher.close = async () => { await closeWatch(); await gate; };
+    let finished = false;
+    const closing = routes.close();
+    const completion = closing.then(() => { finished = true; });
+    try {
+      expect(routes.close()).toBe(closing);
+      await Promise.resolve();
+      expect(finished).toBe(false);
+    } finally { release(); await completion; }
+    expect(finished).toBe(true);
+  });
+
   it('answers another request while a real read is held open in the worker thread', async () => {
     const lock = await restartOnLockableDatabase();
     (routes as any).source.read = () => { throw new Error('snapshot read ran on the HTTP thread'); };
