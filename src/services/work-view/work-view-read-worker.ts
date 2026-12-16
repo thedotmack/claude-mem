@@ -122,7 +122,7 @@ if (workerData.kind === 'shared-work-sync') {
       const read = request.kind === 'rules'
         ? { agentView: { ...source.readRules(), humanRequests: [], revision: 0 } }
         : source.read({ maxActivityAgeMs: request.maxActivityAgeMs, reconcileWorkState: request.reconcileWorkState, ownerStateOnly: request.ownerStateOnly });
-      response = { id: request.id, ok: true, result: { agentView: read.agentView, agentRevision: source.agentRevision }, timing: timing() };
+      response = { id: request.id, ok: true, result: { agentView: read.agentView, agentRevision: source.agentRevision, ...(request.kind === 'rules' ? {} : { productInputPaths: source.productInputPaths() }) }, timing: timing() };
     } catch (error) {
       response = {
         id: request.id,

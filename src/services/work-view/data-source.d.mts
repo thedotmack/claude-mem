@@ -26,6 +26,7 @@ export class WorkStateSource {
   constructor(options?: { databasePath?: string; currentProject?: string; parentProject?: string; titleCachePath?: string | null; ledgerDir?: string | null; pollIntervalMs?: number; localDeviceId?: string });
   read(options?: { maxActivityAgeMs?: number; reconcileWorkState?: boolean; ownerStateOnly?: boolean }): { agentView: WorkViewSnapshot; [key: string]: unknown };
   readRules(): { rules: import('./my-rules.mjs').SavedRule[]; source: { connected: boolean; error: string | null; lastCheckedAt: string } };
+  productInputPaths(): string[];
   invalidateActivity(workState?: boolean): void;
   invalidateRawSource(): void;
   invalidateLedger(): void;

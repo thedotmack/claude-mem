@@ -41,6 +41,7 @@ import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js'
 import { FocusSharePublisher } from '../../../work-view/focus-share-publisher.js';
 import { externalWorkCommitSignalPath } from '../../../work-view/external-commit-signal.js';
 import { SharedLedgerFileWatch } from '../../../work-view/SharedLedgerFileWatch.js';
+import { ProductFileWatch } from '../../../work-view/ProductFileWatch.js';
 import { RuleEvidenceFileWatch } from '../../../work-view/RuleEvidenceFileWatch.js';
 import { isSharedLedgerInputFile } from '../../../work-view/shared-ledger-adapter.mjs';
 import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
@@ -648,6 +649,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private focusSharePublisher: FocusSharePublisher | null;
   private focusShareLedgerWatch: SharedLedgerFileWatch | null = null;
   private ruleEvidenceWatch: RuleEvidenceFileWatch | null = null;
+  private productWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly productFileWatch = new ProductFileWatch(() => this.scheduleProductWake());
   private readonly focusShareInputWatches: SharedLedgerFileWatch[] = [];
   private resumeSetup: (retry?: boolean) => Promise<void>;
   private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
@@ -1446,6 +1449,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const read = await this.sourceReader.read(maxActivityAgeMs, this.getLocalDeviceId(), purpose);
     const startedAt = process.hrtime.bigint();
     this.source.agentRevision = read.agentRevision;
+    if (read.agentView.source.connected && read.productInputPaths && this.productFileWatch.refresh(read.productInputPaths)) {
+      // Reconcile once after a changed watch set to cover a write between
+      // the reader's stat and native subscription installation.
+      this.scheduleProductWake();
+    }
     // A coalesced bootstrap may have multiple consumers. Enrichment must never
     // mutate the reader's cached or shared raw projection.
     const snapshot = structuredClone(read.agentView);
@@ -2343,6 +2351,17 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   /** One bounded delay per native event burst, independent of SSE clients:
    * disconnected shares also need the committed value. */
+  private scheduleProductWake(): void {
+    if (this.closed || this.productWakeTimer) return;
+    this.productWakeTimer = setTimeout(() => {
+      this.productWakeTimer = null;
+      if (this.closed) return;
+      this.focusSharePublisher?.wake();
+      this.publish();
+    }, RAW_SOURCE_SETTLE_MS);
+    this.productWakeTimer.unref?.();
+  }
+
   private scheduleRawSourceWake(): void {
     if (this.closed || this.rawSourceWakeTimer) return;
     this.rawSourceWakeTimer = setTimeout(() => {
@@ -2428,7 +2447,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.stopTimers();
     if (this.rawSourceWakeTimer) clearTimeout(this.rawSourceWakeTimer);
     this.rawSourceWakeTimer = null;
-    const watchClosures = [this.focusShareLedgerWatch?.close(), this.ruleEvidenceWatch?.close(),
+    if (this.productWakeTimer) clearTimeout(this.productWakeTimer);
+    this.productWakeTimer = null;
+    const watchClosures = [this.focusShareLedgerWatch?.close(), this.ruleEvidenceWatch?.close(), this.productFileWatch.close(),
       ...this.focusShareInputWatches.map(watcher => watcher.close())];
     this.focusSharePublisher?.close();
     for (const client of this.clients) client.end();

@@ -68,4 +68,4 @@ jobs:
       # Check the connected local reader independently, even if the no-viewer
       # publisher test fails. Do not treat either native gate as optional.
       - if: success() || failure()
-        run: bun test tests/worker/http/routes/work-view-routes.test.ts -t 'pushes two raw external WAL commits|pushes local rule evidence archive changes|awaits rule evidence watcher shutdown alongside reader shutdown' --timeout 30000
+        run: bun test tests/worker/http/routes/work-view-routes.test.ts -t 'pushes two raw external WAL commits|pushes local rule evidence archive changes|pushes recorded local product availability changes|awaits rule evidence watcher shutdown alongside reader shutdown' --timeout 30000

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1311,6 +1311,69 @@ describe('local work view', () => {
       expect(publications).toBe(2);
     } finally { clearTimeout(timer); controller.abort(); }
   }, 8000);
+
+  it.each(['existing', 'missing-parent', 'bucket'])('pushes recorded local product availability changes without a snapshot tick (%s)', async mode => {
+    await stop();
+    const missingParent = mode === 'missing-parent';
+    const product = missingParent ? join(directory, 'new', 'nested', 'push-product.html') : join(directory, 'push-product.html');
+    const original = join(directory, 'original.html');
+    if (!missingParent) writeFileSync(product, '<h1>Product</h1>');
+    if (mode === 'bucket') {
+      seedLinkedEvidence();
+      source.exec(`CREATE TABLE deliverables (id INTEGER PRIMARY KEY, project TEXT, content_session_id TEXT,
+        platform_source TEXT, title TEXT, kind TEXT, source_path TEXT, bucket_path TEXT, created_at_epoch INTEGER)`);
+      source.exec('ALTER TABLE observations ADD COLUMN files_modified TEXT');
+      source.prepare('UPDATE observations SET files_modified=? WHERE id=1').run(JSON.stringify([original]));
+      writeFileSync(original, '<h1>Original</h1>');
+      const recordedAt = Date.now();
+      const oldTime = new Date(recordedAt - 5000);
+      utimesSync(original, oldTime, oldTime);
+      source.prepare('INSERT INTO deliverables VALUES (1,?,?,?,?,?,?,?,?)').run('example-project', 'conversation', 'codex', 'Push product', 'page', original, product, recordedAt);
+    } else {
+      append({ task: 'Build the local viewer', work_product: [{ title: 'Push product', path: product }] });
+    }
+    await start(null, null, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextAvailability = async (wanted: boolean, productCount?: number) => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) {
+              const view = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+              expect(view.productInputPaths).toBeUndefined();
+              const products = view.humanRequests.flatMap((request: any) => request.workProduct);
+              const match = products.find((entry: any) => entry.title === 'Push product');
+              if (match?.available === wanted && (productCount === undefined || products.length === productCount)) return;
+            }
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before product update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      await nextAvailability(!missingParent, mode === 'bucket' ? 1 : undefined);
+      if (mode === 'bucket') {
+        // The hidden source still affects whether the bucket copy covers it.
+        const newer = new Date(Date.now() + 5000);
+        utimesSync(original, newer, newer);
+        await nextAvailability(true, 2);
+      }
+      if (missingParent) {
+        mkdirSync(join(directory, 'new', 'nested'), { recursive: true });
+        writeFileSync(product, '<h1>Created</h1>');
+        await nextAvailability(true);
+      }
+      rmSync(product);
+      await nextAvailability(false);
+      writeFileSync(product, '<h1>Restored</h1>');
+      await nextAvailability(true);
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 7000);
 
   it('pushes local rule evidence archive changes without a snapshot tick', async () => {
     await stop();

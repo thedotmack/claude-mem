@@ -304,6 +304,11 @@ export class WorkStateSource {
     this.activityCheckedAt = null;
   }
 
+  /** Reader-internal paths only, never part of the viewer or share payload. */
+  productInputPaths() {
+    return [...new Set(this.productFiles.flatMap(({ product }) => [product.path, product.bucketPath, product.sourcePath]).filter(path => typeof path === 'string'))];
+  }
+
   snapshot() {
     return {
       ...this.cachedState, generatedAt: new Date().toISOString(),

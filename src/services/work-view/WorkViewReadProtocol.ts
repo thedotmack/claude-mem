@@ -32,6 +32,8 @@ export interface WorkViewReaderDiagnostics {
 export type WorkViewReadResult = {
   agentView: WorkViewSnapshot;
   agentRevision: number;
+  /** Private route-to-reader metadata; never serialize into a viewer payload. */
+  productInputPaths?: string[];
 };
 
 export interface WorkViewReadRequest {
