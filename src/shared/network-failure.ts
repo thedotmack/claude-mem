@@ -18,10 +18,18 @@ export interface NetworkFailureDetail {
   localNetworkHint?: string;
 }
 
-/** 10/8, 172.16/12, 192.168/16, link-local 169.254/16, and mDNS `.local` names. */
+/** A dotted-quad IPv4 literal. A DNS name such as `10.example.com` is not one. */
+const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+/**
+ * 10/8, 172.16/12, 192.168/16, link-local 169.254/16 as IPv4 literals, and mDNS
+ * `.local` names. A public name that only starts like a private address
+ * (`192.168.attacker.com`) resolves wherever its owner points it, so it is not one.
+ */
 function isLocalNetworkHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
   if (host.endsWith('.local')) return true;
+  if (!IPV4_LITERAL.test(host)) return false;
   return /^10\./.test(host)
     || /^192\.168\./.test(host)
     || /^169\.254\./.test(host)
@@ -39,9 +47,8 @@ function isLocalNetworkHostname(hostname: string): boolean {
 export function isPrivateNetworkHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
   if (host.includes(':')) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
-  if (/^\d+(\.\d+){3}$/.test(host)) return false;
+  if (IPV4_LITERAL.test(host)) return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
   return !host.includes('.') || /\.(internal|lan|home\.arpa)$/.test(host);
 }
 
