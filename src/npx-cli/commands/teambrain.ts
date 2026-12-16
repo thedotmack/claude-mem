@@ -96,9 +96,9 @@ const USAGE = [
   '                      connected apps to share (without a terminal: --share <a,b> or --share-all, and --apps <a,b>)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
-  '  share               Choose again which projects and connected apps you share',
-  '                      (--share <a,b>, --share-all, --apps <a,b>|none, --team <id>)',
+  '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
   '  leave [team-id]     Leave a team; TeamBrain removes what you shared with it',
+  '  --apps <a,b>|none   With join or share: the connected apps to include; others used in those projects are left out',
 ].join('\n');
 
 /** A server- or user-supplied name, safe to print: one line, no control or escape characters. */

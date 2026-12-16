@@ -61,10 +61,10 @@ export interface TeamBrainMockState {
   memories: MockReply;
   membership: MockReply;
   leave: MockReply;
-  /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
-  sharing: MockReply | null;
   projects: string[];
   workerPid: number;
+  /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
+  sharing: MockReply | null;
   syncConfigured: boolean;
   /** What /api/sync/status reports after a restart. */
   syncConfiguredAfterRestart: boolean;
@@ -228,9 +228,9 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     memories: {},
     membership: {},
     leave: {},
-    sharing: null,
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
+    sharing: null,
     syncConfigured: false,
     syncConfiguredAfterRestart: true,
     syncStatus: null,

@@ -93,16 +93,15 @@ review notes are not part of the shared board. The local UI uses the sync
 connection already approved for the install; it does not receive account tokens
 in the browser or forward browser cookies to the cloud.
 
-To inspect or change sharing from the terminal:
+To inspect or change sharing from the terminal, use the commands below.
+`--apps` includes the apps you name and leaves out the others used in those
+projects. Use `--apps none` to leave them all out.
 
 ```bash
 npx claude-mem teambrain status
 npx claude-mem teambrain share
 npx claude-mem teambrain share --share web,api --apps linear,slack
 ```
-
-`--apps` includes the apps you name and leaves out the others used in those
-projects. Use `--apps none` to leave them all out.
 
 If the team connection is interrupted, the panel labels the last received
 board. If membership or access is refused, it clears that shared board. Your
