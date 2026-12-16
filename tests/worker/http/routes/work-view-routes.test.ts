@@ -164,6 +164,48 @@ describe('local work view', () => {
     expect(finished).toBe(true);
   });
 
+  // Native Windows teardown isolation: both failing stream fixtures reopen a
+  // route on the same database root after the default route was stopped. The
+  // standalone watcher controls do not exercise this lifetime or SQLite.
+  // These controls have no HTTP listener, no worker read, no public publisher.
+  for (const [label, reopen, withLedger] of [
+    ['fresh route with ledger', false, true],
+    ['reopened route without ledger', true, false],
+    ['reopened route with newly created ledger', true, true],
+  ] as const) {
+    it(`awaits rule evidence watcher shutdown alongside reader shutdown (native control: ${label})`, async () => {
+      const root = mkdtempSync(join(tmpdir(), 'work-view-close-control-'));
+      const dbPath = join(root, 'source.db');
+      const writer = new Database(dbPath);
+      let current: WorkViewRoutes | undefined;
+      const makeRoutes = (ledgerDir: string | null) => new WorkViewRoutes({
+        databasePath: dbPath, reviewPath: join(root, 'private-review.db'),
+        setupStatePath: join(root, 'setup.json'), settingsPath: join(root, 'settings.json'),
+        rulesFilePath: join(root, 'MY-RULES.md'), claudeInstructionsPath: join(root, 'CLAUDE.md'),
+        ledgerDir, pollIntervalMs: 60_000, humanCopy: null, autoRefresh: null, focusShares: null,
+      });
+      try {
+        writer.exec('PRAGMA journal_mode=WAL');
+        writer.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+        writer.exec("INSERT INTO work_state_entries VALUES (1, 'project', 'work', '{}', 1)");
+        if (reopen) {
+          current = makeRoutes(null);
+          await current.close();
+          current = undefined;
+        }
+        const ledger = withLedger ? join(root, 'ledger') : null;
+        if (ledger) mkdirSync(ledger);
+        current = makeRoutes(ledger);
+        expect((current as any).sourceReader.getDiagnostics().completedReads).toBe(0);
+      } finally {
+        try { await current?.close(); }
+        finally { writer.close(); }
+      }
+      // Do not retry or wait: this is precisely the failing route assertion.
+      rmSync(root, { recursive: true, force: true });
+    });
+  }
+
   it('answers another request while a real read is held open in the worker thread', async () => {
     const lock = await restartOnLockableDatabase();
     (routes as any).source.read = () => { throw new Error('snapshot read ran on the HTTP thread'); };
