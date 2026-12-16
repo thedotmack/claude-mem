@@ -34,9 +34,9 @@ beforeEach(async () => {
   origin = `http://127.0.0.1:${address.port}`;
 });
 afterEach(async () => {
-  controllers.forEach(controller => controller.abort()); routes.close();
+  controllers.forEach(controller => controller.abort()); const closed = routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  writer.close(); rmSync(dir, { recursive: true, force: true });
+  await closed; writer.close(true); rmSync(dir, { recursive: true, force: true });
 });
 
 const overview = async () => (await fetch(`${origin}/api/work-view/overview`)).json();
@@ -159,6 +159,41 @@ describe('work view overview and detail', () => {
       expect(source.agentRevision).toBe(builds);
       unchanged.stop();
     } finally { release(); await old; persistent.stop(); }
+  }, 6000);
+
+  it('reconciles overlapping compact reconnects across a missed same-row commit', async () => {
+    for (const watch of (routes as any).focusShareInputWatches) watch.close();
+    const persistent = await firstOverviewEvent();
+    const before = (await persistent.read()).value.model.requests[0];
+    const reader = (routes as any).sourceReader;
+    const read = reader.read.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let captured!: () => void;
+    const ready = new Promise<void>(resolve => { captured = resolve; });
+    reader.read = (...args: any[]) => {
+      reader.read = read;
+      return read(...args).then(async (value: unknown) => { captured(); await gate; return value; });
+    };
+    const first = await firstOverviewEvent();
+    try {
+      await ready;
+      writer.prepare('UPDATE work_state_entries SET fields=? WHERE id=1').run(JSON.stringify({
+        task: 'Build the viewer', request_id: 'request-a', human_request: 'Build the viewer', status: 'done',
+        request_complete: true, outcome: 'Committed after the first reconnect captured its view.',
+      }));
+      const second = await firstOverviewEvent();
+      try {
+        // Both reconnect handlers have begun; only the second read can see the commit.
+        release();
+        const older = (await first.read()).value.model.requests[0];
+        const fresh = (await second.read()).value.model.requests[0];
+        expect(older.contentFingerprint).toBe(before.contentFingerprint);
+        expect(fresh.contentFingerprint).not.toBe(before.contentFingerprint);
+        const updated = (await persistent.read()).value.model.requests[0];
+        expect(updated.contentFingerprint).toBe(fresh.contentFingerprint);
+      } finally { second.stop(); }
+    } finally { release(); first.stop(); persistent.stop(); }
   }, 6000);
 
   it('does not reuse a pre-commit bootstrap after a committed change or for the legacy fresh read', async () => {

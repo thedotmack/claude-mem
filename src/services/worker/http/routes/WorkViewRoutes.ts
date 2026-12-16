@@ -612,7 +612,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private reviews: LocalReviewStore;
   private clients = new Set<Response>();
   private overviewClients = new Set<Response>();
-  private pendingBootstrap: { fence: string; catchUp: boolean; promise: Promise<WorkViewSnapshot> } | null = null;
+  private pendingBootstrap: { fence: string; promise: Promise<WorkViewSnapshot> } | null = null;
   private hasOpenedEventStream = false;
   private ownerReadFence = 0;
   private ownerEditActive = false;
@@ -1439,11 +1439,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
       this.ledgerDir ? ledgerSignature(this.ledgerDir) : null, this.humanCopy?.revision ?? 0]);
-    // A first group of tabs can share its initial HTTP bootstrap. A later
-    // reconnect must not inherit a normal bootstrap that started before it.
-    if (this.pendingBootstrap?.fence === fence && (!catchUp || this.pendingBootstrap.catchUp || !this.hasOpenedEventStream)) return this.pendingBootstrap.promise;
+    // A first group of tabs can share its initial HTTP bootstrap. Once a
+    // stream has opened, each reconnect needs its own ordered reconciliation:
+    // an earlier reconnect may already have read before a missed commit.
+    if (this.pendingBootstrap?.fence === fence && (!catchUp || !this.hasOpenedEventStream)) return this.pendingBootstrap.promise;
     const promise = this.snapshot(0, 'overview');
-    this.pendingBootstrap = { fence, catchUp, promise };
+    this.pendingBootstrap = { fence, promise };
     void promise.finally(() => {
       if (this.pendingBootstrap?.promise === promise) this.pendingBootstrap = null;
     }).catch(() => undefined);

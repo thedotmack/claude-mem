@@ -14,6 +14,7 @@ on:
       - 'tests/worker/work-view/node-direct-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
       - 'tests/worker/http/routes/work-view-routes.test.ts'
+      - 'tests/worker/http/routes/work-view-overview-routes.test.ts'
       - 'tests/work-view/focus-share-publisher.test.ts'
       - 'tests/runner-preload.ts'
       - 'bunfig.toml'
@@ -33,6 +34,7 @@ on:
       - 'tests/worker/work-view/node-direct-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
       - 'tests/worker/http/routes/work-view-routes.test.ts'
+      - 'tests/worker/http/routes/work-view-overview-routes.test.ts'
       - 'tests/work-view/focus-share-publisher.test.ts'
       - 'tests/runner-preload.ts'
       - 'bunfig.toml'
@@ -74,3 +76,5 @@ jobs:
       # A worker reply, file and independent receipt must agree after one external wake.
       - if: success() || failure()
         run: bun test tests/worker/work-view/shared-work-sync.test.ts -t 'one explicit external writer wake' --timeout 30000
+      - if: success() || failure()
+        run: bun test tests/worker/http/routes/work-view-overview-routes.test.ts -t 'overlapping compact reconnects' --timeout 30000
