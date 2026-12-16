@@ -134,6 +134,13 @@
     };
   }
 
+  function score(trial) {
+    const days = plural(v.active, 'active day');
+    const sessions = plural(v.sessions, 'session');
+    if (trial) return days + ' · ' + (v.tools.length ? plural(v.tools.length, 'AI tool') : sessions);
+    return plural(v.total, 'memory', 'memories') + ' · ' + days + (v.tools.length > 1 ? '' : '<span> · ' + sessions + '</span>');
+  }
+
   function draw() {
     v = selected();
     const deck = el('deck'),
@@ -155,19 +162,17 @@
     const discovery = toolLine(v);
     film = makeFilm(project(v), el('mark'), el('word'), discovery?.film);
     deck.append(...film.cards);
-    const summary =
-      plural(v.total, 'memory', 'memories') +
-      ' · ' +
-      plural(v.active, 'active day') +
-      ' · ' +
-      plural(v.sessions, 'session');
+    const summary = [plural(v.total, 'memory', 'memories'), plural(v.active, 'active day'), plural(v.sessions, 'session')].join(' · ');
+    const trial = !dismissed && !data.sample && data.cloud === 'offer';
+    const cloud = dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools, v.total);
     story.innerHTML = `<div class="label mono">${data.sample ? 'SAMPLE · ' : ''}Year in Review /2026</div>
     <h1>I remember.</h1>
-    <p class="score">${plural(v.total, 'memory', 'memories')} · ${plural(v.active, 'active day')}${discovery ? '' : '<span> · ' + plural(v.sessions, 'session') + '</span>'}</p>
+    <p class="score">${score(trial)}</p>
     <p class="identity">${discovery?.detail ?? '<strong>' + v.story.label + '.</strong> ' + v.story.proof}</p>
+    ${trial ? cloud : ''}
     <div class="actions"><div id="featured"></div>${action('export', 'More cards', 'quiet')}${action('replay', 'Replay', 'quiet')}</div>
     <p id="share-note" role="status"></p>
-    ${dismissed ? '' : cloudJourney(data.cloud, data.sample, v.tools)}`;
+    ${trial ? '' : cloud}`;
     imageActions(film.cards[0], 'identity-portrait', el('featured'), el('share-note'), true);
     el('film').setAttribute(
       'aria-label',
@@ -260,8 +265,12 @@
   stage.addEventListener('click', (event) => {
     if (event.target.closest('[data-cloud="decline"]')) {
       dismissed = true;
+      // Preserve the prepared PNG and any fallback after a denied share.
       el('story').querySelector('.carry').remove();
-      el('featured').firstElementChild?.focus({ preventScroll: true });
+      el('story').querySelector('.score').innerHTML = score(false);
+      const featured = el('featured').firstElementChild;
+      featured?.classList.replace('secondary', 'primary');
+      featured?.focus({ preventScroll: true });
       return;
     }
     switch (event.target.closest('[data-action]')?.dataset.action) {
@@ -481,7 +490,7 @@
   // writes must start inside the gesture, even when reduced motion skips the film.
   function imageActions(canvas, id, actions, note, featured) {
     const link = document.createElement('a');
-    link.className = 'action primary';
+    link.className = featured && el('story').querySelector('.trial-offer') ? 'action secondary' : 'action primary';
     link.textContent = featured ? 'Save my card' : 'Save PNG';
     link.download = 'Claude-Mem-2026-' + id + '.png';
     if (featured) link.dataset.action = 'featured';
@@ -515,7 +524,7 @@
     }
     if (!native && !copy) return;
     const button = document.createElement('button');
-    button.className = 'action primary';
+    button.className = link.className;
     button.textContent = native ? (featured ? 'Share my card' : 'Share image') : 'Copy my card';
     button.dataset.action = featured ? 'featured' : 'share';
     button.onclick = async () => {
@@ -530,6 +539,7 @@
       } catch (error) {
         if (native && error?.name === 'AbortError') return;
         if (featured) {
+          link.className = button.className;
           button.replaceWith(link);
           link.focus({ preventScroll: true });
           note.textContent = (native ? 'Sharing' : 'Copying') + ' is unavailable. Save your card as a PNG instead.';

@@ -161,6 +161,9 @@ async function shareFallbacks(browser, page, dir, reference, issues) {
   await page.click('[data-action=featured]');
   assert.match(await page.locator('#share-note').innerText(), /Sharing is unavailable/);
   assert.equal(downloads.length, 0);
+  assert.equal(await page.locator('#featured a.secondary').count(), 1);
+  await page.click('[data-cloud=decline]');
+  assert.equal(await page.locator('#featured a.primary').count(), 1);
   await save(page);
   assert.equal(downloads.length, 1);
   await page.reload();
@@ -293,8 +296,17 @@ async function run(dir) {
         continue;
       }
       if (name === 'titles' || name === 'free') {
-        assert.match(text, /Try Cloud Sync free for 30 days/);
+        assert.match(text, /You’ve built 240 memories\.\s+Take them everywhere\./);
+        assert.match(text, /Sync new memories from Codex and Grok Build across computers\./);
+        assert.match(text, /Start my free 30-day trial/);
+        assert.match(text, /No credit card required\. No automatic charges\./);
+        assert.match(text, /\$12\/month if you opt in/);
         assert.match(text, /Already on a trial/);
+        assert.equal(await page.locator('#story .primary').getAttribute('data-action'), 'cloud');
+        assert.equal(await page.locator('#featured .secondary').count(), 1);
+        await page.focus('#info');
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.action), 'cloud');
         await page.click('#info');
         await page.locator('#tool-mix summary').click();
         assert.deepEqual(await page.locator('#tool-mix .pair').allTextContents(), [
@@ -321,8 +333,10 @@ async function run(dir) {
       assert.equal(await page.locator('.carry a').count(), 1);
       if (name === 'connected') assert.match(text, /This computer has synced a memory/);
       if (name === 'trial') assert.match(text, /Connect this computer/);
-      if (name === 'trial' || name === 'connected' || name === 'waiting')
-        assert.doesNotMatch(text, /Try Cloud Sync|free for 30 days/);
+      if (name === 'trial' || name === 'connected' || name === 'waiting') {
+        assert.doesNotMatch(text, /Start my free 30-day trial|No automatic charges|You’ve built/);
+        assert.equal(await page.locator('#featured .primary').count(), 1);
+      }
       const link = page.locator('[data-action=cloud][data-cloud=handoff]');
       assert.equal(
         await link.getAttribute('href'),
@@ -352,6 +366,11 @@ async function run(dir) {
         await layout(page);
         await page.keyboard.press('Escape');
         if (width >= 1024) {
+          if (name === 'free') {
+            const trial = await page.locator('[data-action=cloud]').boundingBox();
+            const share = await page.locator('[data-action=featured]').boundingBox();
+            assert(trial.y + trial.height < share.y && trial.width > share.width);
+          }
           for (const action of ['featured', 'cloud']) {
             const bounds = await page.locator('[data-action=' + action + ']').boundingBox();
             assert(bounds.y > 0 && bounds.y + bounds.height <= height);
@@ -363,6 +382,8 @@ async function run(dir) {
         await page.click('[data-cloud=decline]');
         assert.equal(await page.evaluate(() => document.activeElement?.dataset?.action), 'featured');
         assert.equal(await page.locator('[data-action=cloud]').count(), 0);
+        assert.match(await page.locator('.score').innerText(), /240 memories/);
+        assert.equal(await page.locator('#story .primary').getAttribute('data-action'), 'featured');
         assert.deepEqual(await exportsFor(page, screens), reference);
       }
       console.log('PASS', name, '• identical six PNGs, responsive actions, no private text');

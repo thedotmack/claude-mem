@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ensureVectorRuntime, vectorRuntimeDir } from '../../../src/services/vector/runtime.js';
+import { ensureVectorRuntime, searchRuntimeLockfileError, vectorRuntimeDir } from '../../../src/services/vector/runtime.js';
 import { VECTOR_RUNTIME_LOCKFILE } from '../../../src/services/vector/runtime-lockfile.js';
 
 const TRANSFORMERS_VERSION = VECTOR_RUNTIME_LOCKFILE.match(/"@huggingface\/transformers@([^"]+)"/)![1];
@@ -14,6 +14,32 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 it('places the runtime under the worker data directory', () => {
   expect(vectorRuntimeDir()).toBe(join(process.env.CLAUDE_MEM_DATA_DIR!, 'runtime', 'vector-v1'));
+});
+
+it('ships a lockfile format every Bun the plugin declares can install', () => {
+  // A v2 stamp only parses from Bun 1.4.0, so regenerating to it would strand
+  // the declared `engines.bun >= 1.2.16` floor with `Unknown lockfile version` (#7342).
+  for (const bunVersion of ['1.2.16', '1.3.14', '1.4.5', '2.0.0']) {
+    expect(searchRuntimeLockfileError(bunVersion)).toBeNull();
+  }
+});
+
+it('names the bun upgrade for a lockfile format the running Bun cannot parse', () => {
+  const v2 = VECTOR_RUNTIME_LOCKFILE.replace('"lockfileVersion": 1', '"lockfileVersion": 2');
+  expect(searchRuntimeLockfileError('1.3.14', v2)).toBe(
+    'Bun 1.3.14 cannot install the search runtime: bun.lock lockfileVersion 2 requires Bun 1.4.0 or newer. Run `bun upgrade`, then retry.',
+  );
+  expect(searchRuntimeLockfileError('1.2.16', v2)).not.toBeNull();
+  expect(searchRuntimeLockfileError('1.4.0', v2)).toBeNull();
+  expect(searchRuntimeLockfileError(undefined, v2)).toBe(
+    'Bun unknown cannot install the search runtime: bun.lock lockfileVersion 2 requires Bun 1.4.0 or newer. Run `bun upgrade`, then retry.',
+  );
+});
+
+it('leaves lockfile formats without a known floor to the install itself', () => {
+  const v9 = VECTOR_RUNTIME_LOCKFILE.replace('"lockfileVersion": 1', '"lockfileVersion": 9');
+  expect(searchRuntimeLockfileError('1.2.16', v9)).toBeNull();
+  expect(searchRuntimeLockfileError('1.3.14', 'not json at all')).toBeNull();
 });
 
 function installTopLevelPackages(target: string) {

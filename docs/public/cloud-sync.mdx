@@ -166,6 +166,23 @@ or a TeamBrain seat. Choose one and sign in: the installer accepts your
 account's sync connection and its plan (`CLAUDE_MEM_PRO_PLAN`), does not write
 hosted memory credentials, and keeps your current memory provider.
 
+### Connect a computer that already has Claude-Mem
+
+If the Cloud Sync page offers `npx claude-mem@latest sync connect --account <account-id>`,
+copy the command from your signed-in account and run it in Terminal on that computer.
+Check the account in your browser and approve the code shown in Terminal.
+An already connected computer verifies the connection without asking for another code.
+
+Approval can sync queued records, full prompts, memories, summaries and Work View data.
+With **Keep images** enabled, saved screenshots and images can sync too.
+This command keeps your capture and model settings and skips transcript import.
+Use `sync setup` only if you also want to import recent workspace prompts.
+
+For an expired code, run the command again. If the worker needs an update, run
+`npx claude-mem@latest update` first. If you manage the worker yourself, restart
+it after approval and rerun the connection command to verify the change.
+Save a decision you are comfortable syncing, then check Cloud Sync for its arrival.
+
 ## Settings
 
 | Key | Default | Meaning |

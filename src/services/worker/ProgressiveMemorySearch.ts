@@ -4,6 +4,7 @@ import type { SessionStore } from '../sqlite/SessionStore.js';
 import { SEARCH_CONSTANTS } from './search/types.js';
 import { logger } from '../../utils/logger.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 type StoredRow = {
   id: number; project: string; title?: string | null; request?: string | null;
@@ -18,7 +19,7 @@ function indexRow(row: StoredRow, kind: MemoryIndexRow['kind']): MemoryIndexRow 
     id: kind === 'summary' ? `S${row.id}` : kind === 'prompt' ? `P${row.id}` : String(row.id),
     kind,
     project: row.project,
-    title: row.title ?? row.request ?? row.prompt_text?.slice(0, 160) ?? 'Untitled',
+    title: row.title ?? row.request ?? retainTextHeadTail(row.prompt_text ?? 'Untitled', 160, 0).head,
     createdAt: row.created_at_epoch ?? null,
     type: row.type ?? null,
   };

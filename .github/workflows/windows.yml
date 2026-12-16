@@ -24,6 +24,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege like the publish workflows: this job only reads the repo.
+# The default GITHUB_TOKEN scope plus a persisted checkout credential would
+# otherwise sit in .git/config while PR-controlled install scripts run.
+permissions:
+  contents: read
+
 jobs:
   build:
     # Pinned to windows-2022 (VS2022 / v17). The windows-latest image moved to
@@ -34,6 +40,8 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -44,8 +52,14 @@ jobs:
         run: |
           # bun.sh/install.ps1 is not a versioned artifact, so pin the release it downloads with
           # -Version instead of piping the script into iex and taking whatever "latest" is that day.
-          # The explicit check keeps the later steps' USERPROFILE path honest.
-          & ([scriptblock]::Create((irm https://bun.sh/install.ps1))) -Version 1.4.4
+          # The script itself is also hash-pinned: a changed installer fails here instead of
+          # executing. Re-pin when bun.sh ships a new installer script.
+          $bunInstaller = Join-Path $env:RUNNER_TEMP 'bun-install.ps1'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://bun.sh/install.ps1' -OutFile $bunInstaller
+          $expected = '11195a540a5e7ce6c6992e044b8c0dde17dbb254448098a24d21dd878c796daa'
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $bunInstaller).Hash.ToLower()
+          if ($actual -ne $expected) { throw "bun install.ps1 SHA256 mismatch: expected $expected, got $actual" }
+          & ([scriptblock]::Create((Get-Content -Raw $bunInstaller))) -Version 1.4.4
           $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
           if (-not (Test-Path $bun)) { throw "Bun 1.4.4 was not installed to $bun" }
           & $bun --version
