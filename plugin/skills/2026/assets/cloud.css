@@ -24,6 +24,41 @@
 .carry .primary {
   background: var(--peach);
 }
+.trial-offer h2 {
+  font-size: clamp(23px, 2.4vw, 36px);
+  line-height: 1.12;
+}
+.trial-offer h2 span {
+  color: var(--peach);
+  white-space: nowrap;
+}
+.trial-offer .sync-context {
+  text-wrap: balance;
+}
+.trial-offer .primary {
+  width: 100%;
+  min-height: 54px;
+  font-size: 18px;
+  box-shadow: 0 5px 24px #ff966320;
+}
+.trial-offer .primary:hover {
+  background: #ffc1a5;
+  box-shadow: 0 5px 26px #ff966336;
+}
+.trial-offer .terms {
+  text-align: center;
+  max-width: none;
+  text-wrap: pretty;
+}
+.trial-offer .terms::first-line {
+  color: var(--paper);
+  font-weight: 530;
+}
+.trial-offer + .actions {
+  border-top: 1px solid var(--rule);
+  padding-top: 16px;
+  justify-content: center;
+}
 .label svg {
   width: 20px;
   height: 20px;
@@ -68,6 +103,13 @@
   .carry .action {
     font-size: 14px;
     gap: 6px;
+  }
+  .trial-offer .primary {
+    font-size: 16px;
+    min-height: 48px;
+  }
+  .trial-offer + .actions {
+    padding-top: 10px;
   }
   .terms {
     font-size: 12px;
