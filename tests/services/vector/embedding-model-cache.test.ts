@@ -106,3 +106,47 @@ it('clears the deadline for an answer once the headers arrive', async () => {
     cancel.mockRestore();
   }
 });
+
+it('fails a download whose body stops after its last byte instead of hanging until idle retirement', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const shorten = spyOn(globalThis, 'setTimeout').mockImplementation(((handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, ms === 120_000 ? 50 : ms, ...args)) as typeof setTimeout);
+  try {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('abc'));
+      },
+    });
+    const result = await Promise.race([
+      prepareEmbeddingModel(newEnv(), dir, model, undefined, async () => new Response(body))
+        .then(() => 'resolved', (error: unknown) => error),
+      new Promise<'hung'>(resolve => realSetTimeout(() => resolve('hung'), 1_000)),
+    ]);
+    expect(result).toBeInstanceOf(Error);
+    expect((result as Error).message).toContain('Could not download the search model');
+    expect(readdirSync(dirname(pathOf('tokenizer_config.json'))).filter(name => name.includes('.partial-'))).toEqual([]);
+  } finally {
+    shorten.mockRestore();
+  }
+});
+
+it('resets the download deadline while body chunks keep arriving', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const shorten = spyOn(globalThis, 'setTimeout').mockImplementation(((handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, ms === 120_000 ? 100 : ms, ...args)) as typeof setTimeout);
+  try {
+    const single = { repo: 'test/model', revision: 'fixed', files: { 'config.json': ABC } };
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent === 3) { controller.close(); return; }
+        await new Promise(resolve => realSetTimeout(resolve, 40));
+        controller.enqueue(new TextEncoder().encode('abc'[sent++]));
+      },
+    });
+    await prepareEmbeddingModel(newEnv(), dir, single, undefined, async () => new Response(body));
+    expect(readFileSync(join(dir, single.revision, single.repo, 'config.json'), 'utf8')).toBe('abc');
+  } finally {
+    shorten.mockRestore();
+  }
+});

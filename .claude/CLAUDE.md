@@ -30,7 +30,7 @@ npm run build-and-sync        # Build, sync to marketplace, restart worker
 
 ## Important
 
-No need to edit the changelog ever, it's generated automatically.
+Do not edit `docs/CHANGELOG.md` in regular PRs — release notes under `## [Unreleased]` and `npm run changelog:generate` are handled during releases via `plugin/skills/version-bump/SKILL.md` (validated by `scripts/github-tagged-release.mjs`).
 
 ## Hosting
 

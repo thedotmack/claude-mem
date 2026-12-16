@@ -437,7 +437,10 @@ into two lanes: the fast lane is the default for `npm test`; the integration lan
 includes browser tests, tests under `tests/integration/`, and smart-file-read
 service tests. Use `npm run test:all` to run both lanes, and
 `npm run test:lanes:check` to check that the lanes are disjoint and cover every
-discovered test file.
+discovered test file. Build first with `npm run build`, because some tests
+read the built bundles. The tests ignore the Claude Code settings in your shell,
+such as `CLAUDE_CONFIG_DIR` and `DISABLE_AUTOUPDATER`, so you can run them from
+inside Claude Code.
 
 Run tests relevant to your change during development. Manual verification can
 then check host integration, database state, logs, and worker health in a real

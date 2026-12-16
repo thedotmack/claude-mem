@@ -21,8 +21,13 @@ const cases = [
   ['Thai', 'ทดสอบภาษาไทย', 'ภาษาไทย'],
   ['mixed separated terms', 'worker 修改了连接池配置', 'worker 连接池'],
   ['mixed case', 'API設定', 'api設定'],
-  ['missing conjunct', 'worker 修改了连接池配置', 'missing 连接池'],
-  ['literal underscore', '数据库连接池', '数据_池'],
+  ['plus between keywords', '项目 配置', '项目+配置'],
+  ['plus inside a longer run', '修改了项目配置文件', '项目+配置'],
+  ['literal plus in text', '项目+配置', '项目+配置'],
+  ['literal percent', '修改数据%池设置', '数据%池'],
+  ['literal underscore', '修改数据_池设置', '数据_池'],
+  ['literal backslash', '修改数据\\池设置', '数据\\池'],
+  ['separate percent', '数据增长 50%', '数据 50%'],
 ] as const;
 
 function fixture(text: string) {
@@ -39,22 +44,23 @@ function fixture(text: string) {
     memories.create({ projectId: scope === 'app' ? project.id : other.id, kind: 'manual', type: 'note', text });
   }
   configureToolUseIndex(store.db, true);
-  return { close() { store.close(); server.close(); }, find(query: string) {
-    return {
-      observation: observations.searchObservations(query, { project: 'app' }).length,
-      raw: searchToolUses(store.db, query, { project: 'app' }).toolUses.length,
-      serverMemory: memories.search(project.id, query).length,
-    };
-  } };
+  const observation = (query: string) => observations.searchObservations(query, { project: 'app' }).length;
+  const raw = (query: string) => searchToolUses(store.db, query, { project: 'app' });
+  const serverMemory = (query: string) => memories.search(project.id, query).length;
+  return {
+    observation, raw, serverMemory,
+    close() { store.close(); server.close(); },
+    find(query: string) {
+      return { observation: observation(query), raw: raw(query).toolUses.length, serverMemory: serverMemory(query) };
+    },
+  };
 }
 
 for (const [name, text, query] of cases) {
   it(`matches worker observation/raw and server SQLite memory for ${name}`, () => {
     const f = fixture(text);
     try {
-      const result = f.find(query);
-      const expected = ['missing conjunct', 'literal percent', 'literal underscore'].includes(name) ? 0 : 1;
-      expect(result).toEqual({ observation: expected, raw: expected, serverMemory: expected });
+      expect(f.find(query)).toEqual({ observation: 1, raw: 1, serverMemory: 1 });
     } finally { f.close(); }
   });
 }
@@ -66,11 +72,36 @@ it.each(['정', '\uAA61\uAA62', '\u{1B101}', '\u{1B165}'])('keeps extended
   } finally { f.close(); }
 });
 
-it.each([['项目 配置', '项目+配置'], ['数据库连接池', '数据%池']])('records existing server punctuation differences for %s / %s', (body, query) => {
-  const f = fixture(body);
+it.each([
+  ['worker 修改了连接池配置', 'missing 连接池'],
+  ['项目', '项目+配置'],
+  ['配置', '项目+配置'],
+  ['数据库连接池', '数据%池'],
+  ['数据库连接池', '数据_池'],
+  ['数据库池', '数据_池'],
+  ['数据增长 50', '数据 50%'],
+  ['数据 池', '数据 _ 池'],
+  ['数据 池', '数据\\池'],
+  ['数据 池', '数据_池'],
+  ['数据 池', '数据%池'],
+  ['数据 池 90%', '数据%池'],
+  ['数据 池 field_name', '数据_池'],
+])('requires every keyword and keeps wildcards literal in %s / %s', (text, query) => {
+  const f = fixture(text);
   try {
-    // Server tokenizes '+', while the worker preserves it in its substring AND.
-    // This is also an observation-vs-server difference on main, not a new raw contract.
-    expect(f.find(query)).toEqual({ observation: 0, raw: 0, serverMemory: 1 });
+    expect(f.find(query)).toEqual({ observation: 0, raw: 0, serverMemory: 0 });
+  } finally { f.close(); }
+});
+
+it('counts distinct plus-separated keywords against each SQLite query budget', () => {
+  const terms = Array.from({ length: 500 }, (_, i) => String.fromCodePoint(0x4e00 + i));
+  const f = fixture(terms.join(' '));
+  try {
+    const query = (count: number) => terms.slice(0, count).join('+');
+    expect(f.find(query(64) + '+' + query(64))).toEqual({ observation: 1, raw: 1, serverMemory: 1 });
+    expect(() => f.serverMemory(query(65))).toThrow('64 distinct terms');
+    expect(f.observation(query(500))).toBe(1);
+    expect(f.raw(query(500)).toolUses).toHaveLength(1);
+    expect(f.raw(query(500) + '+池').deep.status).toBe('invalid_query');
   } finally { f.close(); }
 });

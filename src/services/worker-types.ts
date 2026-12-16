@@ -369,6 +369,8 @@ export interface PaginatedResult<T> {
   hasMore: boolean;
   offset: number;
   limit: number;
+  /** Keyset cursor for the next page (feeds only); null/absent when no older rows remain. */
+  nextCursor?: string | null;
 }
 
 export interface ViewerSettings {

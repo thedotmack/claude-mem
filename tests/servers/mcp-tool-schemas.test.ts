@@ -39,6 +39,10 @@ async function withServer(
   app.post('/api/tool-uses/batch', (_req, res) => res.json([]));
   app.post('/api/observations/batch', (_req, res) => res.json([]));
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+  // Server-runtime recall routes, so an advertised call must succeed end to end.
+  for (const route of ['/v1/search', '/v1/timeline', '/v1/observations/batch']) {
+    app.post(route, (_req, res) => res.json({ observations: [] }));
+  }
   app.post('/api/work-state/entries', (req, res) => {
     if (req.body?.fields?.task === 'drop') { res.destroy(); return; }
     if (req.body?.fields?.task === 'plain-refusal') {
@@ -109,9 +113,9 @@ describe('MCP tool inputSchema declarations', () => {
   const required = (name: string) => tools.get(name)?.inputSchema.required ?? [];
 
   it.each([
-    ['search', ['query', 'limit', 'project', 'orderBy']],
-    ['timeline', ['anchor', 'query', 'depth_before', 'depth_after', 'project']],
-    ['get_observations', ['ids', 'project', 'projectId', 'orderBy', 'limit']],
+    ['search', ['query', 'limit', 'projectId', 'platformSource']],
+    ['timeline', ['anchor', 'depth_before', 'depth_after', 'projectId']],
+    ['get_observations', ['ids', 'projectId']],
     ['session_start_context', ['project', 'projects', 'platformSource', 'full', 'colors']],
     ['observation_add', ['content']],
     ['observation_record_event', ['eventType', 'platformSource']],
@@ -137,6 +141,60 @@ describe('MCP tool inputSchema declarations', () => {
     expect(tools.has('observation_context')).toBe(true);
     expect(required('observation_context')).toEqual([]);
   });
+
+  // The server handlers refuse the local-only arguments, so tools/list must not offer them.
+  const rejectedInServerRuntime: Record<string, Record<string, unknown>> = {
+    search: { deep: true, project: 'local', type: 'sessions', obs_type: 'bugfix', dateStart: '2026-01-01', dateEnd: '2026-02-01', offset: 1, orderBy: 'date_asc' },
+    timeline: { query: 'restore', project: 'local' },
+    get_observations: { orderBy: 'date_asc', limit: 5, project: 'local' },
+  };
+
+  it.each(Object.entries(rejectedInServerRuntime))('%s does not advertise its local-only arguments in server runtime', (name, rejected) => {
+    for (const key of Object.keys(rejected)) {
+      expect(properties(name)).not.toContain(key);
+      expect(tools.get(name)?.description).not.toMatch(new RegExp(`\\b${key}\\b`));
+    }
+  });
+
+  it('server runtime accepts every advertised recall argument and refuses every omitted one', async () => {
+    const refusal = /local filters|local-only|unsupported/i;
+    const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content.map(block => block.text).join('\n');
+    const sample: Record<string, unknown> = {
+      query: 'restore', limit: 5, projectId: 'p', platformSource: 'claude',
+      anchor: 'a1', depth_before: 1, depth_after: 1, ids: ['a1'],
+    };
+    const serverField: Record<string, string> = { anchor: 'anchorId', depth_before: 'depthBefore', depth_after: 'depthAfter' };
+    const serverRoute: Record<string, string> = { search: '/v1/search', timeline: '/v1/timeline', get_observations: '/v1/observations/batch' };
+    await withServer('server', async (client, requests) => {
+      for (const [name, rejected] of Object.entries(rejectedInServerRuntime)) {
+        const advertised = properties(name);
+        const before = requests.length;
+        const accepted = await client.callTool({ name, arguments: Object.fromEntries(advertised.map(key => [key, sample[key]])) });
+        expect(accepted.isError).toBeFalsy();
+        expect(textOf(accepted)).not.toMatch(refusal);
+        const sent = requests.slice(before).filter(request => request.path === serverRoute[name]);
+        expect(sent).toHaveLength(1);
+        // The server API names a few fields differently from the MCP arguments.
+        for (const key of advertised) expect(sent[0].body).toHaveProperty(serverField[key] ?? key, key === 'ids' ? ['a1'] : sample[key]);
+        const base = Object.fromEntries(required(name).concat(name === 'timeline' ? ['anchor'] : name === 'search' ? ['query'] : []).map(key => [key, sample[key]]));
+        for (const [key, value] of Object.entries(rejected)) {
+          const refused = await client.callTool({ name, arguments: { ...base, [key]: value } });
+          expect(refused.isError).toBe(true);
+          expect(textOf(refused)).toMatch(refusal);
+        }
+      }
+    }, false, { CLAUDE_MEM_SERVER_PROJECT_ID: 'fixture-project' });
+  }, 60_000);
+
+  it('worker runtime keeps the full local schema', async () => {
+    await withServer('worker', async client => {
+      const listed = new Map((await client.listTools()).tools.map(tool => [tool.name, tool as ListedTool]));
+      const keys = (name: string) => Object.keys(listed.get(name)?.inputSchema.properties ?? {});
+      expect(keys('search')).toEqual(expect.arrayContaining(['deep', 'project', 'type', 'obs_type', 'dateStart', 'dateEnd', 'offset', 'orderBy']));
+      expect(keys('timeline')).toEqual(expect.arrayContaining(['query', 'project']));
+      expect(keys('get_observations')).toEqual(expect.arrayContaining(['orderBy', 'limit', 'project']));
+    });
+  }, 30_000);
 
   it('work_state_write description states one call per entry and fields as scalar values, not tasks', () => {
     const description = tools.get('work_state_write')?.description ?? '';

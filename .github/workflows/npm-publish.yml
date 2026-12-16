@@ -126,10 +126,11 @@ jobs:
           if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
             notes=release-notes/tagged-release-notes.md
             test -s "$notes"
-            release_flags=()
+            # Never empty: bash 3.2 (macOS) calls an empty list unbound under `set -u`.
+            release_flags=(--notes-file "$notes")
             if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then release_flags+=(--prerelease); fi
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "$GITHUB_REF_NAME" --notes-file "$notes" "${release_flags[@]}" ||
+              --title "$GITHUB_REF_NAME" "${release_flags[@]}" ||
               gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null
           fi
           test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = false

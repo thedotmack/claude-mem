@@ -59,7 +59,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License">
   </a>
   <a href="package.json">
-    <img src="https://img.shields.io/badge/version-17.11.0-green.svg" alt="Version">
+    <img src="https://img.shields.io/badge/version-17.12.0-green.svg" alt="Version">
   </a>
   <a href="package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">
@@ -430,7 +430,7 @@ Restart Claude Code to apply the new mode configuration.
 
 ## Development
 
-See the **[Development Guide](https://docs.claude-mem.ai/development)** for build instructions, testing, and contribution workflow.
+See the **[Development Guide](https://docs.claude-mem.ai/development)** for build instructions, testing, and contribution workflow. Run `npm run build` before `npm test`; the tests ignore your own Claude Code settings.
 
 ---
 

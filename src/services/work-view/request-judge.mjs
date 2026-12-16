@@ -182,13 +182,15 @@ export const jevJudge = decisionJudge;
 function decisionClient({ name, label, url, apiKey, model, sendModel, thresholds, headers = {}, fetchImpl = fetch }) {
   return {
     name, label, url, model, thresholds,
-    async decide(state, questions) {
+    /** `signal` (optional) cancels the call early, for a caller with a shorter budget than DECISION_TIMEOUT_MS. */
+    async decide(state, questions, { signal } = {}) {
       const body = JSON.stringify(sendModel ? { model, state, questions } : { state, questions });
       const bytes = Buffer.byteLength(body, 'utf8');
       if (bytes > MAX_DECISION_BODY_BYTES) throw new Error(`${label} request is ${bytes} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
       let response, text;
       try {
-        response = await fetchImpl(url, { method: 'POST', headers: { ...headers, Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
+        response = await fetchImpl(url, { method: 'POST', headers: { ...headers, Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body,
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(DECISION_TIMEOUT_MS), signal]) : AbortSignal.timeout(DECISION_TIMEOUT_MS) });
         // Headers do not complete the request. A broken or timed-out body is
         // a transport failure too, not a permanently invalid work-state item.
         text = await response.text();
