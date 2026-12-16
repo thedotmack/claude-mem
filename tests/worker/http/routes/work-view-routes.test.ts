@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,7 +65,7 @@ function registerWorkViewFixtures() {
 
   afterEach(async () => {
     await stop();
-    source.close();
+    source.close(true);
     rmSync(directory, { recursive: true, force: true });
   });
 }
@@ -120,7 +120,7 @@ describe('local work view', () => {
   /** A database in rollback-journal mode, where another connection's lock really blocks a reader (WAL readers never wait). */
   async function restartOnLockableDatabase() {
     await stop();
-    source.close();
+    source.close(true);
     databasePath = join(directory, 'lockable.db');
     source = new Database(databasePath);
     source.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
@@ -190,7 +190,7 @@ describe('local work view', () => {
       expect(diagnostic.roundTripMs).toBeGreaterThanOrEqual(diagnostic.readMs);
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -242,7 +242,7 @@ describe('local work view', () => {
       expect(reader.getDiagnostics().lastRead.purpose).toBe('snapshot');
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -273,7 +273,7 @@ describe('local work view', () => {
       expect(reader.getDiagnostics()).toMatchObject({ pendingCount: 0, completedReads: 2, failedReads: 1, lastRead: { ok: false } });
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -306,7 +306,7 @@ describe('local work view', () => {
       append({ task: 'Keep the newest view', status: 'done', request_id: 'newest-request', human_request: 'Keep the newest view' });
     } finally {
       if (lock.inTransaction) lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
     while (!views().some(view => view.includes('Keep the newest view'))) await Bun.sleep(5);
     await Bun.sleep(200); // Ten more ticks.
@@ -334,7 +334,7 @@ describe('local work view', () => {
       expect(reads).toBeLessThanOrEqual(2); // One tick's read and one publish's read, with 20 ticks and 20 asks waiting on them.
     } finally {
       lock.exec('ROLLBACK');
-      lock.close();
+      lock.close(true);
     }
   });
 
@@ -455,7 +455,7 @@ describe('local work view', () => {
       await stop(); await start();
       expect((await snapshot()).humanRequests[0].review.checked).toBe(false);
       expect((await review(updated)).status).toBe(200);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   /** A conversation with a real ask and nothing else recorded (no observation, no work), so its card has no items. */
@@ -486,7 +486,7 @@ describe('local work view', () => {
       // The owner can still undo that check from the card as it reads now.
       expect((await review(named, false)).status).toBe(200);
       expect((await snapshot()).humanRequests.find((request: any) => request.id === card.id).review.checked).toBe(false);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('still counts the agents that recorded work names: a check for the same card without them does not apply', async () => {
@@ -500,7 +500,7 @@ describe('local work view', () => {
     try {
       sidecar.prepare('INSERT INTO work_view_reviews VALUES (?, ?, ?, ?)').run(card.id, unattributed, 1234, 'local-user');
       expect((await snapshot()).humanRequests[0].review.checked).toBe(false);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('adopts an explicit pre-product unchecked override without inventing a check', async () => {
@@ -514,7 +514,7 @@ describe('local work view', () => {
       expect(sidecar.prepare('SELECT content_fingerprint, checked, changed_at_epoch, shared_review_hash FROM work_view_review_overrides WHERE request_id=?').get(before.id))
         .toEqual({ content_fingerprint: before.contentFingerprint, checked: 0, changed_at_epoch: 1234, shared_review_hash: null });
       expect(sidecar.prepare('SELECT COUNT(*) AS n FROM work_view_reviews').get()).toEqual({ n: 0 });
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('adopts a legacy check with no products before invalidating it on the first publication', async () => {
@@ -536,7 +536,7 @@ describe('local work view', () => {
         JSON.stringify({ stdout: 'https://github.com/example/project/pull/42', exitCode: 0 }), Date.now());
       expect((await snapshot()).humanRequests[0].review.checked).toBe(false);
       expect((await review(before)).status).toBe(409);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('rolls back both adoption writes if the override update fails and retries on the next read', async () => {
@@ -557,7 +557,7 @@ describe('local work view', () => {
       }
       sidecar.exec('DROP TRIGGER refuse_override_adoption');
       expect((await snapshot()).humanRequests[0].review).toMatchObject({ checked: true, checkedAtEpoch: checkedAt });
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it.each([
@@ -606,7 +606,7 @@ describe('local work view', () => {
       expect((await review({ ...before, contentFingerprint: prior })).status).toBe(409);
       expect((await review(updated)).status).toBe(200);
       expect((await snapshot()).humanRequests[0].review.checked).toBe(true);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('preserves a current local decision instead of reviving an older check', async () => {
@@ -632,7 +632,7 @@ describe('local work view', () => {
       const updated = (await snapshot()).humanRequests[0];
       expect(updated.contentFingerprint).not.toBe(before.contentFingerprint);
       expect(updated.review.checked).toBe(false);
-    } finally { sidecar.close(); }
+    } finally { sidecar.close(true); }
   });
 
   it('requires another check when a new deliverable revision is recorded for the same request', async () => {
@@ -963,7 +963,7 @@ describe('local work view', () => {
 
   it('serves a retained snapshot with unavailable-source health and refuses reviews', async () => {
     const request = (await snapshot()).humanRequests[0];
-    source.close();
+    source.close(true);
     rmSync(databasePath);
     const unavailable = await snapshot();
     expect(unavailable.source.connected).toBe(false);
@@ -1431,6 +1431,36 @@ describe('local work view', () => {
 });
 
 describe('native work view teardown controls', () => {
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (review statements release native handles)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-close-'));
+    const path = join(root, 'private-review.db');
+    const store = new LocalReviewStore(path);
+    try {
+      store.set('request', 'old', true);
+      store.setOverride('request', 'old', true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'new').checked).toBe(true);
+      expect(store.readOverride('request', 'new')?.checked).toBe(true);
+      store.close();
+      const reopened = new LocalReviewStore(path);
+      try {
+        expect(reopened.read('request', 'new').checked).toBe(true);
+        expect(reopened.readOverride('request', 'new')?.checked).toBe(true);
+      } finally { reopened.close(); }
+      if (process.platform === 'linux') {
+        // Unlink succeeds on Linux even with retained SQLite descriptors.
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Real SQLite handles, selectively combined with the exact route input
   // subscriptions. Synthetic file-only watcher controls already pass Windows.
   for (const [label, withWriter, withReview, watchInputs] of [
@@ -1466,7 +1496,7 @@ describe('native work view teardown controls', () => {
         }
       } finally {
         try { await Promise.all(watches.map(watch => watch.close())); }
-        finally { reviews?.close(); writer?.close(); }
+        finally { reviews?.close(); writer?.close(true); }
       }
       // First attempt, without retries or arbitrary sleeps.
       rmSync(root, { recursive: true, force: true });
@@ -1507,7 +1537,7 @@ describe('native work view teardown controls', () => {
         expect((current as any).sourceReader.getDiagnostics().completedReads).toBe(0);
       } finally {
         try { await current?.close(); }
-        finally { writer.close(); }
+        finally { writer.close(true); }
       }
       // Do not retry or wait: this is precisely the failing route assertion.
       rmSync(root, { recursive: true, force: true });

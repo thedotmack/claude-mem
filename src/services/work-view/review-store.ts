@@ -41,7 +41,7 @@ export class LocalReviewStore {
         this.db.exec('ALTER TABLE work_view_review_overrides ADD COLUMN shared_review_hash TEXT');
       }
     } catch {
-      try { this.db?.close(); } catch { /* failed optional database */ }
+      try { this.db?.close(true); } catch { /* failed optional database */ }
       this.db = null;
     }
   }
@@ -114,5 +114,11 @@ export class LocalReviewStore {
     if (result.changes) signalExternalWorkCommit(this.db);
   }
 
-  close(): void { this.db?.close(); }
+  close(): void {
+    // Bun's default close can defer releasing the native file handle until
+    // outstanding prepared statements are garbage collected. This store owns
+    // its statements; finalize them before reporting shutdown complete.
+    this.db?.close(true);
+    this.db = null;
+  }
 }
