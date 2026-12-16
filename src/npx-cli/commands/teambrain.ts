@@ -43,6 +43,7 @@ import {
   type TeamBrainTeamRef,
 } from '../../shared/teambrain.js';
 import { clearTeamApps } from '../../shared/team-apps.js';
+import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
 import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
@@ -631,7 +632,8 @@ async function runJoin(argv: string[]): Promise<number> {
   log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
   if (restartNeeded) await restartWorkerForSyncChange(true, log);
 
-  const openPage = !shareFlags.choice && isInteractive && canOpenBrowser()
+  // With a local API token on, the page opens only from a link that carries it, so ask here instead.
+  const openPage = !shareFlags.choice && isInteractive && canOpenBrowser() && !readLocalApiToken()
     && await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS) !== null;
   const choice = shareFlags.choice ?? (isInteractive && !openPage ? await promptShareChoice(team.name, membership) : null);
   if (openPage) {

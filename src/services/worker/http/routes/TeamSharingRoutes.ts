@@ -148,7 +148,8 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       projects: shared && [...new Set(shared.map(teamProjectKey))],
       folders: [...folders].map(([key, label]) => ({ key, label })),
       apps: this.apps(saved, work).map(app => {
-        const choice = saved?.apps[app.key];
+        // Choices made for other teams are not this team's: saving for a new team starts over (withMemberships).
+        const choice = saved?.teams.includes(team.id) ? saved.apps[app.key] : undefined;
         return { ...app, choice: choice ? (choice.included ? 'included' : 'left_out') : null };
       }),
     };

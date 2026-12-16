@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 afterEach(() => clearTeamApps());
 
-const read = async () => (await fetch(url)).json() as Promise<TeamSharing>;
+const read = async (team = '') => (await fetch(`${url}?team_id=${team}`)).json() as Promise<TeamSharing>;
 const save = (body: unknown, headers: Record<string, string> = {}) =>
   fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 const slack = { key: 'slack', label: 'slack' };
@@ -112,6 +112,14 @@ describe('saving what a TeamBrain gets', () => {
       const { folders: shown } = await read() as Extract<TeamSharing, { configured: true }>;
       for (const { key, label } of shown) expect(teamProjectKey(label)).toBe(key);
     } finally { folders.pop(); }
+  });
+
+  it('does not carry the apps included for one team over to a team joined later', async () => {
+    await save({ teamId: 'team_1', projects: ['acme-web'], apps: { linear: true } });
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['acme-web'] }, { ...TEAM, id: 'team_2', name: 'Beta' }];
+    const choiceFor = async (team: string) => ((await read(team)) as Extract<TeamSharing, { configured: true }>).apps.find(app => app.key === 'linear')!.choice;
+    expect(await choiceFor('team_1')).toBe('included');
+    expect(await choiceFor('team_2')).toBeNull();
   });
 
   it('already holds apps back while cmem.ai is being told to share', async () => {

@@ -315,6 +315,42 @@ describe('npx claude-mem teambrain join', () => {
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
   }, 30_000);
 
+  it.skipIf(process.platform === 'win32')('opens the sharing page in a terminal, or asks there when a local API token would keep the page from loading', async () => {
+    const bin = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-bin-'));
+    const opened = join(bin, 'opened');
+    for (const name of ['open', 'xdg-open']) writeFileSync(join(bin, name), `#!/bin/sh\necho "$@" >> '${opened}'\n`, { mode: 0o755 });
+    const joinInTerminal = async (settings: Record<string, string>, until: string) => {
+      rmSync(opened, { force: true });
+      dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-cli-'));
+      homeDir = mkdtempSync(join(tmpdir(), 'claude-mem-teambrain-home-'));
+      tempDirs.push(dataDir, homeDir);
+      writeFileSync(settingsPath(), JSON.stringify(settings));
+      const env: Record<string, string | undefined> = { ...process.env, HOME: homeDir, CLAUDE_MEM_DATA_DIR: dataDir, CMEM_PRO_ORIGIN: server.origin,
+        CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_WORKER_HOST: '127.0.0.1', CLAUDE_MEM_TELEMETRY: '0', DO_NOT_TRACK: '1',
+        DISPLAY: ':0', TERM: 'xterm', PATH: `${bin}:${process.env.PATH}` };
+      for (const key of ['CI', 'SSH_CONNECTION', 'SSH_TTY', 'CLAUDE_MEM_TEAMBRAIN_URL', 'CLAUDE_MEM_TEAMBRAIN_TEAM_ID', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID']) delete env[key];
+      let screen = '';
+      const child = Bun.spawn([process.execPath, cliEntry, 'teambrain', 'join', MOCK_INVITE_TOKEN], { cwd: repoRoot, env,
+        terminal: { cols: 200, rows: 50, data: (_terminal, bytes) => { screen += new TextDecoder().decode(bytes); } } });
+      let signingIn = false;
+      for (let n = 0; n < 200 && !screen.includes(until); n++) {
+        if (!signingIn && screen.includes('Hit return')) { signingIn = true; child.terminal!.write('\r'); }
+        await Bun.sleep(50);
+      }
+      await Bun.sleep(200);
+      child.kill();
+      await child.exited;
+      return { screen: screen.replace(ANSI_ESCAPE, ''), opened: existsSync(opened) ? readFileSync(opened, 'utf-8') : '' };
+    };
+    try {
+      expect((await joinInTerminal(OWN_OBSERVER, 'Nothing is shared until you save')).opened).toContain('view=teambrain');
+      const withToken = await joinInTerminal({ ...OWN_OBSERVER, CLAUDE_MEM_LOCAL_API_TOKEN: 'local-secret' }, 'Share which projects');
+      expect(withToken.opened).not.toContain('view=teambrain');
+      expect(withToken.screen).toContain('Share which projects');
+      expect(withToken.screen).not.toContain('local-secret');
+    } finally { rmSync(bin, { recursive: true, force: true }); }
+  }, 60_000);
+
   it('starts a new member with no connected app included, whatever was used in the shared projects', async () => {
     server.state.sharing = { body: { configured: true, chosen: false, team: MOCK_TEAM, projects: [], folders: [],
       apps: [{ key: 'slack', label: 'Slack', projects: ['proj-a'], accounts: [], local: false, choice: null }] } };
