@@ -3,10 +3,10 @@ import { Database } from 'bun:sqlite';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
-import { ChromaSync } from '../sync/ChromaSync.js';
+import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/VectorIndexer.js';
 import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
-import { BackupManager } from '../backup/BackupManager.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { BackupManager, type BackupSettingKeys } from '../backup/BackupManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
 import { MediaStore } from '../media/store.js';
 import { MediaCloudClient, MediaCloudReplicaResolver, MediaCloudSync, mediaCloudUploadsEnabled } from '../media/cloud.js';
@@ -26,7 +26,7 @@ export class DatabaseManager {
   private db: Database | null = null;
   private sessionStore: SessionStore | null = null;
   private sessionSearch: SessionSearch | null = null;
-  private chromaSync: ChromaSync | null = null;
+  private meaningSearch: MeaningSearchIndex | null = null;
   private cloudSync: CloudSync | null = null;
   private syncRecoveryReader: SyncRecoveryReader | null = null;
   private syncConflictRecovery: SyncConflictRecovery | null = null;
@@ -37,13 +37,17 @@ export class DatabaseManager {
   private mediaReplicaResolver: MediaCloudReplicaResolver | null = null;
 
   private rawSearchEnabled = false;
-  private rawSearchAbort = new AbortController();
+  private searchIndexAbort = new AbortController();
 
-  async initializeToolUseSearch(): Promise<void> {
-    await this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, this.rawSearchAbort.signal);
+  async initializeSearchIndexes(): Promise<void> {
+    const signal = this.searchIndexAbort.signal;
+    await Promise.all([
+      this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, signal),
+      this.sessionSearch?.initializeMemorySubstringIndexes(signal),
+    ]);
   }
 
-  async initialize(): Promise<void> {
+  async initialize(startupBackups?: Readonly<Pick<SettingsDefaults, keyof BackupSettingKeys | 'CLAUDE_MEM_BACKUP_ENABLED'>>): Promise<void> {
     // The runtime hands this manager an already-open database, so the SessionStore and SessionSearch
     // constructors never take their path-based branch here. Tighten the directory that is about to
     // hold the database, its WAL files and the settings before anything opens it.
@@ -69,7 +73,10 @@ export class DatabaseManager {
     // The launch schema is SyncHub-native. SessionStore marks any pre-launch
     // local corpus as a nonqueued baseline once; only subsequent writes enter
     // the canonical v2 outbox.
-    this.sessionStore = new SessionStore(this.db, { syncOpsEnabled: cloudSyncConfigured });
+    this.sessionStore = new SessionStore(this.db, {
+      syncOpsEnabled: cloudSyncConfigured,
+      onSearchDocumentSaved: () => this.meaningSearch?.indexer.noteDocumentsChanged(),
+    });
     this.sessionSearch = new SessionSearch(this.db);
     this.mediaStore = new MediaStore(this.db, DATA_DIR);
     const reconcileMedia = () => {
@@ -102,12 +109,6 @@ export class DatabaseManager {
       this.mediaCloudSync.start();
     }
 
-    const chromaEnabled = settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
-    if (chromaEnabled) {
-      this.chromaSync = new ChromaSync('claude-mem');
-    } else {
-      logger.info('DB', 'Chroma disabled via CLAUDE_MEM_CHROMA_ENABLED=false, using SQLite-only search');
-    }
 
     // Inactive installs get null so the write-site `getCloudSync()?.notify()`
     // nudges are free no-ops.
@@ -116,12 +117,17 @@ export class DatabaseManager {
       const deviceId = this.cloudSync.status().deviceId;
       this.syncRecoveryReader = new SyncRecoveryReader(DB_PATH, deviceId, () => this.cloudSync!.recoveryFlags());
       initializeConflictRecoverySchema(this.db);
-      this.syncConflictRecovery = new SyncConflictRecovery(this.db, {
-        deviceId, userId: settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
-        hubUrl: settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL, authToken: settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
-        readEvidence: (kind, originLocalId) => this.syncRecoveryReader!.conflictEvidence(kind, originLocalId),
-        listEvidence: limit => this.syncRecoveryReader!.conflicts(limit),
-      });
+      // Repair POSTs carry the token, so they get only the hub URL CloudSync
+      // validated; a refused URL leaves repair unavailable, not pointed at it.
+      const hubUrl = this.cloudSync.requestHubUrl();
+      if (hubUrl) {
+        this.syncConflictRecovery = new SyncConflictRecovery(this.db, {
+          deviceId, userId: settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+          hubUrl, authToken: settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
+          readEvidence: (kind, originLocalId) => this.syncRecoveryReader!.conflictEvidence(kind, originLocalId),
+          listEvidence: limit => this.syncRecoveryReader!.conflicts(limit),
+        });
+      }
     } else {
       // Sync is off: no banner for a feature not in use, and no queue that
       // nothing will ever drain (#4228).
@@ -136,25 +142,27 @@ export class DatabaseManager {
 
     // Automatic local snapshots are opt-in. Disabled installs get null so the
     // lifecycle `getBackupManager()?.start()` call is a free no-op.
-    if (settings.CLAUDE_MEM_BACKUP_ENABLED === 'true') {
-      this.backupManager = new BackupManager(settings);
+    const backupSettings = startupBackups ?? settings;
+    if (backupSettings.CLAUDE_MEM_BACKUP_ENABLED === 'true') {
+      this.backupManager = new BackupManager(backupSettings);
     }
 
+    this.meaningSearch = createMeaningSearchIndex(this.db, settings.CLAUDE_MEM_SEARCH_BY_MEANING, undefined, settings);
     logger.info('DB', 'Database initialized (shared connection)');
   }
 
   async close(): Promise<void> {
+    await this.stopMeaningSearch();
     // Stop any index build in flight, then arm a fresh signal: a busy init
     // retry (db-init-retry.ts) calls initialize() again on this manager.
-    this.rawSearchAbort.abort();
-    this.rawSearchAbort = new AbortController();
+    this.searchIndexAbort.abort();
+    this.searchIndexAbort = new AbortController();
     if (this.mediaCleanupTimer) clearInterval(this.mediaCleanupTimer);
     this.mediaCleanupTimer = null;
     this.mediaCloudSync?.stop();
     this.mediaCloudSync = null;
     this.mediaReplicaResolver = null;
     this.mediaStore = null;
-    this.chromaSync = null;
 
     this.cloudSync?.stop();
     this.cloudSync = null;
@@ -204,8 +212,22 @@ export class DatabaseManager {
     return this.sessionSearch;
   }
 
-  getChromaSync(): ChromaSync | null {
-    return this.chromaSync;
+  getMeaningSearch(): MeaningSearchIndex | null {
+    return this.meaningSearch;
+  }
+
+  async stopMeaningSearch(): Promise<void> {
+    const search = this.meaningSearch;
+    this.meaningSearch = null;
+    if (!search) return;
+    const stopped = search.indexer.stop();
+    try {
+      await search.embeddings.dispose();
+    } catch (error) {
+      logger.error('SEARCH', 'Could not terminate the embedding host', {}, error as Error);
+    } finally {
+      await stopped;
+    }
   }
 
   getCloudSync(): CloudSync | null {

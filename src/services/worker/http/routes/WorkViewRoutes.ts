@@ -1,3 +1,4 @@
+import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-reviews.js';
 import type express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -19,9 +20,9 @@ import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
-import { isInsideDeliverablesDir } from '../../../../shared/deliverables.js';
 import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
-import { MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
+import { filePatterns } from '../../../work-view/rule-files.mjs';
+import { sameRuleScope, mergeRuleRows, MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
 import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
 import { ensureRulesAndToolsFile } from '../../../context/RulesAndToolsFile.js';
 import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, SUB_FOCUS_MIN_REQUESTS, subFocusPlacementRowFields, subFocusRowFields, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
@@ -33,6 +34,7 @@ import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
+import { readNeedsOffThread, readRefreshOffThread, type RefreshReadRequest } from '../../../work-view/refresh-needs-reader.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
@@ -43,7 +45,7 @@ import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/fo
 import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reasons.js';
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
-import { configuredJudge, decideSuggestion, jevClientFromSettings } from '../../../work-view/request-judge.mjs';
+import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
 import { labelOpenWorkState } from '../../../work-view/work-state-labels.mjs';
 import { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
@@ -58,10 +60,10 @@ import { readHistoryCounts, type HistoryImport } from '../../../setup/history-im
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
 import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
-import { historyImportRunning, SETUP_BRANCHES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
+import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
-  CONTINUABLE_PLATFORMS, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
+  CONTINUABLE_PLATFORMS, CONVERSATION_CONTINUATION_UNAVAILABLE, CONVERSATION_SEND_SCOPE_PATTERN, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
   type ConversationOpenedInApp,
 } from '../../../../shared/conversation-continuation.js';
 import type { ConversationContinuationRunner } from '../../../work-view/conversation-continuation-runner.js';
@@ -125,8 +127,12 @@ export const requireWorkViewReadOrigin = workViewReadOrigin('Sharing is availabl
 const requireSetupPageReadOrigin = workViewReadOrigin('The device code is available only from the local setup page.');
 
 const ruleBody = z.object({
-  action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion']),
+  action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
   ruleId: z.string().min(1).max(80).optional(),
+  // At most 20 rules a merge: each is one more row written in this one request (the page's MAX_RULES_PER_MERGE).
+  sourceVersions: z.array(z.string().length(64)).min(2).max(20).optional(),
+  sourceRuleIds: z.array(z.string().min(1).max(80)).min(2).max(20).optional(),
+  intoRuleId: z.string().min(1).max(80).optional(),
   rule: z.object({
     scopeTier: z.enum(['everywhere', 'project', 'situation']),
     scopeName: z.string().max(80),
@@ -241,7 +247,11 @@ const conversationRef = z.object({
 }).strict();
 // No .max() on the message: its bound is the worker's 5 MB JSON body limit (express.json in createMiddleware,
 // middleware.ts), which is under Claude Code's own 10 MB stdin cap (headless docs, "Pipe data through Claude").
-const continueConversationBody = conversationRef.extend({ ownerMessage: z.string().trim().min(1) }).strict();
+const continueConversationBody = conversationRef.extend({
+  ownerMessage: z.string().trim().min(1),
+  // Older pages have no click id. A new page always sends both parts together.
+  send: z.object({ scope: z.string().regex(CONVERSATION_SEND_SCOPE_PATTERN), id: z.string().uuid() }).strict().optional(),
+}).strict();
 // An open in its app and its stop name the click they belong to: the id the page made for it (OPEN_IN_APP_CLICK_ID_PATTERN).
 const openInAppClickBody = conversationRef.extend({ openInAppClickId: z.string().regex(OPEN_IN_APP_CLICK_ID_PATTERN) }).strict();
 // The read's query. Only a tool this cannot continue is refused here. Any other id is answered with its target, whose
@@ -252,7 +262,6 @@ const conversationContinuationQuery = z.object({
   platform: z.enum(CONTINUABLE_PLATFORMS),
   conversationSessionId: z.string().min(1),
 });
-const CONVERSATION_CONTINUATION_UNAVAILABLE = 'Continuing a conversation is unavailable on this worker.';
 
 // Shared focus pages. cmem.ai checks the page's shape (src/lib/focus-share/snapshot.ts there); here it only has to be an object.
 const focusShareAreaBody = z.object({ focusAreaId: focusAreaIdField }).strict();
@@ -290,12 +299,14 @@ interface WorkViewOptions {
   answerSharedSuggestion?: (conversationKey: string, action: 'join' | 'not-this', expectedHash: string | null) => unknown;
   persistSharedCopy?: (requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => void;
   saveSharedLedgerFile?: (name: string, value: unknown) => void;
+  wakeSharedLedger?: (committed: boolean, rulesChanged: boolean) => void;
   getSharedStatus?: () => Record<string, unknown>;
   getSyncStatus?: () => ViewerSyncStatus;
   updateViewerActivity?: (viewerId: string, visible: boolean, sequence: number) => boolean;
   databasePath?: string;
   reviewPath?: string;
   pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
   getLocalDeviceId?: () => string;
   humanCopy?: HumanCopyWorker | null;
   /** Runs owner-goals and request-progress when something is due. Omitted: on for the default ledger only. */
@@ -420,8 +431,12 @@ const setupInstallerBody = z.object({
     // The installer sends Date#toISOString(); nothing else is a time this field takes.
     expiresAt: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value).nullable(),
   }).strict().optional(),
+  /** Why a failed checkout failed, for setup telemetry. */
+  checkoutFailure: z.enum(SETUP_CHECKOUT_FAILURES).optional(),
 }).strict().refine(body => !body.deviceCode || body.checkout === 'waiting', {
   message: 'A device code is reported only while checkout waits.',
+}).refine(body => !body.checkoutFailure || body.checkout === 'failed', {
+  message: 'A checkout failure is reported only with a failed checkout.',
 });
 const setupCheckoutBody = z.object({}).strict();
 const setupResumeBody = z.object({ retry: z.boolean().optional() }).strict();
@@ -519,6 +534,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
   return new AutoRefreshWorker({
     dir: ledgerDir,
     openDatabase,
+    // readNeeds off the HTTP event loop (#7003): on a multi-GiB database the scheduled check's refreshNeeds walk
+    // blocks the worker for minutes, /api/health times out, and the wedged-worker reclaim restarts the worker
+    // into the same walk. A reader that cannot start falls back to the synchronous read inside the worker.
+    readNeedsOffThread: () => readNeedsOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId() }),
     setupRunning,
     checkMs: refreshIntervalMs(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_REFRESH_INTERVAL_MIN),
     enabled: () => !setupRunning()
@@ -526,13 +545,16 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
     runJob: async ({ needs, reason }) => {
       // The judges are read from settings per run, so a provider change applies to the next refresh.
       const setup = reason === 'setup-scan';
-      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, localDeviceId, saveFocus,
+      // The job's reads between agent questions run off the event loop too (#7003): the same walks, minutes on a large database.
+      const readOffThread = (request: RefreshReadRequest) => readRefreshOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId(), request });
+      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, readOffThread, localDeviceId, saveFocus,
         judge: setup ? null : configuredJudge(settingsPath), focusJudge: setup ? null : configuredFocusJudge(settingsPath) });
       return { ...(await runAgentTask(task)), steps: task.steps, groupsLeftWithoutReview: task.groupsLeftWithoutReview };
     },
-    // Jev labels open work-state items on every check; read from settings each time, like the judges.
+    // The decision model (Jev, or Drex when selected) labels open work-state items on every check; read from
+    // settings each time, like the judges.
     labelWorkState: async () => {
-      const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+      const client = configuredDecisionClient(settingsPath);
       if (!client) return null;
       const database = openDatabase();
       try { return await labelOpenWorkState({ dir: ledgerDir, database, client, localDeviceId: localDeviceId() }); }
@@ -558,6 +580,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private readonly prepareSharedOwnerAction: WorkViewOptions['prepareSharedOwnerAction'];
   private readonly answerSharedSuggestion: WorkViewOptions['answerSharedSuggestion'];
   private saveSharedLedgerFile: WorkViewOptions['saveSharedLedgerFile'];
+  private readonly wakeSharedLedger: WorkViewOptions['wakeSharedLedger'];
   private readonly getSharedStatus: WorkViewOptions['getSharedStatus'];
   private readonly getSyncStatus: (() => ViewerSyncStatus) | undefined;
   private readonly updateViewerActivity: WorkViewOptions['updateViewerActivity'];
@@ -578,9 +601,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private lastSnapshotSource: { source: WorkViewSnapshot['source']; at: number } | null = null;
   private signature = '';
+  private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
+  private heartbeatIntervalMs: number;
   private getLocalDeviceId: () => string;
   private humanCopy: HumanCopyWorker | null;
   private autoRefresh: AutoRefreshWorker | null;
@@ -611,11 +637,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.prepareSharedOwnerAction = options.prepareSharedOwnerAction;
     this.answerSharedSuggestion = options.answerSharedSuggestion;
     this.saveSharedLedgerFile = options.saveSharedLedgerFile;
+    this.wakeSharedLedger = options.wakeSharedLedger;
     this.getSharedStatus = options.getSharedStatus;
     this.getSyncStatus = options.getSyncStatus;
     this.updateViewerActivity = options.updateViewerActivity;
     this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
@@ -827,6 +855,15 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.saveSharedLedgerFile(req.body.file, req.body.value);
         res.json({ saved: true });
       })));
+    // No content or file paths cross this boundary: it only wakes the existing
+    // reconciler after a separate local writer's SQLite transaction.
+    app.post('/api/work-view/shared-ledger/wake', workViewLoopbackOnly, requireWorkViewOrigin,
+      validateBody(z.object({ committed: z.boolean(), rulesChanged: z.boolean() }).strict()),
+      this.wrapHandler((req, res) => {
+        if (!this.wakeSharedLedger) { res.status(503).json({ error: 'Shared work persistence is unavailable.' }); return; }
+        this.wakeSharedLedger(req.body.committed, req.body.rulesChanged);
+        res.status(204).end();
+      }));
     app.post('/api/work-view/activity', workViewLoopbackOnly, requireWorkViewOrigin,
       validateBody(z.object({ viewerId: z.string().min(1).max(128), visible: z.boolean(), sequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict()),
       this.wrapHandler((req, res) => {
@@ -846,7 +883,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }));
     app.get('/api/work-view/overview', workViewLoopbackOnly, this.wrapHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
-      res.json(workViewOverview(await this.bootstrapSnapshot()));
+      res.json(workViewOverview(await this.readWorkSnapshot()));
     }));
     app.get('/api/work-view/requests/:id', workViewLoopbackOnly, this.wrapHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -900,6 +937,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      // A token-bearing navigation downloads the original. Its scripts must never see the viewer credential.
+      if (req.query.token) res.attachment(basename(path));
       res.type(FILE_CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(path, { dotfiles: 'allow' });
     }));
@@ -914,13 +953,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
       const deliverable = this.source.deliverable(id);
-      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !isInsideDeliverablesDir(deliverable.path)) {
+      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !safeReviewBucketPath(deliverable.path)) {
         this.notFound(res, 'Deliverable not found.');
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      if (req.query.token) res.attachment(basename(deliverable.path));
       res.type(DELIVERABLE_CONTENT_TYPES[extname(deliverable.path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(deliverable.path, { dotfiles: 'allow' });
     }));
@@ -966,6 +1006,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
       res.setHeader('Cache-Control', 'no-store');
       res.status(202).json(this.setupScan.start(req.body.improveProduct));
+    }));
+    // The page's Continue at 98%: ends the wait for the owner's own AI at once; the refresh keeps running.
+    app.post('/api/setup/scan/continue', workViewLoopbackOnly, requireWorkViewOrigin, this.wrapHandler(async (_req, res) => {
+      if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await this.setupScan.continueNow());
     }));
     app.post('/api/setup/scan/consent', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupScanConsentBody), this.wrapHandler(async (req, res) => {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
@@ -1192,7 +1238,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   };
 
   private saveInstallerStage = (req: Request, res: Response): void => {
-    const { stage, error, checkout, deviceCode } = req.body as z.infer<typeof setupInstallerBody>;
+    const { stage, error, checkout, deviceCode, checkoutFailure } = req.body as z.infer<typeof setupInstallerBody>;
     const state = readSetupState(this.setupStatePath);
     const now = new Date().toISOString();
     // A new installer run starts a fresh hand-off: a choice or checkout left by an earlier, interrupted run is not applied.
@@ -1200,7 +1246,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const choice = fresh ? null : state.choice;
     const checkoutState = fresh ? null : checkout
       // Each report replaces the code: only a waiting checkout carries one (the body check), so paid and failed clear it.
-      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now, ...(deviceCode ? { deviceCode } : {}) }
+      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now, ...(deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { failure: checkoutFailure } : {}) }
       : state.checkout;
     this.saveSetupState({ ...state, choice, checkout: checkoutState, installer: { stage, error: checkout ? state.installer?.error ?? null : error ?? null, updatedAt: now } }, res);
   };
@@ -1268,7 +1314,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Only simultaneous read-only bootstrap callers share this work. Owner edits
    * and every committed context change fence it off; write responses always use
    * their own fresh ordered read. No completed snapshot is cached here. */
-  private bootstrapSnapshot(): Promise<WorkViewSnapshot> {
+  readWorkSnapshot(): Promise<WorkViewSnapshot> {
     // File-writing agents and the copy worker can finish outside an HTTP edit.
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
@@ -1461,15 +1507,20 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   private saveRule = async (req: Request, res: Response): Promise<void> => {
-    const { action, ruleId, rule } = req.body as z.infer<typeof ruleBody>;
+    const { action, ruleId, sourceRuleIds, sourceVersions, intoRuleId, rule } = req.body as z.infer<typeof ruleBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving rules is unavailable on this worker.' }); return; }
     const snapshot = await this.ownerStateSnapshot();
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before changing rules.' }); return; }
     const rules = (snapshot.rules ?? []) as SavedRule[];
     const current = ruleId ? rules.find(entry => entry.ruleId === ruleId) : undefined;
-    if (action !== 'add' && !current) { this.notFound(res, 'That rule is not in your rules.'); return; }
-    if (['edit', 'add', 'replace'].includes(action) && !rule) { this.badRequest(res, 'Write the rule before saving it.'); return; }
+    if (action !== 'add' && action !== 'merge' && !current) { this.notFound(res, 'That rule is not in your rules.'); return; }
+    if (['edit', 'add', 'replace', 'merge'].includes(action) && !rule) { this.badRequest(res, 'Write the rule before saving it.'); return; }
     if (rule && rule.scopeTier !== 'everywhere' && !rule.scopeName.trim()) { this.badRequest(res, 'Name the project or situation this rule is for.'); return; }
+    const patterns = rule && filePatterns(rule.when);
+    if (patterns && (rule?.scopeTier !== 'project' || !patterns.length)) {
+      this.badRequest(res, 'File rules need a project and relative paths, for example files: src/ui/**, tests/*.ts');
+      return;
+    }
     const written = rule ? {
       scopeTier: rule.scopeTier, scopeName: rule.scopeTier === 'everywhere' ? 'Everywhere' : rule.scopeName.trim(),
       when: rule.when.trim(), then: rule.then.trim(),
@@ -1482,7 +1533,29 @@ export class WorkViewRoutes extends BaseRouteHandler {
     });
     const rows: Record<string, string | number | boolean | null>[] = [];
     if (action === 'add') rows.push(ruleRowFields(ownRule()));
-    else if (action === 'replace') {
+    else if (action === 'merge') {
+      const uniqueIds = [...new Set(sourceRuleIds ?? [])];
+      if (uniqueIds.length < 2) { this.badRequest(res, 'Select at least two distinct rules to merge.'); return; }
+      const sources = uniqueIds.map(id => rules.find(entry => entry.ruleId === id)).filter((entry): entry is SavedRule => Boolean(entry));
+      // Owner edits are serialized. Compare every selected version on the fresh
+      // snapshot before appending any replacement or survivor row.
+      if (sources.length !== sourceRuleIds?.length || sources.length !== sourceVersions?.length ||
+          sources.some((source, i) => source.mergeVersion !== sourceVersions[i])) {
+        res.status(409).json({ error: 'The source rules changed. Close this window and select them again.', snapshot });
+        return;
+      }
+      if (intoRuleId && !uniqueIds.includes(intoRuleId)) { this.badRequest(res, 'Target rule must be one of the merged rules.'); return; }
+      if (sources.some(source => !['on', 'off', 'suggested'].includes(source.status) || !sameRuleScope(source, sources[0]))) {
+        this.badRequest(res, 'Select current rules with the same scope and trigger.');
+        return;
+      }
+      const merged = mergeRuleRows(sources, written as { scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string; when: string; then: string }, {
+        now,
+        intoRuleId: intoRuleId ?? null,
+        newRuleId: `own_${randomBytes(6).toString('hex')}`,
+      });
+      rows.push(...merged.rows);
+    } else if (action === 'replace') {
       const replacement = ownRule();
       rows.push(ruleRowFields(replacement), ruleRowFields({ ...current!, status: 'replaced', replacedBy: replacement.ruleId, replacedAt: now }));
     } else if (action === 'approve') rows.push(ruleRowFields({ ...current!, ...written, setBy: current!.setBy === 'learned' ? 'approved' : current!.setBy, status: 'on' }));
@@ -1867,7 +1940,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
     const { platform, conversationSessionId } = query.data;
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ target: runner.target(platform, conversationSessionId), exchanges: runner.exchanges(platform, conversationSessionId) });
+    const target = runner.target(platform, conversationSessionId);
+    res.json({
+      target, exchanges: runner.exchanges(platform, conversationSessionId),
+      ...(target.canContinue && { sendScope: runner.sendScope(platform, conversationSessionId) }),
+    });
   };
 
   /**
@@ -1878,8 +1955,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private continueConversation = async (req: Request, res: Response): Promise<void> => {
     const runner = this.conversationContinuationRunner;
     if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
-    const { platform, conversationSessionId, ownerMessage } = req.body as z.infer<typeof continueConversationBody>;
-    const started = await runner.start(platform, conversationSessionId, ownerMessage);
+    const { platform, conversationSessionId, ownerMessage, send } = req.body as z.infer<typeof continueConversationBody>;
+    const started = await runner.start(platform, conversationSessionId, ownerMessage, send);
     if ('refusalText' in started) { res.status(409).json({ error: started.refusalText }); return; }
     // The runner reports an exchange only when it ends, so its start is pushed here, for every other open window. The
     // pushed state is the runner's current one, so a turn that has ended already is never pushed as running after it.
@@ -1888,9 +1965,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // The runner keeps every exchange it starts for the worker's life. Without it there is no current state to push, and
     // the copy start answered with could be pushed as running after the turn ended, so this is a broken invariant.
     if (!exchange) throw new Error(`The conversation runner does not hold exchange ${exchangeId}, which it has just started.`);
-    this.publishConversationContinuation(exchange);
+    if (!started.replayed) this.publishConversationContinuation(exchange);
     res.setHeader('Cache-Control', 'no-store');
-    res.status(202).json({ exchange });
+    res.status(started.replayed ? 200 : 202).json({ exchange });
   };
 
   /** Asks the running turn to end. Its exchange stays running until the CLI has exited, and its end is pushed then. */
@@ -2028,7 +2105,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     socket?.on('close', cleanup);
     res.on('error', () => { cleanup(); res.destroy(); });
     let initial: WorkViewSnapshot;
-    try { initial = await (overview ? this.bootstrapSnapshot() : this.snapshot(0, 'event-initial')); }
+    try { initial = await (overview ? this.readWorkSnapshot() : this.snapshot(0, 'event-initial')); }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.
       logger.warn('HTTP', 'Could not read work view for a new event stream', { error: error instanceof Error ? error.message : String(error) });
@@ -2037,6 +2114,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     if (!this.clients.has(res) || res.destroyed || res.writableEnded) return;
+    this.lastSnapshotSource = { source: initial.source, at: Date.now() };
     this.send(res, overview ? 'work-view-overview' : 'work-view', overview ? workViewOverview(initial) : initial);
     const scan: SetupScanState | undefined = this.setupScan?.state();
     if (scan && scan.phase !== 'idle') this.send(res, 'setup-scan', scan);
@@ -2055,10 +2133,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
         .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
+      const cached = this.lastSnapshotSource;
+      // The poll refreshes this every tick. Two missed ticks mean it has stalled and the source may be gone, so read
+      // again: a heartbeat must never call a source connected on an old read.
+      const maxSourceAgeMs = this.pollIntervalMs * 2;
+      if (cached && Date.now() - cached.at <= maxSourceAgeMs) {
+        const payload = { at: new Date().toISOString(), source: cached.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
+        return;
+      }
       void this.backgroundSnapshot().then(snapshot => {
-        for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
+        this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
+        const payload = { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
       }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
-    }, 15000);
+    }, this.heartbeatIntervalMs);
     this.poll?.unref(); this.heartbeat?.unref();
   };
 
@@ -2080,6 +2169,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
+    this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
     const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
     if (signature !== this.signature) {
@@ -2088,6 +2178,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     // Mapped time labels age once a minute even while the underlying activity
     // snapshot is cached; this does not renew its source data freshness.
+    // A new deliverable or owner move changes the swipe deck without a stack write.
+    if (snapshot.revision !== this.reviewStackWorkRevision) {
+      this.reviewStackWorkRevision = snapshot.revision;
+      this.publishReviewStackChanged();
+    }
     const overviewSignature = `${signature}:${Math.floor(Date.now() / 60_000)}`;
     if (this.overviewClients.size && overviewSignature !== this.overviewSignature) {
       this.overviewSignature = overviewSignature;
@@ -2117,6 +2212,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.poll = null; this.heartbeat = null;
+    this.lastSnapshotSource = null;
   }
 
   getClientCount(): number { return this.clients.size; }

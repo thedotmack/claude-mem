@@ -53,9 +53,13 @@ async function readJsonOrExit(response: Response, label: string): Promise<Record
 }
 
 function formatBytes(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
+  // The divisor is 1024, so the units are the binary ones. This was the one size formatter in the CLI
+  // that divided by 1024 and then said "KB" / "MB", which in SI mean 1,000 bytes — doctor's readableBytes
+  // and the viewer's formatMediaBytes both say KiB / MiB. Step up when a rounded figure reaches the next unit.
+  if (bytes < 1024) return `${bytes} B`;
+  if (Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (Number((bytes / (1024 * 1024)).toFixed(1)) < 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
 function formatTimestamp(ms: number | null | undefined): string {

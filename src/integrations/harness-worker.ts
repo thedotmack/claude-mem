@@ -3,11 +3,13 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { isConnectionRefusedError } from '../shared/connection-errors.js';
+import { resolveDataDir } from '../shared/data-dir.js';
 import { expandHome } from '../shared/expand-home.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../shared/hook-constants.js';
-import { getDefaultWorkerPort } from '../shared/install-port.js';
+import { getDefaultWorkerPort, parseWorkerPortValue } from '../shared/install-port.js';
+import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { localApiTokenHeadersFor, normalizeLocalApiToken } from '../shared/local-api-token.js';
-import { normalizeWorkerBaseUrl } from '../shared/worker-url.js';
+import { isLoopbackHostname, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
 const TIMEOUT_MS = 5_000;
 const CONTEXT_TIMEOUT_BOUNDS = { min: 500, max: 300_000 } as const;
@@ -39,6 +41,16 @@ function harnessSetting(dataDir = dataDirectory()): (key: string, fallback: stri
   };
 }
 
+export function readHarnessBooleanSetting(key: string, fallback = false): boolean {
+  const envVal = process.env[key];
+  if (envVal === 'true') return true;
+  if (envVal === 'false') return false;
+  const saved = readHarnessSettingsFile(dataDirectory())[key];
+  if (saved === true || saved === 'true') return true;
+  if (saved === false || saved === 'false') return false;
+  return fallback;
+}
+
 /** This machine's worker by CLAUDE_MEM_WORKER_HOST and _PORT, as the worker binds it. */
 function resolveHarnessHostPortOrigin(): string {
   const dataDir = dataDirectory();
@@ -47,6 +59,39 @@ function resolveHarnessHostPortOrigin(): string {
   const host = configuredHost === 'localhost' ? '127.0.0.1' : configuredHost;
   const port = setting('CLAUDE_MEM_WORKER_PORT', String(getDefaultWorkerPort(dataDir)));
   return 'http://' + (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port;
+}
+
+/**
+ * A writer of the local database must wake only the worker for that data
+ * directory. The worker binds from the environment/default-home settings
+ * path, but reads its token from the active database directory. Never use
+ * a remote worker URL or the relocated directory's potentially stale port.
+ */
+export function resolveHarnessLocalWriterConnection(dataDir: string): { baseUrl: string; auth: Record<string, string> } | null {
+  // Match getWorkerSettingsPath/getWorkerHost/getWorkerPort in worker-utils
+  // without importing the worker lifecycle machinery into the harness.
+  const bindSettings = SettingsDefaultsManager.loadFromFile(
+    join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json'), true, { readOnly: true },
+  );
+  const port = parseWorkerPortValue(bindSettings.CLAUDE_MEM_WORKER_PORT);
+  if (port === null) return null;
+  const host = bindSettings.CLAUDE_MEM_WORKER_HOST;
+  const target = new URL('http://' + (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) + ':' + port);
+  // Wildcard bind addresses listen on loopback but are not request destinations.
+  if (target.hostname === '0.0.0.0') target.hostname = '127.0.0.1';
+  if (target.hostname === '[::]') target.hostname = '[::1]';
+  if (!isLoopbackHostname(target.hostname) || target.username || target.password
+      || target.pathname !== '/' || target.search || target.hash) return null;
+  const baseUrl = target.origin;
+  const settings = readHarnessSettingsFile(dataDir);
+  const auth = localApiTokenHeadersFor({
+    token: normalizeLocalApiToken(settings.CLAUDE_MEM_LOCAL_API_TOKEN),
+    workerOrigin: baseUrl,
+    localOrigin: baseUrl,
+    configuredHost: target.hostname,
+    remoteTokenHost: '',
+  });
+  return { baseUrl, auth };
 }
 
 /**
@@ -63,12 +108,12 @@ export function resolveHarnessWorkerUrl(): string {
  * The local API token (#5141) as request headers, when settings.json has one and `baseUrl` is
  * this machine's loopback worker at host and port, or the one remote host named in
  * CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST (#6390); `{}` otherwise. Decided by the shared rule
- * (localApiTokenHeadersFor). The token and the opt-in are read from settings.json alone, like
- * the worker reads them, so the environment cannot change what is sent or where. Any other
+ * (localApiTokenHeadersFor). The token and the opt-in come from the active data directory's
+ * settings.json alone, like the worker reads them. Any other
  * address, another loopback port included (it may be an SSH forward), never receives it.
  */
 export function resolveHarnessAuthHeaders(baseUrl: string = resolveHarnessWorkerUrl()): Record<string, string> {
-  const settings = readHarnessSettingsFile(dataDirectory());
+  const settings = readHarnessSettingsFile(resolveDataDir());
   const token = normalizeLocalApiToken(settings.CLAUDE_MEM_LOCAL_API_TOKEN);
   if (!token) return {};
   try {
@@ -164,7 +209,9 @@ export function createHarnessWorkerClient({ startIfNeeded = true }: { startIfNee
       return (await this.request('/api/context/inject?' + query, {}, contextTimeoutMs)).text();
     },
     async post(route: string, body: unknown): Promise<Response> {
-      return this.request(route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      // Bun before 1.4 can transparently replay a POST if a reused socket closes
+      // before the acknowledgement. Give each live handoff a fresh socket.
+      return this.request(route, { method: 'POST', keepalive: false, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     },
   };
 }

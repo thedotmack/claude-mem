@@ -54,7 +54,11 @@ no prompts, paths, URLs, tokens, selected tool lists, or exception text are sent
 - `setup_step_action`: a closed action code, including `choice_committed`,
   `choose_memory`, `open_checkout`, `start_import`, `skip_import`, `retry_scan`,
   `upload_allowed`, and `upload_skipped`.
-- `setup_step_error`: a closed `error_code`; never the error message.
+- `setup_step_error`: a closed `error_code`; never the error message. A
+  `checkout_failed` error also carries a closed `checkout_failure`
+  (`start_failed`, `cancelled`, `pairing_expired`, `timed_out`,
+  `cmem_unreachable`, `connection_refused`, `settings_not_saved`, `unknown`)
+  when the installer reports it. Absent means an older installer.
 - `setup_page_hidden`: the browser left or hid the page. It does not prove
   abandonment or its cause.
 - `setup_completed`: emitted with `workspace → complete` only after the worker

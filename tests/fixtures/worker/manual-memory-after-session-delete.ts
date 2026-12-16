@@ -15,7 +15,7 @@ if (mode === 'same-millisecond') setSystemTime(new Date('2026-11-10T12:00:00.000
 let store = new SessionStore(dbPath);
 const dbManager = {
   getConnection: () => store.db, getSessionStore: () => store,
-  getCloudSync: () => null, getChromaSync: () => null,
+  getCloudSync: () => null, 
 };
 const app = express();
 app.use(express.json());

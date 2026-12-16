@@ -9,10 +9,10 @@ afterwards.
 
 | File | Purpose |
 |------|---------|
-| `Dockerfile` | Image definition (node:20-trixie + Bun + uv + Claude Code CLI + local `plugin/`) |
+| `Dockerfile` | Image definition (node:20-trixie + Bun + Claude Code CLI + local `plugin/`) |
 | `build.sh` | Runs `npm run build` then `docker build`. Tag defaults to `claude-mem:basic`. |
-| `entrypoint.sh` | Runs inside the container. Seeds OAuth creds into `$HOME/.claude/` if mounted, then `exec "$@"`. |
-| `run.sh` | Host-side launcher. Extracts creds (Keychain → file → env), mounts a persistent data dir, drops you into an interactive shell. |
+| `entrypoint.sh` | Runs inside the container. Copies mounted OAuth credentials, then starts the server, worker, or shell (`CLAUDE_MEM_CONTAINER_MODE`). |
+| `run.sh` | Host-side launcher. Extracts creds (Keychain → file → env), mounts a persistent data dir, starts the container in shell mode and drops you into an interactive shell. |
 
 ## Quick start
 
@@ -22,8 +22,9 @@ docker/claude-mem/build.sh
 docker/claude-mem/run.sh
 ```
 
-`run.sh` drops you into `bash` inside the container with `claude` on `PATH` and
-the plugin pre-staged at `/opt/claude-mem`. Launch it with:
+`run.sh` starts the container in shell mode (`CLAUDE_MEM_CONTAINER_MODE=shell`)
+and drops you into `bash` with `claude` on `PATH` and the plugin pre-staged at
+`/opt/claude-mem`. Launch it with:
 
 ```bash
 claude --plugin-dir /opt/claude-mem
@@ -46,7 +47,6 @@ running claude-mem, not editing code.
 On top of that:
 
 - **Bun** (`/usr/local/bun`) — claude-mem's worker service runtime
-- **uv** (`/usr/local/bin/uv`) — provides Python for Chroma per `CLAUDE.md`
 - **`plugin/`** copied to `/opt/claude-mem` — the locally-built plugin tree
 - **`/home/node/.claude`** and **`/home/node/.claude-mem`** — pre-created mount points
 
@@ -72,7 +72,6 @@ docker build \
 | Arg | Default | Notes |
 |-----|---------|-------|
 | `BUN_VERSION` | `1.3.12` | Installed via the official `bun.sh/install` script, tag `bun-v${BUN_VERSION}`. |
-| `UV_VERSION` | `0.11.7` | Installed via the versioned `astral.sh/uv/${UV_VERSION}/install.sh`. |
 | `CLAUDE_CODE_VERSION` | `latest` | npm tag or exact version. Pin in CI, let it float locally. |
 
 ## Authentication
@@ -95,9 +94,13 @@ If no auth source is found, `run.sh` exits with an error pointing you at
 
 ## Manual invocation (without `run.sh`)
 
+The image itself defaults to server mode (for `docker-compose.yml`), so a manual
+`docker run` has to ask for shell mode:
+
 ```bash
 docker run --rm -it \
-  -v $(mktemp -d):/home/node/.claude-mem \
+  -v "$(mktemp -d):/home/node/.claude-mem" \
+  -e CLAUDE_MEM_CONTAINER_MODE=shell \
   -e CLAUDE_MEM_CREDENTIALS_FILE=/auth/.credentials.json \
   -v /path/to/creds.json:/auth/.credentials.json:ro \
   claude-mem:basic
@@ -107,7 +110,8 @@ Or with API key auth:
 
 ```bash
 docker run --rm -it \
-  -v $(mktemp -d):/home/node/.claude-mem \
+  -v "$(mktemp -d):/home/node/.claude-mem" \
+  -e CLAUDE_MEM_CONTAINER_MODE=shell \
   -e ANTHROPIC_API_KEY \
   claude-mem:basic
 ```
@@ -119,6 +123,7 @@ docker run --rm -it \
 | `TAG` | `build.sh`, `run.sh` | Override image tag (default `claude-mem:basic`). |
 | `HOST_MEM_DIR` | `run.sh` | Override host path for the persistent `.claude-mem` volume (default `$REPO_ROOT/.docker-claude-mem-data`). |
 | `ANTHROPIC_API_KEY` | `run.sh`, entrypoint | API-key auth. Skips the OAuth creds extraction. |
+| `CLAUDE_MEM_CONTAINER_MODE` | `run.sh`, entrypoint | `server`, `worker`, or `shell`. The image defaults to `server`; `run.sh` defaults to `shell`. Only shell mode runs a command you pass. |
 | `CLAUDE_MEM_CREDENTIALS_FILE` | entrypoint | Path (inside the container) to a mounted OAuth creds JSON. Copied to `$HOME/.claude/.credentials.json` at startup. |
 
 ## Passing args through
@@ -132,6 +137,6 @@ docker/claude-mem/run.sh claude --plugin-dir /opt/claude-mem --print "what did w
 ## Cleanup
 
 ```bash
-rm -rf .docker-claude-mem-data   # wipes the persistent DB + Chroma store
+rm -rf .docker-claude-mem-data   # wipes the persistent database
 docker rmi claude-mem:basic       # removes the image
 ```

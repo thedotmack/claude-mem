@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, stat
 import { open, stat as statAsync } from 'fs/promises';
 import { basename, join, resolve as resolvePath, sep as pathSep } from 'path';
 import { logger } from '../../utils/logger.js';
+import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { expandHomePath } from './config.js';
 import { loadWatchState, saveWatchState, type TranscriptWatchState } from './state.js';
 import type { TranscriptWatchConfig, TranscriptSchema, WatchTarget } from './types.js';
@@ -12,7 +13,7 @@ import {
   type TranscriptObservationTransport,
 } from './processor.js';
 import { recordTimeEpochMs } from './field-utils.js';
-import { decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, type ZstdScanResult } from './zstd-frames.js';
+import { decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, ZstdFrameTooLargeError, type ZstdScanResult } from './zstd-frames.js';
 
 interface TailState {
   /**
@@ -153,18 +154,27 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
       if (frames.length === 0) return null;
       const frame = frames[0];
       const compressed = await readByteRange(filePath, frame.start, frame.end - frame.start);
-      const bytes = decompressZstdFrameBytes(compressed, { start: 0, end: compressed.length });
+      let bytes: Buffer;
+      try {
+        bytes = decompressZstdFrameBytes(compressed, { start: 0, end: compressed.length, contentSize: frame.contentSize });
+      } catch (error: unknown) {
+        // A first line this large cannot be read from the frames the caller
+        // allowed anyway; the watcher logs the frame it skipped and reads the
+        // rest of the transcript from the next frame boundary.
+        if (error instanceof ZstdFrameTooLargeError) return null;
+        throw error;
+      }
       const newline = bytes.indexOf(0x0a);
       parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
       // Decode only after the line is complete: a frame can also split UTF-8.
-      if (newline >= 0) return Buffer.concat(parts).toString('utf8');
+      if (newline >= 0) return stripUtf8Bom(Buffer.concat(parts).toString('utf8'));
       offset = frame.end;
     }
     return null;
   }
   const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
-  return newline < 0 ? null : text.slice(0, newline);
+  return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
 }
 
 /**
@@ -543,8 +553,29 @@ class FileTailer {
     for (const frame of scan.frames) {
       let plain: Buffer;
       try {
-        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start });
-      } catch {
+        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start, contentSize: frame.contentSize });
+      } catch (error) {
+        if (error instanceof ZstdFrameTooLargeError) {
+          // Skip the frame rather than park the cursor on it: the JSONL path
+          // skips a record past MAX_RECORD_BYTES the same way, and a frame that
+          // is over the cap every time would otherwise be retried on every
+          // change event and never make progress. Unlike that path, one frame can
+          // hold several records, and every one of them is lost here, along with
+          // the carried prefix its first line would have completed.
+          logger.warn('TRANSCRIPT', 'zstd frame decodes past the output cap; skipping the frame', {
+            file: this.filePath,
+            frameStart: frame.start,
+            frameEnd: frame.end,
+            declaredBytes: error.declaredBytes,
+            capBytes: error.limitBytes,
+          });
+          this.frameLinesDone = 0;
+          this.tailState.offset = frame.end;
+          this.tailState.readOffset = frame.end;
+          this.tailState.partial = '';
+          this.zstdPartialBytes = undefined;
+          continue;
+        }
         // decompressZstdFrame logged it; retried on the next change event.
         this.checkpoint(this.tailState.offset, this.tailState.partial);
         return;

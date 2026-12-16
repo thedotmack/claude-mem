@@ -15,3 +15,27 @@ export function isSafeBrowserUrl(url: string): boolean {
     return false;
   }
 }
+
+/**
+ * The OS command that opens `url` in the default browser, or null for a URL
+ * `isSafeBrowserUrl` refuses. Every opener gets the URL as one argv entry, so
+ * no shell re-parses it and an `&` in a query cannot start a second command.
+ *
+ * Windows uses url.dll's FileProtocolHandler, which hands the URL to the
+ * registered http(s) handler. Do not use `explorer.exe <url>`: from v17.1.1
+ * it failed to bring Windows users to the sign-in link
+ * (`/login?next=<encoded path>`). Windows arrivals on that page fell about
+ * 80% within hours of the release while macOS held, and Windows installer
+ * sign-ins went from 48% to 14% completed. Do not go back to
+ * `cmd /c start "" <url>` either: cmd re-parses the URL, and `&` in the
+ * query splits the command.
+ */
+export function browserOpenCommand(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[] } | null {
+  if (!isSafeBrowserUrl(url)) return null;
+  if (platform === 'darwin') return { command: 'open', args: [url] };
+  if (platform === 'win32') return { command: 'rundll32', args: ['url.dll,FileProtocolHandler', url] };
+  return { command: 'xdg-open', args: [url] };
+}

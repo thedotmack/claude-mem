@@ -32,7 +32,7 @@ describe('summary content through the live provider loop', () => {
       cleanup.push(() => store.close());
       const db = {
         getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-        getChromaSync: () => null, getCloudSync: () => null,
+        getCloudSync: () => null,
       } as unknown as DatabaseManager;
       const manager = new SessionManager(db);
       const sid = store.createSDKSession('dispatch-summary', 'test-project', 'Fix login');

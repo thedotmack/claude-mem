@@ -56,12 +56,18 @@ describe('SettingsRoutes settings document writes', () => {
     const { server, url } = await startServer();
 
     try {
+      const observerSettings = {
+        CLAUDE_MEM_FIELD_CONDENSE_ENABLED: 'false',
+        CLAUDE_MEM_SKIP_TOOLS: 'Read, Grep',
+        CLAUDE_MEM_EXCLUDED_PROJECTS: 'scratch-*',
+      };
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           CLAUDE_MEM_MODEL: 'new-model',
           CLAUDE_CODE_PATH: '~/bin/claude',
+          ...observerSettings,
         }),
       });
 
@@ -70,6 +76,7 @@ describe('SettingsRoutes settings document writes', () => {
       expect(written.theme).toBe('dark');
       expect(written.CLAUDE_CODE_MAX_OUTPUT_CHARS).toBe('12000');
       expect(written.env.CLAUDE_MEM_MODEL).toBe('new-model');
+      expect(written.env).toMatchObject(observerSettings);
       expect(written.env.KEEP_ME).toBe('yes');
       expect(written.CLAUDE_MEM_MODEL).toBeUndefined();
       // CLAUDE_CODE_PATH is file/env only (#4166): an HTTP write never lands.

@@ -3,7 +3,7 @@
 // nothing is estimated or made up (spec §12). Relative imports with .ts extensions so `node --test` can load it.
 import { assertConsistentRequest, EVIDENCE_KINDS, type WorkProductKind, type Agent, type AgentTool, type CurrentPeriod, type Device, type EvidenceKind, type NextStep, type NextStepMissing, type PastPeriod, type Request, type SkillRun } from '../data.ts'
 import { createFocusAreaResolver, toFocusModel, type MinedGoalItem } from './to-focus-model.ts'
-import { normalizeRequestStatus, presentStatus, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
+import { currentOwnerMove, normalizeRequestStatus, presentStatus, reviewIsNewerThanLifecycle, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
 import type { MappedWorkModel, RequestReadError } from './work-data-source.ts'
 import type { OwnerRule, RuleQuote, RuleRecord } from '../data-rules.ts'
 import type { AutoRefresh, BuildStory, StoryChapter } from './work-data-source.ts'
@@ -11,6 +11,7 @@ import { measuredEstimate } from './measured-estimate.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { SOLO_REQUESTER } from './work-view-overview.ts'
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from '../../../../services/work-view/request-limits.mjs'
+import { retainTextHeadTail } from '../../../../shared/text-truncation.ts'
 import type { WorkViewAgent, WorkViewBuildStory, WorkViewGoalItem, WorkViewGoalList, WorkViewHumanRequest, WorkViewProgress, WorkViewRefresh, WorkViewRule, WorkViewSnapshot, WorkViewWorkProduct } from './work-view-api-types.ts'
 
 export const THIS_COMPUTER: Device = { id: 'this-computer', name: 'This computer', syncedMinutesAgo: 0, online: true }
@@ -198,7 +199,7 @@ export function evidenceShown(source: Request['evidence'][number]): { kind: Evid
 // cleanText is copied from claude-mem v15.0.1 plugin/ui/work-view/view-model.js:6-20: it drops injected
 // instructions, code fences, markup and markdown from recorded text, then shortens at a word boundary.
 const meaningful = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && !/^(true|false|null|undefined|\d+)$/i.test(value.trim())
-function cleanText(value: unknown, max = 150): string {
+export function cleanText(value: unknown, max = 150): string {
   if (!meaningful(value)) return ''
   const text = value
     .replace(/<(environment_context|instructions|system-reminder|INSTRUCTIONS|AGENTS)[\s\S]*?<\/\1>/gi, ' ')
@@ -209,7 +210,9 @@ function cleanText(value: unknown, max = 150): string {
     .replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim()
   if (/^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text)) return ''
   if (text.length <= max) return text
-  const cut = text.slice(0, max - 1)
+  // Whole code points only: an emoji straddling the cut would keep a lone
+  // surrogate, which renders as a replacement character.
+  const cut = retainTextHeadTail(text, max - 1, 0).head
   const boundary = cut.lastIndexOf(' ')
   return `${cut.slice(0, boundary > max * 0.65 ? boundary : max - 1).replace(/[,:;\-\s]+$/, '')}…`
 }
@@ -366,13 +369,6 @@ function storySteps(progress: WorkViewProgress, now: number): Request['story'] {
     .filter((step) => step.label)
 }
 
-/** The worker's check route uses the same rule (WorkViewRoutes.ts reviewIsNewerThanLifecycle). */
-function reviewIsNewerThanLifecycle(review: Pick<WorkViewProgress, 'checkedAt'>, lifecycle: WorkViewHumanRequest['lifecycle']): boolean {
-  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true
-  const reviewedAt = Date.parse(review.checkedAt ?? '')
-  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch
-}
-
 /** One human request → one Request. Its area follows merges; a placement in no live area reads "Not sorted yet" (absent).
  * Throws when the result breaks the lifecycle rules; the caller turns that into a read-error card. */
 function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: number, resolveArea: ReturnType<typeof createFocusAreaResolver>): Request {
@@ -388,16 +384,16 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
   // The owner's move the review recorded holds only while nothing was recorded after what the reviewer saw
   // (reviewedThrough, the comparison request-groups.mjs reviewIsCurrent makes): any later activity clears it until the
   // next review decides it again. A review without reviewedThrough records no move here.
-  const currentOwnerMove = reviewCounts && recordedReview.ownerMove && Date.parse(recordedReview.reviewedThrough ?? '') >= updatedAt ? recordedReview.ownerMove : null
+  const ownerMove = currentOwnerMove(reviewCounts ? recordedReview : null, updatedAt)
   // With only asks, the latest ask is the request's last update.
   const statusItems = raw.items.length ? raw.items : [{ kind: 'prompt', status: '', lastUpdateEpoch: updatedAt }]
-  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!currentOwnerMove }, now)
+  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!ownerMove }, now)
   const shippedAt = review?.state === 'shipped' && review.shippedAt ? Date.parse(review.shippedAt) : NaN
   const completedEpoch = raw.completedAtEpoch ?? (Number.isFinite(shippedAt) ? shippedAt : null)
   const { state, stage, who } = presentStatus(status, now - updatedAt <= STALE_AFTER_MS)
   // The recorded sentence is the step while the request waits on the owner: their move, or a 100% review to check.
   // 200: the review check's cap for it (request-groups.mjs validateProgress).
-  const recordedNext = (currentOwnerMove && (status === 'needs-you' || status === 'needs-review') && cleanText(currentOwnerMove.what, 200))
+  const recordedNext = (ownerMove && (status === 'needs-you' || status === 'needs-review') && cleanText(ownerMove.what, 200))
     || (copyReady && cleanText(copy.next, 240))
     || cleanText(raw.items.find((item) => item.nextStep?.text)?.nextStep?.text, 140)
     || null
@@ -420,10 +416,19 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
     }),
   ].filter((source, index, all) => all.findIndex((other) => other.href === source.href) === index)
   const focusAreaId = resolveArea(raw.focusAreaId)
-  const title = generatedTitle ? raw.title.trim() || null : copyReady && copy.title?.trim() ? copy.title.trim() : null
+  // A provider switch can leave no copy writer: the person switched the primary provider away from OpenRouter and did
+  // not select another summary provider, or turned copy off ("recorded wording only"). Then no title is being written,
+  // so show the recorded title rather than the "title being written" placeholder forever. While copy is pending the
+  // placeholder is true, and with no recorded title there is still nothing to show.
+  const recordedTitle = !generatedTitle && copy?.state === 'unavailable' ? raw.title.trim() || null : null
+  const title = generatedTitle ? raw.title.trim() || null
+    : copyReady && copy.title?.trim() ? copy.title.trim()
+    : recordedTitle
   // Checked against the full prompts here, since the card's quotes are cut to 400 characters.
   const ownerWords = [raw.original, ...raw.scopeUpdates].map((prompt) => prompt.text ?? '')
-  const titleRepeatsPrompt = !!title && repeatsOwnerWords(title, ownerWords)
+  // A recorded title is always the owner's wording, whether or not these prompts hold it (it can come from an agent's
+  // recorded request text), so a shared page never carries it.
+  const titleRepeatsPrompt = !!recordedTitle || (!!title && repeatsOwnerWords(title, ownerWords))
   const summary = raw.groupId && recordedReview ? (reviewCounts ? recordedReview.summary?.trim() || null : null) : copyReady && copy.summary?.trim() ? copy.summary.trim() : null
   const summaryRepeatsPrompt = !!summary && repeatsOwnerWords(summary, ownerWords)
   // Checked against the recorded text alone, whatever kind of step it is (a blocked request's included).
@@ -559,8 +564,9 @@ function toGoalItem(item: WorkViewGoalItem): MinedGoalItem & { label: string } {
     focusAreaId: item.focusAreaId,
     label: item.focusArea ?? item.product ?? (item.kind === 'focus-area' ? 'Focus area' : 'Area not recorded'),
     latestAt: toGoalPromptStamp(item.latestAt, `The ${what}`),
+    latestRecordedAt: item.latestAt ?? '',
     timesAsked: requireRecordedCount(item.timesAsked, `How often the ${what} was asked`),
-    quotes: item.evidence.map((evidence) => ({ at: toGoalPromptStamp(evidence.at, `A quote under the ${what}`), quote: evidence.quote })),
+    quotes: item.evidence.map((evidence) => ({ at: toGoalPromptStamp(evidence.at, `A quote under the ${what}`), recordedAt: evidence.at ?? '', quote: evidence.quote })),
   }
 }
 
@@ -647,7 +653,10 @@ function toOwnerRule(rule: WorkViewRule, now: number): OwnerRule {
   // A time that is not recorded is null, which My Rules words in the reader's language (never English text as data).
   const quotes = rule.quotes.map((quote): RuleQuote => {
     const at = Date.parse(quote.at ?? '')
-    return { at: Number.isFinite(at) ? formatDateTime(at) : null, ...(Number.isFinite(at) ? { atIso: isoOf(at) } : {}), quote: quote.quote, kind: QUOTE_KINDS.includes(quote.kind as RuleQuote['kind']) ? quote.kind as RuleQuote['kind'] : 'directive', where: 'prompt' }
+    return {
+      ...quote, at: Number.isFinite(at) ? formatDateTime(at) : null, ...(Number.isFinite(at) ? { atIso: isoOf(at) } : {}),
+      kind: QUOTE_KINDS.includes(quote.kind as RuleQuote['kind']) ? quote.kind as RuleQuote['kind'] : 'directive', where: 'prompt',
+    }
   })
   const savedAt = Date.parse(rule.savedAt ?? '')
   // Each record also says what it is (`fact`), so My Rules words it in the reader's language and shows a prompt in
@@ -674,6 +683,8 @@ function toOwnerRule(rule: WorkViewRule, now: number): OwnerRule {
     source,
     status: rule.status,
     replacedBy: rule.replacedBy ? { ruleId: rule.replacedBy, at: Number.isFinite(replacedAt) ? formatRecordTime(replacedAt, now) : null, ...(Number.isFinite(replacedAt) ? { atIso: isoOf(replacedAt) } : {}) } : undefined,
+    ...(rule.mergeVersion ? { mergeVersion: rule.mergeVersion } : {}),
+    ...(rule.similarTo?.length ? { similarTo: rule.similarTo } : {}),
     records,
   }
 }
@@ -687,7 +698,7 @@ function toRulesModel(snapshot: Pick<WorkViewSnapshot, 'rules' | 'ruleScopes' | 
   const progressRun = Number.isFinite(writtenAt) ? { label: REQUEST_PROGRESS_SKILL, lastRunAt: formatDateTime(writtenAt), lastRunAtIso: isoOf(writtenAt), deviceName: THIS_COMPUTER.name.toLowerCase() } : null
   const base = {
     ruleScopes: snapshot.ruleScopes ?? [],
-    rulesLearning: learning ? { preferencesFound: learning.preferencesFound, newSuggestions: learning.newSuggestions, reviewsRead: learning.reviewsRead } : null,
+    rulesLearning: learning ? { preferencesFound: learning.preferencesFound, newSuggestions: learning.newSuggestions, reviewsRead: learning.reviewsRead, ...(learning.closeToRejected?.length ? { closeToRejected: learning.closeToRejected } : {}) } : null,
     rulesFile: snapshot.rulesFile ?? null,
     progressRun,
   }

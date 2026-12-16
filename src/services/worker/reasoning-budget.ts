@@ -21,15 +21,24 @@ export const REASONING_DISABLED: { enabled: false } = { enabled: false };
 
 export type CompatReasoningBody = { reasoning: typeof REASONING_DISABLED } | { reasoning_effort: OpenAICompatReasoningEffort };
 
+/** MiniMax M4 always thinks on the first-party Chat Completions endpoints. */
+export function isDirectMiniMaxM4(url: string, model: string): boolean {
+  if (model !== 'MiniMax-M4') return false;
+  return /^https:\/\/api\.(?:minimax\.(?:io|cn)|minimaxi\.com)(?::443)?\/v1\/chat\/completions\/?$/i.test(url);
+}
+
 /** An explicit effort selects the top-level wire field, including on custom endpoints. */
-export function openAICompatReasoningBody(mode: OpenAICompatReasoningOff | undefined, effort?: OpenAICompatReasoningEffort): CompatReasoningBody {
+export function openAICompatReasoningBody(mode: OpenAICompatReasoningOff | undefined, effort?: OpenAICompatReasoningEffort, alwaysThinking = false): CompatReasoningBody {
+  if (alwaysThinking && (!effort || effort === 'none')) return { reasoning_effort: 'low' };
   if (effort) return { reasoning_effort: effort };
   return mode === 'effort-none' ? { reasoning_effort: 'none' } : { reasoning: REASONING_DISABLED };
 }
 
 /**
- * Reasoning's own token budget per CLAUDE_MEM_OPENROUTER_REASONING_EFFORT
- * value, sent to openrouter.ai as `reasoning.max_tokens`. OpenRouter takes
+ * Reasoning's own token budget per CLAUDE_MEM_OPENROUTER_REASONING_EFFORT or
+ * CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT value. An OpenAI-compatible
+ * endpoint gets it only as extra room in `max_tokens`, next to the typed
+ * `reasoning_effort`. openrouter.ai gets it as `reasoning.max_tokens`: it takes
  * `reasoning.effort` or `reasoning.max_tokens`, never both, and only
  * `max_tokens` is a cap; the request's own `max_tokens` is this budget plus the
  * answer's CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS, because reasoning counts
@@ -150,6 +159,13 @@ export function resetReasoningFieldRejectionsForTesting(): void {
   lastWarnedCompatReasoning = null;
 }
 
+export {
+  endpointRejectsTemperature,
+  isTemperatureRejection,
+  rememberEndpointRejectsTemperature,
+  resetTemperatureRejectionsForTesting,
+} from '../../shared/temperature-compatibility.js';
+
 function isMandatoryReasoningRejection(lower: string): boolean {
   return lower.includes('mandatory')
     || lower.includes('cannot be disabled')
@@ -188,6 +204,17 @@ export function isUnknownReasoningParameter(text: string): boolean {
 export function isReasoningDisabledRejection(text: string): boolean {
   const lower = text.toLowerCase();
   return lower.includes('reasoning') && isMandatoryReasoningRejection(lower);
+}
+
+/**
+ * Whether a refusal is about reasoning at all, in any wording: "'reasoning_effort'
+ * does not support 'none'", "must be one of `low`, `medium`", "Input should be
+ * 'low'...", or GLM's "[1210][该模型始终思考，不支持关闭思考…]", which has no English
+ * word for it. Too broad to decide anything alone: use it only for a request
+ * that asked for no reasoning and can be sent without the field.
+ */
+export function namesReasoning(text: string): boolean {
+  return /reasoning|\bthinking\b|始终思考|关闭思考/i.test(text);
 }
 
 export function reasoningBudgetRetryMessage(label: string): string {

@@ -41,7 +41,7 @@ import { randomUUID } from 'node:crypto';
 import { REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT } from '../shared/review-stack.js';
 import { existsSync } from 'node:fs';
 import { marketplaceDirectoryCandidates } from '../shared/known-marketplace-location.js';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
@@ -58,7 +58,7 @@ import {
   type SelectedRuntime,
   type ServerRuntimeContext,
 } from '../services/hooks/runtime-selector.js';
-import { normalizePlatformSource } from '../shared/platform-source.js';
+import { normalizePlatformSource, withDefaultPlatformSource } from '../shared/platform-source.js';
 import {
   getAdvertisedMcpToolsForRuntime,
   TEAMBRAIN_TOOL_NAMES,
@@ -78,6 +78,7 @@ import { withWorkerRestartOnRefusedConnection } from './worker-restart.js';
 import { ProgressiveSearchError, progressiveSearchToolError } from '../shared/progressive-search.js';
 import { formatMcpPayload, formatWorkerMcpResponse, formatWorkStateMcpResponse, mcpTextResult, workerFailureText, serverFailureText, type McpTextPurpose, type McpTextResult } from './mcp-text-format.js';
 import { getRequestCwd, runWithCwd } from './request-context.js';
+import { readBranchHead } from '../utils/git-head.js';
 import { parseHttpArgs, startMcpHttpServer, type CwdResolver, type McpHttpOptions } from './mcp-http.js';
 import { createStdioCwdResolver } from './mcp-project-cwd.js';
 import { buildWorkerOriginPolicy } from '../services/worker/http/origin-policy.js';
@@ -95,6 +96,17 @@ function currentCheckout(): ProjectContext {
     checkoutByCwd.set(cwd, checkout);
   }
   return checkout;
+}
+
+/**
+ * Branch-scoped memory: the checkout's branch head for worker reads, so the
+ * worker can leave out what was learned on another branch's unmerged commits.
+ * Always sets all three keys (undefined when there is no branch), so a head
+ * in the tool's own arguments never reaches the worker.
+ */
+function branchHeadQuery(): { headRepo?: string; headBranch?: string; headSha?: string; headRefs?: string } {
+  const head = readBranchHead(getRequestCwd());
+  return { headRepo: head?.repoRoot, headBranch: head?.branch, headSha: head?.headSha, headRefs: head?.refsDigest };
 }
 
 let mcpServerDirResolutionFailed = false;
@@ -142,6 +154,7 @@ function workerResultPurpose(endpoint: string, writes: boolean): McpTextPurpose 
   if (endpoint === '/api/memory/save') return 'save';
   if (endpoint === '/api/observations/batch') return 'observations';
   if (endpoint === '/api/tool-uses/batch') return 'tool-uses';
+  if (endpoint === '/api/transcript/segment') return 'transcript';
   if (endpoint === '/api/corpus') return writes ? 'corpus-build' : 'corpus-list';
   if (/\/corpus\/[^/]+\/(?:prime|reprime)$/.test(endpoint)) return 'corpus-prime';
   if (/\/corpus\/[^/]+\/rebuild$/.test(endpoint)) return 'corpus-build';
@@ -469,6 +482,7 @@ async function handleSessionStartContext(
       ...(args.platformSource !== undefined ? { platformSource: normalizeMcpPlatformSource(args.platformSource) } : {}),
       ...(args.full !== undefined ? { full: args.full } : {}),
       ...(args.colors !== undefined ? { colors: args.colors } : {}),
+      ...branchHeadQuery(),
     },
     text: true,
   });
@@ -520,6 +534,17 @@ async function ensureWorkerConnection(): Promise<boolean> {
 // Tools that write (work_state_write, observation_add, the corpus builders and
 // query_corpus, which appends to the corpus session) keep prompting.
 const READ_ONLY_TOOL_ANNOTATIONS = { readOnlyHint: true } as const;
+
+// The local worker scopes reads by `project` and does not apply `projectId`, so
+// a call carrying only projectId would not be limited to that project. Refuse
+// it, as the server runtime refuses local-only arguments. A call that also names
+// a nonblank `project` is still scoped and goes through; the worker drops a
+// blank project name, so a blank one must not let projectId through.
+function workerProjectIdRefusal(tool: string, args: { project?: unknown; projectId?: unknown } | undefined) {
+  const scopedByProject = typeof args?.project === 'string' && args.project.trim() !== '';
+  if (args?.projectId === undefined || scopedByProject) return null;
+  return mcpTextResult(`Local ${tool} scopes by project (the worker project name); projectId selects a server project and is not applied here. Pass project instead; this request was not sent to the local worker.`, true);
+}
 
 interface McpToolDefinition {
   name: string;
@@ -672,13 +697,15 @@ const tools: McpToolDefinition[] = [
         text: { type: 'string', description: 'Durable memory text.' },
         title: { type: 'string', description: 'Concise searchable title.' },
         project: { type: 'string', description: 'Project name (e.g. repository folder name or org/repo slug), not a filesystem path; defaults to the active checkout.' },
-        metadata: { type: 'object', additionalProperties: true, description: 'Optional provenance or source metadata.' },
+        metadata: { type: 'object', additionalProperties: true, description: 'Optional provenance or source metadata. platformSource defaults to CLAUDE_MEM_PLATFORM_SOURCE on the MCP server, then claude.' },
       },
       required: ['text'],
       additionalProperties: false,
     },
     handler: async (args: any) => {
       if (selectRuntime() === 'server') return mcpTextResult('save_memory requires worker runtime. To save a note in the selected server, use observation_add with content and optional projectId.', true);
+      // The worker can serve multiple hosts. Only this MCP process knows its launch source.
+      const metadata = withDefaultPlatformSource(args?.metadata, process.env.CLAUDE_MEM_PLATFORM_SOURCE);
       // Send the checkout so the worker applies CLAUDE_MEM_EXCLUDED_PROJECTS to
       // an explicit note exactly as it does to an HTTP save (#6098). The project
       // stays the caller's or the active checkout's; the checkout only gates the
@@ -686,7 +713,7 @@ const tools: McpToolDefinition[] = [
       // this call through X-Claude-Mem-Cwd or roots/list; without either, the
       // server's launch directory is used, which is also what names the project.
       return callWorker('/api/memory/save', {
-        body: { ...args, project: args?.project || currentCheckout().primary, cwd: getRequestCwd() },
+        body: { ...args, metadata, project: args?.project || currentCheckout().primary, cwd: getRequestCwd() },
       });
     },
   },
@@ -697,6 +724,7 @@ const tools: McpToolDefinition[] = [
 2. timeline(anchor=ID) → Get context around interesting results
 3. get_observations([IDs]) → Fetch selected details ONLY for filtered IDs
 Exceptional follow-up: get_tool_uses([IDs]) for raw tool_input/tool_response, ONLY when the summary is not enough
+Exceptional follow-up: get_transcript_segment(observation_id) for what was actually said in that turn, ONLY when the summary is not enough
 NEVER fetch full details without filtering first: an index row is ~50-100 tokens, about a tenth of a ~500-1,000-token record, so filtering decides how many records you fetch, not how large each one is.`,
     inputSchema: {
       type: 'object',
@@ -727,6 +755,10 @@ Use the original three-step mem-search workflow. Reason about the index and time
 **Exceptional follow-up: raw tool I/O** - Last resort, when the observation summary does not answer the question
    \`get_tool_uses(ids=[...])\`
    Returns: The original tool_input / tool_response bodies (UNSUMMARIZED — can be thousands of tokens each)
+
+**Exceptional follow-up: the conversation behind a memory** - When you need what the user and the assistant actually said
+   \`get_transcript_segment(observation_id=<ID>, query="...")\`
+   Returns: That turn's words (query keeps only the parts that mention it); only turns recorded on this device
 
 **Why:** an index row is ~50-100 tokens, about a tenth of a ~500-1,000-token record, so filtering decides how many records you fetch, not their size. Never fetch full details without filtering first, and never reach for raw tool I/O before the three-step workflow.
 
@@ -773,7 +805,8 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           ...(args.platformSource !== undefined ? { platformSource: normalizeMcpPlatformSource(args.platformSource) } : {}),
         }));
       }
-      return await callWorker('/api/search', { query: withCheckoutProjects(args ?? {}, currentCheckout()) });
+      return workerProjectIdRefusal('search', args)
+        ?? await callWorker('/api/search', { query: { ...withCheckoutProjects(args ?? {}, currentCheckout()), ...branchHeadQuery() } });
     }
   },
   {
@@ -803,7 +836,8 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           ...(args.depth_after !== undefined ? { depthAfter: args.depth_after } : {}),
         }));
       }
-      return await callWorker('/api/timeline', { query: withCheckoutProjects(args ?? {}, currentCheckout()) });
+      return workerProjectIdRefusal('timeline', args)
+        ?? await callWorker('/api/timeline', { query: { ...withCheckoutProjects(args ?? {}, currentCheckout()), ...branchHeadQuery() } });
     }
   },
   {
@@ -818,6 +852,9 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
           items: { type: ['number', 'string'] },
           description: 'Array of selected observation IDs to fetch (at most 100; split larger selections). String IDs in server runtime.'
         },
+        orderBy: { type: 'string', enum: ['date_desc', 'date_asc'], description: 'Sort order (worker)' },
+        limit: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER, description: 'Max observations to return (worker)' },
+        project: { type: 'string', description: 'Worker project name' },
         projectId: { type: 'string', description: 'Server project ID; defaults to the configured server project' }
       },
       required: ['ids'],
@@ -831,7 +868,8 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         if (args?.project !== undefined || args?.orderBy !== undefined || args?.limit !== undefined) return mcpTextResult('Server get_observations uses ids and optional projectId; local filters are unsupported.', true);
         return formatMcpPayload('observations', await ctx.client.selectedObservations({ projectId: args.projectId || ctx.projectId, ids: args.ids.map(String) }));
       }
-      return await callWorker('/api/observations/batch', { body: withCheckoutProjects(args ?? {}, currentCheckout()) });
+      return workerProjectIdRefusal('get_observations', args)
+        ?? await callWorker('/api/observations/batch', { body: withCheckoutProjects(args ?? {}, currentCheckout()) });
     }
   },
   {
@@ -857,6 +895,25 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
     handler: async (args: any) => {
       if (selectRuntime() === 'server') return mcpTextResult('Raw tool I/O is unavailable in server runtime. Use selected server observations; no local worker request was made.', true);
       return await callWorker('/api/tool-uses/batch', { body: withCheckoutProjects(args ?? {}, currentCheckout()) });
+    }
+  },
+  {
+    name: 'get_transcript_segment',
+    description: 'Exceptional follow-up (the conversation behind a memory): fetch what the user and the assistant actually said in the turn that produced one observation you already identified. Requires observation_id from search/timeline/get_observations. Optional query keeps only the parts of that turn that mention it. Only turns recorded on this device have one.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        observation_id: { type: 'number', description: 'Observation ID whose conversation to fetch (required)' },
+        query: { type: 'string', maxLength: 500, description: 'Optional: keep only the parts of the turn that mention these words' },
+        project: { type: 'string', description: 'Filter by project name' }
+      },
+      required: ['observation_id'],
+      additionalProperties: true
+    },
+    annotations: READ_ONLY_TOOL_ANNOTATIONS,
+    handler: async (args: any) => {
+      if (selectRuntime() === 'server') return mcpTextResult('Conversation transcripts are unavailable in server runtime. They are kept only by the local worker; no local worker request was made.', true);
+      return await callWorker('/api/transcript/segment', { body: withCheckoutProjects(args ?? {}, currentCheckout()) });
     }
   },
   {
@@ -1064,7 +1121,7 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         },
         file_pattern: {
           type: 'string',
-          description: 'Substring filter for file paths (e.g. ".ts", "src/services")'
+          description: 'Substring filter for file paths (e.g. ".ts", "src/services"). It is matched against paths below `path`, relative to the searched directory, so with path "./src" use "services", not the reported "src/services".'
         }
       },
       required: ['query']
@@ -1081,7 +1138,16 @@ Optional Dumb search: \`dumb_search({query, project})\`. Doesn’t reason about 
         filePattern: args.file_pattern,
         skipSymbolExtraction: unavailableCli !== null,
       });
-      const formatted = formatSearchResults(result, args.query);
+      // smart_outline and smart_unfold resolve file_path from the workspace, so
+      // name each file from there too, not from the directory searched.
+      const searchedDir = relative(await resolveWithinWorkspace('.', getRequestCwd()), rootDir);
+      const fromWorkspace = (filePath: string) => join(searchedDir, filePath);
+      const formatted = formatSearchResults(searchedDir ? {
+        ...result,
+        matchingSymbols: result.matchingSymbols.map(match => ({ ...match, filePath: fromWorkspace(match.filePath) })),
+        foldedFiles: result.foldedFiles.map(file => ({ ...file, filePath: fromWorkspace(file.filePath) })),
+        matchingFiles: result.matchingFiles.map(file => ({ ...file, filePath: fromWorkspace(file.filePath) })),
+      } : result, args.query);
       // Path matches need no tree-sitter, so a broken CLI only degrades symbol
       // extraction: keep the results and warn instead of blocking the search.
       const text = unavailableCli

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { ChromaSearchStrategy } from '../../../src/services/worker/search/strategies/ChromaSearchStrategy.js';
+import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 
 describe('literal file names in search', () => {
   let store: SessionStore;
@@ -31,13 +31,20 @@ describe('literal file names in search', () => {
     });
   }
   for (const [wanted, other, query = wanted] of pathCases) {
-    it(`filters ${wanted} literally with ${query} during actual Chroma result hydration`, async () => {
+    it(`filters ${wanted} literally with ${query} during semantic result hydration`, async () => {
       store = new SessionStore(':memory:');
       const expected = seed(wanted, 'wanted'); const changed = seed(wanted, 'modified', true);
       const unrelated = seed(other, 'other'); const ids = [unrelated, changed, expected];
-      const vectorResults = { async queryChroma() { return { ids, distances: [0.1, 0.2, 0.3], metadatas: ids.map(id => ({ sqlite_id: id, doc_type: 'observation', created_at_epoch: Date.now(), project: 'project', memory_session_id: 'memory' })) }; } };
-      const strategy = new ChromaSearchStrategy(vectorResults as any, store);
-      const results = await strategy.search({ query: 'file', searchType: 'observations', project: 'project', files: query, orderBy: 'relevance' });
+      const vectorResults = {
+        async searchByMeaning() {
+          return ids.map((id, index) => ({ kind: 'observation' as const, id, similarity: 1 - index / 10, distance: index / 10 }));
+        },
+        status: () => ({ state: 'ready' as const, indexed: 3, total: 3, model: 'test-model' }),
+      };
+      const search = new SearchOrchestrator(new SessionSearch(store.db), store, vectorResults, 0);
+      const results = await search.searchVector({
+        query: 'file', searchType: 'observations', project: 'project', files: [query], orderBy: 'relevance',
+      });
       expect(results.results.observations.map(row => row.id)).toEqual([changed, expected]);
       expect(store.getObservationsByIds(ids, { files: [query], orderBy: 'relevance' }).map(row => row.id)).toEqual([changed, expected]);
     });

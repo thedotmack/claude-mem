@@ -4,12 +4,14 @@ import { logger } from '../../../../src/utils/logger.js';
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
 import * as processRegistry from '../../../../src/supervisor/process-registry.js';
 import * as observerHealth from '../../../../src/shared/observer-health.js';
+import * as observerLoss from '../../../../src/shared/observer-loss.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
 // The observer health ledger lives under DATA_DIR, which is fixed when
 // src/shared/paths.ts loads, so an env redirect can't isolate it and other
 // test files leave a lastSuccessAt behind. Stub the read instead (#5374).
 let readHealthSpy: ReturnType<typeof spyOn>;
+let readLossSpy: ReturnType<typeof spyOn>;
 let parkedCountSpy: ReturnType<typeof spyOn>;
 
 /**
@@ -47,12 +49,14 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       spyOn(logger, 'failure').mockImplementation(() => {}),
     ];
     readHealthSpy = spyOn(observerHealth, 'readObserverHealth').mockReturnValue(null);
+    readLossSpy = spyOn(observerLoss, 'readObserverLoss').mockReturnValue(null);
     parkedCountSpy = spyOn(processRegistry, 'getParkedSlotWaiterCount').mockReturnValue(0);
   });
 
   afterEach(() => {
     loggerSpies.forEach(spy => spy.mockRestore());
     readHealthSpy.mockRestore();
+    readLossSpy.mockRestore();
     parkedCountSpy.mockRestore();
   });
 
@@ -86,6 +90,8 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       getAbandonedStallSessions: mock(() => abandoned),
       getExpiredObserverInputCount: mock(() => expired),
       getEvictedParkedObserverInputCount: mock(() => evicted),
+      getSkippedFullBufferObserverInputCount: mock(() => 0),
+      getDiscardedObserverInputCount: mock(() => 0),
     };
     const routes = new DataRoutes(
       {} as any,
@@ -106,6 +112,59 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       abandonedStallSessions: abandoned,
       expiredObserverInputs: expired,
       evictedParkedObserverInputs: evicted,
+      skippedFullBufferObserverInputs: 0,
+      discardedObserverInputs: 0,
+      expiredObserverInputsTotal: 0,
+      evictedParkedObserverInputsTotal: 0,
+      skippedFullBufferObserverInputsTotal: 0,
+      discardedObserverInputsTotal: 0,
+      lastInputLossAt: null,
+      lastInputLossKind: null,
+    });
+  });
+
+  it('reports cumulative loss totals and per-worker counters', async () => {
+    readHealthSpy.mockReturnValue({
+      consecutiveFailures: 0,
+      failingSinceAt: null,
+      lastErrorAt: null,
+      lastErrorMessage: null,
+      lastErrorProvider: null,
+      lastSuccessAt: null,
+      quotaCooldown: null,
+    });
+    readLossSpy.mockReturnValue({
+      expiredObserverInputsTotal: 12,
+      evictedParkedObserverInputsTotal: 3,
+      skippedFullBufferObserverInputsTotal: 7,
+      discardedObserverInputsTotal: 4,
+      lastInputLossAt: 1_793_895_791_087,
+      lastInputLossKind: 'discarded',
+    });
+    const mockSessionManager = {
+      isAnySessionProcessing: mock(() => Promise.resolve(false)),
+      getTotalActiveWork: mock(() => Promise.resolve(0)),
+      getAbandonedStallSessions: mock(() => []),
+      getExpiredObserverInputCount: mock(() => 1),
+      getEvictedParkedObserverInputCount: mock(() => 2),
+      getSkippedFullBufferObserverInputCount: mock(() => 3),
+      getDiscardedObserverInputCount: mock(() => 4),
+    };
+    const routes = new DataRoutes({} as any, {} as any, mockSessionManager as any, {} as any, {} as any, Date.now());
+    const { req, res, waitForJson } = createMockReqRes();
+    (routes as any).handleGetProcessingStatus(req as Request, res as Response);
+
+    expect(await waitForJson()).toMatchObject({
+      expiredObserverInputs: 1,
+      evictedParkedObserverInputs: 2,
+      skippedFullBufferObserverInputs: 3,
+      discardedObserverInputs: 4,
+      expiredObserverInputsTotal: 12,
+      evictedParkedObserverInputsTotal: 3,
+      skippedFullBufferObserverInputsTotal: 7,
+      discardedObserverInputsTotal: 4,
+      lastInputLossAt: 1_793_895_791_087,
+      lastInputLossKind: 'discarded',
     });
   });
 });

@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "Claude-Mem": {
+      "url": "https://cmem.ai/api/mcp"
+    }
+  }
+}

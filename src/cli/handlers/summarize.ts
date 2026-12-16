@@ -3,9 +3,10 @@
 // console.* / process.exit. logger.* calls are DIAGNOSTIC; thrown errors are
 // caught by hookCommand, logged, and answered with a no-op (never exit 2).
 import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js';
+import { antigravityStopTurn } from '../adapters/antigravity-cli.js';
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
-import { extractLastAssistantTurn, extractLastAssistantModel } from '../../shared/transcript-parser.js';
+import { extractCodexAssistantTurn, extractLastAssistantTurn, extractLastAssistantModel } from '../../shared/transcript-parser.js';
 import { detectObservedBilling } from '../../shared/observed-billing.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { HOOK_EXIT_CODES, isSummarizeDisabledByEnv } from '../../shared/hook-constants.js';
@@ -18,8 +19,10 @@ import { isServerClientError } from '../../services/hooks/server-client.js';
 import { extractAdvisorCalls } from '../../shared/advisor-transcript.js';
 import { isPrivatePrompt } from '../../shared/deliverables-transcript.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { captureDeliverables } from '../deliverables-capture.js';
+import { gitHeadFields } from '../../utils/git-head.js';
 
 // The ingest route accepts at most this many calls per request; one spool
 // entry carries at most the same.
@@ -110,6 +113,12 @@ export const summarizeHandler: EventHandler = {
       return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
     }
 
+    const platformSource = normalizePlatformSource(input.platform);
+    const antigravity = platformSource === 'antigravity-cli';
+    if (antigravity && input.terminationReason !== undefined && input.terminationReason !== 'NO_TOOL_CALL') {
+      return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+    }
+
     // Only the Codex adapter maps stop_hook_active; claude-code.ts explains why
     // Claude Code's flag must never suppress a summary.
     if (input.stopHookActive === true) {
@@ -156,7 +165,7 @@ export const summarizeHandler: EventHandler = {
     // assistant message must not drop the turn's advisor calls) and is
     // failure-isolated from it.
     try {
-      recordAdvisorCalls(sessionId, transcriptPath, input.cwd, normalizePlatformSource(input.platform));
+      recordAdvisorCalls(sessionId, transcriptPath, input.cwd, platformSource);
     } catch (err) {
       logger.warn('HOOK', 'Advisor-call capture failed; continuing with summary', {
         sessionId,
@@ -207,7 +216,11 @@ export const summarizeHandler: EventHandler = {
 
       try {
         // One read of the transcript yields both the text and the model.
-        const turn = extractLastAssistantTurn(transcriptPath, true);
+        const turn = antigravity
+          ? antigravityStopTurn(transcriptPath, input.prompt, sessionId)
+          : input.platform === 'codex'
+            ? extractCodexAssistantTurn(transcriptPath, input.turnId)
+            : extractLastAssistantTurn(transcriptPath, true);
         lastAssistantMessage = stripMemoryTags(turn.text);
         observedModel = turn.model;
       } catch (err) {
@@ -228,7 +241,10 @@ export const summarizeHandler: EventHandler = {
       hasLastAssistantMessage: !!lastAssistantMessage
     });
 
-    const platformSource = normalizePlatformSource(input.platform);
+    // #6996: opt-in per-session observer account. undefined leaves the payload
+    // unchanged, so the default worker-wide billing path is byte-for-byte the
+    // same as before the feature.
+    const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
 
     // Observed-session billing posture for telemetry (NOT the observer
     // provider). `.claude.json` is Claude Code specific, so billing detection
@@ -264,6 +280,9 @@ export const summarizeHandler: EventHandler = {
       lastAssistantMessage,
       observedModel,
       observedBilling,
+      ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
+      // Branch-scoped memory: the summary belongs to the checkout the session ended on.
+      ...gitHeadFields(input.cwd),
     });
 
     logger.debug('HOOK', 'Summary request spooled, exiting hook');

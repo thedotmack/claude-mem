@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { SharedLedgerAdapter } from '../../../src/services/work-view/shared-ledger-adapter.mjs';
 import { build } from 'esbuild';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -11,6 +13,10 @@ import { groupIdFor, writeJsonAtomic } from '../../../src/services/work-view/req
 import { getSharedReviews, sharedSuggestionDescriptor } from '../../../src/services/work-view/shared-reviews.mjs';
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
+import { SyncApply } from '../../../src/services/sync/SyncApply.js';
+import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
+import { buildContentOperation } from '../../../src/services/sync/CanonicalContent.js';
+import { emitContextInvalidation } from '../../../src/shared/context-invalidation.js';
 
 const disposals: Array<() => void> = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
@@ -54,6 +60,154 @@ for (const ownerAction of [false, true]) {
     expect(sync.status()).toMatchObject({ invalid: 0, files: [] });
   }, 15_000);
 }
+
+// The compatibility interval is deliberately one minute. These tests never
+// request another reconcile after committing the change being observed.
+async function waitForCommit(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= until) throw new Error('Committed Work View change did not reconcile');
+    await Bun.sleep(20);
+  }
+}
+
+test('a native prompt commit wakes shared capture without a viewer or compatibility tick', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start();
+  await sync.reconcile();
+  const id = f.store.createSDKSession('commit-wake-session', 'org/repo', 'Keep the latest work');
+  f.store.saveUserPrompt('commit-wake-session', 1, 'Keep the latest work', id);
+  await waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+    .some(record => record.kind === 'provenance'
+      && (record.value as any)?.session?.content_session_id === 'commit-wake-session'));
+}, 15_000);
+
+// Legacy processes bypass registerSharedFileWriter and atomically replace the
+// compatibility file. A real filesystem event must wake the background worker.
+function externalReplace(path: string, value: unknown) {
+  const temp = path + '.external.tmp';
+  writeFileSync(temp, JSON.stringify(value));
+  renameSync(temp, path);
+}
+
+test('external atomic ledger writes wake shared capture before the compatibility tick', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start(); await sync.reconcile();
+  const path = join(f.ledger, 'story.json');
+  for (const narrative of ['External story', 'Replacement story']) {
+    externalReplace(path, { narrative, preferences: [] });
+    await waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+      .some(record => record.kind === 'story' && (record.value as any)?.narrative === narrative));
+  }
+}, 15_000);
+
+test('new and replaced progress directories wake external writes before the compatibility tick', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start(); await sync.reconcile();
+  const id = Object.keys(f.group.groups)[0];
+  const progress = join(f.ledger, 'progress');
+  const path = join(progress, id + '.json');
+  externalReplace(join(f.ledger, 'request-groups.json'), f.group);
+  await waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+    .some(record => record.kind === 'group' && record.key === id));
+  mkdirSync(progress);
+  const check = (percent: number) => waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+    .some(record => record.kind === 'progress' && record.key === id && (record.value as any)?.percent === percent));
+  externalReplace(path, { groupId: id, state: 'in-progress', percent: 20 });
+  await check(20);
+  // Replace the directory inode, not just the file. A second write after
+  // catch-up must still reach the new directory's watcher.
+  renameSync(progress, join(f.ledger, 'old-progress'));
+  mkdirSync(progress);
+  externalReplace(path, { groupId: id, state: 'in-progress', percent: 40 });
+  await check(40);
+  externalReplace(path, { groupId: id, state: 'in-progress', percent: 60 });
+  await check(60);
+}, 20_000);
+
+test('a committed remote batch wakes local file materialization without a viewer or compatibility tick', async () => {
+  const local = fixture(), remote = fixture();
+  const sync = createSync(local);
+  sync.start();
+  await sync.reconcile();
+  const remoteDevice = 'remote-runtime-device';
+  remote.store.setLocalSyncDeviceId(remoteDevice);
+  const remoteSync = new SharedWorkSync(remote.store.db, { ...remote.options, deviceId: remoteDevice });
+  disposals.push(() => remoteSync.close());
+  remoteSync.saveFile('story.json', { narrative: 'A remote edit', preferences: [] });
+  const rows = remote.store.db.query('SELECT * FROM work_state_entries WHERE origin_device_id IS NULL ORDER BY id').all() as Array<Record<string, any>>;
+  const wires = rows.map((row, i) => ({
+    ...buildContentOperation({ kind: 'work_state', originDeviceId: remoteDevice, originLocalId: String(row.id),
+      entityRev: String(row.sync_rev), payload: { project: row.project, list_name: row.list_name,
+        fields: JSON.parse(row.fields), created_at: row.created_at, created_at_epoch: String(row.created_at_epoch) } }),
+    seq: String(i + 1),
+  }));
+  const applied = new SyncApply(local.store.db, { deviceId: local.options.deviceId }).applyOps(decodeChanges(wires));
+  expect(applied.applied).toBeGreaterThan(0);
+  const story = join(local.ledger, 'story.json');
+  await waitForCommit(() => {
+    try { return readFileSync(story, 'utf8').includes('A remote edit'); } catch { return false; }
+  });
+}, 15_000);
+
+for (const direct of ['registered writer', 'staged materialization'] as const) {
+  test(`a pending ${direct} wakes recovery before the compatibility tick`, async () => {
+    const f = fixture();
+    const holder = new Database(f.databasePath);
+    disposals.push(() => holder.close());
+    let lockOnNotify = false;
+    f.options.notify = () => {
+      if (lockOnNotify) { lockOnNotify = false; holder.exec('BEGIN IMMEDIATE'); }
+    };
+    const sync = createSync(f);
+    sync.start(); await sync.reconcile();
+    f.store.db.exec('PRAGMA busy_timeout = 30');
+    const path = join(f.ledger, 'story.json');
+    const value = { narrative: 'Durable direct decision', preferences: [] };
+    lockOnNotify = true;
+    try {
+      if (direct === 'registered writer') writeJsonAtomic(path, value);
+      else {
+        const adapter = (sync as unknown as { adapter: SharedLedgerAdapter }).adapter;
+        const stage = adapter.stageFile('story.json', value);
+        expect(adapter.materializeFile(stage)).toMatchObject({ materialization: 'pending' });
+      }
+      expect(sync.status()).toMatchObject({ pendingLocalMaterialization: true });
+    } finally { holder.exec('ROLLBACK'); }
+    const count = () => (f.store.db.query('SELECT COUNT(*) AS count FROM work_state_entries').get() as { count: number }).count;
+    const committed = count();
+    await waitForCommit(() => !sync.status().pendingLocalMaterialization);
+    expect(readFileSync(path, 'utf8')).toContain('Durable direct decision');
+    expect(count()).toBe(committed);
+    const runtime = sync as unknown as { retryWake: ReturnType<typeof setTimeout> | null };
+    expect(runtime.retryWake).toBeNull();
+    sync.saveFile('story.json', { narrative: 'Successful direct decision', preferences: [] });
+    expect(runtime.retryWake).toBeNull();
+  }, 15_000);
+}
+
+test('shared work ignores its own notification and cancels a queued commit wake on close', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start();
+  await sync.reconcile();
+  const runtime = sync as unknown as { commitWake: ReturnType<typeof setTimeout> | null; fileWatch: { close(): void } | null };
+  // macOS can report the fixture's own mkdir after the watch starts, which
+  // queues a wake. This test covers commit events only, so stop the file watch
+  // and let any wake it queued run first.
+  runtime.fileWatch?.close();
+  await waitForCommit(() => runtime.commitWake === null);
+  emitContextInvalidation('all', 'SharedWorkSync.changed', 'additive', { kinds: ['work_state'] });
+  expect(runtime.commitWake).toBeNull();
+  emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
+  const wake = runtime.commitWake;
+  expect(wake).not.toBeNull();
+  emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
+  expect(runtime.commitWake).toBe(wake);
+  sync.close();
+  expect(runtime.commitWake).toBeNull();
+  emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
+  expect(runtime.commitWake).toBeNull();
+});
 
 test('disabled runtime leaves legacy file writers active and does not capture shared rows', async () => {
   const f = fixture();
@@ -167,3 +321,27 @@ test('the standalone runtime finds its embedded shared worker with no adjacent s
   rmSync(entry);
   await assertPackagedRun(f, [outfile]);
 }, 60_000);
+
+test('a separate SQLite commit wakes cloud listeners and materializes a pending file before the sweep', async () => {
+  const f = fixture();
+  let notifications = 0;
+  f.options.notify = () => { notifications++; };
+  const sync = createSync(f);
+  sync.start(); await sync.reconcile();
+  const before = notifications;
+  const external = new Database(f.databasePath);
+  disposals.push(() => external.close());
+  const adapter = new SharedLedgerAdapter(external, { directory: f.ledger, deviceId: f.options.deviceId });
+  const story = { narrative: 'External SQLite decision', preferences: [] };
+  // Simulate the exact window after a canonical commit but before any file
+  // materialization (or after a crash/failure in finishWrite).
+  expect(adapter.beforeWrite('story.json', story)).toBeDefined();
+  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toMatchObject({ pending_json: expect.any(String) });
+  sync.wakeExternalWriter(true, true);
+  expect(notifications).toBeGreaterThan(before);
+  await waitForCommit(() => {
+    try { return JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).narrative === story.narrative; }
+    catch { return false; }
+  });
+  expect(f.store.db.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'").get()).toEqual({ pending_json: null });
+}, 15_000);

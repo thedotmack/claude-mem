@@ -3,6 +3,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RecordRow } from '../../../src/ui/viewer/components/RecordRow.js';
 import type { Observation } from '../../../src/ui/viewer/types.js';
+import { searchExcerpt } from '../../../src/ui/viewer/utils/memory-search.js';
 import { parseStoredStringList } from '../../../src/ui/viewer/utils/stored-string-list.js';
 const base = { id: 1, project: 'owned', type: 'discovery', title: 'OWNED EVIDENCE',
   subtitle: 'Still readable', created_at_epoch: 1, facts: '[]', concepts: '[]',
@@ -10,6 +11,15 @@ const base = { id: 1, project: 'owned', type: 'discovery', title: 'OWNED EVIDENC
 // The opened row: everything the observation holds, in place under its row.
 const Opened = ({ observation }: { observation: Observation }) => <RecordRow item={{ ...observation, itemType: 'observation' }} open onToggle={() => {}} />;
 describe('observation metadata recovery', () => {
+  it('keeps cards and search excerpts readable when a stored list is a serialized BLOB', () => {
+    const files_read = JSON.parse(JSON.stringify(new Uint8Array([0x5b, 0x5d])));
+    const observation = { ...base, files_read };
+    expect(searchExcerpt({ ...observation, itemType: 'observation' }, 'readable')).toBe('Still readable');
+    const html = renderToStaticMarkup(<Opened observation={observation} />);
+    expect(html).toContain('Still readable');
+    expect(html).not.toContain('read:');
+  });
+
   for (const raw of ['null', '{"wrong":"shape"}', 'truncated[', '[null,4,{"bad":1},"src/good.ts"]']) {
     it(`keeps the observation readable when stored metadata is ${raw}`, () => {
       const html = renderToStaticMarkup(<Opened observation={{ ...base,
@@ -78,6 +88,11 @@ describe('parseStoredStringList', () => {
   });
   it('gives nothing for missing values and non-string JSON', () => {
     for (const raw of [null, undefined, '', 'null', '42', 'true', '{"wrong":"shape"}']) {
+      expect(parseStoredStringList(raw)).toEqual([]);
+    }
+  });
+  it('ignores non-string values before parsing or trimming', () => {
+    for (const raw of [new Uint8Array([0x5b, 0x5d]), { 0: 91, 1: 93 }, ['"coercible"'], 42, true]) {
       expect(parseStoredStringList(raw)).toEqual([]);
     }
   });

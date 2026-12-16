@@ -21,7 +21,7 @@ it.each(['observation', 'override', 'summary', 'control', 'absent'])(
     const store = new SessionStore(':memory:');
     const db = {
       getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-      getChromaSync: () => null, getCloudSync: () => null,
+      getCloudSync: () => null,
     } as unknown as DatabaseManager;
     const manager = new SessionManager(db);
     const sid = store.createSDKSession('owned-claude-content', 'owned-project', 'Read file');

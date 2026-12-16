@@ -236,4 +236,12 @@ describe('OpenRouter credential tuple source coherence', () => {
       model: 'custom-model',
     });
   });
+
+  it('resolves DEFAULT_OPENROUTER_API_URL when persisted cmem.ai is detached with blank CLAUDE_MEM_OPENROUTER_BASE_URL despite ambient OPENROUTER_BASE_URL', () => {
+    writeSettings();
+    process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = '';
+    process.env.OPENROUTER_BASE_URL = 'https://ambient.example/v1';
+
+    expect(resolveOpenRouterConfig(settingsPath).apiUrl).toBe(DEFAULT_OPENROUTER_API_URL);
+  });
 });

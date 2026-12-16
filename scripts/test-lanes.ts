@@ -24,6 +24,7 @@ const INTEGRATION_TIMER_HEAVY_FILES = new Set<string>([
   'tests/infrastructure/context-reader-packaging.test.ts',
   'tests/infrastructure/plugin-distribution.test.ts',
   'tests/launcher/claude-mem-launcher.test.ts',
+  'tests/launcher/dependency-recovery.test.ts',
   'tests/launcher/install-launcher.test.ts',
   'tests/npx-cli/browser-setup-install.test.ts',
   'tests/services/auto-update/auto-update-installer-npx.test.ts',

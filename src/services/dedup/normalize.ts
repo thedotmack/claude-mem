@@ -36,7 +36,7 @@ export function exactTitleMatch(a: string | null | undefined, b: string | null |
       // Whole-title bold markup spanning words is presentation. Do not strip
       // underscores from a single code token such as Python's __init__.
       .replace(/^__([\s\S]*\s[\s\S]*)__$/u, '$1')
-      .match(/[\p{L}\p{N}\p{M}._/\\:@#=<>+~-]+/gu) ?? [])
+      .match(/!==?|[\p{L}\p{N}\p{M}._/\\:@#=<>+~-]+/gu) ?? [])
       // Keep the whole lexical token, including path roots and hyphens.
       // Matching only an identifier fragment loses the distinguishing suffix
       // in src/foo-bar and the leading separator in /src/config.ts.
@@ -48,7 +48,7 @@ export function exactTitleMatch(a: string | null | undefined, b: string | null |
       // Compare complete symbol-bearing tokens, even when another symbol
       // follows them (C++:). Pure prose hyphens and terminal colons need not
       // become identifiers, but paths, drive letters and code symbols do.
-      .filter(token => /^\.+$/u.test(token) || /[/\\]/.test(token) || (
+      .filter(token => /^(?:\.+|[<>=]+|!==?)$/u.test(token) || /[/\\]/.test(token) || (
         /[\p{L}\p{N}]/u.test(token) && (
           /[._@#=<>+~]/.test(token)
           || /[\p{L}\p{N}\p{M}]:+[\p{L}\p{N}\p{M}]/u.test(token)

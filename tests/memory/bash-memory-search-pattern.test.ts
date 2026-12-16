@@ -68,6 +68,20 @@ describe('Bash memory lookup uses the native search pattern', () => {
       .toEqual({ query: first, memoryPath: path.resolve('/project', '/notes/feedback.md') });
   });
 
+  it('preserves numeric patterns and literal argv around descriptor redirects', () => {
+    for (const command of ['grep 2 >log /notes/topic.md', 'grep "2">log /notes/topic.md',
+      'grep 2>&1 2 /notes/topic.md', ['grep', '2', '/notes/topic.md']]) {
+      expect(memorySearchLookup({ sessionId: 'fd', cwd: '/project', toolName: 'Bash', toolInput: { command } }, ['/notes']))
+        .toEqual({ query: '2', memoryPath: path.resolve('/project', '/notes/topic.md') });
+    }
+  });
+
+  it('uses the pattern belonging to the memory operand across commands and redirects', () => {
+    expect(memorySearchLookup({ sessionId: 'segments', cwd: '/project', toolName: 'Bash',
+      toolInput: { command: 'grep other src.ts > /notes/log.md && rg -e wanted > /notes/out.md /notes/feedback.md' } }, ['/notes']))
+      .toEqual({ query: 'wanted', memoryPath: path.resolve('/project', '/notes/feedback.md') });
+  });
+
   it('leaves a search outside configured memory roots alone', () => {
     expect(memorySearchLookup({ sessionId: 'pattern-fixture', cwd: '/project', toolName: 'Bash',
       toolInput: { command: "rg --glob '*.md' timeout /project/src" } }, ['/notes'])).toBeNull();

@@ -10,6 +10,8 @@
  * worker's relevance search use this one k, so one query ranks the same notes
  * in both runtimes.
  */
+import { epochMs } from './epoch-ms.js';
+
 export const RRF_K = 60;
 
 /**
@@ -35,7 +37,7 @@ export function fuseByReciprocalRank<T extends { id: number; created_at_epoch: n
   }
   return Array.from(fused.values())
     .sort((a, b) => b.score - a.score
-      || b.row.created_at_epoch - a.row.created_at_epoch
+      || epochMs(b.row.created_at_epoch) - epochMs(a.row.created_at_epoch)
       || b.row.id - a.row.id)
     .map(entry => entry.row);
 }

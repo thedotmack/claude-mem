@@ -6,7 +6,7 @@ import { DEFAULT_CLOUD_SYNC_OFFER, SETUP_STEPS, type SetupBranch, type SetupClou
 export { SETUP_STEPS, type SetupStep }
 
 /**
- * The screens setup can show. `savings` (the old hosted upsell) stays in SETUP_STEPS because setup telemetry
+ * The screens setup can show. `savings` (the old hosted $30 upsell) stays in SETUP_STEPS because setup telemetry
  * events from pages that still show it, and cmem.ai's funnel report, name it; the worker's event check must keep
  * accepting them. No path routes to it any more (guardStep sends a request for it on), so it has no screen.
  */

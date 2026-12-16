@@ -16,7 +16,7 @@ const childScript = `
   import { getObservationsByFilePath } from './src/services/sqlite/observations/get.ts';
   import { ModeManager } from './src/services/domain/ModeManager.ts';
   const dataDirectory = process.env.CLAUDE_MEM_DATA_DIR;
-  writeFileSync(dataDirectory + '/settings.json', JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+  writeFileSync(dataDirectory + '/settings.json', JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }));
   ModeManager.getInstance().loadMode('code');
   const store = new SessionStore(dataDirectory + '/claude-mem.db');
   const seed = (project, title, mergedInto = null) => {
@@ -66,7 +66,7 @@ type ChainResult = {
   summaries: string[];
   files: string[];
   text: string;
-  merges: Array<{ mergedObservations: number; mergedSummaries: number; chromaUpdates: number }>;
+  merges: Array<{ mergedObservations: number; mergedSummaries: number }>;
   storedProjects: Array<{ project: string; merged_into_project: string | null }>;
 };
 
@@ -87,7 +87,7 @@ describe('recall after repeated whole-project merges', () => {
           ...env,
           CLAUDE_MEM_DATA_DIR: dataDir,
           CLAUDE_CONFIG_DIR: dataDir,
-          CLAUDE_MEM_CHROMA_ENABLED: 'false',
+          CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
           CLAUDE_MEM_MODES_DIR: join(process.cwd(), 'plugin', 'modes'),
         },
       });
@@ -124,8 +124,8 @@ describe('recall after repeated whole-project merges', () => {
   });
 
   it('does not flatten stored project identities or replay the merges', () => {
-    expect(result.merges.map(merge => [merge.mergedObservations, merge.mergedSummaries, merge.chromaUpdates]))
-      .toEqual([[1, 1, 0], [1, 1, 0], [1, 1, 0]]);
+    expect(result.merges.map(merge => [merge.mergedObservations, merge.mergedSummaries]))
+      .toEqual([[1, 1], [1, 1], [1, 1]]);
     expect(result.storedProjects.slice(0, 4)).toEqual([
       { project: 'repo/feature', merged_into_project: 'repo' },
       { project: 'repo', merged_into_project: 'work' },

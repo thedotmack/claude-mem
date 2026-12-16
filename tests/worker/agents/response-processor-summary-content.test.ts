@@ -36,7 +36,7 @@ beforeEach(() => {
   store = new SessionStore(':memory:');
   db = {
     getSessionById: (id: number) => store.getSessionById(id),
-    getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null,
+    getSessionStore: () => store, getCloudSync: () => null,
   } as unknown as DatabaseManager;
   manager = new SessionManager(db);
   const sid = store.createSDKSession('summary-content', 'test-project', 'Fix login');

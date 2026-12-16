@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { stripVTControlCharacters } from 'node:util';
 
 // Import-time TTY/settings constants and module mocks require a fresh process.
 // The ordinary full-suite test spawns this same file once; the child retains
@@ -30,7 +31,7 @@ const keys = [
   'PI_CODING_AGENT_DIR', 'DSH_HOME', 'PATH', 'CLAUDE_MEM_SERVER_DATABASE_URL',
   'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_GEMINI_API_KEY', 'CLAUDE_MEM_GEMINI_API_KEYS',
-  'DO_NOT_TRACK',
+  'DO_NOT_TRACK', 'OPENCODE_CONFIG_DIR',
 ];
 const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 const priorTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
@@ -54,6 +55,8 @@ process.env.PATH = bin + (process.platform === 'win32' ? ';' : ':')
 process.env.CLAUDE_MEM_SERVER_DATABASE_URL = 'postgresql://owned-test.invalid/never-contacted';
 for (const key of keys.slice(7)) delete process.env[key];
 process.env.DO_NOT_TRACK = '1';
+const openCodeDir = join(fixture, 'opencode');
+process.env.OPENCODE_CONFIG_DIR = openCodeDir;
 const settingsPath = join(data, 'settings.json');
 const personalSettings = {
   CLAUDE_MEM_PROVIDER: 'openrouter',
@@ -165,6 +168,7 @@ const exit = spyOn(process, 'exit').mockImplementation((code?: string | number |
 const stderr = spyOn(console, 'error').mockImplementation((...values: unknown[]) => { lines.push(values.map(String).join(' ')); });
 const stdout = spyOn(console, 'log').mockImplementation((...values: unknown[]) => { lines.push(values.map(String).join(' ')); });
 const { SettingsDefaultsManager } = await import('../../src/shared/SettingsDefaultsManager.js');
+const { INITIAL_SETUP_STATE } = await import('../../src/shared/setup-state.js');
 const loadSettings = spyOn(SettingsDefaultsManager, 'loadFromFile');
 const { runInstallCommand } = await import('../../src/npx-cli/commands/install.js');
 let original: Buffer;
@@ -267,5 +271,53 @@ for (const provider of ['claude', 'openrouter']) {
     expect(JSON.parse(readFileSync(settingsPath, 'utf8')).env).toEqual(document.env);
   });
 }
+
+describe('non-TTY update with an OpenCode host', () => {
+  const oldBundle = '// previous OpenCode bundle\n';
+  const newBundle = '// updated OpenCode bundle\n';
+  const statePath = join(data, 'setup-state.json');
+  const pluginDir = join(openCodeDir, 'plugins');
+  const pluginPath = join(pluginDir, 'claude-mem.js');
+  const defaults = { agents: ['claude-code'], skills: [], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: false };
+
+  for (const { name, installed, agents, expectedAgents, expectedBundle } of [
+    { name: 'refreshes the installed OpenCode bundle when setup is waiting for a selection',
+      installed: true, agents: null, expectedAgents: 'claude-code, opencode', expectedBundle: newBundle },
+    { name: 'keeps the Claude Code fallback when only the OpenCode host is present',
+      installed: false, agents: null, expectedAgents: 'claude-code', expectedBundle: null },
+    { name: 'honors the recorded Claude Code selection when an OpenCode bundle is present',
+      installed: true, agents: ['claude-code'], expectedAgents: 'claude-code', expectedBundle: oldBundle },
+  ]) {
+    it(name, async () => {
+      allowInstall = true;
+      const marketplaceManifest = join(installPaths.marketplaceDirectory(), 'plugin', '.claude-plugin');
+      mkdirSync(marketplaceManifest, { recursive: true });
+      writeFileSync(join(marketplaceManifest, 'plugin.json'), JSON.stringify({ version: '0.0.0-old' }));
+      const bundleDir = join(packageRoot, 'dist', 'opencode-plugin');
+      mkdirSync(bundleDir, { recursive: true });
+      writeFileSync(join(bundleDir, 'index.js'), newBundle);
+      const state = JSON.stringify({ ...INITIAL_SETUP_STATE, install: {
+        status: agents ? 'ready' : 'waiting',
+        catalog: { agents: [], skills: [], defaults, reinstall: true },
+        selection: agents ? { ...defaults, agents } : null,
+        error: null,
+      } });
+      writeFileSync(statePath, state);
+      mkdirSync(pluginDir, { recursive: true });
+      if (installed) writeFileSync(pluginPath, oldBundle);
+
+      try {
+        await runInstallCommand({ update: true });
+        expect(existsSync(pluginPath) ? readFileSync(pluginPath, 'utf8') : null).toBe(expectedBundle);
+        const summary = stripVTControlCharacters(lines.join('\n'));
+        expect(summary.split('\n').find(line => line.startsWith('  Agents:'))).toBe(`  Agents:      ${expectedAgents}`);
+        expect(readFileSync(statePath, 'utf8')).toBe(state);
+      } finally {
+        rmSync(openCodeDir, { recursive: true, force: true });
+        rmSync(statePath, { force: true });
+      }
+    });
+  }
+});
 
 }

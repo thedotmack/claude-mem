@@ -92,7 +92,7 @@ describe('committed memory feed invalidation', () => {
     const db = new Database(':memory:');
     databases.push(db);
     new SessionStore(db);
-    const apply = new SyncApply(db, { deviceId: 'local-fixture', chromaSync: null });
+    const apply = new SyncApply(db, { deviceId: 'local-fixture' });
     const events: Array<{ event: Record<string, unknown>; inTransaction: boolean; count: number }> = [];
     bridgeFor(event => events.push({
       event, inTransaction: db.inTransaction,
@@ -112,7 +112,7 @@ describe('committed memory feed invalidation', () => {
     const db = new Database(':memory:');
     databases.push(db);
     new SessionStore(db);
-    const apply = new SyncApply(db, { deviceId: 'local-fixture', chromaSync: null });
+    const apply = new SyncApply(db, { deviceId: 'local-fixture' });
     const first = observationChange(1, '100');
     const payload = parseCanonicalOperation({ body: first.body, operation_sha256: first.operation_sha256 }).payload!;
     const events: Record<string, unknown>[] = [];

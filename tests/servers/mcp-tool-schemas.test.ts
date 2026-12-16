@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it, expect } from 'bun:test';
 import express from 'express';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { formatDeepSearch } from '../../src/shared/deep-search-format.js';
 import type { DeepSearchResult } from '../../src/services/sqlite/tool-use-search.js';
 import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
 import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.js';
+import { treeSitterCliUnavailableMessage } from '../../src/services/smart-file-read/tree-sitter-bin-path.js';
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
 
@@ -36,6 +37,7 @@ async function withServer(
     ]});
   });
   app.post('/api/tool-uses/batch', (_req, res) => res.json([]));
+  app.post('/api/observations/batch', (_req, res) => res.json([]));
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.post('/api/work-state/entries', (req, res) => {
     if (req.body?.fields?.task === 'drop') { res.destroy(); return; }
@@ -109,7 +111,7 @@ describe('MCP tool inputSchema declarations', () => {
   it.each([
     ['search', ['query', 'limit', 'project', 'orderBy']],
     ['timeline', ['anchor', 'query', 'depth_before', 'depth_after', 'project']],
-    ['get_observations', ['ids']],
+    ['get_observations', ['ids', 'project', 'projectId', 'orderBy', 'limit']],
     ['session_start_context', ['project', 'projects', 'platformSource', 'full', 'colors']],
     ['observation_add', ['content']],
     ['observation_record_event', ['eventType', 'platformSource']],
@@ -141,6 +143,61 @@ describe('MCP tool inputSchema declarations', () => {
     expect(description).toContain('one call per entry');
     expect(description).toContain('fields is an object of scalar values, not an array of tasks');
   });
+});
+
+// OpenHands Agent Canvas rejected an undeclared `project` on get_observations, which
+// left projectId, and the local worker does not apply projectId as a project
+// filter. The refusal covers all three recall tools.
+describe('worker recall project scope', () => {
+  const recallPaths = ['/api/search', '/api/timeline', '/api/observations/batch'];
+  const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content.map(block => block.text).join('\n');
+
+  it.each([
+    ['search', { query: 'restore', projectId: 'other-project' }],
+    ['timeline', { query: 'restore', projectId: 'other-project' }],
+    ['get_observations', { ids: [1], projectId: 'other-project' }],
+    ['search', { query: 'restore', project: '  ', projectId: 'other-project' }],
+    ['get_observations', { ids: [1], project: '', projectId: 'other-project' }],
+  ])('%s refuses projectId instead of reading every project', async (name, args) => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('project');
+      expect(requests.filter(request => recallPaths.includes(request.path))).toEqual([]);
+    });
+  }, 30_000);
+
+  it('get_observations advertises the worker filters to local clients', async () => {
+    await withServer('worker', async client => {
+      const tool = (await client.listTools()).tools.find(candidate => candidate.name === 'get_observations');
+      expect(tool?.inputSchema.properties).toMatchObject({
+        project: { type: 'string' },
+        orderBy: { type: 'string', enum: ['date_desc', 'date_asc'] },
+        limit: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+      });
+    });
+  }, 30_000);
+
+  it('get_observations sends the declared project to the worker', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name: 'get_observations', arguments: { ids: [1], project: 'memory-practice' } });
+      expect(result.isError).toBeFalsy();
+      const batch = requests.find(request => request.path === '/api/observations/batch');
+      expect(batch?.body.project).toBe('memory-practice');
+    });
+  }, 30_000);
+
+  it('get_observations keeps scoping by project when projectId comes with it', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'get_observations',
+        arguments: { ids: [1], project: 'memory-practice', projectId: 'server-project' },
+      });
+      expect(result.isError).toBeFalsy();
+      const batch = requests.find(request => request.path === '/api/observations/batch');
+      expect(batch?.body.project).toBe('memory-practice');
+    });
+  }, 30_000);
 });
 
 describe('work_state tools', () => {
@@ -356,4 +413,51 @@ describe('raw-tool deep search MCP contract', () => {
       expect(requests.filter(r => /search|tool-uses/.test(r.path))).toEqual([]);
     });
   }, 30_000);
+});
+
+describe('smart_search file paths', () => {
+  // smart_outline and smart_unfold resolve file_path from the workspace, so a
+  // path smart_search reports must open from there, with or without `path`.
+  // Each of the three lists smart_search prints names files on its own:
+  // widget-store.ts has a matching symbol, so it is listed under Matching
+  // Symbols and Folded File Views; widget-notes.ts matches by path only.
+  // Without a runnable tree-sitter CLI no symbols are extracted, so both files
+  // are path matches and only the Matching Files list can be checked. The
+  // first search compiles the TypeScript grammar into the fresh data dir.
+  it('reports paths that smart_outline opens in every list, when path narrows the search and when it does not', async () => {
+    const symbolsExtracted = treeSitterCliUnavailableMessage() === null;
+    await withServer('worker', async (client, _requests, cwd) => {
+      mkdirSync(join(cwd, 'pkg', 'inner'), { recursive: true });
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-store.ts'), 'export function widgetStore() { return 1; }\n');
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-notes.ts'), 'export const notes = 1;\n');
+      const store = join('pkg', 'inner', 'widget-store.ts');
+      const notes = join('pkg', 'inner', 'widget-notes.ts');
+      for (const path of ['pkg', './pkg/', join(cwd, 'pkg'), undefined]) {
+        const label = String(path);
+        const search = await client.callTool({ name: 'smart_search', arguments: { query: 'widget', ...(path ? { path } : {}) } });
+        const text = (search.content as Array<{ text: string }>)[0].text;
+        expect(text.includes('symbol extraction is unavailable'), label).toBe(!symbolsExtracted);
+        if (symbolsExtracted) {
+          expect(text, label).toContain(`function widgetStore (${store}:1)`);
+          expect(text, label).toContain(`📁 ${store} (`);
+        } else {
+          expect(text, label).toContain(`\n  ${store} (`);
+        }
+        expect(text, label).toContain(`\n  ${notes} (`);
+        // Not `\S*`: the symbol line wraps the path in `(`, which must not be
+        // taken as part of it.
+        const reportedStore = [...text.matchAll(/([^\s(]*widget-store\.ts)/g)].map(match => match[1]);
+        const reportedNotes = [...text.matchAll(/([^\s(]*widget-notes\.ts)/g)].map(match => match[1]);
+        expect(reportedStore.length, label).toBe(symbolsExtracted ? 2 : 1);
+        expect(reportedNotes.length, label).toBe(1);
+        for (const filePath of reportedStore) expect(filePath, label).toBe(store);
+        for (const filePath of reportedNotes) expect(filePath, label).toBe(notes);
+        for (const filePath of new Set([...reportedStore, ...reportedNotes])) {
+          const outline = await client.callTool({ name: 'smart_outline', arguments: { file_path: filePath } });
+          expect(outline.isError, `${label} ${filePath}`).not.toBe(true);
+          expect(JSON.stringify(outline.content), `${label} ${filePath}`).not.toContain('ENOENT');
+        }
+      }
+    });
+  }, 120_000);
 });

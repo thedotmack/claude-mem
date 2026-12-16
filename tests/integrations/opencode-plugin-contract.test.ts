@@ -1,10 +1,11 @@
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, spyOn } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ClaudeMemPlugin from "../../src/integrations/opencode-plugin/index";
 import { parseSearchResponse } from "../../src/integrations/opencode-plugin/contract";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../src/ui/memory-search-contract";
 import { normalizePlatformSource } from "../../src/shared/platform-source";
 import { isConnectionRefusedError } from "../../src/shared/connection-errors";
 import { ingestObservation, setIngestContext } from "../../src/services/worker/http/shared";
@@ -446,6 +447,26 @@ describe("OpenCode plugin event contract", () => {
     }
   });
 
+  it("allows native search to wait for the worker keyword fallback and reports a real timeout accurately", async () => {
+    const originalFetch = globalThis.fetch;
+    const timeout = spyOn(AbortSignal, "timeout");
+    globalThis.fetch = (async () => {
+      throw new DOMException("Test worker read timed out", "TimeoutError");
+    }) as typeof fetch;
+
+    try {
+      const plugin = await ClaudeMemPlugin.server(pluginCtx);
+      timeout.mockClear();
+      const result = await plugin.tool.claude_mem_search.execute({ query: "auth" });
+      expect(timeout).toHaveBeenCalledWith(MEMORY_SEARCH_CALLER_TIMEOUT_MS);
+      expect(result).toContain("Memory search did not complete");
+      expect(result).not.toContain("worker is not running");
+    } finally {
+      globalThis.fetch = originalFetch;
+      timeout.mockRestore();
+    }
+  });
+
   it("stamps every session-write POST and leaves GET and deletion unchanged", async () => {
     const requests: Array<{ method: string; url: string; body: Record<string, unknown> | null }> = [];
     const originalFetch = globalThis.fetch;
@@ -630,6 +651,47 @@ describe("OpenCode core observer model payload", () => {
       // Pre-existing init fields must be untouched by the new one.
       expect(initPost!.body.prompt).toBe("first prompt");
       expect(initPost!.body.contentSessionId).toBe("ses_v1_first");
+    } finally {
+      restore();
+    }
+  });
+
+  it("v1-first-prompt-provider: sends providerID beside the endpoint-ready modelID", async () => {
+    // The provider id selects a map entry in the session's endpoint opt-in. It
+    // travels beside the model, never concatenated into it, and the model stays
+    // the endpoint-ready modelID.
+    const { posts, restore } = stubInitCapture();
+    try {
+      const plugin = await ClaudeMemPlugin.server(pluginCtx);
+      await plugin["chat.message"](
+        { model: { providerID: "opencode-go", modelID: "endpoint-model" } },
+        {
+          message: { role: "user", sessionID: "ses_v1_provider" },
+          parts: [{ type: "text", text: "prompt" }],
+        },
+      );
+
+      const initPost = posts.find((p) => p.url.includes("/api/sessions/init"));
+      expect(initPost, "chat.message(user) must post session init").toBeTruthy();
+      expect(initPost!.body.observerProvider).toBe("opencode-go");
+      expect(initPost!.body.observerModel).toBe("endpoint-model");
+      expect(initPost!.body.observerModel).not.toContain("opencode-go/");
+    } finally {
+      restore();
+    }
+  });
+
+  it("carries the observer provider in the session-init payload and omits it when absent", async () => {
+    const { posts, restore } = stubInitCapture();
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({ directory: "/tmp/x" });
+      await core.captureUserPrompt("ses_with_provider", "prompts", "endpoint-model", "opencode-go");
+      await core.captureUserPrompt("ses_without_provider", "prompts");
+      const bySession = (id: string) => posts.find((p) => p.url.includes("/api/sessions/init") && p.body.contentSessionId === id);
+
+      expect(bySession("ses_with_provider")!.body.observerProvider).toBe("opencode-go");
+      expect(Object.prototype.hasOwnProperty.call(bySession("ses_without_provider")!.body, "observerProvider")).toBe(false);
     } finally {
       restore();
     }

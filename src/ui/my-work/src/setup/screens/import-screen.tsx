@@ -28,7 +28,7 @@ export function ImportScreen({ progress, back, stopping, onStop }: {
   return (
     <section aria-labelledby="import-title">
       <PageHeading id="import-title" title={t('Bringing your memory together.')} lead={t('All your projects. Ready to pick up again.')} />
-      <div className="panel import-panel">
+      <div className="panel is-memory import-panel">
         <div className="scan-meter">
           <progress max={100} value={percent} aria-label={t('Full history import progress')}>{percent}%</progress>
           <span className="scan-percent tabular" aria-hidden="true">{percent}%</span>
@@ -43,7 +43,7 @@ export function ImportScreen({ progress, back, stopping, onStop }: {
         <p className="setup-hint"><InfoIcon aria-hidden="true" />{t('Keep this page open. When the import finishes, you return to Finish Setup.')}</p>
       </div>
       <SetupActions back={back}>
-        {/* Outlined, as the mockup draws it: stopping is not the way forward, and the screen has no filled button. */}
+        {/* Outlined, as the mockup draws it: stopping is not the way forward, and the screen has no navy button. */}
         <SetupButton look="outline" busy={stopping} busyLabel={t('Stopping…')} onClick={onStop}>{t('Stop import')}</SetupButton>
       </SetupActions>
     </section>

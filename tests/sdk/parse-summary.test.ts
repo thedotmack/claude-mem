@@ -55,6 +55,18 @@ describe('parseAgentXml — summaries', () => {
     }
   });
 
+  it('unwraps complete label wrappers on every summary field (#3947 generalized)', () => {
+    const fields = ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes'] as const;
+    const body = fields.map(field => `<${field}>[**${field}**: Value ${field}]</${field}>`).join('');
+    const result = parseAgentXml(`<summary>${body}</summary>`);
+    expect(result.valid).toBe(true);
+    if (result.valid && result.summary) {
+      for (const field of fields) {
+        expect(result.summary[field]).toBe(`Value ${field}`);
+      }
+    }
+  });
+
   it('returns full summary when all fields are present', () => {
     const text = `<summary>
       <request>Fix login bug</request>

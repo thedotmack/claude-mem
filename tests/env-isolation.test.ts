@@ -856,6 +856,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     'npm_config_noproxy',
     'NODE_USE_ENV_PROXY',
     'node_use_env_proxy',
+    'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
   ] as const;
   const originalProxy = new Map<string, string | undefined>(
     PROXY_KEYS.map(key => [key, process.env[key]]),
@@ -910,6 +912,7 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
       npm_config_https_proxy: 'http://proxy.example:3128',
       NODE_USE_ENV_PROXY: '1',
       node_use_env_proxy: '1',
+      NODE_EXTRA_CA_CERTS: '/trusted/company-ca.pem',
     };
     writeSettings({ env });
 
@@ -957,12 +960,14 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
   it('does not override a proxy the worker already has, including an explicit empty value', () => {
     process.env.HTTPS_PROXY = 'http://from-worker:1';
     process.env.NO_PROXY = '';
+    process.env.NODE_EXTRA_CA_CERTS = '/worker/trusted-ca.pem';
     writeSettings({
       env: {
         HTTPS_PROXY: 'http://from-settings:2',
         HTTP_PROXY: 'http://from-settings:2',
         NO_PROXY: 'localhost',
         NODE_USE_ENV_PROXY: '1',
+        NODE_EXTRA_CA_CERTS: '/settings/trusted-ca.pem',
       },
     });
 
@@ -972,6 +977,7 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     expect(result.NO_PROXY).toBe('');
     expect(result.HTTP_PROXY).toBe('http://from-settings:2');
     expect(result.NODE_USE_ENV_PROXY).toBe('1');
+    expect(result.NODE_EXTRA_CA_CERTS).toBe('/worker/trusted-ca.pem');
   });
 
   it('copies proxy keys only: secrets, CLAUDE_CODE_*, blanks, and non-strings stay out', () => {
@@ -984,6 +990,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
         CLAUDE_CODE_EFFORT_LEVEL: 'max',
         CLAUDE_CODE_OAUTH_TOKEN: 'should-not-leak',
         PATH: '/from-settings',
+        NODE_TLS_REJECT_UNAUTHORIZED: '0',
+        NODE_EXTRA_CA_CERTS: '   ',
       },
     });
 
@@ -993,6 +1001,8 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     expect(result.HTTP_PROXY).toBeUndefined();
     expect(result.NO_PROXY).toBe('localhost');
     expect(result.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(result.NODE_EXTRA_CA_CERTS).toBeUndefined();
+    expect(result.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
     expect(result.CLAUDE_CODE_EFFORT_LEVEL).toBeUndefined();
     expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     expect(result.PATH).not.toBe('/from-settings');
@@ -1083,6 +1093,26 @@ describe('#6319: a stored login the observer cannot use is loud', () => {
     expect(env.ANTHROPIC_API_KEY).toBe('sk-ant-standin');
     expect(warnings.some(message => message.includes(UNREADABLE))).toBe(false);
     expect(unusableLogin).toBeNull();
+  });
+
+  it('#5250: an old login behind an unreadable keychain is noted, writes no /login marker, and is still left to the CLI', async () => {
+    const lostKeychain: oauthToken.OAuthTokenResult = {
+      kind: 'expired',
+      reason: 'macOS keychain lookup failed for service "Claude Code-credentials" (account=a): x; The Claude Code login in the credential store has expired',
+      keychainLookupFailed: true,
+    };
+    const marker = join(TEST_DATA_DIR, 'oauth-stale.marker');
+    fs.writeFileSync(marker, 'left over from an earlier expiry');
+    const alone = await spawnWith(lostKeychain);
+    expect(alone.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(alone.unusableLogin).toBe(lostKeychain.reason);
+    expect(alone.warnings.some(message => message.includes('/login'))).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    // The CLI may still renew the file's login, so a stand-in bills it, not the key.
+    fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-standin\n', { mode: 0o600 });
+    const standIn = await spawnWith(lostKeychain, 'subscription');
+    expect(standIn.env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
   it('an ended login is noted too, and keeps the .env key a subscription stand-in can use', async () => {

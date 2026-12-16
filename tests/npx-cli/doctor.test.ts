@@ -12,8 +12,9 @@ import {
   hookLauncherCheck,
   legacyAliasCheck,
   observerProviderCheck,
-  probeChromaDiagnostics,
   probeWorkerDependencies,
+  resolveDoctorOpenAICompatKeys,
+  resolveDoctorOpenRouterCheckState,
   treeSitterCliCheck,
   workerDependencyChecks,
   workerDoctorHealthChecks,
@@ -49,22 +50,13 @@ import {
   type AutoUpdateState,
 } from '../../src/services/auto-update/auto-update-state.js';
 
-// `npx claude-mem doctor` reads the worker's /api/admin/doctor `health.chroma`
 // block (#3362). These rows are optional: a missing, malformed or unreachable
 // payload must never produce a row or change the worker's own status.
 
 const WORKER_URL = 'http://127.0.0.1:37777';
-const OVERRIDES = ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'];
 
 let fetchSpy: ReturnType<typeof spyOn> | null = null;
 let requestedUrls: string[] = [];
-
-function workerReportingChroma(chroma: unknown, status = 200): void {
-  fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
-    requestedUrls.push(String(input));
-    return new Response(JSON.stringify({ health: { chroma } }), { status });
-  });
-}
 
 function workerReportingDependencies(dependencies: unknown, status = 200): void {
   fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
@@ -72,113 +64,6 @@ function workerReportingDependencies(dependencies: unknown, status = 200): void 
     return new Response(JSON.stringify({ health: { dependencies } }), { status });
   });
 }
-
-function chromaState(overrides: Record<string, unknown> = {}) {
-  return {
-    count: 1,
-    lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-    chromaMcpVersion: '0.2.6',
-    dependencyOverrides: OVERRIDES,
-    prewarm: { consecutiveFailures: 0, state: 'ok' },
-    ...overrides,
-  };
-}
-
-describe('npx doctor Chroma diagnostics', () => {
-  beforeEach(() => {
-    requestedUrls = [];
-    fetchSpy = spyOn(globalThis, 'fetch');
-  });
-
-  afterEach(() => {
-    fetchSpy?.mockRestore();
-    fetchSpy = null;
-  });
-
-  it('reports the last exit by signal with versions and overrides', async () => {
-    workerReportingChroma(chromaState());
-
-    const [row, ...rest] = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(requestedUrls).toEqual([`${WORKER_URL}/api/admin/doctor`]);
-    expect(rest).toEqual([]);
-    expect(row).toMatchObject({ name: 'Chroma child exits', status: 'warn', required: false });
-    expect(row.detail).toContain('1 unexpected exit(s) since the worker started, last by signal SIGSEGV');
-    expect(row.detail).toContain('2026-07-23T12:00:00.000Z');
-    expect(row.detail).toContain('chroma-mcp 0.2.6');
-    expect(row.detail).toContain('onnxruntime>=1.20, protobuf<7, chromadb==1.5.9');
-  });
-
-  it('reports a crash inside chroma-mcp as uvx\'s exit code', async () => {
-    // uvx is the direct child: a SIGSEGV in the Python engine arrives as uvx's
-    // exit code, with no signal on uvx itself.
-    workerReportingChroma(chromaState({
-      count: 3,
-      lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: 139, signal: null },
-    }));
-
-    const [row] = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(row.detail).toContain('3 unexpected exit(s) since the worker started, last by exit code 139');
-  });
-
-  it('warns when the prewarm breaker has paused or stopped spawning uvx', async () => {
-    workerReportingChroma(chromaState({ count: 0, lastExit: null, prewarm: { consecutiveFailures: 20, state: 'stopped' } }));
-    const stopped = await probeChromaDiagnostics(WORKER_URL);
-    expect(stopped).toHaveLength(1);
-    expect(stopped[0]).toMatchObject({ name: 'Chroma prewarm', status: 'warn', required: false });
-    expect(stopped[0].detail).toContain('stopped after 20 consecutive uvx failures');
-
-    workerReportingChroma(chromaState({ count: 0, lastExit: null, prewarm: { consecutiveFailures: 6, state: 'paused' } }));
-    const paused = await probeChromaDiagnostics(WORKER_URL);
-    expect(paused[0].detail).toContain('paused after 6 consecutive uvx failures');
-  });
-
-  it('warns when a corrupt collection was dropped and is being rebuilt (#3202)', async () => {
-    workerReportingChroma(chromaState({
-      count: 0,
-      lastExit: null,
-      collectionDrop: {
-        collection: 'cm__claude-mem',
-        droppedAt: '2026-09-30T10:00:00.000Z',
-        documentCount: 48213,
-        error: 'Failed to apply logs to the hnsw segment writer',
-      },
-    }));
-
-    const rows = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ name: 'Chroma collection', status: 'warn', required: false });
-    expect(rows[0].detail).toContain('cm__claude-mem had a corrupt HNSW segment and was dropped at 2026-09-30T10:00:00.000Z (48213 documents)');
-    expect(rows[0].detail).toContain('rebuilt from SQLite');
-  });
-
-  it('shows no rows for a healthy child, including from an older worker without prewarm state', async () => {
-    workerReportingChroma({ ...chromaState({ count: 0, lastExit: null }), prewarm: undefined });
-
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-
-  it('shows no rows when the worker is unreachable or the endpoint fails', async () => {
-    fetchSpy?.mockImplementation(async () => { throw new Error('connection refused'); });
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(chromaState(), 500);
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-
-  it('ignores a missing or malformed admin Chroma payload', async () => {
-    workerReportingChroma({ count: 'not-a-number' });
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(chromaState({ prewarm: { consecutiveFailures: 3, state: 'exploded' } }));
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(undefined);
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-});
 
 describe.skipIf(process.platform === 'win32')('npx doctor tree-sitter CLI row', () => {
   let root: string;
@@ -254,6 +139,20 @@ describe('npx doctor Bun runtime', () => {
     expect(bunRuntimeCheck('v1.4.1', 'darwin')).toMatchObject({ status: 'ok', detail: 'v1.4.1' });
     expect(bunRuntimeCheck('1.4.0', 'linux').status).toBe('ok');
     expect(bunRuntimeCheck(null, 'darwin').status).toBe('fail');
+  });
+
+  it('warns on Windows when the Bun is older than the one measured steady (#7121)', () => {
+    const result = bunRuntimeCheck('1.3.14', 'win32');
+    expect(result).toMatchObject({ status: 'warn', required: true });
+    expect(result.detail).toContain('can keep growing on Bun older than 1.4.5');
+    expect(result.detail).toContain('bun upgrade');
+    expect(result.detail).toContain('npx claude-mem restart');
+  });
+
+  it('accepts Bun 1.4.5 on Windows and keeps the memory warning off other platforms', () => {
+    expect(bunRuntimeCheck('v1.4.5', 'win32')).toMatchObject({ status: 'ok', detail: 'v1.4.5' });
+    expect(bunRuntimeCheck('1.3.14', 'linux').status).toBe('ok');
+    expect(bunRuntimeCheck(null, 'win32').status).toBe('fail');
   });
 });
 
@@ -479,6 +378,20 @@ describe('npx doctor Windows hook launcher', () => {
     expect(result.detail).toContain(launcherPath);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(probe).toHaveBeenCalledWith(launcherPath);
+  });
+
+  it('passes when the hooks use the Node launcher instead of a blocked exe', () => {
+    const probe = spyOn(launcher, 'probeLauncherVersion');
+    const result = hookLauncherCheck(
+      { homeDirectory, platform: 'win32', environmentVariables: { PATH: 'C:\\Windows' } },
+      runningCli,
+      undefined,
+      null,
+      () => 'node',
+    );
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain('Node launcher');
+    expect(probe).not.toHaveBeenCalled();
   });
 });
 
@@ -1049,12 +962,27 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
     {
       name: 'validates openrouter provider with and without API key: withKey',
       input: { provider: 'openrouter', hasOpenRouterKey: true }, status: 'ok',
-      fragments: ['API key configured'],
+      fragments: ['API key configured', 'endpoint: openrouter.ai'],
+    },
+    {
+      name: 'validates openrouter provider with cmem endpoint class',
+      input: { provider: 'openrouter', hasOpenRouterKey: true, openrouterEndpointClass: 'cmem' }, status: 'ok',
+      fragments: ['API key configured', 'endpoint: cmem.ai'],
+    },
+    {
+      name: 'validates openrouter provider with custom endpoint class',
+      input: { provider: 'openrouter', hasOpenRouterKey: true, openrouterEndpointClass: 'custom' }, status: 'ok',
+      fragments: ['API key configured', 'endpoint: custom'],
+    },
+    {
+      name: 'warns when openrouter key is withheld by cmem.ai key lock',
+      input: { provider: 'openrouter', hasOpenRouterKey: false, openrouterKeyWithheld: true, openrouterEndpointClass: 'custom' }, status: 'warn',
+      fragments: ['endpoint: custom', 'cmem.ai key lock', 'withheld'],
     },
     {
       name: 'validates openrouter provider with and without API key: withoutKey',
       input: { provider: 'openrouter', hasOpenRouterKey: false }, status: 'warn',
-      fragments: ['no API key configured'],
+      fragments: ['no API key configured', 'endpoint: openrouter.ai'],
     },
     {
       name: 'validates gemini provider with and without API key: withKey',
@@ -1106,6 +1034,19 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
            endpointUrl: 'https://integrate.api.nvidia.com/v1',
            model: 'nvidia/nemotron-3.5' } }, status: 'warn',
       fragments: ['required API key is missing'],
+    },
+    {
+      name: 'warns when openai-compatible cm_pro_ key is withheld by key lock',
+      input: { provider: 'openai-compatible',
+        openaiCompat:
+         { hasEndpoint: true,
+           hasModel: true,
+           hasKey: false,
+           keyWithheld: true,
+           requiresKey: true,
+           endpointUrl: 'https://api.openai.com/v1',
+           model: 'gpt-4o-mini' } }, status: 'warn',
+      fragments: ['cm_pro_', 'cannot be sent to a third-party openai-compatible endpoint'],
     },
     {
       name: 'validates openai-compatible provider configurations (#5359): validRemote',
@@ -1228,20 +1169,16 @@ describe('npx doctor probeWorkerDependencies (#5359)', () => {
     expect(rows[0].detail).not.toContain('Codex CLI is installed');
   });
 
-  it('surfaces codex_cli, uvx, and chroma degraded statuses', () => {
+  it('surfaces Codex and observer directory setup requirements', () => {
     const statuses = [
       { dependency: 'codex_cli', kind: 'setup_required', message: 'Codex CLI missing', remediation: 'codex login' },
-      { dependency: 'uvx', kind: 'vector_search_unavailable', message: 'uvx not on PATH', remediation: 'brew install uv' },
-      { dependency: 'chroma', kind: 'vector_search_unavailable', message: 'port in use', remediation: 'stop worker' },
       { dependency: 'observer_dir', kind: 'setup_required', message: 'directory not writable', remediation: 'chmod' },
     ];
 
     const rows = workerDependencyChecks(statuses);
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(2);
     expect(rows.map(r => r.name)).toEqual([
       'Codex CLI setup',
-      'uvx (vector search)',
-      'Chroma vector search',
       'Observer data directory',
     ]);
     expect(rows.every(r => r.status === 'warn' && !r.required)).toBe(true);
@@ -1295,7 +1232,7 @@ describe('npx doctor single /api/admin/doctor read', () => {
       requestedUrls.push(String(input));
       return new Response(JSON.stringify({
         health: {
-          chroma: chromaState(),
+          meaningSearch: { state: 'unavailable', indexed: 1, total: 2, reason: 'runtime unavailable' },
           dependencies: { degraded: true, statuses: [{ dependency: 'claude_cli', kind: 'missing', message: 'not found' }] },
         },
       }), { status: 200 });
@@ -1304,20 +1241,22 @@ describe('npx doctor single /api/admin/doctor read', () => {
     const checks = await workerDoctorHealthChecks(WORKER_URL, true, true);
 
     expect(requestedUrls).toEqual([`${WORKER_URL}/api/admin/doctor`]);
-    expect(checks.chroma.some(row => row.name === 'Chroma child exits')).toBe(true);
+    expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
+      detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
     expect(checks.dependencies.length).toBeGreaterThan(0);
   });
 
-  it('keeps the Chroma rows when the dependencies block is malformed', async () => {
+  it('keeps the search status when the dependencies block is malformed', async () => {
     fetchSpy?.mockImplementation(async () => new Response(JSON.stringify({
       health: {
-        chroma: chromaState(),
+        meaningSearch: { state: 'unavailable', indexed: 1, total: 2, reason: 'runtime unavailable' },
         dependencies: { degraded: true, statuses: [null] },
       },
     }), { status: 200 }));
 
     const checks = await workerDoctorHealthChecks(WORKER_URL, true, true);
-    expect(checks.chroma.some(row => row.name === 'Chroma child exits')).toBe(true);
+    expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
+      detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
     expect(checks.dependencies).toEqual([]);
 
     expect(await probeWorkerDependencies(WORKER_URL)).toEqual([]);
@@ -1357,6 +1296,18 @@ describe('databaseFileCheck', () => {
     expect(row.detail).toContain('2.0 KiB database');
     expect(row.detail).toContain('1.0 KiB WAL');
     expect(row.detail).toContain('SHM present');
+  });
+
+  it('reads a size that rounds up to a mebibyte as one, never as 1024.0 KiB', () => {
+    const db = join(root, 'claude-mem.db');
+    // The last half KiB under a mebibyte: the rounded figure reaches the next unit, so the smaller one
+    // cannot be the unit either — before this it printed "1024.0 KiB database" and then "1.0 MiB" one
+    // byte later. A database file this size is ordinary; the row is what the user reads.
+    writeFileSync(db, Buffer.alloc(1024 * 1024 - 1));
+
+    const row = databaseFileCheck(db, 10 * 1024 * 1024);
+    expect(row.detail).toContain('1.0 MiB database');
+    expect(row.detail).not.toContain('1024.0 KiB');
   });
 
   it('warns when the WAL is past the threshold', () => {
@@ -1543,5 +1494,96 @@ describe('npx doctor Host model row', () => {
     const row = await providerRow();
     expect(row).toContain('stops without sending');
     expect(row).toContain('CLAUDE_MEM_OPENAI_COMPAT_MODEL');
+  });
+});
+
+describe('resolveDoctorOpenRouterCheckState and resolveDoctorOpenAICompatKeys', () => {
+  const noCred = () => undefined;
+
+  it('withholds cm_pro_ key on custom endpoint', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_xxx',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_xxx',
+      },
+      {},
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'custom', hasKey: false, keyWithheld: true });
+  });
+
+  it('withholds personal sk-or- key on cmem.ai endpoint', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      {},
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'cmem', hasKey: false, keyWithheld: true });
+  });
+
+  it('ignores personal .env key when persisted cmem.ai tuple has blank key', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: '',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: '',
+      },
+      {},
+      (name) => (name === 'OPENROUTER_API_KEY' ? 'sk-or-personal' : undefined),
+    );
+    expect(state).toEqual({ endpointClass: 'cmem', hasKey: false, keyWithheld: false });
+  });
+
+  it('resolves custom endpoint from OPENROUTER_BASE_URL env when disk base URL is blank', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      { OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1' },
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'custom', hasKey: true, keyWithheld: false });
+  });
+
+  it('handles non-string CLAUDE_MEM_OPENROUTER_BASE_URL without throwing', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      { CLAUDE_MEM_OPENROUTER_BASE_URL: 42 as unknown as string },
+      { CLAUDE_MEM_OPENROUTER_BASE_URL: 42 as unknown as string },
+      {},
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'openrouter', hasKey: false, keyWithheld: false });
+  });
+
+  it('detects withheld cm_pro_ keys on third-party openai-compatible endpoints', () => {
+    expect(resolveDoctorOpenAICompatKeys('https://api.openai.com/v1', ['cm_pro_123'])).toEqual({
+      keys: [],
+      hasKey: false,
+      keyWithheld: true,
+    });
+    expect(resolveDoctorOpenAICompatKeys('https://api.openai.com/v1', ['sk-proj-123'])).toEqual({
+      keys: ['sk-proj-123'],
+      hasKey: true,
+      keyWithheld: false,
+    });
   });
 });

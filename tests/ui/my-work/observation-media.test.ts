@@ -252,3 +252,23 @@ describe('server-rendered gallery', () => {
     expect(gallery.requestImages({ granular: [{ kind: 'work', text: 'a', at: '1' }] })).toBeUndefined();
   });
 });
+
+describe('formatBytes', () => {
+  it('never reads 1024 KiB: a size that rounds up to a mebibyte is shown as one', () => {
+    // The unit was chosen from the raw byte count and only then rounded, so the last half KiB under a
+    // mebibyte printed "1024 KiB" while the next single byte printed "1.0 MiB".
+    expect(gallery.formatBytes(1024 * 1024 - 1)).toBe('1.0 MiB');
+    expect(gallery.formatBytes(1024 * 1024 - 512)).toBe('1.0 MiB');
+    expect(gallery.formatBytes(1024 * 1024)).toBe('1.0 MiB');
+    // One rib below the rounding threshold keeps the smaller unit.
+    expect(gallery.formatBytes(1024 * 1024 - 1024)).toBe('1023 KiB');
+  });
+
+  it('leaves every reading that was already right alone', () => {
+    expect(gallery.formatBytes(0)).toBe('0 B');
+    expect(gallery.formatBytes(1023)).toBe('1023 B');
+    expect(gallery.formatBytes(1024)).toBe('1 KiB');
+    expect(gallery.formatBytes(200 * 1024)).toBe('200 KiB');
+    expect(gallery.formatBytes(2.5 * 1024 * 1024)).toBe('2.5 MiB');
+  });
+});

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, setSystemTime } from 'bun:test';
 import { setLocale } from '../src/ui/i18n/core';
 import { clockTime, displayTime, todayWords } from '../src/ui/my-work/src/lib/display-time';
+import { joinNames } from '../src/ui/my-work/src/setup/format';
+import { formatDayLabel } from '../src/ui/viewer/utils/formatters';
 
 /**
  * The instant this process's clock reads while displayTime words a fixed instant (it takes no `now`; it reads
@@ -87,6 +89,14 @@ describe('displayTime', () => {
     expect(displayTime(date.toISOString())).toBe('3 нояб., 15:45');
     expect(displayTime(date.toISOString())).toBe(clockTime(date.toISOString())!.short);
   });
+
+  it('words relative days and times in Japanese', () => {
+    setLocale('ja');
+    expect(displayTime('Today 3:05 pm')).toBe('今日 15:05');
+    expect(displayTime('Yesterday 9:05am')).toBe('昨日 09:05');
+    expect(displayTime('12:00 am')).toBe('00:00');
+    expect(displayTime('Nov 3, 3:05 pm')).toBe('11月3日 15:05');
+  });
 });
 
 // G9 and plan rule 9: a recorded instant reads in the person's own clock, short, with the full stamp for its tooltip.
@@ -125,6 +135,16 @@ describe('clockTime', () => {
     setLocale('ko');
     expect(clockTime(iso, evening.getTime())?.short).toBe(new Intl.DateTimeFormat('ko', { hour: 'numeric', minute: '2-digit', hour12: true }).format(evening));
     expect(clockTime(iso, evening.getTime())?.short.startsWith('오후')).toBe(true);
+  });
+
+  it('reads recorded instants with a Japanese day label and a 24-hour clock', () => {
+    setLocale('ja');
+    const date = new Date(2026, 11, 6, 15, 5);
+    const tomorrow = new Date(2026, 11, 7, 9, 0);
+    expect(clockTime(date.toISOString(), date.getTime())?.short).toBe('15:05');
+    expect(clockTime(date.toISOString(), tomorrow.getTime())?.short).toBe('12月6日 15:05');
+    expect(formatDayLabel(date.getTime(), date.getTime())).toBe('今日 · 12月6日');
+    expect(formatDayLabel(date.getTime(), tomorrow.getTime())).toBe('昨日 · 12月6日');
   });
 
   it('adds the year to a day that is not this year’s, so last year’s time never reads as this year’s', () => {
@@ -182,4 +202,15 @@ describe('todayWords', () => {
     expect(french.short).not.toContain('Sat');
     expect(french.iso).toBe('2026-11-28');
   });
+
+  it('puts the Japanese weekday in full-width parentheses', () => {
+    setLocale('ja');
+    expect(todayWords(lateSaturday)).toEqual({ short: '11月28日（土）', iso: '2026-11-28' });
+  });
+});
+
+it('joins Japanese agent names with ideographic commas', () => {
+  expect(joinNames(['Claude Code', 'Codex', 'Gemini CLI'], 'ja')).toBe('Claude Code、Codex、Gemini CLI');
+  expect(joinNames(['Claude Code'], 'ja')).toBe('Claude Code');
+  expect(joinNames([], 'ja')).toBe('');
 });

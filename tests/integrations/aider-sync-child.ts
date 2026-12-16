@@ -35,12 +35,8 @@ async function main(): Promise<number> {
   const db = new Database(path.join(dataDir, 'claude-mem.db'));
   const store = new SessionStore(db);
 
-  // A real observer-generated observation: a completed-shape session row with
-  // a type + concept the code-mode SessionStart compiler accepts. This stands
-  // in for what the observer writes after a real agent session; a manual
-  // POST /api/memory/save note alone never reaches /api/context/inject (no
-  // concepts), so it is saved over HTTP below only to prove the explicit-save
-  // path and search — never as the inject seed.
+  // A concept-tagged session observation should appear alongside the
+  // conceptless explicit note saved over HTTP below.
   const sessionDbId = store.createSDKSession('aider-sync-content-1', project, 'What did we decide about local persistence?');
   const memorySessionId = store.ensureMemorySessionIdRegistered(sessionDbId, 'aider-sync-session-1');
   const seeded = store.storeObservation(memorySessionId, project, {
@@ -60,7 +56,7 @@ async function main(): Promise<number> {
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', version: '15.18.3' }));
   app.get('/api/readiness', (_req, res) => res.json({ status: 'ok' }));
   new SearchRoutes(manager).setupRoutes(app);
-  const databaseManager = { getSessionStore: () => store, getChromaSync: () => null, getCloudSync: () => null } as unknown as DatabaseManager;
+  const databaseManager = { getSessionStore: () => store, getCloudSync: () => null } as unknown as DatabaseManager;
   new MemoryRoutes(databaseManager, project).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -71,8 +67,8 @@ async function main(): Promise<number> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      text: 'Manual note: the project uses SQLite for local persistence.',
-      title: 'Manual persistence note (Aider verification)',
+      text: 'Manual note: the project uses SQLite for local persistence. <private>hidden body</private>',
+      title: 'Manual persistence note <private>hidden title</private>',
       project,
     }),
   });

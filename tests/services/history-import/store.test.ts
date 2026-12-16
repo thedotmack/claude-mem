@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { HistoryReplayStore } from '../../../src/services/history-import/store.js';
+import { VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 
 // Storage invariants use abstract row inputs. They do not evaluate transcripts or inference quality.
 describe('historical observation storage', () => {
@@ -53,5 +57,55 @@ describe('historical observation storage', () => {
     expect(sessions.db.query('SELECT count(*) AS n FROM observations').get()).toEqual({ n: 0 });
     sessions.db.run('DROP TRIGGER fail_receipt');
     expect(replay.commit(source(1000), [result], 'local-model').ids).toHaveLength(1);
+  });
+
+  it('notifies locally only after the history receipt commits', () => {
+    const seen: number[] = [];
+    const local = new SessionStore(':memory:', {
+      onSearchDocumentSaved: (_kind, id) => {
+        expect(local.db.inTransaction).toBe(false);
+        expect(local.db.query('SELECT source_key FROM history_replay_receipts').get()).toEqual({ source_key: '1000' });
+        seen.push(id);
+      },
+    });
+    try {
+      const history = new HistoryReplayStore(local);
+      const first = history.commit(source(1000), [result], 'local-model');
+      history.commit(source(1000), [result], 'local-model');
+      expect(seen).toEqual(first.ids);
+    } finally {
+      local.close();
+    }
+  });
+
+  it('detects an external history commit after startup indexing on the next index access', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'history-search-'));
+    const path = join(dir, 'test.db');
+    const reader = new SessionStore(path);
+    const indexer = new VectorIndexer(reader.db, {
+      async embedDocuments(texts) { return texts.map(() => [Float32Array.of(1)]); },
+    }, 'multilingual-e5-small', { debounceMs: 0 });
+    try {
+      indexer.start();
+      expect(indexer.progress().total).toBe(0);
+      await Bun.sleep(10);
+      const child = Bun.spawnSync([process.execPath, '-e', `
+        import { SessionStore } from './src/services/sqlite/SessionStore.ts';
+        import { HistoryReplayStore } from './src/services/history-import/store.ts';
+        const [path, unit, observation] = process.argv.slice(1);
+        const sessions = new SessionStore(path);
+        try { new HistoryReplayStore(sessions).commit(JSON.parse(unit), [JSON.parse(observation)], 'local-model'); }
+        finally { sessions.close(); }
+      `, path, JSON.stringify(source(1000)), JSON.stringify(result)]);
+      expect(child.exitCode).toBe(0);
+      expect(indexer.progress()).toMatchObject({ indexed: 0, total: 1 });
+      const deadline = performance.now() + 1_000;
+      while (indexer.progress().indexed === 0 && performance.now() < deadline) await Bun.sleep(2);
+      expect(indexer.progress()).toMatchObject({ indexed: 1, total: 1 });
+    } finally {
+      await indexer.stop();
+      reader.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

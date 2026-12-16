@@ -209,6 +209,27 @@ describe('gate', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it.each([
+    ['action', { action: 'seen', cardId: 'card', expectedReviewId: null }],
+    ['import', { cards: [{ key: 'original' }] }],
+  ] as const)('forwards an owner’s Review Stack %s with its retry key', async (operation, input) => {
+    seen = [];
+    const path = `/api/work-view/review-stack/${operation}`;
+    const key = crypto.randomUUID();
+    const body = JSON.stringify(input);
+    const post = (cookie: string, origin: string) => gate()(new Request(PUBLIC_ORIGIN + path, {
+      method: 'POST', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body,
+    }));
+    expect((await post(sessionCookie('another-owner'), PUBLIC_ORIGIN)).status).toBe(401);
+    expect((await post(sessionCookie(), 'https://other.example')).status).toBe(403);
+    expect(seen).toHaveLength(0);
+    expect((await post(sessionCookie(), PUBLIC_ORIGIN)).status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ path, method: 'POST', body, headers: {
+      origin: `http://127.0.0.1:${upstream.port}`, 'idempotency-key': key,
+    } });
+  });
+
   it('streams the live feed through', async () => {
     const response = await gate()(new Request(`${PUBLIC_ORIGIN}/api/work-view/events`, { headers: { Cookie: sessionCookie() } }));
     expect(response.headers.get('Content-Type')).toBe('text/event-stream');

@@ -9,9 +9,14 @@ export function workerBinaryBuildOptions({ root = process.cwd(), outfile, target
     throw new Error(`Standalone deep search requires Bun ${MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN}+ to execute its child program; rebuild with a compatible Bun. This check does not change the source/runtime engine requirement.`);
   }
   return {
-    entrypoints: [path.join(root, 'src/services/worker-service.ts'), path.join(root, 'src/services/context/context-read-worker.ts'), path.join(root, 'src/services/work-view/work-view-read-worker.ts')],
+    entrypoints: [
+      'src/services/worker-service.ts',
+      'src/services/context/context-read-worker.ts',
+      'src/services/work-view/work-view-read-worker.ts',
+      'src/services/vector/embedding-host.ts',
+    ].map(entry => path.join(root, entry)),
     target: 'bun', naming: '[name].js', minify: true,
-    external: ['@opentelemetry/api', 'sharp'],
+    external: ['@opentelemetry/api', 'sharp', '@huggingface/transformers', 'onnxruntime-node'],
     define: { '__CMEM_MEDIA_STANDALONE__': 'true' },
     compile: { outfile, autoloadPackageJson: true, ...(target ? { target } : {}) },
     plugins: [{ name: 'single-zod-entry', setup(builder) {

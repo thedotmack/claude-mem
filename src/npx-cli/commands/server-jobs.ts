@@ -96,11 +96,16 @@ function parseArgs(argv: string[]): ParsedArgs {
     },
     allowPositionals: true,
   });
-  const limit = Number.parseInt(values.limit ?? '', 10);
+  // Like `prune --keep`: `--limit 5x` used to list 5, and `--limit abc` or `0` the default 20.
+  if (values.limit !== undefined && (!/^\d+$/.test(values.limit) || Number(values.limit) < 1)) {
+    console.error(styleText('red', `Invalid --limit value: ${values.limit}. Use a whole positive integer.`));
+    printJobsUsage();
+    process.exit(1);
+  }
   return {
     team: values.team ?? null,
     project: values.project ?? null,
-    limit: Number.isInteger(limit) && limit > 0 ? limit : FAILED_DEFAULT_LIMIT,
+    limit: values.limit === undefined ? FAILED_DEFAULT_LIMIT : Number(values.limit),
     positional: positionals,
   };
 }

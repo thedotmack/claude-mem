@@ -110,7 +110,7 @@ describe('native memory replay lookup', () => {
 
   it('finds a note saved under the lookup-only alternative fingerprint, in the same project and platform only, and never saves it twice', () => {
     const store = new SessionStore(':memory:');
-    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
     const count = () => (store.db.query('SELECT count(*) AS n FROM observations').get() as { n: number }).n;
     // What `claude-mem import` sends for a Supermemory document: its stable fingerprint, and the
     // whole-row one 15.19.0 saved for it, for the lookup only.

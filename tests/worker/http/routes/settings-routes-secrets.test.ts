@@ -97,7 +97,6 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
       ...Object.fromEntries(SECRET_ENV_KEYS.map(key => [key, `${key}-secret-1234`])),
       CLAUDE_MEM_GEMINI_API_KEY: 'gemini-secret-1234',
       CLAUDE_MEM_OPENROUTER_API_KEY: 'or-secret-5678',
-      CLAUDE_MEM_CHROMA_API_KEY: 'chroma-secret-abcd',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token-wxyz',
       CLAUDE_MEM_WORKER_INGEST_TOKEN: 'spool-ingest-token-1234',
       CLAUDE_MEM_PRO_MEMORY_KEY: 'pro-memory-key-aaaa',
@@ -112,6 +111,7 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
       ...secrets,
       // Observation TV was removed: its leftover token is no longer a setting, so GET never returns it.
       CLAUDE_MEM_TV_TOKEN: 'tv-token-9999',
+      CLAUDE_MEM_CHROMA_API_KEY: 'retired-chroma-secret',
       CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS: 'false',
       CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS: 'true',
     }));
@@ -126,6 +126,7 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
       expect(body[key]).not.toBe(value);
     }
     expect(body.CLAUDE_MEM_TV_TOKEN).toBeUndefined();
+    expect(body.CLAUDE_MEM_CHROMA_API_KEY).toBeUndefined();
     expect(body.CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS).toBe('false');
     expect(body.CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS).toBe('true');
 
@@ -153,8 +154,9 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
 
   it('keeps the ingest token file/env-only when an unauthenticated settings write supplies another value', () => {
     writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_WORKER_INGEST_TOKEN: 'original-ingest-token' }));
-    const { res } = createMockRes();
+    const { res, jsonSpy } = createMockRes();
     handlers.post({ body: { CLAUDE_MEM_WORKER_INGEST_TOKEN: 'replacement-token' }, path: '/api/settings', params: {}, query: {} } as Request, res as Response);
+    expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_WORKER_INGEST_TOKEN).toBe('original-ingest-token');
   });
 
@@ -162,8 +164,9 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
   // HTTP would let any localhost page point the token at itself.
   it('keeps CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST file-only', () => {
     writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_LOCAL_API_TOKEN: 'owner-token' }));
-    const { res } = createMockRes();
+    const { res, jsonSpy } = createMockRes();
     handlers.post({ body: { CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: 'attacker.example.com' }, path: '/api/settings', params: {}, query: {} } as Request, res as Response);
+    expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST).toBeUndefined();
   });
 

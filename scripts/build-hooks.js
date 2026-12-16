@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import vm from 'node:vm';
 import { isDeepStrictEqual } from 'node:util';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'url';
 import { allowScriptsMap } from './postinstall-allowlist.js';
 import { refusedEventsHooked } from './code-mode-refused-events.js';
@@ -45,6 +46,25 @@ const POSTHOG_OPTIONAL_IMPORTS = ['@opentelemetry/api'];
 // bundle. Bun and Node symbolicate stack traces against the adjacent .map, so a
 // worker crash names the real symbol instead of a two-letter minified id.
 const SOURCEMAP_OPTS = { sourcemap: true, sourcesContent: false };
+
+// Bundles that inline Zod must keep its MIT copyright and permission notice
+// with the distributed copy (#7133). The notice is read from the resolved
+// zod package so the version and text stay in sync; a missing LICENSE fails
+// the build instead of shipping without it.
+function buildZodLicenseBanner() {
+  const require = createRequire(import.meta.url);
+  const zodPkgPath = require.resolve('zod/package.json');
+  const zodManifest = JSON.parse(fs.readFileSync(zodPkgPath, 'utf-8'));
+  const zodLicense = fs.readFileSync(path.join(path.dirname(zodPkgPath), 'LICENSE'), 'utf-8').trim();
+  return [
+    '/*!',
+    ` * This file bundles code from Zod v${zodManifest.version} (https://zod.dev),`,
+    ' * distributed under the MIT License below:',
+    ' *',
+    ...zodLicense.split('\n').map((line) => (line.length > 0 ? ` * ${line}` : ' *')),
+    ' */',
+  ].join('\n');
+}
 
 // A bundle must parse and must not carry an absolute build path. esbuild emits a
 // closed, self-consistent module graph and we now ship it verbatim, so either
@@ -113,6 +133,54 @@ const WORK_VIEW_READ_WORKER = {
   name: 'work-view-read-worker',
   source: 'src/services/work-view/work-view-read-worker.ts'
 };
+
+const EMBEDDING_HOST = {
+  name: 'embedding-host',
+  source: 'src/services/vector/embedding-host.ts'
+};
+
+const VECTOR_RUNTIME_EXTERNALS = ['@huggingface/transformers', 'onnxruntime-node'];
+
+// Keep these large dependencies in a sibling bundle so cached plugins can
+// load the worker before the host has installed plugin/node_modules, while
+// shrinking worker-service.cjs rebuild diffs.
+const WORKER_DEPENDENCIES = [
+  '@anthropic-ai/claude-agent-sdk',
+  '@modelcontextprotocol/sdk/client/index.js',
+  '@modelcontextprotocol/sdk/client/stdio.js',
+  'express',
+  'posthog-node',
+  'zod',
+];
+
+function workerDependenciesPlugin() {
+  return {
+    name: 'worker-dependencies',
+    setup(builder) {
+      builder.onResolve({ filter: /^[^./]/ }, ({ path: name }) => (
+        WORKER_DEPENDENCIES.includes(name) ? { path: name, namespace: 'worker-dependencies' } : undefined
+      ));
+      builder.onResolve({ filter: /^\.\/worker-dependencies\.cjs$/, namespace: 'worker-dependencies' }, ({ path }) => ({
+        path,
+        external: true,
+      }));
+      builder.onLoad({ filter: /.*/, namespace: 'worker-dependencies' }, ({ path: name }) => ({
+        contents: `module.exports = require("./worker-dependencies.cjs")[${JSON.stringify(name)}];`,
+      }));
+    },
+  };
+}
+
+function workerDependenciesEntry() {
+  const imports = WORKER_DEPENDENCIES.map((name, i) => {
+    // Express exports its callable function as module.exports. Keep that
+    // shape when the worker imports its default export or Router.
+    const binding = name === 'express' ? `dep${i}` : `* as dep${i}`;
+    return `import ${binding} from ${JSON.stringify(name)};`;
+  });
+  const entries = WORKER_DEPENDENCIES.map((name, i) => `${JSON.stringify(name)}: dep${i}`);
+  return `${imports.join('\n')}\nmodule.exports = { ${entries.join(', ')} };`;
+}
 
 const TRANSCRIPT_WATCHER = {
   name: 'transcript-watcher',
@@ -184,11 +252,13 @@ const SESSION_INIT_HOOK_TIMEOUT_SECONDS = 15;
 // failure systemMessage reaches the user, so this bounds session start in the
 // worst case: the installed launcher's --version probe (10 s), the Bun lookup
 // (`bun --version`, normally well under 1 s), `bun build --compile` (120 s),
-// the compiled launcher's --version probe (10 s) and the Windows PowerShell
-// user-PATH write (30 s) back to back = 170 s plus node startup
-// (src/launcher/install-launcher.ts). When the launcher is current it is one
-// --version spawn and returns in milliseconds.
-const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 180;
+// the compiled launcher's --version probe (10 s), the Windows PowerShell
+// user-PATH write (30 s) and the Setup dependency installer's 120 s
+// `bun install` when an update left the version folder without node_modules
+// (src/launcher/ensure-launcher.ts selfHealPluginDependencies) back to back =
+// 290 s plus node startup. When the launcher is current and the dependencies
+// are present it is one --version spawn and returns in milliseconds.
+const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 300;
 
 // The only shell-form entry allowed in plugin/hooks/hooks.json. Setup fires
 // only on `claude --init` / `--maintenance` (SPIKE item 8), never at runtime.
@@ -296,6 +366,15 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         'Stop.0.0': codexHookPair(['hook', 'codex', 'summarize']),
         'PostCompact.0.0': codexHookPair(['hook', 'codex', 'post-compact']),
         'SubagentStart.0.0': codexHookPair(['hook', 'codex', 'subagent-context']),
+        // SubagentStop and SessionEnd only spool session metadata (no server
+        // attempt, no model call), so they need just the cold start measured
+        // above (~0.46 s) plus the spool write. SubagentStop keeps the same
+        // 5 s as PostToolUse because it runs mid-session, where a slow first
+        // start would otherwise lose the event. SessionEnd gets 1 s so closing
+        // Codex is never held up; a missed end is metadata only. Windows cold
+        // start was not measured.
+        'SubagentStop.0.0': codexHookPair(['hook', 'codex', 'subagent-stop'], { timeout: 5 }),
+        'SessionEnd.0.0': codexHookPair(['hook', 'codex', 'session-end'], { timeout: 1 }),
       },
     },
     'plugin/.mcp.json': {
@@ -305,7 +384,6 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         // no trailingCommand is needed (it is ignored for this host).
         host: 'mcp', requireFile: 'mcp-server.cjs',
         notFoundMessage: 'claude-mem: mcp server not found',
-        mcpExtraCandidates: ['$PWD/plugin', '$PWD'],
         mcpExtraCacheRoots: [
           '$HOME/.codex/plugins/cache/claude-mem-local/claude-mem',
           '$HOME/.codex/plugins/cache/thedotmack/claude-mem',
@@ -581,24 +659,12 @@ async function buildHooks() {
         'tree-sitter-delphi': '0.1.0',
         'shell-quote': '1.11.0',
       },
-      // The server's embedder, about 300 MB, which only server mode runs. The
-      // plugin install omits optional dependencies (installPluginDependencies),
-      // and `npx claude-mem server start` installs them before it starts a
-      // server; the Docker image's npm install includes them. LocalEmbedder
-      // reaches these through a request-time
-      // `await import('@huggingface/transformers')`, and they are kept EXTERNAL
-      // from the bundles below — so a server needs them in the plugin's own
-      // runtime closure or the lazy path dies with "Cannot find module
-      // 'onnxruntime-node'".
-      // sharp is declared above as a direct dependency (the media decoder);
-      // @huggingface/transformers depends on it too and shares the hoisted copy
-      // in plugin/node_modules when their ranges overlap. sharp 0.35
-      // ships no install/preinstall/postinstall script, so it passes
-      // scripts/check-postinstall-allowlist.js. It is still marked external in
-      // the bundles below so it resolves at runtime, never at build time.
-      optionalDependencies: {
-        '@huggingface/transformers': '^4.2.0',
-      },
+      // Keep the ~300 MB server embedder in its own dependency workspace.
+      // Plugin installs filter to this root instead of globally omitting
+      // optional dependencies, which sharp needs for its native decoder.
+      // Server starts and Docker installs include the workspace; bunfig.toml
+      // retains the hoisted module paths used by the external bundle imports.
+      workspaces: ['server-runtime'],
       overrides: {
         'tree-sitter': '^0.25.0',
         // MUST live here, not only in the root package.json. npm/bun apply
@@ -610,8 +676,7 @@ async function buildHooks() {
         // ships no macOS x86_64 binary from 1.24 on (v1.24.1 release notes), so
         // every Intel Mac would lose search by meaning, as in #3199. 1.23.2 is
         // the last release with all six targets, {linux,darwin,win32} x
-        // {x64,arm64}, and the version uv resolves Chroma's `onnxruntime>=1.20`
-        // to on an Intel Mac. Its vectors are bit-identical to 1.21.0's.
+        // {x64,arm64}. Its vectors are bit-identical to 1.21.0's.
         'onnxruntime-node': onnxruntimeNode,
         // A workaround, not a real package: transformers lists onnxruntime-web
         // (a 141 MB nightly) as a hard dependency, but its Node build runs on
@@ -634,11 +699,15 @@ async function buildHooks() {
       allowScripts: allowScriptsMap(),
       engines: {
         node: '>=20.12.0',
-        bun: '>=1.1.31'
+        bun: packageJson.engines.bun
       }
     };
     fs.writeFileSync('plugin/package.json', JSON.stringify(pluginPackageJson, null, 2) + '\n');
     console.log('✓ plugin/package.json generated');
+    const serverRuntimePath = 'plugin/server-runtime/package.json';
+    const serverRuntimeManifest = JSON.parse(fs.readFileSync(serverRuntimePath, 'utf8'));
+    serverRuntimeManifest.version = version;
+    fs.writeFileSync(serverRuntimePath, JSON.stringify(serverRuntimeManifest, null, 2) + '\n');
 
     console.log('\n📋 Building React viewer...');
     const { spawn } = await import('child_process');
@@ -654,34 +723,57 @@ async function buildHooks() {
     });
 
     console.log(`\n🔧 Building worker service...`);
+    const workerLocationOptions = {
+      define: { ...DIRNAME_DEFINE, 'import.meta.url': '__IMPORT_META_URL__' },
+      banner: {
+        js: [
+          ...DIRNAME_BANNER,
+          'var __IMPORT_META_URL__ = require("node:url").pathToFileURL(__CM_FILENAME__).href;',
+        ].join('\n'),
+      },
+    };
+    await build({
+      stdin: { contents: workerDependenciesEntry(), resolveDir: process.cwd(), sourcefile: 'worker-dependencies.js' },
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: `${hooksDir}/worker-dependencies.cjs`,
+      // `zod/v4` (imported by @modelcontextprotocol/sdk) is a pure `export *`
+      // re-export of Zod's code. When Zod is wrapped in lazy initializers,
+      // esbuild emits no initializer call through that re-export, so the SDK's
+      // top-level `z.custom()` ran before Zod's classes existed and the worker
+      // crashed on load. One Zod entry point gets initialized correctly, and the
+      // SDK shares it with the worker's schemas. The self-contained bundle test
+      // (tests/infrastructure/worker-bundle-self-contained.test.ts) guards this.
+      alias: { 'zod/v4': 'zod' },
+      external: POSTHOG_OPTIONAL_IMPORTS,
+      minify: true,
+      ...SOURCEMAP_OPTS,
+      ...workerLocationOptions,
+    });
+    assertBundleIntegrity(`${hooksDir}/worker-dependencies.cjs`);
+
     await build({
       entryPoints: [WORKER_SERVICE.source],
-      plugins: [deepSearchBuildPlugin()],
+      plugins: [deepSearchBuildPlugin(), workerDependenciesPlugin()],
       bundle: true,
       platform: 'node',
       target: 'node18',
       format: 'cjs',
       outfile: `${hooksDir}/${WORKER_SERVICE.name}.cjs`,
-      // Zod is inlined, and the worker's dynamic imports make esbuild wrap it in
-      // lazy initializers. `zod/v4` (imported by @modelcontextprotocol/sdk) is a
-      // pure `export *` re-export of that wrapped code, and esbuild emits no
-      // initializer call through it, so the SDK's top-level `z.custom()` ran
-      // before Zod's classes existed and the worker crashed on load. One Zod
-      // entry point gets initialized correctly. The self-contained bundle test
-      // (tests/infrastructure/worker-bundle-self-contained.test.ts) guards this.
+      // Same alias as worker-dependencies.cjs above, so a `zod/v4` import here
+      // resolves to the shared copy too.
       alias: { 'zod/v4': 'zod' },
       minify: true,
       ...SOURCEMAP_OPTS,
-      logLevel: 'error', // Suppress warnings (import.meta warning is benign)
+      logLevel: 'error',
       external: [
         'sharp',
         'bun:sqlite',
         // bun:ffi backs Windows listen-socket HANDLE_FLAG_INHERIT clearing (#3300).
         'bun:ffi',
-        'cohere-ai',
-        'ollama',
-        '@chroma-core/default-embed',
-        'onnxruntime-node',
+        ...VECTOR_RUNTIME_EXTERNALS,
         // better-auth (~3.7MB) is only reachable through BetterAuthRoutes' request-time
         // dynamic import('better-auth/node') / import('./auth.js'). esbuild otherwise
         // inlines that dynamic-import target into the worker bundle, dragging in the full
@@ -697,21 +789,10 @@ async function buildHooks() {
         '@better-auth/api-key',
         ...POSTHOG_OPTIONAL_IMPORTS,
       ],
-      define: {
-        '__DEFAULT_PACKAGE_VERSION__': `"${version}"`,
-        ...DIRNAME_DEFINE,
-        // Polyfill import.meta.url for ESM deps bundled into CJS output.
-        // @anthropic-ai/claude-agent-sdk's *.mjs files use createRequire(import.meta.url)
-        // and `new URL(rel, import.meta.url)`. We map import.meta.url to a file:// URL
-        // (not the raw __filename path) so URL construction preserves its semantics.
-        'import.meta.url': '__IMPORT_META_URL__'
-      },
+      ...workerLocationOptions,
+      define: { ...workerLocationOptions.define, '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
       banner: {
-        js: [
-          '#!/usr/bin/env bun',
-          ...DIRNAME_BANNER,
-          'var __IMPORT_META_URL__ = require("node:url").pathToFileURL(__CM_FILENAME__).href;'
-        ].join('\n')
+        js: `#!/usr/bin/env bun\n${workerLocationOptions.banner.js}`,
       }
     });
 
@@ -721,7 +802,7 @@ async function buildHooks() {
       .match(/require\(\s*["']zod(?:\/[^"']*)?["']\s*\)/);
     if (workerZodRequire) {
       throw new Error(
-        `worker-service.cjs contains external ${workerZodRequire[0]}. Codex plugin caches may have no node_modules, so Zod must be bundled into the worker.`
+        `worker-service.cjs contains external ${workerZodRequire[0]}. Codex plugin caches may have no node_modules, so the Zod bundle must ship with the worker.`
       );
     }
 
@@ -742,7 +823,7 @@ async function buildHooks() {
       ...SOURCEMAP_OPTS,
       logLevel: 'error',
       external: [
-        'sharp', 'bun:sqlite', 'bun:ffi', 'cohere-ai', 'ollama', '@chroma-core/default-embed', 'onnxruntime-node',
+        'sharp', 'bun:sqlite', 'bun:ffi', 'onnxruntime-node',
         'better-auth', 'better-auth/node', 'better-auth/plugins', 'better-auth/db/migration', '@better-auth/api-key',
         ...POSTHOG_OPTIONAL_IMPORTS,
       ],
@@ -789,7 +870,7 @@ async function buildHooks() {
       ...SOURCEMAP_OPTS,
       logLevel: 'error',
       external: [
-        'bun:sqlite', 'bun:ffi', 'cohere-ai', 'ollama', '@chroma-core/default-embed', 'onnxruntime-node',
+        'bun:sqlite', 'bun:ffi', 'onnxruntime-node',
         'better-auth', 'better-auth/node', 'better-auth/plugins', 'better-auth/db/migration', '@better-auth/api-key',
         ...POSTHOG_OPTIONAL_IMPORTS,
       ],
@@ -826,7 +907,9 @@ async function buildHooks() {
       external: ['bun:sqlite'],
       define: {
         ...DIRNAME_DEFINE,
-        'import.meta.url': '__IMPORT_META_URL__'
+        'import.meta.url': '__IMPORT_META_URL__',
+        // request-judge.mjs names this version on every Drex call.
+        '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version)
       },
       banner: {
         js: [
@@ -836,6 +919,19 @@ async function buildHooks() {
       }
     });
     assertBundleIntegrity(`${hooksDir}/${WORK_VIEW_READ_WORKER.name}.cjs`);
+
+    await build({
+      entryPoints: [EMBEDDING_HOST.source],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: `${hooksDir}/${EMBEDDING_HOST.name}.cjs`,
+      minify: true,
+      ...SOURCEMAP_OPTS,
+      external: VECTOR_RUNTIME_EXTERNALS,
+    });
+    assertBundleIntegrity(`${hooksDir}/${EMBEDDING_HOST.name}.cjs`);
 
     // Advisory only — a sudden jump usually means a heavy server-only dependency
     // (better-auth, kysely, a database driver) leaked into the worker bundle via a
@@ -851,8 +947,7 @@ async function buildHooks() {
     // worker-service.cjs lazy-requires these via createRequire("../sqlite/…"),
     // intentionally kept external from the worker bundle (#2584). They must ship
     // as sibling files under plugin/sqlite/, or clean installs can throw
-    // "Cannot find module '../sqlite/SessionStore.js'" when Chroma vector sync
-    // reaches the SQLite helpers (#3107/#3126).
+    // "Cannot find module '../sqlite/SessionStore.js'" when loading the SQLite helpers.
     console.log(`\n🔧 Building sqlite runtime modules...`);
     const SQLITE_MODULES = [
       { source: 'src/services/sqlite/SessionStore.ts', out: 'plugin/sqlite/SessionStore.js' },
@@ -873,9 +968,6 @@ async function buildHooks() {
         external: [
           'bun:sqlite',
           'zod',
-          'cohere-ai',
-          'ollama',
-          '@chroma-core/default-embed',
           'onnxruntime-node',
           'better-auth',
           'better-auth/node',
@@ -911,6 +1003,10 @@ async function buildHooks() {
       outfile: REQUEST_GROUPS_CLI,
       logLevel: 'error',
       external: ['bun:sqlite'],
+      // The bundle inlines Zod; MIT requires its notice with the shipped code (#7133).
+      banner: { js: buildZodLicenseBanner() },
+      // The `judge` command can call Drex, which names this version on every call.
+      define: { '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
     });
     console.log(`✓ ${REQUEST_GROUPS_CLI} built (${(fs.statSync(REQUEST_GROUPS_CLI).size / 1024).toFixed(2)} KB)`);
 
@@ -1022,7 +1118,7 @@ async function buildHooks() {
     const bunRequireMatch = mcpBundleContent.match(bunRequireRegex);
     if (bunRequireMatch) {
       throw new Error(
-        `mcp-server.cjs contains a Bun-only ${bunRequireMatch[0]} call. This means a transitive import in src/servers/mcp-server.ts pulled in code from worker-service.ts (or another module that touches DatabaseManager/ChromaSync). The MCP server runs under Node and cannot load bun:* modules. Audit recent imports in src/servers/mcp-server.ts and src/services/worker-spawner.ts — the spawner module is intentionally lightweight and MUST NOT import anything that touches SQLite or other Bun-only modules. See PR #1645 for context.`
+        `mcp-server.cjs contains a Bun-only ${bunRequireMatch[0]} call. This means a transitive import in src/servers/mcp-server.ts pulled in code from worker-service.ts (or another module that touches DatabaseManager). The MCP server runs under Node and cannot load bun:* modules. Audit recent imports in src/servers/mcp-server.ts and src/services/worker-spawner.ts — the spawner module is intentionally lightweight and MUST NOT import anything that touches SQLite or other Bun-only modules. See PR #1645 for context.`
       );
     }
     const zodRequireRegex = /require\(\s*["']zod(?:\/[^"']*)?["']\s*\)/;
@@ -1196,7 +1292,9 @@ async function buildHooks() {
       target: 'node18',
       format: 'esm',
       outfile: `${npxCliOutDir}/index.js`,
-      banner: { js: '#!/usr/bin/env node' },
+      // Bundled CommonJS dependencies (such as YAML) still load Node built-ins.
+      // Keep them bundled so the npm package needs no extra runtime install.
+      banner: { js: '#!/usr/bin/env node\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
       minify: true,
       logLevel: 'error',
       external: [
@@ -1213,6 +1311,18 @@ async function buildHooks() {
     fs.chmodSync(`${npxCliOutDir}/index.js`, 0o755);
     const npxCliStats = fs.statSync(`${npxCliOutDir}/index.js`);
     console.log(`✓ npx-cli built (${(npxCliStats.size / 1024).toFixed(2)} KB)`);
+
+    await build({
+      entryPoints: ['src/npx-cli/codex-capture.ts'],
+      bundle: true,
+      platform: 'node',
+      target: 'node18',
+      format: 'cjs',
+      outfile: 'plugin/scripts/codex-capture.cjs',
+      minify: true,
+      logLevel: 'error',
+      external: ['bun:sqlite'],
+    });
 
     console.log(`\n🔧 Building bug-report CLI...`);
     const bugReportOutDir = 'dist/bug-report';
@@ -1329,12 +1439,17 @@ async function buildHooks() {
       'Stop',
       'PostCompact',
       'SubagentStart',
+      'SubagentStop',
+      'SessionEnd',
     ]);
     const requiredDistributionFiles = [
       'plugin/skills/mem-search/SKILL.md',
+      'plugin/skills/codex-setup/SKILL.md',
+      'plugin/ui/claude-mem-logo-stylized.png',
       'plugin/skills/mode-creator/SKILL.md',
       'plugin/skills/mode-creator/scripts/install-mode.mjs',
       'plugin/skills/mode-creator/scripts/configure-telegram.mjs',
+      'plugin/skills/set-mode/SKILL.md',
       'plugin/skills/smart-explore/SKILL.md',
       'plugin/skills/how-it-works/SKILL.md',
       'plugin/skills/how-it-works/onboarding-explainer.md',
@@ -1352,6 +1467,10 @@ async function buildHooks() {
       'plugin/scripts/context-read-worker.cjs.map',
       'plugin/scripts/work-view-read-worker.cjs',
       'plugin/scripts/work-view-read-worker.cjs.map',
+      'plugin/scripts/embedding-host.cjs',
+      'plugin/scripts/embedding-host.cjs.map',
+      'plugin/scripts/worker-dependencies.cjs',
+      'plugin/scripts/worker-dependencies.cjs.map',
       'plugin/sqlite/SessionStore.js',
       'plugin/sqlite/observations/files.js',
       'plugin/.claude-plugin/plugin.json',

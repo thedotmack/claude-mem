@@ -159,7 +159,8 @@ describe('marketplace first-session telemetry disclosure', () => {
     const first = await sessionStart();
     expect(first.systemMessage).toContain('claude-mem worker is unavailable');
     expect(first.systemMessage).toContain(docs);
-    expect(first.hookSpecificOutput?.additionalContext).toBe('');
+    // The outage notice reaches the agent; the telemetry disclosure stays the user's.
+    expect(first.hookSpecificOutput?.additionalContext).toBe('claude-mem worker is unavailable');
     workerUnavailable = false;
     expect((await sessionStart()).systemMessage).toBeUndefined();
   });
@@ -169,7 +170,7 @@ describe('marketplace first-session telemetry disclosure', () => {
     const first = await sessionStart();
     expect(first.systemMessage).toContain(docs);
     expect(first.systemMessage).toContain('claude-mem worker is unavailable');
-    expect(first.hookSpecificOutput?.additionalContext).toBe('');
+    expect(first.hookSpecificOutput?.additionalContext).toBe('claude-mem worker is unavailable');
     workerFailure = null;
     expect((await sessionStart()).systemMessage).toBeUndefined();
   });
@@ -178,7 +179,7 @@ describe('marketplace first-session telemetry disclosure', () => {
     showBanner = true;
     colorFailure = new Error('ECONNRESET');
     const result = await sessionStart();
-    expect(result.hookSpecificOutput?.additionalContext).toBe('context from worker');
+    expect(result.hookSpecificOutput?.additionalContext).toBe('claude-mem worker is unavailable\n\ncontext from worker');
     expect(result.systemMessage).toContain(docs);
     expect(result.systemMessage).toContain('claude-mem worker is unavailable');
   });

@@ -47,7 +47,7 @@ Usage: python3 save_goals.py --goals owner-goals.json --prompts owner-prompts.md
                              [--ledger-dir <dir>] [--dry-run]
        python3 save_goals.py --print-focus-areas
 """
-import argparse, datetime, json, os, re, sys, traceback, urllib.error, urllib.parse, urllib.request
+import argparse, datetime, hashlib, json, ntpath, os, re, sys, traceback, urllib.error, urllib.parse, urllib.request
 
 LIST_NAME = "owner-goals"
 MAX_FIELDS_JSON_CHARS = 2000  # MAX_WORK_STATE_FIELDS_JSON_CHARS in WorkStateRoutes.ts
@@ -72,15 +72,34 @@ ITEM_KEYS = ("focus_areas", "asks", "rules")
 RULE_SOURCE = "owner-goals"
 
 
+def expand_data_dir(directory):
+    if directory == "~":
+        return os.path.expanduser("~")
+    if directory.startswith("~/") or (os.name == "nt" and directory.startswith("~\\")):
+        return os.path.join(os.path.expanduser("~"), directory[2:])
+    return directory
+
+
 def data_dir():
-    return os.environ.get("CLAUDE_MEM_DATA_DIR") or os.path.expanduser("~/.claude-mem")
+    directory = os.environ.get("CLAUDE_MEM_DATA_DIR")
+    if directory:
+        return expand_data_dir(directory)
+    # Same redirect as src/shared/data-dir.ts, using the home settings only.
+    default = expand_data_dir("~/.claude-mem")
+    directory = read_settings(default).get("CLAUDE_MEM_DATA_DIR")
+    return expand_data_dir(directory) if isinstance(directory, str) and directory else default
 
 
-def read_settings():
+def read_settings(directory):
     try:
-        with open(os.path.join(data_dir(), "settings.json")) as settings_file:
+        with open(os.path.join(directory, "settings.json"), encoding="utf-8-sig") as settings_file:
             settings = json.load(settings_file)
-            return settings if isinstance(settings, dict) else {}
+        if not isinstance(settings, dict):
+            return {}
+        nested = settings.get("env")
+        if isinstance(nested, dict) and any(key.startswith("CLAUDE_MEM_") for key in nested):
+            return nested
+        return settings
     except (OSError, ValueError):
         return {}
 
@@ -88,16 +107,35 @@ def read_settings():
 def local_api_token_headers():
     """The local API token header (#5141), read from settings.json alone as the worker reads it; none when unset,
     and none unless the worker is on loopback: a host naming another machine never gets the token."""
-    token = read_settings().get("CLAUDE_MEM_LOCAL_API_TOKEN")
+    token = read_settings(data_dir()).get("CLAUDE_MEM_LOCAL_API_TOKEN")
     token = token.strip() if isinstance(token, str) else ""
     host = urllib.parse.urlsplit(worker_base_url()).hostname or ""
     loopback = host in ("localhost", "::1") or host.endswith(".localhost") or re.fullmatch(r"127(?:\.\d{1,3}){3}", host) is not None
     return {"X-Claude-Mem-Token": token} if token and loopback else {}
 
 
+def default_worker_port(install_dir):
+    # Keep the default in step with src/shared/install-port.ts.
+    if hasattr(os, "getuid"):
+        return 37700 + os.getuid() % 100
+
+    if os.name == "nt":
+        folder = ntpath.normpath(ntpath.abspath(install_dir)).lower()
+        drive, tail = ntpath.splitdrive(folder)
+        if drive and not tail:  # Node's win32.resolve includes a separator at a UNC share root.
+            folder = drive + "\\"
+    else:
+        folder = os.path.abspath(install_dir)
+    digest = hashlib.sha256(folder.encode("utf-8")).digest()
+    return 37700 + int.from_bytes(digest[:4], "big") % 100
+
+
 def worker_base_url():
-    settings = read_settings()
-    port = os.environ.get("CLAUDE_MEM_WORKER_PORT") or settings.get("CLAUDE_MEM_WORKER_PORT") or str(37700 + (os.getuid() if hasattr(os, "getuid") else 77) % 100)
+    # The worker binds using the environment or home installation settings,
+    # even when the home file redirects the ledger and token to another directory.
+    install_dir = expand_data_dir(os.environ.get("CLAUDE_MEM_DATA_DIR") or "~/.claude-mem")
+    settings = read_settings(install_dir)
+    port = os.environ.get("CLAUDE_MEM_WORKER_PORT") or settings.get("CLAUDE_MEM_WORKER_PORT") or default_worker_port(install_dir)
     host = os.environ.get("CLAUDE_MEM_WORKER_HOST") or settings.get("CLAUDE_MEM_WORKER_HOST") or "127.0.0.1"
     host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     return f"http://{host}:{port}"
@@ -133,15 +171,19 @@ def comparable(text):
 
 def prompts_by_minute(prompts_path):
     sections = {}
-    current_minute = None
+    lines = None
     for line in open(prompts_path, errors="ignore"):
-        header = re.match(r"## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · ", line)
+        header = re.match(r"## (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) · (.+)", line)
         if header:
-            current_minute = header.group(1)
-            sections.setdefault(current_minute, [])
-        elif current_minute:
-            sections[current_minute].append(line)
-    return {minute: comparable("".join(lines)) for minute, lines in sections.items()}
+            lines = []
+            # Legacy exports include only the tool. They can support an
+            # unscoped quote, but cannot establish which project it came from.
+            project = header.group(2).partition(" · ")[2].strip()
+            sections.setdefault(header.group(1), []).append((project, lines))
+        elif lines is not None and not (not lines and re.fullmatch(r"session `[^`]*`\s*", line)):
+            lines.append(line)
+    return {minute: [(project, comparable("".join(lines))) for project, lines in turns]
+            for minute, turns in sections.items()}
 
 
 def label(item):
@@ -176,7 +218,7 @@ def drop_unverifiable_carried_quotes(goals, prompts, carried_before):
         for item in goals.get(kind_key, []):
             quotes = item.get("evidence") or []
             item["evidence"] = [quote for quote in quotes
-                                if str(quote.get("at", ""))[:16] >= carried_before or not unverified_quotes({"asks": [{"evidence": [quote]}]}, prompts)]
+                                if str(quote.get("at", ""))[:16] >= carried_before or not unverified_quotes({kind_key: [{**item, "evidence": [quote]}]}, prompts)]
             dropped += [f'{label(item)}: {quote.get("at")}' for quote in quotes if quote not in item["evidence"]]
             if not quotes or item["evidence"]:
                 kept.append(item)
@@ -198,7 +240,7 @@ def drop_unverifiable_fresh_quotes(goals, prompts):
         for item in goals.get(kind_key, []):
             quotes = item.get("evidence") or []
             item["evidence"] = [quote for quote in quotes
-                                if not unverified_quotes({"asks": [{"evidence": [quote]}]}, prompts)]
+                                if not unverified_quotes({kind_key: [{**item, "evidence": [quote]}]}, prompts)]
             dropped += [f'{label(item)}: {quote.get("at")}' for quote in quotes if quote not in item["evidence"]]
             if not quotes or item["evidence"]:
                 kept.append(item)
@@ -212,20 +254,59 @@ def unverified_quotes(goals, prompts):
         for item in goals.get(kind_key, []):
             for quote in item.get("evidence", []):
                 at, text = str(quote.get("at", "")), str(quote.get("quote", ""))
-                prompt = prompts.get(at[:16])
+                turns = prompts.get(at[:16], [])
+                project = item["scopeName"].strip() if kind_key == "rules" and item.get("scopeTier") == "project" else None
                 pieces = [comparable(piece).strip(" .,;:!?\"'") for piece in re.split(r"\.\.\.|…", text)]
                 long_pieces = [piece for piece in pieces if len(piece) >= 3]
                 # A whole quote under 3 characters ("hi", "ok") was always refused, so a window whose only
                 # prompt was one failed every refresh (Oct 26). It counts when it is a whole word of the prompt.
                 short_pieces = [] if long_pieces else [piece for piece in pieces if piece]
-                if prompt is None:
+                def matches(prompt):
+                    if short_pieces:
+                        return all(re.search(rf"(?<!\w){re.escape(piece)}(?!\w)", prompt) for piece in short_pieces)
+                    return long_pieces and all(piece in prompt for piece in long_pieces)
+
+                # Several sessions can share a minute. One owner turn in this project must support the entire quote.
+                if not turns:
                     problems.append(f'{label(item)}: no owner prompt at {at!r}')
-                elif short_pieces:
-                    if any(not re.search(rf"(?<!\w){re.escape(piece)}(?!\w)", prompt) for piece in short_pieces):
-                        problems.append(f'{label(item)}: quote not in the {at} prompt: "{text}"')
-                elif not long_pieces or any(piece not in prompt for piece in long_pieces):
+                elif not any(matches(prompt) for key, prompt in turns if project is None or project == key):
                     problems.append(f'{label(item)}: quote not in the {at} prompt: "{text}"')
     return problems
+
+
+def rule_scope(rule):
+    """Keep in step with preferenceScope in request-groups.mjs. Never truncate a key or condition."""
+    tier, name, when = rule.get("scopeTier"), rule.get("scopeName"), rule.get("when", "")
+    if "scopeTier" in rule and tier not in ("everywhere", "project", "situation"):
+        raise ValueError('"scopeTier" must be everywhere, project or situation')
+    if tier in ("project", "situation"):
+        if (not isinstance(name, str) or not name.strip() or len(name) > 80
+                or name.strip().lower() in ("everywhere", "?") or re.search(r"[\r\n\0]", name.strip())):
+            raise ValueError('"scopeName" must be a real project or situation of 1-80 characters')
+    elif "scopeName" in rule and not (tier == "everywhere" and name == "Everywhere"):
+        raise ValueError('"scopeName" requires project or situation scopeTier')
+    if not isinstance(when, str):
+        raise ValueError('"when" must be text (empty for always)')
+    # A rule saved before rules had a scope is kept word for word, so one old trigger cannot stop every later save.
+    if "scopeTier" not in rule:
+        return {"when": when.strip()}
+    if len(when) > MAX_RULE_CHARS or (when and not when.strip()):
+        raise ValueError('"when" must be text of at most 200 characters (empty for always)')
+    when = when.strip()
+    if re.match(r"^files\s*[:：]", when, re.I):
+        patterns = when[len("files: "):].split(", ")
+        # 12: the same count filePatterns (rule-files.mjs) reads; that many ordinary paths fill the trigger.
+        if (tier != "project" or not when.startswith("files: ") or len(patterns) > 12
+                or any(pattern.startswith("~/") or re.search(r"[\s,，:\\：\0\[\]{}]", pattern)
+                       or any(part in ("", ".", "..") or ("**" in part and part != "**")
+                              for part in pattern.split("/")) for pattern in patterns)):
+            raise ValueError('"when" needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts"')
+    scope = {"when": when}
+    if tier:
+        scope["scopeTier"] = tier
+    if tier in ("project", "situation"):
+        scope["scopeName"] = name.strip()
+    return scope
 
 
 def shape_problems(goals):
@@ -261,8 +342,10 @@ def shape_problems(goals):
         then = str(rule.get("then") or "").strip()
         if not then or len(then) > MAX_RULE_CHARS:
             problems.append(f'rule {then!r}: a "then" of 1-{MAX_RULE_CHARS} characters')
-        if not isinstance(rule.get("when", ""), str):
-            problems.append(f'rule {then!r}: "when" must be text (empty for always)')
+        try:
+            rule_scope(rule)
+        except ValueError as error:
+            problems.append(f'rule {then!r}: {error}')
     return problems
 
 
@@ -307,9 +390,11 @@ def mined_area(area):
 def rule_preference(rule):
     """One rule as a build-story preference, the input My Rules turns into a suggested rule."""
     times = rule.get("times_asked")
+    # Several snippets from a single turn do not establish repeated requests.
+    minutes = {str(quote["at"])[:16] for quote in rule.get("evidence", [])}
     return {
-        "preference": str(rule["then"]).strip(), "when": str(rule.get("when") or "").strip(), "kind": "directive",
-        "supportCount": times if isinstance(times, int) and times > 0 else len(rule.get("evidence", [])),
+        "preference": str(rule["then"]).strip(), **rule_scope(rule), "kind": "directive",
+        "supportCount": min(times, len(minutes)) if type(times) is int and times > 0 else len(minutes),
         # Prompt headers are local minutes; the story keeps ISO times with the offset.
         "quotes": [{"quote": re.sub(r"\s+", " ", str(quote["quote"])).strip(),
                     "at": datetime.datetime.strptime(str(quote["at"])[:16], "%Y-%m-%d %H:%M").astimezone().isoformat()}

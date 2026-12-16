@@ -28,6 +28,18 @@ export const PRIVATE_WORK_VIEW_URL = 'https://cmem.ai/work';
 /** Billing, cancel, card, plan and synced devices live on cmem.ai's account page. */
 export const CMEM_ACCOUNT_URL = 'https://cmem.ai/account';
 export const DEFAULT_CLOUD_SYNC_OFFER: SetupCloudSyncOffer = 'cloud_sync_monthly';
+
+/** Account signup is independent of device pairing. A flow ID is optional, and
+ * may only come from the existing consented setup telemetry context. The
+ * server treats this URL's installer attribution as a hint, not device proof. */
+export function independentCloudSyncTrialUrl(setupFlowId?: string | null): string {
+  const url = new URL('https://cmem.ai/cloud-sync/start');
+  url.searchParams.set('offer', DEFAULT_CLOUD_SYNC_OFFER);
+  url.searchParams.set('flow', 'account_first');
+  url.searchParams.set('trial_entry', 'installer_terminal');
+  if (isSetupId(setupFlowId)) url.searchParams.set('setup_flow_id', setupFlowId);
+  return url.toString();
+}
 export const CLOUD_SYNC_OFFER_TERMS: Record<SetupCloudSyncOffer, { interval: 'month' | 'year'; cents: number; trialDays: number }> = {
   cloud_sync_monthly: { interval: 'month', cents: 1200, trialDays: 30 },
   cloud_sync_annual: { interval: 'year', cents: 9900, trialDays: 0 },
@@ -115,6 +127,12 @@ export const SETUP_ACTIONS = ['choose_memory', 'choice_committed', 'open_checkou
 export type SetupAction = (typeof SETUP_ACTIONS)[number];
 export const SETUP_ERRORS = ['scan_failed', 'scan_retry_failed', 'upload_consent_failed', 'upload_too_large', 'usage_preference_failed', 'choice_failed', 'checkout_failed', 'installer_failed', 'import_failed', 'complete_failed'] as const;
 export type SetupError = (typeof SETUP_ERRORS)[number];
+/**
+ * Why the installer reported a checkout as failed. A closed list, sent with `checkout_failed` so the causes can be
+ * counted; never the message the person sees.
+ */
+export const SETUP_CHECKOUT_FAILURES = ['start_failed', 'cancelled', 'pairing_expired', 'timed_out', 'cmem_unreachable', 'connection_refused', 'settings_not_saved', 'unknown'] as const;
+export type SetupCheckoutFailure = (typeof SETUP_CHECKOUT_FAILURES)[number];
 export type SetupEventName = 'setup_step_viewed' | 'setup_step_transitioned' | 'setup_step_action' | 'setup_step_error' | 'setup_page_hidden' | 'setup_completed';
 /** Version 2 moves checkout ahead of the usage screen and offers the monthly trial directly on Reveal. */
 export const SETUP_FUNNEL_VERSION = 2 as const;
@@ -134,6 +152,8 @@ export interface SetupEvent {
   action?: SetupAction;
   cloud_sync_offer?: SetupCloudSyncOffer;
   error_code?: SetupError;
+  /** Only on `checkout_failed`, from installers that report it. */
+  checkout_failure?: SetupCheckoutFailure;
 }
 export interface SetupTelemetryContext { setup_flow_id: string; already_pro: boolean }
 export const isSetupId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -144,7 +164,7 @@ export function parseSetupEvent(value: unknown): SetupEvent | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   const base = ['event', 'event_id', 'setup_flow_id', 'setup_funnel_version', 'visit_id', 'step', 'branch', 'already_pro', 'branch_confirmed', 'occurred_at'];
-  const extra = v.event === 'setup_step_transitioned' ? ['to_step', 'direction'] : v.event === 'setup_step_action' ? ['action', 'cloud_sync_offer'] : v.event === 'setup_step_error' ? ['error_code'] : [];
+  const extra = v.event === 'setup_step_transitioned' ? ['to_step', 'direction'] : v.event === 'setup_step_action' ? ['action', 'cloud_sync_offer'] : v.event === 'setup_step_error' ? ['error_code', 'checkout_failure'] : [];
   if (!member(['setup_step_viewed', 'setup_step_transitioned', 'setup_step_action', 'setup_step_error', 'setup_page_hidden', 'setup_completed'], v.event)
     || Object.keys(v).some(key => !base.includes(key) && !extra.includes(key))
     || !isSetupId(v.event_id) || !isSetupId(v.setup_flow_id) || !isSetupId(v.visit_id)
@@ -155,6 +175,7 @@ export function parseSetupEvent(value: unknown): SetupEvent | null {
   if (v.event === 'setup_step_action' && !member(SETUP_ACTIONS, v.action)) return null;
   if (v.cloud_sync_offer !== undefined && (v.branch !== 'go' || !member(SETUP_CLOUD_SYNC_OFFERS, v.cloud_sync_offer))) return null;
   if (v.event === 'setup_step_error' && !member(SETUP_ERRORS, v.error_code)) return null;
+  if (v.checkout_failure !== undefined && (v.error_code !== 'checkout_failed' || !member(SETUP_CHECKOUT_FAILURES, v.checkout_failure))) return null;
   if ((v.event === 'setup_completed' || v.to_step === 'complete') && (v.step !== 'workspace' || (v.to_step === 'complete' && v.direction !== 'forward'))) return null;
   return v as unknown as SetupEvent;
 }

@@ -31,7 +31,6 @@ export const COMPONENT_WORDS: Record<LogComponent, (t: Translate) => string> = {
   SYSTEM: t => t('System'),
   HTTP: t => t('HTTP'),
   SESSION: t => t('Session'),
-  CHROMA: t => t('Chroma'),
   OTHER: t => t('Other'),
 };
 /** The severity control's words (Codex D20: All levels, Warnings, Errors). */
@@ -42,14 +41,12 @@ export const SEVERITY_WORDS: Record<LogSeverity, (t: Translate) => string> = {
 };
 const ALL_COMPONENTS = (): Set<LogComponent> => new Set(LOG_COMPONENT_KEYS);
 
-/** Auto-refresh period. GET /api/logs answers in 4-6 ms for its 1,000 lines (about 300 KB, measured on the owner's worker on 2026-11-16), so a read every 2 s costs little and keeps the page close to live. */
-const AUTO_REFRESH_MS = 2000;
 /** The worker empties the file in one synchronous write; a clear with no answer in 5 s has lost its answer, so the page stops waiting and reads the file to see what happened. */
 const CLEAR_TIMEOUT_MS = 5000;
 /**
- * Every read of GET /api/logs (the page's own, Refresh, each auto-refresh tick, and the read after a lost clear) stops
- * waiting after the same 5 s as the clear: the read answers in 4-6 ms when the worker is up (AUTO_REFRESH_MS), so a
- * read with no answer in 5 s is lost. Without the bound a stalled worker kept one more open request per tick.
+ * Every read of GET /api/logs (the page's own, Refresh, each live invalidation, and the read after a lost clear) stops
+ * waiting after the same 5 s as the clear: the read answers in 4-6 ms when the worker is up, so a
+ * read with no answer in 5 s is lost. Without the bound a stalled worker kept one more open request per event.
  */
 const LOG_READ_TIMEOUT_MS = 5000;
 
@@ -113,7 +110,10 @@ export function LogsPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [askingClear, setAskingClear] = useState(false);
-  const [error, setError] = useState<UiMessage | string | null>(null);
+  const [readError, setError] = useState<UiMessage | string | null>(null);
+  // Automatic reads must not erase an explicit clear failure or unknown acknowledgment.
+  const [clearError, setClearError] = useState<UiMessage | string | null>(null);
+  const error = clearError ?? readError;
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [query, setQuery] = useState('');
   const [severity, setSeverity] = useState<LogSeverity>('all');
@@ -124,9 +124,11 @@ export function LogsPage() {
   const [jumpRequest, setJumpRequest] = useState(0);
   const requestSeqRef = useRef(0);
   const clearingRef = useRef(false);
-  // The one read of GET /api/logs on its way, if any: an auto-refresh tick skips while it runs, Refresh and Clear
+  // The one read of GET /api/logs on its way, if any: live invalidations coalesce while it runs, Refresh and Clear
   // replace it, and leaving the page stops it. So the page never holds more than one read open.
   const readRef = useRef<AbortController | null>(null);
+  const liveEnabledRef = useRef(false);
+  const pendingLiveReadRef = useRef(false);
   // Holds "Log actions": once Clear's question goes away, focus goes back to that button.
   const actionsRef = useRef<HTMLDivElement>(null);
 
@@ -144,14 +146,16 @@ export function LogsPage() {
   }, []);
 
   /**
-   * Reads the log file. The first read and Refresh say they are loading; an auto-refresh tick reads quietly and skips
+   * Reads the log file. The first read and Refresh say they are loading; a live invalidation reads quietly and is queued
    * while another read is on its way. A failure stays on the page, said once, until a read succeeds: clearing it at
    * the start of every tick made the alert go and come back every 2 s, so a screen reader repeated it.
    */
-  const fetchLogs = useCallback(async ({ isAutoRefreshTick }: { isAutoRefreshTick: boolean }) => {
-    if (clearingRef.current) return;
+  const fetchLogs = useCallback(async function readLogs({ isAutoRefreshTick }: { isAutoRefreshTick: boolean }) {
+    if (clearingRef.current || (readRef.current && isAutoRefreshTick)) {
+      if (isAutoRefreshTick) pendingLiveReadRef.current = true;
+      return;
+    }
     if (readRef.current) {
-      if (isAutoRefreshTick) return;
       readRef.current.abort();
     }
     const request = ++requestSeqRef.current;
@@ -179,6 +183,7 @@ export function LogsPage() {
         setReadFailed(false);
         setReadAt(Date.now());
         setError(null);
+        if (!isAutoRefreshTick) setClearError(null);
       }
     } catch (err) {
       // Replaced by Refresh or Clear, or stopped because the page closed: nothing to say.
@@ -190,6 +195,10 @@ export function LogsPage() {
       clearTimeout(timeout);
       if (readRef.current === controller) readRef.current = null;
       if (ownsPage()) setIsLoading(false);
+      if (ownsPage() && liveEnabledRef.current && pendingLiveReadRef.current && !clearingRef.current) {
+        pendingLiveReadRef.current = false;
+        void readLogs({ isAutoRefreshTick: true });
+      }
     }
   }, []);
 
@@ -211,7 +220,7 @@ export function LogsPage() {
       const response = await fetch('/api/logs/clear', { method: 'POST', signal: controller.signal });
       if (!response.ok) {
         const reason = await describeRefusedResponse(response);
-        if (request === requestSeqRef.current) setError(uiMessage('Failed to clear logs: {reason}', { reason }));
+        if (request === requestSeqRef.current) setClearError(uiMessage('Failed to clear logs: {reason}', { reason }));
         return;
       }
       if (request === requestSeqRef.current) {
@@ -221,6 +230,7 @@ export function LogsPage() {
         setReadFailed(false);
         setReadAt(Date.now());
         setOpenKey(null);
+        setClearError(null);
         setError(null);
       }
     } catch (err) {
@@ -240,26 +250,30 @@ export function LogsPage() {
             setFacts(readFacts(data));
             setHasRead(true);
             setReadAt(Date.now());
-            setError(uiMessage('Clear request timed out; its outcome is unknown. Displaying current logs.'));
+            setClearError(uiMessage('Clear request timed out; its outcome is unknown. Displaying current logs.'));
           }
         } catch {
           if (request === requestSeqRef.current) {
-            setError(uiMessage('Clear request timed out; its outcome is unknown and current logs could not be refreshed. Try Refresh.'));
+            setClearError(uiMessage('Clear request timed out; its outcome is unknown and current logs could not be refreshed. Try Refresh.'));
           }
         } finally {
           clearTimeout(reconciliationTimeout);
           if (readRef.current === reconciliation) readRef.current = null;
         }
       } else if (request === requestSeqRef.current) {
-        setError(err instanceof Error ? err.message : uiMessage('Unknown error'));
+        setClearError(err instanceof Error ? err.message : uiMessage('Unknown error'));
       }
     } finally {
       clearTimeout(timeout);
       clearingRef.current = false;
       setIsClearing(false);
       if (request === requestSeqRef.current) setIsLoading(false);
+      if (liveEnabledRef.current && pendingLiveReadRef.current) {
+        pendingLiveReadRef.current = false;
+        void fetchLogs({ isAutoRefreshTick: true });
+      }
     }
-  }, [focusActions]);
+  }, [focusActions, fetchLogs]);
 
   const cancelClear = useCallback(() => {
     setAskingClear(false);
@@ -274,8 +288,25 @@ export function LogsPage() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(() => fetchLogs({ isAutoRefreshTick: true }), AUTO_REFRESH_MS);
-    return () => clearInterval(interval);
+    liveEnabledRef.current = true;
+    const source = new EventSource('/api/logs/events');
+    let active = true;
+    source.onmessage = () => {
+      if (active) void fetchLogs({ isAutoRefreshTick: true });
+    };
+    source.onerror = () => {
+      if (!active) return;
+      // EventSource reconnects on transient loss; its next notification
+      // reconciles missed changes. A terminal refusal must not look live.
+      if (!clearingRef.current) setError(previous => previous ?? uiMessage('Failed to fetch logs: {reason}', { reason: 'Live log subscription interrupted' }));
+      if (source.readyState === EventSource.CLOSED) setAutoRefresh(false);
+    };
+    return () => {
+      active = false;
+      liveEnabledRef.current = false;
+      pendingLiveReadRef.current = false;
+      source.close();
+    };
   }, [autoRefresh, fetchLogs]);
 
   /** "Clear logs…" chosen while its question is already open: the question stays, and focus goes to its Cancel. */

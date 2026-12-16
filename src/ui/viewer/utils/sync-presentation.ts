@@ -12,7 +12,7 @@ export interface SyncStatusForDisplay {
   download: { lastSuccessAt: number | null } | null;
   /** Records on this device still waiting to upload: the worker's status carries it (src/shared/viewer-sync-status.ts); a status built elsewhere may leave it out. */
   upload?: { pending: number } | null;
-  projection: { remaining: string | null };
+  projection: { remaining: string | null; epoch?: string | null; headSeq?: string | null; projectedSeq?: string | null };
   completeness: { pushQuarantine: number; pullQuarantine: number; excludedNative: number | null; scope: 'eligible' | 'local-history-excluded' | 'unknown' };
 }
 
@@ -100,8 +100,24 @@ export function isSyncStatus(value: unknown): value is SyncStatusForDisplay {
       && (status.download.lastSuccessAt === null || Number.isFinite(status.download.lastSuccessAt))));
 }
 
+/** The hosted reader checks publication against the shared head; it has no device download lane.
+ * Require coherent cursor evidence rather than treating a connected feed or a missing download as proof.
+ */
+function hostedPublicationConfirmed(status: SyncStatusForDisplay): boolean {
+  const { epoch, headSeq, projectedSeq, remaining } = status.projection;
+  const decimal = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value);
+  if (typeof epoch !== 'string' || !epoch || !decimal(headSeq) || !decimal(remaining)
+    || (projectedSeq !== null && !decimal(projectedSeq))) return false;
+  const head = BigInt(headSeq);
+  const applied = projectedSeq === null ? 0n : BigInt(projectedSeq);
+  if (applied > head || head - applied !== BigInt(remaining)) return false;
+  // The source cursor can be at head while the hosted board is still being rebuilt.
+  if (status.state === 'catching-up' && applied < head) return true;
+  return projectedSeq !== null && head > 0n && applied === head;
+}
+
 /** Age uses server-relative evidence at receipt plus a browser monotonic clock, never browser wall time. */
-export function presentSync(status: SyncStatusForDisplay | null, receivedAt: number | null, now: number): SyncPresentation {
+export function presentSync(status: SyncStatusForDisplay | null, receivedAt: number | null, now: number, where: 'local' | 'cloud' = 'local'): SyncPresentation {
   if (!status) {
     const sentence = SYNC_VIEWER_SENTENCES.notReported;
     return { state: 'unknown', label: SYNC_STATE_LABELS.unknown, detail: sentence, detailParts: { sentence, mode: null, remaining: null }, tone: 'neutral', isCurrent: false };
@@ -111,12 +127,15 @@ export function presentSync(status: SyncStatusForDisplay | null, receivedAt: num
       detailParts: { sentence: status.message, mode: null, remaining: null }, tone: 'neutral', isCurrent: false, pendingUpload: null };
   }
   const pending = status.upload?.pending;
-  const pendingUpload = typeof pending === 'number' && Number.isSafeInteger(pending) && pending >= 0 ? pending : null;
+  const pendingUpload = !(where === 'cloud' && status.download === null) && typeof pending === 'number' && Number.isSafeInteger(pending) && pending >= 0 ? pending : null;
   const checked = status.checkedAt;
   const pulled = status.download?.lastSuccessAt ?? null;
   // A fresh authoritative head equal to the applied cursor proves quiet data is current;
   // the previous HTTP pull may be old when realtime is connected and no writes arrived.
-  const at = checked === null || pulled === null || pulled > status.observedAt ? null : checked;
+  const confirmed = where === 'cloud' && status.download === null
+    ? hostedPublicationConfirmed(status)
+    : pulled !== null && pulled <= status.observedAt;
+  const at = checked === null || !confirmed ? null : checked;
   const ageAtReceipt = at === null ? null : status.observedAt - at;
   const elapsed = receivedAt === null ? null : now - receivedAt;
   let state = status.state;
@@ -130,7 +149,9 @@ export function presentSync(status: SyncStatusForDisplay | null, receivedAt: num
     ? state === 'stale' ? SYNC_VIEWER_SENTENCES.stale : SYNC_VIEWER_SENTENCES.unconfirmed
     : status.message;
   const mode = status.mode === 'disabled' ? null : status.mode;
-  const remaining = state === 'catching-up' ? status.projection.remaining : null;
+  // Zero source changes does not describe unfinished hosted publication work.
+  const hostedSameHead = where === 'cloud' && status.download === null && status.projection.remaining === '0';
+  const remaining = state === 'catching-up' && !hostedSameHead ? status.projection.remaining : null;
   const detailParts = { sentence, mode, remaining };
   const detail = joinSyncDetail(detailParts, (english) => english);
   return { state, label: limitedHistory ? SYNC_LIMITED_SCOPE_LABEL : SYNC_STATE_LABELS[state], detail, detailParts,

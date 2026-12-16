@@ -8,6 +8,8 @@
  */
 
 import { Database } from 'bun:sqlite';
+import { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
+export { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
 import { createHash } from 'crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { basename, join, resolve } from 'path';
@@ -292,13 +294,6 @@ export function createClaudeCodeReader(): AgentPromptReader {
 // Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl and archived_sessions/*.jsonl
 // (either may be .jsonl.zst for cold sessions)
 
-export const CODEX_INJECTED_PREFIXES = ['# AGENTS.md', '<environment_context', '<user_instructions', '<permissions', '<INSTRUCTIONS', '<turn_aborted'];
-
-/** Codex Desktop copies another agent's conversation into a rollout as turns with this id prefix, every record
- * stamped with the import time. Those messages were typed in the other agent, earlier, and its own reader
- * reports them; the turns after the import are the owner's Codex prompts. */
-export const CODEX_IMPORTED_TURN_PREFIX = 'external-import-turn-';
-
 /** Verified creator protocol: a fork persists its own settings before any child turn.
  * Resume retains the creation header; older/unknown creators keep their existing interpretation. */
 export function codexForkThreadId(meta: any): string | null {
@@ -346,6 +341,7 @@ export function createCodexReader(): AgentPromptReader {
     },
     async readPrompts(transcript, sink, sinceEpochMs) {
       let meta: any = null;
+      let cwd: string | null = null;
       let awaitingThreadId: string | null = null;
       let importedTurnId: string | null = null;
       for await (const line of readLines(transcript.path)) {
@@ -353,6 +349,7 @@ export function createCodexReader(): AgentPromptReader {
           const first = parseLine(line);
           if (!first || typeof first !== 'object') return;
           meta = first.payload ?? {};
+          cwd = typeof meta.cwd === 'string' ? meta.cwd : null;
           awaitingThreadId = codexForkThreadId(meta);
           if (meta.id) sink.session(String(meta.id));
           const isInteractiveSession = typeof meta.source === 'string' && meta.originator !== 'codex_exec' && meta.source !== 'exec';
@@ -366,6 +363,15 @@ export function createCodexReader(): AgentPromptReader {
               && record.payload.thread_id === awaitingThreadId) awaitingThreadId = null;
           }
           continue;
+        }
+        if (importedTurnId === null && line.includes('"turn_context"')) {
+          const record = parseLine(line);
+          if (record?.type === 'turn_context') {
+            // A resumed session can change checkouts without changing its
+            // creation header. Scope each prompt to its own native turn.
+            cwd = typeof record.payload?.cwd === 'string' ? record.payload.cwd : null;
+            continue;
+          }
         }
         if (line.includes('"task_started"') || line.includes('"task_complete"')) {
           const event = parseLine(line);
@@ -393,7 +399,7 @@ export function createCodexReader(): AgentPromptReader {
           sessionId,
           nativePromptId,
           at,
-          cwd: typeof meta.cwd === 'string' ? meta.cwd : null,
+          cwd,
           text,
         });
       }
@@ -623,9 +629,10 @@ export function createAntigravityCliReader(): AgentPromptReader {
 
 export function openCodeHistoryLayout(database: Database): { legacy: boolean; current: boolean; splitParts: boolean; forkBoundary: boolean } {
   const tables = new Set((database.prepare(`SELECT name FROM sqlite_master
-    WHERE type = 'table' AND name IN ('message', 'session_message', 'session_part')`).all() as Array<{ name: string }>).map(row => row.name));
+    WHERE type = 'table' AND name IN ('message', 'session_v2', 'session_message', 'session_part')`).all() as Array<{ name: string }>).map(row => row.name));
   const legacy = tables.has('message');
-  const current = tables.has('session_message');
+  // OpenCode V1 also ships a session_message projection, keyed to session.
+  const current = tables.has('session_message') && tables.has('session_v2');
   if (!legacy && !current) throw new Error('No supported OpenCode message table');
   const sessionColumns = current
     ? new Set((database.prepare('PRAGMA table_info(session_v2)').all() as Array<{ name: string }>).map(row => row.name))
@@ -722,14 +729,18 @@ function groupOpenCodeMessages(parts: OpenCodePart[], typedOnly: boolean): Array
   return [...messages.values()].map(message => ({ first: message.first, text: message.pieces.join('\n').trim() }));
 }
 
+export function resolveOpenCodeDbPath(homeDirectory = homedir()): string {
+  const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
+  return join(data, 'opencode', 'opencode.db');
+}
+
 export function createOpenCodeReader(): AgentPromptReader {
   return {
     id: 'opencode',
     label: 'OpenCode',
     platformSource: 'opencode',
     locate(homeDirectory) {
-      const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
-      const database = source(join(data, 'opencode', 'opencode.db'));
+      const database = source(resolveOpenCodeDbPath(homeDirectory));
       // SQLite commits can update only the WAL until the next checkpoint.
       const wal = database ? source(`${database.path}-wal`) : null;
       if (database && wal) database.mtimeMs = Math.max(database.mtimeMs, wal.mtimeMs);

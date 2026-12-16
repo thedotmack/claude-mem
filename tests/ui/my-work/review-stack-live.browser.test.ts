@@ -48,7 +48,7 @@ browserTest('an open reviewer follows native imports, synced decisions and owner
   new ReviewStackRoutes(store.db, 'laptop', () => {
     work.publishReviewStackChanged();
     for (const stream of hosted) stream.write('event: work-view-changed\ndata: {}\n\n');
-  }).setupRoutes(app);
+  }, () => work.readWorkSnapshot()).setupRoutes(app);
   new ReviewStackRoutes(remote.db, 'phone', () => {}).setupRoutes(peer);
   const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
   app.use('/work-view', express.static(bundle));
@@ -121,6 +121,25 @@ browserTest('an open reviewer follows native imports, synced decisions and owner
     await add(origin, 'Fourth Hosted Artwork');
     await visible(page, '.stack-card h2', 'Fourth Hosted Artwork');
     expect(callers.slice(readsAfterSave)).toContain('fixture-owner');
+
+    // This write is a normal agent work product. The open deck must pick it up without an import or reload.
+    await page.send('Page.navigate', { url: origin + '/?view=review-stack' });
+    await visible(page, '.stack-card h2', 'Fourth Hosted Artwork');
+    store.appendWorkStateEntry({ project: 'release', listName: 'release-work', fields: {
+      request_id: 'review-the-brief', human_request: 'Prepare the launch brief', task: 'Publish the brief', status: 'done',
+      work_product: [{ title: 'Published launch brief', url: 'https://design.example.com/brief' }],
+    } });
+    await visible(page, '.stack-card h2', 'Published launch brief');
+    expect(await page.evaluate("document.querySelector('a.stack-source')?.href")).toBe('https://design.example.com/brief');
+    const requestLink = await page.evaluate("Array.from(document.querySelectorAll('a.stack-source')).find(a => a.textContent === 'Open request')?.href");
+    expect(new URL(requestLink).searchParams.get('request')).toContain('review-the-brief');
+    const summary = await (await fetch(origin + stack + '?summary=1')).json();
+    expect(summary.itemCount).toBe(5);
+    await page.evaluate(`[...document.querySelectorAll('.stack-actions button')].find(b => b.textContent.trim() === 'Seen').click()`);
+    await visible(page, '.stack-card h2', 'Fourth Hosted Artwork');
+    const result = await (await fetch(origin + stack)).json();
+    const automatic = result.cards.find((card: { title: string }) => card.title === 'Published launch brief');
+    expect(result.reviews).toContainEqual(expect.objectContaining({ cardId: automatic.id, action: 'seen' }));
   } finally {
     await page?.close(); await browser.close();
     for (const stream of hosted) stream.end();

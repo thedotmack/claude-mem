@@ -10,6 +10,7 @@ import { myworkTr } from '../../../src/ui/i18n/mywork-tr.ts';
 import { myworkFr } from '../../../src/ui/i18n/mywork-fr.ts';
 import { myworkPtBr } from '../../../src/ui/i18n/mywork-pt-BR.ts';
 import { myworkRu } from '../../../src/ui/i18n/mywork-ru.ts';
+import { myworkJa } from '../../../src/ui/i18n/mywork-ja.ts';
 
 export const current = (): SyncStatusForDisplay => ({
   configured: true, state: 'current', mode: 'polling', observedAt: 100_000, checkedAt: 99_000,
@@ -71,6 +72,22 @@ describe('sync evidence presentation', () => {
     status.download!.lastSuccessAt = null;
     expect(presentSync(status, 0, 10).state).toBe('unknown');
   });
+  test('keeps fresh hosted same-head publication repair distinct from unknown or current', () => {
+    const status: SyncStatusForDisplay = {
+      ...current(), state: 'catching-up', mode: 'realtime', download: null,
+      message: 'Updating Work View review data.',
+      projection: { epoch: '1', headSeq: '17', projectedSeq: '17', remaining: '0' },
+    };
+    const shown = presentSync(status, 1000, 1000, 'cloud');
+    expect(shown.state).toBe('catching-up');
+    expect(shown.detail).toContain(status.message);
+    expect(shown.isCurrent).toBe(false);
+    expect(shown.detailParts?.remaining).toBeNull();
+    expect(presentSync(status, 1000, 60_001, 'cloud').state).toBe('stale');
+    expect(presentSync({ ...status, projection: { ...status.projection, remaining: '1' } }, 1000, 1000, 'cloud').state).toBe('unknown');
+    expect(presentSync({ ...status, projection: { ...status.projection, headSeq: '0', projectedSeq: '0' } }, 1000, 1000, 'cloud').state).toBe('unknown');
+    expect(presentSync({ ...status, projection: { ...status.projection, headSeq: '18', remaining: '1' } }, 1000, 1000, 'cloud').detailParts?.remaining).toBe('1');
+  });
   test('rejects malformed metadata and impossible clock evidence', () => {
     expect(isSyncStatus(current())).toBe(true);
     expect(isSyncStatus({ ...current(), state: 'green' })).toBe(false);
@@ -120,7 +137,7 @@ describe('sync evidence presentation', () => {
   // Turkish reads My Work's catalog alone, so each My Work catalog holds them all.
   test('every label and sentence of the sync detail has a translation in each My Work catalog', () => {
     const words = [...Object.values(SYNC_STATE_LABELS), SYNC_LIMITED_SCOPE_LABEL, ...syncSentences()];
-    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkTr, myworkFr, myworkPtBr, myworkRu })) {
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkTr, myworkFr, myworkPtBr, myworkRu, myworkJa })) {
       expect({ name, missing: words.filter(sentence => !(sentence in catalog)) }).toEqual({ name, missing: [] });
     }
   });

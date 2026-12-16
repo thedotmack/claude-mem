@@ -54,8 +54,12 @@ import { paths } from './paths.js';
 import { logger } from '../utils/logger.js';
 import { GEMINI_REGION_REFUSAL_CODE } from './gemini-error-details.js';
 
-/** Which pools exist. One per provider that resolves an HTTP API key. */
-export type KeyPoolId = 'gemini' | 'openrouter' | 'openai-compatible';
+/**
+ * Which pools exist. One per provider that resolves an HTTP API key, plus one
+ * per endpoint a CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS entry chooses, so a
+ * key refused there never cools for the default OpenAI-compatible endpoint.
+ */
+export type KeyPoolId = 'gemini' | 'openrouter' | 'openai-compatible' | `openai-compatible:${string}`;
 
 export const API_KEY_COOLDOWN_FILENAME = 'api-key-cooldown.json';
 

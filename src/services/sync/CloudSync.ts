@@ -47,7 +47,9 @@ import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { checkCloudSyncHubUrl, isCloudSyncConfigured } from '../../shared/cloud-sync-hub-url.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { readSyncErrorBody, readSyncJson } from './http-body.js';
 import { isSharedWorkList, sharedWorkListSql } from '../work-view/shared-records.mjs';
 import {
   assertCanonicalDecimal,
@@ -63,6 +65,7 @@ import {
 } from './CanonicalContent.js';
 import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
 import { PROMPT_TEXT_COLUMNS_SQL, clampPromptTextForSync } from './prompt-text-clamp.js';
+import { decodeLegacyListValue } from './string-list-field.js';
 import { SyncHistoryScopeReader } from './SyncHistoryScopeReader.js';
 import { SyncQueueEvidenceReader, type SyncQueueEvidenceSnapshot, type SyncQueueFlags } from './SyncQueueEvidence.js';
 import { SyncRecovery, type RecoveryItem } from './SyncRecovery.js';
@@ -328,16 +331,20 @@ function decimalPayload(value: unknown, name: string, nullable = false): string 
   return String(value);
 }
 
-function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'object'): unknown {
+function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'object' | 'observation-list'): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') {
     throw new Error(`cloud sync canonical payload: ${name} must be stored JSON text`);
   }
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch {
+    if (expected === 'observation-list') return decodeLegacyListValue(value);
     throw new Error(`cloud sync canonical payload: ${name} is not valid JSON`);
   }
-  if (expected === 'array' && !Array.isArray(parsed)) {
+  if (expected === 'observation-list' && !Array.isArray(parsed)) {
+    return decodeLegacyListValue(value, parsed);
+  }
+  if (expected !== 'object' && !Array.isArray(parsed)) {
     throw new Error(`cloud sync canonical payload: ${name} must decode to an array`);
   }
   if (expected === 'object' && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
@@ -374,9 +381,9 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
       type: r.type ?? null,
       title: r.title ?? null,
       subtitle: r.subtitle ?? null,
-      facts: jsonPayloadColumn(r.facts, 'facts', 'array'),
+      facts: jsonPayloadColumn(r.facts, 'facts', 'observation-list'),
       narrative: r.narrative ?? null,
-      concepts: jsonPayloadColumn(r.concepts, 'concepts', 'array'),
+      concepts: jsonPayloadColumn(r.concepts, 'concepts', 'observation-list'),
       files_read: jsonPayloadColumn(r.files_read, 'files_read', 'array'),
       files_modified: jsonPayloadColumn(r.files_modified, 'files_modified', 'array'),
       prompt_number: decimalPayload(r.prompt_number, 'prompt_number', true),
@@ -604,19 +611,22 @@ export interface CloudSyncStatus {
   };
 }
 
-/**
- * Cloud sync is active iff token, user id and Hub URL are all non-empty. The
- * one shared predicate (CloudSync, DatabaseManager and the media cloud plane).
- */
-export function isCloudSyncConfigured(settings: Pick<SettingsDefaults, 'CLAUDE_MEM_CLOUD_SYNC_TOKEN' | 'CLAUDE_MEM_CLOUD_SYNC_USER_ID' | 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL'>): boolean {
-  return (settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '') !== ''
-    && (settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '') !== ''
-    && (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
-}
+// The one configured predicate lives beside the hub URL check so the CLI can share it.
+export { isCloudSyncConfigured };
 
 /** Checkout authorizes personal prompt history at exactly the cmem.ai SyncHub. */
 export function workspaceSyncDestinationAccount(hubUrl: string, userId: string): string {
   return hubUrl.trim().replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL ? userId : '';
+}
+
+/** Scheme and host only: never userinfo, path or query, which can carry secrets. */
+function hubUrlForLog(raw: string): { scheme: string | null; host: string | null } {
+  try {
+    const url = new URL(raw.trim());
+    return { scheme: url.protocol.replace(/:$/, ''), host: url.host };
+  } catch {
+    return { scheme: null, host: null };
+  }
 }
 
 export class CloudSync {
@@ -626,7 +636,12 @@ export class CloudSync {
   private readonly userId: string;
   private readonly accountSql: string | undefined;
   private readonly contentKinds: KindSpec[];
+  /** Validated request URL; '' when the setting is empty or refused. */
   private readonly hubUrl: string;
+  /** The setting is non-empty (sync is configured), even if it was refused. */
+  private readonly hubUrlSet: boolean;
+  /** Why a non-empty hub URL was refused; null when it is usable or empty. */
+  private readonly hubUrlRefusal: string | null;
   private readonly deviceName: string;
   private readonly sharedWorkWritesEnabled: boolean;
   private readonly fetchImpl: typeof fetch;
@@ -711,8 +726,13 @@ export class CloudSync {
     this.token = settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '';
     this.userId = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '';
     // Launch contract: the Hub URL has no default. Empty means sync is off;
-    // there is no application-API or per-kind fallback lane.
-    this.hubUrl = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim().replace(/\/+$/, '');
+    // there is no application-API or per-kind fallback lane. A value that
+    // cannot carry the bearer token safely stays configured (the outbox is
+    // kept and the device id resolved) but sends nothing, and says why.
+    const hub = checkCloudSyncHubUrl(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL);
+    this.hubUrl = hub.url;
+    this.hubUrlSet = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
+    this.hubUrlRefusal = this.isConfigured() ? hub.refusal : null;
     this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
     this.contentKinds = contentKindSpecs(this.accountSql);
     // Human-readable device label for the dashboard's Devices panel.
@@ -740,15 +760,26 @@ export class CloudSync {
     if (this.isConfigured()) {
       this.deviceId = this.resolveDeviceId(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? '');
     }
+    if (this.hubUrlRefusal) {
+      this.lastError = this.hubUrlRefusal;
+      this.hubStatus.error = this.hubUrlRefusal;
+      logger.warn('CLOUD_SYNC', `${this.hubUrlRefusal}; nothing is sent until CLAUDE_MEM_CLOUD_SYNC_HUB_URL is fixed, and queued uploads stay on this device`,
+        hubUrlForLog(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? ''));
+    }
     this.recovery = new SyncRecovery(db, this.deviceId, {
       snapshotNative: (kind, id) => getNativeContentOperation(db, kind, id, this.deviceId, undefined, this.workspaceSyncAccount()),
       flags: () => this.recoveryFlags(),
     });
   }
 
-  /** Active ⇔ token AND user id AND hub URL are all non-empty. */
+  /** Configured ⇔ token AND user id AND hub URL are all non-empty (isCloudSyncConfigured). */
   isConfigured(): boolean {
-    return this.token !== '' && this.userId !== '' && this.hubUrl !== '';
+    return this.token !== '' && this.userId !== '' && this.hubUrlSet;
+  }
+
+  /** The validated hub URL for token-bearing clients, or null when it is refused or empty. */
+  requestHubUrl(): string | null {
+    return this.isConfigured() && this.hubUrl !== '' ? this.hubUrl : null;
   }
 
   workspaceSyncAccount(): string { return workspaceSyncDestinationAccount(this.hubUrl, this.userId); }
@@ -759,8 +790,13 @@ export class CloudSync {
   }
 
   /** Configured AND holding a usable device id (resolution can fail closed). */
-  private isActive(): boolean {
+  private hasIdentity(): boolean {
     return this.isConfigured() && this.deviceId !== '';
+  }
+
+  /** Holding an identity AND a hub URL that may carry the token: the only state that sends. */
+  private isActive(): boolean {
+    return this.hasIdentity() && this.hubUrl !== '';
   }
 
   /** SyncClient wiring: called with head_seq after every successful push. */
@@ -991,7 +1027,7 @@ export class CloudSync {
         : null,
       health: {
         state: this.healthStateName(),
-        message: this.authFailure?.message ?? (this.consecutiveFailures > 0 ? this.lastError : null),
+        message: this.authFailure?.message ?? this.hubUrlRefusal ?? (this.consecutiveFailures > 0 ? this.lastError : null),
         consecutiveFailures: this.consecutiveFailures,
         failingSinceAt: this.failingSinceAt,
       },
@@ -1001,7 +1037,7 @@ export class CloudSync {
 
   private healthStateName(): SyncHealthState['state'] {
     if (this.authFailure) return 'auth_paused';
-    return this.consecutiveFailures > 0 ? 'failing' : 'ok';
+    return this.consecutiveFailures > 0 || this.hubUrlRefusal ? 'failing' : 'ok';
   }
 
   /** 401/403: stop the retry ladder, keep one clear status, log once per cause. */
@@ -1207,7 +1243,7 @@ export class CloudSync {
       const signal = AbortSignal.timeout(this.statusTimeoutMs);
       const response = await this.fetchImpl(`${this.hubUrl}/v1/sync/status`, {
         method: 'GET',
-        ...(this.workspaceSyncAccount() ? { redirect: 'error' as const } : {}),
+        redirect: 'error',
         headers: {
           'Authorization': `Bearer ${this.token}`,
           'X-User-Id': this.userId,
@@ -1220,7 +1256,7 @@ export class CloudSync {
       checkedAt = Date.now();
       this.statusProbeSyncMode = response.headers.get('X-Sync-Mode');
       if (!response.ok) {
-        const rawBody = await response.text().catch(() => '');
+        const rawBody = await readSyncErrorBody(response).catch(() => '');
         const body = rawBody.slice(0, 200);
         throw new HubHttpError(
           'sync hub status',
@@ -1233,9 +1269,10 @@ export class CloudSync {
 
       let parsed: unknown;
       try {
-        parsed = await response.json();
-      } catch {
+        parsed = await readSyncJson<unknown>(response);
+      } catch (error) {
         if (signal.aborted) throw signal.reason;
+        if (!(error instanceof SyntaxError)) throw error;
         throw new Error('sync hub status: response is not JSON');
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -1293,7 +1330,7 @@ export class CloudSync {
    * durable in sync_content_outbox until Hub projection acknowledges it.
    */
   queueDelete(kind: RowKind, originLocalId: string, deletedAt = new Date().toISOString()): string {
-    if (!this.isActive()) throw new Error('cloud sync must be configured before queueDelete');
+    if (!this.hasIdentity()) throw new Error('cloud sync must be configured before queueDelete');
     assertCanonicalDecimal(originLocalId);
     const entityId = stableDocumentId(kind, this.deviceId, originLocalId);
     const table = TABLE_BY_KIND[kind];
@@ -1438,7 +1475,7 @@ export class CloudSync {
     const rows = this.db.prepare(
       `SELECT CAST(id AS TEXT) AS id, op_uuid, CAST(rev AS TEXT) AS rev,
               body, canonical_body, operation_sha256, created_at_epoch
-       FROM sync_outbox ORDER BY id LIMIT ?`
+       FROM sync_outbox ORDER BY sync_outbox.id LIMIT ?`
     ).all(this.contentBatchSize) as MutationOutboxRow[];
     if (rows.length === 0) return false;
     let progressed = false;
@@ -1734,6 +1771,17 @@ export class CloudSync {
         // skip the stamp. The hub dedupes on (origin_device, kind, origin_id,
         // rev), so re-pushing these ops on next start is harmless.
         if (this.stopped) return;
+        // The hub's log may have been reset while this POST was in flight. Its
+        // 200 acknowledges the old log, not the rebuilt one; stamping it would
+        // mark the rows synced and delete the outbox entries that still need
+        // to reach the new epoch. Leave everything pending and re-send.
+        if (this.recovery.currentEpoch() !== acknowledgementEpoch) {
+          logger.warn('CLOUD_SYNC', 'sync hub epoch changed during push; keeping the acknowledged batch pending', {
+            dispatchedEpoch: acknowledgementEpoch,
+            currentEpoch: this.recovery.currentEpoch(),
+          });
+          return;
+        }
         this.validatePushResponse(response, remaining);
         this.stampAcked(response.acked, remaining, acknowledgementEpoch);
         this.ackedOpsThisFlush += response.acked.length;
@@ -2026,7 +2074,7 @@ export class CloudSync {
     }
     const res = await this.fetchImpl(`${this.hubUrl}/v1/sync/ops`, {
       method: 'POST',
-      ...(this.workspaceSyncAccount() ? { redirect: 'error' as const } : {}),
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.token}`,
@@ -2051,7 +2099,7 @@ export class CloudSync {
       this.emitSyncMode(syncMode);
     }
     if (!res.ok) {
-      const rawBody = await res.text().catch(() => '');
+      const rawBody = await readSyncErrorBody(res).catch(() => '');
       const body = rawBody.slice(0, 200);
       throw new HubHttpError(
         'sync hub push',
@@ -2063,8 +2111,9 @@ export class CloudSync {
     }
     let parsed: unknown;
     try {
-      parsed = await res.json();
-    } catch {
+      parsed = await readSyncJson<unknown>(res);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
       throw new Error('sync hub push: response is not JSON');
     }
     const acked = (parsed as { acked?: unknown } | null)?.acked;

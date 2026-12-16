@@ -123,7 +123,11 @@ export async function runShutdownSequence(options: ShutdownSequenceOptions): Pro
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<'deadline'>((resolve) => {
     deadlineTimer = setTimeout(() => resolve('deadline'), options.gracefulDeadlineMs);
-    deadlineTimer.unref?.();
+    // Closing the listener can leave only unreferenced work (for example
+    // context-reader termination). A pending Promise alone cannot keep Bun
+    // alive to spawn the successor. Keep the bounded restart deadline alive
+    // until cleanup settles. Other exits have no successor to launch.
+    if (options.reason !== 'restart') deadlineTimer.unref?.();
   });
   let outcome: 'graceful' | 'graceful-error' | 'deadline';
   try {

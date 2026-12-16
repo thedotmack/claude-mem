@@ -37,7 +37,7 @@
  */
 
 import { randomBytes, randomUUID } from 'crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import { query, type CanUseTool, type Options, type SdkPluginConfig } from '@anthropic-ai/claude-agent-sdk';
@@ -46,7 +46,7 @@ import { readOpenCodeHostConfig } from '../../shared/opencode-host-config.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { logger } from '../../utils/logger.js';
 import { runtimeReadRoots } from './runtime-read-roots.js';
-import { cutOutputText, detectUsableAgents, GEMINI_NO_MCP_SERVERS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
+import { cutOutputText, detectUsableAgents, GEMINI_NO_MCP_SERVERS, MAX_STREAM_CHARS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
 import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import type { ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { ApiProviderError, askApiTarget, resolveApiTarget } from './api-agent.js';
@@ -131,7 +131,8 @@ export interface AgentRunResult {
 }
 
 export interface AgentRunnerDependencies {
-  detect: () => Promise<UsableAgent[]>;
+  /** The local agents named in `ids`, or every local agent when `ids` is absent. */
+  detect: (ids?: UsableAgentId[]) => Promise<UsableAgent[]>;
   query: typeof query;
   /** Environment for the agent process: the worker's isolated credentials, never tracked by claude-mem's own hooks.
    * Built fresh for every step: a run can outlive the OAuth access token it started with (Oct 22: the Mac slept
@@ -151,7 +152,7 @@ async function defaultEnv(agent: TaskAgentId): Promise<NodeJS.ProcessEnv> {
 }
 
 const defaultDependencies: AgentRunnerDependencies = {
-  detect: () => detectUsableAgents(),
+  detect: ids => detectUsableAgents({}, ids),
   query,
   buildEnv: defaultEnv,
   platform: () => process.platform,
@@ -300,6 +301,21 @@ export function codexModelForLogin(step: StepModel | undefined, env: NodeJS.Proc
   return { model: namesake.slug, ...(keepsEffort ? { reasoningEffort: step.reasoningEffort } : {}) };
 }
 
+/**
+ * Codex writes its final message to the `-o` file. The read gets the same ceiling as the CLI streams, MAX_STREAM_CHARS
+ * (measured; see detect.ts): a UTF-8 byte count is never below its character count, and the measured `codex exec`
+ * final-message peak of 23,926 characters sits far under it. Above it the read fails loudly instead of loading the file.
+ */
+export const MAX_ANSWER_FILE_BYTES = MAX_STREAM_CHARS;
+
+export function readAnswerFileBounded(path: string, maxBytes = MAX_ANSWER_FILE_BYTES): string {
+  const { size } = statSync(path);
+  if (size > maxBytes) {
+    throw new Error(`Codex answer file is ${size} bytes, above the ${maxBytes}-byte cap`);
+  }
+  return readFileSync(path, 'utf8');
+}
+
 function codexAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRunnerDependencies): AskAgent {
   return async (prompt, models, answerSchema) => {
     const env = await dependencies.buildEnv(agent.id);
@@ -332,7 +348,7 @@ function codexAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRunnerDe
         }
         throw failure('codex exec', result);
       }
-      return readFileSync(answerPath, 'utf8');
+      return readAnswerFileBounded(answerPath);
     } finally {
       rmSync(answerPath, { force: true });
       if (schemaPath) rmSync(schemaPath, { force: true });
@@ -605,10 +621,11 @@ export async function runAgentTask(task: AgentTask, overrides: Partial<AgentRunn
     return { state: 'waiting-for-agent', agent: null, result: null, error: WAITING_FOR_AGENT_REASON.noAgentAllowed, attempts: [] };
   }
   // The API agent is not a local CLI. Detecting one probes this machine's Claude Code, Codex and
-  // Gemini installs, which an API-only task has no use for.
+  // Gemini installs, which an API-only task has no use for. A task limited to some local agents
+  // detects only those: another agent's check (Gemini's starts its CLI) cannot hold up this run.
   const wantsApi = task.allowedAgents?.includes('api') ?? false;
-  const localAllowed = task.allowedAgents ? task.allowedAgents.filter(agent => agent !== 'api') : undefined;
-  const detected = localAllowed?.length === 0 ? [] : (await dependencies.detect())
+  const localAllowed = task.allowedAgents ? task.allowedAgents.filter((agent): agent is UsableAgentId => agent !== 'api') : undefined;
+  const detected = localAllowed?.length === 0 ? [] : (await dependencies.detect(localAllowed))
     .filter(agent => agent.authenticated && agent.path)
     .filter(agent => !localAllowed || localAllowed.includes(agent.id));
   // The API provider is usable only when it is configured. When it is not, the agent is left out

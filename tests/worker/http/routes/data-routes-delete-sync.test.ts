@@ -1,13 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { Request, Response } from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
+import { writeDocumentVectors } from '../../../../src/services/sqlite/search-vectors.js';
 import { CloudSync } from '../../../../src/services/sync/CloudSync.js';
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
-import { logger } from '../../../../src/utils/logger.js';
 
 describe('DataRoutes synchronized delete APIs', () => {
   let db: Database;
@@ -16,10 +16,6 @@ describe('DataRoutes synchronized delete APIs', () => {
   let sync: CloudSync;
   let handlers: Map<string, (req: Request, res: Response) => void>;
   let broadcasts: Array<Record<string, unknown>>;
-  // Stands in for the worker's ChromaSync; null means "Chroma not configured".
-  let chromaSync: { deleteRowDocuments: (docType: string, sqliteId: number) => Promise<number> } | null;
-  let chromaCalls: Array<{ docType: string; sqliteId: number }>;
-
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'cmem-delete-routes-'));
     db = new Database(':memory:');
@@ -60,17 +56,13 @@ describe('DataRoutes synchronized delete APIs', () => {
               '2026-07-20T00:00:00.000Z', 1752969600000)
     `).run();
 
+    for (const kind of ['observation', 'summary', 'prompt'] as const) {
+      writeDocumentVectors(db, kind, 1, 'test-model', 'hash', [new Float32Array([1])]);
+    }
     broadcasts = [];
-    chromaCalls = [];
-    chromaSync = {
-      deleteRowDocuments: mock((docType: string, sqliteId: number) => {
-        chromaCalls.push({ docType, sqliteId });
-        return Promise.resolve(1);
-      }),
-    };
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getCloudSync: () => sync, getChromaSync: () => chromaSync } as any,
+      { getSessionStore: () => store, getCloudSync: () => sync } as any,
       { getSession: () => undefined } as any,
       { broadcast: (event: Record<string, unknown>) => { broadcasts.push(event); } } as any,
       {} as any,
@@ -150,16 +142,16 @@ describe('DataRoutes synchronized delete APIs', () => {
     expect(broadcasts).toEqual([]);
   });
 
-  it('deletes the removed row\'s fragments from Chroma, scoped by doc_type', async () => {
-    // Observation and summary id spaces overlap, so the cleanup must be
-    // scoped per doc_type, not by sqlite_id alone.
+  it('deletes only the vector for the record kind and ID removed by the route', () => {
+    // All three record kinds share ID 1.
     const cases = [
       ['/api/observation/:id', 'observation'],
-      ['/api/summary/:id', 'session_summary'],
-      ['/api/prompt/:id', 'user_prompt'],
+      ['/api/summary/:id', 'summary'],
+      ['/api/prompt/:id', 'prompt'],
     ] as const;
 
-    for (const [path, docType] of cases) {
+    const remaining = new Set(cases.map(([, kind]) => kind));
+    for (const [path, kind] of cases) {
       let status = 200;
       let responseBody: any;
       const response = {
@@ -170,33 +162,13 @@ describe('DataRoutes synchronized delete APIs', () => {
 
       expect(status).toBe(200);
       expect(responseBody).toMatchObject({ success: true, id: '1' });
+      remaining.delete(kind);
+      expect(db.query<{ doc_kind: string }, []>('SELECT doc_kind FROM search_vectors').all().map(row => row.doc_kind).sort())
+        .toEqual([...remaining].sort());
     }
-
-    // Cleanups run in the background on one shared tail (#5495).
-    await new Promise(resolve => setImmediate(resolve));
-    expect(chromaCalls).toEqual([
-      { docType: 'observation', sqliteId: 1 },
-      { docType: 'session_summary', sqliteId: 1 },
-      { docType: 'user_prompt', sqliteId: 1 },
-    ]);
   });
 
-  it('still deletes the row when Chroma is not configured', () => {
-    chromaSync = null;
-    let status = 200;
-    let responseBody: any;
-    const response = {
-      status(code: number) { status = code; return this; },
-      json(value: unknown) { responseBody = value; return this; },
-    } as unknown as Response;
 
-    handlers.get('/api/observation/:id')!({ params: { id: '1' }, path: '/api/observation/:id' } as unknown as Request, response);
-
-    expect(status).toBe(200);
-    expect(responseBody).toMatchObject({ success: true, id: '1', kind: 'observation' });
-    expect(db.prepare('SELECT COUNT(*) AS n FROM observations').get()).toEqual({ n: 0 });
-    expect(chromaCalls).toEqual([]);
-  });
 
   function deleteSession(): { status: number; body: any } {
     let status = 200;
@@ -212,40 +184,14 @@ describe('DataRoutes synchronized delete APIs', () => {
     return { status, body };
   }
 
-  it('deletes every child row\'s Chroma fragments when a session is deleted', async () => {
+  it('deletes every child row’s vectors when a session is deleted', () => {
     const { status, body } = deleteSession();
 
     expect(status).toBe(200);
     expect(body).toMatchObject({ success: true, deletedCounts: { observations: 1, summaries: 1, prompts: 1 } });
 
-    // Cleanup runs in the background, one row at a time.
-    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-    expect(chromaCalls).toEqual([
-      { docType: 'observation', sqliteId: 1 },
-      { docType: 'session_summary', sqliteId: 1 },
-      { docType: 'user_prompt', sqliteId: 1 },
-    ]);
+    expect(db.query('SELECT COUNT(*) AS n FROM search_vectors').get()).toEqual({ n: 0 });
   });
 
-  it('keeps the session delete successful and cleans the remaining rows when a Chroma cleanup fails', async () => {
-    const attempted: string[] = [];
-    chromaSync = {
-      deleteRowDocuments: mock((docType: string) => {
-        attempted.push(docType);
-        return docType === 'observation' ? Promise.reject(new Error('chroma down')) : Promise.resolve(1);
-      }),
-    };
-    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
 
-    const { status, body } = deleteSession();
-
-    expect(status).toBe(200);
-    expect(body).toMatchObject({ success: true });
-    expect(db.prepare('SELECT COUNT(*) AS n FROM sdk_sessions').get()).toEqual({ n: 0 });
-
-    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
-    expect(attempted).toEqual(['observation', 'session_summary', 'user_prompt']);
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
-  });
 });

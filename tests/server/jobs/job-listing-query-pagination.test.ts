@@ -93,6 +93,14 @@ describe('job listing query pagination bounds', () => {
       expectInvalidDate(() => parseGenericJobListingQuery(mockReq({ since: '2026-13-45' })));
     });
   });
+
+  it('rejects an unknown status or source_type instead of dropping the filter', () => {
+    expectInvalidFilter(() => parseJobListingQuery(mockReq({ status: 'pending' })));
+    expectInvalidFilter(() => parseGenericJobListingQuery(mockReq({ status: 'pending' })));
+    expectInvalidFilter(() => parseGenericJobListingQuery(mockReq({ source_type: 'summary' })));
+    expect(parseGenericJobListingQuery(mockReq({ status: ' failed ', source_type: 'session_summary' })))
+      .toMatchObject({ status: 'failed', sourceType: 'session_summary' });
+  });
 });
 
 function expectInvalidDate(parse: () => unknown): void {
@@ -105,4 +113,16 @@ function expectInvalidDate(parse: () => unknown): void {
   expect(thrown).toBeInstanceOf(AppError);
   expect((thrown as AppError).statusCode).toBe(400);
   expect((thrown as AppError).code).toBe('INVALID_DATE');
+}
+
+function expectInvalidFilter(parse: () => unknown): void {
+  let thrown: unknown;
+  try {
+    parse();
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(AppError);
+  expect((thrown as AppError).statusCode).toBe(400);
+  expect((thrown as AppError).code).toBe('INVALID_FILTER');
 }

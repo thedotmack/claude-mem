@@ -1,10 +1,11 @@
 // Local API token mode (#5141) in the Pi and DSH harness client: the token comes from
 // settings.json alone, as the worker reads it, and goes only to a loopback worker.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { resolveHarnessAuthHeaders, resolveHarnessWorkerUrl } from '../../src/integrations/harness-worker.js';
+import { pathToFileURL } from 'node:url';
+import { resolveHarnessAuthHeaders, resolveHarnessLocalWriterConnection, resolveHarnessWorkerUrl } from '../../src/integrations/harness-worker.js';
 import { LOCAL_API_TOKEN_HEADER } from '../../src/shared/local-api-token.js';
 
 const TOKEN = 'harness-owner-test-secret';
@@ -83,6 +84,79 @@ describe('resolveHarnessAuthHeaders', () => {
   });
 });
 
+describe('resolveHarnessAuthHeaders with its own home', () => {
+  const harnessModule = pathToFileURL(join(import.meta.dir, '../../src/integrations/harness-worker.ts')).href;
+  const local = 'http://127.0.0.1:37777';
+  const remote = 'worker.example.com';
+  const redirect = { CLAUDE_MEM_DATA_DIR: '~/memory data' };
+  const token = { CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN };
+
+  function writeHomeSettings(settings: Record<string, unknown>, subdir = '.claude-mem') {
+    const folder = join(dataDir, subdir);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'settings.json'), '\uFEFF' + JSON.stringify(settings));
+  }
+
+  function resolveInChild(override?: string) {
+    // Bun's homedir is fixed at process startup.
+    const env = { ...process.env, HOME: dataDir, USERPROFILE: dataDir };
+    for (const key of ENV_KEYS) delete env[key];
+    if (override) env.CLAUDE_MEM_DATA_DIR = override;
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      import { resolveHarnessAuthHeaders, resolveHarnessWorkerUrl } from ${JSON.stringify(harnessModule)};
+      console.log(JSON.stringify({
+        url: resolveHarnessWorkerUrl(),
+        auth: resolveHarnessAuthHeaders(),
+        otherPortAuth: resolveHarnessAuthHeaders('http://127.0.0.1:37778'),
+      }));
+    `], { env, stderr: 'pipe' });
+    expect(child.stderr.toString()).toBe('');
+    expect(child.exitCode).toBe(0);
+    return JSON.parse(child.stdout.toString());
+  }
+
+  it('sends the redirected token to the original loopback endpoint', () => {
+    writeHomeSettings({ env: { ...redirect, CLAUDE_MEM_WORKER_PORT: 37777 } });
+    writeHomeSettings({ env: { ...token, CLAUDE_MEM_WORKER_PORT: '37778' } }, 'memory data');
+
+    const result = resolveInChild();
+    expect(result.url).toBe(local);
+    expect(result.auth).toEqual({ [LOCAL_API_TOKEN_HEADER]: TOKEN });
+    expect(result.otherPortAuth).toEqual({});
+  });
+
+  it('does not send a token found only in the home settings', () => {
+    writeHomeSettings({ ...redirect, ...token });
+    writeHomeSettings({}, 'memory data');
+    expect(resolveInChild().auth).toEqual({});
+  });
+
+  it('takes the remote opt-in from the same file as the redirected token', () => {
+    const settings = { ...redirect, CLAUDE_MEM_WORKER_HOST: remote, CLAUDE_MEM_WORKER_URL: `https://${remote}` };
+    writeHomeSettings(settings);
+    writeHomeSettings({ env: { ...token, CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: remote } }, 'memory data');
+    expect(resolveInChild().auth).toEqual({ [LOCAL_API_TOKEN_HEADER]: TOKEN });
+
+    writeHomeSettings({ ...settings, CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: remote });
+    writeHomeSettings(token, 'memory data');
+    expect(resolveInChild().auth).toEqual({});
+  });
+
+  it('prefers the environment data directory to the home redirect', () => {
+    writeHomeSettings(redirect);
+    writeHomeSettings({ CLAUDE_MEM_LOCAL_API_TOKEN: 'redirected-token' }, 'memory data');
+    writeHomeSettings(token, 'env data');
+    expect(resolveInChild('~/env data').auth).toEqual({ [LOCAL_API_TOKEN_HEADER]: TOKEN });
+  });
+
+  it('sends the home settings token without a redirect', () => {
+    writeHomeSettings({ ...token, CLAUDE_MEM_WORKER_PORT: 37777 });
+    expect(resolveInChild()).toEqual({
+      url: local, auth: { [LOCAL_API_TOKEN_HEADER]: TOKEN }, otherPortAuth: {},
+    });
+  });
+});
+
 // #6390, through the address Pi and DSH actually resolve (no baseUrl argument), not one a
 // test hands in: the client must reach the remote worker and carry the token there.
 describe('resolveHarnessAuthHeaders with the resolved worker address', () => {
@@ -132,5 +206,22 @@ describe('resolveHarnessAuthHeaders with the resolved worker address', () => {
     writeSettings(remote);
     process.env.CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST = REMOTE;
     expect(resolveHarnessAuthHeaders()).toEqual({});
+  });
+});
+
+describe('local database writer connection', () => {
+  it('maps IPv6 wildcard binds to an authenticated loopback target', () => {
+    for (const host of ['::', '[::]', '0:0:0:0:0:0:0:0']) {
+      writeSettings({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, CLAUDE_MEM_WORKER_HOST: host, CLAUDE_MEM_WORKER_PORT: '37777' });
+      expect(resolveHarnessLocalWriterConnection(dataDir)).toEqual({
+        baseUrl: 'http://[::1]:37777', auth: { [LOCAL_API_TOKEN_HEADER]: TOKEN },
+      });
+    }
+  });
+
+  it('refuses a remote host even with remote token opt-in', () => {
+    writeSettings({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, CLAUDE_MEM_WORKER_HOST: 'worker.example.com',
+      CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: 'worker.example.com' });
+    expect(resolveHarnessLocalWriterConnection(dataDir)).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ The root `docker-compose.yml` starts Claude-Mem Server beta with a persistent Va
 
 ```sh
 docker compose up --build
-curl http://127.0.0.1:37777/healthz
+curl http://127.0.0.1:37877/healthz
 ```
 
 The server container uses:

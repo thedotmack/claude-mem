@@ -7,6 +7,7 @@ import { formatDate } from '../../src/ui/viewer/utils/formatters';
 import {
   MAX_CARD_THUMBNAILS,
   canRetryMediaState,
+  formatMediaBytes,
   galleryKeyAction,
   mediaDisplayStateFrom,
   nextFocusIndex,
@@ -234,5 +235,26 @@ describe('lightbox dialog', () => {
     expect(error).toContain('>Retry<');
     expect(error).not.toContain('<img');
     expect(error).not.toContain('Show source details');
+  });
+});
+
+describe('formatMediaBytes', () => {
+  it('never reads 1024.0 KiB: a size that rounds up to a mebibyte is shown as one', () => {
+    // The unit was chosen before the figure was rounded, so the last half KiB under a mebibyte read
+    // "1024.0 KiB" while the next byte read "1.00 MiB". The size is on the lightbox and on every tile.
+    expect(formatMediaBytes(1024 * 1024 - 1)).toBe('1.00 MiB');
+    // One tenth of a KiB below the boundary is where one decimal place rounds up to 1024.0.
+    expect(formatMediaBytes(1024 * 1024 - 51)).toBe('1.00 MiB');
+    expect(formatMediaBytes(1024 * 1024)).toBe('1.00 MiB');
+    // Any further down, the figure still rounds below the next unit and keeps KiB.
+    expect(formatMediaBytes(1024 * 1024 - 52)).toBe('1023.9 KiB');
+  });
+
+  it('leaves every reading that was already right alone', () => {
+    expect(formatMediaBytes(0)).toBe('0 B');
+    expect(formatMediaBytes(1023)).toBe('1023 B');
+    expect(formatMediaBytes(1536)).toBe('1.5 KiB');
+    expect(formatMediaBytes(200 * 1024)).toBe('200.0 KiB');
+    expect(formatMediaBytes(2.5 * 1024 * 1024)).toBe('2.50 MiB');
   });
 });

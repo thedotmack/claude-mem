@@ -251,6 +251,14 @@ describe('Tag Stripping Utilities', () => {
         expect(result).toContain('tail');
       });
 
+      it.each(['', '>tail'])('should stay linear when many memory openers share a delimiter or have none (%s)', (suffix) => {
+        const content = '<private '.repeat(60000) + suffix;
+        const startTime = Date.now();
+
+        expect(stripMemoryTags(content)).toBe(content.trim());
+        expect(Date.now() - startTime).toBeLessThan(2000);
+      });
+
       it('should stay fast on a large untagged input that contains no tag opener', () => {
         // Ordinary tool output with no `<` at all must not pay for the tag
         // scanner: no per-character lookup table, no second pass over the

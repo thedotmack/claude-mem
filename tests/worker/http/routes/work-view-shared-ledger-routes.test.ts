@@ -22,11 +22,12 @@ async function fixture({ enabled = false, failCommit = false } = {}) {
   const adapter = enabled ? new SharedLedgerAdapter(store.db, { directory: ledgerDir, deviceId: 'route-device' }) : null;
   if (failCommit) store.db.exec("CREATE TRIGGER reject_shared_commit BEFORE INSERT ON work_state_entries WHEN NEW.list_name='__my_work_v1:commit' BEGIN SELECT RAISE(ABORT, 'fixture durable write refused'); END");
   const calls: Array<{ file: string; value: unknown }> = [];
+  const wakes: boolean[][] = [];
   const status = { enabled: true, pending: 2, invalid: 1, unsupported: 0, conflicts: [], files: [{ file: 'story.json', message: 'Retained for review' }] };
   const routes = new WorkViewRoutes({ databasePath, ledgerDir, humanCopy: null, autoRefresh: null, pollIntervalMs: 60_000,
     reviewPath: join(directory, 'review.db'), setupStatePath: join(directory, 'setup.json'), settingsPath: join(directory, 'settings.json'),
     getLocalDeviceId: () => 'route-device',
-    ...(enabled ? { saveSharedLedgerFile: (file: string, value: unknown) => { calls.push({ file, value }); adapter!.saveFile(file, value); }, getSharedStatus: () => status } : {}),
+    ...(enabled ? { saveSharedLedgerFile: (file: string, value: unknown) => { calls.push({ file, value }); adapter!.saveFile(file, value); }, getSharedStatus: () => status, wakeSharedLedger: (committed: boolean, rules: boolean) => { wakes.push([committed, rules]); } } : {}),
   });
   cleanup.push(() => routes.close());
   const app = express(); app.use(express.json()); routes.setupRoutes(app);
@@ -39,7 +40,7 @@ async function fixture({ enabled = false, failCommit = false } = {}) {
   const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`${origin}/api/work-view/shared-ledger`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body),
   });
-  return { directory, ledgerDir, store, routes, origin, post, calls, status };
+  return { directory, ledgerDir, store, routes, origin, post, calls, status, wakes };
 }
 
 const story = { narrative: 'A durable shared story', preferences: [] };
@@ -107,4 +108,20 @@ test('a failed durable commit reports failure without a success response or part
   expect(readSharedRecords(f.store.db, { deviceId: 'route-device' }).records.size).toBe(0);
   expect(f.store.db.query('SELECT * FROM my_work_file_state').all()).toEqual([]);
   expect(existsSync(join(f.ledgerDir, 'story.json'))).toBe(false);
+});
+
+test('external wake is local-only, strictly typed and does not write a ledger', async () => {
+  const f = await fixture({ enabled: true });
+  const wake = (body: unknown, headers: Record<string, string> = {}) => fetch(f.origin + '/api/work-view/shared-ledger/wake', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const body = { committed: true, rulesChanged: false };
+  expect((await wake(body, { Origin: 'https://foreign.example' })).status).toBe(403);
+  expect((await wake(body, { 'X-Forwarded-For': '198.51.100.20' })).status).toBe(403);
+  expect((await wake({ ...body, file: 'story.json' })).status).toBe(400);
+  expect((await wake(body)).status).toBe(204);
+  expect((await wake({ committed: false, rulesChanged: false })).status).toBe(204);
+  expect(f.wakes).toEqual([[true, false], [false, false]]);
+  expect(f.calls).toEqual([]);
+  expect(f.store.db.query('SELECT COUNT(*) AS count FROM work_state_entries').get()).toEqual({ count: 0 });
 });

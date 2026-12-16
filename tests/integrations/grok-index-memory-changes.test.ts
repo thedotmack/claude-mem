@@ -49,7 +49,7 @@ const fixture = String.raw`
   const initialIndex = read();
   watchGrokBotIndexChanges();
 
-  const facade = { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+  const facade = { getSessionStore: () => store, getCloudSync: () => null };
   const app = express();
   new DataRoutes({}, facade, {}, { broadcast() {} }, {}, Date.now()).setupRoutes(app);
   const server = app.listen(0, '127.0.0.1');

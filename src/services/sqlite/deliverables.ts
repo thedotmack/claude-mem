@@ -54,6 +54,11 @@ export interface RecordDeliverableInput {
 }
 
 export function createDeliverablesSchema(db: Database): void {
+  // Direct remote clients retain the file. Keep only the card's session ownership for erasure.
+  db.run(`CREATE TABLE IF NOT EXISTS remote_deliverable_reviews (
+    platform_source TEXT NOT NULL, content_session_id TEXT NOT NULL, card_key TEXT PRIMARY KEY
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_remote_deliverable_reviews_session ON remote_deliverable_reviews(platform_source, content_session_id)');
   db.run(`
     CREATE TABLE IF NOT EXISTS deliverables (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,6 +84,14 @@ export function createDeliverablesSchema(db: Database): void {
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS ux_deliverables_session_copy ON deliverables(platform_source, content_session_id, bucket_path)');
   db.run('CREATE INDEX IF NOT EXISTS idx_deliverables_project ON deliverables(project COLLATE NOCASE, created_at_epoch)');
   db.run('CREATE INDEX IF NOT EXISTS idx_deliverables_created ON deliverables(created_at_epoch DESC)');
+  // Local lookup only. The synced card contains the opaque key, never this row ID or a disk path.
+  db.run(`CREATE TABLE IF NOT EXISTS deliverable_review_files (
+    deliverable_id INTEGER PRIMARY KEY REFERENCES deliverables(id) ON DELETE CASCADE,
+    card_key TEXT NOT NULL UNIQUE,
+    preview_due INTEGER
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_deliverable_review_previews ON deliverable_review_files(preview_due) WHERE preview_due IS NOT NULL');
+  db.run('CREATE TABLE IF NOT EXISTS deliverable_review_backfill (singleton INTEGER PRIMARY KEY CHECK(singleton=1), last_id INTEGER NOT NULL)');
 }
 
 /** Inserts the row, or finds the same copy and promotes inferred metadata to an explicit attachment. */

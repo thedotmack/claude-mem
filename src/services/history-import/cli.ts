@@ -88,7 +88,7 @@ export async function runHistoricalChatImport(args: string[]): Promise<void> {
           }));
         }
       }
-    });
+    }, excluded);
     console.log(`${result.stored} new observations, ${result.existing} previously processed turns, ${result.skipped} turns without a new observation; ${result.calls} model calls.`);
     if (result.unverified) {
       console.log(`Partial import. ${result.unverified} turns lacked a verified observation and remain retryable. Rerun with --model NAME to fill the gaps with another installed local chat model.`);

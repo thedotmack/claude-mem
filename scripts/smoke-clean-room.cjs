@@ -132,13 +132,13 @@ function checkPluginClosure(failures) {
     filter: (src) => path.basename(src) !== 'node_modules',
   });
 
-  // Runtime install parity with src/npx-cli/install/setup-runtime.ts:415 —
-  // `bun install --frozen-lockfile --ignore-scripts`. Frozen lockfile is what
+  // Runtime install parity with installPluginDependencies: select the plugin
+  // workspace while retaining its transitive optional packages. Frozen lockfile is what
   // makes this a real closure assertion: if plugin/bun.lock omits a subpath's
   // provider, the install reproduces the broken tree a user would get.
-  log('  Running: bun install --frozen-lockfile --ignore-scripts');
+  log('  Running: bun install --frozen-lockfile --ignore-scripts --filter claude-mem-plugin');
   try {
-    execSync('bun install --frozen-lockfile --ignore-scripts', {
+    execSync('bun install --frozen-lockfile --ignore-scripts --filter claude-mem-plugin', {
       cwd: tmpPlugin,
       stdio: 'pipe',
       timeout: 180000,
@@ -272,6 +272,9 @@ function checkPackageCompleteness(failures) {
   // npm installs the package root's direct Sharp dependency. The worker under
   // plugin/scripts resolves that same installed runtime from its parent.
   const installedPlugin = path.join(pkgRoot, 'plugin');
+  if (!fs.existsSync(path.join(installedPlugin, 'scripts', 'codex-capture.cjs'))) {
+    failures.push('npm package is missing the built Codex capture checker');
+  }
   checkMediaRuntime(installedPlugin, failures);
   const installedPkg = JSON.parse(
     fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8')

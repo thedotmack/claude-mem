@@ -31,7 +31,7 @@ let http: HttpServer | undefined;
 let origin: string;
 
 beforeEach(async () => {
-  const settings = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_CHROMA_ENABLED: 'false' };
+  const settings = { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_SEARCH_BY_MEANING: 'false' };
   spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings);
   spyOn(logger, 'info').mockImplementation(() => {});
   spyOn(logger, 'warn').mockImplementation(() => {});
@@ -43,7 +43,7 @@ beforeEach(async () => {
   spyOn(preflight, 'runWorkerDependencyPreflight').mockReturnValue({ degraded: false, statuses: [] } as any);
   spyOn(provisioning, 'provisionTreeSitterCliForPluginRoot').mockResolvedValue('no-package');
   spyOn(restore, 'applyPendingRestore').mockResolvedValue(undefined as any);
-  spyOn(processManager, 'runOneTimeCwdRemap').mockImplementation(() => {});
+  spyOn(processManager, 'runOneTimeCwdRemap').mockResolvedValue(undefined);
   spyOn(cleanup, 'runOneTimeV12_4_3Cleanup').mockImplementation(() => {});
   spyOn(fts, 'scheduleOneTimeFtsBloatReclaim').mockImplementation(() => {});
   spyOn(adoption, 'adoptMergedWorktreesForAllKnownRepos').mockResolvedValue([]);

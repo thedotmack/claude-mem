@@ -29,6 +29,9 @@ interface FeedProps {
   matches?: (item: FeedItem) => boolean;
   /** Rendered at the top of the scrolling column (the heading, tabs and toolbar; a session's header). */
   header?: React.ReactNode;
+  /** The whole-memory results share the timeline's scroll area and mounted toolbar. */
+  searchResults?: React.ReactNode;
+  supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
   /**
@@ -102,7 +105,7 @@ const PositionBar = forwardRef<PositionBarHandle, { rows: FeedItem[]; before: nu
  */
 export function Feed({
   items, matches, header, onLoadMore, onDeleted, deletes: pageDeletes, isLoading, hasMore, loadError, canRetry = true,
-  offsetCapReachedAt = null, emptyHint, autoLoad = true, showProject = true, showLoadedCount = true,
+  offsetCapReachedAt = null, emptyHint, autoLoad = true, showProject = true, showLoadedCount = true, searchResults, supportsSearch,
 }: FeedProps) {
   const { t, locale } = useI18n();
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -113,6 +116,7 @@ export function Feed({
   const deletes = pageDeletes ?? ownDeletes;
   const [openKey, setOpenKey] = useState<string | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
+  const showingSearch = !!searchResults;
   const { rows, repeats } = useMemo(() => foldPromptRepeats(items, matches), [items, matches]);
   const before = useMemo(() => memoriesBefore(rows, repeats), [rows, repeats]);
   // The memories the rows show, a folded repeat counting each time: the pinned bar's and the end line's count.
@@ -168,7 +172,7 @@ export function Feed({
       }
       observer.disconnect();
     };
-  }, [hasMore, isLoading, loadError, autoLoad]);
+  }, [hasMore, isLoading, loadError, autoLoad, showingSearch]);
 
   const reportTop = useCallback((index: number, atStart: boolean) => positionRef.current?.show(index, atStart), []);
   const toStart = useCallback(() => windowRef.current?.scrollToEdge('start'), []);
@@ -192,11 +196,12 @@ export function Feed({
   };
 
   return (
-    <main className="mem-scroll mem-feed" ref={feedRef} aria-label={t('Memory timeline')} style={{ overflowAnchor: 'none' }}>
-      <ScrollToTop targetRef={feedRef} onTop={toStart} />
+    <main className={`mem-scroll mem-feed${supportsSearch ? ' mem-feed--searchable' : ''}`} ref={feedRef} aria-label={t('Memory timeline')} style={{ overflowAnchor: 'none' }}>
+      <ScrollToTop targetRef={feedRef} onTop={showingSearch ? undefined : toStart} />
       <div className="mem-page">
-        <PositionBar ref={positionRef} rows={rows} before={before} memoryCount={shownMemories} onTop={toStart} />
+        {!showingSearch && <PositionBar ref={positionRef} rows={rows} before={before} memoryCount={shownMemories} onTop={toStart} />}
         {header}
+        {searchResults ?? <>
         <WindowedFeed ref={windowRef} items={rows} itemKey={feedItemKey} scrollRef={feedRef} onTopIndexChange={reportTop} renderItem={renderRow}
           dayMarks={dayMarks} keepMounted={deletes.active} />
         {ending === 'first-load' && (
@@ -264,6 +269,7 @@ export function Feed({
               : interpolate(t('{ending} · {count} shown'), { ending: FEED_ENDING_WORDS.end(t), count: formatCount(shownMemories) })}
           </div>
         )}
+        </>}
       </div>
     </main>
   );

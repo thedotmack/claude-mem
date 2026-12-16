@@ -1,6 +1,8 @@
+import { readTranscriptTail } from './advisor-transcript.js';
+import { codexRolloutItems } from './codex-rollout.js';
 import { closeSync, existsSync, fstatSync, openSync, readSync } from 'fs';
 import { logger } from '../utils/logger.js';
-import { stripSystemReminderBlocks } from '../utils/tag-stripping.js';
+import { stripMemoryTags, stripSystemReminderBlocks } from '../utils/tag-stripping.js';
 
 /**
  * First backward chunk. The last 64 KB of a 2 GB Claude Code transcript already
@@ -72,7 +74,7 @@ function readFully(fd: number, buffer: Buffer, position: number): number {
 function* readTranscriptChunksBackward(
   transcriptPath: string,
   options: TranscriptTailOptions
-): Generator<{ text: string; byteLength: number; isFirstChunkOfFile: boolean }> {
+): Generator<{ text: string; byteLength: number; isFirstChunkOfFile: boolean; textOffset: number }> {
   const maxChunk = Math.max(1, options.maxChunkBytes ?? TRANSCRIPT_TAIL_MAX_CHUNK_BYTES);
   let chunkBytes = Math.min(maxChunk, Math.max(1, options.initialBytes ?? TRANSCRIPT_TAIL_INITIAL_BYTES));
 
@@ -91,7 +93,7 @@ function* readTranscriptChunksBackward(
       const got = readFully(fd, chunk, start);
       const data = got === chunk.length ? chunk : chunk.subarray(0, got);
       if (start === 0) {
-        yield { text: completeLine(data).toString('utf-8'), byteLength: data.length, isFirstChunkOfFile: true };
+        yield { text: completeLine(data).toString('utf-8'), byteLength: data.length, isFirstChunkOfFile: true, textOffset: 0 };
         return;
       }
 
@@ -101,12 +103,12 @@ function* readTranscriptChunksBackward(
         // still report the bytes read so budgets advance.
         carry.push(data);
         carryBytes += data.length;
-        yield { text: '', byteLength: data.length, isFirstChunkOfFile: false };
+        yield { text: '', byteLength: data.length, isFirstChunkOfFile: false, textOffset: start };
       } else {
         const text = completeLine(data.subarray(firstNewline + 1)).toString('utf-8');
         carryBytes = firstNewline;
         carry = firstNewline ? [data.subarray(0, firstNewline)] : [];
-        yield { text, byteLength: data.length, isFirstChunkOfFile: false };
+        yield { text, byteLength: data.length, isFirstChunkOfFile: false, textOffset: start + firstNewline + 1 };
       }
 
       end = start;
@@ -131,7 +133,7 @@ function* readTranscriptChunksBackward(
  */
 function scanTranscriptBackward<T>(
   transcriptPath: string,
-  probe: (chunkText: string, isFirstChunkOfFile: boolean, chunkBytes: number) => T | undefined,
+  probe: (chunkText: string, isFirstChunkOfFile: boolean, chunkBytes: number, textOffset: number) => T | undefined,
   options: TranscriptTailOptions = {}
 ): T | undefined {
   if (!transcriptPath || !existsSync(transcriptPath)) {
@@ -142,7 +144,7 @@ function scanTranscriptBackward<T>(
   let sawContent = false;
   for (const chunk of readTranscriptChunksBackward(transcriptPath, options)) {
     if (!sawContent && chunk.text.trim()) sawContent = true;
-    const hit = probe(chunk.text, chunk.isFirstChunkOfFile, chunk.byteLength);
+    const hit = probe(chunk.text, chunk.isFirstChunkOfFile, chunk.byteLength, chunk.textOffset);
     if (hit !== undefined) return hit;
   }
 
@@ -156,10 +158,13 @@ function scanTranscriptBackward<T>(
  * Yield parsed JSONL entries from the last line to the first. Blank lines and
  * lines that fail to parse are skipped so callers only ever see objects.
  */
-function* parseJsonlLinesBackward(content: string): Generator<any> {
+function* parseJsonlLinesBackward(content: string, position?: { offset: number }): Generator<any> {
   const lines = content.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
     const rawLine = lines[i];
+    // Include skipped lines and the LF separating adjacent lines. The first
+    // complete line in a chunk may start well after the physical read offset.
+    if (position) position.offset -= Buffer.byteLength(rawLine) + (i === lines.length - 1 ? 0 : 1);
     if (!rawLine) continue;
     // Tolerate truncated/malformed JSONL lines (crash mid-write, partial flush).
     // A bad line shouldn't crash the summarization pipeline — skip and move on.
@@ -186,14 +191,15 @@ function* parseJsonlLinesBackward(content: string): Generator<any> {
  */
 export function findLastJsonlEntryBackward<T>(
   transcriptPath: string,
-  pick: (entry: any) => T | undefined,
+  pick: (entry: any, byteOffset: number) => T | undefined,
   options: TranscriptTailOptions = {}
 ): T | undefined {
   return scanTranscriptBackward(
     transcriptPath,
-    (chunkText) => {
-      for (const entry of parseJsonlLinesBackward(chunkText)) {
-        const picked = pick(entry);
+    (chunkText, _first, _bytes, textOffset) => {
+      const position = { offset: textOffset + Buffer.byteLength(chunkText) };
+      for (const entry of parseJsonlLinesBackward(chunkText, position)) {
+        const picked = pick(entry, position.offset);
         if (picked !== undefined) return picked;
       }
       return undefined;
@@ -267,6 +273,48 @@ function extractLastTurnBackward(
 
   if (!result) return { text: '' };
   return wantModel ? result : { text: result.text };
+}
+
+/** A Stop can race the rollout flush. Only trust the current turn in one
+ * bounded tail. Never widen the scan to find an earlier assistant message. */
+// The Codex Stop hook reads this on every turn, and the current turn sits at
+// the end of the rollout. Same budget and reason as ADVISOR_SCAN_TAIL_BYTES
+// (advisor-transcript.ts), which the same Stop hook reads: whole
+// multi-megabyte rollouts would slow the hook as the session grows.
+const CODEX_STOP_SCAN_TAIL_BYTES = 2 * 1024 * 1024;
+
+export function extractCodexAssistantTurn(transcriptPath: string, expectedTurnId?: string): { text: string; model?: string } {
+  const { text, startOffset } = readTranscriptTail(transcriptPath, CODEX_STOP_SCAN_TAIL_BYTES);
+  // Without a paired id a partial tail could be copied fork/import history.
+  if (startOffset && !expectedTurnId) return { text: '' };
+  let answer = '';
+  let model: string | undefined;
+  let promptSeen = false;
+  let privateTurn = false;
+  let answerTurnId: string | undefined;
+  for (const entry of codexRolloutItems(text.split('\n'))) {
+    if (entry.boundary) {
+      answer = '';
+      answerTurnId = undefined;
+      model = undefined;
+      promptSeen = false;
+      privateTurn = false;
+      continue;
+    }
+    const { record, item, turnId, prompt } = entry;
+    if (record.type === 'turn_context' && typeof item.model === 'string') model = item.model;
+    if (prompt !== undefined) {
+      promptSeen = true;
+      privateTurn = prompt !== '' && !stripMemoryTags(prompt).trim();
+    }
+    if (!privateTurn && (promptSeen || turnId) && entry.answer?.trim()) {
+      answer = entry.answer;
+      answerTurnId = turnId;
+    }
+  }
+  // The prompt outside a partial tail may have been private.
+  if ((startOffset && !promptSeen) || (expectedTurnId && answerTurnId !== expectedTurnId)) return { text: '' };
+  return { text: stripSystemReminderBlocks(answer).trim(), model };
 }
 
 /**
@@ -392,6 +440,44 @@ function* coalesceKimiAssistantSteps(
   if (isFirstChunkOfFile && state.uuid !== undefined) yield completeStep();
 }
 
+function unwrapAntigravityArg(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === 'string') return parsed.trim() || undefined;
+    } catch {
+      return trimmed.slice(1, -1).trim() || undefined;
+    }
+  }
+  return trimmed;
+}
+
+export function synthesizeAntigravityToolDescription(toolCalls: unknown): string {
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return '';
+  const labels = toolCalls
+    .filter((t: any) => t && typeof t === 'object' && typeof t.name === 'string' && t.name)
+    .map((t: any) => {
+      const name: string = t.name;
+      const args = (t.args && typeof t.args === 'object' && !Array.isArray(t.args))
+        ? t.args as Record<string, unknown>
+        : {};
+      const rawFilePath = unwrapAntigravityArg(args.file_path ?? args.Path ?? args.path);
+      const filePath = rawFilePath ? stripMemoryTags(rawFilePath) : '';
+      if (filePath) return `${name}(${filePath})`;
+      const rawCommand = unwrapAntigravityArg(args.command ?? args.CommandLine);
+      // Strip private/memory tags before truncating to 60 chars so a closing
+      // `</private>` tag past the cutoff cannot be sliced off and leak private text.
+      const command = rawCommand ? stripMemoryTags(rawCommand) : '';
+      if (command) return `${name}(${command.slice(0, 60)})`;
+      return name;
+    });
+  if (labels.length === 0) return '';
+  return `[Session ended mid-task. Last tools used: ${labels.join(', ')}]`;
+}
+
 /**
  * Last-resort stand-in for a tool-only assistant turn: names the tools it
  * called, so a session that ended mid-tool-call (every assistant turn is
@@ -437,13 +523,14 @@ export function extractLastMessageFromJsonl(
 /**
  * How `findLastMessageInJsonl` arrived at its text:
  * - `text`:        a matching turn with real (non-blank) text content
- * - `synthesized`: the newest matching turn was tool-only; `text` names the tools
- * - `blank`:       the newest matching turn had blank text and no tool calls;
+ * - `synthesized`: the newest usable matching turn was tool-only; `text` names the tools
+ * - `blank`:       the newest usable matching turn had blank text and no tool calls;
  *                  `text` is that blank string (whole-file semantics return it)
- * - `none`:        no matching turn at all; `text` is ''
+ * - `none`:        no usable matching turn (no matching role, or only entries
+ *                  skipped for missing/unknown content); `text` is ''
  *
  * The backward chunk walk needs the distinction: `synthesized`/`blank` from the
- * NEWEST chunk that holds a matching turn is the fallback a whole-file read
+ * NEWEST chunk that holds a usable matching turn is the fallback a whole-file read
  * would return, so it is latched there and never replaced by an older chunk's
  * tool description; `none` says nothing about the file and is skipped.
  */
@@ -467,7 +554,6 @@ function findLastMessageInChunk(
   kimiStep: KimiAssistantStep,
   isFirstChunkOfFile: boolean,
 ): LastMessageHit {
-  let foundMatchingRole = false;
   let lastEmptyText: string | null = null;
   let lastEmptyKind: 'synthesized' | 'blank' = 'blank';
 
@@ -481,7 +567,6 @@ function findLastMessageInChunk(
       : undefined;
     const lineRole = kimiRole ?? antigravityRole ?? line.type ?? line.role;
     if (lineRole !== role) continue;
-    foundMatchingRole = true;
 
     let text: string;
     let msgContent: unknown;
@@ -489,9 +574,20 @@ function findLastMessageInChunk(
       text = kimiWireText(line, role);
     } else {
       // Antigravity nodes carry text at the top level; Claude/Cursor nest it under
-      // `message.content`.
+      // `message.content`. A tool-only PLANNER_RESPONSE omits `content` and
+      // carries `tool_calls` instead, so synthesize a fallback description when
+      // no text turn exists.
       msgContent = antigravityRole !== undefined ? line.content : line.message?.content;
-      if (msgContent === undefined || msgContent === null) continue;
+      if (msgContent === undefined || msgContent === null) {
+        if (antigravityRole === 'assistant' && lastEmptyText === null && Array.isArray(line.tool_calls)) {
+          const toolSummary = synthesizeAntigravityToolDescription(line.tool_calls);
+          if (toolSummary) {
+            lastEmptyText = toolSummary;
+            lastEmptyKind = 'synthesized';
+          }
+        }
+        continue;
+      }
 
       // Unknown content shape (number, plain object, etc.) — skip rather than
       // throw. A single weird line should not crash the entire summary pipeline;
@@ -528,18 +624,20 @@ function findLastMessageInChunk(
     }
   }
 
-  if (!foundMatchingRole) {
+  if (lastEmptyText === null) {
     return { kind: 'none', text: '' };
   }
-  return { kind: lastEmptyKind, text: lastEmptyText ?? '' };
+  return { kind: lastEmptyKind, text: lastEmptyText };
 }
 
 /**
  * Extract the model id the OBSERVED session is running from its transcript.
  *
  * Every assistant entry in a Claude Code / Cursor transcript carries
- * `message.model` (e.g. `"claude-fable-5-1"`). We scan backwards so the value
- * reflects the most recent turn — this covers mid-session `/model` switches.
+ * `message.model` (e.g. `"claude-fable-5-1"`), and Antigravity CLI stamps
+ * top-level `model` on `PLANNER_RESPONSE` entries. We scan backwards so the
+ * value reflects the most recent turn — this covers mid-session `/model`
+ * switches.
  *
  * This is the observed-session model (what the user's IDE is running), NOT the
  * observer model claude-mem uses to write observations.
@@ -560,6 +658,13 @@ export function extractLastAssistantModel(
 
 export function extractLastAssistantModelFromJsonl(content: string): string | undefined {
   for (const line of parseJsonlLinesBackward(content)) {
+    const antigravityRole = typeof line.type === 'string'
+      ? ANTIGRAVITY_TYPE_TO_ROLE[line.type]
+      : undefined;
+    if (antigravityRole === 'assistant') {
+      if (typeof line.model === 'string' && line.model) return line.model;
+      continue;
+    }
     if ((line.type ?? line.role) !== 'assistant') continue;
     const model = line.message?.model;
     if (typeof model === 'string' && model) return model;

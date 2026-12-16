@@ -15,7 +15,7 @@ for (const scenario of ['normal-control', 'expired-compression', 'active-compres
   const oversized = scenario !== 'normal-control';
   const enabled = scenario !== 'active-compression-control';
   const store = new SessionStore(':memory:');
-  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getChromaSync: () => null, getCloudSync: () => null };
+  const db: any = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id), getCloudSync: () => null };
   const manager = new SessionManager(db);
   const id = store.createSDKSession('owned-pacing-compression', 'owned-project', 'Inspect owned file');
   const session = manager.initializeSession(id);

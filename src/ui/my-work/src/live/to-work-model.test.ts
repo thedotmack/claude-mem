@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { assertConsistentRequest, EVIDENCE_KINDS } from '../data.ts'
-import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
+import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, cleanText, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
 import type { WorkViewHumanRequest, WorkViewSnapshot } from './work-view-api-types.ts'
 import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from '../../../../services/work-view/request-limits.mjs'
 import { myworkFr } from '../../../i18n/mywork-fr.ts'
@@ -63,13 +63,14 @@ for (const url of SNAPSHOT_FILES) {
     assert.ok(rows > 0, 'the real data has conversation rows')
   })
 
-  test(`${name}: titles come from generated records or human copy, never raw prompts`, () => {
+  test(`${name}: titles come from generated records or human copy, and recorded wording only when no copy is coming`, () => {
     for (const request of model.requests) {
       const raw = rawById.get(request.id)!
       const copy = raw.humanCopy
       const ready = !!copy && ['current', 'outdated'].includes(copy.state)
       const generated = raw.titleSource === 'request-group' || raw.titleSource === 'title-cache'
-      assert.equal(request.title, generated ? raw.title.trim() || null : ready && copy.title?.trim() ? copy.title.trim() : null)
+      const recorded = raw.title.trim() || null
+      assert.equal(request.title, generated ? recorded : ready && copy.title?.trim() ? copy.title.trim() : copy?.state === 'unavailable' ? recorded : null)
     }
   })
 
@@ -579,6 +580,21 @@ test('a cached generated title is displayed without promoting a raw prompt title
   assert.deepEqual(model.requests.map(request => request.title), ['Cards', null, null])
 })
 
+test('after a provider switch leaves no copy writer, an unnamed request shows its recorded title instead of waiting forever', () => {
+  const now = Date.parse('2026-10-22T12:00:00Z')
+  const switched = { ...syntheticRequest(), title: 'Add an export button', titleSource: 'original-human-request' as const,
+    humanCopy: { state: 'unavailable' } }
+  assert.equal(toWorkModel(snapshotWith([switched]), now).requests[0].title, 'Add an export button')
+  // The same request while a configured writer is still running keeps the "title being written" placeholder.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: { state: 'pending' } }]), now).requests[0].title, null)
+  // An explicitly off writer says "recorded wording only", so its recorded title shows too.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: { state: 'unavailable', title: '' } }]), now).requests[0].title, 'Add an export button')
+  // No copy record at all says nothing about a writer, so it keeps the placeholder as well.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, humanCopy: null }]), now).requests[0].title, null)
+  // With no recorded title either, there is still nothing to name.
+  assert.equal(toWorkModel(snapshotWith([{ ...switched, title: '' }]), now).requests[0].title, null)
+})
+
 test('reopening a shipped group does not display its older completion summary', () => {
   const raw = reviewedGroup()
   raw.humanCopy = { state: 'current', title: 'Cards', summary: 'All shipped.', next: '', workstreams: [] }
@@ -798,4 +814,23 @@ test('an older worker\'s English for a missing start, workstream title, task nam
   assert.deepEqual(evidenceShown({ title: 'Work state: Write it', href }), { kind: 'work-state', title: 'Write it' })
   assert.deepEqual(evidenceShown({ title: 'A title naming no kind', href }), { kind: null, title: 'A title naming no kind' })
   assert.deepEqual(evidenceShown({ kind: 'session', title: 'Session 4', href }), { kind: 'session', title: 'Session 4' })
+})
+
+// cleanText fits a work product title, a milestone line or a next step to the board. It cuts at the last word
+// boundary that fits; with no space near the cut — a run of emoji, or a language written without spaces — the raw
+// slice lands inside a surrogate pair and the string keeps a lone high surrogate, which a screen draws as a
+// replacement character. It cuts on a code point boundary instead (retainTextHeadTail, as fitLine did).
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
+test('cleanText keeps whole code points when there is no word boundary to cut at', () => {
+  const text = cleanText('🎯'.repeat(80), 140)
+
+  assert.ok(text.length <= 140)
+  assert.ok(text.endsWith('…'))
+  assert.equal(LONE_SURROGATE.test(text), false)
+})
+
+test('cleanText still cuts at a word boundary, and leaves text within the limit alone', () => {
+  assert.equal(cleanText(`${'word '.repeat(40)}tail`, 30), 'word word word word word…')
+  assert.equal(cleanText('Ship the retry fix', 140), 'Ship the retry fix')
 })

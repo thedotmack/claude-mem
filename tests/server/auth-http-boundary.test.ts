@@ -90,6 +90,19 @@ describe('server auth HTTP boundary', () => {
     }
   });
 
+  it('does not report the auth mode on the unauthenticated /v1/info', async () => {
+    const app = await startApi('local-dev', true);
+    try {
+      const response = await fetch(`http://127.0.0.1:${app.port}/v1/info`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.name).toBe('claude-mem-server');
+      expect(body.authMode).toBeUndefined();
+    } finally {
+      await stopApi(app);
+    }
+  });
+
   it('does not grant the local-dev bypass in api-key mode', async () => {
     const app = await startApi('api-key', true);
     try {

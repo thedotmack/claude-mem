@@ -18,7 +18,7 @@ Share your claude-mem knowledge with other users! These scripts allow you to exp
 
 ### Export Script
 
-Searches the database using **hybrid search** (combines ChromaDB vector embeddings with FTS5 full-text search) and exports all matching:
+Searches the database using **hybrid search** (combines local vector embeddings with FTS5 full-text search) and exports all matching:
 - **Observations** - Individual learnings and discoveries
 - **Sessions** - Session metadata
 - **Summaries** - Session summaries
@@ -238,6 +238,10 @@ npx tsx scripts/export-memories.ts "" all-project.json --project=my-app
 ```
 
 ### Export by Type
+
+A standalone `type:<id>` query selects observations by their saved type ID
+and includes their owning sessions. Use `--project=name` to restrict the
+export to a project.
 
 ```bash
 # Export only discoveries

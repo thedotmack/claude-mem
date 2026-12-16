@@ -84,7 +84,6 @@ function createHarness(session: ActiveSession) {
       storeObservations,
       updateDiscoveryTokens,
     }),
-    getChromaSync: () => null,
     getCloudSync: () => ({ notify: () => syncNudges.push(updateDiscoveryTokens.mock.calls.length) }),
   };
   return {

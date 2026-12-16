@@ -24,6 +24,7 @@ mock.module('../../../src/services/hooks/runtime-selector.js', () => ({
   resolveRuntimeContext: () => useServerRuntime ? { runtime: 'server', projectId: 'p', serverBaseUrl: 'http://server.test', client: {} } : { runtime: 'worker' },
 }));
 
+import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { getEventHandler } from '../../../src/cli/handlers/index.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -82,6 +83,21 @@ describe('SubagentStop hook', () => {
       payload: { contentSessionId: 'parent-session', platformSource: 'claude', agentId: 'a1e7d1aa9fa57892a', agentType: 'general-purpose', cwd: '/tmp/subagent-stop-project' },
       enqueuedAtEpochMs: expect.any(Number),
     }]);
+  });
+
+  it('records only metadata for both Codex end events, without a live inference handoff', async () => {
+    for (const [event, handler] of [['SubagentStop', 'subagent-stop'], ['SessionEnd', 'session-end']]) {
+      const input = codexAdapter.normalizeInput({ ...SUBAGENT_STOP_INPUT, hook_event_name: event });
+      const result = await getEventHandler(handler).execute({ ...input, platform: 'codex' });
+      expect(codexAdapter.formatOutput(result)).toEqual({ continue: true });
+    }
+    const entries = await spooledEntries();
+    expect(entries.map(entry => entry.kind).sort()).toEqual(['session_end', 'subagent_stop']);
+    expect(entries.find(entry => entry.kind === 'session_end')?.payload).toEqual({ contentSessionId: 'parent-session', platformSource: 'codex' });
+    expect(entries.find(entry => entry.kind === 'subagent_stop')?.payload).toEqual({
+      contentSessionId: 'parent-session', platformSource: 'codex', agentId: SUBAGENT_STOP_INPUT.agent_id,
+      agentType: SUBAGENT_STOP_INPUT.agent_type, cwd: SUBAGENT_STOP_INPUT.cwd,
+    });
   });
 
   it('skips a stop with no agent id', async () => {

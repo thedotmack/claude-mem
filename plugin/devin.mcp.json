@@ -4,7 +4,7 @@
       "command": "sh",
       "args": [
         "-c",
-        "B=$(command -v bun || echo \"$HOME/.bun/bin/bun\"); R=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/thedotmack/plugin/scripts\"; exec \"$B\" \"$R/mcp-server.cjs\""
+        "B=$(command -v bun || { if [ -n \"$BUN_INSTALL\" ] && [ -x \"$BUN_INSTALL/bin/bun\" ]; then printf \"%s\\n\" \"$BUN_INSTALL/bin/bun\"; else printf \"%s\\n\" \"$HOME/.bun/bin/bun\"; fi; }); R=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/thedotmack/plugin/scripts\"; exec \"$B\" \"$R/mcp-server.cjs\""
       ]
     }
   }

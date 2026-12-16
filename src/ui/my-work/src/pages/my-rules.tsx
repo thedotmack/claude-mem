@@ -11,7 +11,7 @@ import { recordedTimeWords } from '@/lib/display-time'
 import { getLocale, t, useI18n, interpolate } from '@/lib/i18n'
 import { uiMessage, renderUiMessage, type UiMessage } from '../../../ui-message'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowRightIcon, BookMarkedIcon, CheckIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, CopyIcon, FileTextIcon, ListFilterIcon, PencilIcon, PlusIcon, RefreshCwIcon, Undo2Icon, XIcon, type LucideIcon } from 'lucide-react'
+import { ArrowRightIcon, BookMarkedIcon, CheckIcon, ChevronRightIcon, CircleCheckIcon, CircleXIcon, CopyIcon, FileTextIcon, ListFilterIcon, MergeIcon, PencilIcon, PlusIcon, RefreshCwIcon, Undo2Icon, XIcon, type LucideIcon } from 'lucide-react'
 import { Confirmation, ConfirmationAccepted, ConfirmationAction, ConfirmationActions, ConfirmationRejected, ConfirmationRequest, ConfirmationTitle } from '@/components/ai-elements/confirmation'
 import { InlineCitation, InlineCitationCard, InlineCitationCardBody, InlineCitationCardTrigger, InlineCitationText } from '@/components/ai-elements/inline-citation'
 import { Button } from '@/components/ui/button'
@@ -39,10 +39,11 @@ import { Req } from '@/spec/req'
 import { SAMPLE_DEVICES } from '@/data'
 import { type RuleChangeRecord, type RuleSaveOutcome, useStore, useWorkModel, useWorkspace } from '@/store'
 import { RULE_CHANGED_SINCE_EDIT } from '@/store/slices/rules-slice'
-import { compareRuleScopes, RULE_TIERS, ruleElementId, ruleInMyRulesFile, type OwnerRule, type RuleChange, type RuleQuote, type RuleRecord, type RuleRecordFact, type RuleScope, type RuleStatus, type RuleTier } from '@/data-rules'
+import { compareRuleScopes, RULE_TIERS, ruleElementId, type OwnerRule, type RuleChange, type RuleQuote, type RuleRecord, type RuleRecordFact, type RuleScope, type RuleStatus, type RuleTier } from '@/data-rules'
 import { addedRuleFromSave, currentRuleDecisions, ruleUndoIsCurrent, ruleVersion, type RuleDecision } from '@/live/rule-actions'
 import { currentIn, inShownOrder, keepShownOrder, upNextAfter } from '@/live/rule-queue'
-import { OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
+import { filePatterns } from '../../../../services/work-view/rule-files.mjs'
+import { activeMergeGroups, canMergeRules, mergeVersion, previewRules, distinctQuoteCount, fileConditionError, MAX_RULES_PER_MERGE, mergedWording, rankSuggestions, similarMergeCandidates, toggleMergeSource, OPENING_RULES_TAB, RULES_TAB_OF_STATUS, RULES_TAB_WORDS, RULES_TABS, rulesInTab, rulesTabCounts, type RulesTab } from '@/live/rules-page'
 import { matchesWords } from '@/live/find-work'
 import { recordedTime } from '@/live/to-work-model'
 import type { AutoRefresh, RuleSaveResult } from '@/live/work-data-source'
@@ -87,8 +88,11 @@ const RULE_DECISION_HEARD: Record<RuleDecision, (t: Translate) => string> = { ap
 const RULE_STATUS_WORDS: Record<RuleStatus, string> = { on: 'On', off: 'Off', suggested: 'Suggested', replaced: 'Replaced', dismissed: 'Rejected' }
 const setByText = (rule: OwnerRule) => t(rule.setBy === 'owner' ? 'Set by you' : rule.setBy === 'approved' ? 'Learned, approved by you' : 'Learned, not approved yet')
 const sourceText = (rule: OwnerRule) => rule.source === 'you' ? t('From your own instructions.') : interpolate(t('Found by {source}.'), { source: rule.source })
-/** The rule as one line, the way MY-RULES.md writes it (rulesFileLines below). */
-const ruleLine = (rule: Pick<OwnerRule, 'when' | 'then'>) => ruleLineWords(rule, t)
+/** Spell out file conditions on screen. The file preview keeps the literal syntax. */
+const ruleLine = (rule: Pick<OwnerRule, 'when' | 'then'>) => {
+  const paths = filePatterns(rule.when)
+  return paths?.length ? interpolate(t('For files matching {paths}, {then}'), { paths: paths.join(', '), then: rule.then.trim() }) : ruleLineWords(rule, t)
+}
 /** A rule named in a receipt or a spoken line: its "then", in quotes, without its full stop. */
 const ruleName = (rule: Pick<OwnerRule, 'then'>) => `“${lowerFirst(rule.then).replace(/\.$/, '')}”`
 
@@ -199,7 +203,7 @@ const recordText = (record: RuleRecord) => !record.fact || (record.fact === 'you
 function sourceRows(rule: OwnerRule, current: RuleQuote) {
   const quoteTimes = new Set(rule.quotes.map((quote) => quote.at))
   return [
-    ...rule.quotes.map((quote) => ({ key: `quote:${quote.at}:${quote.quote}`, kind: t(QUOTE_WHERE_WORDS[quote.where]), text: `“${quote.quote}”`, at: quote.at, atIso: quote.atIso, current: quote === current })),
+    ...rule.quotes.map((quote, index) => ({ key: `quote:${index}`, kind: t(QUOTE_WHERE_WORDS[quote.where]), text: `“${quote.quote}”`, at: quote.at, atIso: quote.atIso, current: quote === current })),
     ...rule.records.filter((record) => !(record.kind === 'Prompt' && quoteTimes.has(record.at)))
       .map((record) => ({ key: `record:${record.kind}:${record.label}:${record.at}`, kind: t(RULE_RECORD_KIND_WORDS[record.kind]), text: recordText(record), at: record.at, atIso: record.atIso, current: false })),
   ]
@@ -212,17 +216,21 @@ function sourceRows(rule: OwnerRule, current: RuleQuote) {
 function Quote({ quote, rule }: { quote: RuleQuote; rule: OwnerRule }) {
   const titleId = useId()
   const [open, setOpen] = useState(false)
+  const unknown = t('Unknown')
+  const date = rule.status === 'suggested' && quote.atIso
+    ? new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(quote.atIso))
+    : ruleTimeWords(quote.at, quote.atIso)
   return (
     <Req ids={['R14.3', 'R14.8']}>
       <blockquote className="space-y-1.5 border-l-2 border-goal-border pl-4 text-base text-muted-foreground">
         <InlineCitation>
-          <InlineCitationText>“{quote.quote}”</InlineCitationText>
+          <InlineCitationText className="whitespace-pre-wrap [overflow-wrap:anywhere]">“{quote.quote}”</InlineCitationText>
         </InlineCitation>
         <footer className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption">
           <cite className="not-italic">{t(QUOTE_WHERE_WORDS[quote.where])}</cite>
           <span aria-hidden="true">·</span>
           <InlineCitationCard open={open} onOpenChange={setOpen}>
-            <InlineCitationCardTrigger sources={[ruleTimeWords(quote.at, quote.atIso)]} className="mono-number ml-0 w-fit">
+            <InlineCitationCardTrigger sources={[date]} className="mono-number ml-0 w-fit">
               <span className="sr-only">{t('Source records')}</span>
             </InlineCitationCardTrigger>
             <InlineCitationCardBody aria-labelledby={titleId} align="start" className="w-[min(36rem,calc(100vw-2rem))] p-0">
@@ -246,6 +254,14 @@ function Quote({ quote, rule }: { quote: RuleQuote; rule: OwnerRule }) {
               </table>
             </InlineCitationCardBody>
           </InlineCitationCard>
+          {rule.status === 'suggested' && (
+            <span data-slot="quote-origin" className="basis-full [overflow-wrap:anywhere]">
+              {interpolate(t('Project {project} · Folder {folder} · Conversation ID {id}'), {
+                project: quote.project?.trim() || unknown, folder: quote.folder?.trim() || unknown, id: quote.conversationId?.trim() || unknown,
+              })}
+              {quote.promptId != null && <> · {interpolate(t('Prompt {id}'), { id: quote.promptId })}</>}
+            </span>
+          )}
         </footer>
       </blockquote>
     </Req>
@@ -264,7 +280,7 @@ export function RuleEvidenceNotice({ rule }: { rule: OwnerRule }) {
 /** Each quote once (c-rules-rule-block M1). */
 export function RuleEvidence({ rule }: { rule: OwnerRule }) {
   return <div className="space-y-3">
-    {rule.quotes.length ? rule.quotes.map((quote) => <Quote key={quote.quote} quote={quote} rule={rule} />)
+    {rule.quotes.length ? rule.quotes.map((quote, index) => <Quote key={index} quote={quote} rule={rule} />)
       : <p className="text-xs text-muted-foreground">{t(rule.source === 'you'
         ? 'You wrote this rule in My Rules, so there are no quotes behind it.'
         : 'No supporting quotes are available on this computer.')}</p>}
@@ -316,6 +332,7 @@ interface RuleActions {
   saving: boolean
   onToggle: (rule: OwnerRule, on: boolean) => void
   onEdit: (rule: OwnerRule) => void
+  onMerge: (rule: OwnerRule) => void
 }
 
 /** The last switch of a rule, shown on that rule with its Undo (c-rules-rule-block F6). */
@@ -352,10 +369,13 @@ function EarlierVersions({ replaces }: { replaces: OwnerRule[] }) {
  * with no "Always" label (Claude D16). The whole row is a button that opens it in place to its switch, Edit, its strength
  * and who set it, then why: its quotes, the earlier versions it replaced and where it came from.
  */
-function RuleRow({ rule, replaces, justApproved, highlighted, toggled, actions }: { rule: OwnerRule; replaces: OwnerRule[]; justApproved: boolean; highlighted: boolean; toggled: ToggleResult | null; actions: RuleActions }) {
+function RuleRow({ rule, replaces, justApproved, highlighted, toggled, actions, canMerge }: { rule: OwnerRule; canMerge: boolean; replaces: OwnerRule[]; justApproved: boolean; highlighted: boolean; toggled: ToggleResult | null; actions: RuleActions }) {
   const titleId = useId()
   const off = rule.status === 'off'
-  const meta = [rule.when ? interpolate(t('When {when}'), { when: rule.when }) : null, off ? t(RULE_STATUS_WORDS.off) : null].filter(Boolean).join(' · ')
+  const paths = filePatterns(rule.when)
+  const condition = paths?.length ? interpolate(t('Matching files · {paths}'), { paths: paths.join(', ') })
+    : rule.when ? interpolate(t('When {when}'), { when: rule.when }) : null
+  const meta = [condition, off ? t(RULE_STATUS_WORDS.off) : null].filter(Boolean).join(' · ')
   return (
     <Req ids={['R14.3', 'R14.9', 'R10.2', 'R10.5']}>
       <Collapsible asChild>
@@ -378,6 +398,7 @@ function RuleRow({ rule, replaces, justApproved, highlighted, toggled, actions }
                   <Switch aria-labelledby={titleId} checked={!off} onCheckedChange={(next) => actions.onToggle(rule, next)} disabled={actions.saving} />
                 </Label>
                 <Button variant="outline" size="sm" onClick={() => actions.onEdit(rule)} disabled={actions.saving}><PencilIcon />{t('Edit rule')}</Button>
+                {canMerge && <Button variant="outline" size="sm" onClick={() => actions.onMerge(rule)} disabled={actions.saving}><MergeIcon />{t('Merge with another rule')}</Button>}
               </div>
             </Req>
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"><Strength rule={rule} /><span>{setByText(rule)}</span></p>
@@ -437,14 +458,16 @@ function ScopeSection({ scope, rulesOfScope, children }: { scope: RuleScope; rul
  * one row per rule. The find words are in the address (`?q=`, store/slices/view-slice.ts), so Back to My Rules draws
  * the same rows.
  */
-function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, onAdd }: {
-  rules: OwnerRule[]; inUse: OwnerRule[]; approvedNow: Set<string>; highlighted: string | null; toggled: ToggleResult | null; actions: RuleActions; onAdd: () => void
+function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, onAdd, onMerge }: {
+  rules: OwnerRule[]; inUse: OwnerRule[]; approvedNow: Set<string>; highlighted: string | null; toggled: ToggleResult | null; actions: RuleActions; onAdd: () => void; onMerge: (sources: OwnerRule[], into: OwnerRule) => void
 }) {
-  const { ruleScopes } = useWorkModel()
+  // A worker from before merging sends no version to check a merge against, so it gets no Merge button.
+  const { ruleScopes, sourceKind } = useWorkModel()
   const words = useStore((state) => state.view.rulesWords) ?? ''
   const searching = words.trim() !== ''
   const shown = inUse.filter((rule) => !searching || matchesWords(words, rule.when, rule.then))
   const scopes = [...ruleScopes].sort(compareRuleScopes)
+  const groups = activeMergeGroups(inUse)
   // What a screen reader hears as the words change: how many rules match. One region, mounted with the tab.
   const heard = !searching ? '' : interpolate(t(shown.length === 1 ? '{count} result' : '{count} results'), { count: shown.length })
   return (
@@ -454,6 +477,33 @@ function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, on
         {/* Outlined: the page's one solid button is Approve on Suggestions (page-07 M3, G1). */}
         <Req ids={['R14.9']}><Button variant="outline" onClick={onAdd}><PlusIcon />{t('Add rule')}</Button></Req>
       </div>
+      {groups.length > 0 && !searching && (
+        <Collapsible data-slot="similar-rules-panel">
+          {/* Closed until asked for, so the rules stay first on the tab however many groups there are. */}
+          <CollapsibleFoldTrigger>{interpolate(t('Similar active rules ({count})'), { count: groups.length })}</CollapsibleFoldTrigger>
+          <CollapsibleContent>
+          <PagedList items={groups} keyOf={(sources) => sources[0].id} renderItem={(sources) => (
+              <div className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                <div className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
+                  <p className="font-medium text-muted-foreground">{displayScope(scopes.find((scope) => scope.id === sources[0].scopeId)!)}</p>
+                  {sources.some(entry => entry.similarTo?.some(hint => hint.semantic && sources.some(other => other.id === hint.ruleId))) && (
+                    <p className="text-muted-foreground">{t('These rules may mean the same thing. Compare the requirements before merging.')}</p>
+                  )}
+                  {sources.map((entry, index) => (
+                    <div key={entry.id} className="flex items-start gap-2">
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">{interpolate(t('Rule {n}'), { n: index + 1 })}</span>
+                      <p className="text-foreground leading-relaxed">{ruleLine(entry)}</p>
+                    </div>
+                  ))}
+                </div>
+                <Button variant="outline" size="sm" disabled={actions.saving} onClick={() => onMerge(sources, sources[0])}>
+                  <MergeIcon />{t('Review merge')}
+                </Button>
+              </div>
+          )} />
+          </CollapsibleContent>
+        </Collapsible>
+      )}
       {inUse.length === 0 ? (
         <Req ids={['R12.1']}><p className="text-muted-foreground">{t('No rules in use yet. Approve a suggestion or add one of your own.')}</p></Req>
       ) : shown.length === 0 ? (
@@ -463,7 +513,7 @@ function InUseTab({ rules, inUse, approvedNow, highlighted, toggled, actions, on
         if (inScope.length === 0) return null
         return (
           <ScopeSection key={scope.id} scope={scope} rulesOfScope={inUse.filter((rule) => rule.scopeId === scope.id)}>
-            {inScope.map((rule) => <RuleRow key={rule.id} rule={rule} replaces={rules.filter((other) => other.status === 'replaced' && chainReaches(rules, other, rule.id))}
+            {inScope.map((rule) => <RuleRow key={rule.id} rule={rule} canMerge={(sourceKind === 'sample' || !!rule.mergeVersion) && rules.some((other) => canMergeRules(rule, other))} replaces={rules.filter((other) => other.status === 'replaced' && chainReaches(rules, other, rule.id))}
               justApproved={approvedNow.has(rule.id)} highlighted={highlighted === rule.id} toggled={toggled?.ruleId === rule.id ? toggled : null} actions={actions} />)}
           </ScopeSection>
         )
@@ -498,13 +548,15 @@ function SuggestionFacts({ rule }: { rule: OwnerRule }) {
  * the bottom bar inside the part below the statement, so they never cover it. While a save is under way they wait, with
  * a line saying for what (G16).
  */
-function SuggestionCard({ rule, position, total, saving, onDecide, onEdit }: {
-  rule: OwnerRule; position: number; total: number; saving: boolean; onDecide: (decision: Decision) => void; onEdit: () => void
+function SuggestionCard({ rule, allRules, position, total, saving, onDecide, onEdit, onMerge }: {
+  rule: OwnerRule; allRules: OwnerRule[]; position: number; total: number; saving: boolean; onDecide: (decision: Decision) => void; onEdit: () => void; onMerge: (sources: OwnerRule[], into: OwnerRule) => void
 }) {
   const scope = useRuleScope(rule.scopeId)
   const savingReasonId = useId()
   const [first, ...more] = rule.quotes
   const waits = saving ? { 'aria-disabled': true, 'aria-describedby': savingReasonId } as const : {}
+  const [match] = similarMergeCandidates(rule, allRules)
+  const quoteCount = distinctQuoteCount(rule)
   return (
     <Req ids={['R14.2', 'R14.3', 'R14.8', 'R14.9']}>
       <Confirmation id={`decide-${rule.id}`} data-slot="rule-suggestion-card" approval={{ id: rule.id }} state="approval-requested"
@@ -516,9 +568,25 @@ function SuggestionCard({ rule, position, total, saving, onDecide, onEdit }: {
         <h2 tabIndex={-1} data-suggestion-focus="" className={cn('mt-3 mb-4 max-w-statement rounded-sm text-statement-phone [overflow-wrap:anywhere] md:mb-5 md:text-statement', FOCUS_TARGET)}>{ruleLine(rule)}</h2>
         <div className={DECISION_CARD_BODY}>
           <SuggestionFacts rule={rule} />
+          <p data-slot="suggestion-rationale" className="text-sm text-muted-foreground">
+            {quoteCount === 0 ? t('No supporting quotes are available on this computer.')
+              : interpolate(t(quoteCount === 1 ? '{count} distinct quote is available here.' : '{count} distinct quotes are available here.'), { count: quoteCount })}
+            {' '}{rule.timesSeen <= 1 || quoteCount === 1
+              ? t('This may have been a one-time request. Should it apply again?')
+              : t('Check whether this should be a standing rule before approving it.')}
+          </p>
+          {match && (
+            <div data-slot="similar-rule-hint" className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs space-y-1.5">
+              <p className="font-medium text-foreground">
+                {match.semantic ? t('These rules may mean the same thing. Compare the requirements before merging.')
+                  : interpolate(t('Similar to an existing rule ({pct}% match)'), { pct: Math.round(match.score * 100) })}
+              </p>
+              <p className="text-muted-foreground">{displayScope(scope)} · {ruleLine(match.other)}</p>
+            </div>
+          )}
           <RuleEvidenceNotice rule={rule} />
           {first && <Quote quote={first} rule={rule} />}
-          {more.length > 0 && <MoreQuotesFold count={more.length}><div className="space-y-3">{more.map((quote) => <Quote key={quote.quote} quote={quote} rule={rule} />)}</div></MoreQuotesFold>}
+          {more.length > 0 && <MoreQuotesFold count={more.length}><div className="space-y-3">{more.map((quote, index) => <Quote key={index} quote={quote} rule={rule} />)}</div></MoreQuotesFold>}
 
           <ConfirmationRequest>
             <Req ids={['R11.1']}>
@@ -527,6 +595,9 @@ function SuggestionCard({ rule, position, total, saving, onDecide, onEdit }: {
               <ConfirmationActions className={cn('mt-2 w-full flex-wrap justify-start self-stretch border-t pt-4', STICKY_ABOVE_BOTTOM_BAR)}>
                 {/* 12px sides on phones keep the three on one 44px row at 390px. */}
                 <ConfirmationAction className="max-sm:px-3" onClick={() => onDecide('approved')} {...waits}><CheckIcon />{t('Approve')}</ConfirmationAction>
+                {match && (
+                  <ConfirmationAction variant="outline" className="max-sm:px-3" onClick={() => onMerge([match.other, rule], match.other)} {...waits}><MergeIcon />{t('Merge with similar')}</ConfirmationAction>
+                )}
                 <ConfirmationAction variant="outline" className="max-sm:px-3" onClick={onEdit} {...waits}><PencilIcon />{t('Edit first')}</ConfirmationAction>
                 <ConfirmationAction variant="ghost" className="max-sm:px-3" onClick={() => onDecide('rejected')} {...waits}><XIcon />{t('Reject')}</ConfirmationAction>
                 {saving && <p id={savingReasonId} data-slot="decision-waits-for" className="basis-full text-xs text-muted-foreground">{t('Saving your last change. These buttons work again once it’s saved.')}</p>}
@@ -627,10 +698,10 @@ const ruleRowButton = (ruleId: string) => document.getElementById(ruleElementId(
  * beside it. With none waiting, one line says so. Focus moves once the tab has redrawn after a press: to the next
  * suggestion's statement, else the newest result. On phones the card swipes: right approves, left rejects.
  */
-function SuggestionsTab({ waiting, decisionsNewestFirst, saving, onDecide, onUndo, onEdit, onShow }: {
-  waiting: OwnerRule[]; decisionsNewestFirst: { rule: OwnerRule; decision: Decision }[]; saving: boolean
+function SuggestionsTab({ allRules, waiting, decisionsNewestFirst, saving, onDecide, onUndo, onEdit, onMerge, onShow }: {
+  allRules: OwnerRule[]; waiting: OwnerRule[]; decisionsNewestFirst: { rule: OwnerRule; decision: Decision }[]; saving: boolean
   onDecide: (rule: OwnerRule, decision: Decision) => Promise<boolean>; onUndo: (rule: OwnerRule) => Promise<boolean>
-  onEdit: (rule: OwnerRule) => void; onShow: (rule: OwnerRule) => void
+  onEdit: (rule: OwnerRule) => void; onMerge: (sources: OwnerRule[], into: OwnerRule) => void; onShow: (rule: OwnerRule) => void
 }) {
   const isPhone = useIsPhone()
   const sectionRef = useRef<HTMLDivElement>(null)
@@ -677,8 +748,8 @@ function SuggestionsTab({ waiting, decisionsNewestFirst, saving, onDecide, onUnd
   const show = (ruleId: string) => { setPointer(ruleId); askFocus() }
   // Keyed by rule: a new suggestion's card opens with its folds closed (quality L5).
   const card = current && (
-    <SuggestionCard key={current.id} rule={current} position={shown.indexOf(current) + 1} total={shown.length} saving={saving}
-      onDecide={(decision) => void decide(current, decision)} onEdit={() => onEdit(current)} />
+    <SuggestionCard key={current.id} rule={current} allRules={allRules} position={shown.indexOf(current) + 1} total={shown.length} saving={saving}
+      onDecide={(decision) => void decide(current, decision)} onEdit={() => onEdit(current)} onMerge={onMerge} />
   )
   return (
     <Req ids={['R14.2', 'R12.3', 'R12.2']}>
@@ -709,7 +780,29 @@ function SuggestionsTab({ waiting, decisionsNewestFirst, saving, onDecide, onUnd
         </div>
         {others.length > 0 && <UpNext others={others} onShow={show} />}
       </div>
+      <CloseToRejected />
     </Req>
+  )
+}
+
+/**
+ * Suggestions held back because they read like a rule the owner rejected (my-rules.mjs buildRules): how many, and under
+ * the fold their words and the rejected rule's, so none goes missing unseen. Undo on Dismissed brings them back too.
+ */
+function CloseToRejected() {
+  const held = useWorkModel().rulesLearning?.closeToRejected ?? []
+  if (held.length === 0) return null
+  return (
+    <Collapsible data-slot="close-to-rejected" className="mt-5">
+      <CollapsibleFoldTrigger className="text-xs font-normal text-muted-foreground">
+        {interpolate(held.length === 1 ? t('Not shown: {count} suggestion close to a rule you rejected') : t('Not shown: {count} suggestions close to rules you rejected'), { count: held.length })}
+      </CollapsibleFoldTrigger>
+      <CollapsibleContent>
+        <ul className="divide-y divide-input">
+          {held.map((item) => <li key={item.ruleId} className="px-1 py-3"><RowWords title={ruleLine(item)} meta={`${t(RULE_STATUS_WORDS.dismissed)}: ${item.rejectedThen}`} /></li>)}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }
 
@@ -772,13 +865,13 @@ const SET_BY_ORDER: Record<OwnerRule['setBy'], number> = { owner: 0, approved: 1
 
 /** The rules file as claude-mem writes it (my-rules.mjs renderRulesFile): approved rules that are on, by scope, set by you first, then strength. */
 function rulesFileLines(rules: OwnerRule[], scopes: RuleScope[]) {
-  const loaded = rules.filter(ruleInMyRulesFile)
+  const loaded = previewRules(rules)
   // The file is agent input, not UI chrome: keep its headings and whitespace verbatim.
   const ordered = [...scopes].sort(compareRuleScopes)
   return [
     { text: '# My Rules', ruleId: null as string | null },
     { text: '', ruleId: null },
-    { text: 'How I want agents to work. Written by claude-mem from the rules I set or approved in My Rules (localhost:37777).', ruleId: null },
+    { text: 'How I want agents to work. Written by claude-mem from the rules I set or approved in My Rules.', ruleId: null },
     ...ordered.flatMap((scope) => {
       // The mapped model has only whole-day recency; sub-day ordering needs the original timestamps.
       const inScope = loaded.filter((rule) => rule.scopeId === scope.id).sort((a, b) => SET_BY_ORDER[a.setBy] - SET_BY_ORDER[b.setBy] || byStrength(a, b))
@@ -821,7 +914,7 @@ function RulesFileDialog({ rules, changed, open, onOpenChange }: { rules: OwnerR
   const { sourceKind, ruleScopes, rulesFile } = useWorkModel()
   const [loadError, setLoadError] = useState<string | null>(null)
   const { copied, copy, reset } = useCopy()
-  const loaded = rules.filter(ruleInMyRulesFile).length
+  const loaded = previewRules(rules).length
   const lines = rulesFileLines(rules, ruleScopes)
   const path = rulesFile?.path ?? '~/.claude-mem/MY-RULES.md'
   const instructionsPath = rulesFile?.instructionsPath ?? '~/.claude/CLAUDE.md'
@@ -889,7 +982,7 @@ function EvidenceStrengthDialog({ open, onOpenChange }: { open: boolean; onOpenC
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{t('Evidence strength')}</DialogTitle>
-          <DialogDescription>{t('The bars beside a suggestion count the requests or prompts it was seen in, worth less the longer ago it was last seen: half after a week.')}</DialogDescription>
+          <DialogDescription>{t('The bars beside a suggestion count the requests or prompts it was seen in, worth less the longer ago it was last seen: half after a week.')} {t('Repeated requests alone cannot tell you whether a rule should always apply.')}</DialogDescription>
         </DialogHeader>
         <dl className="space-y-2 text-sm">
           {RULE_STRENGTHS.map((strength) => (
@@ -907,7 +1000,8 @@ function EvidenceStrengthDialog({ open, onOpenChange }: { open: boolean; onOpenC
 // ---------- Editor ----------
 
 /** `scopeId` is a loaded scope's id, or NEW_PROJECT / NEW_SITUATION with `newScopeName`. */
-interface Draft { id: string | null; scopeId: string; newScopeName: string; when: string; then: string; approving: boolean; expectedRuleVersion?: string | null }
+interface Draft { id: string | null; scopeId: string; newScopeName: string; when: string; then: string; approving: boolean; expectedRuleVersion?: string | null; mergeSourceIds?: string[]; sourceVersions?: string[]; mergeIntoId?: string }
+const FILE_EXAMPLE = 'files: src/foo/**, tests/*.ts'
 const NEW_SCOPE: Record<string, RuleTier> = { 'new:project': 'project', 'new:situation': 'situation' }
 
 function draftToRule(draft: Draft, scopes: RuleScope[]): NonNullable<RuleChange['rule']> {
@@ -936,7 +1030,7 @@ function RuleEditor({ draft, start, error, saving, onChange, onClose, onSave, on
     <Req ids={['R14.9', 'R13.7']}>
       <Dialog open={draft !== null} onOpenChange={(open) => { if (!open && !saving) onClose() }}>
         {draft && (
-          <DialogContent hasUnsavedText={!!start && draftChanged(draft, start)} onCloseAutoFocus={onCloseAutoFocus} className="sm:max-w-lg">
+          <DialogContent hasUnsavedText={!!start && draftChanged(draft, start)} onCloseAutoFocus={onCloseAutoFocus} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
             {/* Mounted per opening, so the editor opens clean every time (quality M2: the "Then" error carried over). */}
             <RuleEditorFields draft={draft} error={error} saving={saving} onChange={onChange} onSave={onSave} />
           </DialogContent>
@@ -953,23 +1047,111 @@ function RuleEditorFields({ draft, error, saving, onChange, onSave }: { draft: D
   const thenHelpId = useId()
   const whenHelpId = useId()
   const newTier = NEW_SCOPE[draft.scopeId]
-  // Examples are the owner's own rules and scopes (R12.1), never made-up ones; none when there are none.
+  // Use the owner's own examples for ordinary conditions, and literal syntax for file patterns.
   const ownRules = rules.filter((rule) => rule.status === 'on' || rule.status === 'off')
   const ownThens = ownRules.map((rule) => rule.then)
-  const whenExample = ownRules.find((rule) => rule.when)?.when
+  const whenExample = ownRules.find((rule) => rule.when && filePatterns(rule.when) === null)?.when
+  const tier = newTier ?? ruleScopes.find((scope) => scope.id === draft.scopeId)?.tier
+  const fileError = fileConditionError(draft.when, tier, t)
   const scopeNameExample = newTier && ruleScopes.find((scope) => scope.tier === newTier)?.name
+  const isMerging = Array.isArray(draft.mergeSourceIds)
+  const mergeSources = isMerging
+    ? draft.mergeSourceIds!.map((id) => rules.find((entry) => entry.id === id)).filter((entry): entry is OwnerRule => Boolean(entry))
+    : []
+  const target = mergeSources.find((entry) => entry.id === draft.mergeIntoId)
+  const sourcesChanged = isMerging && (!target || mergeSources.length !== draft.mergeSourceIds!.length ||
+    mergeSources.some((entry, i) => mergeVersion(entry) !== draft.sourceVersions?.[i] ||
+      (entry !== target && !canMergeRules(target, entry))))
+  const candidates = target && !sourcesChanged && mergeSources.length < MAX_RULES_PER_MERGE
+    ? rules.filter((entry) => canMergeRules(target, entry) && !draft.mergeSourceIds!.includes(entry.id))
+    : []
+  const recommended = new Set(mergeSources.flatMap((src) => similarMergeCandidates(src, candidates).map(({ other }) => other.id)))
+  const sourceScope = (entry: OwnerRule) => displayScope(ruleScopes.find((scope) => scope.id === entry.scopeId)!)
+  const toggleSource = (picked: OwnerRule) => {
+    if (sourcesChanged) return
+    const selection = target && toggleMergeSource(mergeSources, target, draft.then, picked)
+    if (selection) onChange({ ...draft, ...selection, sourceVersions: selection.mergeSourceIds.map((id) =>
+      id === picked.id ? mergeVersion(picked) : draft.sourceVersions![draft.mergeSourceIds!.indexOf(id)]) })
+  }
   const [example, setExample] = useState(0)
   const [thenLeftEmpty, setThenLeftEmpty] = useState(false)
   const thenEmpty = !draft.then.trim()
   const scopeNameMissing = !!newTier && !draft.newScopeName.trim()
-  const waitsFor = thenEmpty ? t('Save waits for the “Then” part: what the agent should do.') : scopeNameMissing ? (newTier === 'project' ? t('Save waits for the repo’s name.') : t('Save waits for the situation’s name.')) : null
+  const needsMoreToMerge = isMerging && mergeSources.length < 2
+  const waitsFor = sourcesChanged ? t('The source rules changed. Close this window and select them again.')
+    : needsMoreToMerge ? t('Pick at least two rules to merge.')
+    : thenEmpty ? t('Save waits for the “Then” part: what the agent should do.')
+    : scopeNameMissing ? (newTier === 'project' ? t('Save waits for the repo’s name.') : t('Save waits for the situation’s name.'))
+    : draft.then.trim().length > 600 ? t('Shorten the instruction to 600 characters or fewer.')
+    : fileError
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{draft.approving ? t('Edit, then approve') : draft.id ? t('Edit rule') : t('Add a rule')}</DialogTitle>
-        <DialogDescription>{t('Write it the way you’d say it. Saving puts it in MY-RULES.md, which loads with your user-level instructions from the next session.')}</DialogDescription>
+        <DialogTitle>{isMerging ? interpolate(t('Merge {count} rules'), { count: mergeSources.length }) : draft.approving ? t('Edit, then approve') : draft.id ? t('Edit rule') : t('Add a rule')}</DialogTitle>
+        <DialogDescription>{isMerging ? t('Only rules with the same scope and condition can merge. Unselected rules stay unchanged.') : t('Write it the way you’d say it. Saving puts it in MY-RULES.md, which loads with your user-level instructions from the next session.')}</DialogDescription>
       </DialogHeader>
-      <fieldset className="grid gap-4" disabled={saving}>
+      <fieldset className="grid min-w-0 gap-4" disabled={saving}>
+        {isMerging && (
+          <div data-slot="merge-sources-box" className="rounded-lg border border-border bg-muted/35 p-3 space-y-2">
+            <p className="text-xs font-medium text-foreground">{interpolate(t('Merging these rules ({count})'), { count: mergeSources.length })}</p>
+            <ul className="space-y-2">
+              {mergeSources.map((src, index) => (
+                <li key={src.id} className="flex flex-col items-start justify-between gap-2 rounded-md border border-border/70 bg-card px-2.5 py-2 text-xs sm:flex-row">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">{interpolate(t('Rule {n}'), { n: index + 1 })}</span>
+                      <span className="text-muted-foreground">{sourceScope(src)}</span>
+                    </div>
+                    <p className="text-foreground leading-relaxed [overflow-wrap:anywhere]">{ruleLine(src)}</p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button type="button" variant="outline" size="xs" onClick={() => onChange({ ...draft, scopeId: src.scopeId, when: src.when, then: src.then })}>
+                      {t('Use this wording')}
+                    </Button>
+                    {mergeSources.length > 1 && (
+                      <Button type="button" variant="ghost" size="xs" aria-label={interpolate(t('Remove {rule} from merge'), { rule: src.then })} onClick={() => toggleSource(src)}>
+                        <XIcon className="size-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {recommended.size > 0 && (
+              <div data-slot="merge-recommendations" className="space-y-1.5 text-xs">
+                <p className="font-medium">{t('Similar rules you can add')}</p>
+                {candidates.filter((entry) => recommended.has(entry.id)).map((entry) => (
+                  <div key={entry.id} className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 [overflow-wrap:anywhere]">
+                      <span className="text-muted-foreground">{sourceScope(entry)} · </span>
+                      {ruleLine(entry)}
+                    </p>
+                    <Button type="button" size="xs" variant="outline" aria-label={interpolate(t('Add {rule} to merge'), { rule: entry.then })} onClick={() => toggleSource(entry)}>
+                      <PlusIcon />{t('Add')}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {candidates.length > recommended.size && (
+              <Select value="" onValueChange={(nextId) => {
+                const picked = candidates.find((entry) => entry.id === nextId)
+                if (picked) toggleSource(picked)
+              }}>
+                <SelectTrigger className="w-full text-xs">
+                  <SelectValue placeholder={t('Add another rule to merge…')} />
+                </SelectTrigger>
+                <SelectContent>
+                  {candidates.filter((entry) => !recommended.has(entry.id)).map((candidate) => (
+                    <SelectItem key={candidate.id} value={candidate.id}>
+                      {sourceScope(candidate)} · {candidate.then.slice(0, 72)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+        )}
         <div className="grid gap-1.5"><Label htmlFor="rule-scope">{t('Applies')}</Label>
           <Select value={draft.scopeId} onValueChange={(scopeId) => onChange({ ...draft, scopeId })}>
             <SelectTrigger id="rule-scope" className="w-full"><SelectValue /></SelectTrigger>
@@ -991,10 +1173,14 @@ function RuleEditorFields({ draft, error, saving, onChange, onSave }: { draft: D
           </div>
         )}
         <div className="grid gap-1.5"><Label htmlFor="rule-when" optional>{t('When')}</Label>
-          <Input id="rule-when" value={draft.when} onChange={(event) => onChange({ ...draft, when: event.target.value })} aria-describedby={whenExample ? whenHelpId : undefined} />
-          {whenExample && <FieldHelperText id={whenHelpId}>{interpolate(t('Example: {example}'), { example: whenExample })}</FieldHelperText>}
+          <Input id="rule-when" value={draft.when} onChange={(event) => onChange({ ...draft, when: event.target.value })} aria-describedby={whenHelpId} error={fileError} />
+          <FieldHelperText id={whenHelpId}>
+            {tier === 'project' || fileError
+              ? interpolate(t('Use paths relative to the project root, like “{example}”. List only exact paths or patterns with *, ** or ?, separated by commas.'), { example: FILE_EXAMPLE })
+              : <>{whenExample && interpolate(t('Example: {example}'), { example: whenExample })} {t('Choose a repo to limit this rule to specific files.')}</>}
+          </FieldHelperText>
         </div>
-        <div className="grid gap-1.5"><Label htmlFor="rule-then" required>{t('Then')}</Label>
+        <div className="grid gap-1.5"><Label htmlFor="rule-then" required>{isMerging ? t('Edit combined wording') : t('Then')}</Label>
           <Textarea id="rule-then" required rows={3} value={draft.then} aria-describedby={ownThens.length ? thenHelpId : undefined}
             error={thenLeftEmpty && thenEmpty ? t('Say what the agent should do. This part is required.') : undefined}
             onChange={(event) => onChange({ ...draft, then: event.target.value })}
@@ -1008,8 +1194,8 @@ function RuleEditorFields({ draft, error, saving, onChange, onSave }: { draft: D
         </div>
         {!thenEmpty && (
           <div className="grid gap-1.5">
-            <p className="section-label">{t('Reads as')}</p>
-            <p data-slot="rule-reads-as" className="rounded-lg border border-control-edge/55 bg-muted/40 px-3.5 py-2.5 text-sm">{ruleLine(draft)}</p>
+            <p className="section-label">{isMerging ? t('Final wording after merge') : t('Reads as')}</p>
+            <p data-slot="rule-reads-as" className="[overflow-wrap:anywhere] rounded-lg border border-control-edge/55 bg-muted/40 px-3.5 py-2.5 text-sm">{ruleLine(draft)}</p>
           </div>
         )}
         {/* G17: plain words; the raw cause (the worker's reason, or a scope the page no longer lists) under Details. */}
@@ -1024,7 +1210,7 @@ function RuleEditorFields({ draft, error, saving, onChange, onSave }: { draft: D
         <p className="text-xs text-muted-foreground sm:mr-auto">{sourceKind === 'cloud' ? t('Saves in your cloud viewer as a work-state record; it syncs to your computers.') : sourceKind !== 'sample' ? t('Saves on this computer as a work-state record.') : mode === 'web' ? t('Saves from the web; every machine pulls it down.') : interpolate(t('Saves on {name} and syncs to your other machines.'), { name: HERE.name })}</p>
         <DialogClose asChild><Button variant="outline">{t('Cancel')}</Button></DialogClose>
         <Button onClick={onSave} busy={saving} busyLabel={t('Saving…')} aria-disabled={waitsFor ? true : undefined} aria-describedby={waitsFor ? reasonId : undefined}>
-          {draft.approving ? t('Save and approve') : t('Save rule')}
+          {draft.mergeSourceIds?.length ? t('Merge rules') : draft.approving ? t('Save and approve') : t('Save rule')}
         </Button>
         {waitsFor && <p id={reasonId} data-slot="save-waits-for" className="basis-full text-xs text-muted-foreground sm:text-right">{waitsFor}</p>}
       </DialogFooter>
@@ -1143,7 +1329,7 @@ export function MyRules() {
 
   const counts = rulesTabCounts(rules)
   const inUse = rulesInTab(rules, 'in-use')
-  const waiting = rulesInTab(rules, 'suggestions').sort(byStrength)
+  const waiting = rankSuggestions(rulesInTab(rules, 'suggestions'), strengthScore)
   const dismissed = rulesInTab(rules, 'dismissed')
   const approvedNow = new Set(decided.filter(({ decision }) => decision === 'approved').map(({ rule }) => rule.id))
   // The last switch of a rule, while it is still the latest change: shown on that rule with its Undo.
@@ -1219,17 +1405,29 @@ export function MyRules() {
     onToggle: (rule, on) => save({ action: on ? 'turn-on' : 'turn-off', ruleId: rule.id },
       (saved) => ({ change: { ...ruleReceipt(on ? 'Turned on {name}' : 'Turned off {name}', { name: ruleName(savedRule(saved, rule)) }), ruleId: rule.id, undo: { action: on ? 'turn-off' : 'turn-on', ruleId: rule.id }, madeOnTab: 'in-use' } })),
     onEdit: (rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: false, expectedRuleVersion: ruleVersion(rule) }),
+    onMerge: (rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: false, mergeSourceIds: [rule.id], sourceVersions: [mergeVersion(rule)], mergeIntoId: rule.id }),
   }
   const closeDraft = () => { setDraft(null); setDraftStart(null) }
   const saveDraft = async () => {
     if (!draft || saving || !draft.then.trim() || (NEW_SCOPE[draft.scopeId] && !draft.newScopeName.trim())) return
+    if (Array.isArray(draft.mergeSourceIds) && draft.mergeSourceIds.length < 2) return
     setDraftError(null)
     let rule: NonNullable<RuleChange['rule']>
     try { rule = draftToRule(draft, ruleScopes) } catch (error) { setDraftError(error instanceof Error ? error.message : String(error)); return }
     const before = draft.id ? rules.find((entry) => entry.id === draft.id) : undefined
     const previousRule = before && { ...draftToRule({ ...draft, scopeId: before.scopeId, when: before.when, then: before.then }, ruleScopes) }
-    const change: RuleChange = draft.id ? { action: draft.approving ? 'approve' : 'edit', ruleId: draft.id, rule, expectedRuleVersion: draft.expectedRuleVersion } : { action: 'add', rule }
+    const change: RuleChange = draft.mergeSourceIds?.length
+      ? { action: 'merge', sourceRuleIds: draft.mergeSourceIds, sourceVersions: draft.sourceVersions, intoRuleId: draft.mergeIntoId, rule }
+      : draft.id
+        ? { action: draft.approving ? 'approve' : 'edit', ruleId: draft.id, rule, expectedRuleVersion: draft.expectedRuleVersion }
+        : { action: 'add', rule }
     const describe = (saved: RuleSaveResult): RuleSaveOutcome => {
+      if (draft.mergeSourceIds?.length) {
+        const mergedId = saved.savedRuleId ?? draft.mergeIntoId ?? null
+        const named = (mergedId ? saved.model.rules.find((entry) => entry.id === mergedId) : undefined) ?? rule
+        draftSavedRuleId.current = mergedId
+        return { change: { ...ruleReceipt('Merged into {name}', { name: ruleName(named) }), ruleId: mergedId, undo: null, madeOnTab: 'in-use' } }
+      }
       // Edited, then approved: a decision like Approve, shown as its result line on Suggestions.
       if (draft.id && draft.approving) return { change: null, decision: { ruleId: draft.id, decision: 'approved' } }
       if (draft.id) {
@@ -1254,6 +1452,20 @@ export function MyRules() {
     }
   }
   const startAdding = () => openDraft({ id: null, scopeId: 'everywhere', newScopeName: '', when: '', then: '', approving: false })
+  const startMerging = (sources: OwnerRule[], into: OwnerRule) => {
+    if (sources.some((entry) => entry !== into && !canMergeRules(into, entry))) return
+    openDraft({
+      id: into.id,
+      scopeId: into.scopeId,
+      newScopeName: '',
+      when: into.when,
+      then: mergedWording(sources),
+      approving: false,
+      mergeSourceIds: sources.map((entry) => entry.id),
+      sourceVersions: sources.map(mergeVersion),
+      mergeIntoId: into.id,
+    })
+  }
   const editor = <RuleEditor draft={draft} start={draftStart} error={draftError} saving={saving} onChange={setDraft} onClose={closeDraft} onSave={() => void saveDraft()} onCloseAutoFocus={placeFocusAfterEditor} />
 
   if (rulesReadError || (!sample && rules.length === 0 && !rulesLearning)) {
@@ -1266,9 +1478,10 @@ export function MyRules() {
   }
 
   const content: Record<RulesTab, () => ReactNode> = {
-    'in-use': () => <InUseTab rules={rules} inUse={inUse} approvedNow={approvedNow} highlighted={highlighted} toggled={toggled} actions={actions} onAdd={startAdding} />,
-    suggestions: () => <SuggestionsTab waiting={waiting} decisionsNewestFirst={decided} saving={saving} onDecide={decide} onUndo={undoDecision} onShow={(rule) => showRule(rule.id)}
-      onEdit={(rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: true, expectedRuleVersion: ruleVersion(rule) })} />,
+    'in-use': () => <InUseTab rules={rules} inUse={inUse} approvedNow={approvedNow} highlighted={highlighted} toggled={toggled} actions={actions} onAdd={startAdding} onMerge={startMerging} />,
+    suggestions: () => <SuggestionsTab allRules={rules} waiting={waiting} decisionsNewestFirst={decided} saving={saving} onDecide={decide} onUndo={undoDecision} onShow={(rule) => showRule(rule.id)}
+      onEdit={(rule) => openDraft({ id: rule.id, scopeId: rule.scopeId, newScopeName: '', when: rule.when, then: rule.then, approving: true, expectedRuleVersion: ruleVersion(rule) })}
+      onMerge={startMerging} />,
     dismissed: () => <DismissedTab dismissed={dismissed} saving={saving} onUndo={restore} />,
   }
   return (
@@ -1295,7 +1508,8 @@ export function MyRules() {
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button variant="outline" size="sm" onClick={() => setFileOpen(true)}>{t('View in MY-RULES.md')}</Button>
                 {rules.some((rule) => rule.id === receipt.ruleId && RULES_TAB_OF_STATUS[rule.status] === OPENING_RULES_TAB) && <Button variant="outline" size="sm" onClick={() => showRule(receipt.ruleId!)}>{t('Show the rule')}</Button>}
-                <Button variant="outline" size="sm" onClick={() => void undoLastChange()} disabled={saving || !canUndoLast}>{t('Undo')}</Button>
+                {/* A merge has no Undo, so it shows none. */}
+                {receipt.undo && <Button variant="outline" size="sm" onClick={() => void undoLastChange()} disabled={saving || !canUndoLast}>{t('Undo')}</Button>}
               </div>
             </div>
           </Req>

@@ -13,12 +13,13 @@
  * (`updatedInput`) and approve calls; see #5085 for what a stray PreToolUse
  * registration did on Antigravity.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
 import { getBunAbsolutePath, getMcpServerAbsolutePath, getWorkerServiceAbsolutePath } from './install-paths.js';
 import { buildMcpServerEntry } from './McpIntegrations.js';
+import { backupOnce } from './config-backup.js';
 
 interface DevinHookCommand {
   type: string;
@@ -135,16 +136,6 @@ function writeDevinConfig(configPath: string, config: DevinConfig): void {
   writeJsonFileAtomic(configPath, config);
 }
 
-function backupOnce(configPath: string): void {
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const backupPath = `${configPath}.bak-${stamp}`;
-  if (existsSync(configPath) && !existsSync(backupPath)) {
-    // Owner-only: the backup holds every Devin setting, and the default umask
-    // would make it world-readable even when config.json is not.
-    writeFileSync(backupPath, readFileSync(configPath, 'utf-8'), { mode: 0o600 });
-  }
-}
-
 export function installDevinHooks(configPath: string = devinConfigPath()): number {
   const workerPath = getWorkerServiceAbsolutePath();
   if (!workerPath) {
@@ -154,9 +145,20 @@ export function installDevinHooks(configPath: string = devinConfigPath()): numbe
   const bunPath = getBunAbsolutePath();
   try {
     const config = readDevinConfig(configPath);
+    const ours = buildDevinHooks(bunPath, workerPath);
+    // mergeDevinHooks spreads each event's rules into an array. A string or an
+    // object here would become one entry per character/key of the user's own
+    // setting on the events claude-mem installs, destroying the hook config.
+    // Events we do not write are left untouched, like the sibling installers.
+    for (const event of Object.keys(ours)) {
+      const value = config.hooks?.[event];
+      if (value !== undefined && !Array.isArray(value)) {
+        throw new Error(`"hooks.${event}" in ${configPath} is not a JSON array; refusing to overwrite it`);
+      }
+    }
     mkdirSync(path.dirname(configPath), { recursive: true });
     backupOnce(configPath);
-    config.hooks = mergeDevinHooks(config.hooks ?? {}, buildDevinHooks(bunPath, workerPath));
+    config.hooks = mergeDevinHooks(config.hooks ?? {}, ours);
     writeDevinConfig(configPath, config);
     console.log(`  Installed Devin hooks into ${configPath}`);
     console.log(`    Bun runtime: ${bunPath}`);

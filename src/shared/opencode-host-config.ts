@@ -136,10 +136,15 @@ interface ReadConfigFileResult {
   source: HostConfigSource;
 }
 
-function readConfigFile(
+/**
+ * Read and parse one config file into its raw record. A missing file is
+ * normal (several candidates are probed in order); other failures are
+ * recorded once by path and never quote the file's contents.
+ */
+function readParsedConfigRecord(
   path: string | undefined,
   kind: HostConfigSourceKind,
-): ReadConfigFileResult | undefined {
+): { record: Record<string, unknown>; source: HostConfigSource } | undefined {
   if (!path) return undefined;
   let raw: string;
   try {
@@ -147,7 +152,6 @@ function readConfigFile(
     // unreadable, which would hide a real permission failure from diagnostics.
     raw = readFileSync(path, 'utf8');
   } catch (error: unknown) {
-    // A missing path is normal: several candidates are probed in order.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     // Other filesystem errors name the path but not the file's contents.
     const reason = error instanceof Error ? error.message : String(error);
@@ -163,7 +167,16 @@ function readConfigFile(
     recordReadFailure(path, 'invalid JSON (parse details omitted to avoid leaking file contents)');
     return undefined;
   }
-  return { config: extractConfig(parsed), source: { kind, path } };
+  return { record: plainObject(parsed) ?? {}, source: { kind, path } };
+}
+
+function readConfigFile(
+  path: string | undefined,
+  kind: HostConfigSourceKind,
+): ReadConfigFileResult | undefined {
+  const parsed = readParsedConfigRecord(path, kind);
+  if (!parsed) return undefined;
+  return { config: extractConfig(parsed.record), source: parsed.source };
 }
 
 /** Both configs in `directory` merged, with `opencode.jsonc` winning each conflict. */
@@ -330,4 +343,113 @@ export function readOpenCodeHostConfig(options: ReadOpenCodeHostConfigOptions = 
     return withoutSources(mergeConfig({}, explicit.config, explicit.source), options.includeSources);
   }
   return withoutSources(mergeConfig(config, explicit?.config, explicit?.source), options.includeSources);
+}
+
+/** Which of the host's two MCP entry shapes a definition was written in. */
+export type OpenCodeMcpConfigForm = 'v1' | 'v2';
+
+/**
+ * One MCP server definition as written in one config file, before any
+ * merging: the V1 shape is `mcp.<server>`, the V2 shape is
+ * `mcp.servers.<server>`. `entry` is the raw object exactly as written, so a
+ * caller can classify it (local command, remote URL, string command) without
+ * losing fields; `command` is the convenient string-array view, or null when
+ * the entry carries no array of strings.
+ */
+export interface OpenCodeMcpDefinition {
+  server: string;
+  form: OpenCodeMcpConfigForm;
+  configPath: string;
+  source: HostConfigSource;
+  command: string[] | null;
+  entry: Record<string, unknown>;
+}
+
+export interface ListOpenCodeMcpDefinitionsOptions
+  extends Omit<ReadOpenCodeHostConfigOptions, 'explicitConfigMode' | 'includeSources'> {
+  /** Only definitions of this server; omit to list every MCP server. */
+  server?: string;
+  /**
+   * Also list system-directory definitions when `configDir` is pinned (the
+   * merged reader skips system locations in that case). Off by default.
+   */
+  includeSystems?: boolean;
+}
+
+function mcpCommandOf(entry: Record<string, unknown>): string[] | null {
+  const command = entry.command;
+  return Array.isArray(command) && command.every((part) => typeof part === 'string')
+    ? [...command as string[]]
+    : null;
+}
+
+function collectMcpDefinitions(
+  record: Record<string, unknown>,
+  source: HostConfigSource,
+  serverFilter: string | undefined,
+  definitions: OpenCodeMcpDefinition[],
+): void {
+  const mcp = plainObject(record.mcp);
+  if (!mcp) return;
+  const push = (server: string, form: OpenCodeMcpConfigForm, value: unknown): void => {
+    if (serverFilter !== undefined && server !== serverFilter) return;
+    const entry = plainObject(value);
+    if (!entry) return;
+    definitions.push({
+      server,
+      form,
+      configPath: source.path,
+      source,
+      command: mcpCommandOf(entry),
+      entry,
+    });
+  };
+  for (const [server, value] of Object.entries(mcp)) {
+    if (server !== 'servers') push(server, 'v1', value);
+  }
+  const servers = plainObject(mcp.servers);
+  if (servers) {
+    for (const [server, value] of Object.entries(servers)) push(server, 'v2', value);
+  }
+}
+
+/**
+ * Every MCP server definition in the host configs `readOpenCodeHostConfig`
+ * would read, listed per file and per form in the same reading order —
+ * global directory, project directories (farthest ancestor first, each
+ * directory's direct files before its `.opencode/` files), system
+ * directories (lowest priority first), then the explicit `OPENCODE_CONFIG`
+ * file — without merging. Unreadable or invalid files and malformed shapes
+ * are skipped, with the same recorded-failure policy as the merged reader.
+ * A file reachable through two sources is listed once, from the first.
+ */
+export function listOpenCodeMcpDefinitions(
+  options: ListOpenCodeMcpDefinitionsOptions = {},
+): OpenCodeMcpDefinition[] {
+  const definitions: OpenCodeMcpDefinition[] = [];
+  const seenPaths = new Set<string>();
+  const visitFile = (path: string, kind: HostConfigSourceKind): void => {
+    const resolved = resolve(path);
+    if (seenPaths.has(resolved)) return;
+    seenPaths.add(resolved);
+    const parsed = readParsedConfigRecord(path, kind);
+    if (parsed) collectMcpDefinitions(parsed.record, parsed.source, options.server, definitions);
+  };
+  const visitDirectory = (directory: string, kind: HostConfigSourceKind): void => {
+    for (const name of CONFIG_FILENAMES) visitFile(join(directory, name), kind);
+  };
+
+  visitDirectory(configDirectory(options.configDir), 'global');
+  if (options.includeProject && options.cwd) {
+    for (const directory of ancestorDirectories(options.cwd)) {
+      visitDirectory(directory, 'project');
+      visitDirectory(join(directory, '.opencode'), 'project');
+    }
+  }
+  if (!options.configDir || options.includeSystems) {
+    const directories = options.systemConfigDirs ?? systemConfigDirectories();
+    for (const directory of [...directories].reverse()) visitDirectory(directory, 'system');
+  }
+  if (process.env.OPENCODE_CONFIG) visitFile(process.env.OPENCODE_CONFIG, 'explicit');
+  return definitions;
 }

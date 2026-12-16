@@ -18,7 +18,7 @@ let directory: string;
 let spool: HookSpool;
 let server: Server;
 let port: number;
-let mode: 'normal' | 'legacy' | 'wrong-ack' | 'slow-accept' | 'slow-reject';
+let mode: 'normal' | 'before-portable-files' | 'legacy' | 'wrong-ack' | 'slow-accept' | 'slow-reject';
 let requestPaths: string[];
 let livePayloads: unknown[];
 const markers: HookSpoolConsumedMarkers = {
@@ -31,6 +31,10 @@ async function listen(): Promise<void> {
   app.use((req, res, next) => {
     requestPaths.push(req.path);
     if (req.body?.entry?.kind === 'observation') livePayloads.push(req.body.entry.payload);
+    if (mode === 'before-portable-files' && req.body?.entry?.kind === 'remote_deliverables') {
+      res.status(400).json({ code:'INVALID_SPOOL_ENTRY' });
+      return;
+    }
     if (mode === 'legacy') { res.status(202).json({ status: 'draining' }); return; }
     if (mode === 'wrong-ack') {
       res.status(202).json({ protocolVersion: 1, status: 'accepted', receipt: 'another-event' }); return;
@@ -75,7 +79,7 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
 
-async function child(action: 'metadata' | 'nudged_metadata' | 'stop' | 'flush' | 'poison' | 'post_run_command' | 'post_cascade_response', token: string = 'test-ingest-token', workerUrl = '', transport = 'http', hostAndPortFallback: string = String(port)) {
+async function child(action: 'portable-and-existing' | 'metadata' | 'nudged_metadata' | 'stop' | 'flush' | 'poison' | 'post_run_command' | 'post_cascade_response', token: string = 'test-ingest-token', workerUrl = '', transport = 'http', hostAndPortFallback: string = String(port)) {
   const source = `
     const { spyOn } = await import('bun:test');
     const childProcess = await import('child_process');
@@ -91,6 +95,9 @@ async function child(action: 'metadata' | 'nudged_metadata' | 'stop' | 'flush' |
     const { HookSpool } = await import(${JSON.stringify(moduleUrl('src/shared/hook-spool.ts'))});
     const common = { contentSessionId: 'remote-client', platformSource: 'codex', cwd: '/project' };
     const started = performance.now();
+    if (${JSON.stringify(action)} === 'portable-and-existing') {
+      new HookSpool().enqueue('remote_deliverables', {contentSessionId:'s',platformSource:'codex',files:[{name:'slides.pdf',version:'b'.repeat(64),occurredAtEpoch:Date.now()}]});
+    }
     if (${JSON.stringify(action)} === 'poison') {
       new HookSpool().enqueue('advisor_calls', { ...common, calls: [{ toolUseId: 'x'.repeat(2049), advice: 'rejected capture', occurredAtEpoch: Date.now() }] });
     }
@@ -98,7 +105,7 @@ async function child(action: 'metadata' | 'nudged_metadata' | 'stop' | 'flush' |
       new HookSpool().enqueue('advisor_calls', { ...common, calls: [{ toolUseId: 'client-tool-1', advice: 'client routing rule', occurredAtEpoch: Date.now() }] });
       await nudgeWorkerToDrainHookSpool();
       await settleHookSpoolNudges();
-    } else if (${JSON.stringify(action)} === 'metadata' || ${JSON.stringify(action)} === 'poison') {
+    } else if (${JSON.stringify(action)} === 'metadata' || ${JSON.stringify(action)} === 'portable-and-existing' || ${JSON.stringify(action)} === 'poison') {
       new HookSpool().enqueue('advisor_calls', { ...common, calls: [{ toolUseId: 'client-tool-1', advice: 'client routing rule', occurredAtEpoch: Date.now() }] });
     } else if (${JSON.stringify(action)} === 'stop') {
       new HookSpool().enqueue('advisor_calls', { ...common, calls: [{ toolUseId: 'advisor-1', advice: 'keep the queued event', occurredAtEpoch: Date.now() }] });
@@ -152,6 +159,12 @@ describe('remote hook spool forwarding', () => {
       expect(requestPaths).toEqual(['/api/spool/ingest']);
     });
   }
+
+  it('leaves no blocked outbox when a previous-release worker cannot accept portable file cards', async () => {
+    mode = 'before-portable-files';
+    expect((await child('portable-and-existing')).entries).toEqual([]);
+    expect((await spool.entries()).map(e => e.kind)).toEqual(['advisor_calls']);
+  });
 
   it('hands the event to a different spool and removes the acknowledged client copy', async () => {
     expect((await child('metadata')).entries).toEqual([]);

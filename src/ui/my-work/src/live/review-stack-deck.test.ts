@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { ReviewStackSnapshot } from '../../../../shared/review-stack.ts'
-import { readReviewStack, originalHttps, privateReviewThumbnail } from './review-stack-client.ts'
+import { readReviewStack, originalHttps, privateReviewThumbnail, localReviewOriginal } from './review-stack-client.ts'
 import { reviewAreaOptions, reviewDeck, horizontalTravel, milestoneCrossed } from './review-stack-deck.ts'
 import { readReviewManifest, importReviewManifest } from './review-stack-import.ts'
 
@@ -17,6 +17,16 @@ test('only the active card’s exact relative thumbnail path and image revision 
     path + '?revision=' + 'Z'.repeat(64), revised.replace(id, 'weekly-' + '1'.repeat(64)),
   ]) {
     assert.equal(privateReviewThumbnail(id, candidate), undefined)
+  }
+})
+
+test('only guarded, canonical origin file routes open a local original', () => {
+  for (const path of ['/api/work-view/file/work-state/6/0', '/api/work-view/file/observation/9/2', '/api/deliverables/2/My%20deck.pdf']) {
+    assert.equal(localReviewOriginal(path), path)
+  }
+  for (const path of [undefined, 'https://private.example/file', '/api/settings', '/api/work-view/file/prompt/2/0',
+    '/api/deliverables/2/%2e%2e', '/api/deliverables/2/name%2Fother', '/api/deliverables/2/file.png?token=x']) {
+    assert.equal(localReviewOriginal(path), undefined)
   }
 })
 

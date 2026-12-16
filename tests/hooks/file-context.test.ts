@@ -648,6 +648,44 @@ describe('PreToolUse memory lookups carry the calling platform source', () => {
     );
   });
 
+  it.each([
+    'grep 2>errors.log README.md', 'grep 2>&1 README.md', 'grep 12>>errors.log README.md',
+    'grep 2>errors.log "$CODEX_HOME/memories/log.md"', 'rg 2>&1 "$CODEX_HOME/memories/log.md"',
+    'grep match README.md > "$CODEX_HOME/memories/log.md"',
+    'rg -g "$CODEX_HOME/memories/options.md" foo README.md',
+    'sed -n 1p README.md > "$CODEX_HOME/memories/log.md"',
+    'echo cat "$CODEX_HOME/memories/log.md"',
+    'cat missing.md\necho "$CODEX_HOME/memories/log.md"',
+    'rg -h foo README.md', 'rg -V foo README.md', 'rg -nh foo test.md', 'grep -V foo test.md',
+    'rg --help foo test.md', 'sed -i 1p "$CODEX_HOME/memories/log.md"',
+  ])('skips both worker lookups for non-read operands in %s', async command => {
+    const { codexAdapter } = await import('../../src/cli/adapters/codex.js');
+    const oldHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = tmpDir;
+    try {
+      // Help/version flags must suppress history even when the file exists.
+      // The redirect fixtures isolate memory lookup from legitimate history.
+      if (/^(?:rg -[hV] |grep \d+>)/.test(command)) writeFileSync(join(tmpDir, 'README.md'), PADDING);
+      const normalized = codexAdapter.normalizeInput({ session_id: 'reads', cwd: tmpDir,
+        hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+      await fileContextHandler.execute({ ...normalized, platform: 'codex' });
+      expect(workerFallbackCalls).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+    }
+  });
+
+  it.each(['grep 2 >errors.log test.md', 'grep "2">errors.log test.md', 'grep 2>&1 2 test.md'])('retains numeric patterns in %s', async command => {
+    const { codexAdapter } = await import('../../src/cli/adapters/codex.js');
+    const normalized = codexAdapter.normalizeInput({ session_id: 'numeric', cwd: tmpDir,
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+    await fileContextHandler.execute({ ...normalized, platform: 'codex' });
+    expect(workerFallbackCalls).toHaveLength(1);
+    expect(workerFallbackCalls[0].url).toStartWith('/api/observations/by-file?');
+  });
+
   it('scopes the memory-search worker request to the calling harness', async () => {
     await memorySearchHandler.execute(inputFor('memory_search'));
 
@@ -775,6 +813,54 @@ describe('fileContextHandler — File Read Gate', () => {
     expect(reason).toContain(`get_observations(ids=[${GATED_OBSERVATION_ID}])`);
     expect(reason).toContain('history from earlier sessions');
     expect(reason).toMatch(new RegExp(`^${GATED_OBSERVATION_ID} \\S+ \\S+ Rate table refactor$`, 'm'));
+  });
+
+  it('does not deny the whole-file Read that the REPL edit() helper runs, so edit() can write a gated file', async () => {
+    answerWithFileHistory();
+
+    // Code Mode runs a script's tool calls as virtual tool_use blocks whose ids
+    // start with `repl_` (Claude Code's REPLTool does `repl_${randomUUID()}`).
+    // The edit() helper reads the whole file to satisfy read-before-edit and
+    // keeps the result in the script, so denying it only breaks the write.
+    const result = await fileContextHandler.execute(
+      claudeCodeRead({ file_path: gatedFile }, { toolUseId: 'repl_1f0c0a11-7045-4e26-9d4b-2b9f4e4b8d0f' }),
+    );
+
+    expect(result.hookSpecificOutput?.permissionDecision).toBeUndefined();
+    expect(result.hookSpecificOutput?.permissionDecisionReason).toBeUndefined();
+    expect(result).toEqual({ continue: true, suppressOutput: true });
+    expect(workerFallbackCalls).toHaveLength(0);
+  });
+
+  it('still denies a model whole-file Read whose tool_use_id is not a REPL inner call', async () => {
+    answerWithFileHistory();
+
+    const result = await fileContextHandler.execute(
+      claudeCodeRead({ file_path: gatedFile }, { toolUseId: 'toolu_01ABC123' }),
+    );
+
+    expect(result.hookSpecificOutput?.permissionDecision).toBe('deny');
+  });
+
+  it('points a denied whole-file Read at the built-in Edit tool and names the gate opt-out', async () => {
+    answerWithFileHistory();
+
+    const result = await fileContextHandler.execute(claudeCodeRead({ file_path: gatedFile }));
+    const reason = result.hookSpecificOutput!.permissionDecisionReason!;
+
+    expect(result.hookSpecificOutput!.permissionDecision).toBe('deny');
+    expect(reason).toContain('built-in Edit tool');
+    expect(reason).toContain('CLAUDE_MEM_FILE_READ_GATE_ENABLED=false');
+  });
+
+  it('puts the actionable block sentence before the timestamp, so a first-line-only error says what blocked the Read', async () => {
+    answerWithFileHistory();
+
+    const result = await fileContextHandler.execute(claudeCodeRead({ file_path: gatedFile }));
+    const lines = result.hookSpecificOutput!.permissionDecisionReason!.split('\n');
+
+    expect(lines[0]).toStartWith('Full-file Read blocked by claude-mem:');
+    expect(lines.findIndex(line => line.startsWith('Current:'))).toBeGreaterThan(0);
   });
 
   it('gives a Muse Code whole-file Read of a gated file the timeline as context and never denies; a second Read adds nothing', async () => {
@@ -1334,13 +1420,12 @@ describe('fileContextHandler — line anchors (#4943)', () => {
     const lines = output.permissionDecisionReason!.split('\n');
     const hintPath = gatedFile.replace(/\\/g, '\\\\');
     const exactLinesIndex = lines.findIndex(line => line.startsWith('- Exact lines, e.g. before an Edit:'));
+    const lineHintIndex = lines.indexOf(DENY_LINE_HINT);
 
     expect(output.permissionDecision).toBe('deny');
-    expect(lines[1]).toBe(`Full-file Read blocked by claude-mem: ${hintPath} has prior observations (listed below). Get what you need without reading the whole file:`);
-    expect(lines.slice(exactLinesIndex + 1, exactLinesIndex + 3)).toEqual([
-      DENY_LINE_HINT,
-      "The titles below are history from earlier sessions, not the file's current contents.",
-    ]);
+    expect(lines[0]).toBe(`Full-file Read blocked by claude-mem: ${hintPath} has prior observations (listed below). Get what you need without reading the whole file:`);
+    expect(lineHintIndex).toBeGreaterThan(exactLinesIndex);
+    expect(lines[lineHintIndex + 1]).toBe("The titles below are history from earlier sessions, not the file's current contents.");
     expect(timelineRow(output.permissionDecisionReason!, 4242)).toEndWith('Fixed value 300 @L301');
   });
 

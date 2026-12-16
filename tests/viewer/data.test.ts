@@ -31,6 +31,23 @@ describe('buildFeedItems', () => {
     expect(items.map(i => i.id)).toEqual([2, 3, 1]);
   });
 
+  it('sorts a converted seconds row by the instant it names, not its stored units', () => {
+    // A restore or an import leaves a legacy row in seconds beside milliseconds rows.
+    // This sort runs on every render of the feed, so comparing the raw value would put
+    // the 2025 row after the 2024 one and undo the order the pages arrived in.
+    const items = buildFeedItems(
+      [makeObservation({ id: 1, created_at_epoch: 1_750_000_000 })],
+      [makeSummary({ id: 2, created_at_epoch: 1_760_000_000_000 })],
+      [makePrompt({ id: 3, created_at_epoch: 1_704_000_000_000 })]
+    );
+    expect(items.map(i => i.id)).toEqual([2, 1, 3]);
+  });
+
+  it('keeps the stored value on the row it sorts', () => {
+    const items = buildFeedItems([makeObservation({ id: 1, created_at_epoch: 1_750_000_000 })], [], []);
+    expect(items[0].created_at_epoch).toBe(1_750_000_000);
+  });
+
   it('returns an empty array when given no items', () => {
     expect(buildFeedItems([], [], [])).toEqual([]);
   });

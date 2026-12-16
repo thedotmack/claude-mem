@@ -5,7 +5,7 @@ def free():
  with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
 port,workerport,mcpport=free(),free(),free();home=root/'home';data=root/'data';home.mkdir();data.mkdir()
 env={'PATH':str(bun.parent)+':'+os.environ['PATH'],'HOME':str(home),'CLAUDE_CONFIG_DIR':str(home/'.claude'),'CLAUDE_MEM_DATA_DIR':str(data),'CLAUDE_MEM_WORKER_PORT':str(workerport),'DO_NOT_TRACK':'1','HOST':'127.0.0.1','PORT':str(port),'DATABASE_URL':f'sqlite:///{root}/gateway.db','JWT_SECRET_KEY':secrets.token_urlsafe(48),'AUTH_ENCRYPTION_SECRET':secrets.token_urlsafe(48),'BASIC_AUTH_PASSWORD':secrets.token_urlsafe(32),'DEFAULT_USER_PASSWORD':'Lab!'+secrets.token_urlsafe(32),'PLATFORM_ADMIN_EMAIL':'lab@example.com','PLATFORM_ADMIN_PASSWORD':'Lab!'+secrets.token_urlsafe(32),'AUTH_REQUIRED':'true','MCPGATEWAY_ADMIN_API_ENABLED':'true','MCPGATEWAY_UI_ENABLED':'false','SSRF_ALLOW_LOCALHOST':'true','SSRF_ALLOW_PRIVATE_NETWORKS':'true','LOG_LEVEL':'ERROR','ENABLE_METRICS':'false'}
-(data/'settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT':str(workerport),'CLAUDE_MEM_OBSERVER_ENABLED':'false','CLAUDE_MEM_CHROMA_ENABLED':'false','CLAUDE_MEM_AUTO_UPDATE':'false','CLAUDE_MEM_WORK_VIEW_AGENT':'off'}))
+(data/'settings.json').write_text(json.dumps({'CLAUDE_MEM_WORKER_PORT':str(workerport),'CLAUDE_MEM_OBSERVER_ENABLED':'false','CLAUDE_MEM_SEARCH_BY_MEANING':'false','CLAUDE_MEM_AUTO_UPDATE':'false','CLAUDE_MEM_WORK_VIEW_AGENT':'off'}))
 logs=[];processes=[];worker=repo/'plugin/scripts/worker-service.cjs'
 def launch(args,name):
  f=(root/name).open('w');logs.append(f);p=subprocess.Popen(args,cwd=root,env=env,stdout=f,stderr=f);processes.append(p);return p

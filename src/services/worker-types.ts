@@ -2,6 +2,7 @@ import type { MediaManifest } from '../shared/media-contract.js';
 
 import type { Response } from 'express';
 import type { PaidSendBudget } from './worker/paid-send-budget.js';
+import type { TransientRecoveryMessageSource } from './worker/session/TransientRecoveryQueue.js';
 import type { ClaudeCredential } from '../shared/quota-cooldown.js';
 import type { MediaAttachmentRef, MediaFailureDescriptor } from '../shared/media-contract.js';
 
@@ -14,6 +15,9 @@ export interface ConversationMessage {
    */
   framing?: boolean;
 }
+
+/** Who picked a session's mode: the project's `.claude-mem.json`, or a GStack command. */
+export type SessionModeSource = 'project' | 'gstack';
 
 export interface ActiveSession {
   sessionDbId: number;
@@ -148,6 +152,28 @@ export interface ActiveSession {
    */
   paidSendBudget?: PaidSendBudget;
   /**
+   * Run-scoped paid-send budget for explicit observer recovery runs.
+   * Takes precedence over per-batch budgets (including init, condensation, and
+   * summary turns) and is never replaced when claimed batch heads change.
+   */
+  fixedPaidSendBudget?: PaidSendBudget;
+  /**
+   * True for transient off-map observer recovery sessions that must never touch
+   * SessionManager's live maps/buffer or schedule automatic resumes/fallbacks.
+   */
+  isTransientRecovery?: boolean;
+  /**
+   * Failure reason recorded by GeneratorRunner when a transient recovery
+   * generation exits on a non-budget failure (quota, auth, rate limit,
+   * unavailable, stall, or error).
+   */
+  recoveryFailureReason?: string | null;
+  /**
+   * Isolated RAM-only message source for transient recovery runs, read in
+   * priority by observer providers and ResponseProcessor instead of SessionManager.
+   */
+  transientMessageSource?: TransientRecoveryMessageSource;
+  /**
    * The delayed resume a response stall scheduled. Any generator start cancels
    * it and session teardown clears it, so a stale timer never restarts a
    * session a newer generation paused, or one that is gone.
@@ -183,6 +209,21 @@ export interface ActiveSession {
    * sends again, and a fresh one starts on the selected provider.
    */
   providerSwitchPending?: boolean;
+  /**
+   * Mode id this session's observer uses in place of the global
+   * CLAUDE_MEM_MODE: from the project's `.claude-mem.json`, or `code--gstack`
+   * once the session runs GStack. Live session state only, never persisted;
+   * the next session-init or GStack command sets it again.
+   */
+  modeOverride?: string;
+  /** Where `modeOverride` came from. The project file always wins. */
+  modeSource?: SessionModeSource;
+  /**
+   * Set when `modeOverride` changes while a generator runs. The generator
+   * ends at its next message boundary, like a provider switch, and the fresh
+   * one starts with the new mode's prompts. Nothing buffered is dropped.
+   */
+  modeSwitchPending?: boolean;
   respawnTimer?: ReturnType<typeof setTimeout>;
   /** When the latest compression prompt was dispatched to the model — telemetry compression_ms. */
   lastPromptSentAt?: number | null;
@@ -201,8 +242,21 @@ export interface ActiveSession {
    * and not observedModel (telemetry of the IDE's own model).
    */
   observerModel?: string;
+  /**
+   * Host provider id that selected `observerModel` (OpenCode's `providerID`).
+   * Live session state only: a map key, never an endpoint model name and never
+   * a credential. Ignored unless the session-model opt-in is on.
+   */
+  observerProvider?: string;
   /** Billing posture of the observed Claude Code session (closed enum, see observed-billing.ts) — telemetry observed_billing. */
   observedBilling?: string;
+  /**
+   * The CLAUDE_CONFIG_DIR this observed session exported, or null for Claude
+   * Code's default login. Live only: set from the hook when
+   * CLAUDE_MEM_OBSERVER_ACCOUNT=session; undefined means the opt-in is off (or
+   * an older hook sent no marker) and the worker-wide account applies.
+   */
+  observerClaudeConfigDir?: string | null;
   /** Whether the OpenRouter provider targets openrouter.ai or a custom OpenAI-compatible gateway — telemetry endpoint_class. */
   endpointClass?: 'openrouter' | 'custom';
   /**
@@ -252,6 +306,11 @@ export interface ActiveSession {
   cumulativeCacheReadTokens?: number;
   /** SessionEnd requested one Telegram wrap-up after the latest summary lands. */
   telegramWrapupRequestedAt?: number | null;
+  /**
+   * The prompt number a SessionEnd arrived on while work was still pending, so
+   * completion waited for that work (#6892). A later prompt makes it stale.
+   */
+  sessionEndDeferredAtPromptNumber?: number | null;
   /** One-shot grace timer for a SessionEnd wrap-up request. */
   telegramWrapupTimer?: ReturnType<typeof setTimeout> | null;
 }
@@ -270,6 +329,10 @@ export interface PendingMessage {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** Checkout branch at capture (null when detached); branch-scoped memory. */
+  branch?: string | null;
+  /** Checkout HEAD commit at capture; stamped on the stored rows. */
+  commitSha?: string;
 }
 
 export interface PendingMessageWithId extends PendingMessage {
@@ -289,6 +352,8 @@ export interface ObservationData {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  branch?: string | null;
+  commitSha?: string;
 }
 
 export interface SSEEvent {
@@ -333,6 +398,9 @@ export interface Observation {
   created_at_epoch: number;
   /** Validated `metadata.cmem_media_v1` refs; absent for image-free rows (see media/feed.ts). */
   media?: MediaManifest;
+  /** Privacy-safe tool-error qualification projected from `observations.metadata`. */
+  hasToolError?: boolean;
+  validationIssueCount?: number;
 }
 
 export interface Summary {

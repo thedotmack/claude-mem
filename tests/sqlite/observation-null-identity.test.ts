@@ -23,7 +23,7 @@ describe('null characters in observation identity', () => {
       const before = process.env.CLAUDE_MEM_DEDUP_ENABLED;
       process.env.CLAUDE_MEM_DEDUP_ENABLED = enabled;
       const store = new SessionStore(':memory:');
-      const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+      const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
       try {
         const left = { title: 'prefix\0suffix', text: 'body' };
         const right = { title: 'prefix', text: 'suffix\0body' };
@@ -46,7 +46,7 @@ describe('null characters in observation identity', () => {
 
   it('does not mistake a different legacy null-containing note for an exact replay', () => {
     const store = new SessionStore(':memory:');
-    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
     try {
       const first = saveMemory(manager as any, 'notes', { title: 'prefix\0suffix', text: 'body' });
       const row = store.db.query('SELECT memory_session_id FROM observations WHERE id=?').get(first.id) as { memory_session_id: string };
@@ -62,7 +62,7 @@ describe('null characters in observation identity', () => {
 
   it('keeps ingest replay receipts compatible without matching another legacy tuple', async () => {
     const store = new SessionStore(':memory:');
-    const manager = { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null };
+    const manager = { getSessionStore: () => store, getCloudSync: () => null };
     const route = new MemoryIngestRoutes(manager as any);
     // Exercise the actual ingest dependency, including its pre-store replay lookup.
     const deps = (route as unknown as { buildDeps(): MemoryIngestDeps }).buildDeps();

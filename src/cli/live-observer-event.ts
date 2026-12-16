@@ -12,9 +12,9 @@ const handoffs = new Set<Promise<void>>();
 
 /**
  * CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS as a whole number of milliseconds, else the 250 ms default. The hook waits for
- * the handoff before it exits (hook-command.ts settleHookSpoolNudges), so the value is added to the hook's own time.
+ * the handoff before it exits. Codex PostToolUse additionally clamps it to the remaining host budget.
  * The ceiling is HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX (14000), the same one CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS
- * has: it keeps a process-exit margin under Claude Code's 15 s hook timeout, the shortest any claude-mem hook has.
+ * has: it keeps a process-exit margin under Claude Code's 15 s hook timeout.
  * A larger value is cut to it, with a warning, instead of holding the hook past that timeout.
  */
 export function parseHandoffTimeoutMs(raw: string | undefined): number {
@@ -30,9 +30,9 @@ export function parseHandoffTimeoutMs(raw: string | undefined): number {
   return parsed;
 }
 
-export function sendLiveObserverEvent(entry: HookSpoolEntry): string {
+export function sendLiveObserverEvent(entry: HookSpoolEntry, deadlineAt?: number): string {
   const receipt = remoteHookSpoolReceipt(entry);
-  const handoff = deliver(entry).catch(() => {
+  const handoff = deliver(entry, deadlineAt).catch(() => {
     // An ambiguous handoff is never resent: the worker may already have it.
     logger.warn('HOOK', 'Live observer handoff unavailable; skipped event', { kind: entry.kind });
   });
@@ -45,7 +45,7 @@ export async function settleLiveObserverEvents(): Promise<void> {
   await Promise.all([...handoffs]);
 }
 
-async function deliver(entry: HookSpoolEntry): Promise<void> {
+async function deliver(entry: HookSpoolEntry, deadlineAt?: number): Promise<void> {
   const settings = loadFromFileOnce();
   const handoffTimeoutMs = parseHandoffTimeoutMs(
     process.env.CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS ?? settings.CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS,
@@ -74,6 +74,10 @@ async function deliver(entry: HookSpoolEntry): Promise<void> {
   } else {
     throw new Error(`Not a live observer event: ${entry.kind}`);
   }
+  const serialized = JSON.stringify(body);
+  const budget = deadlineAt === undefined ? handoffTimeoutMs : Math.min(handoffTimeoutMs, deadlineAt - Date.now());
+  // Never pass zero (unlimited) to the transport or send a late fallback.
+  if (budget <= 0) throw new Error('Hook deadline expired before live handoff');
   await deliverLiveObserverHandoff(timeoutMs => workerHttpRequest(path, { method: 'POST', headers,
-    body: JSON.stringify(body), timeoutMs, idleTimeoutMs: timeoutMs }), handoffTimeoutMs);
+    body: serialized, timeoutMs, idleTimeoutMs: timeoutMs }), budget);
 }

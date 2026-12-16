@@ -1,16 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import { ArrowUpRightIcon, ExpandIcon } from 'lucide-react'
+import { ArrowUpRightIcon, ExpandIcon, SignpostIcon } from 'lucide-react'
 import type { ReviewStackCard, ReviewStackMode } from '../../../../shared/review-stack.ts'
+import { withLocalApiTokenQuery } from '../../../local-api-token-client'
+import { workerMediaSource } from './observation-media/worker-media-source'
+import { reviewAttachmentId } from './observation-media/media'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useI18n, interpolate } from '@/lib/i18n'
-import { originalHttps, privateReviewThumbnail } from '@/live/review-stack-client'
+import { localReviewOriginal, originalHttps, privateReviewThumbnail } from '@/live/review-stack-client'
 import { GROUP_HOLD_MS, horizontalTravel } from '@/live/review-stack-deck'
+
+// Work products may be hundreds of MiB. Keep their original link, but don't load a full-size original just to draw a preview.
+const MAX_LOCAL_PREVIEW_BYTES = 8 * 1024 * 1024
 
 /** Private thumbnails need the same fetch wrapper as the deck, even on the local worker. */
 function usePreview(card: ReviewStackCard, retry: number) {
   const candidate = card.preview ?? card.imageData
-  const privatePath = privateReviewThumbnail(card.id, candidate)
+  const local = card.localPreview === card.localSource ? localReviewOriginal(card.localPreview) : undefined
+  const attachment = reviewAttachmentId(candidate)
+  const privatePath = privateReviewThumbnail(card.id, candidate) ?? (candidate ? undefined : local)
   const [result, setResult] = useState<{ path: string; url?: string; failed?: boolean }>()
   useEffect(() => {
     if (!privatePath) return
@@ -18,16 +26,25 @@ function usePreview(card: ReviewStackCard, retry: number) {
     let objectUrl: string | undefined
     void fetch(privatePath, { signal: controller.signal, cache: 'no-store', credentials: 'same-origin', redirect: 'error' }).then(async response => {
       if (!response.ok) throw new Error('Preview unavailable')
+      if (privatePath === local) {
+        const length = Number(response.headers.get('Content-Length'))
+        if (!Number.isSafeInteger(length) || length < 1 || length > MAX_LOCAL_PREVIEW_BYTES) {
+          void response.body?.cancel().catch(() => {})
+          if (!controller.signal.aborted) setResult({ path: privatePath })
+          return
+        }
+      }
+      if (!/^image\/(?:png|jpeg|webp|gif)$/i.test(response.headers.get('Content-Type')?.split(';')[0] ?? '')) throw new Error('Preview unavailable')
       const image = await response.blob()
       if (controller.signal.aborted) return
       objectUrl = URL.createObjectURL(image)
       setResult({ path: privatePath, url: objectUrl })
     }).catch(() => { if (!controller.signal.aborted) setResult({ path: privatePath, failed: true }) })
     return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [privatePath, retry])
+  }, [privatePath, local, retry])
   if (privatePath) return result?.path === privatePath ? result : { url: undefined, failed: false }
   const inline = candidate && /^data:image\/(?:png|jpeg|webp);base64,/i.test(candidate)
-  return { url: inline ? candidate : originalHttps(candidate), failed: false }
+  return { url: attachment ? workerMediaSource.thumbnailUrl(attachment) : inline ? candidate : originalHttps(candidate), failed: false }
 }
 
 function CardOriginal({ card, onInteraction }: { card: ReviewStackCard; onInteraction: (active: boolean) => void }) {
@@ -39,7 +56,9 @@ function CardOriginal({ card, onInteraction }: { card: ReviewStackCard; onIntera
   const [retry, setRetry] = useState(0)
   const [broken, setBroken] = useState(false)
   const preview = usePreview(card, retry)
-  const source = originalHttps(card.source)
+  const local = localReviewOriginal(card.localSource)
+  const source = local ? withLocalApiTokenQuery(local) : originalHttps(card.source)
+  const downloads = local && source !== local
   return <>
     {preview.url && !broken && <Button variant="bare" type="button" className="stack-preview" aria-label={interpolate(t('Enlarge {title}'), { title: card.title })} onClick={() => setExpanded(true)}>
       <img src={preview.url} alt={card.title} decoding="async" draggable={false} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
@@ -47,7 +66,11 @@ function CardOriginal({ card, onInteraction }: { card: ReviewStackCard; onIntera
     </Button>}
     {(preview.failed || broken) && <p className="flex items-center gap-2 text-sm">{t('Preview unavailable.')} <Button size="sm" variant="outline" onClick={() => { setBroken(false); setRetry(value => value + 1) }}>{t('Retry preview')}</Button></p>}
     {card.excerpt && <blockquote className="stack-excerpt" dir="auto">{card.excerpt}</blockquote>}
-    {source && <a className="stack-source" href={source} target="_blank" rel="noreferrer">{t('Open original')}<ArrowUpRightIcon size={16} aria-hidden="true" /></a>}
+    {!source && card.key.startsWith('auto-file:') && <p className="text-sm text-muted-foreground">{t('The original opens on the computer that created it.')}</p>}
+    <div className="flex flex-wrap gap-x-4">
+      {source && <a className="stack-source" href={source} target="_blank" rel="noreferrer">{downloads ? t('Download original') : t('Open original')}<ArrowUpRightIcon size={16} aria-hidden="true" /></a>}
+      {card.requestId && <a className="stack-source" href={`?view=requests&request=${encodeURIComponent(card.requestId)}`}>{t('Open request')}</a>}
+    </div>
     {expanded && preview.url && <Dialog open onOpenChange={open => { if (!open) setExpanded(false) }}>
       <DialogContent className="max-h-[92svh] overflow-auto sm:max-w-4xl" aria-describedby={undefined}>
         <DialogHeader><DialogTitle>{card.title}</DialogTitle></DialogHeader>
@@ -123,7 +146,9 @@ export function ReviewCard({ card, mode, disabled, onSeen, onGroup, onBrowse, on
     const y = event.clientY - active.startY
     if (active.button) { if (Math.hypot(x, y) > 15) abandon(); return }
     if (Math.abs(x) > 10 && Math.abs(x) > Math.abs(y) * 1.15) {
-      event.currentTarget.setPointerCapture(event.pointerId)
+      // Touch already belongs to the pressed child. Its moves and release bubble here even outside the card.
+      // Transferring that capture emits a lostpointercapture on the child in the middle of the swipe.
+      if (!(event.target as Element).hasPointerCapture(event.pointerId)) event.currentTarget.setPointerCapture(event.pointerId)
       setTravel(Math.max(-44, Math.min(44, x * 0.3)))
     }
     if (mode === 'work' && x > 0 && horizontalTravel(x, y, active.width)) arm()
@@ -160,15 +185,21 @@ export function ReviewCard({ card, mode, disabled, onSeen, onGroup, onBrowse, on
 
   return <article className="stack-card" tabIndex={0} aria-label={card.title}
     style={travel ? { transform: `translateX(${travel}px)` } : undefined}
-    onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={abandon}
-    onLostPointerCapture={event => { if (press.current && !event.currentTarget.hasPointerCapture(event.pointerId)) abandon() }} onPointerLeave={event => { if (press.current && !event.currentTarget.hasPointerCapture(event.pointerId) && !press.current.button) abandon() }}
+    onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
+    onPointerCancel={event => { if (press.current?.id === event.pointerId) abandon() }}
+    onLostPointerCapture={event => { if (press.current?.id === event.pointerId && !event.currentTarget.hasPointerCapture(event.pointerId)) abandon() }}
+    onPointerLeave={event => { if (press.current?.id === event.pointerId && !press.current.button && !event.currentTarget.hasPointerCapture(event.pointerId)) abandon() }}
     onClickCapture={event => { if (consumed.current) { consumed.current = false; event.preventDefault(); event.stopPropagation() } }}
     onKeyDown={keyDown} onKeyUp={event => { if (press.current?.id === 'keyboard' && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); cancel(); onSeen() } }}
     onBlur={() => { if (press.current?.id === 'keyboard') abandon() }}>
     <CardOriginal key={card.id} card={card} onInteraction={onInteraction} />
     <div className="stack-copy"><span className="text-sm font-medium text-muted-foreground" dir="auto">{card.focus}</span>
       <h2 className="text-xl font-semibold leading-tight" dir="auto">{card.title}</h2>
-      <p dir="auto">{card.what}</p><p className="text-sm text-muted-foreground" dir="auto">{card.context}</p>
+      {card.category === 'decision' ? <div className="stack-decision">
+        <span className="flex items-center gap-2 text-sm font-semibold"><SignpostIcon aria-hidden="true" size={17} />{t('Your move')}</span>
+        <p dir="auto">{card.what}</p>
+      </div> : <p dir="auto">{card.what}</p>}
+      {card.context && <p className="text-sm text-muted-foreground" dir="auto">{card.context}</p>}
     </div>
     {holding && <p className="stack-hold" role="status">{interpolate(t('Hold to mark {focus} seen'), { focus: card.focus })}<i aria-hidden="true" /></p>}
     {children}

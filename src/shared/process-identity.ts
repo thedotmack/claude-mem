@@ -222,7 +222,7 @@ function captureWindowsStartToken(pid: number, bypassCache = false): string | nu
 
   // A failed read of our own PID is not cached: one slow CIM query would
   // otherwise make every self-read in the next TTL return null — including the
-  // Chroma writer lock's, which then persists a token-less lock (#4239).
+  // process identity checks that depend on the start token.
   if (token !== null || pid !== process.pid) {
     windowsStartTokenCache.set(pid, { token, capturedAtMs: Date.now() });
   }
@@ -391,8 +391,8 @@ export function isSameProcess(pid: number, snapshotToken: string | null): boolea
 }
 
 /**
- * A fail-closed identity check for test cleanup of already snapshotted
- * children. Unlike isSameProcess, an uncapturable current token fails the
+ * A fail-closed identity check, for killProcessTree's requireStartToken and
+ * test cleanup of already snapshotted children. Unlike isSameProcess, an uncapturable current token fails the
  * match (nothing to certify). Every readable token runs through
  * isSameProcessStartToken, so all token comparisons share one rule (#5311).
  */

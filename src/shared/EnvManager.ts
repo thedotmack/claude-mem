@@ -9,6 +9,7 @@ import { paths } from './paths.js';
 import { readJsonFileWithBom, stripUtf8Bom } from './atomic-json.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import type { ClaudeCredential } from './quota-cooldown.js';
+import { claudeCloudBackendOf } from './observed-billing.js';
 import {
   readClaudeOAuthToken,
   decodeJwtExpMs,
@@ -16,6 +17,7 @@ import {
   clearStaleMarker,
   resolveClaudeCredentialProfile,
   resolveEffectiveClaudeConfigDir,
+  resolveSessionClaudeCredentialProfile,
   type ClaudeCredentialProfile,
   type OAuthTokenResult,
 } from './oauth-token.js';
@@ -46,6 +48,53 @@ export function credentialProfileKey(profile: ClaudeCredentialProfile): string {
 export function resolveConfigDirProfileKey(): string {
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
   return credentialProfileKey(resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR));
+}
+
+/**
+ * Non-reversible identity of the credential the next Claude spawn would bill.
+ * The config-dir profile alone cannot tell a subscription login from an API
+ * key, nor two keys in ~/.claude-mem/.env apart, so a quota breaker armed on
+ * one credential must also be scoped by this. The same 8-hex sha256 prefix as
+ * credentialProfileKey keeps the secret out of quota-cooldown.json and
+ * /api/health.
+ */
+export interface ClaudeCredentialIdentity {
+  /** The primary credential a normal Claude run bills. */
+  key: string;
+  /** The configured quota-fallback credential (ANTHROPIC_FALLBACK_API_KEY), when set. */
+  fallbackKey: string | null;
+}
+
+function fingerprintCredential(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+export function resolveClaudeCredentialIdentity(): ClaudeCredentialIdentity {
+  const env = loadClaudeMemEnv();
+  const apiKey = env.ANTHROPIC_API_KEY?.trim();
+  const authToken = env.ANTHROPIC_AUTH_TOKEN?.trim();
+  const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
+  const fallbackKey = env.ANTHROPIC_FALLBACK_API_KEY?.trim();
+  const oauthToken = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  // Same precedence as buildIsolatedEnvWithFreshOAuth: ANTHROPIC_BASE_URL
+  // decides first, so two gateways sharing one key, or a gateway and direct
+  // Anthropic, are different accounts. The fallback key is never used under a
+  // gateway, so it is no part of a gateway identity.
+  let key: string;
+  if (baseUrl) key = `gateway#${fingerprintCredential(`${baseUrl}\0${apiKey ?? ''}\0${authToken ?? ''}`)}`;
+  else if (apiKey) key = `api-key#${fingerprintCredential(apiKey)}`;
+  else if (authToken) key = `auth-token#${fingerprintCredential(authToken)}`;
+  else if (oauthToken) key = `subscription#${fingerprintCredential(oauthToken)}`;
+  else key = 'subscription';
+  return {
+    key,
+    fallbackKey: fallbackKey && !baseUrl ? `api-key#${fingerprintCredential(fallbackKey)}` : null,
+  };
+}
+
+/** The quota key for a session-scoped observer account (null = default profile). */
+export function resolveSessionConfigDirProfileKey(configDir: string | null): string {
+  return credentialProfileKey(resolveSessionClaudeCredentialProfile(configDir));
 }
 
 // Resolved lazily so tests (and any rare runtime path-overrides) can target a
@@ -142,7 +191,24 @@ function parseEnvFile(content: string): Record<string, string> {
   return parseEnv(stripUtf8Bom(content)) as Record<string, string>;
 }
 
-function serializeEnvFile(env: Record<string, string>): string {
+/**
+ * The written form of one value: bare when nothing in it reads as structure,
+ * otherwise wrapped in the quote character it does not contain. node's
+ * `util.parseEnv` honours `"..."` and `'...'`, but neither quote can hold
+ * itself, so a value with a `"` is single-quoted and vice versa. A value
+ * holding both cannot be represented here; it keeps the double-quoted form it
+ * had before and is logged.
+ */
+function quoteEnvValue(key: string, value: string): string {
+  if (!/[\s#='"]/.test(value)) return value;
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('"')) return `"${value}"`;
+  logger.warn('ENV', 'A credential value holds both quote characters; writing it double-quoted as before', { key });
+  return `"${value}"`;
+}
+
+/** Exported for tests: the writer is the only caller, but the quoting rules are worth a round-trip test. */
+export function serializeEnvFile(env: Record<string, string>): string {
   const lines: string[] = [
     '# claude-mem credentials',
     '# This file stores keys and gateway settings for the claude-mem memory agent',
@@ -152,8 +218,7 @@ function serializeEnvFile(env: Record<string, string>): string {
 
   for (const [key, value] of Object.entries(env)) {
     if (value) {
-      const needsQuotes = /[\s#=]/.test(value);
-      lines.push(`${key}=${needsQuotes ? `"${value}"` : value}`);
+      lines.push(`${key}=${quoteEnvValue(key, value)}`);
     }
   }
 
@@ -282,7 +347,20 @@ function applyMissingProxyEnvFromClaudeSettings(isolatedEnv: Record<string, stri
   }
 }
 
-export function buildIsolatedEnv(includeCredentials: boolean = true): Record<string, string> {
+export interface IsolatedEnvOptions {
+  /**
+   * The observer's account comes from the observed session rather than the
+   * worker-wide setting (`CLAUDE_MEM_OBSERVER_ACCOUNT=session`). `null` is the
+   * session's bare default profile; a string is its exported CLAUDE_CONFIG_DIR.
+   * Omitting the property keeps the worker-wide setting.
+   */
+  sessionConfigDir?: string | null;
+}
+
+export function buildIsolatedEnv(
+  includeCredentials: boolean = true,
+  options: IsolatedEnvOptions = {},
+): Record<string, string> {
   const isolatedEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && !BLOCKED_ENV_VARS.includes(key)) {
@@ -313,7 +391,9 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
   // MARKETPLACE_ROOT, which stay derived solely from
   // process.env.CLAUDE_CONFIG_DIR at module load.
   const configDirSettings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  const { configDir, explicitConfigDir } = resolveClaudeCredentialProfile(configDirSettings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
+  const { configDir, explicitConfigDir } = Object.prototype.hasOwnProperty.call(options, 'sessionConfigDir')
+    ? resolveSessionClaudeCredentialProfile(options.sessionConfigDir ?? null)
+    : resolveClaudeCredentialProfile(configDirSettings.CLAUDE_MEM_CLAUDE_CONFIG_DIR);
   // After the process.env copy, so a proxy the worker already has wins.
   applyMissingProxyEnvFromClaudeSettings(isolatedEnv, configDir);
   if (explicitConfigDir) {
@@ -330,7 +410,9 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
     // while the credential profile stays DEFAULT: readClaudeOAuthToken
     // resolves CLAUDE_MEM_CLAUDE_CONFIG_DIR independently below and injects
     // CLAUDE_CODE_OAUTH_TOKEN at spawn time, so the child never needs the
-    // (nonexistent) login of the stamped dir. An explicit
+    // (nonexistent) login of the stamped dir (#7098 keeps that true across
+    // the #6650 near-expiry window: the store skip only applies to children
+    // that can reach the store themselves). An explicit
     // CLAUDE_MEM_CLAUDE_CONFIG_DIR profile keeps its own stamp above — its
     // credential identity and transcript store are one dir by design
     // (#2753), and the transcript-only setting never overrides it.
@@ -343,6 +425,9 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
     // capture keeps working across token rotations; if the stored login
     // itself expires, the stale-login marker surfaces it as usual.
     const transcriptConfigDir = configDirSettings.CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR?.trim();
+    // A session-scoped default profile still honors the transcript-only
+    // setting: credentials stay on the bare login, and the child receives a
+    // fresh token, so only the transcript location moves.
     if (transcriptConfigDir) {
       // Same normalization the sister setting goes through
       // (resolveEffectiveClaudeConfigDir): trim → tilde expansion →
@@ -374,12 +459,7 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
 
   // #5315: without the parent gateway, its model aliases are invalid at the
   // Anthropic API. Explicit gateways and cloud backends retain their mappings.
-  const usesCloudBackend = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']
-    .some(key => {
-      const value = isolatedEnv[key]?.trim().toLowerCase();
-      return !!value && value !== '0' && value !== 'false';
-    });
-  if (!isolatedEnv.ANTHROPIC_BASE_URL && !usesCloudBackend) {
+  if (!isolatedEnv.ANTHROPIC_BASE_URL && !claudeCloudBackendOf(isolatedEnv)) {
     for (const key of Object.keys(isolatedEnv)) {
       if (MODEL_OVERRIDE_ENV_VAR.test(key) || key === 'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY') {
         delete isolatedEnv[key];
@@ -412,11 +492,17 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *
  * Behavior per OAuthTokenResult:
  *   - present: inject as CLAUDE_CODE_OAUTH_TOKEN env var, clear stale marker.
+ *     A stored login close to expiry is left to the CLI instead (#6650),
+ *     unless the child cannot reach the credential store (transcript-only
+ *     CLAUDE_CONFIG_DIR stamp, #7098), which gets the still-valid token.
  *   - expired: do NOT inject. Log re-login message. Write stale marker so
  *     the session-start hook can surface the message to the user.
  *   - absent: proceed without the token. Worker may fall back to
  *     ANTHROPIC_API_KEY or other auth. Without one, log a WARN and pass the
  *     reason to onUnusableLogin for the session notice (#6319).
+ *   - expired copy in .credentials.json because the macOS keychain could not
+ *     be read: no stale marker (/login would not help), and the reason goes to
+ *     onUnusableLogin in case the CLI cannot renew it either (#5250).
  *   - expired because the CLI ended the login (no refresh token left): the
  *     stale marker as for expired, then the absent handling (#6319).
  *
@@ -432,10 +518,7 @@ export async function buildIsolatedEnvWithFreshOAuth(
    * Either keeps the primary credential when the other one is missing, and
    * both are ignored under ANTHROPIC_BASE_URL.
    */
-  {
-    standIn,
-    onUnusableLogin,
-  }: {
+  options: {
     standIn?: ClaudeCredential;
     /**
      * Called with the reason when this spawn leaves the child no login it can
@@ -444,9 +527,16 @@ export async function buildIsolatedEnvWithFreshOAuth(
      * run, so a "Not logged in" reply can be explained per session.
      */
     onUnusableLogin?: (reason: string) => void;
+    /** Per-session observer account; see IsolatedEnvOptions.sessionConfigDir. */
+    sessionConfigDir?: string | null;
   } = {},
 ): Promise<Record<string, string>> {
-  const isolatedEnv = buildIsolatedEnv(includeCredentials);
+  const { standIn, onUnusableLogin, sessionConfigDir } = options;
+  const hasSessionConfigDir = Object.prototype.hasOwnProperty.call(options, 'sessionConfigDir');
+  const isolatedEnv = buildIsolatedEnv(
+    includeCredentials,
+    hasSessionConfigDir ? { sessionConfigDir: sessionConfigDir ?? null } : {},
+  );
 
   // Defensive: ensure no parent-process OAuth token survives this path even
   // if BLOCKED_ENV_VARS is bypassed. Issue #2215.
@@ -527,9 +617,15 @@ export async function buildIsolatedEnvWithFreshOAuth(
     );
   }
 
+  const credentialProfile = hasSessionConfigDir
+    ? resolveSessionClaudeCredentialProfile(sessionConfigDir ?? null)
+    : resolveClaudeCredentialProfile(
+        SettingsDefaultsManager.loadFromFile(paths.settings()).CLAUDE_MEM_CLAUDE_CONFIG_DIR,
+      );
+
   let result: OAuthTokenResult;
   try {
-    result = await readClaudeOAuthToken();
+    result = await readClaudeOAuthToken(undefined, credentialProfile);
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     logger.warn('OAUTH', 'OAuth token read failed unexpectedly; proceeding without token', {}, err);
@@ -537,8 +633,43 @@ export async function buildIsolatedEnvWithFreshOAuth(
     return restoreExplicitCredentials('token read failed');
   }
 
+  // #7098 — the #6650 handoff only works when the child reads the same
+  // credential store the worker just read. A transcript-only
+  // CLAUDE_CONFIG_DIR redirects the child elsewhere (buildIsolatedEnv), and
+  // that directory has no login, so leaving the refresh to the CLI there
+  // produces "Not logged in" until an interactive session refreshes the
+  // default profile. Compare the CLAUDE_CONFIG_DIR stamp the child got with
+  // the one this profile implies, not the paths: on macOS Claude Code picks
+  // its keychain entry from whether CLAUDE_CONFIG_DIR is SET (#4149), so a
+  // transcript dir that names ~/.claude still sends the child to a suffixed
+  // entry the worker never read. Explicit profile: stamped with exactly its
+  // configDir. Default profile: left unset.
+  const childConfigDir = isolatedEnv.CLAUDE_CONFIG_DIR;
+  const childCanRefreshStoredLogin = credentialProfile.explicitConfigDir
+    ? childConfigDir === credentialProfile.configDir
+    : childConfigDir === undefined;
+
   switch (result.kind) {
     case 'present':
+      // #6650: a child given the token by env keeps it for its whole run and
+      // cannot refresh it. Claude Code refreshes a stored login in its last
+      // minutes and revokes the old token, so near expiry the child reads
+      // the store itself, as it does once the login has lapsed.
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt) && childCanRefreshStoredLogin) {
+        logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
+          source: result.source,
+          expiresAt: result.expiresAt,
+        });
+        clearStaleMarker();
+        break;
+      }
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+        logger.info('OAUTH', 'Injecting stored Claude Code login close to expiry; the child cannot reach the credential store', {
+          source: result.source,
+          expiresAt: result.expiresAt,
+          configDir: childConfigDir,
+        });
+      }
       isolatedEnv.CLAUDE_CODE_OAUTH_TOKEN = result.token;
       logger.info('OAUTH', 'Injected fresh CLAUDE_CODE_OAUTH_TOKEN at spawn-time', {
         source: result.source,
@@ -547,6 +678,14 @@ export async function buildIsolatedEnvWithFreshOAuth(
       clearStaleMarker();
       break;
     case 'expired':
+      // #5250: the marker tells the user to run /login, which cannot restore
+      // this worker's keychain access. If the child is signed out too, the
+      // reason passed to onUnusableLogin below becomes the notice instead.
+      if (result.keychainLookupFailed) {
+        logger.warn('OAUTH', `Refusing to inject the expired login in .credentials.json: ${result.reason}`, { expiresAt: result.expiresAt });
+        clearStaleMarker();
+        break;
+      }
       logger.warn(
         'OAUTH',
         `Refusing to inject expired CLAUDE_CODE_OAUTH_TOKEN: ${result.reason}. Run /login in Claude Code (or \`claude auth login\` in a terminal) to refresh it.`,
@@ -567,7 +706,11 @@ export async function buildIsolatedEnvWithFreshOAuth(
   // Leave lapsed logins to the CLI's refresh flow without the spent key taking
   // precedence. A login the CLI ENDED has no refresh token left (#6319), so,
   // like a missing one, it leaves the child nothing to run on.
-  if (result.kind === 'present' || (result.kind === 'expired' && result.loginEnded === undefined)) return isolatedEnv;
+  if (result.kind === 'present') return isolatedEnv;
+  if (result.kind === 'expired' && result.loginEnded === undefined) {
+    if (result.keychainLookupFailed) onUnusableLogin?.(result.reason);
+    return isolatedEnv;
+  }
   if (hasExplicitCredentials) return restoreExplicitCredentials(result.kind === 'absent' ? 'token absent' : 'login ended');
   // #6319: this used to be a DEBUG line, so at INFO the log went quiet while
   // every observer call answered "Not logged in". The `present` branch logs
@@ -601,6 +744,17 @@ export function hasAnthropicAuthToken(): boolean {
 /** Whether a JWT `exp` (ms) has passed. An opaque `claude setup-token` token has none and never counts as expired. */
 function isPastExpiry(expiresAt: number | undefined): boolean {
   return expiresAt !== undefined && expiresAt <= Date.now();
+}
+
+/**
+ * #6650: how long before expiry a stored login stops being injected. Claude
+ * Code refreshes in the last 5 minutes, and the observers revoked in #6650
+ * had been running for up to 6 minutes by then.
+ */
+const STORED_LOGIN_REFRESH_MARGIN_MS = 15 * 60_000;
+
+function isNearExpiry(expiresAt: number | undefined): boolean {
+  return expiresAt !== undefined && expiresAt - STORED_LOGIN_REFRESH_MARGIN_MS <= Date.now();
 }
 
 /**

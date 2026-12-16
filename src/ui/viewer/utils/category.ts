@@ -1,16 +1,7 @@
 import { FeedItem } from '../types';
+import { KNOWN_OBSERVATION_TYPES } from '../../memory-search-contract';
 
-export const KNOWN_OBSERVATION_TYPES = new Set([
-  'bugfix',
-  'feature',
-  'refactor',
-  'discovery',
-  'change',
-  'decision',
-  'security_alert',
-  'security_note',
-  'sensitive',
-]);
+export { KNOWN_OBSERVATION_TYPES };
 
 /** The kinds a timeline row can be filtered by, in their fixed order. The one definition of a row's kind. */
 export const CATEGORY_ORDER = [

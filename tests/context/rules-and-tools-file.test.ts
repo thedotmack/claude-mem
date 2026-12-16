@@ -27,6 +27,39 @@ describe('Rules + Tools file', () => {
     expect(rulesAndToolsDisplayPath(`${homedir()}/.claude-mem/RULES-AND-TOOLS.md`)).toBe('~/.claude-mem/RULES-AND-TOOLS.md');
   });
 
+  it("keeps describing the global mode while a render uses a project's mode, which gets its own legend line", () => {
+    const modes = ModeManager.getInstance();
+    modes.loadMode('code');
+    const global = modes.getActiveMode();
+    const gstack = modes.resolveMode('code--gstack');
+    try {
+      modes.useModeSnapshot(gstack, global);
+      const header = renderHeader({}, false);
+      expect(header[0]).toBe(rulesAndToolsPointerLine());
+      expect(header[1]).toStartWith(`This project's mode: ${gstack.name} (code--gstack). Legend: 🎯session `);
+      expect(header[1]).toContain('shipped');
+      const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+      expect(text).toContain('Mode: ');
+      expect(text).toContain('(code)');
+      // A render in the global mode itself adds no line and leaves the file as it is,
+      // as do briefings and previews that never name a mode.
+      modes.useModeSnapshot(global);
+      expect(renderHeader({}, false)).toEqual([rulesAndToolsPointerLine(), '']);
+      expect(readFileSync(rulesAndToolsFilePath(), 'utf-8')).toBe(text);
+    } finally {
+      modes.loadMode('code');
+    }
+  });
+
+  it('describes the global mode with the GStack types, whichever render wrote it', () => {
+    const modes = ModeManager.getInstance();
+    modes.loadMode('code');
+    renderHeader({}, false);
+    const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+    expect(text).toContain('shipped');
+    expect(text).toContain('(code)');
+  });
+
   it('writes the file the line points to: how to read the timeline, then the rules and tools', () => {
     renderHeader({}, false);
     const text = readFileSync(rulesAndToolsFilePath(), 'utf-8');

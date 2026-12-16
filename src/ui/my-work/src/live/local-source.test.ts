@@ -9,7 +9,8 @@ import type { ConversationContinuationEvent, MappedWorkModel, WorkModel } from '
 import type { WorkViewOverview } from './work-view-overview.ts'
 import type { WorkViewSnapshot } from './work-view-api-types.ts'
 import { RefreshNotStartedError, SaveRefusedError } from '../data.ts'
-import { OPEN_IN_APP_CLICK_ID_PATTERN } from '../../../../shared/conversation-continuation.ts'
+import { ConversationSendRefusedError } from './conversation-continuation.ts'
+import { CONVERSATION_CONTINUATION_UNAVAILABLE, OPEN_IN_APP_CLICK_ID_PATTERN } from '../../../../shared/conversation-continuation.ts'
 
 const SAMPLE = await sampleSource.loadWorkModel()
 const FIRST = 'a'.repeat(64)
@@ -686,39 +687,97 @@ describe('compact local source', () => {
     } finally { stop?.() }
   })
 
-  it('retains a bounded HTTP fallback while the compact stream is unhealthy', async () => {
-    const original = globalThis.setInterval
+  it('retains the last model without periodic HTTP reads while the compact stream reconnects', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
     const originalNow = performance.now
-    let now = 0
-    performance.now = () => now
-    let age: (() => void) | undefined
-    globalThis.setInterval = ((callback: () => void, milliseconds: number) => {
-      if (milliseconds === 60_000) age = callback
-      return original(() => {}, 1_000_000)
-    }) as typeof setInterval
+    performance.now = () => Date.now()
     let gets = 0
     const { local, streams } = harness(async () => { gets++; return json(overview(SECOND)) })
     const shown: WorkModel[] = []
-    let stop: (() => void) | undefined
-    try { stop = local.subscribeToLiveUpdates((model) => shown.push(model), () => {}) }
-    finally { globalThis.setInterval = original }
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
     try {
       streams[0].emit('work-view-overview', overview())
+      streams[0].readyState = 0 // EventSource's native reconnect is in progress.
       streams[0].onerror?.()
-      age?.()
+      t.mock.timers.tick(30_000)
       await settle()
-      assert.equal(gets, 1)
+      assert.equal(gets, 0)
+      assert.equal(streams.length, 1)
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+      streams[0].readyState = 1
+      streams[0].onopen?.()
+      streams[0].emit('work-view-overview', overview(SECOND))
       assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
-      assert.equal(shown.at(-1)?.connection.isLive, false)
-      now += 60_000
-      age?.()
-      await settle()
-      assert.equal(gets, 1)
-      now += 60_000
-      age?.()
-      await settle()
-      assert.equal(gets, 2)
-    } finally { stop?.(); performance.now = originalNow }
+      assert.equal(shown.at(-1)?.connection.isLive, true)
+    } finally { stop(); performance.now = originalNow }
+  })
+
+  for (const sharedOwner of [undefined, 'alice']) {
+    for (const afterDisconnect of [false, true]) {
+      it(`recovers a hung ${afterDisconnect ? 'native reconnect' : 'initial connection'} for ${sharedOwner ? 'owner-pinned' : 'local'} work without polling`, async (t) => {
+        t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+        const originalNow = performance.now
+        performance.now = () => Date.now()
+        let gets = 0
+        let response = overview()
+        const { local, streams } = harness(async () => { gets++; return json(response) }, 100, { sharedOwner })
+        const shown: WorkModel[] = []
+        const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+        const deliver = (stream: FakeStream, value: WorkViewOverview) => {
+          response = value
+          stream.emit(sharedOwner ? 'work-view-changed' : 'work-view-overview', sharedOwner ? {} : value)
+        }
+        try {
+          const original = streams[0]
+          if (afterDisconnect) {
+            deliver(original, overview())
+            await settle()
+            original.readyState = 0
+            original.onerror?.()
+          } else {
+            original.readyState = 0 // Connection never reaches onopen or onerror.
+          }
+          const initialReads = gets
+          t.mock.timers.tick(35_000)
+          assert.equal(original.closed, false)
+          t.mock.timers.tick(1000)
+          assert.equal(original.closed, true)
+          t.mock.timers.tick(1000)
+          assert.equal(streams.length, 2)
+          assert.equal(gets, initialReads)
+          if (afterDisconnect) assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+          deliver(original, overview(THIRD))
+          await settle()
+          assert.equal(gets, initialReads)
+          deliver(streams[1], overview(SECOND))
+          await settle()
+          assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+          assert.equal(gets, initialReads + (sharedOwner ? 1 : 0))
+        } finally { stop(); performance.now = originalNow }
+      })
+    }
+  }
+
+  it('reopens a silent connected transport for a fresh snapshot instead of polling', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+    const originalNow = performance.now
+    performance.now = () => Date.now()
+    let gets = 0
+    const { local, streams } = harness(async () => { gets++; return json(overview(SECOND)) })
+    const shown: WorkModel[] = []
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+    try {
+      streams[0].emit('work-view-overview', overview())
+      t.mock.timers.tick(36_000)
+      assert.equal(streams[0].closed, true)
+      t.mock.timers.tick(1000)
+      assert.equal(streams.length, 2)
+      streams[0].emit('work-view-overview', overview(THIRD))
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+      streams[1].emit('work-view-overview', overview(SECOND))
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+      assert.equal(gets, 0)
+    } finally { stop(); performance.now = originalNow }
   })
 })
 
@@ -828,7 +887,7 @@ describe('a hidden cloud tab', () => {
     } finally { stop(); clock.restore() }
   })
 
-  it('changes nothing on this computer: the stream stays open and the fallback read still runs', async (t) => {
+  it('keeps local streams independent of page visibility without polling', async (t) => {
     const clock = simulatedClock(t)
     const page = new FakePage()
     const fetched: string[] = []
@@ -836,14 +895,23 @@ describe('a hidden cloud tab', () => {
     const stop = local.subscribeToLiveUpdates(() => {}, () => {})
     try {
       streams[0].emit('work-view-overview', overview())
+      streams[0].readyState = 0
       streams[0].onerror?.()
       page.show('hidden')
       assert.equal(page.listeners, 0)
       assert.equal(streams[0].closed, false)
-      await clock.minutes(10)
-      assert.equal(streams.length, 1)
-      assert.equal(streams[0].closed, false)
-      assert.equal(fetched.length, 5)
+      clock.tick(36_000)
+      assert.equal(streams[0].closed, true)
+      clock.tick(1000)
+      assert.equal(streams.length, 2, 'local streams recover even when the tab is hidden')
+      streams[1].emit('work-view-overview', overview(SECOND))
+      for (let i = 0; i < 20; i++) {
+        clock.tick(30_000)
+        streams[1].emit('heartbeat', { source, at: new Date().toISOString() })
+      }
+      assert.equal(streams.length, 2)
+      assert.equal(streams[1].closed, false)
+      assert.equal(fetched.length, 0)
     } finally { stop(); clock.restore() }
   })
 })
@@ -890,6 +958,19 @@ describe('continuing a conversation from this computer', () => {
       { url: '/api/work-view/conversations/stop', method: 'POST', headers: { 'Content-Type': 'application/json' }, body: { platform: 'claude', conversationSessionId: SESSION } },
     ])
     assert.equal(calls[0].init?.cache, 'no-store')
+  })
+
+  it('passes the protected read scope and click id through Send and returns its exchange', async () => {
+    const send = { scope: 'a'.repeat(64), id: crypto.randomUUID() }
+    const exchange = { ...running, sendId: send.id }
+    const { local } = harness(async (_, init) => {
+      if (init?.method !== 'POST') return json({ target, exchanges: [], sendScope: send.scope })
+      assert.deepEqual(JSON.parse(String(init.body)), { platform: 'claude', conversationSessionId: SESSION, ownerMessage, send })
+      return json({ exchange }, 202)
+    })
+    const read = await local.loadConversationContinuation!('claude', SESSION)
+    assert.equal(read.sendScope, send.scope)
+    assert.deepEqual(await local.continueConversation!('claude', SESSION, ownerMessage, send), exchange)
   })
 
   it('opens a conversation in its app through the open-in-app route, naming each click by an id of its own, and resolves with what the CLI printed as it opened it', async () => {
@@ -987,6 +1068,17 @@ describe('continuing a conversation from this computer', () => {
     assert.equal(await rejectionMessage(local.stopConversationContinuation!('claude', SESSION)), nothingRunning)
   })
 
+  it('distinguishes Send refusals from failures that can follow a successful start', async () => {
+    const send = (response: Response) => harness(async () => response).local.continueConversation!('claude', SESSION, 'Carry on')
+    for (const status of [400, 401, 403, 409, 413]) {
+      await assert.rejects(send(json({ error: 'Refused' }, status)), ConversationSendRefusedError)
+    }
+    await assert.rejects(send(json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }, 503)), ConversationSendRefusedError)
+    for (const status of [202, 500, 502, 503, 504]) {
+      await assert.rejects(send(json({}, status)), error => error instanceof Error && !(error instanceof ConversationSendRefusedError))
+    }
+  })
+
   it('turns an HTML error page, a failed request check, a lost worker and an unreadable answer into plain sentences', async () => {
     const answers: Array<() => Promise<Response>> = [
       // Express's own page for a body over the worker's 5 MB JSON limit.
@@ -1039,6 +1131,33 @@ describe('continuing a conversation from this computer', () => {
       assert.deepEqual(heard, [notice])
       assert.equal(fetches, 0, 'a notice asks nothing of the worker: the row it concerns reads')
     } finally { console.warn = originalWarn; stopLive() }
+  })
+
+  it('recovers a missed reply on the first stream open after the HTTP fallback, without resending', async () => {
+    const replied = { ...running, state: 'replied', endedAtEpochMs: 2_000, replyText: 'Done' }
+    const calls: string[] = []
+    let finished = false
+    const { local, streams } = harness(async (url, init) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(url).split('?')[0]}`)
+      if (url === '/api/work-view/overview') return json(overview())
+      return json({ target, exchanges: [finished ? replied : running] })
+    })
+    const stop = local.subscribeToLiveUpdates(() => {}, () => {})
+    try {
+      const loading = local.loadWorkModel()
+      streams[0].onerror?.()
+      await loading
+      const read = () => local.loadConversationContinuation!('claude', SESSION)
+      let shown = read()
+      const unsubscribe = local.subscribeToConversationContinuations!(() => { shown = read() })
+      try {
+        assert.equal((await shown).exchanges[0].state, 'running')
+        finished = true // The worker sent its notice before the stream connected.
+        streams[0].onopen?.()
+        assert.deepEqual((await shown).exchanges, [replied])
+        assert.deepEqual(calls, ['GET /api/work-view/overview', 'GET /api/work-view/conversations/continuation', 'GET /api/work-view/conversations/continuation'])
+      } finally { unsubscribe() }
+    } finally { stop() }
   })
 
   it('tells subscribers each time the live stream opens again, and sends or reads nothing itself', () => {
@@ -1184,6 +1303,73 @@ it('an open rule draft cannot overwrite a change that arrived with a newer cloud
   assert.deepEqual(posts, [])
   await local.saveRuleChange({ ...draft, expectedRuleVersion: ruleVersion(current) })
   assert.deepEqual(posts, [{ revision: SECOND, body: draft }])
+})
+
+it('recovers a failed owner-scoped invalidation on reconnect without polling or accepting old frames', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+  let reads = 0
+  const shown: WorkModel[] = []
+  const { local, streams } = harness(async () => {
+    reads++
+    return reads === 1 ? json({}, 503) : json(overview(SECOND))
+  }, 100, { sharedOwner: 'alice' })
+  const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+  try {
+    streams[0].emit('work-view-changed', {})
+    await settle()
+    assert.equal(streams[0].closed, true)
+    assert.equal(reads, 1)
+    t.mock.timers.tick(1000)
+    assert.equal(streams.length, 2)
+    streams[0].emit('work-view-changed', {})
+    streams[1].emit('work-view-changed', {})
+    await settle()
+    assert.equal(reads, 2)
+    assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+  } finally { stop() }
+})
+
+for (const status of [401, 403, 409]) {
+  it(`stops the owner-pinned stream after an overview authorization refusal (${status})`, async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+    let reads = 0
+    const { local, streams } = harness(async () => { reads++; return json({}, status) }, 100, { sharedOwner: 'alice' })
+    const shown: WorkModel[] = []
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+    try {
+      streams[0].emit('work-view-changed', {})
+      await settle()
+      assert.equal(streams[0].closed, true)
+      streams[0].emit('work-view-changed', {})
+      t.mock.timers.tick(180_000)
+      await settle()
+      assert.equal(streams.length, 1)
+      assert.equal(reads, 1)
+      assert.equal(shown.length, 0)
+    } finally { stop() }
+  })
+}
+
+it('backs off repeated closed streams and resets after a successful snapshot', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+  const { local, streams } = harness(async () => { throw new Error('no HTTP fallback') })
+  const stop = local.subscribeToLiveUpdates(() => {}, () => {})
+  try {
+    const fail = (stream: FakeStream) => { stream.readyState = 2; stream.onerror?.() }
+    for (const [index, delay] of [1000, 2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+      fail(streams[index])
+      t.mock.timers.tick(delay - 1)
+      assert.equal(streams.length, index + 1)
+      t.mock.timers.tick(1)
+      assert.equal(streams.length, index + 2)
+    }
+    streams[7].emit('work-view-overview', overview())
+    fail(streams[7])
+    t.mock.timers.tick(999)
+    assert.equal(streams.length, 8)
+    t.mock.timers.tick(1)
+    assert.equal(streams.length, 9)
+  } finally { stop() }
 })
 
 it('shared streams deliver private work only through fresh owner-checked reads and coalesce simultaneous hints', async () => {

@@ -235,6 +235,39 @@ describe('save_goals.py: focus areas, asks and rules', () => {
     expect(output.rules).toMatchObject([{ preference: 'Carry it through release without the owner publishing.', when: 'work is approved', source: 'owner-goals', quotes: [{ quote: 'never make me publish anything myself' }] }]);
   }));
 
+  it('retains exact project and file conditions and refuses malformed rules before saving', () => withDir((dir) => {
+    const scope = { scopeTier: 'project', scopeName: 'repo', when: 'files: src/foo/**, tests/*.ts' };
+    const run = (fields: object) => dryRun(dir, { ...answer, rules: [{ ...answer.rules[0], ...scope, ...fields }] });
+    const checked = JSON.parse(run({}).stdout.toString());
+    expect(checked.rules[0]).toMatchObject(scope);
+    const repeated = JSON.parse(run({ times_asked: 42, evidence: [...answer.rules[0].evidence, ...answer.rules[0].evidence] }).stdout.toString());
+    expect(repeated.rules[0].supportCount).toBe(1);
+    expect(checked.goals.rules[0]).toMatchObject(scope);
+    for (const fields of [{ scopeTier: 'typo' }, { scopeTier: undefined }, { scopeTier: null }, { scopeName: ' ' },
+      { scopeName: 'Everywhere' }, { scopeName: 'a'.repeat(81) }, { scopeTier: 'situation' }, { when: 'files: /src/**' },
+      { when: 'files: ../src/**' }, { when: 'files: src/** when editing' }, { when: 'files: src/**, ' }]) {
+      const result = run(fields);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain('rule ');
+    }
+  }));
+
+  it('saves a rule from before rules had a scope exactly as it was', () => withDir((dir) => {
+    const when = 'files: are renamed, moved or deleted, ' + 'or anything else in the repository changes its path '.repeat(5);
+    const result = dryRun(dir, { ...answer, rules: [{ ...answer.rules[0], when }] });
+    expect(result.stderr.toString()).toBe('');
+    expect(JSON.parse(result.stdout.toString()).rules[0]).toMatchObject({ when: when.trim() });
+    expect(JSON.parse(result.stdout.toString()).rules[0].scopeTier).toBeUndefined();
+  }));
+
+  it('cannot use a quote from another project in the same minute', () => withDir((dir) => {
+    writeFileSync(join(dir, 'owner-prompts.md'), PROMPTS + '\n## 2026-10-21 09:00 · codex · other\nsession `b`\n\nAlways run checks.\n');
+    const run = (scopeName: string) => dryRun(dir, { rules: [{ ...answer.rules[0], scopeTier: 'project', scopeName }] });
+    expect(run('repo').exitCode).toBe(0);
+    expect(run('other').exitCode).not.toBe(0);
+    expect(run('invented').exitCode).not.toBe(0);
+  }));
+
   it('refuses the old priorities shape, an area without matches or goal, and an ask under an area the answer does not have', () => withDir((dir) => {
     const refused = (goals: unknown, reason: string) => {
       const result = dryRun(dir, goals);
@@ -271,6 +304,43 @@ describe('save_goals.py: focus areas, asks and rules', () => {
       // My Rules shows it as a suggested rule with its own when.
       const rules = buildRules({ lists: [] }, { story, progress: {} }).rules;
       expect(rules.find((rule: { then: string }) => rule.then.startsWith('Carry'))).toMatchObject({ when: 'work is approved', status: 'suggested', setBy: 'learned', source: 'owner-goals' });
+    } finally { worker.stop(); }
+  }));
+
+  it.each(['local', 'shared'])('saves %s rules into the data directory named in home settings', (mode) => withDir(async (home) => {
+    const base = join(home, '.claude-mem');
+    const active = join(home, 'memory data');
+    const homeStory = join(base, 'work-view', 'story.json');
+    const activeStory = join(active, 'work-view', 'story.json');
+    const stale = JSON.stringify({ narrative: 'Stale home story.' });
+    mkdirSync(join(base, 'work-view'), { recursive: true });
+    mkdirSync(join(active, 'work-view'), { recursive: true });
+    writeFileSync(homeStory, stale);
+    writeFileSync(activeStory, JSON.stringify({ narrative: 'Active story.' }));
+    writeFileSync(join(home, 'goals.json'), JSON.stringify(answer));
+    const sharedWrites: unknown[] = [];
+    const worker = fakeOwnerGoalsWorker(active, {
+      shared: mode === 'shared',
+      afterWrite: (phase, value) => { if (phase === 'rules') sharedWrites.push(value); },
+    });
+    try {
+      writeFileSync(join(base, 'settings.json'), '\uFEFF' + JSON.stringify({ env: {
+        CLAUDE_MEM_DATA_DIR: process.platform === 'win32' ? '~\\memory data' : '~/memory data',
+        CLAUDE_MEM_WORKER_PORT: Number(worker.env.CLAUDE_MEM_WORKER_PORT),
+      } }));
+      writeFileSync(join(active, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: 1 }));
+      const result = await worker.run(['--goals', join(home, 'goals.json'), '--prompts', join(home, 'owner-prompts.md')], {
+        HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: '', CLAUDE_MEM_WORKER_HOST: '', CLAUDE_MEM_WORKER_PORT: '',
+      });
+      expect(result.stderr).toBe('');
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout).rules_file).toBe(activeStory);
+      expect(readFileSync(homeStory, 'utf8')).toBe(stale);
+      const story = JSON.parse(readFileSync(activeStory, 'utf8'));
+      expect(story).toMatchObject({ narrative: 'Active story.', preferences: [{ source: 'owner-goals' }] });
+      expect(sharedWrites).toEqual(mode === 'shared' ? [story] : []);
+      const rules = buildRules({ lists: [] }, { story, progress: {} }).rules;
+      expect(rules).toContainEqual(expect.objectContaining({ then: answer.rules[0].then, status: 'suggested' }));
     } finally { worker.stop(); }
   }));
 
@@ -419,6 +489,24 @@ describe('save_goals.py local API token', () => {
 
   it('ignores the environment, as the worker does', () => {
     expect(headersFor({}, { CLAUDE_MEM_LOCAL_API_TOKEN: 'from-the-environment' })).toEqual({});
+  });
+
+  it('uses the local API token in the redirected settings', () => {
+    const home = scratchDir('save-goals-redirected-token');
+    try {
+      const active = join(home, 'active');
+      mkdirSync(join(home, '.claude-mem'));
+      mkdirSync(active);
+      writeFileSync(join(home, '.claude-mem', 'settings.json'), JSON.stringify({
+        CLAUDE_MEM_DATA_DIR: active, CLAUDE_MEM_LOCAL_API_TOKEN: 'stale-home-token',
+      }));
+      writeFileSync(join(active, 'settings.json'), JSON.stringify({ env: { CLAUDE_MEM_LOCAL_API_TOKEN: 'active-token' } }));
+      const run = spawnPython(['-c', 'import json, save_goals; print(json.dumps(save_goals.local_api_token_headers()))'], {
+        env: { HOME: home, USERPROFILE: home, CLAUDE_MEM_DATA_DIR: '', PYTHONPATH: SCRIPTS, CLAUDE_MEM_WORKER_HOST: '', CLAUDE_MEM_WORKER_PORT: '' },
+      });
+      expect(run.exitCode).toBe(0);
+      expect(JSON.parse(run.stdout.toString())).toEqual({ 'X-Claude-Mem-Token': 'active-token' });
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it('never sends it to a worker host on another machine', () => {

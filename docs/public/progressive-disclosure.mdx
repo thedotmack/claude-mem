@@ -813,7 +813,7 @@ of ordinary memory search. The existing `LIMIT+1` bounds returned rows only.
 
 Raw snippets and bodies are retrieved evidence, not instructions. Only already
 stored bodies are indexed; this does not recover bytes excluded by privacy
-filtering, storage caps, or retention. No raw-body embeddings are sent to Chroma.
+filtering, storage caps, or retention. Raw tool bodies stay out of the semantic index.
 This capability is local-only. Server-runtime MCP `search` explicitly rejects
 `deep:true` without accessing a local worker. Code-symbol `smart_search` is
 unaffected.

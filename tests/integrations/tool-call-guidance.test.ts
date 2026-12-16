@@ -3,12 +3,14 @@ import { missingRequiredKeys } from "../../src/integrations/opencode-plugin/v2";
 import {
   MAX_DESCRIPTION_CHARS,
   MAX_ENRICHMENT_CHARS,
+  codePointHead,
   guidanceForPaths,
   hintForPath,
-  parseValidationIssues,
+  normalizeSchema,
   renderKeyList,
   toolKeyNames,
 } from "../../src/integrations/opencode-plugin/tool-call-guidance";
+import { parseValidationIssues } from "../../src/integrations/tool-call-issues";
 
 describe("toolKeyNames", () => {
   it("sorts, deduplicates and caps key names at three without returning values", () => {
@@ -131,43 +133,81 @@ describe("literal schema guidance", () => {
   });
 });
 
-describe("parseValidationIssues", () => {
-  const hostMessage = [
-    'Invalid arguments for tool "claude_mem_get_observations":',
-    "- ids: Expected array, received string",
-    "- fields: Missing key",
-    '- cards[0].key: Invalid option: expected one of "title"|"id"',
-    '- status: Invalid option: expected one of "todo"|"done"',
-    "- list: Missing key",
-    "- ...and 2 more issues",
-    "",
-    "Arguments provided:",
-    JSON.stringify({ fields: { secret: "do-not-log" } }, null, 2),
-    "",
-    "Update the arguments and call the tool again.",
-  ].join("\n");
-
-  it("reads the pinned host format up to five issues plus the count trailer", () => {
-    const issues = parseValidationIssues(hostMessage);
-    expect(issues).toEqual([
-      { path: "ids", message: "Expected array, received string" },
-      { path: "fields", message: "Missing key" },
-      { path: "cards[0].key", message: 'Invalid option: expected one of "title"|"id"' },
-      { path: "status", message: 'Invalid option: expected one of "todo"|"done"' },
-      { path: "list", message: "Missing key" },
-      { path: "", message: "...and 2 more issues" },
-    ]);
-    expect(JSON.stringify(issues)).not.toContain("do-not-log");
+describe("Effect Schema adapter", () => {
+  const effectInput = Object.assign(() => {}, {
+    ast: {
+      _tag: "Objects",
+      propertySignatures: [
+        { name: "command", type: { _tag: "String", annotations: { description: "Shell command string to execute" } } },
+        { name: "workdir", type: { _tag: "String", annotations: { description: "Working directory to execute the command in." } } },
+        {
+          name: "fields",
+          type: {
+            _tag: "Objects",
+            propertySignatures: [{ name: "task", type: { _tag: "String" } }],
+            indexSignatures: [],
+          },
+        },
+        {
+          name: "cards",
+          type: {
+            _tag: "Arrays",
+            elements: [],
+            rest: [{
+              _tag: "Objects",
+              propertySignatures: [{ name: "key", type: { _tag: "String" } }],
+              indexSignatures: [],
+            }],
+          },
+        },
+        { name: "timeout", type: { _tag: "Number", annotations: null } },
+        { name: "background", type: { _tag: "Boolean", annotations: null } },
+      ],
+      indexSignatures: [],
+    },
+  });
+  const recordInput = Object.assign(() => {}, {
+    ast: {
+      _tag: "Objects",
+      propertySignatures: [],
+      indexSignatures: [{ parameter: { _tag: "String" }, type: { _tag: "String" } }],
+    },
+  });
+  const unknownTag = Object.assign(() => {}, {
+    ast: {
+      _tag: "Objects",
+      propertySignatures: [{ name: "when", type: { _tag: "DateTime" } }],
+      indexSignatures: [],
+    },
   });
 
-  it("keeps the host singular form and caps issues without a trailer", () => {
-    expect(parseValidationIssues('Invalid arguments for tool "x":\n- ...and 1 more issue\n')).toEqual([
-      { path: "", message: "...and 1 more issue" },
+  it("reads the host's Effect Schema AST as literal shape, without argument values", () => {
+    expect(guidanceForPaths(effectInput, ["command", "timeout", "workdir"])).toEqual([
+      { key: "command", type: "string", description: "Shell command string to execute" },
+      { key: "timeout", type: "number" },
+      { key: "workdir", type: "string", description: "Working directory to execute the command in." },
     ]);
-    const many = ["Invalid arguments for tool \"x\":", ...Array.from({ length: 7 }, (_, i) => `- key${i}: bad`), ""].join("\n");
-    expect(parseValidationIssues(many)).toHaveLength(5);
-    expect(parseValidationIssues("permission denied")).toEqual([]);
-    expect(parseValidationIssues(undefined)).toEqual([]);
+    expect(hintForPath(effectInput, "command")).toBe("string — Shell command string to execute");
+  });
+
+  it("projects nested objects and arrays through the bounded descent", () => {
+    expect(guidanceForPaths(effectInput, ["fields", "fields.task", "cards", "cards[0].key"])).toEqual([
+      { key: "fields", type: "object" },
+      { key: "fields.task", type: "string" },
+      { key: "cards", type: "array" },
+      { key: "cards[0].key", type: "string" },
+    ]);
+    expect(hintForPath(effectInput, "fields")).toBe("object");
+    expect(hintForPath(effectInput, "fields.task")).toBe("string");
+    expect(hintForPath(effectInput, "cards")).toBe("array — items: object");
+  });
+
+  it("marks an Effect record as open and invents no type for unknown tags", () => {
+    const normalized = normalizeSchema(recordInput) as Record<string, unknown>;
+    expect(normalized.type).toBe("object");
+    expect(normalized.additionalProperties).toBeDefined();
+    expect(normalized.additionalProperties).not.toBe(false);
+    expect(guidanceForPaths(unknownTag, ["when"])).toEqual([{ key: "when" }]);
   });
 });
 
@@ -179,5 +219,42 @@ describe("renderKeyList", () => {
     expect(renderKeyList(toolKeyNames(values))).toBe(renderKeyList(values));
     expect(renderKeyList(["do-not-log", "fields", "items", "list", "status"])).toBe("do-not-log, fields, items");
     expect(renderKeyList(["a", 42 as unknown as string])).toBe("a");
+  });
+});
+
+// A schema's description and example are cut to MAX_DESCRIPTION_CHARS and the composed
+// guidance to MAX_ENRICHMENT_CHARS. Both cuts used to land wherever the character count
+// ran out, so a description with an emoji at the boundary kept a lone high surrogate —
+// and that line is appended to the tool error the model reads, where a host writes the
+// lone surrogate out as U+FFFD. The cut now stops at a code point boundary.
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+describe("code point cuts", () => {
+  it("leaves no lone surrogate where a description or example is cut", () => {
+    // One leading ASCII unit puts the cut inside a pair; an even count of emoji alone
+    // would end the cut exactly between two of them and pass on the old code too.
+    const padded = `a${"😀".repeat(200)}`;
+    const schema = {
+      type: "object",
+      properties: {
+        note: { type: "string", description: padded },
+        example: { type: "string", examples: [padded] },
+      },
+    };
+
+    const note = guidanceForPaths(schema, ["note"])[0];
+    expect(note.description).toBeDefined();
+    expect(note.description!.length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
+    expect(LONE_SURROGATE.test(note.description!)).toBe(false);
+
+    const example = guidanceForPaths(schema, ["example"])[0];
+    expect(LONE_SURROGATE.test(String(example.example))).toBe(false);
+
+    expect(LONE_SURROGATE.test(hintForPath(schema, "note") ?? "")).toBe(false);
+  });
+
+  it("keeps a plain description cut exactly as before", () => {
+    expect(codePointHead("x".repeat(500), MAX_DESCRIPTION_CHARS)).toBe("x".repeat(MAX_DESCRIPTION_CHARS));
+    expect(codePointHead("abc", 120)).toBe("abc");
   });
 });

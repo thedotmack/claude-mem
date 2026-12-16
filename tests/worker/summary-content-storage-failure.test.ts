@@ -30,7 +30,7 @@ describe('answered summaries do not buy inference to repair storage', () => {
         const store = new SessionStore(':memory:');
         cleanup.push(() => store.close());
         const db = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
-          getChromaSync: () => null, getCloudSync: () => null } as unknown as DatabaseManager;
+          getCloudSync: () => null } as unknown as DatabaseManager;
         const manager = new SessionManager(db);
         const sid = store.createSDKSession('storage-failure', 'fixture-project', 'Inspect source');
         const session = manager.initializeSession(sid, 'Inspect source', 1);

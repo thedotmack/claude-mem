@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildForwardRequest,
+	fetchForward,
 	resolveForwardOrigin,
 	rewriteForwardUrl,
 } from "../src/index";
@@ -43,6 +44,27 @@ describe("FORWARD_ORIGIN proxy helpers", () => {
 		expect(await response.json()).toMatchObject({
 			error: expect.stringContaining("sync_hub_misconfigured"),
 		});
+	});
+
+	it("does not follow a redirect from the forward origin", async () => {
+		const seenInits: Array<RequestInit | undefined> = [];
+		const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+			seenInits.push(init);
+			return new Response(null, {
+				status: 302,
+				headers: { location: "https://unconfigured.example/" },
+			});
+		}) as unknown as typeof fetch;
+
+		const response = await fetchForward(
+			new Request("https://hub.example/v1/sync/ops", { method: "POST", body: "{}" }),
+			"https://sync.example",
+			fetchImpl,
+		);
+
+		expect(response.status).toBe(302);
+		expect(seenInits).toHaveLength(1);
+		expect(seenInits[0]).toMatchObject({ redirect: "manual" });
 	});
 
 	it("rewrites path and query onto the forward origin and preserves the incoming request", () => {

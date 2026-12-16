@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { execFileSync } from 'node:child_process';
+import { getProjectContext } from '../../src/utils/project-name.js';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupIdFor, hasPlaceholderTitle, ledgerSignature, linkBackwards, MAX_READINGS, placeholderTitleFromAsk, readCandidates, readGoals, readLedger, refreshNeeds, runCli, shownGroupIds, storyChaptersToMerge, storyParts, textTarget, trimStoryPreferences, validateProgress, validateStory, validateSubFocusAnswer, validateTitleAnswer } from '../../src/services/work-view/request-groups.mjs';
+import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupIdFor, hasPlaceholderTitle, ledgerSignature, linkBackwards, MAX_READINGS, placeholderTitleFromAsk, readCandidates, readGoals, readLedger, refreshNeeds, runCli, shownGroupIds, storyChaptersToMerge, storyParts, textTarget, trimStoryPreferences, validateProgress, validateStory, validateSubFocusAnswer, validateTitleAnswer, type RefusedStoryPreference } from '../../src/services/work-view/request-groups.mjs';
 import { readFocus, readFocusAreas } from '../../src/services/work-view/data-source.mjs';
 import { focusAreaRowFields, placementRowFields, routerFocusRows, subFocusPlacementRowFields, type RouterFocusBody } from '../../src/services/work-view/my-focus.mjs';
 import { buildHumanRequests } from '../../src/services/work-view/request-projection.mjs';
@@ -85,6 +88,49 @@ describe('overall requests and progress reviews', () => {
   expect(() => validateProgress({ ...base, preferences: [{ kind: 'vibe', preference: 'x', quote: 'y' }] }, groups)).toThrow(/kind/);
   expect(() => validateProgress({ ...base, reviewBasis: undefined }, groups)).toThrow(/reviewBasis/);
 });
+
+  it('keeps conditional preferences through reviews and stories and never widens malformed scopes', () => {
+    const review = { groupId: 'g', state: 'in-progress', percent: 40, summary: 'Checking.',
+      reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+    const scope = { scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/foo/**, tests/*.ts' };
+    const preference = { kind: 'directive', preference: 'Run checks.', quote: 'Always run checks.', ...scope };
+    const check = (fields: object) => validateProgress({ ...review, preferences: [{ ...preference, ...fields }] }, { g: {} });
+    expect(check({}).preferences[0]).toMatchObject(preference);
+    const candidate = { ...preference, quotes: [{ quote: preference.quote }] };
+    for (const invalid of [{ scopeTier: 'typo' }, { scopeTier: null }, { scopeTier: undefined }, { scopeName: null },
+      { scopeName: '' }, { scopeName: 'Everywhere' }, { scopeName: 'x'.repeat(81) }, { when: 42 }, { scopeTier: 'situation' },
+      { when: 'files: /src/**' }, { when: 'files: ../src/**' }, { when: 'files: src/** when testing' }]) {
+      expect(() => check(invalid)).toThrow();
+      expect(validateStory({ narrative: 'Story.', preferences: [{ ...candidate, ...invalid }, candidate] }).preferences)
+        .toMatchObject([{ ...scope, preference: preference.preference }]);
+    }
+  });
+
+  it('only borrows evidence from one matching statement, scope and trigger', () => {
+    const preference = 'Run checks.';
+    const project = (scopeName: string) => ({ preference, scopeTier: 'project' as const, scopeName, when: 'files: src/**' });
+    const prior = ['alpha', 'beta'].map(name => ({ ...project(name), kind: 'directive', supportCount: 2,
+      quotes: [{ quote: 'Always run checks in ' + name, at: null }] }));
+    const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, prior).preferences;
+    expect(check(project('beta'), project('alpha'))).toEqual([prior[1], prior[0]]);
+    // A repeat that does not say which of the two it means leaves both as they were saved.
+    expect(check({ preference }, { preference, quotes: prior[0].quotes }, { preference, scopeName: 'alpha' },
+      { preference, scopeTier: 'project' }, { preference, scopeTier: 'project', scopeName: 'alpha' },
+      { ...project('alpha'), when: 'files: tests/**' }, { ...project('alpha'), quotes: prior[1].quotes }, project('gamma'), { preference: 'No evidence.' })).toEqual(prior);
+    const refused: RefusedStoryPreference[] = [];
+    validateStory({ narrative: 'Story.', preferences: [project('gamma'), { preference: 'No evidence.' }] }, prior, refused);
+    expect(refused.map(({ preference, keptSaved }) => [preference, keptSaved])).toEqual([[preference, true], ['No evidence.', false]]);
+    expect(validateStory({ narrative: 'Story.', preferences: [{ preference }] }, [prior[0]]).preferences).toEqual([prior[0]]);
+  });
+
+  it('keeps a suggestion saved before scopes or quotes existed, however the answer repeats it', () => {
+    const saved = { preference: 'Write plain words.', kind: 'directive', supportCount: 4, quotes: [{ quote: 'plain words please', at: '2026-10-01T10:00:00Z' }] };
+    const unquoted = { preference: 'Keep it short.', kind: 'directive', supportCount: 2, quotes: [] };
+    const check = (...preferences: object[]) => validateStory({ narrative: 'Story.', preferences }, [saved, unquoted]).preferences;
+    expect(check(saved, unquoted)).toEqual([saved, unquoted]);
+    expect(check({ ...saved, scopeTier: 'project', scopeName: 'org/web' })).toMatchObject([{ ...saved, scopeName: 'org/web' }]);
+    expect(check({ ...saved, scopeTier: 'project', scopeName: '?' })).toEqual([saved]);
+  });
 
   it('a review records the owner\'s move while the next action is theirs, and never on a finished request', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
@@ -301,6 +347,19 @@ describe('overall requests and progress reviews', () => {
   // An ownerMove that is not an object is still refused on the retry, and an open request keeps its move.
   expect(() => retry({ ownerMove: 'Merge it.' })).toThrow('ownerMove must be an object with what and since, or left out.');
   expect(retry({ state: 'in-progress', percent: 50, shippedAt: null, ownerMove: { what: 'Merge it.', since: null } }).review.ownerMove).toEqual({ what: 'Merge it.', since: null });
+});
+
+  it('on the retry a bad since on an open request still refuses, and a missing list is not a drop (#6645)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const reviewBasis = { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] };
+  const retryOptions = () => ({ coerce: true, coercedFields: new Set<string>(), droppedPreferences: new Set<string>() });
+  // The move itself is legitimate on an open request, so a bad since there is still the model's to fix.
+  expect(() => validateProgress({ groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'Under way.', ownerMove: { what: 'Reply.', since: 'last week' }, reviewBasis }, groups, retryOptions())).toThrow('ownerMove.since must be an ISO date or null.');
+  // An undefined list already reads as no list, so nothing is reported as dropped.
+  const options = retryOptions();
+  const review = validateProgress({ groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis, outcome: { regressions: undefined } }, groups, options) as any;
+  expect(review.outcome.regressions).toEqual([]);
+  expect([...options.coercedFields]).toEqual([]);
 });
 
   it('a review citing one piece of evidence as a plain string is kept, not thrown (Oct 25)', () => {
@@ -736,6 +795,114 @@ describe('overall requests and progress reviews', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+  it('checks new story quotes against the original prompt and bounds support by reviewed requests', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const at = new Date(NOW - 3 * DAY).toISOString();
+      const preference = { preference: 'Build the release cards.', supportCount: 97, quotes: [{ quote: 'Build the release cards', at }] };
+      run(['record-story'], { narrative: 'Working.', preferences: [preference,
+        { ...preference, scopeTier: 'project', scopeName: 'repo/other' },
+        { ...preference, preference: 'Fabricated.', quotes: [{ at, quote: 'Always push to production.' }] }] });
+      expect(readLedger(dir).story.preferences).toMatchObject([{ ...preference, scopeTier: 'project', scopeName: 'repo/tree', supportCount: 1 }]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a true quote however its time, case or quote marks were written, and says what it leaves out', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      let printed: any;
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: (output: unknown) => { printed = output; }, localDeviceId: '' });
+      };
+      const said = NOW - 2 * DAY + 123;
+      database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (1, 2, ?, ?)')
+        .run('Écris “simplement”,\n  always. ' + 'pasted '.repeat(6000) + 'And never use jargon.', said);
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const exact = new Date(said).toISOString();
+      const times = [exact, exact.replace('.123', ''), exact.slice(0, 16) + 'Z', exact.slice(0, 10), '2026-01-01T00:00:00Z', null];
+      const story = (quote: string) => times.map((at, index) => ({ preference: `${quote} ${index}`, scopeTier: 'everywhere', supportCount: 9, quotes: [{ quote, at }] }));
+      for (const quote of ['Écris "simplement", always', 'And never use jargon.', 'écris … never use jargon']) {
+        run(['record-story'], { narrative: 'Working.', preferences: story(quote) });
+        expect(readLedger(dir).story.preferences.map((preference: any) => [preference.supportCount, preference.quotes])).toEqual(times.map(() => [1, [{ quote, at: exact }]]));
+        expect(printed.refusedPreferences).toBeUndefined();
+      }
+      run(['record-story'], { narrative: 'Working.', preferences: [...story('Push straight to main.').slice(0, 2), { preference: 'Unquoted.' }] });
+      expect(readLedger(dir).story.preferences).toEqual([]);
+      expect(printed.refusedPreferences.map((refusal: any) => refusal.reason)).toEqual(['no owner quote', "its quote is not in the owner's prompts", "its quote is not in the owner's prompts"]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a quote it cannot check, from a review whose prompts are on another computer', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      const run = (args: string[], value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([...args, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run(['record-progress'], { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const ledger = readLedger(dir);
+      const [id] = Object.keys(ledger.progress);
+      const path = join(dir, 'progress', `${id}.json`);
+      const review = JSON.parse(readFileSync(path, 'utf8'));
+      writeFileSync(path, JSON.stringify({ ...review, reviewedConversations: [...review.reviewedConversations, key('elsewhere')] }));
+      const away = { preference: 'Read the notes first.', supportCount: 3, kind: 'directive', quotes: [{ quote: 'read the notes first', at: new Date(NOW - 5 * DAY).toISOString() }] };
+      // A prompt recorded here at that very time, without those words, still settles it.
+      const settled = { ...away, preference: 'Invented.', quotes: [{ quote: 'never said', at: new Date(NOW - 3 * DAY).toISOString() }] };
+      run(['record-story'], { narrative: 'Working.', preferences: [away, settled] });
+      expect(readLedger(dir).story.preferences).toEqual([away]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('validates fresh quotes against the project shown for a scratch session', () => {
+    const dir = ledgerDir();
+    const database = fixtureDatabase();
+    try {
+      const repo = join(dir, 'example-repo');
+      execFileSync('git', ['init', '--quiet', repo]);
+      const project = getProjectContext(repo).primary;
+      database.exec("ALTER TABLE sdk_sessions ADD COLUMN cwd TEXT; ALTER TABLE tool_uses ADD COLUMN cwd TEXT");
+      database.prepare("UPDATE sdk_sessions SET project = 'scratch', cwd = ? WHERE id = 1")
+        .run(join(dir, 'Documents', 'Codex', '2026-01-01', 'scratch'));
+      database.prepare('UPDATE tool_uses SET cwd = ?, tool_input = ? WHERE session_db_id = 1')
+        .run(repo, JSON.stringify({ file_path: join(repo, 'cards.ts') }));
+      const run = (command: string, value: unknown) => {
+        const file = join(dir, 'input.json');
+        writeFileSync(file, JSON.stringify(value));
+        runCli([command, file], { dir, database, now: NOW, print: () => {}, localDeviceId: '' });
+      };
+      run('apply', { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+      run('record-progress', { groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+        summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] } });
+      const quotes = [{ quote: 'Build the release cards', at: new Date(NOW - 3 * DAY).toISOString() }];
+      run('record-story', { narrative: 'Working.', preferences: [
+        { preference: 'Build cards.', scopeTier: 'project', scopeName: project, quotes },
+        { preference: 'Wrong folder.', scopeTier: 'project', scopeName: 'scratch', quotes },
+        { preference: 'Infer the checkout.', quotes },
+      ] });
+      expect(readLedger(dir).story.preferences).toMatchObject([
+        { preference: 'Build cards.', scopeName: project }, { preference: 'Infer the checkout.', scopeName: project },
+      ]);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('story-input lists every review without a story, then only reviews whose facts changed', () => {
   const dir = ledgerDir();
   try {
@@ -746,7 +913,14 @@ describe('overall requests and progress reviews', () => {
     run(['apply', write('d.json', { groups: [{ title: 'Release cards', conversations: [key('a')] }, { title: 'Pricing page', conversations: [key('c')] }] })]);
     const review = (session: string, percent: number, now: number) => run(['record-progress', write('r.json', { groupId: groupIdFor(key(session)), state: 'in-progress', percent, summary: 'Under way.', reviewBasis: run(['show', groupIdFor(key(session))], now).reviewBasis })], now);
     review('a', 40, NOW); review('c', 40, NOW);
-    expect(run(['story-input'])).toMatchObject({ update: false, reviews: [{ percent: 40 }, { percent: 40 }] });
+    // Neither review has a start, so the group id orders them, whichever way the directory lists their files.
+    const reviews = [{ groupId: groupIdFor(key('a')), percent: 40, projects: ['repo/tree'] }, { groupId: groupIdFor(key('c')), percent: 40, projects: ['repo/other'] }]
+      .sort((a, b) => a.groupId < b.groupId ? -1 : 1);
+    const listed = readdirSync(join(dir, 'progress'));
+    for (const names of [listed, [...listed].reverse()]) {
+      const directory = spyOn(fs, 'readdirSync').mockImplementation((() => names) as any);
+      try { expect(run(['story-input'])).toMatchObject({ update: false, reviews }); } finally { directory.mockRestore(); }
+    }
     run(['record-story', write('s.json', { narrative: 'Two requests under way.' })], NOW + 1000);
     // Re-reviewed with the same state and percent: the story still holds.
     review('a', 40, NOW + 2000);
@@ -758,7 +932,7 @@ describe('overall requests and progress reviews', () => {
     // Rules owner-goals put in the story are carried by record-story but never shown to the story model, so it
     // cannot echo copies of them back without their source.
     const ownerGoalsRule = { preference: 'Ship daily.', when: '', kind: 'directive', supportCount: 1, quotes: [], source: 'owner-goals' };
-    writeFileSync(join(dir, 'story.json'), JSON.stringify({ ...readLedger(dir).story, preferences: [{ preference: 'Keep the design.', quotes: [] }, ownerGoalsRule] }));
+    writeFileSync(join(dir, 'story.json'), JSON.stringify({ ...readLedger(dir).story, preferences: [{ preference: 'Keep the design.', quotes: [{ quote: 'Always keep the design.' }] }, ownerGoalsRule] }));
     expect(run(['story-input']).previousStory.preferences.map((preference: { preference: string }) => preference.preference)).toEqual(['Keep the design.']);
     run(['record-story', write('s3.json', { narrative: 'Two requests under way.', preferences: [{ preference: 'Keep the design.' }] })], NOW + 4000);
     expect(readLedger(dir).story.preferences.map((preference: { preference: string; source?: string }) => [preference.preference, preference.source ?? null]))
@@ -830,7 +1004,7 @@ describe('overall requests and progress reviews', () => {
 
   it('a preference one character over its cap is refused, then trimmed on the retry without losing the others', () => {
   const words = 'Show honest empty states and never fabricate fallback data. '.repeat(4).slice(0, 201);
-  const story = { narrative: 'Recap.', preferences: [{ preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [] }, { preference: words, kind: 'directive', supportCount: 1, quotes: [] }] };
+  const story = { narrative: 'Recap.', preferences: [{ preference: 'Keep me.', kind: 'directive', supportCount: 2, quotes: [{ quote: 'Keep me.' }] }, { preference: words, kind: 'directive', supportCount: 1, quotes: [{ quote: 'Never fabricate.' }] }] };
   expect(() => validateStory(story)).toThrow('preferences[1].preference is 201 characters; it must be 1–200.');
   const trimmed = validateStory(trimStoryPreferences(story));
   expect(trimmed.preferences).toHaveLength(2);
@@ -840,7 +1014,7 @@ describe('overall requests and progress reviews', () => {
 });
 
 it('a story over its 30 preferences is refused, then keeps the 30 most supported on the retry, in the model order (#6568)', () => {
-  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [] }));
+  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [{ quote: `Always do ${index}.` }] }));
   // Three preferences seen once, room for one of them: the earliest listed is kept.
   preferences[31].supportCount = 1;
   const story = { narrative: 'Recap.', preferences };
@@ -866,7 +1040,7 @@ it('a story over its 30 preferences is refused, then keeps the 30 most supported
   // A suggestion's id is a hash of its exact words (my-rules.mjs), so a rejected rule reworded came back as a new
   // suggestion (design pass Phase 10): the story step is told what the owner rejected, and owner-goals reads the same
   // words through dismissed-rules.
-  it('story-input and dismissed-rules give the words of every rule the owner rejected in My Rules, and nothing else from the my-rules rows', () => {
+  it('story-input and dismissed-rules keep active and rejected rules in their own scopes', () => {
     const dir = ledgerDir();
     try {
       const database = fixtureDatabase();
@@ -878,7 +1052,7 @@ it('a story over its 30 preferences is refused, then keeps the 30 most supported
           replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
         })), at);
       expect(run(['story-input']).dismissedRules).toEqual([]);
-      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: [] });
+      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: [], activeRules: [] });
       saveRule('pref_00000000000a', 'Explain findings as slide decks.', 'learned', 'dismissed', NOW - 3 * DAY);
       saveRule('pref_00000000000b', 'Use decks to explain plans.', 'approved', 'on', NOW - 3 * DAY);
       // An owner's own rule taken back is gone, not rejected.
@@ -891,7 +1065,17 @@ it('a story over its 30 preferences is refused, then keeps the 30 most supported
       // Another list's row naming a dismissed status is no rule.
       database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', 'release-cards', JSON.stringify({ task: 'Rule: x', then: 'Not a rule.', status: 'dismissed', set_by: 'learned' }), NOW - DAY);
       expect(run(['story-input']).dismissedRules).toEqual(['Explain findings as slide decks.']);
-      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: ['Explain findings as slide decks.'] });
+      const scoped = { scopeTier: 'project' as const, scopeName: 'repo/tree', when: 'files: tests/*.ts', then: 'Check types.' };
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({
+        ...scoped, ruleId: 'pref_00000000000e', setBy: 'learned', status: 'dismissed', source: 'request-progress',
+        replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
+      })), NOW);
+      const context = run(['dismissed-rules']);
+      expect(context.dismissedRules).toHaveLength(2);
+      expect(context.dismissedRules).toContainEqual(scoped);
+      expect(context.activeRules).toEqual([{ ruleId: 'pref_00000000000b', scopeTier: 'everywhere', scopeName: 'Everywhere',
+        when: '', then: 'Use decks to explain plans.', status: 'on' }]);
+      expect(run(['story-input'])).toMatchObject(context);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -1418,3 +1602,93 @@ function cliRunner(dir: string, database: Database, saveFocus: (body: RouterFocu
   const write = (name: string, value: unknown) => { const path = join(dir, name); writeFileSync(path, JSON.stringify(value)); return path; };
   return { run, write };
 }
+
+it('persists only fingerprints of current, valid semantic pairs, without changing saved rules', () => {
+  const dir = ledgerDir(), database = fixtureDatabase();
+  try {
+    const scope = { scopeTier: 'project' as const, scopeName: 'org/web', when: 'files: docs/**' };
+    const left = '引用必须给出原始链接。', right = 'Cite the original link for every reference.';
+    const add = (then: string, ruleId: string) => database.prepare(
+      'INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)',
+    ).run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({ ...scope, then, ruleId, setBy: 'owner', status: 'on',
+      source: 'you', timesSeen: 1, quotes: [], latestAt: null, replacedBy: null, replacedAt: null })), NOW);
+    add(left, 'own_left');
+    add(right, 'own_right');
+    const file = join(dir, 'model.json');
+    const pair = { ...scope, left, right };
+    writeFileSync(file, JSON.stringify({ narrative: 'Story.', preferences: [], mergeSuggestions: [pair,
+      { ...pair, right: 'Made up.' }, { ...pair, scopeName: 'elsewhere' }, { ...pair, when: '' }, null, {}] }));
+    runCli(['record-story', file], { database, dir, now: NOW, localDeviceId: '', print: () => {} });
+    const story = readLedger(dir).story;
+    expect(story.ruleMergePairs).toHaveLength(1);
+    expect(story.ruleMergePairs[0]).toMatch(/^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/);
+    expect(JSON.stringify(story)).not.toContain(left);
+    expect(database.prepare('SELECT count(*) AS n FROM work_state_entries').get()).toEqual({ n: 2 });
+  } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('keeps group membership index in sync when conversations move across groups in applyGroupDecisions', () => {
+  const c1 = key('s1'), c2 = key('s2'), c3 = key('s3');
+
+  // Start First before projects were known (NO_PROJECT) with c1 and c2, and Second in beta/other.
+  const initial = applyGroupDecisions(null, {
+    groups: [
+      { title: 'First', conversations: [c1, c2], links: [{ kind: 'agent-judgment', conversations: [c1, c2], evidence: 'paired' }] },
+      { title: 'Second', conversations: [c3], links: [] },
+    ],
+  }, NOW, { projectOf: new Map([[c3, 'beta/other']]) });
+
+  // Once projects are known (c1 in alpha/app, c2 in beta/other), move c2 into Second and then update First in the same
+  // batch. A stale membership index would keep c2 on First and throw a cross-project error when updating First.
+  const projectOf = new Map([[c1, 'alpha/app'], [c2, 'beta/other'], [c3, 'beta/other']]);
+  const moved = applyGroupDecisions(initial, {
+    groups: [
+      { title: 'Second expanded', conversations: [c3, c2], links: [{ kind: 'agent-judgment', conversations: [c3, c2], evidence: 'reassigned' }] },
+      { title: 'First trimmed', conversations: [c1], links: [] },
+    ],
+  }, NOW + 1000, { projectOf });
+
+  const firstId = moved.conversations[c1];
+  const secondId = moved.conversations[c3];
+  expect(moved.conversations[c2]).toBe(secondId);
+  expect(moved.groups[firstId].projectRoot).toBe('alpha');
+  expect(moved.groups[secondId].projectRoot).toBe('beta');
+  expect(moved.groups[firstId].links).toEqual([]);
+  expect(moved.groups[secondId].links).toHaveLength(1);
+});
+
+it('grounds story preference quotes with whitespace, smart quotes, prefixes, ellipsis, and emoji via prefilter', () => {
+  const dir = ledgerDir(), database = fixtureDatabase();
+  try {
+    let output: { refusedPreferences?: Array<{ preference: string }> } | undefined;
+    const run = (args: string[], value: unknown) => {
+      const file = join(dir, 'input.json');
+      writeFileSync(file, JSON.stringify(value));
+      runCli([...args, file], { database, dir, now: NOW, localDeviceId: '', print: (v: unknown) => { output = v as typeof output; } });
+    };
+    const insertPrompt = database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)');
+    insertPrompt.run(1, 2, 'Always\t\trun\n\u3000"bun test"\u201d before   pushing 🚀 changes', NOW - 9_000);
+    insertPrompt.run(1, 3, 'Keep diffs focused and verify every edge case', NOW - 8_000);
+
+    run(['apply'], { groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+    run(['record-progress'], {
+      groupId: groupIdFor(key('a')), state: 'in-progress', percent: 45,
+      summary: 'Writing.', reviewBasis: { checkedThrough: new Date(NOW).toISOString(), conversations: [key('a')] },
+    });
+
+    run(['record-story'], {
+      narrative: 'Story narrative.',
+      preferences: [
+        // Prefix overlap ("run 'bun test'") + smart quotes + irregular whitespace + emoji + ellipsis
+        { preference: 'Run bun test', scopeTier: 'everywhere', quotes: [{ quote: "run 'bun test'", at: null }] },
+        { preference: 'Run bun test before pushing', scopeTier: 'everywhere', quotes: [{ quote: "run 'bun test'…pushing 🚀", at: null }] },
+        { preference: 'Keep diffs focused', scopeTier: 'everywhere', quotes: [{ quote: 'keep diffs focused...edge case', at: null }] },
+        { preference: 'Fabricated rule', scopeTier: 'everywhere', quotes: [{ quote: 'never actually said by owner', at: null }] },
+      ],
+    });
+
+    const kept = readLedger(dir).story.preferences.map((p: { preference: string }) => p.preference);
+    expect(kept).toEqual(['Run bun test', 'Run bun test before pushing', 'Keep diffs focused']);
+    expect(output?.refusedPreferences?.map((r: { preference: string }) => r.preference)).toEqual(['Fabricated rule']);
+  } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+});
