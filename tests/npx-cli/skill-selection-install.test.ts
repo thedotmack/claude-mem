@@ -16,6 +16,14 @@ it('installs the OpenClaw recap and both shared skills from an npm package witho
   expect(runFixture('openclaw')).toContain('OpenClaw npm skills passed');
 });
 
+it('refreshes only an enabled Codex copy from this local marketplace without writing hook trust', () => {
+  expect(runFixture('codex-update')).toContain('Codex update passed');
+});
+
+it('repairs owned OpenClaw files without claiming another slot, enabling a plugin or following links', () => {
+  expect(runFixture('openclaw-update')).toContain('OpenClaw update passed');
+});
+
 it('applies saved selection at both actual install copy boundaries on every version', () => {
   expect(runFixture()).toContain('skill install/update boundaries passed');
 });
