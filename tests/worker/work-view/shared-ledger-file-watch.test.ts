@@ -7,6 +7,7 @@ import { removeTempDir } from '../../helpers/temp-dir.js';
 import { externalWorkCommitSignalPath } from '../../../src/services/work-view/external-commit-signal.js';
 import { LocalReviewStore } from '../../../src/services/work-view/review-store.js';
 import { SharedLedgerFileWatch } from '../../../src/services/work-view/SharedLedgerFileWatch.js';
+import { RuleEvidenceFileWatch } from '../../../src/services/work-view/RuleEvidenceFileWatch.js';
 
 const disposals: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
@@ -380,3 +381,40 @@ test('awaits native close events for retired and current handles without waking'
   expect(observed).toBe(remaining.length + 1);
   expect(wakes).toBe(baseline);
 });
+
+// Isolate the native Windows fixture lock without a route, SQLite, HTTP, or
+// the retrying temp-dir helper masking the first deletion attempt.
+for (const mode of ['native-pair', 'shared-ledger', 'rule-evidence', 'combined'] as const) {
+  test(`releases the fixture root immediately after ${mode} watcher closure`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'watch-close-isolation-'));
+    disposals.push(() => removeTempDir(root));
+    const ledger = join(root, 'ledger');
+    mkdirSync(ledger);
+    const closures: Array<() => Promise<void>> = [];
+    try {
+      if (mode === 'native-pair') {
+        for (const directory of [root, ledger, ledger]) {
+          const watcher = fs.watch(directory, { persistent: false }, () => {});
+          const closed = new Promise<void>(resolve => watcher.on('close', resolve));
+          closures.push(() => { watcher.close(); return closed; });
+        }
+      }
+      if (mode === 'shared-ledger' || mode === 'combined') {
+        const watcher = new SharedLedgerFileWatch(ledger, () => {});
+        closures.push(() => watcher.close());
+        watcher.refresh();
+      }
+      if (mode === 'rule-evidence' || mode === 'combined') {
+        const watcher = new RuleEvidenceFileWatch(ledger, () => {});
+        closures.push(() => watcher.close());
+        watcher.refresh(); // owner-goals deliberately absent, as in the shutdown gate test
+      }
+    } finally {
+      await Promise.all(closures.map(close => close()));
+    }
+    // No delay, no retries, no changed delivery assertions. If this fails,
+    // afterEach still attempts cleanup without masking the failed assertion.
+    fs.rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  });
+}
