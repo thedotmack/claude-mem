@@ -128,6 +128,13 @@ jobs:
           & $bun test tests/worker/work-view/shared-ledger-file-watch.test.ts tests/worker/http/routes/work-view-focus-share-routes.test.ts tests/work-view/focus-share-publisher.test.ts --timeout 30000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Native connected Work Viewer change delivery
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+          & $bun test tests/worker/http/routes/work-view-routes.test.ts -t 'pushes two raw external WAL commits|pushes local rule evidence archive changes' --timeout 30000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Deep search subprocess lifecycle and release artifacts
         shell: pwsh
         run: |

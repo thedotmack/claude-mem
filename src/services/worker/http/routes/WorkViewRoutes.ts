@@ -41,6 +41,7 @@ import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js'
 import { FocusSharePublisher } from '../../../work-view/focus-share-publisher.js';
 import { externalWorkCommitSignalPath } from '../../../work-view/external-commit-signal.js';
 import { SharedLedgerFileWatch } from '../../../work-view/SharedLedgerFileWatch.js';
+import { RuleEvidenceFileWatch } from '../../../work-view/RuleEvidenceFileWatch.js';
 import { isSharedLedgerInputFile } from '../../../work-view/shared-ledger-adapter.mjs';
 import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl } from '../../../../shared/openrouter-base-url.js';
@@ -645,6 +646,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private focusShares: NonNullable<WorkViewOptions['focusShares']> | null;
   private focusSharePublisher: FocusSharePublisher | null;
   private focusShareLedgerWatch: SharedLedgerFileWatch | null = null;
+  private ruleEvidenceWatch: RuleEvidenceFileWatch | null = null;
   private readonly focusShareInputWatches: SharedLedgerFileWatch[] = [];
   private resumeSetup: (retry?: boolean) => Promise<void>;
   private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
@@ -771,9 +773,17 @@ export class WorkViewRoutes extends BaseRouteHandler {
     });
     // Ledger writes are local view changes independently of sharing.
     if (ledgerDir) {
+      this.ruleEvidenceWatch = new RuleEvidenceFileWatch(ledgerDir, () => {
+        // Archived quote provenance is local-only. Do not publish a public share
+        // just because an archive or its origin index changed.
+        this.sourceReader.invalidateLedger();
+        this.publish();
+      });
+      this.ruleEvidenceWatch.refresh();
       this.focusShareLedgerWatch = new SharedLedgerFileWatch(ledgerDir, () => {
         // The read worker has its own cache; a native file wake can represent
         // an in-place progress edit invisible to the directory signature.
+        this.ruleEvidenceWatch?.refresh();
         this.sourceReader.invalidateLedger();
         this.focusSharePublisher?.wake();
         this.publish();
@@ -2417,6 +2427,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.rawSourceWakeTimer) clearTimeout(this.rawSourceWakeTimer);
     this.rawSourceWakeTimer = null;
     this.focusShareLedgerWatch?.close();
+    this.ruleEvidenceWatch?.close();
     for (const watcher of this.focusShareInputWatches) watcher.close();
     this.focusSharePublisher?.close();
     for (const client of this.clients) client.end();

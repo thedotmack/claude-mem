@@ -1265,6 +1265,54 @@ describe('local work view', () => {
     } finally { clearTimeout(timer); controller.abort(); }
   }, 8000);
 
+  it('pushes local rule evidence archive changes without a snapshot tick', async () => {
+    await stop();
+    const ledger = join(directory, 'ledger');
+    mkdirSync(ledger);
+    const at = new Date(2026, 11, 11, 8).toISOString();
+    writeFileSync(join(ledger, 'story.json'), JSON.stringify({ preferences: [{
+      kind: 'directive', preference: 'Always run tests', supportCount: 2,
+      quotes: [{ quote: 'Always run tests', at }],
+    }] }));
+    await start(null, ledger, 60_000, false);
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextQuote = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) {
+              const view = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+              return view.rules[0].quotes[0];
+            }
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before evidence update');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      expect((await nextQuote()).conversationId).toBeUndefined();
+      const day = join(ledger, 'owner-goals', '2026-12-11');
+      mkdirSync(day, { recursive: true });
+      const file = join(day, 'owner-prompts.md');
+      const block = (id: string) => `## 2026-12-11 08:00 · Claude · org/web\nsession \`${id}\`\n\nAlways run tests`;
+      for (const id of ['1234abcd', 'abcd1234']) {
+        writeFileSync(file, block(id));
+        let quote = await nextQuote();
+        while (quote.conversationId !== id) quote = await nextQuote();
+        expect(quote.project).toBe('org/web');
+      }
+      rmSync(file);
+      let quote = await nextQuote();
+      while (quote.conversationId !== undefined) quote = await nextQuote();
+      expect(quote.quote).toBe('Always run tests');
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 7000);
+
   it('pushes two raw external WAL commits to a connected viewer with sharing disabled', async () => {
     await stop();
     await start(null, null, 60_000, false);
