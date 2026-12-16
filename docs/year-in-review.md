@@ -24,6 +24,8 @@ The recap uses eligible local records from calendar year 2026. Remote copies, im
 
 Your tools can already share one local history. Cloud Sync brings new memories across computers. After the cards, you can explore a trial, connect an existing account or check sync status. Opening the recap does not start a trial. The website checks your signed-in account after you choose to continue. The cards and the link to Cloud Sync contain no tool breakdown or memory text.
 
+If you set up local memory and have no previous Cloud Sync activity on this computer, the end slide highlights **Start my free 30-day trial** with the count from your current view. You can still share your card in one click. Dismiss the offer to put sharing first for the rest of the recap. Signing in alone won’t start a trial.
+
 ## Other plugins
 
 The dedicated Cursor, Grok Bot, Cowork and OpenClaw plugins include instructions for using the terminal command privately. Each plugin needs its own update. A bot or remote workspace cannot read history from your personal computer through this command.
