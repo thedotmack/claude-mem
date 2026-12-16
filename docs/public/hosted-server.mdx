@@ -145,8 +145,10 @@ part of the devex work still ahead.
 
 These guards run **after** auth and are **opt-in via environment variables**. Unset
 (the default) means no rate limit, no quota, and no metering — behavior is
-identical to a server without them. Every guard **fails open**: a backing-store
-error never blocks a legitimate request.
+identical to a server without them. The rate limit and the quotas **fail closed**:
+if Postgres cannot answer the check, the request gets `503` (`rate_limit_unavailable`
+or `quota_unavailable`) instead of running unmetered, because these routes can start
+paid generation. Metering is fire-and-forget and never blocks a request.
 
 | Env var | Effect | Response when exceeded |
 |---------|--------|------------------------|
