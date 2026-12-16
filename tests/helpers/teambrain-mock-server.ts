@@ -61,6 +61,8 @@ export interface TeamBrainMockState {
   memories: MockReply;
   membership: MockReply;
   leave: MockReply;
+  /** The worker's GET and POST /api/teambrain/sharing; null answers 404 (a worker without the route). */
+  sharing: MockReply | null;
   projects: string[];
   workerPid: number;
   syncConfigured: boolean;
@@ -150,6 +152,9 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
       }
       if (route === 'POST /api/pro/trial/poll') return state.poll ? reply(state.poll, {}) : json(state.readyBody);
 
+      if (url.pathname === '/api/teambrain/sharing') {
+        return state.sharing ? reply(state.sharing, {}) : json({ error: 'Not found' }, 404);
+      }
       if (url.pathname.startsWith('/api/teambrain/')) {
         if (recorded.authorization !== `Bearer ${state.expectedToken}` || recorded.userId !== state.expectedUserId) {
           return json({ error: 'unauthorized' }, 401);
@@ -223,6 +228,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     memories: {},
     membership: {},
     leave: {},
+    sharing: null,
     projects: ['proj-a', 'proj-b'],
     workerPid: 100,
     syncConfigured: false,

@@ -109,11 +109,12 @@ function SharingForm({ sharing, onSaved }: { sharing: JoinedSharing; onSaved: (s
 function SwitchRow({ title, meta, state, checked, onChange }: {
   title: string; meta?: string; state?: ReactNode; checked: boolean; onChange: (checked: boolean) => void
 }) {
+  const titleId = useId()
   return (
     <Label className="flex min-h-14 items-center gap-4 border-b border-border py-3 font-normal last:border-b-0">
-      <RowWords title={title} meta={meta} />
+      <RowWords title={title} meta={meta} titleId={titleId} />
       {state}
-      <Switch checked={checked} onCheckedChange={onChange} />
+      <Switch aria-labelledby={titleId} checked={checked} onCheckedChange={onChange} />
     </Label>
   )
 }
@@ -165,7 +166,7 @@ function Apps({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: Sha
     return (
       <SwitchRow key={app.key} title={app.label} meta={usedIn(app)} checked={included} onChange={(checked) => onChange(app.key, checked)}
         state={<>
-          {sharing.chosen && app.choice === null && app.projects.length > 0 && !draft.apps.has(app.key) && <Badge variant="secondary">{t('New')}</Badge>}
+          {sharing.chosen && app.choice === null && chosenFoldersOf(app, draft).length > 0 && !draft.apps.has(app.key) && <Badge variant="secondary">{t('New')}</Badge>}
           <span className="shrink-0 text-sm text-muted-foreground">{included ? t('Included') : t('Not included')}</span>
         </>} />
     )
