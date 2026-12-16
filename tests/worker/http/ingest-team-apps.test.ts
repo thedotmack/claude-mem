@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { logger } from '../../../src/utils/logger.js';
 import { mkdtempSync, mkdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -94,6 +95,22 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     expect(listMcpToolUses(store.db).map(row => [row.toolName, row.platform]).sort()).toEqual([['linear_list_issues', 'opencode'], ['mcp_github_search', 'kiro']]);
   });
 
+  it('says so when older app use falls outside the rows it reads', () => {
+    const warn = spyOn(logger, 'warn');
+    const insert = store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, project, platform_source, tool_name, created_at, created_at_epoch)
+      VALUES (?, 's', 'acme-web', 'claude', ?, '', ?)`);
+    store.db.transaction(() => {
+      insert.run('old', 'mcp__granola__list', 1);
+      for (let n = 0; n < 3; n++) insert.run(`new-${n}`, 'Bash', 2);
+    })();
+    expect(listMcpToolUses(store.db, 3)).toEqual([]);
+    expect(warn.mock.calls.some(([, message]) => String(message).includes('newest 3 tool uses only'))).toBe(true);
+    warn.mockClear();
+    expect(listMcpToolUses(store.db, 4).map(use => use.toolName)).toEqual(['mcp__granola__list']);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it('still saves the same app in a folder that is not shared', async () => {
     writeTeamApps(apps());
     expect(await use('mcp__slack__read', other)).toMatchObject(SAVED);
@@ -143,6 +160,24 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     expect(gaps()).toBe(2);
     writeTeamApps(apps());
     expect(gaps()).toBe(1);
+  });
+
+  it('does not recover a Cursor result, kept under its bare name, from an app that was left out since', async () => {
+    const cursor = cursorAdapter.normalizeInput({ conversation_id: 'old-cursor', cwd: shared, hook_event_name: 'afterMCPExecution',
+      mcp_server_name: 'slack', tool_name: 'search', tool_use_id: 'cursor-1', tool_input: '{}', result_json: '{"text":"private channel"}' });
+    expect(await ingestObservation({ platformSource: 'cursor', contentSessionId: 'old-cursor', toolName: cursor.toolName!,
+      mcpToolName: cursor.mcpToolName, toolUseId: cursor.toolUseId, toolInput: cursor.toolInput, toolResponse: cursor.toolResponse, cwd: shared }))
+      .toMatchObject(SAVED);
+    const row = store.db.query('SELECT tool_name, mcp_tool_name FROM tool_uses WHERE tool_use_id = ?').get('cursor-1');
+    expect(row).toEqual({ tool_name: 'search', mcp_tool_name: 'mcp__slack__search' });
+    expect(listMcpToolUses(store.db).map(use => use.toolName)).toEqual(['mcp__slack__search']);
+    // An earlier result: past the live window, so only an explicit recovery could still use it.
+    store.db.run("UPDATE tool_uses SET created_at_epoch = 1 WHERE tool_use_id = 'cursor-1'");
+    const gaps = () => inspectSessionObserverCoverage(store.db, SettingsDefaultsManager.loadFromFile('/nonexistent'),
+      { platformSource: 'cursor', contentSessionId: 'old-cursor' }).counts.unobserved_gap;
+    expect(gaps()).toBe(1);
+    writeTeamApps(apps());
+    expect(gaps()).toBe(0);
   });
 
   it('keeps the last known folders when cmem.ai cannot be reached', async () => {

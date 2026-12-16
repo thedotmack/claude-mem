@@ -91,14 +91,14 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     if (keep) writeTeamApps(during);
     const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
     if (result.ok) {
-      if (keep) writeTeamApps(after);
+      if (keep) writeTeamApps(withAsksSince(after));
       res.json(this.describe(team, readTeamApps(), work));
       return;
     }
     if (keep) {
       // No clear answer: cmem.ai may be sharing already, so stay held back and check again at the next use.
-      if (['timeout', 'unreachable', 'bad_response'].includes(result.kind)) writeTeamApps({ ...during, checkedAt: 0 });
-      else if (before) writeTeamApps(before);
+      if (['timeout', 'unreachable', 'bad_response'].includes(result.kind)) writeTeamApps(withAsksSince({ ...during, checkedAt: 0 }));
+      else if (before) writeTeamApps(withAsksSince(before));
       else clearTeamApps();
     }
     this.refuse(res, result);
@@ -160,6 +160,20 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const status = failure.kind === 'timeout' ? 504 : failure.kind === 'not_a_member' ? 404 : failure.kind === 'refused' ? 403 : 502;
     res.status(status).json({ error: `TeamBrain could not be reached or refused: ${failure.reason}` });
   }
+}
+
+/**
+ * `apps` with the questions capture recorded while cmem.ai was answering
+ * (recordTeamAppAsk writes the same file). A held app's folder is known only
+ * from its question, so a save must not drop one. Apps this save decided need
+ * no question.
+ */
+function withAsksSince(apps: TeamApps): TeamApps {
+  const asks = { ...apps.asks };
+  for (const [key, ask] of Object.entries(readTeamApps()?.asks ?? {})) {
+    if (!Object.hasOwn(asks, key) && !Object.hasOwn(apps.apps, key)) asks[key] = ask;
+  }
+  return { ...apps, asks };
 }
 
 function union(a: string[], b: string[] | null): string[] | null {
