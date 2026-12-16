@@ -25,6 +25,8 @@ import { parseRulesInjectMode } from '../../../../shared/rules-inject-mode.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH, ensureObserverSessionsDir } from '../../../../shared/paths.js';
+import { takeTeamAppAsks } from '../../../../shared/team-apps.js';
+import { teamBrainConnection } from '../../../../shared/teambrain.js';
 import { getProjectContext, isProjectKeySource } from '../../../../utils/project-name.js';
 import { isProjectExcluded } from '../../../../utils/project-filter.js';
 import { startGeneratorWithProvider } from '../../session/GeneratorRunner.js';
@@ -883,6 +885,8 @@ export class SessionRoutes extends BaseRouteHandler {
     // The mode the project picked in .claude-mem.json, read by the hook; null
     // means the project picked none. Same drop-don't-fail rule.
     projectMode: z.string().max(128).nullable().optional().catch(undefined),
+    // The hook can show the person a line, so this is the moment to ask about a new app.
+    canNotify: z.boolean().optional().catch(undefined),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
@@ -1408,9 +1412,17 @@ export class SessionRoutes extends BaseRouteHandler {
         store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) === promptNumber
         && (this.sessionManager.getSession(sessionDbId)?.lastPromptNumber ?? promptNumber) === promptNumber } : {}),
       contextInjected,
+      ...this.teamAppAsks(req.body.canNotify === true, project),
       status: 'initialized'
     });
   });
+
+  /** Connected apps first used in a folder this install shares with a TeamBrain, each returned once. */
+  private teamAppAsks(canNotify: boolean, project: string): { teamAppAsks?: string[] } {
+    if (!canNotify || !teamBrainConnection(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) return {};
+    const teamAppAsks = takeTeamAppAsks(project);
+    return teamAppAsks.length > 0 ? { teamAppAsks } : {};
+  }
 
   private async applyTierRouting(session: NonNullable<ReturnType<typeof this.sessionManager.getSession>>): Promise<void> {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);

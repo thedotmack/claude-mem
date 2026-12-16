@@ -93,6 +93,17 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     expect(upstream.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
   });
 
+  it('never lets an older answer from cmem.ai replace a choice saved meanwhile', async () => {
+    writeTeamApps(apps({ checkedAt: 0 }));
+    upstream.state.status = { delayMs: 80, body: { teams: [{ ...upstream.state.teams[0], broadcasting: false }] } };
+    const held = use('mcp__slack__read');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const chosen = apps({ projects: ['acme-web', 'new-folder'], checkedAt: 77 });
+    writeTeamApps(chosen);
+    expect(await held).toMatchObject({ reason: 'team_app_left_out' });
+    expect(readTeamApps()).toEqual(chosen);
+  });
+
   it('does not recover an earlier result from an app that was left out since', async () => {
     const session = store.createSDKSession('old', getProjectContext(shared).primary, '');
     for (const [id, tool] of [['a', 'mcp__slack__read'], ['b', 'mcp__linear__get']]) {

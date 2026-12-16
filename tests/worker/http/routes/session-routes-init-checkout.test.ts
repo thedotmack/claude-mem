@@ -11,6 +11,7 @@ import express from 'express';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
 import type { ActiveSession } from '../../../../src/services/worker-types.js';
+import { clearTeamApps, writeTeamApps } from '../../../../src/shared/team-apps.js';
 import { logger } from '../../../../src/utils/logger.js';
 import { getProjectContext } from '../../../../src/utils/project-name.js';
 
@@ -587,5 +588,21 @@ describe('session-init carries the per-session observer provider onto the Active
     expect(retryJson).toMatchObject({ skipped: true, reason: 'duplicate' });
     expect(liveSession.observerModel).toBe('second-model');
     expect(liveSession.observerProvider).toBeUndefined();
+  });
+});
+
+describe('session-init asks about an app first used in a shared folder', () => {
+  afterEach(() => { clearTeamApps(); delete process.env.CLAUDE_MEM_TEAMBRAIN_URL; });
+
+  it('returns each app once, only to a hook that can show it, and only while in a team', async () => {
+    writeTeamApps({ version: 1, teams: ['t'], projects: ['acme-web'], checkedAt: 1, apps: {},
+      asks: { granola: { label: 'Granola', project: 'acme-web', told: false } } });
+    let turn = 0;
+    const asks = async (body: object) => (await (await postInit({ contentSessionId: 'init-asks', project: 'acme-web', prompt: `turn ${++turn}`, ...body })).json()).teamAppAsks;
+    expect(await asks({ canNotify: true })).toBeUndefined();
+    process.env.CLAUDE_MEM_TEAMBRAIN_URL = 'https://cmem.ai';
+    expect(await asks({})).toBeUndefined();
+    expect(await asks({ canNotify: true })).toEqual(['Granola']);
+    expect(await asks({ canNotify: true })).toBeUndefined();
   });
 });

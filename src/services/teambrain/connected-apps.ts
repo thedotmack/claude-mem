@@ -12,7 +12,8 @@ import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { mcpAppFromServer, mcpAppFromTool, type McpApp } from '../../shared/mcp-app.js';
 import { teamProjectKey } from '../../shared/teambrain.js';
-import type { McpToolUse } from '../sqlite/tool-uses.js';
+import type { SessionStore } from '../sqlite/SessionStore.js';
+import { listMcpToolUses, type McpToolUse } from '../sqlite/tool-uses.js';
 
 export interface ConnectedApp extends McpApp {
   /** Project keys (teamProjectKey) the app was used in, most recent first. */
@@ -87,6 +88,24 @@ export function registeredServers(sources: AppSources = THIS_COMPUTER(), connect
     if (path[0] === 'mcp_servers' && path[1]) servers.add(path[1]);
   }
   return servers;
+}
+
+/** What this computer knows about its folders and connected apps. */
+export interface LocalTeamWork {
+  projects: string[];
+  registered: Iterable<string>;
+  used: McpToolUse[];
+  connectorNames: ReadonlyMap<string, string>;
+}
+
+export function readLocalTeamWork(store: SessionStore): LocalTeamWork {
+  const connectorNames = desktopConnectorNames();
+  return {
+    projects: store.getProjectCatalog().projects,
+    registered: registeredServers(THIS_COMPUTER(), connectorNames),
+    used: listMcpToolUses(store.db),
+    connectorNames,
+  };
 }
 
 /** One row per app: the ones used most recently first, then registered apps that were never used, by name. */

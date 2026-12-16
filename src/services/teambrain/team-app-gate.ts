@@ -22,14 +22,15 @@ export function connectorNames(now = Date.now()): ReadonlyMap<string, string> {
   return names.value;
 }
 
-async function recheck(connection: TeamBrainConnection): Promise<void> {
+async function recheck(connection: TeamBrainConnection, checkedAt: number): Promise<void> {
   const status = await fetchTeamBrainStatus(connection, RECHECK_TIMEOUT_MS);
   if (!status.ok) {
     logger.warn('SYSTEM', 'Could not check which folders are shared with TeamBrain; using the last known ones', { kind: status.kind });
     return;
   }
-  const apps = readTeamApps(); // Read again: the choice may have been saved while this waited.
-  if (apps) writeTeamApps(withMemberships(apps, status.value));
+  // A choice saved while this waited is newer than the answer it waited for.
+  const apps = readTeamApps();
+  if (apps?.checkedAt === checkedAt) writeTeamApps(withMemberships(apps, status.value));
 }
 
 /** Null when the tool's result may be saved for this folder. */
@@ -43,7 +44,7 @@ export async function teamAppGate(toolName: string, project: string, settings: P
   const now = Date.now();
   if (now - apps.checkedAt > RECHECK_AFTER_MS) {
     const account = `${connection.teambrainUrl} ${connection.syncUserId}`;
-    if (lastCheck.account !== account || now - lastCheck.at > RETRY_AFTER_MS) lastCheck = { account, at: now, done: recheck(connection) };
+    if (lastCheck.account !== account || now - lastCheck.at > RETRY_AFTER_MS) lastCheck = { account, at: now, done: recheck(connection, apps.checkedAt) };
     await lastCheck.done;
   }
   const hold = teamAppHold(readTeamApps(), project, app);
