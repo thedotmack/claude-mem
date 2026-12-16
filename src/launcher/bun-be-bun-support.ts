@@ -15,7 +15,7 @@ function parseMajorMinorPatch(version: string): [number, number, number] | null 
 }
 
 /** False for an unparseable version, so no caller ever guesses that Bun is new enough. */
-function bunVersionIsAtLeast(bunVersion: string | undefined, minimum: string): boolean {
+export function bunVersionIsAtLeast(bunVersion: string | undefined, minimum: string): boolean {
   const parsedVersion = parseMajorMinorPatch(bunVersion ?? '');
   const minimumVersion = parseMajorMinorPatch(minimum)!;
   if (!parsedVersion) return false;
