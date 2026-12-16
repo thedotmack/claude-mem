@@ -42,6 +42,7 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     telemetryPlatformSource: workStatePlatform(input.platform),
     toolName: input.toolName!,
     nativeToolName: input.nativeToolName,
+    mcpToolName: input.mcpToolName,
     toolInput: bounded.tool_input,
     toolResponse: bounded.tool_response,
     cwd: input.cwd,

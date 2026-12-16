@@ -45,6 +45,7 @@ export interface SpooledObservationPayload {
   toolName: string;
   /** Exact host tool name before normalization, retained for configured exclusions. */
   nativeToolName?: string;
+  mcpToolName?: string;
   toolInput?: unknown;
   toolResponse?: unknown;
   cwd?: string;

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
+import { cursorAdapter } from '../../../src/cli/adapters/cursor.js';
+import { geminiAdapter } from '../../../src/cli/adapters/gemini.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { inspectSessionObserverCoverage } from '../../../src/services/sqlite/observer-coverage.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
@@ -26,7 +28,8 @@ const apps = (change: Partial<TeamApps> = {}): TeamApps => ({
 });
 const SAVED = { ok: true, sessionDbId: expect.any(Number) };
 let call = 0;
-const use = (toolName: string, cwd = shared) => ingestObservation({
+const use = (toolName: string, cwd = shared, platformSource?: string, mcpToolName?: string) => ingestObservation({
+  platformSource, mcpToolName,
   contentSessionId: `session-${path.basename(cwd)}`, toolName, toolUseId: `use-${++call}`, toolInput: { q: 'x' }, toolResponse: { text: 'private channel' }, cwd,
 });
 
@@ -57,6 +60,24 @@ afterEach(async () => {
 });
 
 describe('connected apps in folders shared with a TeamBrain', () => {
+  it('holds a left-out app back however the coding tool names its tools', async () => {
+    writeTeamApps(apps());
+    const cursor = cursorAdapter.normalizeInput({ conversation_id: 'c', cwd: shared, hook_event_name: 'afterMCPExecution',
+      mcp_server_name: 'slack', tool_name: 'search', tool_input: '{}', result_json: '{}' });
+    const gemini = geminiAdapter.normalizeInput({ session_id: 'g', cwd: shared, hook_event_name: 'AfterTool', tool_name: 'mcp_slack_search',
+      mcp_context: { server_name: 'slack', tool_name: 'search' } });
+    for (const [input, platform] of [[cursor, 'cursor'], [gemini, 'gemini']] as const) {
+      const { toolName, mcpToolName } = input;
+      expect(await use(toolName!, shared, platform, mcpToolName)).toEqual({ ok: true, status: 'skipped', reason: 'team_app_left_out' });
+      expect(await use(toolName!, other, platform, mcpToolName)).toEqual(SAVED);
+    }
+    // Nothing says where the app's name ends, so it is asked about, never saved.
+    for (const [name, platform] of [['mcp_unlisted_app_search', 'kiro'], ['unlisted_app_search', 'opencode']] as const) {
+      expect(await use(name, shared, platform)).toEqual({ ok: true, status: 'skipped', reason: 'team_app_undecided' });
+    }
+    expect(await use('apply_patch', shared, 'opencode')).toEqual(SAVED);
+  });
+
   it('saves an included app and ordinary tools, and stores nothing at all from a left-out one', async () => {
     writeTeamApps(apps());
     expect(await use('mcp__linear__get')).toMatchObject(SAVED);
@@ -64,6 +85,13 @@ describe('connected apps in folders shared with a TeamBrain', () => {
     expect(await use('mcp__claude_ai_Slack__read')).toEqual({ ok: true, status: 'skipped', reason: 'team_app_left_out' });
     expect(queued.map(item => item.tool_name)).toEqual(['mcp__linear__get', 'Bash']);
     expect(listMcpToolUses(store.db).map(row => row.toolName)).toEqual(['mcp__linear__get']);
+  });
+
+  it('lists the apps used from coding tools that name them differently', async () => {
+    await use('mcp_github_search', other, 'kiro');
+    await use('linear_list_issues', other, 'opencode');
+    await use('apply_patch', other, 'claude');
+    expect(listMcpToolUses(store.db).map(row => [row.toolName, row.platform]).sort()).toEqual([['linear_list_issues', 'opencode'], ['mcp_github_search', 'kiro']]);
   });
 
   it('still saves the same app in a folder that is not shared', async () => {

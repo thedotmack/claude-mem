@@ -4,10 +4,11 @@ import type { Server } from 'http';
 import { TeamSharingRoutes } from '../../../../src/services/worker/http/routes/TeamSharingRoutes.js';
 import type { TeamSharing } from '../../../../src/shared/team-sharing.js';
 import { clearTeamApps, readTeamApps, teamAppHold, writeTeamApps, type TeamApps } from '../../../../src/shared/team-apps.js';
-import type { TeamBrainSettings } from '../../../../src/shared/teambrain.js';
+import { teamProjectKey, type TeamBrainSettings } from '../../../../src/shared/teambrain.js';
 import { MOCK_SEAT_SETUP_TOKEN, MOCK_SEAT_USER_ID, startTeamBrainMock, type TeamBrainMock } from '../../../helpers/teambrain-mock-server.js';
 
 const TEAM = { id: 'team_1', name: 'Acme', role: 'member', broadcasting: false, projects: null as string[] | null };
+const folders = ['acme-web/feature', 'acme-web', 'Acme-API', 'personal-site', 'owner/repo'];
 let upstream: TeamBrainMock;
 let worker: Server;
 let url: string;
@@ -18,7 +19,7 @@ beforeAll(async () => {
   const app = express();
   app.use(express.json());
   new TeamSharingRoutes(() => settings, () => ({
-    projects: ['acme-web/feature', 'acme-web', 'Acme-API', 'personal-site', 'owner/repo'],
+    projects: folders,
     registered: [{ name: 'Linear', account: 'me@example.com', local: false }, { name: 'Granola', local: true }],
     used: [{ project: 'acme-web', toolName: 'mcp__linear__get', lastUsedAt: 9 }, { project: 'acme-api', toolName: 'mcp__slack__read', lastUsedAt: 5 }],
     connectorNames: new Map(),
@@ -41,7 +42,7 @@ beforeEach(() => {
 });
 afterEach(() => clearTeamApps());
 
-const read = async () => (await fetch(url)).json() as Promise<TeamSharing>;
+const read = async (team = '') => (await fetch(`${url}?team_id=${team}`)).json() as Promise<TeamSharing>;
 const save = (body: unknown, headers: Record<string, string> = {}) =>
   fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
 const slack = { key: 'slack', label: 'slack' };
@@ -99,6 +100,28 @@ describe('saving what a TeamBrain gets', () => {
     expect(teamAppHold(saved, 'acme-web', slack)).toBe('left_out');
   });
 
+  it('starts someone who shared nothing before with every app left out, even when the request names none', async () => {
+    expect((await save({ teamId: 'team_1', projects: ['acme-web'] })).status).toBe(200);
+    expect(teamAppHold(readTeamApps(), 'acme-web', slack)).toBe('undecided');
+  });
+
+  it('shares the folder the page shows when it is known by two names', async () => {
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['thedotmack/claude-mem', 'owner/web', 'owner/api'] }];
+    folders.push('claude-mem');
+    try {
+      const { folders: shown } = await read() as Extract<TeamSharing, { configured: true }>;
+      for (const { key, label } of shown) expect(teamProjectKey(label)).toBe(key);
+    } finally { folders.pop(); }
+  });
+
+  it('does not carry the apps included for one team over to a team joined later', async () => {
+    await save({ teamId: 'team_1', projects: ['acme-web'], apps: { linear: true } });
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['acme-web'] }, { ...TEAM, id: 'team_2', name: 'Beta' }];
+    const choiceFor = async (team: string) => ((await read(team)) as Extract<TeamSharing, { configured: true }>).apps.find(app => app.key === 'linear')!.choice;
+    expect(await choiceFor('team_1')).toBe('included');
+    expect(await choiceFor('team_2')).toBeNull();
+  });
+
   it('already holds apps back while cmem.ai is being told to share', async () => {
     upstream.state.membership = { delayMs: 120 };
     const saving = save({ teamId: 'team_1', projects: null, apps: { linear: true } });
@@ -133,6 +156,7 @@ describe('saving what a TeamBrain gets', () => {
   });
 
   it('leaves a member who never chose apps alone when only folders change, unless they just joined', async () => {
+    upstream.state.teams = [{ ...TEAM, broadcasting: true, projects: ['personal-site'] }];
     await save({ teamId: 'team_1', projects: ['acme-web'] });
     expect(readTeamApps()).toBeNull();
     await save({ teamId: 'team_1', projects: ['acme-web'], apps: {} });
