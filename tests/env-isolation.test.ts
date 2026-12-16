@@ -145,11 +145,15 @@ describe('Issue #2375: ANTHROPIC_BASE_URL env-var isolation', () => {
     // first byte, and the previous contents survive-or-replace whole.
     fs.writeFileSync(TEST_ENV_FILE, 'ANTHROPIC_API_KEY=sk-ant-old\n', { mode: 0o644 });
     try { fs.chmodSync(TEST_ENV_FILE, 0o644); } catch { /* Windows: mode is a no-op */ }
+    const inodeBefore = fs.statSync(TEST_ENV_FILE).ino;
 
     saveClaudeMemEnv({ GEMINI_API_KEY: 'gemini-key' });
 
     if (process.platform !== 'win32') {
       expect(fs.statSync(TEST_ENV_FILE).mode & 0o777).toBe(0o600);
+      // A new inode means the file was replaced by rename, not truncated in place
+      // (a truncate-write keeps the inode and the old permissive window).
+      expect(fs.statSync(TEST_ENV_FILE).ino).not.toBe(inodeBefore);
     }
     expect(loadClaudeMemEnv()).toMatchObject({ ANTHROPIC_API_KEY: 'sk-ant-old', GEMINI_API_KEY: 'gemini-key' });
     // No temp residue from the atomic write.

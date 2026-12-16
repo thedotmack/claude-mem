@@ -1,6 +1,6 @@
 
 import { createHash } from 'crypto';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync, chmodSync } from 'fs';
 import { parseEnv } from 'util';
 import { basename, join } from 'path';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../supervisor/env-sanitizer.js';
