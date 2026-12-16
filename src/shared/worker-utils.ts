@@ -329,7 +329,7 @@ let cachedApiRequestTimeoutMs: number | null = null;
 let cachedSessionInitRequestTimeoutMs: number | null = null;
 let cachedLocalApiToken: string | null = null;
 
-function getWorkerSettingsPath(): string {
+export function getWorkerSettingsPath(): string {
   return path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
 }
 
@@ -587,6 +587,7 @@ export function workerHttpRequest(
   apiPath: string,
   options: {
     method?: string;
+    redirect?: RequestInit['redirect'];
     headers?: Record<string, string>;
     body?: string;
     timeoutMs?: number;
@@ -602,6 +603,7 @@ export function workerHttpRequest(
 
   const url = buildWorkerUrl(apiPath);
   const baseInit: RequestInit = { method };
+  if (options.redirect) baseInit.redirect = options.redirect;
   if (options.headers) {
     baseInit.headers = options.headers;
   }

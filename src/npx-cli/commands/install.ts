@@ -1078,6 +1078,19 @@ export function copyPluginToMarketplace(): void {
       recursive: true,
       force: true,
     });
+    if (entry === 'openclaw') {
+      // npm omits the two SKILL.md symlinks in openclaw/skills. Materialize
+      // them from this package before the marketplace copy is used or moved.
+      // The 2026 wrapper is OpenClaw-specific and must stay as published.
+      for (const name of ['do', 'make-plan']) {
+        const shared = join(packageRoot, 'plugin', 'skills', name, 'SKILL.md');
+        if (!existsSync(shared)) continue;
+        const wrapper = join(destPath, 'skills', name, 'SKILL.md');
+        ensureDirectoryExists(dirname(wrapper));
+        rmSync(wrapper, { force: true });
+        cpSync(shared, wrapper);
+      }
+    }
   }
 
   replaceOwnedFiles(marketplaceDir, attribution);
@@ -1848,7 +1861,7 @@ type TrialPlan = 'trial' | 'pro' | 'none' | 'teambrain_seat' | 'cloud_sync';
  * What a poll loop waits for. `login` returns once the browser signs in;
  * `enrollment` (CMEM Pro) and `teambrain_join` only once credentials are ready.
  */
-export type InstallerPairingPhase = 'login' | 'enrollment' | 'teambrain_join';
+export type InstallerPairingPhase = 'login' | 'enrollment' | 'teambrain_join' | 'sync_connect';
 
 export interface InstallerOAuthPairing {
   pairingId: string;
@@ -2297,7 +2310,7 @@ export function joinFailedMessage(outcome: { reason: string; message: string | n
   return `Could not join the team: ${said}${reason && reason !== 'unknown' ? ` (${reason})` : ''}`;
 }
 
-async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise<InstallerPollOutcome> {
+async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing, phase: InstallerPairingPhase): Promise<InstallerPollOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OAUTH_POLL_TIMEOUT_MS);
   try {
@@ -2312,6 +2325,7 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise
       status?: unknown;
       stage?: unknown;
       user_id?: unknown;
+      plan?: unknown;
       reason?: unknown;
       error?: unknown;
     };
@@ -2339,6 +2353,9 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise
     }
     if (response.ok) {
       const ready = parseTrialReadyBody(body);
+      // Existing installers tolerate legacy responses with no recognized plan.
+      // Connecting a running installation requires an explicit entitlement.
+      if (phase === 'sync_connect' && ready && body.plan !== ready.plan) ready.plan = 'none';
       return ready ? { kind: 'ready', ...ready } : { kind: 'unreachable' };
     }
     return { kind: 'unreachable' };
@@ -2373,6 +2390,7 @@ export async function waitForInstallerPairing(
 ): Promise<InstallerPollOutcome | null> {
   const startedAt = Date.now();
   const rerun = phase === 'teambrain_join' ? 'Run npx claude-mem teambrain join again'
+    : phase === 'sync_connect' ? 'Run the same connection command again for a new code'
     : phase === 'enrollment' && pairing.cloudSyncOffer ? 'Reopen Cloud Sync setup in your installer tab for a fresh code'
       : 'Run the installer again';
   // The login phase must never name CMEM Pro. Logging in is required of every
@@ -2387,6 +2405,7 @@ export async function waitForInstallerPairing(
       : 'Waiting for OAuth login in the browser…',
     awaiting_checkout: phase === 'login'
       ? 'Waiting for the browser to finish signing you in…'
+      : phase === 'sync_connect' ? 'Waiting for device approval in the browser…'
       : phase === 'teambrain_join'
         ? 'Waiting for the browser to finish joining the team…'
         : pairing.cloudSyncOffer ? 'Waiting for Cloud Sync setup in the browser…' : 'Waiting for CMEM Pro setup in the browser…',
@@ -2431,7 +2450,7 @@ export async function waitForInstallerPairing(
     const deadline = pairing.expiresAt ?? (startedAt + OAUTH_POLL_BUDGET_MS);
     while (Date.now() < deadline) {
       if (cancelled) return ended('cancelled');
-      const result = await pollInstallerPairingOnce(pairing);
+      const result = await pollInstallerPairingOnce(pairing, phase);
       if (cancelled) return ended('cancelled');
       if (result.kind !== 'unreachable') pairing.answered = true;
 
@@ -2468,9 +2487,8 @@ export async function waitForInstallerPairing(
     }
 
     if (superseded && await superseded()) return null;
-    // The telemetry `phase` enum is the installer's (login / enrollment);
-    // a TeamBrain join is not reported.
-    if (phase !== 'teambrain_join') {
+    // Device approvals outside installation do not count as installer events.
+    if (phase === 'login' || phase === 'enrollment') {
       await captureCliEvent('installer_oauth_timeout', {
         version,
         phase,
