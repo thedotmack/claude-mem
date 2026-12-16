@@ -1,6 +1,6 @@
-import { realpath } from 'node:fs/promises';
+import { lstat, readlink, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, parse, resolve, sep } from 'node:path';
+import { basename, dirname, join, parse, resolve, sep } from 'node:path';
 
 function expandLeadingTilde(filePath: string): string {
   if (filePath === '~') return homedir();
@@ -11,14 +11,53 @@ function expandLeadingTilde(filePath: string): string {
 }
 
 /**
+ * Most symlinks followed while resolving one missing path. It is Linux's
+ * MAXSYMLINKS (macOS stops at 32), so a chain the OS would refuse with ELOOP
+ * is refused here too instead of looping.
+ */
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * The physical path of `filePath` when the leaf (or an ancestor) does not
+ * exist yet: realpath of the deepest existing ancestor, with the missing tail
+ * appended. A symlink in an existing ancestor therefore still resolves
+ * outside its lexical parent, and a dangling symlink (one whose target does
+ * not exist) is followed to where it points: a lexical fallback would call
+ * either "inside" whenever the link itself sits under the workspace root.
+ */
+async function physicalPathOf(filePath: string, hops = 0): Promise<string> {
+  try {
+    return await realpath(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  const parent = dirname(filePath);
+  if (parent === filePath) return filePath;
+  const physicalParent = await physicalPathOf(parent, hops);
+  const leaf = join(physicalParent, basename(filePath));
+  let isLink = false;
+  try {
+    isLink = (await lstat(leaf)).isSymbolicLink();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (!isLink) return leaf;
+  if (hops >= MAX_SYMLINK_HOPS) {
+    throw Object.assign(new Error(`Too many symbolic links resolving ${filePath}`), { code: 'ELOOP' });
+  }
+  return physicalPathOf(resolve(physicalParent, await readlink(leaf)), hops + 1);
+}
+
+/**
  * Resolve a caller-supplied path and refuse anything that escapes the workspace.
  *
  * smart_unfold / smart_outline / smart_search used to `resolve()` the argument
  * with no containment check, so an MCP call could read ~/.ssh/id_rsa (and any
  * other file the OS user can read). path.resolve() is lexical only — it does
  * not follow symlinks — so both sides are realpath'd before the comparison.
- * Missing targets fall back to the lexical path so the caller still gets a
- * natural ENOENT, but only after the lexical path itself is known not to escape.
+ * Missing targets resolve through their deepest existing ancestor (see
+ * physicalPathOf) so the caller still gets a natural ENOENT, without a
+ * symlink in an existing ancestor escaping the check.
  *
  * @see thedotmack/claude-mem#3861
  */
@@ -41,12 +80,7 @@ export async function resolveWithinWorkspace(
     );
   }
   const lexicallyResolved = resolve(root, expandLeadingTilde(filePath));
-  let resolved: string;
-  try {
-    resolved = await realpath(lexicallyResolved);
-  } catch {
-    resolved = lexicallyResolved;
-  }
+  const resolved = await physicalPathOf(lexicallyResolved);
 
   if (resolved !== root && !resolved.startsWith(root + sep)) {
     throw new Error(
