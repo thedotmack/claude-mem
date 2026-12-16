@@ -116,11 +116,11 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     for (const [key, ask] of Object.entries(saved?.asks ?? {})) {
       const project = teamProjectKey(ask.project);
       const app = apps.find(candidate => candidate.key === key);
-      if (!app) apps.unshift({ key, label: ask.label, projects: [project] });
+      if (!app) apps.unshift({ key, label: ask.label, projects: [project], accounts: [], local: false });
       else if (!app.projects.includes(project)) app.projects.push(project);
     }
     for (const [key, { label }] of Object.entries(saved?.apps ?? {})) {
-      if (!apps.some(app => app.key === key)) apps.push({ key, label, projects: [] });
+      if (!apps.some(app => app.key === key)) apps.push({ key, label, projects: [], accounts: [], local: false });
     }
     return apps;
   }

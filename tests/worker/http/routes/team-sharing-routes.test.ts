@@ -19,7 +19,7 @@ beforeAll(async () => {
   app.use(express.json());
   new TeamSharingRoutes(() => settings, () => ({
     projects: ['acme-web/feature', 'acme-web', 'Acme-API', 'personal-site', 'owner/repo'],
-    registered: ['Linear', 'Granola'],
+    registered: [{ name: 'Linear', account: 'me@example.com', local: false }, { name: 'Granola', local: true }],
     used: [{ project: 'acme-web', toolName: 'mcp__linear__get', lastUsedAt: 9 }, { project: 'acme-api', toolName: 'mcp__slack__read', lastUsedAt: 5 }],
     connectorNames: new Map(),
   }), 300).setupRoutes(app);
@@ -54,9 +54,9 @@ describe('reading what a TeamBrain gets from this computer', () => {
       configured: true, chosen: false, team: { id: 'team_1', name: 'Acme' }, projects: [],
       folders: [{ key: 'acme-web', label: 'acme-web' }, { key: 'acme-api', label: 'Acme-API' }, { key: 'personal-site', label: 'personal-site' }, { key: 'owner', label: 'owner/repo' }],
       apps: [
-        { key: 'linear', label: 'Linear', projects: ['acme-web'], choice: null },
-        { key: 'slack', label: 'slack', projects: ['acme-api'], choice: null },
-        { key: 'granola', label: 'Granola', projects: [], choice: null },
+        { key: 'linear', label: 'Linear', projects: ['acme-web'], accounts: ['me@example.com'], local: false, choice: null },
+        { key: 'slack', label: 'slack', projects: ['acme-api'], accounts: [], local: false, choice: null },
+        { key: 'granola', label: 'Granola', projects: [], accounts: [], local: true, choice: null },
       ],
     });
   });
@@ -92,6 +92,7 @@ describe('saving what a TeamBrain gets', () => {
     const response = await save({ teamId: 'team_1', projects: ['acme-web'], apps: { linear: true, slack: false, granola: false } });
     expect(response.status).toBe(200);
     expect(upstream.requestsTo('/api/teambrain/cli/membership')[0].body).toEqual({ team_id: 'team_1', broadcasting: true, projects: ['acme-web'] });
+    expect(JSON.stringify([upstream.requests, readTeamApps()])).not.toContain('me@example.com');
     const saved = readTeamApps()!;
     expect(saved).toMatchObject({ teams: ['team_1'], projects: ['acme-web'] });
     expect(teamAppHold(saved, 'acme-web', { key: 'linear', label: '' })).toBeNull();

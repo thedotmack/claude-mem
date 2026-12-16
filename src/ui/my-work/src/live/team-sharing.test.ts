@@ -6,10 +6,10 @@ const sharing: JoinedSharing = {
   configured: true, chosen: true, team: { id: 'team_1', name: 'Acme' }, projects: ['web'],
   folders: [{ key: 'web', label: 'Web' }, { key: 'api', label: 'api' }],
   apps: [
-    { key: 'linear', label: 'Linear', projects: ['api', 'web'], choice: 'included' },
-    { key: 'slack', label: 'Slack', projects: ['api'], choice: null },
-    { key: 'granola', label: 'Granola', projects: [], choice: null },
-    { key: 'figma', label: 'Figma', projects: [], choice: 'left_out' },
+    { key: 'linear', label: 'Linear', projects: ['api', 'web'], accounts: [], local: false, choice: 'included' },
+    { key: 'slack', label: 'Slack', projects: ['api'], accounts: [], local: false, choice: null },
+    { key: 'granola', label: 'Granola', projects: [], accounts: [], local: false, choice: null },
+    { key: 'figma', label: 'Figma', projects: [], accounts: [], local: false, choice: 'left_out' },
   ],
 }
 const keys = (apps: { key: string }[]) => apps.map((app) => app.key)

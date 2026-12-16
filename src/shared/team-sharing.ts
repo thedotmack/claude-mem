@@ -11,6 +11,10 @@ export interface TeamSharingApp {
   label: string;
   /** Keys of the folders it was used in, most recent first. */
   projects: string[];
+  /** Addresses of the Claude accounts it is connected through. Shown on this computer only; never sent to the team. */
+  accounts: string[];
+  /** Set up in a config file on this computer, with no Claude account. */
+  local: boolean;
   choice: TeamAppChoice | null;
 }
 

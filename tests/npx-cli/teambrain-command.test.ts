@@ -299,7 +299,7 @@ describe('npx claude-mem teambrain join', () => {
 
   it('starts a new member with no connected app included, whatever was used in the shared projects', async () => {
     server.state.sharing = { body: { configured: true, chosen: false, team: MOCK_TEAM, projects: [], folders: [],
-      apps: [{ key: 'slack', label: 'Slack', projects: ['proj-a'], choice: null }] } };
+      apps: [{ key: 'slack', label: 'Slack', projects: ['proj-a'], accounts: [], local: false, choice: null }] } };
     const { exitCode, output } = await runCli(['teambrain', 'join', MOCK_INVITE_TOKEN, '--share', 'proj-a'], OWN_OBSERVER);
     expect(exitCode, output).toBe(0);
     const [save] = server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST');
@@ -504,9 +504,9 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
   const SHARING = {
     configured: true, chosen: true, team: MOCK_TEAM, projects: ['proj-a'], folders: [{ key: 'proj-a', label: 'proj-a' }],
     apps: [
-      { key: 'linear', label: 'Linear', projects: ['proj-a'], choice: 'included' },
-      { key: 'slack', label: 'Slack', projects: ['proj-a', 'proj-b'], choice: 'left_out' },
-      { key: 'notion', label: 'Notion', projects: ['proj-b'], choice: null },
+      { key: 'linear', label: 'Linear', projects: ['proj-a'], accounts: [], local: false, choice: 'included' },
+      { key: 'slack', label: 'Slack', projects: ['proj-a', 'proj-b'], accounts: [], local: false, choice: 'left_out' },
+      { key: 'notion', label: 'Notion', projects: ['proj-b'], accounts: [], local: false, choice: null },
     ],
   };
   const saved = () => server.requestsTo('/api/teambrain/sharing').filter(request => request.method === 'POST').map(request => request.body);

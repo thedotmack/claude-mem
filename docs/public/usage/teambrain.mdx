@@ -43,17 +43,24 @@ this computer. The page has two lists:
 - **Folders:** each project claude-mem has recorded here, plus a switch for all
   folders, including new ones.
 - **Apps connected to your account:** the MCP connections claude-mem finds on
-  this computer, such as Linear, Slack or Granola. Each one shows the chosen
-  folders it was used in, and whether it is included.
+  this computer, such as Linear, Slack or Granola. Each one shows the address of
+  the Claude account it is connected through, the chosen folders it was used in,
+  and whether it is part of the shared folders.
 
-The app list follows the folders you choose. Every app starts as not included.
+The app list follows the folders you choose. Every app shows as not part of the
+shared folders until you turn it on.
+
+The address is your Claude account's, read from Claude's own settings. Your team
+does not receive it. An app you set up in a config file has no Claude account, so
+it says so instead. claude-mem cannot see which login you used inside the app
+itself, such as which Slack workspace.
 
 In a folder you share, claude-mem does not save what a left-out app returns,
 not even to your own memory. Your other folders keep saving it. When you use a
 new app in a shared folder, claude-mem shows a line with a link to this page.
 It saves nothing from that app there until you choose.
 
-Some limits to know about:
+Limits:
 
 - A choice applies from the moment you save. It does not change or remove
   memories saved earlier.

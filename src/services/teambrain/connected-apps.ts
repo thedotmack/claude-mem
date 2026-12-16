@@ -3,11 +3,11 @@
  * each was used in, for the page that asks which belong with a TeamBrain.
  *
  * The config files read here also hold commands, URLs, headers and tokens.
- * Only server names are ever taken from them.
+ * Only server names and the Claude account's address are ever taken from them.
  */
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { tomlConfigPaths } from '../../shared/codex-toml.js';
 import { mcpAppFromServer, mcpAppFromTool, type McpApp } from '../../shared/mcp-app.js';
@@ -18,6 +18,17 @@ import { listMcpToolUses, type McpToolUse } from '../sqlite/tool-uses.js';
 export interface ConnectedApp extends McpApp {
   /** Project keys (teamProjectKey) the app was used in, most recent first. */
   projects: string[];
+  /** Addresses of the Claude accounts it is connected through. */
+  accounts: string[];
+  /** Set up in a config file on this computer, with no Claude account. */
+  local: boolean;
+}
+
+export interface RegisteredServer {
+  name: string;
+  /** Address of the Claude account it is connected through, when that account is signed in on this computer. */
+  account?: string;
+  local: boolean;
 }
 
 export interface AppSources {
@@ -49,43 +60,57 @@ function modifiedAt(file: string): number {
   try { return statSync(file).mtimeMs; } catch { return 0; }
 }
 
-/** Connector ids to names. The desktop app names a connector's tools by id, so without this they have no name. */
-export function desktopConnectorNames({ home, env, platform }: AppSources = THIS_COMPUTER()): Map<string, string> {
+interface DesktopConnector { uuid: string; name: string; accountId: string }
+
+/** The desktop app's connectors, newest record first. It keeps its session files under `<account id>/<workspace id>/`. */
+function desktopConnectors({ home, env, platform }: AppSources): DesktopConnector[] {
   const appData = platform === 'darwin' ? join(home, 'Library', 'Application Support')
     : platform === 'win32' ? env.APPDATA || join(home, 'AppData', 'Roaming')
       : env.XDG_CONFIG_HOME || join(home, '.config');
-  const newest = listDir(join(appData, 'Claude', 'claude-code-sessions')).flatMap(listDir).flatMap(listDir)
-    .filter(file => file.endsWith('.json'))
-    .map(file => ({ file, at: modifiedAt(file) }))
+  const newest = listDir(join(appData, 'Claude', 'claude-code-sessions')).flatMap(account =>
+    listDir(account).flatMap(listDir).map(file => ({ file, accountId: basename(account) })))
+    .filter(({ file }) => file.endsWith('.json'))
+    .map(session => ({ ...session, at: modifiedAt(session.file) }))
     .sort((a, b) => b.at - a.at)
     .slice(0, DESKTOP_SESSION_FILES);
-  const names = new Map<string, string>();
-  for (const { file } of newest) {
+  return newest.flatMap(({ file, accountId }) => {
     const connectors = readJson(file).remoteMcpServersConfig;
-    for (const entry of Array.isArray(connectors) ? connectors : []) {
+    return (Array.isArray(connectors) ? connectors : []).flatMap(entry => {
       const { uuid, name } = object(entry);
-      if (typeof uuid !== 'string' || typeof name !== 'string') continue;
-      if (!names.has(uuid.toLowerCase())) names.set(uuid.toLowerCase(), name);
-    }
-  }
+      return typeof uuid === 'string' && typeof name === 'string' ? [{ uuid: uuid.toLowerCase(), name, accountId }] : [];
+    });
+  });
+}
+
+/** Connector ids to names. The desktop app names a connector's tools by id, so without this they have no name. */
+export function desktopConnectorNames(sources: AppSources = THIS_COMPUTER()): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const { uuid, name } of desktopConnectors(sources)) if (!names.has(uuid)) names.set(uuid, name);
   return names;
 }
 
-/** Every server name registered with Claude, Codex, Cursor or the Claude desktop app. */
-export function registeredServers(sources: AppSources = THIS_COMPUTER(), connectorNames = desktopConnectorNames(sources)): Set<string> {
+/** Every app registered with Claude, Codex, Cursor or the Claude desktop app, and the account each came through. */
+export function registeredServers(sources: AppSources = THIS_COMPUTER()): RegisteredServer[] {
   const { home, env } = sources;
-  const servers = new Set(connectorNames.values());
-  const add = (value: unknown) => { for (const name of Object.keys(object(value))) servers.add(name); };
+  const servers: RegisteredServer[] = [];
+  const addLocal = (value: unknown) => { for (const name of Object.keys(object(value))) servers.push({ name, local: true }); };
+  const addresses = new Map<string, string>();
   for (const dir of new Set([home, env.CLAUDE_CONFIG_DIR || home])) {
     const claude = readJson(join(dir, '.claude.json'));
-    add(claude.mcpServers);
-    for (const project of Object.values(object(claude.projects))) add(object(project).mcpServers);
+    const { accountUuid, emailAddress } = object(claude.oauthAccount);
+    const account = typeof emailAddress === 'string' && emailAddress ? emailAddress : undefined;
+    if (account && typeof accountUuid === 'string') addresses.set(accountUuid, account);
+    addLocal(claude.mcpServers);
+    for (const project of Object.values(object(claude.projects))) addLocal(object(project).mcpServers);
     const connectors = claude.claudeAiMcpEverConnected;
-    for (const name of Array.isArray(connectors) ? connectors : []) if (typeof name === 'string') servers.add(name);
+    for (const name of Array.isArray(connectors) ? connectors : []) {
+      if (typeof name === 'string') servers.push({ name, account, local: false });
+    }
   }
-  add(readJson(join(home, '.cursor', 'mcp.json')).mcpServers);
+  for (const { uuid, accountId } of desktopConnectors(sources)) servers.push({ name: uuid, account: addresses.get(accountId), local: false });
+  addLocal(readJson(join(home, '.cursor', 'mcp.json')).mcpServers);
   for (const { path } of tomlConfigPaths(readText(join(env.CODEX_HOME || join(home, '.codex'), 'config.toml')), 2)) {
-    if (path[0] === 'mcp_servers' && path[1]) servers.add(path[1]);
+    if (path[0] === 'mcp_servers' && path[1]) servers.push({ name: path[1], local: true });
   }
   return servers;
 }
@@ -93,7 +118,7 @@ export function registeredServers(sources: AppSources = THIS_COMPUTER(), connect
 /** What this computer knows about its folders and connected apps. */
 export interface LocalTeamWork {
   projects: string[];
-  registered: Iterable<string>;
+  registered: readonly RegisteredServer[];
   used: McpToolUse[];
   connectorNames: ReadonlyMap<string, string>;
 }
@@ -102,7 +127,7 @@ export function readLocalTeamWork(store: SessionStore): LocalTeamWork {
   const connectorNames = desktopConnectorNames();
   return {
     projects: store.getProjectCatalog().projects,
-    registered: registeredServers(THIS_COMPUTER(), connectorNames),
+    registered: registeredServers(),
     used: listMcpToolUses(store.db),
     connectorNames,
   };
@@ -110,19 +135,24 @@ export function readLocalTeamWork(store: SessionStore): LocalTeamWork {
 
 /** One row per app: the ones used most recently first, then registered apps that were never used, by name. */
 export function connectedApps(
-  registered: Iterable<string>,
+  registered: readonly RegisteredServer[],
   used: readonly McpToolUse[],
   connectorNames: ReadonlyMap<string, string>,
 ): ConnectedApp[] {
   const apps = new Map<string, ConnectedApp>();
   const row = (app: McpApp | null) => {
     if (!app) return null;
-    const found = apps.get(app.key) ?? { ...app, projects: [] };
+    const found = apps.get(app.key) ?? { ...app, projects: [], accounts: [], local: false };
     apps.set(app.key, found);
     return found;
   };
   // Registered names come first, so an app is worded the way the person registered it.
-  for (const name of registered) row(mcpAppFromServer(name, connectorNames));
+  for (const { name, account, local } of registered) {
+    const app = row(mcpAppFromServer(name, connectorNames));
+    if (!app) continue;
+    if (account && !app.accounts.includes(account)) app.accounts.push(account);
+    if (local) app.local = true;
+  }
   const lastUsed = new Map<string, number>();
   for (const use of [...used].sort((a, b) => b.lastUsedAt - a.lastUsedAt)) {
     const project = teamProjectKey(use.project);

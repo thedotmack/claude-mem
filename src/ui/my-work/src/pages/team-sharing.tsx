@@ -110,13 +110,21 @@ function SwitchRow({ title, meta, state, checked, onChange }: {
   title: string; meta?: string; state?: ReactNode; checked: boolean; onChange: (checked: boolean) => void
 }) {
   const titleId = useId()
+  const stateId = useId()
   return (
     <Label className="flex min-h-14 items-center gap-4 border-b border-border py-3 font-normal last:border-b-0">
-      <RowWords title={title} meta={meta} titleId={titleId} />
-      {state}
-      <Switch aria-labelledby={titleId} checked={checked} onCheckedChange={onChange} />
+      <span className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <RowWords title={title} meta={meta} titleId={titleId} />
+        {state && <span id={stateId} className="flex flex-wrap gap-2">{state}</span>}
+      </span>
+      <Switch aria-labelledby={titleId} aria-describedby={state ? stateId : undefined} checked={checked} onCheckedChange={onChange} />
     </Label>
   )
+}
+
+/** Whether the team gets this row, in words and not by the switch alone. */
+function SharedState({ shared, words: [yes, no] }: { shared: boolean; words: [yes: string, no: string] }) {
+  return <Badge variant={shared ? 'default' : 'outline'}>{shared ? yes : no}</Badge>
 }
 
 function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: SharingDraft; onChange: (next: Partial<SharingDraft>) => void }) {
@@ -138,7 +146,8 @@ function Folders({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: 
     <Panel title={t('Folders')}>
       <SwitchRow title={t('All folders, including new ones')} checked={draft.allFolders} onChange={(allFolders) => onChange({ allFolders })} />
       {!draft.allFolders && shown.map(({ key, label }) => (
-        <SwitchRow key={key} title={label} checked={draft.folders.has(key)} onChange={(chosen) => choose(key, chosen)} />
+        <SwitchRow key={key} title={label} checked={draft.folders.has(key)} onChange={(chosen) => choose(key, chosen)}
+          state={<SharedState shared={draft.folders.has(key)} words={[t('Shared folder'), t('Not a shared folder')]} />} />
       ))}
       {!draft.allFolders && shown.length < ordered.length && (
         <Button variant="link" size="sm" className="mt-2 px-0" onClick={() => setShowAll(true)}>
@@ -161,13 +170,16 @@ function Apps({ sharing, draft, onChange }: { sharing: JoinedSharing; draft: Sha
     const listed = more > 0 ? [...folders.slice(0, FOLDER_NAMES_SHOWN), `+${more}`] : folders
     return interpolate(t('Used in {folders}'), { folders: new Intl.ListFormat(locale, { type: 'unit' }).format(listed) })
   }
+  const connectedThrough = (app: TeamSharingApp) =>
+    app.accounts.length > 0 ? interpolate(t('Connected through {account}'), { account: new Intl.ListFormat(locale, { type: 'unit' }).format(app.accounts) })
+      : app.local ? t('Set up on this computer') : t('Account address not known')
   const row = (app: TeamSharingApp) => {
     const included = draft.apps.get(app.key) ?? false
     return (
-      <SwitchRow key={app.key} title={app.label} meta={usedIn(app)} checked={included} onChange={(checked) => onChange(app.key, checked)}
+      <SwitchRow key={app.key} title={app.label} meta={`${connectedThrough(app)} · ${usedIn(app)}`} checked={included} onChange={(checked) => onChange(app.key, checked)}
         state={<>
+          <SharedState shared={included} words={[t('Part of shared folders'), t('Not part of shared folders')]} />
           {sharing.chosen && app.choice === null && chosenFoldersOf(app, draft).length > 0 && !draft.apps.has(app.key) && <Badge variant="secondary">{t('New')}</Badge>}
-          <span className="shrink-0 text-sm text-muted-foreground">{included ? t('Included') : t('Not included')}</span>
         </>} />
     )
   }
