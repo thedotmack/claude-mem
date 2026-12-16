@@ -483,6 +483,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_generation_key_scope
 CREATE TABLE IF NOT EXISTS user_drive_connections (
   user_id TEXT PRIMARY KEY,
   team_id TEXT REFERENCES teams(id) ON DELETE SET NULL,
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
   google_email TEXT,
   encrypted_refresh_token TEXT NOT NULL,
   drive_folder_id TEXT,
@@ -492,10 +493,13 @@ CREATE TABLE IF NOT EXISTS user_drive_connections (
   last_backup_at TIMESTAMPTZ,
   last_error TEXT,
   sync_cursor_epoch BIGINT NOT NULL DEFAULT 0,
+  sync_cursor_id TEXT NOT NULL DEFAULT '',
   device_cursors JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE user_drive_connections ADD COLUMN IF NOT EXISTS project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+ALTER TABLE user_drive_connections ADD COLUMN IF NOT EXISTS sync_cursor_id TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observation_jobs_source_scope
   ON observation_generation_jobs(team_id, project_id, source_type, source_id, job_type);
 CREATE INDEX IF NOT EXISTS idx_projects_team ON projects(team_id, id);

@@ -27,6 +27,7 @@ import {
   startLoopbackOAuthCallbackServer,
 } from '../../../gdrive/oauth.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
+import { isCloudSyncConfigured } from '../../../sync/CloudSync.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 
@@ -222,7 +223,8 @@ export class GoogleDriveRoutes extends BaseRouteHandler {
         fetchImpl: this.fetchImpl,
       });
       const folderId = await client.ensureFolder(GDRIVE_ROOT_FOLDER_NAME);
-      const currentMode = parseGDriveMode(this.loadSettings().CLAUDE_MEM_GDRIVE_MODE);
+      const currentSettings = this.loadSettings();
+      const currentMode = parseGDriveMode(currentSettings.CLAUDE_MEM_GDRIVE_MODE);
       const saved = updateSettingsDocument(this.settingsPath, {
         CLAUDE_MEM_GDRIVE_ENABLED: 'true',
         CLAUDE_MEM_GDRIVE_MODE: currentMode === 'off' ? 'both' : currentMode,
@@ -233,6 +235,7 @@ export class GoogleDriveRoutes extends BaseRouteHandler {
       if (saved.status === 'refused') {
         throw new Error('Could not persist Google Drive credentials to settings.json');
       }
+      this.dbManager.resetGoogleDriveSyncDestination(email ?? '', folderId, !isCloudSyncConfigured(currentSettings));
       this.dbManager.reloadGoogleDrive(true);
       logger.info('GDRIVE', 'Google Drive connected for user', { email: email ?? 'unknown', folderId });
     }).catch((error: unknown) => {
@@ -296,6 +299,11 @@ export class GoogleDriveRoutes extends BaseRouteHandler {
   private handleBackupRun = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     if (isForeignLoopbackBrowserWrite(req)) {
       res.status(403).json({ error: 'Google Drive backup from a foreign localhost origin is not allowed' });
+      return;
+    }
+    const mode = parseGDriveMode(this.loadSettings().CLAUDE_MEM_GDRIVE_MODE);
+    if (mode === 'off' || mode === 'sync') {
+      res.status(409).json({ error: `Google Drive backups are disabled in mode "${mode}".` });
       return;
     }
     const backupSvc = this.dbManager.getGoogleDriveBackup() ?? this.createOnDemandClientAndBackup()?.backup ?? null;

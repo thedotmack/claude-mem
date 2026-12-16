@@ -535,19 +535,25 @@ function replicaReadError(outcome: { kind: 'retry' | 'pause' | 'final'; code: Me
   return new MediaError(outcome.code === 'checksum_mismatch' ? 'checksum_mismatch' : 'storage_unavailable');
 }
 
+export type MediaReplicaReader = Pick<MediaCloudClient, 'describe' | 'readVariant'>;
+
 /**
  * Lazy second-device resolution: on the first viewer read of a replica
  * placeholder, fetch the authorized descriptor and both variants from the
- * owner's cloud media plane, verify byte length and SHA-256 against the
- * descriptor, then publish them locally. Single-flight per attachment ID.
+ * owner's cloud media plane or personal Google Drive, verify byte length and
+ * SHA-256 against the descriptor, then publish them locally. Single-flight per attachment ID.
  */
 export class MediaCloudReplicaResolver {
   private readonly inFlight = new Map<string, Promise<void>>();
 
   constructor(
     private readonly store: Pick<MediaStore, 'isUnresolvedReplica' | 'publishReplica'>,
-    private readonly client: MediaCloudClient | null,
+    private client: MediaReplicaReader | null,
   ) {}
+
+  setClient(client: MediaReplicaReader | null): void {
+    this.client = client;
+  }
 
   resolve(attachmentId: string): Promise<void> {
     if (!this.store.isUnresolvedReplica(attachmentId)) return Promise.resolve();

@@ -4,7 +4,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
 import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/VectorIndexer.js';
-import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
+import { CloudSync, isCloudSyncConfigured, TABLE_BY_KIND } from '../sync/CloudSync.js';
 import { BackupManager, type BackupSettingKeys } from '../backup/BackupManager.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
@@ -44,6 +44,7 @@ export class DatabaseManager {
   private mediaStore: MediaStore | null = null;
   private mediaCleanupTimer: ReturnType<typeof setInterval> | null = null;
   private mediaCloudSync: MediaCloudSync | null = null;
+  private mediaCloudClient: MediaCloudClient | null = null;
   private mediaReplicaResolver: MediaCloudReplicaResolver | null = null;
   private googleDriveClient: GoogleDriveClient | null = null;
   private googleDriveSync: GoogleDriveSyncService | null = null;
@@ -115,6 +116,7 @@ export class DatabaseManager {
     const mediaCloudClient = cloudSyncConfigured
       ? new MediaCloudClient({ baseUrl: cmemProOrigin(), token: settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN })
       : null;
+    this.mediaCloudClient = mediaCloudClient;
     this.mediaReplicaResolver = new MediaCloudReplicaResolver(this.mediaStore, mediaCloudClient);
     if (mediaCloudClient) {
       this.mediaCloudSync = new MediaCloudSync(this.db, this.mediaStore, mediaCloudClient, {
@@ -178,11 +180,19 @@ export class DatabaseManager {
     this.googleDriveClient = null;
 
     if (!this.db) return;
+    const cloudSyncActive = isCloudSyncConfigured(settings);
     const oauthClient = resolveGDriveOAuthClientConfig(settings);
     const refreshToken = (settings.CLAUDE_MEM_GDRIVE_REFRESH_TOKEN ?? '').trim();
-    const wantSync = !isCloudSyncConfigured(settings) && isGoogleDriveSyncEnabled(settings);
-    const wantBackup = isGoogleDriveBackupEnabled(settings);
-    if ((!wantSync && !wantBackup) || !oauthClient.clientId || !refreshToken) return;
+    const hasCreds = Boolean(oauthClient.clientId && refreshToken);
+    const wantSync = !cloudSyncActive && hasCreds && isGoogleDriveSyncEnabled(settings);
+    const wantBackup = hasCreds && isGoogleDriveBackupEnabled(settings);
+
+    // Keep SessionStore outbox capture synchronized dynamically so connecting
+    // or disconnecting Google Drive takes effect without a worker restart.
+    this.sessionStore?.setSyncOpsEnabled(cloudSyncActive || wantSync);
+    this.mediaReplicaResolver?.setClient(this.mediaCloudClient);
+
+    if (!wantSync && !wantBackup) return;
 
     this.googleDriveClient = new GoogleDriveClient({
       clientId: oauthClient.clientId,
@@ -208,6 +218,7 @@ export class DatabaseManager {
         onSearchDocumentsChanged: () => this.meaningSearch?.indexer.noteDocumentsChanged(),
         onFolderResolved: persistFolderId,
       });
+      this.mediaReplicaResolver?.setClient(this.mediaCloudClient ?? this.googleDriveSync.createMediaReplicaReader());
     }
     if (wantBackup) {
       const hours = Number.parseFloat(settings.CLAUDE_MEM_BACKUP_INTERVAL_HOURS || '24');
@@ -229,6 +240,46 @@ export class DatabaseManager {
       this.googleDriveSync?.start();
       this.googleDriveBackup?.start();
     }
+  }
+
+  /**
+   * When switching to a different Google account or Drive root folder, clear
+   * prior Drive cursors/media markers and (unless CMEM Cloud Sync owns
+   * synced_at) reset local synced_at stamps so existing records upload to the
+   * new Drive destination.
+   */
+  resetGoogleDriveSyncDestination(email: string, folderId: string, resetSyncedAt: boolean): boolean {
+    if (!this.db) return false;
+    const nextEmail = email.trim().toLowerCase();
+    const nextFolder = folderId.trim();
+    const readState = (k: string): string => {
+      const row = this.db!.prepare('SELECT v FROM sync_state WHERE k = ?').get(k) as { v: string } | undefined;
+      return (row?.v ?? '').trim();
+    };
+    const prevEmail = readState('gdrive_last_account_email').toLowerCase();
+    const prevFolder = readState('gdrive_last_folder_id');
+    const changed = (prevEmail !== '' && nextEmail !== '' && prevEmail !== nextEmail)
+      || (prevFolder !== '' && nextFolder !== '' && prevFolder !== nextFolder);
+
+    this.db.transaction(() => {
+      if (changed) {
+        this.db!.prepare(
+          `DELETE FROM sync_state WHERE k LIKE 'gdrive_cursor:%' OR k LIKE 'gdrive_media:%' OR k = 'gdrive_push_batch_seq'`,
+        ).run();
+        if (resetSyncedAt) {
+          for (const table of new Set(Object.values(TABLE_BY_KIND))) {
+            this.db!.prepare(`UPDATE ${table} SET synced_at = NULL WHERE origin_device_id IS NULL`).run();
+          }
+        }
+      }
+      const upsert = this.db!.prepare(
+        `INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+      );
+      upsert.run('gdrive_last_account_email', nextEmail);
+      upsert.run('gdrive_last_folder_id', nextFolder);
+    }).immediate();
+
+    return changed;
   }
 
   async close(): Promise<void> {

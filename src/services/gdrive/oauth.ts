@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
-import { GDRIVE_OAUTH_SCOPES } from '../../shared/gdrive.js';
+import { GDRIVE_MODES, GDRIVE_OAUTH_SCOPES, type GDriveMode } from '../../shared/gdrive.js';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -331,9 +331,11 @@ export function decryptDriveToken(payload: string, secret: string): string {
 export interface ServerOAuthStatePayload {
   userId: string;
   teamId: string | null;
+  projectId?: string | null;
   nonce: string;
   exp: number;
   codeVerifier?: string;
+  mode?: GDriveMode;
 }
 
 export function signServerOAuthState(payload: ServerOAuthStatePayload, secret: string): string {
@@ -372,12 +374,17 @@ export function verifyServerOAuthState(
     ) {
       return null;
     }
+    const validMode = typeof parsed.mode === 'string' && (GDRIVE_MODES as readonly string[]).includes(parsed.mode)
+      ? (parsed.mode as GDriveMode)
+      : undefined;
     return {
       userId: parsed.userId,
       teamId: typeof parsed.teamId === 'string' ? parsed.teamId : null,
+      ...(typeof parsed.projectId === 'string' ? { projectId: parsed.projectId } : {}),
       nonce: parsed.nonce,
       exp: parsed.exp,
       ...(typeof parsed.codeVerifier === 'string' ? { codeVerifier: parsed.codeVerifier } : {}),
+      ...(validMode ? { mode: validMode } : {}),
     };
   } catch {
     return null;

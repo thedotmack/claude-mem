@@ -127,8 +127,15 @@ async function authenticatePostgresRequest(
     return;
   }
 
+  const actorLower = verified.actorId.trim().toLowerCase();
+  const isSharedSystemActor = !actorLower
+    || actorLower.startsWith('system:')
+    || actorLower === 'system'
+    || actorLower === 'api'
+    || actorLower === 'bootstrap';
+
   const ctx: AuthContext = {
-    userId: verified.actorId,
+    userId: isSharedSystemActor ? null : verified.actorId,
     organizationId: null,
     teamId: verified.teamId,
     projectId: verified.projectId,

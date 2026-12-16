@@ -358,4 +358,83 @@ describe('Google Drive optionality, multi-device sync, backup/restore, and secre
       await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
     }
   });
+
+  it('advances batchSeq past Drive files after snapshot restore and delivers synced media via Drive reader', async () => {
+    const dirA = makeTempDir('cmem-gdrive-seq-a-');
+    const dirB = makeTempDir('cmem-gdrive-seq-b-');
+    const dbA = openConfiguredSqliteDatabase(join(dirA, 'a.db'));
+    const dbB = openConfiguredSqliteDatabase(join(dirB, 'b.db'));
+    const storeA = new SessionStore(dbA, { syncOpsEnabled: false });
+    // Dynamic activation on first connect without worker restart:
+    storeA.setSyncOpsEnabled(true);
+    const storeB = new SessionStore(dbB, { syncOpsEnabled: true });
+
+    const driveFetch = createMockDriveFetch();
+    const clientA = new GoogleDriveClient({ clientId: 'cid', refreshToken: 'rt-abc', fetchImpl: driveFetch });
+    const clientB = new GoogleDriveClient({ clientId: 'cid', refreshToken: 'rt-abc', fetchImpl: driveFetch });
+
+    storeA.createSDKSession('c-1', 'proj-seq', 'hello');
+    storeA.updateMemorySessionId(1, 'm-seq-1');
+    storeA.storeObservation('m-seq-1', 'proj-seq', {
+      type: 'discovery', title: 'Before restore', subtitle: null, facts: [], narrative: 'first',
+      concepts: [], files_read: [], files_modified: [],
+    }, 1, 0);
+
+    const syncA1 = new GoogleDriveSyncService(dbA, clientA, { deviceId: 'device-a' });
+    const syncB = new GoogleDriveSyncService(dbB, clientB, { deviceId: 'device-b' });
+    expect((await syncA1.syncNow()).pushedOps).toBe(1);
+    expect((await syncB.syncNow()).pulledOps).toBe(1);
+
+    // Simulate snapshot restore rolling local gdrive_push_batch_seq back to 0 on device-a:
+    dbA.prepare(`DELETE FROM sync_state WHERE k = 'gdrive_push_batch_seq'`).run();
+    storeA.storeObservation('m-seq-1', 'proj-seq', {
+      type: 'discovery', title: 'After restore', subtitle: null, facts: [], narrative: 'second',
+      concepts: [], files_read: [], files_modified: [],
+    }, 1, 0);
+    const syncA2 = new GoogleDriveSyncService(dbA, clientA, { deviceId: 'device-a' });
+    await syncA2.syncNow();
+    expect((await syncB.syncNow()).pulledOps).toBe(1);
+
+    // Media upload + Drive MediaReplicaReader resolution:
+    const { MediaStore } = await import('../../../src/services/media/store.js');
+    const { MediaCloudReplicaResolver } = await import('../../../src/services/media/cloud.js');
+    const { createHash } = await import('node:crypto');
+    const mediaA = new MediaStore(dbA, dirA);
+    const mediaB = new MediaStore(dbB, dirB);
+    const fakeId = '11111111-1111-4111-8111-111111111111';
+    const vBytes = Buffer.from('fake-viewer-webp');
+    const lBytes = Buffer.from('fake-llm-webp');
+    const metaFor = (b: Buffer) => ({
+      sha256: createHash('sha256').update(b).digest('hex'),
+      width: 100, height: 100, byteLength: b.byteLength, mimeType: 'image/webp' as const,
+    });
+    const fs = await import('node:fs');
+    fs.mkdirSync(join(dirA, 'media-v1', fakeId), { recursive: true });
+    fs.writeFileSync(join(dirA, 'media-v1', fakeId, 'viewer.webp'), vBytes);
+    fs.writeFileSync(join(dirA, 'media-v1', fakeId, 'llm.webp'), lBytes);
+    dbA.prepare(`
+      INSERT INTO media_attachments (id, replay_key, provenance, recipe, state, origin, encoder_version, variants, created_at)
+      VALUES (?, 'rk-1', '{}', 'screenshot-v1', 'ready', 'native', 'sharp-0.34.0/vips-8.16.0', ?, ?)
+    `).run(fakeId, JSON.stringify({ viewer: metaFor(vBytes), llm: metaFor(lBytes) }), Date.now());
+
+    const syncAMedia = new GoogleDriveSyncService(dbA, clientA, {
+      deviceId: 'device-a',
+      mediaStore: mediaA,
+      mediaUploadsEnabled: () => true,
+    });
+    expect((await syncAMedia.syncNow()).uploadedMedia).toBe(1);
+
+    dbB.prepare(`
+      INSERT INTO media_attachments (id, replay_key, provenance, recipe, state, origin, created_at)
+      VALUES (?, 'rk-1', '{}', 'screenshot-v1', 'failed', 'replica', ?)
+    `).run(fakeId, Date.now());
+    const resolverB = new MediaCloudReplicaResolver(mediaB, syncB.createMediaReplicaReader());
+    await resolverB.resolve(fakeId);
+    expect(mediaB.getMetadata(fakeId).state).toBe('ready');
+
+    storeA.finalizeCachedStatements();
+    storeB.finalizeCachedStatements();
+    dbA.close();
+    dbB.close();
+  });
 });

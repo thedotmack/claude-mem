@@ -602,13 +602,18 @@ export async function runServerApiKeyCli(argv: string[]): Promise<void> {
       }
       const rawKey = `cmem_${randomBytes(24).toString('hex')}`;
       const keyHash = hashApiKey(rawKey);
+      const explicitUser = typeof options.user === 'string' && options.user.trim()
+        ? options.user.trim()
+        : typeof options.actor === 'string' && options.actor.trim()
+          ? options.actor.trim()
+          : '';
       const created = await repo.createApiKey({
         keyHash,
         keyPrefix: apiKeyPrefix(rawKey),
         teamId,
         projectId,
         scopes,
-        actorId: 'system:server-cli',
+        actorId: explicitUser || 'system:server-cli',
       });
       console.log(JSON.stringify({
         id: created.id,
@@ -829,6 +834,8 @@ interface CliFlagValues {
   scopes?: string;
   team?: string;
   project?: string;
+  user?: string;
+  actor?: string;
   name?: string;
   limit?: string;
   offset?: string;
@@ -844,6 +851,8 @@ function parseFlagArgs(argv: string[]): CliFlagValues {
       scopes: { type: 'string' },
       team: { type: 'string' },
       project: { type: 'string' },
+      user: { type: 'string' },
+      actor: { type: 'string' },
       name: { type: 'string' },
       limit: { type: 'string' },
       offset: { type: 'string' },

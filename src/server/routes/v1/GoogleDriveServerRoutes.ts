@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { Application, Request, Response } from 'express';
 import { z } from 'zod';
@@ -9,6 +9,7 @@ import {
   GDRIVE_ROOT_FOLDER_NAME,
   resolveGDriveOAuthClientConfig,
   type GDriveMode,
+  type GoogleDriveStatusSnapshot,
 } from '../../../shared/gdrive.js';
 import type { RouteHandler } from '../../../services/server/Server.js';
 import { GoogleDriveClient } from '../../../services/gdrive/client.js';
@@ -31,10 +32,13 @@ import {
 } from '../../../services/sync/CanonicalContent.js';
 import type { PostgresPool } from '../../../storage/postgres/pool.js';
 import {
+  applyRemoteMutationInPostgres,
+  deleteRemoteObservationInPostgres,
   importServerDriveSnapshot,
   PostgresUserDriveRepository,
   upsertRemoteObservationIntoPostgres,
   type ServerDriveSnapshot,
+  type UserDriveConnection,
 } from '../../../storage/postgres/gdrive.js';
 import { logger } from '../../../utils/logger.js';
 import { isValidAdvertisedHost } from '../../middleware/request-auth-helpers.js';
@@ -42,6 +46,7 @@ import { requirePostgresServerAuth } from '../../middleware/postgres-auth.js';
 
 const SERVER_BACKUP_PREFIX = 'claude-mem-server-';
 const OPS_FILE_PREFIX = 'ops-';
+const SERVER_PUSH_SEQ_KEY = '__server_push_seq';
 
 export interface GoogleDriveServerRoutesOptions {
   pool: PostgresPool;
@@ -87,25 +92,50 @@ function defaultCallbackUrl(req: Pick<Request, 'protocol' | 'get'>): string | nu
   return `${req.protocol}://${host}/api/gdrive/oauth/callback`;
 }
 
-function authenticatedUserId(req: Request): string | null {
+/**
+ * Resolve an isolated per-caller principal ID for Google Drive storage.
+ * Uses authenticated `userId` when the key represents a specific user; when
+ * using an API key whose actor is a shared system principal (e.g. CLI key
+ * `system:server-cli`), isolates by `api-key:<apiKeyId>` so distinct keys never
+ * share one Drive connection.
+ */
+function authenticatedDrivePrincipal(req: Request): string | null {
   const ctx = req.authContext;
   if (!ctx) return null;
   if (ctx.userId) return ctx.userId;
+  if (ctx.apiKeyId) return `api-key:${ctx.apiKeyId}`;
   if (ctx.mode === 'local-dev') return 'local-dev';
   return null;
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Deterministically map a Postgres UUID/text observation ID to a positive
+ * 60-bit decimal string accepted by SQLite / CanonicalContent's canonical ID rules.
+ */
+function stableDecimalIdFromServerId(serverId: string): string {
+  const hex = createHash('sha256').update(serverId, 'utf8').digest('hex').slice(0, 15);
+  return (BigInt(`0x${hex}`) + 1n).toString(10);
 }
 
 /**
  * Multi-user Google Drive endpoints for server mode.
  *
  * Every user (`abc`, `bcf`, etc.) optionally links their own Google Drive under
- * their authenticated identity (`user_drive_connections.user_id`). Unconfigured
- * users incur zero background activity or Drive storage allocation.
+ * their authenticated identity (`user_drive_connections.user_id`) and team/project
+ * scope. Unconfigured users incur zero background activity or Drive quota use.
  */
 export class GoogleDriveServerRoutes implements RouteHandler {
   private readonly repo: PostgresUserDriveRepository;
   private readonly fetchImpl: typeof fetch;
-  private readonly fallbackEphemeralSecret = randomBytes(32).toString('hex');
 
   constructor(private readonly options: GoogleDriveServerRoutesOptions) {
     this.repo = new PostgresUserDriveRepository(options.pool);
@@ -123,15 +153,39 @@ export class GoogleDriveServerRoutes implements RouteHandler {
     return { clientId: resolved.clientId, clientSecret: resolved.clientSecret };
   }
 
-  private getSecret(): string {
+  private getConfiguredSecret(): string | null {
     const configured = resolveEncryptionSecret(this.options.encryptionSecret);
-    if (configured) return configured;
-    return this.fallbackEphemeralSecret;
+    return configured || null;
   }
 
-  private clientForUser(refreshToken: string, userId: string): GoogleDriveClient {
+  private requireSecret(res: Response): string | null {
+    const secret = this.getConfiguredSecret();
+    if (!secret) {
+      res.status(503).json({
+        error: 'GoogleDriveEncryptionNotConfigured',
+        message: 'Server Google Drive token encryption key is not configured.',
+      });
+      return null;
+    }
+    return secret;
+  }
+
+  private assertConnectionScope(conn: UserDriveConnection, req: Request, res: Response): boolean {
+    const reqTeamId = req.authContext?.teamId ?? null;
+    const reqProjectId = req.authContext?.projectId ?? null;
+    if (conn.teamId && conn.teamId !== reqTeamId) {
+      res.status(403).json({ error: 'Forbidden', message: 'Google Drive connection belongs to a different team.' });
+      return false;
+    }
+    if (conn.projectId && conn.projectId !== reqProjectId) {
+      res.status(403).json({ error: 'Forbidden', message: 'Google Drive connection belongs to a different project scope.' });
+      return false;
+    }
+    return true;
+  }
+
+  private clientForUser(refreshToken: string, userId: string, secret: string): GoogleDriveClient {
     const oauth = this.getOAuthClient();
-    const secret = this.getSecret();
     return new GoogleDriveClient({
       clientId: oauth.clientId,
       clientSecret: oauth.clientSecret || undefined,
@@ -140,10 +194,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
       onRefreshTokenRotated: (nextToken) => {
         void this.repo.updateConnection(userId, {
           encryptedRefreshToken: encryptDriveToken(nextToken, secret),
-        }).catch(err => {
-          logger.warn('GDRIVE', 'Failed to persist rotated server Drive token', { userId },
-            err instanceof Error ? err : new Error(String(err)));
-        });
+        }).catch(() => undefined);
       },
     });
   }
@@ -174,46 +225,82 @@ export class GoogleDriveServerRoutes implements RouteHandler {
   }
 
   private handleStatus = async (req: Request, res: Response): Promise<void> => {
-    const userId = authenticatedUserId(req);
+    const userId = authenticatedDrivePrincipal(req);
     if (!userId) {
       res.status(403).json({ error: 'Forbidden', message: 'Authenticated user identity required' });
       return;
     }
     const oauth = this.getOAuthClient();
+    const encryptionConfigured = Boolean(this.getConfiguredSecret());
     const conn = await this.repo.getConnection(userId);
     if (!conn) {
-      res.json({
+      const unconfigured: GoogleDriveStatusSnapshot & { encryptionConfigured: boolean } = {
         configured: false,
         state: 'unconfigured',
         mode: 'off',
         accountEmail: null,
         folderId: null,
         oauthClientConfigured: Boolean(oauth.clientId),
-        lastSyncAt: null,
-        lastBackupAt: null,
+        encryptionConfigured,
+        sync: {
+          enabled: false,
+          deviceId: `server-${userId}`,
+          pending: 0,
+          lastSyncAt: null,
+          lastError: null,
+        },
+        backup: {
+          enabled: false,
+          lastBackupAt: null,
+          remoteSnapshotCount: null,
+          lastError: null,
+        },
         lastError: null,
-      });
+      };
+      res.json(unconfigured);
       return;
     }
-    res.json({
-      configured: true,
+    if (!this.assertConnectionScope(conn, req, res)) return;
+    const active = conn.mode !== 'off';
+    const syncEnabled = active && (conn.mode === 'sync' || conn.mode === 'both');
+    const backupEnabled = active && (conn.mode === 'backup' || conn.mode === 'both');
+    const snapshot: GoogleDriveStatusSnapshot & { encryptionConfigured: boolean } = {
+      configured: active,
       state: conn.state,
       mode: conn.mode,
       accountEmail: conn.googleEmail,
       folderId: conn.driveFolderId,
       oauthClientConfigured: Boolean(oauth.clientId),
-      lastSyncAt: conn.lastSyncAtEpoch,
-      lastBackupAt: conn.lastBackupAtEpoch,
+      encryptionConfigured,
+      sync: {
+        enabled: syncEnabled,
+        deviceId: `server-${userId}`,
+        pending: 0,
+        lastSyncAt: conn.lastSyncAtEpoch,
+        lastError: conn.lastError,
+      },
+      backup: {
+        enabled: backupEnabled,
+        lastBackupAt: conn.lastBackupAtEpoch,
+        remoteSnapshotCount: null,
+        lastError: conn.lastError,
+      },
       lastError: conn.lastError,
-    });
+    };
+    res.json(snapshot);
   };
 
   private handleConnect = async (req: Request, res: Response): Promise<void> => {
-    const userId = authenticatedUserId(req);
+    const userId = authenticatedDrivePrincipal(req);
     if (!userId) {
       res.status(403).json({ error: 'Forbidden', message: 'Authenticated user identity required' });
       return;
     }
+    const existing = await this.repo.getConnection(userId);
+    if (existing && !this.assertConnectionScope(existing, req, res)) return;
+
+    const secret = this.requireSecret(res);
+    if (!secret) return;
     const oauth = this.getOAuthClient();
     if (!oauth.clientId) {
       res.status(503).json({
@@ -236,10 +323,12 @@ export class GoogleDriveServerRoutes implements RouteHandler {
     const state = signServerOAuthState({
       userId,
       teamId: req.authContext?.teamId ?? null,
+      projectId: req.authContext?.projectId ?? null,
       nonce: randomUUID(),
       exp: Date.now() + 10 * 60_000,
       codeVerifier: pkce.codeVerifier,
-    }, this.getSecret());
+      ...(parsed.data.mode ? { mode: parsed.data.mode } : {}),
+    }, secret);
 
     const authUrl = buildGoogleAuthUrl({
       clientId: oauth.clientId,
@@ -253,24 +342,29 @@ export class GoogleDriveServerRoutes implements RouteHandler {
   private handleOAuthCallback = async (req: Request, res: Response): Promise<void> => {
     const oauthError = typeof req.query.error === 'string' ? req.query.error : null;
     if (oauthError) {
-      res.status(400).send(`Google Drive authorization canceled: ${oauthError}`);
+      res.status(400).type('text/plain').send(`Google Drive authorization canceled: ${oauthError}`);
+      return;
+    }
+    const secret = this.getConfiguredSecret();
+    if (!secret) {
+      res.status(503).type('text/plain').send('Server Google Drive token encryption key is not configured.');
       return;
     }
     const code = typeof req.query.code === 'string' ? req.query.code : '';
     const rawState = typeof req.query.state === 'string' ? req.query.state : '';
-    const state = verifyServerOAuthState(rawState, this.getSecret());
+    const state = verifyServerOAuthState(rawState, secret);
     if (!code || !state) {
-      res.status(400).send('Invalid or expired Google Drive OAuth state.');
+      res.status(400).type('text/plain').send('Invalid or expired Google Drive OAuth state.');
       return;
     }
     const oauth = this.getOAuthClient();
     if (!oauth.clientId) {
-      res.status(503).send('Google OAuth Client ID is not configured.');
+      res.status(503).type('text/plain').send('Google OAuth Client ID is not configured.');
       return;
     }
     const redirectUri = defaultCallbackUrl(req);
     if (!redirectUri) {
-      res.status(400).send('Could not resolve OAuth callback URL.');
+      res.status(400).type('text/plain').send('Could not resolve OAuth callback URL.');
       return;
     }
 
@@ -284,44 +378,51 @@ export class GoogleDriveServerRoutes implements RouteHandler {
         fetchImpl: this.fetchImpl,
       });
       if (!tokens.refreshToken) {
-        res.status(400).send('Google did not return a refresh token. Please remove app access and try connecting again.');
+        res.status(400).type('text/plain').send('Google did not return a refresh token. Please remove app access and try connecting again.');
         return;
       }
       const email = await fetchGoogleUserEmail(tokens.accessToken, this.fetchImpl);
-      const client = this.clientForUser(tokens.refreshToken, state.userId);
+      const client = this.clientForUser(tokens.refreshToken, state.userId, secret);
       const folderId = await client.ensureFolder(GDRIVE_ROOT_FOLDER_NAME);
       await this.repo.upsertConnection({
         userId: state.userId,
         teamId: state.teamId,
+        projectId: state.projectId ?? null,
         googleEmail: email,
-        encryptedRefreshToken: encryptDriveToken(tokens.refreshToken, this.getSecret()),
+        encryptedRefreshToken: encryptDriveToken(tokens.refreshToken, secret),
         driveFolderId: folderId,
+        mode: state.mode ?? 'both',
       });
+      const safeEmail = escapeHtml(email ?? 'your Google account');
       res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(
         '<!doctype html><html><body style="font-family:system-ui,sans-serif;max-width:480px;margin:64px auto;">'
-        + `<h2>Google Drive connected</h2><p>Linked ${email ?? 'your Google account'} to your Claude-Mem profile. You can close this window.</p>`
+        + `<h2>Google Drive connected</h2><p>Linked ${safeEmail} to your Claude-Mem profile. You can close this window.</p>`
         + '</body></html>',
       );
     } catch (error) {
       logger.warn('GDRIVE', 'Server Google Drive OAuth callback failed', { userId: state.userId },
         error instanceof Error ? error : new Error(String(error)));
-      res.status(500).send('Failed to link Google Drive account.');
+      res.status(500).type('text/plain').send('Failed to link Google Drive account.');
     }
   };
 
   private handleDisconnect = async (req: Request, res: Response): Promise<void> => {
-    const userId = authenticatedUserId(req);
+    const userId = authenticatedDrivePrincipal(req);
     if (!userId) {
       res.status(403).json({ error: 'Forbidden', message: 'Authenticated user identity required' });
       return;
     }
     const conn = await this.repo.getConnection(userId);
     if (conn) {
-      try {
-        const refreshToken = decryptDriveToken(conn.encryptedRefreshToken, this.getSecret());
-        await revokeGoogleToken(refreshToken, this.fetchImpl);
-      } catch {
-        // Proceed with deleting local connection record even if revoke fails.
+      if (!this.assertConnectionScope(conn, req, res)) return;
+      const secret = this.getConfiguredSecret();
+      if (secret) {
+        try {
+          const refreshToken = decryptDriveToken(conn.encryptedRefreshToken, secret);
+          await revokeGoogleToken(refreshToken, this.fetchImpl);
+        } catch {
+          // Proceed with deleting local connection record even if revoke fails.
+        }
       }
       await this.repo.deleteConnection(userId);
     }
@@ -329,7 +430,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
   };
 
   private handleSetMode = async (req: Request, res: Response): Promise<void> => {
-    const userId = authenticatedUserId(req);
+    const userId = authenticatedDrivePrincipal(req);
     if (!userId) {
       res.status(403).json({ error: 'Forbidden', message: 'Authenticated user identity required' });
       return;
@@ -339,34 +440,41 @@ export class GoogleDriveServerRoutes implements RouteHandler {
       res.status(400).json({ error: 'InvalidRequest', message: 'mode must be one of both, sync, backup, off' });
       return;
     }
-    const updated = await this.repo.updateConnection(userId, { mode: parsed.data.mode });
-    if (!updated) {
+    const existing = await this.repo.getConnection(userId);
+    if (!existing) {
       res.status(404).json({ error: 'NotConnected', message: 'Connect Google Drive first.' });
       return;
     }
-    res.json({ mode: updated.mode });
+    if (!this.assertConnectionScope(existing, req, res)) return;
+    const updated = await this.repo.updateConnection(userId, { mode: parsed.data.mode });
+    res.json({ mode: updated?.mode ?? parsed.data.mode });
   };
 
   private async resolveUserDrive(req: Request, res: Response): Promise<{
     userId: string;
     teamId: string;
-    conn: NonNullable<Awaited<ReturnType<PostgresUserDriveRepository['getConnection']>>>;
+    conn: UserDriveConnection;
     client: GoogleDriveClient;
     rootFolderId: string;
   } | null> {
-    const userId = authenticatedUserId(req);
+    const userId = authenticatedDrivePrincipal(req);
     const teamId = req.authContext?.teamId;
     if (!userId || !teamId) {
       res.status(403).json({ error: 'Forbidden', message: 'Authenticated user and team scope required' });
       return null;
     }
+    const secret = this.requireSecret(res);
+    if (!secret) return null;
+
     const conn = await this.repo.getConnection(userId);
     if (!conn) {
       res.status(409).json({ error: 'NotConnected', message: 'Google Drive is not connected for this user.' });
       return null;
     }
-    const refreshToken = decryptDriveToken(conn.encryptedRefreshToken, this.getSecret());
-    const client = this.clientForUser(refreshToken, userId);
+    if (!this.assertConnectionScope(conn, req, res)) return null;
+
+    const refreshToken = decryptDriveToken(conn.encryptedRefreshToken, secret);
+    const client = this.clientForUser(refreshToken, userId, secret);
     let rootFolderId = conn.driveFolderId;
     if (!rootFolderId || !(await client.verifyFolderAccess(rootFolderId))) {
       rootFolderId = await client.ensureFolder(GDRIVE_ROOT_FOLDER_NAME);
@@ -375,21 +483,31 @@ export class GoogleDriveServerRoutes implements RouteHandler {
     return { userId, teamId, conn, client, rootFolderId };
   }
 
-  private handleBackupRun = async (req: Request, res: Response): Promise<void> => {
-    let resolved: Awaited<ReturnType<GoogleDriveServerRoutes['resolveUserDrive']>>;
+  private async resolveUserDriveOrRespond(req: Request, res: Response) {
     try {
-      resolved = await this.resolveUserDrive(req, res);
+      return await this.resolveUserDrive(req, res);
     } catch (error) {
       await this.recordDriveFailure(req, error);
-      res.status(error instanceof GDriveAuthError ? 401 : 502).json({
-        error: error instanceof GDriveAuthError ? 'GoogleDriveAuthRequired' : 'GoogleDriveError',
-        message: error instanceof Error ? error.message : String(error),
-      });
-      return;
+      if (!res.headersSent) {
+        res.status(error instanceof GDriveAuthError ? 401 : 502).json({
+          error: error instanceof GDriveAuthError ? 'GoogleDriveAuthRequired' : 'GoogleDriveError',
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return null;
     }
+  }
+
+  private handleBackupRun = async (req: Request, res: Response): Promise<void> => {
+    const resolved = await this.resolveUserDriveOrRespond(req, res);
     if (!resolved) return;
 
-    const { userId, teamId, client, rootFolderId } = resolved;
+    const { userId, teamId, conn, client, rootFolderId } = resolved;
+    if (conn.mode === 'off' || conn.mode === 'sync') {
+      res.status(409).json({ error: 'DriveBackupDisabled', message: `Google Drive backups are disabled in mode "${conn.mode}".` });
+      return;
+    }
+
     try {
       await this.repo.updateConnection(userId, { state: 'syncing' });
       const snapshot = await this.repo.exportTeamSnapshot(teamId, req.authContext?.projectId);
@@ -430,16 +548,29 @@ export class GoogleDriveServerRoutes implements RouteHandler {
   };
 
   private handleBackupList = async (req: Request, res: Response): Promise<void> => {
-    const resolved = await this.resolveUserDrive(req, res).catch(() => null);
+    const resolved = await this.resolveUserDriveOrRespond(req, res);
     if (!resolved) return;
-    const { client, rootFolderId } = resolved;
-    const backupsFolderId = await client.ensureFolder('server-backups', rootFolderId);
-    const files = await client.listFiles(backupsFolderId, { filesOnly: true, namePrefix: SERVER_BACKUP_PREFIX });
-    res.json({
-      backups: files
-        .map(f => ({ id: f.id, name: f.name, bytes: f.size ?? 0, modifiedTime: f.modifiedTime ?? null }))
-        .sort((a, b) => b.name.localeCompare(a.name)),
-    });
+    const { userId, client, rootFolderId } = resolved;
+    try {
+      const backupsFolderId = await client.ensureFolder('server-backups', rootFolderId);
+      const files = await client.listFiles(backupsFolderId, { filesOnly: true, namePrefix: SERVER_BACKUP_PREFIX });
+      const snapshots = files
+        .map(f => ({
+          id: f.id,
+          name: f.name,
+          deviceId: `server-${userId}`,
+          bytes: f.size ?? 0,
+          modifiedTime: f.modifiedTime ?? null,
+        }))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      res.json({ configured: true, snapshots });
+    } catch (error) {
+      await this.recordDriveFailure(req, error);
+      res.status(error instanceof GDriveAuthError ? 401 : 502).json({
+        error: 'GoogleDriveBackupListFailed',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   private handleBackupRestore = async (req: Request, res: Response): Promise<void> => {
@@ -448,46 +579,70 @@ export class GoogleDriveServerRoutes implements RouteHandler {
       res.status(400).json({ error: 'InvalidRequest', message: 'fileId is required' });
       return;
     }
-    const resolved = await this.resolveUserDrive(req, res).catch(() => null);
+    const resolved = await this.resolveUserDriveOrRespond(req, res);
     if (!resolved) return;
     const { teamId, client } = resolved;
-    const raw = await client.downloadFile(parsed.data.fileId);
-    const text = (raw[0] === 0x1f && raw[1] === 0x8b) ? gunzipSync(raw).toString('utf8') : raw.toString('utf8');
-    const snapshot = JSON.parse(text) as ServerDriveSnapshot;
-    const counts = await importServerDriveSnapshot(this.options.pool, teamId, snapshot, req.authContext?.projectId);
-    res.json({ success: true, ...counts });
+    try {
+      const raw = await client.downloadFile(parsed.data.fileId);
+      const text = (raw[0] === 0x1f && raw[1] === 0x8b) ? gunzipSync(raw).toString('utf8') : raw.toString('utf8');
+      const snapshot = JSON.parse(text) as ServerDriveSnapshot;
+      const counts = await importServerDriveSnapshot(this.options.pool, teamId, snapshot, req.authContext?.projectId);
+      res.json({ success: true, ...counts });
+    } catch (error) {
+      await this.recordDriveFailure(req, error);
+      res.status(error instanceof GDriveAuthError ? 401 : 502).json({
+        error: 'GoogleDriveRestoreFailed',
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   private handleSyncRun = async (req: Request, res: Response): Promise<void> => {
-    const resolved = await this.resolveUserDrive(req, res).catch(() => null);
+    const resolved = await this.resolveUserDriveOrRespond(req, res);
     if (!resolved) return;
     const { userId, teamId, conn, client, rootFolderId } = resolved;
+    if (conn.mode === 'off' || conn.mode === 'backup') {
+      res.status(409).json({ error: 'DriveSyncDisabled', message: `Google Drive sync is disabled in mode "${conn.mode}".` });
+      return;
+    }
+
     const serverDeviceId = `server-${userId}`;
+    const nextCursors = { ...conn.deviceCursors };
 
     try {
       await this.repo.updateConnection(userId, { state: 'syncing' });
       const devicesFolderId = await client.ensureFolder('devices', rootFolderId);
 
-      // 1. Push new server observations for this user/team to Drive.
-      const freshObs = await this.repo.listObservationsAfterEpoch(
-        teamId,
-        conn.syncCursorEpoch,
-        req.authContext?.projectId,
-      );
+      // 1. Push new/updated server observations for this user/team using keyset pagination
+      //    so identical timestamps never drop rows and pulled Drive records do not echo back.
       let pushed = 0;
-      let maxEpoch = conn.syncCursorEpoch;
-      if (freshObs.length > 0) {
-        const ownDeviceFolder = await client.ensureFolder(serverDeviceId, devicesFolderId);
-        const ownOpsFolder = await client.ensureFolder('ops', ownDeviceFolder);
-        const batchSeq = BigInt(Math.floor(Date.now()));
+      let cursorEpoch = conn.syncCursorEpoch;
+      let cursorId = conn.syncCursorId;
+      let nextPushSeq = BigInt(nextCursors[SERVER_PUSH_SEQ_KEY] ?? '0');
+
+      const ownDeviceFolder = await client.ensureFolder(serverDeviceId, devicesFolderId);
+      const ownOpsFolder = await client.ensureFolder('ops', ownDeviceFolder);
+
+      for (let page = 0; page < 25; page++) {
+        const freshObs = await this.repo.listObservationsAfterCursor(
+          teamId,
+          cursorEpoch,
+          cursorId,
+          req.authContext?.projectId,
+          200,
+        );
+        if (freshObs.length === 0) break;
+
+        const nowBig = BigInt(Date.now());
+        nextPushSeq = nowBig > nextPushSeq ? nowBig : nextPushSeq + 1n;
         const ops: CanonicalWireOp[] = [];
-        for (let i = 0; i < freshObs.length; i++) {
-          const obs = freshObs[i];
-          if (obs.createdAtEpoch > maxEpoch) maxEpoch = obs.createdAtEpoch;
+        for (const obs of freshObs) {
+          cursorEpoch = obs.updatedAtEpoch;
+          cursorId = obs.id;
           const wire = buildContentOperation({
             kind: 'observation',
             originDeviceId: serverDeviceId,
-            originLocalId: String(i + 1 + conn.syncCursorEpoch),
+            originLocalId: stableDecimalIdFromServerId(obs.id),
             entityRev: '1',
             payload: {
               memory_session_id: obs.serverSessionId ?? `server-session-${obs.id}`,
@@ -515,24 +670,26 @@ export class GoogleDriveServerRoutes implements RouteHandler {
           });
           ops.push(wire);
         }
+
         await client.uploadFile({
-          name: `${OPS_FILE_PREFIX}${batchSeq.toString(10).padStart(14, '0')}-${randomUUID().slice(0, 8)}.json.gz`,
+          name: `${OPS_FILE_PREFIX}${nextPushSeq.toString(10).padStart(14, '0')}-${randomUUID().slice(0, 8)}.json.gz`,
           parentId: ownOpsFolder,
           mimeType: 'application/gzip',
           body: gzipSync(Buffer.from(JSON.stringify({
             version: 1,
             deviceId: serverDeviceId,
-            batchSeq: batchSeq.toString(10),
+            batchSeq: nextPushSeq.toString(10),
             createdAt: new Date().toISOString(),
             ops,
           }), 'utf8')),
         });
-        pushed = ops.length;
+        nextCursors[SERVER_PUSH_SEQ_KEY] = nextPushSeq.toString(10);
+        pushed += ops.length;
+        if (freshObs.length < 200) break;
       }
 
-      // 2. Pull observations from the user's other local devices into their Postgres team.
+      // 2. Pull observations, edits, deletions, and mutations from the user's local devices.
       const deviceFolders = await client.listFiles(devicesFolderId, { foldersOnly: true });
-      const nextCursors = { ...conn.deviceCursors };
       let pulled = 0;
       for (const folder of deviceFolders) {
         if (folder.name === serverDeviceId) continue;
@@ -552,15 +709,36 @@ export class GoogleDriveServerRoutes implements RouteHandler {
           const batch = JSON.parse(jsonText) as { ops?: CanonicalWireOp[] };
           for (const wire of batch.ops ?? []) {
             const parsed = parseCanonicalOperation(wire);
-            if (parsed.kind !== 'observation' || parsed.deleted || !parsed.payload) continue;
+            if (parsed.kind === 'mutation') {
+              if (parsed.mutation) {
+                await applyRemoteMutationInPostgres(this.options.pool, {
+                  teamId,
+                  scopedProjectId: req.authContext?.projectId,
+                  mutation: parsed.mutation,
+                });
+              }
+              continue;
+            }
+            if (parsed.kind !== 'observation') continue;
+            const generationKey = `gdrive:${parsed.id}`;
+            if (parsed.deleted) {
+              await deleteRemoteObservationInPostgres(this.options.pool, {
+                teamId,
+                scopedProjectId: req.authContext?.projectId,
+                generationKey,
+              });
+              continue;
+            }
+            if (!parsed.payload) continue;
             const p = parsed.payload;
             const content = String(p.narrative ?? p.text ?? p.title ?? '').trim();
             if (!content) continue;
-            const created = await upsertRemoteObservationIntoPostgres(this.options.pool, {
+            const changed = await upsertRemoteObservationIntoPostgres(this.options.pool, {
               teamId,
               scopedProjectId: req.authContext?.projectId,
               projectName: typeof p.project === 'string' && p.project ? p.project : 'unknown',
-              generationKey: `gdrive:${parsed.id}:${parsed.entity_rev}`,
+              generationKey,
+              entityRev: parsed.entity_rev,
               kind: typeof p.type === 'string' && p.type ? p.type : 'observation',
               content,
               metadata: {
@@ -571,7 +749,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
               },
               createdAtEpoch: Number(p.created_at_epoch ?? Date.now()) || Date.now(),
             });
-            if (created) pulled++;
+            if (changed) pulled++;
           }
           nextCursors[folder.name] = item.seq;
         }
@@ -581,7 +759,8 @@ export class GoogleDriveServerRoutes implements RouteHandler {
         state: 'connected',
         lastSyncAt: new Date(),
         lastError: null,
-        syncCursorEpoch: maxEpoch,
+        syncCursorEpoch: cursorEpoch,
+        syncCursorId: cursorId,
         deviceCursors: nextCursors,
       });
       res.json({ success: true, pushed, pulled });
@@ -598,7 +777,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
   };
 
   private async recordDriveFailure(req: Request, error: unknown): Promise<void> {
-    const userId = authenticatedUserId(req);
+    const userId = authenticatedDrivePrincipal(req);
     if (!userId) return;
     await this.repo.updateConnection(userId, {
       state: error instanceof GDriveAuthError ? 'paused' : 'error',

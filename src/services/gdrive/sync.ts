@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import type { Database } from 'bun:sqlite';
 import { hostname } from 'node:os';
 import { GDRIVE_ROOT_FOLDER_NAME, type GDriveState } from '../../shared/gdrive.js';
+import type { MediaProvenance } from '../../shared/media-contract.js';
 import { logger } from '../../utils/logger.js';
 import {
   assertCanonicalDecimal,
@@ -16,7 +17,8 @@ import {
 import { contentKindSpecs, TABLE_BY_KIND, type KindSpec } from '../sync/CloudSync.js';
 import { localPayload } from '../sync/SyncClient.js';
 import { SyncApply, type SyncOp } from '../sync/SyncApply.js';
-import type { MediaStore } from '../media/store.js';
+import type { CloudCallOutcome, CloudMediaDescriptor, MediaReplicaReader } from '../media/cloud.js';
+import type { MediaStore, VariantMetadata } from '../media/store.js';
 import type { GoogleDriveClient } from './client.js';
 import { GDriveAuthError } from './oauth.js';
 
@@ -119,6 +121,7 @@ export class GoogleDriveSyncService {
   private stopped = false;
   private syncingPromise: Promise<void> | null = null;
   private syncAgainRequested = false;
+  private highestPublishedBatchSeq: bigint | null = null;
 
   private state: GDriveState = 'connected';
   private lastSyncAt: number | null = null;
@@ -287,10 +290,26 @@ export class GoogleDriveSyncService {
     };
   }
 
-  private nextPushBatchSeq(): bigint {
-    const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = 'gdrive_push_batch_seq'`).get() as { v: string } | undefined;
-    const current = row ? BigInt(assertCanonicalDecimal(row.v)) : 0n;
-    return current + 1n;
+  /**
+   * Resolve the next monotonic batch sequence for this device, advancing past
+   * both local `sync_state` and any already-published files on Drive so
+   * restoring an older snapshot or retrying an interrupted upload never
+   * reuses a consumed batch number.
+   */
+  private async nextPushBatchSeq(ownOpsId: string): Promise<bigint> {
+    if (this.highestPublishedBatchSeq === null) {
+      const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = 'gdrive_push_batch_seq'`).get() as { v: string } | undefined;
+      let floor = row ? BigInt(assertCanonicalDecimal(row.v)) : 0n;
+      const remoteFiles = await this.client.listFiles(ownOpsId, { filesOnly: true, namePrefix: OPS_FILE_PREFIX });
+      for (const file of remoteFiles) {
+        const remoteSeq = parseBatchSeqFromFilename(file.name);
+        if (remoteSeq !== null && remoteSeq > floor) floor = remoteSeq;
+      }
+      this.highestPublishedBatchSeq = floor;
+    }
+    const next = this.highestPublishedBatchSeq + 1n;
+    this.highestPublishedBatchSeq = next;
+    return next;
   }
 
   private async pushPendingBatches(): Promise<number> {
@@ -368,7 +387,7 @@ export class GoogleDriveSyncService {
       const { ownOpsId } = await this.ensureFolders();
       if (this.stopped) break;
 
-      const batchSeq = this.nextPushBatchSeq();
+      const batchSeq = await this.nextPushBatchSeq(ownOpsId);
       const batchDoc: DriveOpBatchFile = {
         version: 1,
         deviceId: this.deviceId,
@@ -481,43 +500,133 @@ export class GoogleDriveSyncService {
     return totalPulled;
   }
 
+  createMediaReplicaReader(): MediaReplicaReader {
+    return {
+      describe: async (attachmentId: string): Promise<CloudCallOutcome<CloudMediaDescriptor>> => {
+        try {
+          const mediaRoot = await this.ensureMediaFolder();
+          const itemFolder = await this.client.findFile(attachmentId, mediaRoot);
+          if (!itemFolder) return { kind: 'retry', code: 'media_not_ready' };
+          const manifestFile = await this.client.findFile('manifest.json', itemFolder.id);
+          if (!manifestFile) return { kind: 'retry', code: 'media_not_ready' };
+          const raw = await this.client.downloadFile(manifestFile.id);
+          const parsed = JSON.parse(raw.toString('utf8')) as {
+            id?: unknown;
+            recipe?: unknown;
+            encoder?: unknown;
+            encoderVersion?: unknown;
+            viewer?: VariantMetadata | null;
+            llm?: VariantMetadata | null;
+          };
+          const viewer = parsed.viewer ?? null;
+          const llm = parsed.llm ?? null;
+          const encoder = typeof parsed.encoder === 'string'
+            ? parsed.encoder
+            : typeof parsed.encoderVersion === 'string'
+              ? parsed.encoderVersion
+              : '';
+          if (parsed.id !== attachmentId || typeof parsed.recipe !== 'string' || !encoder || !viewer || !llm) {
+            return { kind: 'final', code: 'invalid_manifest' };
+          }
+          return {
+            kind: 'ok',
+            value: {
+              id: attachmentId,
+              state: 'ready',
+              recipe: parsed.recipe as MediaProvenance['recipe'],
+              encoder,
+              viewer,
+              llm,
+            },
+          };
+        } catch (error) {
+          if (error instanceof GDriveAuthError) return { kind: 'pause', code: 'unauthorized_owner', delayMs: 3_600_000 };
+          return { kind: 'retry', code: 'storage_unavailable' };
+        }
+      },
+      readVariant: async (
+        attachmentId: string,
+        variant: 'viewer' | 'llm',
+        expected: VariantMetadata,
+      ): Promise<CloudCallOutcome<Buffer>> => {
+        try {
+          const mediaRoot = await this.ensureMediaFolder();
+          const itemFolder = await this.client.findFile(attachmentId, mediaRoot);
+          if (!itemFolder) return { kind: 'retry', code: 'media_not_ready' };
+          const primaryName = `${variant}.webp`;
+          const variantFile = (await this.client.findFile(primaryName, itemFolder.id))
+            ?? (variant === 'viewer' ? await this.client.findFile('canonical.webp', itemFolder.id) : null);
+          if (!variantFile) return { kind: 'retry', code: 'media_not_ready' };
+          const bytes = await this.client.downloadFile(variantFile.id);
+          if (bytes.length !== expected.byteLength || createHash('sha256').update(bytes).digest('hex') !== expected.sha256) {
+            return { kind: 'final', code: 'checksum_mismatch' };
+          }
+          return { kind: 'ok', value: bytes };
+        } catch (error) {
+          if (error instanceof GDriveAuthError) return { kind: 'pause', code: 'unauthorized_owner', delayMs: 3_600_000 };
+          return { kind: 'retry', code: 'storage_unavailable' };
+        }
+      },
+    };
+  }
+
+  private async ensureMediaFolder(): Promise<string> {
+    const { rootId } = await this.ensureFolders();
+    if (!this.mediaFolderId) {
+      this.mediaFolderId = await this.client.ensureFolder('media', rootId);
+    }
+    return this.mediaFolderId;
+  }
+
   private async pushPendingMedia(): Promise<number> {
     if (!this.mediaStore || !this.mediaUploadsEnabled()) return 0;
     const rows = this.db.prepare(`
-      SELECT ma.id, ma.provenance, ma.encoder_version, ma.variants
+      SELECT ma.id, ma.recipe, ma.encoder_version, ma.variants
       FROM media_attachments ma
       WHERE ma.state = 'ready' AND ma.origin = 'native'
         AND NOT EXISTS (
           SELECT 1 FROM sync_state ss WHERE ss.k = 'gdrive_media:' || ma.id
         )
       LIMIT 16
-    `).all() as Array<{ id: string; provenance: string; encoder_version: string | null; variants: string | null }>;
+    `).all() as Array<{ id: string; recipe: string; encoder_version: string | null; variants: string | null }>;
     if (rows.length === 0) return 0;
 
-    const { rootId } = await this.ensureFolders();
-    if (!this.mediaFolderId) {
-      this.mediaFolderId = await this.client.ensureFolder('media', rootId);
-    }
+    const mediaFolderId = await this.ensureMediaFolder();
     let uploaded = 0;
     for (const row of rows) {
       if (this.stopped) break;
       try {
-        const bytes = await this.mediaStore.readVariant(row.id, 'viewer');
-        const folderId = await this.client.ensureFolder(row.id, this.mediaFolderId);
+        const parsedVariants = row.variants
+          ? (JSON.parse(row.variants) as { viewer?: VariantMetadata; llm?: VariantMetadata })
+          : {};
+        if (!parsedVariants.viewer || !parsedVariants.llm || !row.encoder_version) continue;
+
+        const viewerBytes = await this.mediaStore.readVariant(row.id, 'viewer');
+        const llmBytes = await this.mediaStore.readVariant(row.id, 'llm');
+        const folderId = await this.client.ensureFolder(row.id, mediaFolderId);
         await this.client.uploadFile({
-          name: 'canonical.webp',
+          name: 'viewer.webp',
           parentId: folderId,
           mimeType: 'image/webp',
-          body: bytes,
+          body: viewerBytes,
+        });
+        await this.client.uploadFile({
+          name: 'llm.webp',
+          parentId: folderId,
+          mimeType: 'image/webp',
+          body: llmBytes,
         });
         await this.client.uploadFile({
           name: 'manifest.json',
           parentId: folderId,
           mimeType: 'application/json',
           body: JSON.stringify({
+            version: 1,
             id: row.id,
-            encoderVersion: row.encoder_version,
-            variants: row.variants ? JSON.parse(row.variants) : null,
+            recipe: row.recipe,
+            encoder: row.encoder_version,
+            viewer: parsedVariants.viewer,
+            llm: parsedVariants.llm,
           }),
         });
         this.db.prepare(`

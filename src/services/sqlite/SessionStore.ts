@@ -301,7 +301,7 @@ export function splitTurnDiscoveryTokens(turnTokens: number, rowCount: number): 
 
 export class SessionStore {
   public db: Database;
-  private readonly syncOpsEnabled: boolean;
+  private syncOpsEnabled: boolean;
   private readonly onSearchDocumentSaved?: SessionStoreOptions['onSearchDocumentSaved'];
   /** See cachedStatement. Keyed by SQL text; only fixed SQL ever goes in. */
   private readonly statementCache = new Map<string, Statement>();
@@ -3790,6 +3790,10 @@ export class SessionStore {
    */
   setLocalSyncDeviceId(deviceId: string): void {
     this.localSyncDeviceId = deviceId;
+  }
+
+  setSyncOpsEnabled(enabled: boolean): void {
+    this.syncOpsEnabled = enabled;
   }
 
   getLocalSyncDeviceId(): string {

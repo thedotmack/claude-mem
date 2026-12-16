@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { GDriveMode, GDriveState } from '../../shared/gdrive.js';
+import type { CanonicalMutation } from '../../services/sync/CanonicalContent.js';
 import { withPostgresTransaction, type PostgresPool } from './pool.js';
 import { newId, queryOne, toEpoch, toJsonObject, type JsonObject, type PostgresQueryable } from './utils.js';
 
 export interface UserDriveConnection {
   userId: string;
   teamId: string | null;
+  projectId: string | null;
   googleEmail: string | null;
   encryptedRefreshToken: string;
   driveFolderId: string | null;
@@ -16,6 +18,7 @@ export interface UserDriveConnection {
   lastBackupAtEpoch: number | null;
   lastError: string | null;
   syncCursorEpoch: number;
+  syncCursorId: string;
   deviceCursors: Record<string, string>;
   createdAtEpoch: number;
   updatedAtEpoch: number;
@@ -24,6 +27,7 @@ export interface UserDriveConnection {
 interface UserDriveConnectionRow {
   user_id: string;
   team_id: string | null;
+  project_id: string | null;
   google_email: string | null;
   encrypted_refresh_token: string;
   drive_folder_id: string | null;
@@ -33,6 +37,7 @@ interface UserDriveConnectionRow {
   last_backup_at: Date | null;
   last_error: string | null;
   sync_cursor_epoch: string | number;
+  sync_cursor_id: string | null;
   device_cursors: unknown;
   created_at: Date;
   updated_at: Date;
@@ -73,6 +78,7 @@ function mapConnectionRow(row: UserDriveConnectionRow): UserDriveConnection {
   return {
     userId: row.user_id,
     teamId: row.team_id,
+    projectId: row.project_id ?? null,
     googleEmail: row.google_email,
     encryptedRefreshToken: row.encrypted_refresh_token,
     driveFolderId: row.drive_folder_id,
@@ -82,6 +88,7 @@ function mapConnectionRow(row: UserDriveConnectionRow): UserDriveConnection {
     lastBackupAtEpoch: row.last_backup_at ? toEpoch(row.last_backup_at) : null,
     lastError: row.last_error,
     syncCursorEpoch: Number(row.sync_cursor_epoch ?? 0),
+    syncCursorId: row.sync_cursor_id ?? '',
     deviceCursors,
     createdAtEpoch: toEpoch(row.created_at),
     updatedAtEpoch: toEpoch(row.updated_at),
@@ -103,6 +110,7 @@ export class PostgresUserDriveRepository {
   async upsertConnection(input: {
     userId: string;
     teamId: string | null;
+    projectId?: string | null;
     googleEmail: string | null;
     encryptedRefreshToken: string;
     driveFolderId: string | null;
@@ -112,23 +120,49 @@ export class PostgresUserDriveRepository {
       this.client,
       `
         INSERT INTO user_drive_connections (
-          user_id, team_id, google_email, encrypted_refresh_token, drive_folder_id, mode, state, last_error
+          user_id, team_id, project_id, google_email, encrypted_refresh_token, drive_folder_id, mode, state, last_error
         )
-        VALUES ($1, $2, $3, $4, $5, $6, 'connected', NULL)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'connected', NULL)
         ON CONFLICT (user_id) DO UPDATE SET
-          team_id = COALESCE(EXCLUDED.team_id, user_drive_connections.team_id),
+          team_id = COALESCE(user_drive_connections.team_id, EXCLUDED.team_id),
+          project_id = COALESCE(user_drive_connections.project_id, EXCLUDED.project_id),
           google_email = EXCLUDED.google_email,
           encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
           drive_folder_id = COALESCE(EXCLUDED.drive_folder_id, user_drive_connections.drive_folder_id),
           mode = EXCLUDED.mode,
           state = 'connected',
           last_error = NULL,
+          sync_cursor_epoch = CASE
+            WHEN (user_drive_connections.google_email IS NOT NULL AND EXCLUDED.google_email IS NOT NULL
+                  AND lower(user_drive_connections.google_email) <> lower(EXCLUDED.google_email))
+              OR (user_drive_connections.drive_folder_id IS NOT NULL AND EXCLUDED.drive_folder_id IS NOT NULL
+                  AND user_drive_connections.drive_folder_id <> EXCLUDED.drive_folder_id)
+            THEN 0
+            ELSE user_drive_connections.sync_cursor_epoch
+          END,
+          sync_cursor_id = CASE
+            WHEN (user_drive_connections.google_email IS NOT NULL AND EXCLUDED.google_email IS NOT NULL
+                  AND lower(user_drive_connections.google_email) <> lower(EXCLUDED.google_email))
+              OR (user_drive_connections.drive_folder_id IS NOT NULL AND EXCLUDED.drive_folder_id IS NOT NULL
+                  AND user_drive_connections.drive_folder_id <> EXCLUDED.drive_folder_id)
+            THEN ''
+            ELSE user_drive_connections.sync_cursor_id
+          END,
+          device_cursors = CASE
+            WHEN (user_drive_connections.google_email IS NOT NULL AND EXCLUDED.google_email IS NOT NULL
+                  AND lower(user_drive_connections.google_email) <> lower(EXCLUDED.google_email))
+              OR (user_drive_connections.drive_folder_id IS NOT NULL AND EXCLUDED.drive_folder_id IS NOT NULL
+                  AND user_drive_connections.drive_folder_id <> EXCLUDED.drive_folder_id)
+            THEN '{}'::jsonb
+            ELSE user_drive_connections.device_cursors
+          END,
           updated_at = now()
         RETURNING *
       `,
       [
         input.userId,
         input.teamId,
+        input.projectId ?? null,
         input.googleEmail,
         input.encryptedRefreshToken,
         input.driveFolderId,
@@ -149,6 +183,7 @@ export class PostgresUserDriveRepository {
       lastBackupAt?: Date | null;
       lastError?: string | null;
       syncCursorEpoch?: number;
+      syncCursorId?: string;
       deviceCursors?: Record<string, string>;
     },
   ): Promise<UserDriveConnection | null> {
@@ -166,6 +201,7 @@ export class PostgresUserDriveRepository {
     if (patch.lastBackupAt !== undefined) add('last_backup_at', patch.lastBackupAt);
     if (patch.lastError !== undefined) add('last_error', patch.lastError);
     if (patch.syncCursorEpoch !== undefined) add('sync_cursor_epoch', patch.syncCursorEpoch);
+    if (patch.syncCursorId !== undefined) add('sync_cursor_id', patch.syncCursorId);
     if (patch.deviceCursors !== undefined) add('device_cursors', JSON.stringify(patch.deviceCursors), '::jsonb');
 
     const row = await queryOne<UserDriveConnectionRow>(
@@ -253,9 +289,16 @@ export class PostgresUserDriveRepository {
     };
   }
 
-  async listObservationsAfterEpoch(
+  /**
+   * Keyset-paginated read of server-originated observations after `(afterEpochMs, afterId)`.
+   * Orders by `(updated_at, id)` so backdated snapshot restores or imported records
+   * get picked up cleanly and identical timestamps never drop rows across page boundaries.
+   * Excludes rows pulled from local Google Drive ops so they do not echo back as duplicates.
+   */
+  async listObservationsAfterCursor(
     teamId: string,
     afterEpochMs: number,
+    afterId = '',
     projectId?: string | null,
     limit = 200,
   ): Promise<Array<{
@@ -268,8 +311,9 @@ export class PostgresUserDriveRepository {
     generationKey: string | null;
     metadata: JsonObject;
     createdAtEpoch: number;
+    updatedAtEpoch: number;
   }>> {
-    const params: unknown[] = [teamId, new Date(afterEpochMs)];
+    const params: unknown[] = [teamId, new Date(afterEpochMs), afterId];
     let projectFilter = '';
     if (projectId) {
       params.push(projectId);
@@ -286,14 +330,19 @@ export class PostgresUserDriveRepository {
       generation_key: string | null;
       metadata: unknown;
       created_at: Date;
+      updated_at: Date;
     }>(
       `
         SELECT o.id, o.project_id, p.name AS project_name, o.server_session_id,
-               o.kind, o.content, o.generation_key, o.metadata, o.created_at
+               o.kind, o.content, o.generation_key, o.metadata, o.created_at, o.updated_at
         FROM observations o
         JOIN projects p ON p.id = o.project_id AND p.team_id = o.team_id
-        WHERE o.team_id = $1 AND o.created_at > $2 ${projectFilter}
-        ORDER BY o.created_at ASC
+        WHERE o.team_id = $1
+          AND (o.updated_at > $2 OR (o.updated_at = $2 AND o.id > $3))
+          AND NOT (o.metadata ? 'gdrive_origin_device')
+          AND COALESCE(o.generation_key, '') NOT LIKE 'gdrive:%'
+          ${projectFilter}
+        ORDER BY o.updated_at ASC, o.id ASC
         LIMIT $${params.length}
       `,
       params,
@@ -308,6 +357,7 @@ export class PostgresUserDriveRepository {
       generationKey: r.generation_key,
       metadata: toJsonObject(r.metadata),
       createdAtEpoch: toEpoch(r.created_at),
+      updatedAtEpoch: toEpoch(r.updated_at),
     }));
   }
 }
@@ -394,6 +444,12 @@ export async function importServerDriveSnapshot(
   });
 }
 
+function parseRevBigInt(raw: unknown): bigint {
+  if (typeof raw === 'string' && /^[0-9]+$/.test(raw)) return BigInt(raw);
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return BigInt(Math.floor(raw));
+  return 0n;
+}
+
 export async function upsertRemoteObservationIntoPostgres(
   pool: PostgresPool,
   input: {
@@ -401,6 +457,7 @@ export async function upsertRemoteObservationIntoPostgres(
     scopedProjectId?: string | null;
     projectName: string;
     generationKey: string;
+    entityRev: string;
     kind: string;
     content: string;
     metadata: JsonObject;
@@ -424,6 +481,32 @@ export async function upsertRemoteObservationIntoPostgres(
         );
       }
     }
+
+    const existingObs = await tx.query<{ id: string; metadata: unknown }>(
+      `SELECT id, metadata FROM observations WHERE team_id = $1 AND project_id = $2 AND generation_key = $3 LIMIT 1`,
+      [input.teamId, projectId, input.generationKey],
+    );
+    const mergedMeta: JsonObject = {
+      ...input.metadata,
+      gdrive_entity_rev: input.entityRev,
+    };
+
+    if (existingObs.rows[0]) {
+      const currentMeta = toJsonObject(existingObs.rows[0].metadata);
+      const currentRev = parseRevBigInt(currentMeta.gdrive_entity_rev);
+      const nextRev = parseRevBigInt(input.entityRev);
+      if (nextRev <= currentRev) return false;
+      const updated = await tx.query(
+        `
+          UPDATE observations
+          SET kind = $1, content = $2, metadata = $3::jsonb, updated_at = now()
+          WHERE id = $4
+        `,
+        [input.kind, input.content, JSON.stringify(mergedMeta), existingObs.rows[0].id],
+      );
+      return (updated.rowCount ?? 0) > 0;
+    }
+
     const inserted = await tx.query(
       `
         INSERT INTO observations (
@@ -439,10 +522,64 @@ export async function upsertRemoteObservationIntoPostgres(
         input.kind,
         input.content,
         input.generationKey,
-        JSON.stringify(input.metadata),
+        JSON.stringify(mergedMeta),
         new Date(input.createdAtEpoch),
       ],
     );
     return (inserted.rowCount ?? 0) > 0;
   });
+}
+
+export async function deleteRemoteObservationInPostgres(
+  pool: PostgresPool,
+  input: {
+    teamId: string;
+    scopedProjectId?: string | null;
+    generationKey: string;
+  },
+): Promise<number> {
+  if (input.scopedProjectId) {
+    const res = await pool.query(
+      `DELETE FROM observations WHERE team_id = $1 AND project_id = $2 AND generation_key = $3`,
+      [input.teamId, input.scopedProjectId, input.generationKey],
+    );
+    return res.rowCount ?? 0;
+  }
+  const res = await pool.query(
+    `DELETE FROM observations WHERE team_id = $1 AND generation_key = $2`,
+    [input.teamId, input.generationKey],
+  );
+  return res.rowCount ?? 0;
+}
+
+export async function applyRemoteMutationInPostgres(
+  pool: PostgresPool,
+  input: {
+    teamId: string;
+    scopedProjectId?: string | null;
+    mutation: CanonicalMutation;
+  },
+): Promise<boolean> {
+  const m = input.mutation as unknown as Record<string, unknown>;
+  if (m.op === 'set_title') {
+    const target = (typeof m.target === 'object' && m.target !== null ? m.target : {}) as Record<string, unknown>;
+    const fields = (typeof m.fields === 'object' && m.fields !== null ? m.fields : {}) as Record<string, unknown>;
+    const title = typeof fields.custom_title === 'string' ? fields.custom_title : null;
+    const contentSessionId = typeof target.content_session_id === 'string' ? target.content_session_id : null;
+    const memorySessionId = typeof target.memory_session_id === 'string' ? target.memory_session_id : null;
+    if (!title || (!contentSessionId && !memorySessionId)) return false;
+
+    const params: unknown[] = [input.teamId, JSON.stringify({ custom_title: title })];
+    const scopeClause = input.scopedProjectId ? (params.push(input.scopedProjectId), `AND project_id = $${params.length}`) : '';
+    const matchClause = contentSessionId
+      ? (params.push(contentSessionId), `AND content_session_id = $${params.length}`)
+      : (params.push(memorySessionId), `AND id = $${params.length}`);
+
+    const res = await pool.query(
+      `UPDATE server_sessions SET metadata = COALESCE(metadata, '{}'::jsonb) || $2::jsonb WHERE team_id = $1 ${scopeClause} ${matchClause}`,
+      params,
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+  return false;
 }
