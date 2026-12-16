@@ -4,6 +4,51 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Search by meaning starts again, plus 24 community fixes and features
+
+- **Search by meaning works on Bun 1.3.x again** (#7348 by @LuckVd, fixes #7342 reported by @chris-yyau). Since v17.5.0 the search runtime shipped a lockfile that only Bun 1.4 can read. On Bun 1.3.x the runtime never installed, and search quietly stayed keyword-only. The lockfile now ships in the format every supported Bun reads. If your Bun is still too old for a future lockfile, the installer now says `Run bun upgrade, then retry` instead of a bare exit code.
+- **The search model download no longer hangs after the last byte** (#7345 by @xixi-box, fixes #7343 reported by @chris-yyau). A download could receive every byte and still never finish, so the embedding host was restarted every 5 minutes and nothing was ever indexed. A download that goes 120 seconds without progress now fails and is retried, instead of hanging.
+
+## New
+
+- **Drex can pick the memories added to each prompt** (#7327 by @chichengmessi). Opt in with `CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL=drex`. Drex scores your session summaries, keeps the 5 most likely sessions, and picks from their observations together with search's top 20. Any Drex failure falls back to the normal search result.
+- **The worker feeds page past 10,000 rows** (#7315 by @DeryFerd). The observations, summaries and prompts feeds take a `?cursor=` and return the next cursor, so a paging loop reaches every row.
+
+## Fixes
+
+- **Summaries stop coming back as observations at high reasoning effort** (#7325 by @LuckVd, fixes #7321 reported by @Gekkeloetje). On the OpenAI-compatible and OpenRouter providers, summary turns now cap reasoning effort at low. In replays this raised summaries from 17% to 80% and used about half the output tokens.
+- **Dropped live observer events are now logged as a warning** (#7323 by @LuckVd, fixes #7320 reported by @Gekkeloetje). When the live buffer is full, you see which limit filled, at most once a minute per limit.
+- **Chinese, Japanese and Korean keyword search matches the same way on the worker and the server** (#7334 by @liaopinghua).
+- **Emoji no longer break search and timeline results** (#7329 by @HEOJUNFO). A long prompt cut in the middle of an emoji returned half a character, which the API refused.
+- **Concept keywords used as a type are filed as discoveries** (#7319 by @elephino), so those notes load at session start again.
+- **MCP tools on the server runtime only advertise arguments the server accepts** (#7336 by @mbkkong).
+- **iMessage notices new messages right away on macOS** (#7330 by @Screddyice).
+- **Windows: the Codex model check finds its model list under `USERPROFILE`** (#7298 by @armanberkcan), so a model your login does not offer is caught before `codex exec` refuses it.
+- **Windows: a drive root written as `C:/` gets the same project name as `C:\`** (#6687 by @adityajai119).
+- **Corpus agent calls respect `CLAUDE_MEM_MAX_CONCURRENT_AGENTS`** (#7312 by @DeryFerd). Extra calls get a clear 429 that names the setting.
+
+## Security and safety
+
+All by @DeryFerd:
+
+- **Plain-http inference endpoints on public hosts are refused** (#7313). Local, LAN, Tailscale and Docker hosts keep working over http.
+- **The credentials `.env` is written atomically with owner-only permissions** (#7305).
+- **Server: rate limits and quotas fail closed when their storage is down** (#7303), so an outage cannot turn into uncapped spend.
+- **Server: API keys with no scopes no longer pass routes with an empty scope list** (#7310).
+- **Server: sign-in sessions are signed with a persistent secret** (#7309) instead of a public default.
+- **The settings secret mask is derived from the settings schema** (#7316), so a new secret cannot be left out of it.
+- **Sync conflict-repair and TeamBrain replies have size caps** (#7302, #7306).
+- **CI workflows run with read-only tokens and a hash-pinned Bun installer** (#7318).
+
+## Docs
+
+- **Platform integration docs use the `haiku` alias** (#7317 by @DeryFerd).
+- **Contributor docs for the changelog and the community sweep are corrected** (#7340, #7341 by @MicroMilo, fixing #7337, #7338 and #7339).
+
+Thanks to everyone who contributed: @LuckVd, @xixi-box, @chris-yyau, @Gekkeloetje, @DeryFerd, @chichengmessi, @liaopinghua, @HEOJUNFO, @elephino, @mbkkong, @Screddyice, @armanberkcan, @adityajai119 and @MicroMilo.
+
 ## [17.11.0] - 2026-12-15
 
 ## Two fixes for workers that would not start, plus 19 community fixes
