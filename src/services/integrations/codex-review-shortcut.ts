@@ -5,6 +5,8 @@ import {
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
+import { readTomlBooleanInTable } from '../../shared/codex-toml.js';
+import { CODEX_PLUGIN_CONFIG_TABLE } from '../../shared/plugin-state.js';
 import { marketplaceDirectory } from '../../shared/claude-code-plugin-paths.js';
 import { checkInstalledRoot, readDisabledSkills } from '../../shared/skill-selection.js';
 
@@ -101,5 +103,18 @@ export function syncCodexReviewShortcut(codexHome: string, remove = false, home 
   } catch (error) {
     console.warn('Codex $2026 shortcut:', error instanceof Error ? error.message : String(error));
     return false;
+  }
+}
+
+// Repair and browser setup can change skill selection without running Codex setup.
+export function refreshCodexReviewShortcut(): void {
+  const root = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
+  try {
+    const config = join(root, 'config.toml');
+    if (!stat(config)?.isFile()) return;
+    const enabled = readTomlBooleanInTable(readFileSync(config, 'utf8'), CODEX_PLUGIN_CONFIG_TABLE, 'enabled');
+    if (enabled !== undefined) syncCodexReviewShortcut(root, !enabled);
+  } catch (error) {
+    console.warn('Could not refresh Codex $2026:', error instanceof Error ? error.message : String(error));
   }
 }

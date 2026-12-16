@@ -6,6 +6,7 @@ import { tmpdir } from 'os';
 import { strict as assert } from 'assert';
 const scratch = mkdtempSync(join(tmpdir(), 'skill-install-'));
 try {
+  process.env.CODEX_HOME = join(scratch, 'codex');
   process.env.CLAUDE_CONFIG_DIR = join(scratch, 'config');
   process.env.CLAUDE_MEM_DATA_DIR = join(scratch, 'data');
   delete process.env.CLAUDE_MEM_SKILLS_DISABLED;
@@ -74,15 +75,26 @@ try {
     assert.equal(warnings.filter(warning => warning.includes(expected)).length, 2, `warnings: ${JSON.stringify(warnings)}`);
     console.log(`skill install scenario ${scenario} passed`);
   } else {
+    const codex = process.env.CODEX_HOME;
+    const alias = join(codex, 'skills', '2026', 'SKILL.md');
+    mkdirSync(codex);
+    mkdirSync(join(plugin, 'skills', '2026', 'scripts'), { recursive: true });
+    writeFileSync(join(plugin, 'skills', '2026', 'SKILL.md'), '# 2026');
+    writeFileSync(join(plugin, 'skills', '2026', 'scripts', 'open.cjs'), '');
+    copyPluginToMarketplace();
+    assert(!existsSync(alias), 'do not enable a shortcut for a non-Codex installation');
+    writeFileSync(join(codex, 'config.toml'), '[plugins."claude-mem@claude-mem-local"]\nenabled = true\n');
     await copyPluginToCache('15.15.2');
     copyPluginToMarketplace();
     assert(existsSync(active(paths.pluginCacheDirectory('15.15.2'))));
     assert(existsSync(active(marketplace)));
-    writeFileSync(settings, JSON.stringify({ CLAUDE_MEM_SKILLS_DISABLED: 'make-plan' }));
+    assert(existsSync(alias));
+    writeFileSync(settings, JSON.stringify({ CLAUDE_MEM_SKILLS_DISABLED: 'make-plan,2026' }));
     for (const version of ['15.15.2', '15.15.3']) {
       writeFileSync(active(plugin), `updated ${version}`);
       await copyPluginToCache(version);
       copyPluginToMarketplace();
+      assert(!existsSync(alias), 'repair must remove the disabled shortcut');
       for (const installed of [paths.pluginCacheDirectory(version), marketplace]) {
         assert(!existsSync(active(installed)));
         assert.equal(readFileSync(saved(installed), 'utf-8'), `updated ${version}`);
@@ -95,6 +107,7 @@ try {
     copyPluginToMarketplace();
     assert(existsSync(active(paths.pluginCacheDirectory('15.15.3'))));
     assert(existsSync(active(marketplace)));
+    assert(existsSync(alias), 'repair must restore the re-enabled shortcut');
     console.log('skill install/update boundaries passed');
   }
 } finally {
