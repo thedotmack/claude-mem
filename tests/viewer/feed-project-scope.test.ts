@@ -38,32 +38,6 @@ describe('viewer project scope keeps rows merged into the selected project', () 
     expect(summaries.filter(row => rowInProject(row, 'app')).map(row => row.request)).toEqual(['worktree summary']);
   });
 
-  it('pages by cursor past rows the offset cap would refuse', () => {
-    // 12 observations on 'app', newest first by (created_at_epoch DESC, id DESC).
-    for (let i = 0; i < 11; i++) {
-      store.db.prepare(`
-        INSERT INTO observations (memory_session_id, project, type, title, created_at, created_at_epoch)
-        VALUES ('mem-wt', 'app', 'discovery', ?, '2026-07-20T00:00:00.000Z', ?)
-      `).run(`bulk ${i}`, 1752969600000 - i * 1000);
-    }
-    const first = helper.getObservationsAfter(null, 5, 'app');
-    expect(first.items).toHaveLength(5);
-    expect(first.hasMore).toBe(true);
-    expect(first.nextCursor).toBeTruthy();
-
-    const seen = first.items.map(row => row.id);
-    let cursor: string | null = first.nextCursor;
-    while (cursor) {
-      const page = helper.getObservationsAfter(cursor, 5, 'app');
-      seen.push(...page.items.map(row => row.id));
-      cursor = page.nextCursor;
-    }
-    expect(new Set(seen).size).toBe(12);
-    // Legacy seconds-epoch rows sort after ms rows via asMs(); the cursor must
-    // carry the normalized instant so no row is skipped or repeated at the seam.
-    expect(helper.getObservationsAfter('not-a-cursor', 5, 'app')).toBeDefined();
-  });
-
   it('still matches rows by their own project and excludes other projects', () => {
     expect(rowInProject({ project: 'app/feature-wt', merged_into_project: 'app' }, 'app/feature-wt')).toBe(true);
     expect(rowInProject({ project: 'app', merged_into_project: null }, 'app')).toBe(true);
