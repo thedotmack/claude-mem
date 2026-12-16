@@ -10,6 +10,14 @@ function expandLeadingTilde(filePath: string): string {
   return filePath;
 }
 
+async function realHomeDirectory(): Promise<string> {
+  try {
+    return await realpath(homedir());
+  } catch {
+    return resolve(homedir()); // a missing home cannot be a workspace realpath'd above
+  }
+}
+
 /**
  * Resolve a caller-supplied path and refuse anything that escapes the workspace.
  *
@@ -37,6 +45,15 @@ export async function resolveWithinWorkspace(
   if (root === parse(root).root) {
     throw new Error(
       `MCP file tools are off because this MCP server's workspace is the filesystem root (${root}). ` +
+      'Start the MCP client from a project directory, or have it send MCP roots (or the X-Claude-Mem-Cwd header over HTTP).',
+    );
+  }
+  // The home directory itself is no project either: every dotfile and
+  // credential the user owns (~/.ssh, ~/.aws) sits inside it. Compared after
+  // realpath on both sides, so a link that points at home is refused too.
+  if (root === await realHomeDirectory()) {
+    throw new Error(
+      `MCP file tools are off because this MCP server's workspace is your home directory (${root}). ` +
       'Start the MCP client from a project directory, or have it send MCP roots (or the X-Claude-Mem-Cwd header over HTTP).',
     );
   }

@@ -1,6 +1,6 @@
 import { expect } from 'bun:test';
 import { nativeTest as test } from './native-prerequisite.js';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -31,11 +31,15 @@ test('native large-file hints stay within 1 KiB and lead with names like the mis
 
 test('real MCP failed lookups return a 1 KiB hint with the likely correction and retain qualified unfold', async () => {
  const dir = mkdtempSync(join(tmpdir(), 'cm-bounded-mcp-hints-'));
+ // The project sits below the isolated HOME: the file tools refuse a workspace
+ // that is the home directory itself.
+ const project = join(dir, 'project');
+ mkdirSync(project);
  const client = new Client({ name: 'owned-native-hint-test', version: '1.0.0' }, { capabilities: {} });
  const transport = new StdioClientTransport({
   command: process.execPath,
   args: [join(import.meta.dir, '../../../src/servers/mcp-server.ts')],
-  cwd: dir,
+  cwd: project,
   env: { ...process.env as Record<string, string>, HOME: dir, USERPROFILE: dir,
    CLAUDE_MEM_DATA_DIR: join(dir, 'data'), CLAUDE_MEM_RUNTIME: 'server', CLAUDE_MEM_TELEMETRY_ENABLED: 'false' },
   stderr: 'pipe',
@@ -43,7 +47,7 @@ test('real MCP failed lookups return a 1 KiB hint with the likely correction and
  const textOf = (result: Awaited<ReturnType<typeof client.callTool>>) =>
   (result.content as Array<{ type: string; text: string }>).find(item => item.type === 'text')!.text;
  try {
-  writeFileSync(join(dir, 'Hints.ts'), source);
+  writeFileSync(join(project, 'Hints.ts'), source);
   await client.connect(transport);
   const missing = textOf(await client.callTool({ name: 'smart_unfold', arguments: { file_path: 'Hints.ts', symbol_name: 'Missing.method0' } }));
   // The hint plus the one-line "not found" header.
@@ -51,7 +55,7 @@ test('real MCP failed lookups return a 1 KiB hint with the likely correction and
   expect(missing).toContain('Available symbols:\n  - Owner0.method0 (method)\n  - Owner1.method0 (method)\n');
   const found = textOf(await client.callTool({ name: 'smart_unfold', arguments: { file_path: 'Hints.ts', symbol_name: 'Owner1.method0' } }));
   expect(found).toContain('method0() { return 0; }');
-  writeFileSync(join(dir, 'Crowded.ts'), crowded);
+  writeFileSync(join(project, 'Crowded.ts'), crowded);
   const crowdedMiss = textOf(await client.callTool({ name: 'smart_unfold', arguments: { file_path: 'Crowded.ts', symbol_name: 'C199.render' } }));
   expect(Buffer.byteLength(crowdedMiss)).toBeLessThan(hintCapBytes + 128);
   expect(crowdedMiss).toContain('Available symbols:\n  - C199 (class)\n');
