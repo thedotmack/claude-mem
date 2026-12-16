@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { Database } from 'bun:sqlite';
-import { bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
+import { bunVersionHonoursBunBeBun, bunVersionIsAtLeast } from '../../launcher/bun-be-bun-support.js';
 import { ensurePrivateDir, resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
@@ -29,6 +29,27 @@ const RUNTIME_MANIFEST = {
 type RuntimeResult = { ok: true; dir: string } | { ok: false; reason: string };
 type RuntimeInstaller = (dir: string) => Promise<void>;
 const attempts = new Map<string, Promise<RuntimeResult>>();
+
+// bun.lock's text formats are not backward-compatible: lockfileVersion 2 only
+// parses from Bun 1.4.0 — 1.3.x answers `Unknown lockfile version` and, frozen,
+// fails with `lockfile had changes` (#7342). The shipped lockfile is stamped v1
+// for that reason; this check keeps a regeneration to a newer format from
+// failing as a bare exit code again. Versions without a floor here are left to
+// the install itself, which reports the real failure.
+const MINIMUM_BUN_VERSION_FOR_LOCKFILE_VERSION: { [version: number]: string | undefined } = {
+  2: '1.4.0',
+};
+
+/** The reason this Bun cannot install the shipped lockfile, or null if it can. */
+export function searchRuntimeLockfileError(bunVersion: string | undefined, lockfile: string = VECTOR_RUNTIME_LOCKFILE): string | null {
+  // bun.lock is not strict JSON — bun's own parser allows trailing commas — so
+  // the stamp is read off the head of the file instead of JSON.parse.
+  const stamp = /^\{\s*"lockfileVersion":\s*(\d+)/.exec(lockfile);
+  const lockfileVersion = stamp == null ? undefined : Number(stamp[1]);
+  const minimum = lockfileVersion == null ? undefined : MINIMUM_BUN_VERSION_FOR_LOCKFILE_VERSION[lockfileVersion];
+  if (minimum == null || bunVersionIsAtLeast(bunVersion, minimum)) return null;
+  return `Bun ${bunVersion ?? 'unknown'} cannot install the search runtime: bun.lock lockfileVersion ${lockfileVersion} requires Bun ${minimum} or newer. Run \`bun upgrade\`, then retry.`;
+}
 
 export function vectorRuntimeDir(): string {
   // The original unversioned directory may contain an interrupted install.
@@ -64,6 +85,8 @@ async function installVectorRuntime(dir: string): Promise<void> {
   if (compiled && !bunVersionHonoursBunBeBun(process.versions.bun)) {
     throw new Error('The embedded Bun cannot install the search runtime');
   }
+  const lockfileError = searchRuntimeLockfileError(process.versions.bun);
+  if (lockfileError) throw new Error(lockfileError);
   const supervisor = getSupervisor();
   supervisor.assertCanSpawn('search runtime installer');
   const install = promisify(execFile)(process.execPath, ['install', '--frozen-lockfile', '--ignore-scripts'], {
