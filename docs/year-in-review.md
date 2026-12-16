@@ -5,7 +5,7 @@ Open your recap on the computer where Claude-Mem saved your work. All your suppo
 | Where you work | How to open the recap |
 | --- | --- |
 | Claude Code or Grok Build with the full plugin | Type `/2026`. If that name is taken, use `/claude-mem:2026`. |
-| Codex with the Claude-Mem plugin | Type `$claude-mem:2026`. |
+| Codex with the Claude-Mem plugin | Type `$2026` after installing with `npx claude-mem@latest install`. If the shortcut is missing or taken, use `$claude-mem:2026`. |
 | Other clients | Run `npx claude-mem@latest 2026` in a local terminal. |
 
 You need a version that includes the command, Node.js, Bun and eligible local history. For an existing npm installation, run `npx claude-mem@latest update` after release and start a new client session. If you installed through a plugin marketplace, update that plugin too. A client can cache its own copy.
