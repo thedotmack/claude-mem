@@ -840,11 +840,43 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
   }
 }
 
-async function setupIDEs(selectedIDEs: string[], summary: InstallSummary, dshProfile?: string): Promise<string[]> {
+export async function setupIDEs(selectedIDEs: string[], summary: InstallSummary, dshProfile?: string, update = false): Promise<string[]> {
+  // Explicit --ide installs have no browser selection. Conversely a saved
+  // selection may outlive an uninstall. Consult the host before refreshing
+  // its private copy, and never run its opt-in installer during an update.
+  const refreshers: Record<string, () => Promise<boolean>> = update ? {
+    'codex-cli': async () => (await import('../../services/integrations/CodexCliInstaller.js')).refreshInstalledCodexPlugin(marketplaceDirectory()),
+    openclaw: async () => (await import('../../services/integrations/OpenClawInstaller.js')).refreshInstalledOpenClawPlugin(marketplaceDirectory()),
+  } : {};
+  const agents = selectedIDEs.filter(id => !Object.hasOwn(refreshers, id));
   const tasks: TaskDescriptor[] = [];
-  for (const ideId of selectedIDEs) {
+  for (const ideId of agents) {
     const taskDescriptor = makeIDETask(ideId, summary, dshProfile);
     if (taskDescriptor) tasks.push(taskDescriptor);
+  }
+
+  for (const [ide, refresh] of Object.entries(refreshers)) {
+    const label = ide === 'codex-cli' ? 'Codex CLI' : 'OpenClaw';
+    const task = async () => {
+      try {
+        if (!await refresh()) return `${label}: kept existing settings`;
+      } catch {
+        // Parse failures and host stderr may include private settings.
+        installerError(ErrorSeverity.FAIL_LOUD_PER_IDE, {
+          component: ide, ide, phase: 'ide-install', cause: new Error(`Could not refresh the installed ${ide} plugin.`),
+          remediation: `Check the ${ide} plugin installation and retry npx claude-mem update.`,
+        }, summary);
+      }
+      agents.push(ide);
+      return summary.failedIDEs.includes(ide) ? `${label}: refresh failed` : `${label}: refreshed installed plugin`;
+    };
+    if (selectedIDEs.includes(ide)) {
+      tasks.push({ title: `${label}: refreshing installed plugin`, task });
+    } else {
+      // Discover CLI-only installs quietly. Don't display tasks for absent hosts.
+      const result = await task();
+      if (agents.includes(ide)) log.info(result);
+    }
   }
 
   if (tasks.length > 0) {
@@ -854,15 +886,15 @@ async function setupIDEs(selectedIDEs: string[], summary: InstallSummary, dshPro
   // FAIL_LOUD_PER_IDE failures were recorded on the summary; if EVERY selected
   // IDE failed, escalate to an ABORT (all-ides-failed) — a fully failed install
   // must not print "Installation Complete".
-  if (selectedIDEs.length > 0 && summary.failedIDEs.length === selectedIDEs.length) {
+  if (agents.length > 0 && summary.failedIDEs.length === agents.length) {
     installerError(ErrorSeverity.ABORT, {
       component: 'all-ides',
       phase: 'ide-install',
-      cause: new Error(`All ${selectedIDEs.length} selected agent integrations failed.`),
+      cause: new Error(`All ${agents.length} selected agent integrations failed.`),
     }, summary);
   }
 
-  return summary.failedIDEs;
+  return agents;
 }
 
 /** Enable the selected host after sync setup provisioned the common local runtime. */
@@ -3791,7 +3823,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     options.model = browserModelChoice(resumedState.install.selection, resumedState.install.catalog, options.model);
   }
 
-  const failedIDEs = browserSetup ? [] : await setupIDEs(selectedIDEs, summary, options.dshProfile);
+  if (!browserSetup) selectedIDEs = await setupIDEs(selectedIDEs, summary, options.dshProfile, options.update);
+  const failedIDEs = summary.failedIDEs;
 
   // Optionally disable Claude Code's built-in auto-memory (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1)
   // when the user explicitly opts in, either through the interactive prompt or

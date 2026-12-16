@@ -9,7 +9,9 @@ import {
   accessSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
 } from 'fs';
 import { fileURLToPath } from 'url';
@@ -18,9 +20,10 @@ import { findContextBlockRange } from '../../utils/context-injection.js';
 import { readJsonFileWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { expandHome, paths } from '../../shared/paths.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
+import { CODEX_PLUGIN_CONFIG_TABLE } from '../../shared/plugin-state.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommandCandidates, type SpawnSyncInvocation } from '../../shared/spawn.js';
 import { currentLauncherHostEnvironment, resolveLauncherBinaryPath } from '../../launcher/install-launcher.js';
-import { findTomlAssignmentInTable, readTomlBooleanInTable, stripTomlComment, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
+import { findTomlAssignmentInTable, readTomlBooleanInTable, stripTomlComment, tomlConfigPaths, tomlKeyPath, tomlStructuralLines, tomlTableKey } from '../../shared/codex-toml.js';
 import { registerCodexUserHooks, removeCodexUserHooks, type CodexUserHooksResult } from './codex-user-hooks.js';
 
 const CODEX_DIR = path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
@@ -305,7 +308,7 @@ export function readRegisteredMarketplace(
 ): { source: string | null; sourceType: string | null } | null {
   const structuralLines = tomlStructuralLines(content.split('\n'));
   const headerIndex = structuralLines.findIndex(
-    (line) => normalizeTomlHeader(line) === `marketplaces.${marketplaceName}`,
+    (line) => tomlTableKey(line) === JSON.stringify(['marketplaces', marketplaceName]),
   );
   if (headerIndex === -1) return null;
 
@@ -314,10 +317,10 @@ export function readRegisteredMarketplace(
   for (let index = headerIndex + 1; index < structuralLines.length; index += 1) {
     const line = structuralLines[index];
     if (/^\s*\[/.test(line)) break;
-    const sourceMatch = line.match(/^\s*source\s*=\s*"(.*)"\s*$/);
-    if (sourceMatch) source = sourceMatch[1];
-    const typeMatch = line.match(/^\s*source_type\s*=\s*"(.*)"\s*$/);
-    if (typeMatch) sourceType = typeMatch[1];
+    const sourceMatch = line.match(/^\s*source\s*=\s*(["'])(.*)\1\s*$/);
+    if (sourceMatch) source = sourceMatch[2];
+    const typeMatch = line.match(/^\s*source_type\s*=\s*(["'])(.*)\1\s*$/);
+    if (typeMatch) sourceType = typeMatch[2];
   }
   return { source, sourceType };
 }
@@ -691,17 +694,87 @@ For a fresh setup, the supported entry point is:
  */
 const CODEX_PLUGIN_LIST_TIMEOUT_MS = 10_000;
 
+// Codex records a skill opt-out against its versioned file path. Adding a
+// newer copy would bypass that choice, even if config.toml never changed.
+function hasDisabledCachedSkill(config: string, cache: string): boolean {
+  function isCachedSkill(value?: string): boolean {
+    const parsed = value && tomlKeyPath(value);
+    if (!parsed || parsed.rest || parsed.keys.length !== 1) return false;
+    const relative = path.relative(cache, expandHome(parsed.keys[0])).split(path.sep).join('/');
+    return /^\d+\.\d+\.\d+[-+.\w]*\/skills\/[^/]+\/SKILL\.md$/i.test(relative);
+  }
+  const lines = tomlStructuralLines(config.split('\n'));
+  // [skills] config = [{ path = "...", enabled = false }, ...]. Read each
+  // inline table separately so another plugin's opt-out cannot block ours.
+  const array = findTomlAssignmentInTable(lines, '[skills]', 'config');
+  // The root inline form, skills = { config = [...] }, has no standalone assignment.
+  const value = array?.value ?? [...tomlConfigPaths(config, 2)]
+    .find(({ path }) => path.length === 2 && path[0] === 'skills' && path[1] === 'config')?.value;
+  if (value?.startsWith('[')) {
+    const parts = [value];
+    if (array) {
+      for (let i = array.index + 1; i < lines.length && !parts.at(-1)!.trimEnd().endsWith(']'); i++) parts.push(lines[i]);
+    }
+    for (const [table] of parts.join(' ').matchAll(/\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'[^']*')*\}/g)) {
+      const fields = new Map([...tomlConfigPaths('skill = ' + table, 2)].map(({ path, value }) => [path[1], value]));
+      if (fields.get('enabled') === 'false' && isCachedSkill(fields.get('path'))) return true;
+    }
+  }
+  const header = '[skills.config]';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line.startsWith('[[') || tomlTableKey(line.slice(1, -1)) !== tomlTableKey(header)) continue;
+    // Treat each array entry independently, whichever order its keys use.
+    const entry = [header];
+    while (i + 1 < lines.length && !/^\s*\[/.test(lines[i + 1])) entry.push(lines[++i]);
+    if (findTomlAssignmentInTable(entry, header, 'enabled')?.value !== 'false') continue;
+    if (isCachedSkill(findTomlAssignmentInTable(entry, header, 'path')?.value)) return true;
+  }
+  return false;
+}
+
+/** Refresh only our existing local registration. The install path can replace
+ * another marketplace, enable hooks and write hooks.json, all explicit choices. */
+export function refreshInstalledCodexPlugin(
+  marketplaceRoot: string,
+  spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS),
+): boolean {
+  if (!lstatSync(CODEX_CONFIG_PATH, { throwIfNoEntry: false })?.isFile()) return false;
+  const config = readFileSync(CODEX_CONFIG_PATH, 'utf8');
+  if (readTomlBooleanInTable(config, CODEX_PLUGIN_CONFIG_TABLE, 'enabled') !== true) return false;
+  const entry = readRegisteredMarketplace(config, MARKETPLACE_NAME);
+  if (entry?.sourceType !== 'local' || !entry.source || !path.isAbsolute(entry.source)
+    || path.resolve(entry.source) !== path.resolve(marketplaceRoot)) return false;
+  const cache = path.join(CODEX_DIR, 'plugins', 'cache', MARKETPLACE_NAME, 'claude-mem');
+  if (!lstatSync(cache, { throwIfNoEntry: false })?.isDirectory()
+    || !readdirSync(cache, { withFileTypes: true }).some(version => version.isDirectory()
+      && existsSync(path.join(cache, version.name, '.codex-plugin', 'plugin.json')))) return false;
+  if (hasDisabledCachedSkill(config, cache)) {
+    console.warn('  Skipped the Codex update to preserve a disabled Claude-Mem skill. Review the skill in Codex before updating the plugin manually.');
+    return false;
+  }
+  const manifest = path.join(marketplaceRoot, 'plugin', '.codex-plugin', 'plugin.json');
+  const { version } = readJsonFileWithBom<{ version?: string }>(manifest);
+  if (typeof version !== 'string' || !version) throw new Error('Missing staged Codex plugin version.');
+  // Host diagnostics can include the contents of a broken user config.
+  const added = spawn(['plugin', 'add', CODEX_PLUGIN_ID]);
+  if (added.error || added.status !== 0 || !verifyCodexPluginLoaded(spawn, version)) {
+    throw new Error('Codex could not refresh the installed Claude-Mem plugin.');
+  }
+  return true;
+}
+
 /**
  * Surface a failed install instead of reporting success into a void: a plugin
  * that Codex cannot list will silently never inject context.
  *
- * Returns false only when Codex positively reported the plugin as absent. An
+ * Reject an absent plugin or an explicitly stale/disabled copy on update. An
  * unusable `plugin list` (spawn error, non-zero exit) means the state is
  * unknown, not broken (as are a timeout and output that is not the JSON
  * listing); the install steps themselves succeeded, so that warns
  * and continues rather than failing a good install on an unrelated CLI hiccup.
  */
-export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS)): boolean {
+export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS), expectedVersion?: string): boolean {
   const args = ['plugin', 'list', '--marketplace', MARKETPLACE_NAME, '--json'];
   const result = spawn(args);
   let installed: unknown;
@@ -716,15 +789,21 @@ export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(a
   if (!Array.isArray(installed)) {
     console.warn(`  Could not verify the Codex plugin list. Check with: codex ${args.join(' ')}`);
     const detail = result.error?.message || result.stderr?.trim();
-    if (detail) console.warn(`  ${detail.split('\n')[0]}`);
+    if (!expectedVersion && detail) console.warn(`  ${detail.split('\n')[0]}`);
     return true;
   }
 
-  if (!installed.some(plugin => plugin?.pluginId === CODEX_PLUGIN_ID && plugin.installed === true)) {
+  const plugin = installed.find(item => item?.pluginId === CODEX_PLUGIN_ID && item.installed === true);
+  if (!plugin) {
     console.error(`  Codex did not list ${CODEX_PLUGIN_ID} after install.`);
     return false;
   }
 
+  if (expectedVersion && (plugin.enabled === false
+    || (typeof plugin.version === 'string' && plugin.version !== expectedVersion))) {
+    console.error('  Codex still lists a disabled or outdated Claude-Mem plugin. Check with: codex plugin list');
+    return false;
+  }
   console.log(`  Verified Codex lists ${CODEX_PLUGIN_ID}.`);
   return true;
 }

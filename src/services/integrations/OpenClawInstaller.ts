@@ -27,12 +27,14 @@ import { homedir } from 'os';
 import JSON5 from 'json5';
 import {
   existsSync,
+  lstatSync,
   readFileSync,
   mkdirSync,
   cpSync,
   rmSync,
 } from 'fs';
-import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { readJsonFileWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { replaceOwnedFiles } from '../../shared/owned-file-install.js';
 import { logger } from '../../utils/logger.js';
 import { getWorkerPort } from '../../shared/worker-utils.js';
 
@@ -200,6 +202,10 @@ function unregisterPluginFromOpenClawConfig(): void {
   writeOpenClawConfig(config);
 }
 
+// The npm integration is a thin wrapper around the shared worker. The shell
+// installer instead ships its own worker and versions the whole extension.
+const NPM_WRAPPER_VERSION = '1.0.0';
+
 export function installOpenClawPlugin(): number {
   const preBuiltDistDirectory = findPreBuiltPluginDirectory();
   if (!preBuiltDistDirectory) {
@@ -217,7 +223,7 @@ export function installOpenClawPlugin(): number {
 
   const extensionPackageJson = {
     name: 'claude-mem',
-    version: '1.0.0',
+    version: NPM_WRAPPER_VERSION,
     type: 'module',
     main: 'dist/index.js',
     openclaw: { extensions: ['./dist/index.js'] },
@@ -267,6 +273,62 @@ function copyPluginFilesAndRegister(
   console.log(`  Registered in openclaw.json`);
 
   logger.info('OPENCLAW', 'Plugin installed', { destination: extensionDirectory });
+}
+
+/** An update repairs only this extension's shipped files. Re-registering it
+ * would turn it back on, take the memory slot and rewrite the user's JSON5. */
+export function refreshInstalledOpenClawPlugin(marketplaceRoot: string): boolean {
+  const extension = getOpenClawClaudeMemExtensionDirectory();
+  const stat = (file: string) => lstatSync(file, { throwIfNoEntry: false });
+  for (const dir of [getOpenClawConfigDirectory(), getOpenClawExtensionsDirectory(), extension]) {
+    if (!stat(dir)?.isDirectory()) return false;
+  }
+  const manifest = 'openclaw.plugin.json';
+  const installed = path.join(extension, manifest);
+  const pkg = path.join(extension, 'package.json');
+  if (!stat(installed)?.isFile() || !stat(pkg)?.isFile()) return false;
+  try {
+    const metadata = readJsonFileWithBom<{ name?: string; main?: string; version?: string }>(pkg);
+    if (metadata?.name !== 'claude-mem' || metadata.main !== 'dist/index.js'
+      || readJsonFileWithBom<{ id?: string }>(installed)?.id !== 'claude-mem') return false;
+    // Do not advance a shell-owned manifest separately from its plugin/ worker.
+    if (stat(path.join(extension, 'plugin'))) {
+      console.warn('  Skipped the standalone OpenClaw extension. Run the OpenClaw installer with --upgrade to update its worker and skills together.');
+      return false;
+    }
+    if (metadata.version !== NPM_WRAPPER_VERSION) return false;
+  } catch (error) {
+    // A malformed manifest does not establish ownership.
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
+  const { plugins } = readOpenClawConfig();
+  if (plugins?.entries?.['claude-mem']?.enabled !== true || plugins.slots?.memory !== 'claude-mem'
+    || plugins.enabled === false || plugins.deny?.includes('claude-mem')
+    || (plugins.allow?.length && !plugins.allow.includes('claude-mem'))) return false;
+
+  const source = path.join(marketplaceRoot, 'openclaw');
+  const incoming = readJsonFileWithBom<{ id: string; skills: string[] }>(path.join(source, manifest));
+  if (incoming.id !== 'claude-mem' || !Array.isArray(incoming.skills)
+    || !incoming.skills.every(skill => typeof skill === 'string' && /^skills\/[a-z0-9_-]+$/i.test(skill))) {
+    throw new Error('Invalid OpenClaw plugin manifest.');
+  }
+  // Preflight all parents before replacing anything. replaceOwnedFiles checks
+  // each leaf again and swaps regular files without following links.
+  const files = ['dist/index.js', ...incoming.skills.map(skill => skill + '/SKILL.md'), manifest];
+  const copies = files.map(relative => {
+    let dir = extension;
+    for (const part of relative.split('/').slice(0, -1)) {
+      dir = path.join(dir, part);
+      const current = stat(dir);
+      if (current && !current.isDirectory()) throw new Error('Unsafe OpenClaw directory: ' + dir);
+    }
+    const current = stat(path.join(extension, relative));
+    if (current && !current.isFile()) throw new Error('Unsafe OpenClaw file: ' + relative);
+    return { dir, file: { name: path.basename(relative), contents: readFileSync(path.join(source, relative)) } };
+  });
+  for (const { dir, file } of copies) replaceOwnedFiles(dir, [file]);
+  return true;
 }
 
 export function uninstallOpenClawPlugin(): number {
