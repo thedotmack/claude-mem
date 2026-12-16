@@ -96,16 +96,22 @@ async function scoreAll(client: DecisionClient, prompt: string, texts: string[],
   });
   if (batch.length) batches.push(batch);
 
+  // One failed batch fails the step, so it cancels the batches still running instead of paying for them.
+  const batchesDone = new AbortController();
+  const batchSignal = signal ? AbortSignal.any([signal, batchesDone.signal]) : batchesDone.signal;
   const scores = new Array<number>(texts.length);
   await Promise.all(batches.map(async (indices) => {
     const questions = Object.fromEntries(indices.map(i => [`m${i}`, { type: 'noul', instructions: `${label}: ${texts[i]}\n${question}` }]));
-    const answer = await client.decide(state, questions, { signal });
+    const answer = await client.decide(state, questions, { signal: batchSignal });
     for (const i of indices) {
       const noul = (answer.answers as Record<string, { noul?: unknown }>)[`m${i}`]?.noul;
       if (typeof noul !== 'number' || !Number.isFinite(noul)) throw new Error(`Drex answered without a probability for ${label.toLowerCase()} ${i}.`);
       scores[i] = noul;
     }
-  }));
+  })).catch((error: unknown) => {
+    batchesDone.abort(error);
+    throw error;
+  });
   return scores;
 }
 
@@ -125,7 +131,15 @@ export async function retrieveWithDrex(input: DrexRetrievalInput): Promise<DrexR
     rows.push(row);
     sessionObservations.set(row.memory_session_id, rows);
   }
-  const summaryBySession = new Map(summaries.map(summary => [summary.memory_session_id, summary]));
+  // A session can have a summary per prompt; the newest covers the most work, whatever order they arrive in.
+  const summaryBySession = new Map<string, SessionSummarySearchResult>();
+  for (const summary of summaries) {
+    const held = summaryBySession.get(summary.memory_session_id);
+    if (!held || summary.created_at_epoch > held.created_at_epoch
+        || (summary.created_at_epoch === held.created_at_epoch && summary.id > held.id)) {
+      summaryBySession.set(summary.memory_session_id, summary);
+    }
+  }
   const sessionIds = [...sessionObservations.keys()];
 
   // With few sessions there is nothing to choose between: all of them go to the second step.

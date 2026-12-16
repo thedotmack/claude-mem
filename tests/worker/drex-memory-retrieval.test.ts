@@ -115,7 +115,40 @@ describe('Drex memory retrieval', () => {
 
     await retrieveWithDrex({ prompt: 'q', candidates: [], universe, summaries: [], client, signal: controller.signal });
 
-    expect(calls.map(call => call.signal)).toEqual([controller.signal, controller.signal]);
+    expect(calls).toHaveLength(2);
+    expect(calls.every(call => call.signal && !call.signal.aborted)).toBe(true);
+    controller.abort();
+    expect(calls.every(call => call.signal!.aborted)).toBe(true);
+  });
+
+  it('describes a session by its newest summary, whatever order the summaries arrive in', async () => {
+    const universe = Array.from({ length: SESSIONS_KEPT + 1 }, (_, n) => observation(`s${n}`, `t${n}`));
+    const older = { ...summary('s0', 'OLDER summary'), created_at_epoch: Date.UTC(2026, 10, 1) };
+    const newer = { ...summary('s0', 'NEWER summary'), created_at_epoch: Date.UTC(2026, 11, 1) };
+
+    for (const summaries of [[newer, older], [older, newer]]) {
+      const { client, calls } = fakeDrex([]);
+      await retrieveWithDrex({ prompt: 'q', candidates: [], universe, summaries, client });
+      const s0 = Object.values(calls[0].questions)[0].instructions;
+      expect(s0).toContain('NEWER summary');
+      expect(s0).not.toContain('OLDER summary');
+    }
+  });
+
+  it('cancels the batches still running when one batch fails', async () => {
+    const universe = Array.from({ length: 700 }, (_, n) => observation('one-session', `row ${n}`, 'x'.repeat(700)));
+    const signals: AbortSignal[] = [];
+    const client = {
+      decide: (_state: unknown, _questions: unknown, { signal }: { signal: AbortSignal }) => {
+        signals.push(signal);
+        if (signals.length === 1) return Promise.reject(new Error('Drex answered 500'));
+        return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+      },
+    } as unknown as DecisionClient;
+
+    await expect(retrieveWithDrex({ prompt: 'q', candidates: [], universe, summaries: [], client })).rejects.toThrow('Drex answered 500');
+    expect(signals.length).toBeGreaterThan(1);
+    expect(signals.every(signal => signal.aborted)).toBe(true);
   });
 
   it('fails when an answer has no probability, so the caller keeps search\'s order', async () => {

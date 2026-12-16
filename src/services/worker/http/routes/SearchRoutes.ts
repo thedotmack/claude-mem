@@ -1112,6 +1112,8 @@ export class SearchRoutes extends BaseRouteHandler {
         const normalizedError = error instanceof Error ? error : new Error(String(error));
         logger.warn('HTTP', 'Drex memory retrieval failed; injecting search results', { project }, normalizedError);
       } finally {
+        // Retrieval is over either way: cancel any Drex call still running.
+        controller.abort();
         clearTimeout(timer);
       }
       // As many rows as search alone returns, so the session cap and count work as before.
