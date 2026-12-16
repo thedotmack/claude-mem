@@ -72,6 +72,7 @@
 
 import { writeFileSync } from 'fs';
 import path from 'path';
+import { NODE_ENGINE_REFUSED_EXIT_CODE, SUPPORTED_NODE_ENGINE_RANGE } from '../../shared/node-engine.js';
 import { compareVersionsDescending } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { INSTALLED_VERSION_PATTERN, type NpmPublicationRead } from './auto-update-check.js';
@@ -110,6 +111,8 @@ export type AutoUpdateApplyFailureStage =
   | 'installer-spawn'
   /** It exited non-zero, or a signal it did not get from the supervisor ended it. */
   | 'installer-exit'
+  /** The CLI runtime guard refused an unsupported Node.js (exit 78, EX_CONFIG); the installer normally writes nothing before it exits. */
+  | 'installer-node-unsupported'
   /** It ran past AUTO_UPDATE_INSTALLER_DEADLINE_MS, so its process tree was killed. */
   | 'installer-timeout'
   /** It ran past its deadline and was still running after the tree-kill, so no other installer was started. */
@@ -520,6 +523,12 @@ function installerFailure(run: AutoUpdateInstallerRun, version: string): Attempt
   }
   if (run.kind === 'timed-out') {
     return { stage: 'installer-timeout', message: `the installer for ${version} ${describeInstallerEnding(run)}` };
+  }
+  if (run.exitCode === NODE_ENGINE_REFUSED_EXIT_CODE) {
+    return {
+      stage: 'installer-node-unsupported',
+      message: `the installer for ${version} refused to run: it needs Node.js ${SUPPORTED_NODE_ENGINE_RANGE} (exit ${NODE_ENGINE_REFUSED_EXIT_CODE}); the attempt log names the Node.js version it found`,
+    };
   }
   if (run.exitCode === 0) return null;
   return { stage: 'installer-exit', message: `the installer for ${version} ${describeInstallerEnding(run)}` };

@@ -6,6 +6,8 @@ export interface NormalizedHookInput {
   toolName?: string;
   /** Exact host tool name before normalization, retained for configured exclusions. */
   nativeToolName?: string;
+  /** `mcp__<server>__<tool>`, when `toolName` alone does not say which app the tool belongs to. */
+  mcpToolName?: string;
   toolInput?: unknown;
   toolResponse?: unknown;
   /**

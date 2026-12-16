@@ -46,6 +46,60 @@ describe('resolveChatCompletionsUrl', () => {
     expect(resolveChatCompletionsUrl(input)).toBe(expected);
   });
 
+  // Inference requests carry API keys. Plain http to a public host would send
+  // them across the internet in cleartext; private destinations stay usable.
+  it('refuses plain http to a public host instead of resolving it for keyed requests', () => {
+    expect(resolveChatCompletionsUrl('http://gateway.example.com/v1')).toBe('');
+    expect(resolveChatCompletionsUrl('http://8.8.8.8/v1')).toBe('');
+    expect(resolveChatCompletionsUrl('http://100.128.0.1/v1')).toBe('');
+    expect(resolveChatCompletionsUrl('http://[2001:db8::1]:8080/v1')).toBe('');
+    expect(resolveChatCompletionsUrl('https://gateway.example.com/v1')).toBe('https://gateway.example.com/v1/chat/completions');
+  });
+
+  // A private address range only counts as an IP literal. Public DNS names that
+  // merely start like one resolve wherever their owner points them.
+  it.each([
+    'http://192.168.attacker.com/v1',
+    'http://10.example.com/v1',
+    'http://172.16.example.com/v1',
+    'http://169.254.example.com/v1',
+    'http://100.64.attacker.com/v1',
+    'http://10.0.0.5.attacker.com/v1',
+  ])('refuses plain http to a public name shaped like a private address: %s', (baseUrl) => {
+    expect(resolveChatCompletionsUrl(baseUrl)).toBe('');
+  });
+
+  it.each([
+    'http://127.0.0.1:1234/v1',
+    'http://localhost:11434/v1',
+    'http://192.168.1.20:1234/v1',
+    'http://10.0.0.5:8000/v1',
+    'http://172.20.0.3:8000/v1',
+    'http://100.101.102.103:11434/v1',
+    'http://[fd12:3456::1]:11434/v1',
+    'http://ollama:11434/v1',
+    'http://host.docker.internal:11434/v1',
+    'http://gpu-box.local:1234/v1',
+    'http://gpu-box.lan:1234/v1',
+  ])('keeps plain http to a private destination: %s', (baseUrl) => {
+    expect(resolveChatCompletionsUrl(baseUrl)).toBe(`${baseUrl}/chat/completions`);
+  });
+
+  it('says why a public plain-http URL was refused, without calling it a non-http URL', () => {
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      resolveChatCompletionsUrl('http://gateway.example.com/v1', { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const message = String(warnSpy.mock.calls[0][1]);
+      expect(message).toContain('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL');
+      expect(message).toContain('plain http to a public host (gateway.example.com)');
+      expect(message).toContain('https');
+      expect(message).not.toContain('is not an http(s) URL');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('logs a warning naming options.settingName for malformed URLs, deduplicated per settingName', () => {
     const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
     try {

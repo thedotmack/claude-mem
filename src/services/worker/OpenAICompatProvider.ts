@@ -73,6 +73,7 @@ import { ClassifiedProviderError, DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SE
 export { DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE, SESSION_ENDPOINT_REFUSED_CODE } from './provider-errors.js';
 import {
   claimReasoningBudgetRetry,
+  capReasoningEffortForSummaryTurn,
   combineBilledChatUsage,
   endpointRejectsReasoningField,
   isLengthTruncatedEmptyReply,
@@ -1153,7 +1154,8 @@ function estimateChatMessagesTokens(messages: OpenAIChatMessage[]): number {
  * max_tokens, so sending `reasoning_effort: "high"` with only the 4,096 answer
  * cap lets thinking consume the whole budget and triggers empty length retries.
  * Plain-text wrap-ups, field compression, forced-off retries, and omitted
- * reasoning fields add no reasoning budget.
+ * reasoning fields add no reasoning budget. A summary turn caps its effort at
+ * low (#7321), so it also takes low's budget.
  *
  * When `contextWindowTokens` is provided, the added allowance is bounded so
  * `promptTokens + maxOutputTokens + budget <= contextWindowTokens`, keeping
@@ -1174,9 +1176,10 @@ export function openAICompatReasoningBudgetTokens(input: {
   if (input.omitReasoning === true || input.forceReasoningOff === true) return 0;
   const answerOnly = Boolean(input.plainText || input.label?.kind === 'field_compression');
   if (answerOnly && !input.alwaysThinking) return 0;
-  const effectiveEffort = input.alwaysThinking && (!input.effort || input.effort === 'none')
+  const effort = capReasoningEffortForSummaryTurn(input.effort, input.label?.kind === 'summary');
+  const effectiveEffort = input.alwaysThinking && (!effort || effort === 'none')
     ? 'low'
-    : input.effort;
+    : effort;
   if (!effectiveEffort || effectiveEffort === 'none') return 0;
   const rawBudget = effectiveEffort === 'low'
     ? OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low
@@ -2009,8 +2012,16 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const promptTokens = estimateChatMessagesTokens(messages);
     const hasConfigReasoning = config.reasoningMode !== undefined || config.reasoningEffort !== undefined;
     const fallbackSettings = hasConfigReasoning ? undefined : SettingsDefaultsManager.loadFromFile(paths.settings());
-    const effort = config.reasoningEffort
-      ?? (fallbackSettings ? resolveOpenAICompatReasoningEffort(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT) : undefined);
+    // A summary turn is a forced-format rewrite of a window of observation
+    // turns: at medium effort and above, a reasoning model keeps following the
+    // conversation's <observation> pattern instead of switching to the forced
+    // <summary> marker, and the reply stores as observations with no summary
+    // (#7321). Cap it at low; observation turns keep the configured effort.
+    const effort = capReasoningEffortForSummaryTurn(
+      config.reasoningEffort
+        ?? (fallbackSettings ? resolveOpenAICompatReasoningEffort(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT) : undefined),
+      requestLabel?.kind === 'summary',
+    );
     const usePreset = (config.reasoningMode
       ?? (fallbackSettings ? resolveOpenAICompatReasoning(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING) : 'off')) === 'off';
     const alwaysThinking = isDirectMiniMaxM4(config.apiUrl, config.model);

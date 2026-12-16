@@ -137,6 +137,8 @@ export const paths = {
   serverPort: () => join(DATA_DIR, '.server-beta.port'),
   serverRuntime: () => join(DATA_DIR, '.server-beta.runtime.json'),
   settings: () => join(DATA_DIR, 'settings.json'),
+  // Which connected apps may be part of the folders shared with a TeamBrain (shared/team-apps.ts).
+  teamApps: () => join(DATA_DIR, 'teambrain-apps.json'),
   database: () => join(DATA_DIR, DB_FILENAME),
   // Automatic snapshot target (BackupManager). Nested under backups/auto so
   // the manager's retention sweep never touches the legacy one-off backups

@@ -20,14 +20,17 @@ const write = (path: string, text: string) => {
 
 it('downloads pinned files once, then loads them without any request', async () => {
   const urls: string[] = [];
-  let progress = 0;
+  const progressFiles: string[] = [];
   const env = newEnv();
-  await prepareEmbeddingModel(env, dir, model, () => { progress++; }, async url => {
+  await prepareEmbeddingModel(env, dir, model, file => { progressFiles.push(file); }, async url => {
+    // Each file is named before its request goes out.
+    expect(progressFiles.at(-1)).toBe(url.slice('https://huggingface.co/test/model/resolve/fixed/'.length));
     urls.push(url);
     return new Response('abc');
   });
   expect(urls).toEqual(Object.keys(model.files).map(file => `https://huggingface.co/test/model/resolve/fixed/${file}`));
-  expect(progress).toBe(2);
+  // Once before the request and once for the single body chunk.
+  expect(progressFiles).toEqual(Object.keys(model.files).flatMap(file => [file, file]));
   expect(env).toEqual({ localModelPath: join(dir, 'fixed'), allowLocalModels: true, allowRemoteModels: false });
 
   await prepareEmbeddingModel(newEnv(), dir, model, undefined, async () => { throw new Error('No request is allowed'); });
@@ -104,5 +107,64 @@ it('clears the deadline for an answer once the headers arrive', async () => {
   } finally {
     schedule.mockRestore();
     cancel.mockRestore();
+  }
+});
+
+/** A body that delivers one chunk and then never ends, like the stalled download in #7343. */
+const bodyThatStops = (chunk: string): Response => new Response(new ReadableStream<Uint8Array>({
+  start(controller) { controller.enqueue(new TextEncoder().encode(chunk)); },
+}));
+
+/** Runs `run` with the 120 s download deadlines shortened to 50 ms; resolves to 'hung' if it never settles. */
+async function withShortDeadlines(run: () => Promise<unknown>): Promise<unknown> {
+  const realSetTimeout = globalThis.setTimeout;
+  const shorten = spyOn(globalThis, 'setTimeout').mockImplementation(((handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, ms === 120_000 ? 50 : ms, ...args)) as typeof setTimeout);
+  try {
+    return await Promise.race([
+      run().then(() => 'resolved', (error: unknown) => error),
+      new Promise<'hung'>(resolve => realSetTimeout(() => resolve('hung'), 1_000)),
+    ]);
+  } finally {
+    shorten.mockRestore();
+  }
+}
+
+it('keeps a body that sent every byte but never announced its end', async () => {
+  const env = newEnv();
+  expect(await withShortDeadlines(() => prepareEmbeddingModel(env, dir, model, undefined, async () => bodyThatStops('abc')))).toBe('resolved');
+  expect(readFileSync(pathOf('tokenizer_config.json'), 'utf8')).toBe('abc');
+  expect(readFileSync(pathOf('onnx/model_quantized.onnx'), 'utf8')).toBe('abc');
+  expect(env).toEqual({ localModelPath: join(dir, 'fixed'), allowLocalModels: true, allowRemoteModels: false });
+  expect(readdirSync(join(dir, model.revision, model.repo)).filter(name => name.includes('.partial-'))).toEqual([]);
+});
+
+it('fails a download whose body stops mid-file instead of hanging until idle retirement', async () => {
+  const env = newEnv();
+  const result = await withShortDeadlines(() => prepareEmbeddingModel(env, dir, model, undefined, async () => bodyThatStops('ab')));
+  expect(result).toBeInstanceOf(Error);
+  expect((result as Error).message).toBe('Could not download the search model from https://huggingface.co/test/model/resolve/fixed/tokenizer_config.json: no answer in time');
+  expect(env.allowRemoteModels).toBe(true);
+  expect(readdirSync(dirname(pathOf('tokenizer_config.json'))).filter(name => name.includes('.partial-'))).toEqual([]);
+});
+
+it('resets the download deadline while body chunks keep arriving', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const shorten = spyOn(globalThis, 'setTimeout').mockImplementation(((handler: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(handler, ms === 120_000 ? 100 : ms, ...args)) as typeof setTimeout);
+  try {
+    const single = { repo: 'test/model', revision: 'fixed', files: { 'config.json': ABC } };
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent === 3) { controller.close(); return; }
+        await new Promise(resolve => realSetTimeout(resolve, 40));
+        controller.enqueue(new TextEncoder().encode('abc'[sent++]));
+      },
+    });
+    await prepareEmbeddingModel(newEnv(), dir, single, undefined, async () => new Response(body));
+    expect(readFileSync(join(dir, single.revision, single.repo, 'config.json'), 'utf8')).toBe('abc');
+  } finally {
+    shorten.mockRestore();
   }
 });

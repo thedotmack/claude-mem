@@ -21,6 +21,23 @@ export const REASONING_DISABLED: { enabled: false } = { enabled: false };
 
 export type CompatReasoningBody = { reasoning: typeof REASONING_DISABLED } | { reasoning_effort: OpenAICompatReasoningEffort };
 
+/**
+ * Summary turns cap the configured reasoning effort at low (#7321): after a
+ * window of observation turns, a model asked for more than low keeps following
+ * the conversation's <observation> pattern instead of switching to the forced
+ * <summary> marker, so the reply parses as observations and the session stores
+ * no summary. Paired replays of real summary requests measured 80% summaries
+ * at low against 17% at high, with ~56% fewer output tokens. Unset, none,
+ * minimal and low pass through, and every other kind keeps the effort.
+ */
+export function capReasoningEffortForSummaryTurn<E extends 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>(
+  effort: E | undefined,
+  isSummaryTurn: boolean,
+): E | undefined {
+  const aboveSummaryCap = effort === 'medium' || effort === 'high' || effort === 'xhigh' || effort === 'max';
+  return isSummaryTurn && aboveSummaryCap ? 'low' as E : effort;
+}
+
 /** MiniMax M4 always thinks on the first-party Chat Completions endpoints. */
 export function isDirectMiniMaxM4(url: string, model: string): boolean {
   if (model !== 'MiniMax-M4') return false;

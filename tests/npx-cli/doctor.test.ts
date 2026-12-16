@@ -595,6 +595,16 @@ describe('npx doctor Auto-update row', () => {
       ]);
     });
 
+    it('renders the Node.js runtime refusal like any other stage', () => {
+      const row = autoUpdateCheck(sources({
+        state: {
+          ...afterApply,
+          lastAttemptOutcome: ended('failed', { failureStage: 'installer-node-unsupported' }),
+        },
+      }));
+      expect(lines(row.detail)).toContain(`Last update: ${INSTALLED} → ${TARGET}, failed at installer-node-unsupported, [-2 min]`);
+    });
+
     it('restored: did not complete, with its stage, and no warning (the previous version was put back)', () => {
       const row = autoUpdateCheck(sources({ state: { ...afterApply, lastAttemptOutcome: ended('restored', { failureStage: 'prove-install' }) } }));
       expect(row.status).toBe('ok');

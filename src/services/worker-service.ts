@@ -255,6 +255,8 @@ import { ObserverRecoveryRunner } from './worker/observer-recovery.js';
 import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
+import { TeamSharingRoutes } from './worker/http/routes/TeamSharingRoutes.js';
+import { readLocalTeamWork } from './teambrain/connected-apps.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
 import { restoreCatchUpScope } from './sync/restore-catch-up.js';
@@ -1623,6 +1625,10 @@ export class WorkerService implements WorkerRef {
         () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),
         undefined,
         () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true }),
+      ));
+      this.server.registerRoutes(new TeamSharingRoutes(
+        () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }),
+        () => readLocalTeamWork(this.dbManager.getSessionStore()),
       ));
       logger.info('WORKER', 'TeamBrainRoutes registered');
       this.initPhaseTracker.setInitPhase('routes_ready');

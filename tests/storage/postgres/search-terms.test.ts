@@ -33,6 +33,10 @@ describe('postgres keyword search terms', () => {
     ]);
   });
 
+  it.each(['\u{1B101}', '\u{1B165}', '\uAA61'])('recognizes extended script term %s', literal => {
+    expect(searchQueryTerms(literal)).toEqual([{ literal, words: literal, substring: true }]);
+  });
+
   it('treats decomposed Korean jamo as an unsegmented run', () => {
     // NFD 정: U+110C U+1165 U+11BC, the form a decomposed Korean write produces.
     const jamo = '\u110C\u1165\u11BC';

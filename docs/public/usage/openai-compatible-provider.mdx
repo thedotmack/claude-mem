@@ -58,6 +58,11 @@ ask for no reasoning, whatever effort or toggle you set. A model that refuses
 that gets the request once more without the reasoning field. `MiniMax-M4` on
 MiniMax's own endpoints always thinks, so it is asked for `low` instead.
 
+Summary turns cap a set effort at `low`: after a run of observations, a model
+asked for more keeps following the conversation's observation pattern instead
+of switching to the forced `<summary>` marker, so the reply stores as
+observations and the session gets no summary. `none` and `low` pass through.
+
 A claude-mem observer key (`cm_pro_…`) is never sent to these endpoints. Use the
 key the endpoint issued.
 
@@ -241,7 +246,7 @@ hosted worker sends only the single key. The hosted worker never reads
 | `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY` | empty | Secondary endpoint key (never inherits primary or env keys; `cm_pro_` withheld on non-gateway hosts; masked on GET). File/env only |
 | `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS` | empty | Optional secondary endpoint key pool (masked on GET). File/env only |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
-| `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
+| `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior. Summary turns cap a set effort at `low` |
 | `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional JSON object merged into `/chat/completions` requests, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for Qwen on vLLM. Cannot set protected keys (`model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`) and is never sent to `cmem.ai`. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |

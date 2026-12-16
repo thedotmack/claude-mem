@@ -8,6 +8,7 @@ import { stripMemoryTags } from '../../../utils/tag-stripping.js';
 import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
 import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
+import { teamAppGate } from '../../teambrain/team-app-gate.js';
 import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
 import { GSTACK_MODE_ID, isGstackCommand, isGstackModeId } from '../../../shared/gstack-detection.js';
 import { ModeManager } from '../../domain/ModeManager.js';
@@ -126,6 +127,8 @@ export interface ObservationPayload {
   toolName: string;
   /** Host spelling before semantic normalization, used only for exclusion matching. */
   nativeToolName?: string;
+  /** `mcp__<server>__<tool>`, when `toolName` alone does not say which app the tool belongs to. */
+  mcpToolName?: string;
   toolInput?: unknown;
   toolResponse?: unknown;
   cwd?: string;
@@ -244,6 +247,13 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: agentSkip.reason };
   }
 
+  // TeamBrain shares whole folders, so an app the person did not include is
+  // not saved in a shared one: no tool_uses row, no media, no observation.
+  const teamAppHold = await teamAppGate(payload.mcpToolName ?? payload.toolName, platformSource, project, settings);
+  if (teamAppHold) {
+    return { ok: true, status: 'skipped', reason: `team_app_${teamAppHold}` };
+  }
+
   const fileOperationTools = new Set(['Edit', 'Write', 'Read', 'NotebookEdit']);
   if (fileOperationTools.has(filterToolName) && payload.toolInput && typeof payload.toolInput === 'object') {
     const input = payload.toolInput as { file_path?: string; notebook_path?: string; path?: unknown };
@@ -353,6 +363,7 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
         agentId: typeof payload.agentId === 'string' ? payload.agentId : null,
         orGenerationId: typeof payload.orGenerationId === 'string' ? payload.orGenerationId : null,
         orSessionId: typeof payload.orSessionId === 'string' ? payload.orSessionId : null,
+        mcpToolName: payload.mcpToolName ?? null,
       });
     } catch (error) {
       // A concurrent SQLite connection can delete the session after the

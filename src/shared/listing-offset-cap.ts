@@ -6,8 +6,8 @@ import { MAX_LISTING_OFFSET } from '../ui/listing-offset-limit.js';
  * and the /v1 jobs listings (ServerV1PostgresRoutes). OFFSET is parameterized,
  * so a large value is not injection; it is one read-scoped request making the
  * database scan and discard that many rows on a shared connection. Rows past
- * it are reachable only through a filter that narrows the listing; a keyset
- * cursor would lift the cap, and none exists yet.
+ * it are reachable only through a filter that narrows the listing, or, on the
+ * worker feeds, through the `?cursor=` keyset paging that does not scan.
  */
 export { MAX_LISTING_OFFSET };
 
