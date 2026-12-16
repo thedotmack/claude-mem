@@ -294,6 +294,10 @@ describe('agent runner', () => {
       const light = LIGHT_MODELS.codex;
       expect(codexModelForLogin(light, { CODEX_HOME: home })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, { HOME: join(home, 'nowhere') })).toEqual(light);
+      // Windows: no HOME, Codex's home is under the user profile.
+      mkdirSync(join(home, 'profile', '.codex'), { recursive: true });
+      writeFileSync(join(home, 'profile', '.codex', 'models_cache.json'), readFileSync(join(home, 'models_cache.json')));
+      expect(codexModelForLogin(light, { USERPROFILE: join(home, 'profile') })).toEqual({ model: 'gpt-5.6-luna', reasoningEffort: 'low' });
       expect(codexModelForLogin(light, {})).toEqual(light);
       expect(codexModelForLogin({}, { CODEX_HOME: home })).toEqual({});
       expect(codexModelForLogin({ model: 'gpt-7-nova' }, { CODEX_HOME: home })).toEqual({});
