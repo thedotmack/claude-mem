@@ -229,6 +229,21 @@ The **Auto-update** row of `npx claude-mem doctor` shows:
 - With no state file yet, that no auto-update check has run on this machine.
   An install older than the first release with auto-update needs one
   `npx claude-mem update` by hand.
+- The **Packages** row of `npx claude-mem doctor` shows how much disk
+  claude-mem uses in npm's npx cache and in the plugin cache: the claude-mem
+  entries and their versions, and the plugin cache versions, each with a
+  bounded size estimate or `size unavailable` when measuring failed or took too long.
+  Each update run through `npx` leaves that version in the npx cache, so old
+  versions stay until removed. To preview removing superseded claude-mem
+  copies from the npx cache, run `npx claude-mem prune --npx --dry-run`;
+  without `--dry-run` it removes them. The command keeps the newest
+  claude-mem version in that cache (all of its entries), any entry modified
+  in the last 24 hours, the entry running the command, and removes nothing
+  while an automatic update is in progress. `--keep <n>` changes how many
+  newest versions are kept. `--npx` touches only npm's npx cache;
+  `npx claude-mem prune` without it still prunes the plugin cache. When you
+  run claude-mem outside `npx` with a custom npm `cache` setting, set
+  `npm_config_cache` so the command finds it.
 
 It warns only when you need to act: the same two cases as the session notice,
 with the same fix line, and a last check that failed while the updater is on.
