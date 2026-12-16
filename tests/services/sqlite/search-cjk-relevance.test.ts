@@ -43,9 +43,9 @@ it('uses request and learned weights when ranking summaries', () => {
   expect(search.searchSessions('設定').map(row => row.id)).toEqual([request, learned, notes]);
 });
 
-it('treats CJK punctuation and percent as part of the literal substring', () => {
+it('ranks both plus-separated keywords and keeps percent literal', () => {
   const literal = observation('项目+配置', '数据%池', old);
-  observation('项目 配置', '数据百分比池', old + 1);
-  expect(search.searchObservations('项目+配置').map(row => row.id)).toEqual([literal]);
+  const separated = observation('项目 配置', '数据百分比池', old + 1);
+  expect(search.searchObservations('项目+配置').map(row => row.id)).toEqual([separated, literal]);
   expect(search.searchObservations('数据%池').map(row => row.id)).toEqual([literal]);
 });

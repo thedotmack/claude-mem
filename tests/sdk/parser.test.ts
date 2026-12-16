@@ -615,6 +615,73 @@ describe('parseAgentXml — observation type against the mode enum', () => {
   });
 });
 
+// #3606: observers put concept keywords (`gotcha`, `pattern`) in <type>.
+// Context injection only loads declared types, so those notes were saved but
+// never injected, and the type-equals-concept filter stripped the keyword too.
+describe('parseAgentXml — concept keyword emitted as the type (#3606)', () => {
+  function useMode(types: string[], concepts: string[]) {
+    const modeManager = ModeManager.getInstance() as unknown as { activeMode: unknown };
+    modeManager.activeMode = {
+      observation_types: types.map(id => ({ id })),
+      observation_concepts: concepts.map(id => ({ id })),
+    };
+  }
+
+  it('files a concept-keyword type as discovery and keeps the keyword as a concept', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha', 'pattern']);
+    const result = expectObservation(`<observation>
+      <type>gotcha</type>
+      <title>Inline comments need a space before #</title>
+      <concepts><concept>problem-solution</concept></concepts>
+    </observation>`);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].type).toBe('discovery');
+    expect(result[0].concepts).toEqual(['problem-solution', 'gotcha']);
+  });
+
+  it('keeps the keyword once when it is also listed as a concept', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha', 'pattern']);
+    const result = expectObservation(`<observation>
+      <type>pattern</type>
+      <title>Reusable retry wrapper</title>
+      <concepts><concept>pattern</concept></concepts>
+    </observation>`);
+
+    expect(result[0].type).toBe('discovery');
+    expect(result[0].concepts).toEqual(['pattern']);
+  });
+
+  it('leaves a non-concept unknown type as emitted', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha']);
+    const result = expectObservation(`<observation>
+      <type>fix</type>
+      <title>Not a concept keyword</title>
+    </observation>`);
+
+    expect(result[0].type).toBe('fix');
+    expect(result[0].concepts).toEqual([]);
+  });
+
+  it('leaves the type as emitted when the mode has no discovery type', () => {
+    useMode(['shipped', 'blocked'], ['gotcha']);
+    const result = expectObservation(`<observation>
+      <type>gotcha</type>
+      <title>Mode without discovery</title>
+    </observation>`);
+
+    expect(result[0].type).toBe('gotcha');
+  });
+
+  it('does not let the keyword alone rescue an empty observation', () => {
+    useMode(['bugfix', 'discovery'], ['gotcha']);
+    const result = parseAgentXml('<observation><type>gotcha</type></observation>');
+    const before = parseAgentXml('<observation><type>discovery</type></observation>');
+
+    expect(result).toEqual(before);
+  });
+});
+
 // #4098: local models that emit capitalized XML wrapper tags (e.g. `<Concepts>`,
 // `<Files_read>`) silently lose facts/concepts/files because every tag regex in
 // the parser was built without the `i` flag. Each case below isolates exactly

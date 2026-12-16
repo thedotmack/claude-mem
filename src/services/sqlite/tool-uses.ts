@@ -67,6 +67,8 @@ export interface ToolUseRow {
   or_generation_id: string | null;
   or_session_id: string | null;
   content_hash: string | null;
+  /** `mcp__<server>__<tool>` when `tool_name` alone does not say which connected app it was (Cursor keeps the bare name). */
+  mcp_tool_name: string | null;
   created_at: string;
   created_at_epoch: number;
 }
@@ -97,6 +99,8 @@ export interface UpsertToolUseInput {
   agentId?: string | null;
   orGenerationId?: string | null;
   orSessionId?: string | null;
+  /** See ToolUseRow.mcp_tool_name. */
+  mcpToolName?: string | null;
   createdAtEpoch?: number;
 }
 
@@ -207,6 +211,12 @@ export function createToolUsesSchema(db: Database): void {
     if (sequence) db.run("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'tool_uses'", [sequence.seq]);
   }).immediate();
 
+  // Which connected app a tool use belongs to when its name does not say so
+  // (TeamBrain app choices). Nullable and added in place, so an older worker
+  // sharing the database keeps working; no version row, like the table itself.
+  const columns = db.query('PRAGMA table_info(tool_uses)').all() as Array<{ name: string }>;
+  if (!columns.some(column => column.name === 'mcp_tool_name')) db.run('ALTER TABLE tool_uses ADD COLUMN mcp_tool_name TEXT');
+
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_project ON tool_uses(project)');
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_project_nocase_created ON tool_uses(project COLLATE NOCASE, created_at_epoch DESC, id DESC)');
   db.run('CREATE INDEX IF NOT EXISTS idx_tool_uses_memory_session ON tool_uses(memory_session_id)');
@@ -245,9 +255,9 @@ export function upsertToolUse(db: Database, input: UpsertToolUseInput): number |
       tool_use_id, content_session_id, memory_session_id, session_db_id, project,
       platform_source, tool_name, tool_input, tool_response, cwd, prompt_number,
       agent_type, agent_id, or_generation_id, or_session_id, content_hash,
-      created_at, created_at_epoch
+      mcp_tool_name, created_at, created_at_epoch
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(platform_source, content_session_id, tool_use_id) DO UPDATE SET
       memory_session_id = CASE WHEN tool_uses.observation_id IS NULL
         THEN COALESCE(excluded.memory_session_id, tool_uses.memory_session_id)
@@ -263,6 +273,7 @@ export function upsertToolUse(db: Database, input: UpsertToolUseInput): number |
       agent_id          = COALESCE(excluded.agent_id, tool_uses.agent_id),
       or_generation_id  = COALESCE(excluded.or_generation_id, tool_uses.or_generation_id),
       or_session_id     = COALESCE(excluded.or_session_id, tool_uses.or_session_id),
+      mcp_tool_name     = COALESCE(excluded.mcp_tool_name, tool_uses.mcp_tool_name),
       content_hash      = excluded.content_hash
     RETURNING id
   `).all(
@@ -282,6 +293,7 @@ export function upsertToolUse(db: Database, input: UpsertToolUseInput): number |
     input.orGenerationId ?? null,
     input.orSessionId ?? null,
     contentHash,
+    input.mcpToolName ?? null,
     createdAt,
     createdAtEpoch
   ) as { id: number }[])[0] ?? null;
@@ -547,6 +559,52 @@ export function countToolUses(
     GROUP BY tool_name
     ORDER BY uses DESC, tool_name ASC
   `).all(...params) as Array<{ tool_name: string; uses: number }>;
+}
+
+export interface McpToolUse {
+  project: string;
+  toolName: string;
+  lastUsedAt: number;
+  platform?: string;
+}
+
+/**
+ * The newest tool uses read for the TeamBrain sharing page. Measured
+ * 2026-12-16 on a synthetic in-memory table: 1M rows take 606 ms unbounded and
+ * 64 ms bounded, 3M rows 2,059 ms and 125 ms, and the read runs on the
+ * worker's thread at each page load and save. An app used only before this
+ * window is not listed; it stays undecided, so it is still held back in a
+ * shared folder and asked about at its next use. A bounded read is logged.
+ */
+const MCP_TOOL_USE_ROWS = 100_000;
+
+/**
+ * Each tool that may belong to an MCP server, with each folder it was used in.
+ * The name range ('`' follows '_') is answered by idx_tool_uses_tool_name.
+ * OpenCode's names have no prefix, so its rows are found by platform, and a
+ * Cursor or Windsurf call that kept its bare name is found by `mcp_tool_name`.
+ */
+export function listMcpToolUses(db: Database, rowLimit = MCP_TOOL_USE_ROWS): McpToolUse[] {
+  const recent = 'id > (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?';
+  const uses = db.prepare(`
+    SELECT project, tool_name AS toolName, platform_source AS platform, MAX(created_at_epoch) AS lastUsedAt
+    FROM tool_uses WHERE tool_name >= 'mcp_' AND tool_name < 'mcp\`' AND ${recent}
+    GROUP BY project, tool_name, platform_source
+    UNION
+    SELECT project, tool_name, platform_source, MAX(created_at_epoch)
+    FROM tool_uses WHERE platform_source = 'opencode' AND instr(tool_name, '_') > 0 AND ${recent}
+    GROUP BY project, tool_name
+    UNION
+    SELECT project, mcp_tool_name, platform_source, MAX(created_at_epoch)
+    FROM tool_uses WHERE mcp_tool_name IS NOT NULL AND ${recent}
+    GROUP BY project, mcp_tool_name, platform_source
+  `).all(rowLimit, rowLimit, rowLimit) as McpToolUse[];
+  const older = db.prepare('SELECT EXISTS(SELECT 1 FROM tool_uses WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM tool_uses) - ?) AS found')
+    .get(rowLimit) as { found: number };
+  if (older.found) {
+    logger.warn('DB', `Connected apps were read from the newest ${rowLimit} tool uses only; an app used only before them is not listed and stays held back in shared folders until chosen`);
+  }
+  return uses;
 }
 
 /** Diagnostic helper used by the worker health/stat surfaces. */

@@ -1,0 +1,181 @@
+import express, { Request, Response } from 'express';
+import { z } from 'zod';
+import { logger } from '../../../../utils/logger.js';
+import {
+  clearTeamApps, heldSince, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
+} from '../../../../shared/team-apps.js';
+import type { TeamSharing, TeamSharingChange } from '../../../../shared/team-sharing.js';
+import {
+  fetchTeamBrainStatus, teamBrainConnection, teamProjectKey, updateTeamBrainMembership,
+  type TeamBrainConnection, type TeamBrainFailure, type TeamBrainMembership, type TeamBrainSettings,
+} from '../../../../shared/teambrain.js';
+import { connectedApps, type ConnectedApp, type LocalTeamWork } from '../../../teambrain/connected-apps.js';
+import { BaseRouteHandler } from '../BaseRouteHandler.js';
+import { validateBody } from '../middleware/validateBody.js';
+import { requireTeamBrainOrigin, TEAMBRAIN_PROXY_TIMEOUT_MS } from './TeamBrainRoutes.js';
+import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
+
+const changeSchema = z.object({
+  teamId: z.string().trim().min(1),
+  projects: z.array(z.string().trim().min(1)).nullable(),
+  apps: z.record(z.string(), z.boolean()).optional(),
+}).strict();
+
+const NOTHING_CHOSEN: TeamApps = { version: 1, teams: [], projects: [], checkedAt: 0, apps: {}, asks: {} };
+
+/** The one place that decides which folders and apps a TeamBrain gets: the page and the CLI both use it. */
+export class TeamSharingRoutes extends BaseRouteHandler {
+  /** One save at a time, so this computer and cmem.ai end on the same one. */
+  private saving: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readSettings: () => Partial<TeamBrainSettings>,
+    private readLocalWork: () => LocalTeamWork,
+    private timeoutMs: number = TEAMBRAIN_PROXY_TIMEOUT_MS,
+  ) {
+    super();
+  }
+
+  setupRoutes(app: express.Application): void {
+    app.get('/api/teambrain/sharing', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleRead);
+    app.post('/api/teambrain/sharing', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(changeSchema), this.handleSave);
+  }
+
+  private handleRead = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    const connection = teamBrainConnection(this.readSettings());
+    if (!connection) { res.json({ configured: false } satisfies TeamSharing); return; }
+    const found = await this.findTeam(res, connection, BaseRouteHandler.firstString(req.query.team_id) || connection.teamId);
+    if (found) res.json(this.describe(found.team, readTeamApps(), this.readLocalWork()));
+  });
+
+  private handleSave = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    const save = this.saving.then(() => this.save(req.body as TeamSharingChange, res));
+    this.saving = save.catch(() => { /* Answered by the request that failed; the next save still runs. */ });
+    await save;
+  });
+
+  private async save(change: TeamSharingChange, res: Response): Promise<void> {
+    const connection = teamBrainConnection(this.readSettings());
+    if (!connection) { res.status(409).json({ error: 'This computer is not in a TeamBrain team.' }); return; }
+    const work = this.readLocalWork();
+    const labels = new Map(this.apps(readTeamApps(), work).map(app => [app.key, app.label]));
+    const chosen: TeamApps['apps'] = {};
+    for (const [key, included] of Object.entries(change.apps ?? {})) {
+      const label = labels.get(key);
+      if (label === undefined) { this.badRequest(res, 'The list of apps has changed. Reload it and choose again.'); return; }
+      chosen[key] = { label, included };
+    }
+    const found = await this.findTeam(res, connection, change.teamId);
+    if (!found) return;
+
+    const broadcasting = change.projects === null || change.projects.length > 0;
+    const team = { ...found.team, broadcasting, projects: change.projects };
+    const before = readTeamApps();
+    const after = withMemberships(before ?? NOTHING_CHOSEN, found.teams.map(other => other.id === team.id ? team : other));
+    after.apps = { ...after.apps, ...chosen };
+    after.heldSince = heldSince(before, after, after.checkedAt);
+    // Someone who shared with this team before app choices existed keeps what they have until they make one.
+    const sharedBefore = found.team.broadcasting && found.team.projects?.length !== 0;
+    const keep = before !== null || change.apps !== undefined || !sharedBefore;
+
+    // Hold back first, then share: from here on a newly shared folder already
+    // leaves out every app that was not included before this save as well.
+    const during: TeamApps = {
+      ...after,
+      projects: after.projects && union(after.projects, sharedProjects(found.teams)),
+      apps: Object.fromEntries(Object.entries(after.apps).filter(([key, app]) => !app.included || before?.apps[key]?.included)),
+    };
+    during.heldSince = heldSince(before, during, after.checkedAt);
+    if (keep) writeTeamApps(during);
+    const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
+    if (result.ok) {
+      if (keep) writeTeamApps(withAsksSince(after));
+      res.json(this.describe(team, readTeamApps(), work));
+      return;
+    }
+    if (keep) {
+      // No clear answer: cmem.ai may be sharing already, so stay held back and check again at the next use.
+      if (['timeout', 'unreachable', 'bad_response'].includes(result.kind)) writeTeamApps(withAsksSince({ ...during, checkedAt: 0 }));
+      else if (before) writeTeamApps(withAsksSince(before));
+      else clearTeamApps();
+    }
+    this.refuse(res, result);
+  }
+
+  private async findTeam(res: Response, connection: TeamBrainConnection, teamId: string) {
+    const status = await fetchTeamBrainStatus(connection, this.timeoutMs);
+    if (!status.ok) { this.refuse(res, status); return null; }
+    const teams = status.value;
+    const team = teamId ? teams.find(candidate => candidate.id === teamId) : teams.length === 1 ? teams[0] : undefined;
+    if (!team) { res.status(404).json({ error: 'This account is not in that TeamBrain team.' }); return null; }
+    return { team, teams };
+  }
+
+  private apps(saved: TeamApps | null, { registered, used, connectorNames }: LocalTeamWork): ConnectedApp[] {
+    const apps = connectedApps(registered, used, connectorNames);
+    // An app held since its first use was never logged, so its folder is known only from the question about it.
+    for (const [key, ask] of Object.entries(saved?.asks ?? {})) {
+      const project = teamProjectKey(ask.project);
+      const app = apps.find(candidate => candidate.key === key);
+      if (!app) apps.unshift({ key, label: ask.label, projects: [project], accounts: [], local: false });
+      else if (!app.projects.includes(project)) app.projects.push(project);
+    }
+    for (const [key, { label }] of Object.entries(saved?.apps ?? {})) {
+      if (!apps.some(app => app.key === key)) apps.push({ key, label, projects: [], accounts: [], local: false });
+    }
+    return apps;
+  }
+
+  private describe(team: TeamBrainMembership, saved: TeamApps | null, work: LocalTeamWork): TeamSharing {
+    const shared = team.broadcasting ? team.projects : [];
+    // cmem.ai counts a repository's worktrees (repo/branch) as the repository, so they are one folder here.
+    const folders = new Map<string, string>();
+    for (const name of [...work.projects, ...(shared ?? [])]) {
+      const key = teamProjectKey(name);
+      if (!key) continue;
+      const label = folders.get(key);
+      const repository = name.split('/')[0].trim();
+      // The label is sent back as the folder to share, so it must still stand for this one.
+      if (label === undefined) folders.set(key, name);
+      else if (label !== name && teamProjectKey(repository) === key) folders.set(key, repository);
+    }
+    return {
+      configured: true,
+      chosen: saved !== null,
+      team: { id: team.id, name: team.name },
+      projects: shared && [...new Set(shared.map(teamProjectKey))],
+      folders: [...folders].map(([key, label]) => ({ key, label })),
+      apps: this.apps(saved, work).map(app => {
+        // Choices made for other teams are not this team's: saving for a new team starts over (withMemberships).
+        const choice = saved?.teams.includes(team.id) ? saved.apps[app.key] : undefined;
+        return { ...app, choice: choice ? (choice.included ? 'included' : 'left_out') : null };
+      }),
+    };
+  }
+
+  private refuse(res: Response, failure: TeamBrainFailure): void {
+    logger.warn('HTTP', 'TeamBrain sharing failed', { kind: failure.kind, status: failure.status });
+    const status = failure.kind === 'timeout' ? 504 : failure.kind === 'not_a_member' ? 404 : failure.kind === 'refused' ? 403 : 502;
+    res.status(status).json({ error: `TeamBrain could not be reached or refused: ${failure.reason}` });
+  }
+}
+
+/**
+ * `apps` with the questions capture recorded while cmem.ai was answering
+ * (recordTeamAppAsk writes the same file). A held app's folder is known only
+ * from its question, so a save must not drop one. Apps this save decided need
+ * no question.
+ */
+function withAsksSince(apps: TeamApps): TeamApps {
+  const asks = { ...apps.asks };
+  for (const [key, ask] of Object.entries(readTeamApps()?.asks ?? {})) {
+    if (!Object.hasOwn(asks, key) && !Object.hasOwn(apps.apps, key)) asks[key] = ask;
+  }
+  return { ...apps, asks };
+}
+
+function union(a: string[], b: string[] | null): string[] | null {
+  return b && [...new Set([...a, ...b])];
+}

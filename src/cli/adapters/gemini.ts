@@ -24,7 +24,11 @@ export const geminiAdapter: PlatformAdapter = {
     const r = (raw ?? {}) as Record<string, unknown>;
     if (!isValidCwd(r.cwd)) throw new AdapterRejectedInput('invalid_cwd');
     if (!text(r.session_id)) throw new AdapterRejectedInput('missing_session_id');
-    const toolName = normalizeToolName(text(r.tool_name));
+    const nativeToolName = text(r.tool_name);
+    // For an MCP tool Gemini also sends the server and tool apart; `mcp_<server>_<tool>` does not say where one ends.
+    const mcp = isRecord(r.mcp_context) ? r.mcp_context : {};
+    const toolName = text(mcp.server_name) && text(mcp.tool_name)
+      ? `mcp__${mcp.server_name}__${mcp.tool_name}` : normalizeToolName(nativeToolName);
     return {
       sessionId: r.session_id as string,
       cwd: r.cwd,
@@ -32,6 +36,7 @@ export const geminiAdapter: PlatformAdapter = {
       hookEventName: text(r.hook_event_name),
       prompt: text(r.prompt),
       toolName,
+      nativeToolName: toolName !== nativeToolName ? nativeToolName : undefined,
       toolInput: r.tool_input,
       // AfterTool fires for failed calls too, with the failure in `error`; mark it
       // so a failed replace or read is not recorded as file evidence (#5620).

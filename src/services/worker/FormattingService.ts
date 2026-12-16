@@ -4,6 +4,7 @@ import { ModeManager } from '../domain/ModeManager.js';
 import { logger } from '../../utils/logger.js';
 import { formatTime } from '../../shared/timeline-formatting.js';
 import { epochMs } from '../../shared/epoch-ms.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 
@@ -16,7 +17,7 @@ export const singleLineTitle = (value: string): string => value.replace(/[\r\n\u
  */
 export const branchTag = (branch: unknown): string => {
   if (typeof branch !== 'string' || !branch.trim()) return '';
-  const clean = singleLineTitle(branch.trim()).replace(/\|/g, '\\|').slice(0, 100);
+  const clean = retainTextHeadTail(singleLineTitle(branch.trim()).replace(/\|/g, '\\|'), 100, 0).head;
   return ` [branch ${clean}]`;
 };
 
@@ -70,7 +71,7 @@ Tips:
     const icon = '💬';
     const text = singleLineTitle(prompt.prompt_text);
     const title = text.length > 60
-      ? text.substring(0, 57) + '...'
+      ? retainTextHeadTail(text, 57, 0).head + '...'
       : text;
 
     return `| ${id} | ${time} | ${icon} | ${title} | - | - |`;
@@ -121,7 +122,7 @@ Tips:
     const icon = '💬';
     const text = singleLineTitle(prompt.prompt_text);
     const title = text.length > 60
-      ? text.substring(0, 57) + '...'
+      ? retainTextHeadTail(text, 57, 0).head + '...'
       : text;
 
     const timeDisplay = time === lastTime ? '″' : time;

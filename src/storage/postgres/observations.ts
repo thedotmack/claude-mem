@@ -12,6 +12,7 @@ import {
   toJsonObject
 } from './utils.js';
 import { normalizePlatformSourceOrNull } from '../../shared/platform-source.js';
+import { LIKE_METACHARACTER, serverSearchTokens, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
 import { RRF_K } from '../../shared/reciprocal-rank-fusion.js';
 import { bm25Order, usesBm25Index } from './schema.js';
 import { MAX_FACT_PARTS, toVectorLiteral } from './observation-embeddings.js';
@@ -176,20 +177,6 @@ export function usesWebsearchSyntax(query: string): boolean {
   return /"|(^|\s)-\S|(^|\s)or(\s|$)/i.test(query);
 }
 
-// Code-point ranges of the scripts the english text-search parser cannot
-// segment: it keeps a whole run of these as one lexeme, so a term inside the
-// run can never match by tsquery. Han, kana and Hangul, Thai/Lao, Myanmar,
-// Khmer and Bopomofo, with their compatibility blocks. The Hangul jamo blocks
-// are included so decomposed Korean (NFD, as some editors and filesystems
-// write it) takes the substring path too.
-const UNSEGMENTED_SCRIPT_RANGES =
-  '\\p{Script=Han}\\u31F0-\\u31FF\\uFF66-\\uFF9F\\u0E00-\\u0EFF\\u1000-\\u109F\\u1780-\\u17FF\\u3040-\\u30FF\\u3100-\\u318F\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uAC00-\\uD7AF\\uF900-\\uFAFF\\u1100-\\u11FF\\uA960-\\uA97F\\uD7B0-\\uD7FF';
-const UNSEGMENTED_SCRIPT = new RegExp(`[${UNSEGMENTED_SCRIPT_RANGES}]`, 'u');
-
-// A query token as the server SQLite read (MemoryItemsRepository.search) splits
-// one: a run of letters, numbers, symbols and underscore, with combining marks
-// allowed inside it.
-const SEARCH_TOKEN = /[\p{L}\p{N}\p{S}_][\p{L}\p{N}\p{M}\p{S}_]*/gu;
 const SEARCH_WORD_BREAK = /[^\p{L}\p{N}\p{M}_]+/u;
 
 /** One term of a keyword query, classified the way the search predicate needs it. */
@@ -198,7 +185,7 @@ export interface PostgresSearchTerm {
   literal: string;
   /** Its word forms for websearch_to_tsquery; '' when it holds no word characters. */
   words: string;
-  /** Whether it is written in a script the tsvector parser cannot segment. */
+  /** Whether the term needs a literal substring predicate. */
   substring: boolean;
 }
 
@@ -207,18 +194,10 @@ export interface PostgresSearchTerm {
  * search predicate ANDs. Mirrors the server SQLite read's tokenization.
  */
 export function searchQueryTerms(query: string): PostgresSearchTerm[] {
-  const terms: PostgresSearchTerm[] = [];
-  const seen = new Set<string>();
-  for (const [literal] of query.matchAll(SEARCH_TOKEN)) {
-    if (seen.has(literal)) continue;
-    seen.add(literal);
-    terms.push({
-      literal,
-      words: literal.split(SEARCH_WORD_BREAK).filter(Boolean).join(' '),
-      substring: UNSEGMENTED_SCRIPT.test(literal)
-    });
-  }
-  return terms;
+  return serverSearchTokens(query).map(({ literal, substring }) => ({
+    literal, substring,
+    words: literal.split(SEARCH_WORD_BREAK).filter(Boolean).join(' '),
+  }));
 }
 
 // A bound ILIKE pattern. The backslash is the ESCAPE character, so it is a
@@ -238,8 +217,8 @@ function likePattern(literal: string): string {
  * still produces. Every other term keeps its plain tsquery, except that a term
  * the parser reduces to nothing (an English stop word such as "the") adds no
  * condition instead of an always-false one, matching how
- * websearch_to_tsquery drops it from the whole-query form. A term with no word
- * characters (punctuation only) contributes nothing, as before.
+ * websearch_to_tsquery drops it from the whole-query form. Terms containing
+ * LIKE metacharacters require the escaped literal even if tsquery finds words.
  */
 export function buildSubstringSearchSql(
   terms: PostgresSearchTerm[],
@@ -253,7 +232,8 @@ export function buildSubstringSearchSql(
       clauses.push(`observations.content ILIKE $${firstParam + params.length} ESCAPE '\\'`);
       params.push(likePattern(term.literal));
     }
-    if (term.words) {
+    const literalOnly = term.substring && LIKE_METACHARACTER.test(term.literal);
+    if (term.words && !literalOnly) {
       const param = `$${firstParam + params.length}`;
       const tsquery = `websearch_to_tsquery('english', ${param})`;
       if (term.substring) {
@@ -458,31 +438,31 @@ export class PostgresObservationRepository {
     const folderProjects = input.folderProjects && input.folderProjects.length > 0
       ? input.folderProjects
       : null;
-    if (query && input.queryEmbedding) {
+    const params: unknown[] = [
+      input.projectId,
+      input.teamId,
+      query,
+      input.limit ?? 20,
+      platformSource,
+      folderProjects,
+      input.excludeSubagents === true,
+      input.summary ?? null,
+    ];
+    const embedding = query ? input.queryEmbedding : null;
+    if (embedding) {
       const legCandidates = Math.max(HYBRID_LEG_CANDIDATES, input.limit ?? 20);
-      return this.searchHybrid([
-        input.projectId,
-        input.teamId,
-        query,
-        input.limit ?? 20,
-        platformSource,
-        folderProjects,
-        input.excludeSubagents === true,
-        input.summary ?? null,
+      params.push(
         legCandidates,
-        toVectorLiteral(input.queryEmbedding.vector),
+        toVectorLiteral(embedding.vector),
         legCandidates * (HYBRID_NEAREST_PARTS / HYBRID_LEG_CANDIDATES),
-        input.queryEmbedding.model,
-        input.observationTypes ?? null,
-        input.observationConcepts ?? null,
-      ]);
+        embedding.model,
+      );
     }
-    // A plain query with a term in a script to_tsvector('english') keeps as one
-    // lexeme takes the substring predicate below. That includes the bm25
-    // backend: the parser keeps a whole CJK run as one lexeme, so 東京 would
-    // never match 新東京駅開業 through tsquery. Compute the terms first and
-    // fall back to the substring predicate instead of choosing bm25 for those queries.
-    const scriptTerms = query !== null && !usesWebsearchSyntax(query)
+    params.push(input.observationTypes ?? null, input.observationConcepts ?? null);
+
+    // Neither tsquery nor bm25 can find 東京 inside 新東京駅開業. Use the
+    // same substring predicate for plain search and the hybrid keyword leg.
+    const scriptTerms = query !== null && UNSEGMENTED_SCRIPT.test(query) && !usesWebsearchSyntax(query)
       ? searchQueryTerms(query)
       : [];
     const hasSubstringTerm = scriptTerms.some(term => term.substring);
@@ -498,10 +478,9 @@ export class PostgresObservationRepository {
     // alternatives still mean what they say; bm25 only ranks those matches.
     // Plain words match any term on the bm25 path.
     const bm25MatchesAnyTerm = bm25 && !usesWebsearchSyntax(query);
-    const built = scriptTerms.some(term => term.substring)
-      ? buildSubstringSearchSql(scriptTerms, 11)
+    const substringSearch = hasSubstringTerm
+      ? buildSubstringSearchSql(scriptTerms, params.length + 1)
       : null;
-    const substringSearch = built && built.predicate.length > 0 ? built : null;
     const keywordPredicate = substringSearch
       ? `(${substringSearch.predicate})`
       : "($3::text IS NULL OR observations.content_search @@ websearch_to_tsquery('english', $3))";
@@ -514,6 +493,10 @@ export class PostgresObservationRepository {
       : `CASE WHEN $3::text IS NULL THEN observations.created_at END DESC,
           ts_rank(observations.content_search, websearch_to_tsquery('english', $3)) DESC,
           observations.updated_at DESC`;
+    if (substringSearch) params.push(...substringSearch.params);
+    if (embedding) {
+      return this.searchHybrid(params, { bm25MatchesAnyTerm, keywordPredicate, keywordOrder });
+    }
     const result = await this.client.query<ObservationRow & { matches_query?: boolean }>(
       `
         SELECT observations.*,
@@ -531,19 +514,7 @@ export class PostgresObservationRepository {
         ORDER BY ${bm25 ? bm25Order('$3') : keywordOrder}
         LIMIT $4
       `,
-      [
-        input.projectId,
-        input.teamId,
-        query,
-        input.limit ?? 20,
-        platformSource,
-        folderProjects,
-        input.excludeSubagents === true,
-        input.summary ?? null,
-        input.observationTypes ?? null,
-        input.observationConcepts ?? null,
-        ...(substringSearch?.params ?? [])
-      ]
+      params
     );
     return result.rows.filter(row => !bm25MatchesAnyTerm || row.matches_query).map(mapObservationRow);
   }
@@ -552,13 +523,20 @@ export class PostgresObservationRepository {
   // its own candidates under the same scope filters; an observation scores
   // 1/(k + rank) per leg it appears in, so one found by both outranks one found
   // by either alone, and a paraphrase that matches no keyword is still found.
-  // The keyword leg ranks as search() does: by bm25 on
-  // postgres-pgvector-textsearch, by every term and ts_rank elsewhere. The
+  // Both reads share the keyword predicate, including substring matches for
+  // unsegmented scripts, so an observation can match before it has a vector. The
   // vector leg takes the project's nearest parts from the HNSW index and ranks
   // an observation by its nearest part. Only parts from the query's own model
   // are compared: while rows are re-embedded after a model change, the others
   // are in another model's space, where distance means nothing.
-  private async searchHybrid(params: unknown[]): Promise<PostgresObservation[]> {
+  private async searchHybrid(
+    params: unknown[],
+    { bm25MatchesAnyTerm, keywordPredicate, keywordOrder }: {
+      bm25MatchesAnyTerm: boolean;
+      keywordPredicate: string;
+      keywordOrder: string;
+    }
+  ): Promise<PostgresObservation[]> {
     const scopeSql = `${SEARCH_SCOPE_SQL} AND ${observationModeFilterSql('$13', '$14')}`;
     // The bm25 candidates come in the index scan's order, numbered as they
     // come; the score is not named outside ORDER BY, so the scan is not
@@ -566,7 +544,7 @@ export class PostgresObservationRepository {
     // match filter into the scan, which would walk the whole index whenever
     // fewer than $9 rows match. A query in web-search syntax keeps its
     // websearch_to_tsquery match, as in search().
-    const keyword = usesBm25Index(this.client) && !usesWebsearchSyntax(String(params[2]))
+    const keyword = bm25MatchesAnyTerm
       ? `
       keyword AS (
         SELECT id, row_number() OVER () AS rank
@@ -587,17 +565,14 @@ export class PostgresObservationRepository {
       : `
       keyword AS (
         SELECT observations.id,
-          row_number() OVER (
-            ORDER BY ts_rank(observations.content_search, websearch_to_tsquery('english', $3)) DESC,
-              observations.updated_at DESC
-          ) AS rank
+          row_number() OVER (ORDER BY ${keywordOrder}) AS rank
         FROM observations
         LEFT JOIN server_sessions
           ON server_sessions.id = observations.server_session_id
           AND server_sessions.project_id = observations.project_id
           AND server_sessions.team_id = observations.team_id
         WHERE ${scopeSql}
-          AND observations.content_search @@ websearch_to_tsquery('english', $3)
+          AND ${keywordPredicate}
         ORDER BY rank
         LIMIT $9
       )`;

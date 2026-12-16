@@ -24,6 +24,10 @@ import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { observationFieldMaxChars } from '../worker/context-window.js';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
+import { mcpAppFromTool } from '../../shared/mcp-app.js';
+import { readTeamApps, teamAppHold } from '../../shared/team-apps.js';
+import { teamBrainConnection } from '../../shared/teambrain.js';
+import { mcpNames } from '../teambrain/team-app-gate.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
 import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
@@ -92,6 +96,8 @@ interface RawToolUseRow {
   observation_id: number | null;
   created_at_epoch: number;
   sdk_session_db_id: number | null;
+  /** Which connected app a bare-named call belongs to (tool-uses.ts); null on databases without the column. */
+  mcp_tool_name: string | null;
 }
 
 function tableExists(db: Database, name: string): boolean {
@@ -99,6 +105,10 @@ function tableExists(db: Database, name: string): boolean {
     .prepare(`SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?`)
     .get(name) as { found?: number } | null;
   return row?.found === 1;
+}
+
+function columnExists(db: Database, table: string, column: string): boolean {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(row => row.name === column);
 }
 
 function parseToolInputForSkip(raw: string | null): unknown {
@@ -196,6 +206,13 @@ function loadBlankPrompts(db: Database, contentSessionId: string): Set<number> {
   return set;
 }
 
+function heldFromTeam(row: RawToolUseRow, settings: SettingsDefaults): boolean {
+  const apps = row.tool_name && teamBrainConnection(settings) ? readTeamApps() : null;
+  // Cursor keeps an MCP tool's bare name in tool_name; mcp_tool_name says which app it was.
+  const app = apps && mcpAppFromTool(row.mcp_tool_name ?? row.tool_name!, mcpNames(), row.platform_source ?? undefined);
+  return app ? teamAppHold(apps, row.project ?? 'unknown', app) !== null : false;
+}
+
 function classifyRow(
   row: RawToolUseRow,
   settings: SettingsDefaults,
@@ -227,6 +244,10 @@ function classifyRow(
     return 'policy_skipped';
   }
   if (isToolSkipped(row.tool_name, settings.CLAUDE_MEM_SKIP_TOOLS)) {
+    return 'policy_skipped';
+  }
+  // Recovery must not write memories from an app left out of a shared folder after this row was kept.
+  if (heldFromTeam(row, settings)) {
     return 'policy_skipped';
   }
   if (isExplicitMemoryWrite(row.tool_name) || isRecursiveMemoryTool(row.tool_name)) {
@@ -310,13 +331,14 @@ export function inspectSessionObserverCoverage(
     params.push(query.sinceEpochMs);
   }
 
+  const mcpToolName = columnExists(db, 'tool_uses', 'mcp_tool_name') ? 't.mcp_tool_name' : 'NULL AS mcp_tool_name';
   const sql = hasSdkSessions
     ? `
       SELECT t.id, t.tool_use_id, t.content_session_id, t.session_db_id, t.project,
              t.platform_source, t.tool_name, t.tool_input,
              (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
-             t.created_at_epoch, s.id AS sdk_session_db_id
+             t.created_at_epoch, s.id AS sdk_session_db_id, ${mcpToolName}
       FROM tool_uses t
       LEFT JOIN sdk_sessions s
         ON s.content_session_id = t.content_session_id
@@ -329,7 +351,7 @@ export function inspectSessionObserverCoverage(
              t.platform_source, t.tool_name, t.tool_input,
              (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
-             t.created_at_epoch, NULL AS sdk_session_db_id
+             t.created_at_epoch, NULL AS sdk_session_db_id, ${mcpToolName}
       FROM tool_uses t
       WHERE ${clauses.join(' AND ')}
       ORDER BY t.created_at_epoch ASC, t.id ASC

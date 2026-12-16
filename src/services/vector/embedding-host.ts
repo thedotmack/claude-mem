@@ -18,7 +18,7 @@ export type EmbeddingHostDocumentOutcome =
 export type EmbeddingHostReply =
   | { type: 'result'; id: number; vectors?: Float32Array[] | Float32Array[][]; outcomes?: EmbeddingHostDocumentOutcome[] }
   | { type: 'processing'; id: number }
-  | { type: 'downloading' }
+  | { type: 'downloading'; file: string }
   | { type: 'error'; id: number; message: string; fatal?: boolean };
 
 function isEmbeddingModel(name: string): name is EmbeddingModelName {
@@ -46,8 +46,8 @@ const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_DTYPE },
     const requireFromRuntime = createRequire(join(runtimeDir, 'package.json'));
     const entry = requireFromRuntime.resolve('@huggingface/transformers');
     const transformers: typeof import('@huggingface/transformers') = await import(pathToFileURL(entry).href);
-    await prepareEmbeddingModel(transformers.env, modelsDir, { repo: definition.repo, revision, files }, () => {
-      if (process.connected) send({ type: 'downloading' });
+    await prepareEmbeddingModel(transformers.env, modelsDir, { repo: definition.repo, revision, files }, file => {
+      if (process.connected) send({ type: 'downloading', file });
     });
     return transformers;
   },

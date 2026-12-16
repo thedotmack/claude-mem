@@ -11,6 +11,7 @@ import {
 } from '../../src/services/worker/OpenAICompatProvider.js';
 import {
   OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT,
+  capReasoningEffortForSummaryTurn,
   resetReasoningFieldRejectionsForTesting,
 } from '../../src/services/worker/reasoning-budget.js';
 import { DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS } from '../../src/services/worker/context-window.js';
@@ -70,6 +71,28 @@ describe('openAICompatReasoningBudgetTokens', () => {
     expect(openAICompatReasoningBudgetTokens({ alwaysThinking: true, plainText: true })).toBe(
       OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low,
     );
+  });
+
+  it('caps a summary turn at the low budget while observation turns keep the effort', () => {
+    expect(openAICompatReasoningBudgetTokens({
+      effort: 'high',
+      label: { kind: 'summary', sessionId: 's1' },
+    })).toBe(OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low);
+    expect(openAICompatReasoningBudgetTokens({
+      effort: 'high',
+      label: { kind: 'observation', sessionId: 's1' },
+    })).toBe(OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high);
+  });
+
+  it('caps summary-turn efforts above low and passes none/low/unset through', () => {
+    for (const effort of ['medium', 'high', 'xhigh', 'max'] as const) {
+      expect(capReasoningEffortForSummaryTurn(effort, true)).toBe('low');
+      expect(capReasoningEffortForSummaryTurn(effort, false)).toBe(effort);
+    }
+    expect(capReasoningEffortForSummaryTurn('none', true)).toBe('none');
+    expect(capReasoningEffortForSummaryTurn('minimal', true)).toBe('minimal');
+    expect(capReasoningEffortForSummaryTurn('low', true)).toBe('low');
+    expect(capReasoningEffortForSummaryTurn(undefined, true)).toBeUndefined();
   });
 
   it('bounds the added reasoning allowance to the remaining model context window', () => {
@@ -160,6 +183,70 @@ describe('OpenAICompatProvider reasoning budget and answer-only behavior', () =>
       errorSpy.mockRestore();
       warnSpy.mockRestore();
     }
+  });
+
+  it('sends a summary turn at low effort while observation turns keep the configured effort', async () => {
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://compat.example/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'test-key',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'reasoning-model',
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING: 'on',
+      CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: 'high',
+    }));
+    const config = resolveOpenAICompatConfig(settingsPath);
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return sseReply('<summary><request>r</request><investigated>i</investigated><learned>l</learned><completed>c</completed><next_steps>n</next_steps><notes>done</notes></summary>', 'stop');
+    }) as typeof globalThis.fetch;
+
+    const provider = new OpenAICompatProvider();
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'summary',
+      sessionId: 'session-summary',
+    });
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'observation',
+      sessionId: 'session-observation',
+    });
+
+    expect(bodies).toHaveLength(2);
+    // #7321: at the configured high effort the model keeps the conversation's
+    // observation pattern instead of the forced <summary> marker, so a summary
+    // turn asks for low.
+    expect(bodies[0]?.reasoning_effort).toBe('low');
+    expect(bodies[0]?.max_tokens).toBe(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low,
+    );
+    expect(bodies[1]?.reasoning_effort).toBe('high');
+    expect(bodies[1]?.max_tokens).toBe(
+      DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high,
+    );
+  });
+
+  it('leaves a summary turn without a reasoning field when no effort is configured', async () => {
+    writeFileSync(settingsPath, JSON.stringify({
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://compat.example/v1',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'test-key',
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'reasoning-model',
+    }));
+    const config = resolveOpenAICompatConfig(settingsPath);
+    const bodies: Record<string, unknown>[] = [];
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return sseReply('<summary><request>r</request><investigated>i</investigated><learned>l</learned><completed>c</completed><next_steps>n</next_steps><notes>done</notes></summary>', 'stop');
+    }) as typeof globalThis.fetch;
+
+    const provider = new OpenAICompatProvider();
+    await (provider as any).query(HISTORY, config, undefined, undefined, undefined, {
+      kind: 'summary',
+      sessionId: 'session-summary',
+    });
+
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.reasoning_effort).toBeUndefined();
+    expect(bodies[0]?.reasoning).toEqual({ enabled: false });
+    expect(bodies[0]?.max_tokens).toBe(DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS);
   });
 
   it('keeps default max_tokens and disables reasoning for field_compression and plainText turns even when effort is high', async () => {

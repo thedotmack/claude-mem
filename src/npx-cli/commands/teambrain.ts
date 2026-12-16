@@ -42,10 +42,14 @@ import {
   type TeamBrainResult,
   type TeamBrainTeamRef,
 } from '../../shared/teambrain.js';
-import { workerHttpRequest } from '../../shared/worker-utils.js';
+import { clearTeamApps } from '../../shared/team-apps.js';
+import { readLocalApiToken } from '../../shared/hook-settings.js';
+import { teamSharingUrl } from '../../shared/team-sharing.js';
+import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
 import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
 import { readWorkerJson, restartWorkerForSyncChange } from '../install/worker-sync-restart.js';
 import { logger } from '../../utils/logger.js';
+import { describeApps, parseAppsFlag, promptApps, readWorkerSharing, saveWorkerSharing } from './teambrain-apps.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import {
   buildSyncConnectionSettings,
@@ -89,12 +93,13 @@ const TEAMBRAIN_OFF: Record<string, string> = {
 
 const USAGE = [
   `Usage: ${styleText('bold', 'npx claude-mem teambrain <command>')}`,
-  '  join <invite-link>  Join a team: sign in, approve this device on the page, then choose which projects to share',
-  '                      (without a terminal: --share <a,b> or --share-all)',
+  '  join <invite-link>  Join a team: sign in, approve this device on the page, then choose which projects and',
+  '                      connected apps to share (without a terminal: --share <a,b> or --share-all, and --apps <a,b>)',
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
   '  leave [team-id]     Leave a team; TeamBrain removes what you shared with it',
+  '  --apps <a,b>|none   With join or share: the connected apps to include; others used in those projects are left out',
 ].join('\n');
 
 /** A server- or user-supplied name, safe to print: one line, no control or escape characters. */
@@ -445,8 +450,38 @@ async function promptShareChoice(teamName: string, current: TeamBrainMembership 
   return { kind: 'projects', projects: picked };
 }
 
-async function applyShareChoice(connection: TeamBrainConnection, team: TeamBrainTeamRef, choice: ShareChoice): Promise<boolean> {
-  const result = await updateTeamBrainMembership(connection, { teamId: team.id, ...membershipForChoice(choice) }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+/**
+ * Shares the chosen projects, after settling which connected apps are part of
+ * them. Someone who shared nothing before starts with every app left out, which
+ * only the worker can do; someone who shared before app choices existed keeps
+ * what they have until they choose.
+ */
+async function applyShareChoice(
+  connection: TeamBrainConnection,
+  team: TeamBrainTeamRef,
+  choice: ShareChoice,
+  { appsFlag, ask, sharedBefore }: { appsFlag: string | undefined; ask: boolean; sharedBefore: boolean },
+): Promise<boolean> {
+  const { broadcasting, projects } = membershipForChoice(choice);
+  const sharing = await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+  let result: { ok: true } | { ok: false; reason: string };
+  if (sharing) {
+    let apps: Record<string, boolean> | undefined = sharedBefore ? undefined : {};
+    if (appsFlag !== undefined) {
+      const parsed = parseAppsFlag(appsFlag, sharing, projects);
+      if (!parsed.ok) { log.error(parsed.error); return false; }
+      apps = parsed.apps;
+    } else if (ask && broadcasting) {
+      const picked = await promptApps(sharing, projects);
+      if (!picked) { log.info('Nothing changed.'); return false; }
+      apps = picked;
+    }
+    result = await saveWorkerSharing({ teamId: team.id, projects, apps }, TEAMBRAIN_REQUEST_TIMEOUT_MS * 2);
+  } else if (broadcasting && (appsFlag !== undefined || !sharedBefore)) {
+    result = { ok: false, reason: 'the claude-mem worker did not answer, and it is what keeps connected apps out. Nothing is shared. Restart it with npx claude-mem restart, then run: npx claude-mem teambrain share' };
+  } else {
+    result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+  }
   if (!result.ok) {
     log.error(`Could not update what you share with ${team.name}: ${result.reason}`);
     return false;
@@ -454,6 +489,11 @@ async function applyShareChoice(connection: TeamBrainConnection, team: TeamBrain
   log.success(choice.kind === 'none'
     ? `Not sharing any projects with ${team.name}.`
     : `Sharing ${describeChoice(choice)} with ${team.name}.`);
+  if (broadcasting && sharing) {
+    log.info(`See and change which connected apps are part of them: ${teamSharingUrl(getWorkerPort())}`);
+  } else if (broadcasting) {
+    log.warn('The running claude-mem worker did not say which connected apps are part of them, so all of them may be. Restart it with npx claude-mem restart, then run: npx claude-mem teambrain share');
+  }
   return true;
 }
 
@@ -506,7 +546,7 @@ function parseFlags<T>(parse: () => T): T | null {
 async function runJoin(argv: string[]): Promise<number> {
   const parsed = parseFlags(() => parseArgs({
     args: argv,
-    options: { share: { type: 'string' }, 'share-all': { type: 'boolean' } },
+    options: { share: { type: 'string' }, 'share-all': { type: 'boolean' }, apps: { type: 'string' } },
     allowPositionals: true,
     strict: true,
   }));
@@ -592,9 +632,17 @@ async function runJoin(argv: string[]): Promise<number> {
   log.success(`Joined ${team.name}. Your memory stays private; you choose what the team sees.`);
   if (restartNeeded) await restartWorkerForSyncChange(true, log);
 
-  const choice = shareFlags.choice ?? (isInteractive ? await promptShareChoice(team.name, membership) : null);
-  if (choice) {
-    if (!await applyShareChoice(connection, team, choice)) return 1;
+  // With a local API token on, the page opens only from a link that carries it, so ask here instead.
+  const openPage = !shareFlags.choice && isInteractive && canOpenBrowser() && !readLocalApiToken()
+    && await readWorkerSharing(team.id, TEAMBRAIN_REQUEST_TIMEOUT_MS) !== null;
+  const choice = shareFlags.choice ?? (isInteractive && !openPage ? await promptShareChoice(team.name, membership) : null);
+  if (openPage) {
+    const page = teamSharingUrl(getWorkerPort());
+    log.info(`Choose which folders and connected apps ${team.name} sees: ${page}`);
+    openBrowser(page);
+    log.info('Nothing is shared until you save that page. To choose here instead: npx claude-mem teambrain share');
+  } else if (choice) {
+    if (!await applyShareChoice(connection, team, choice, { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: false })) return 1;
   } else {
     log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
   }
@@ -606,7 +654,7 @@ async function runJoin(argv: string[]): Promise<number> {
 async function runShare(argv: string[]): Promise<number> {
   const parsed = parseFlags(() => parseArgs({
     args: argv,
-    options: { share: { type: 'string' }, 'share-all': { type: 'boolean' }, team: { type: 'string' } },
+    options: { share: { type: 'string' }, 'share-all': { type: 'boolean' }, apps: { type: 'string' }, team: { type: 'string' } },
     allowPositionals: false,
     strict: true,
   }));
@@ -630,7 +678,8 @@ async function runShare(argv: string[]): Promise<number> {
     log.info('Nothing changed.');
     return 0;
   }
-  return await applyShareChoice(connection, chosen.team, choice) ? 0 : 1;
+  const apps = { appsFlag: parsed.values.apps, ask: !shareFlags.choice, sharedBefore: chosen.team.broadcasting && chosen.team.projects?.length !== 0 };
+  return await applyShareChoice(connection, chosen.team, choice, apps) ? 0 : 1;
 }
 
 async function runStatus(): Promise<number> {
@@ -652,6 +701,8 @@ async function runStatus(): Promise<number> {
     return 0;
   }
   for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
+  const sharing = connection.teamId ? await readWorkerSharing(connection.teamId, TEAMBRAIN_REQUEST_TIMEOUT_MS) : null;
+  if (sharing && sharing.projects?.length !== 0) console.log(styleText('dim', describeApps(sharing)));
   console.log(describeSyncBacklog(await readSyncBacklog()));
   console.log(styleText('dim', 'Change what you share: npx claude-mem teambrain share'));
   return 0;
@@ -689,6 +740,7 @@ async function settleInstallAfterLeave(
       return 0;
     }
     if (!save(TEAMBRAIN_OFF)) return 1;
+    clearTeamApps();
     log.info('Cleared CLAUDE_MEM_TEAMBRAIN_URL and CLAUDE_MEM_TEAMBRAIN_TEAM_ID on this install. Cloud sync settings were not changed. To use another team you are in, join it again with its invite link.');
     return 0;
   }
@@ -705,6 +757,7 @@ async function settleInstallAfterLeave(
 
   const seatOnly = settings.CLAUDE_MEM_PRO_PLAN.trim() === 'teambrain_seat';
   if (!save(seatOnly ? { ...TEAMBRAIN_OFF, ...SYNC_DISCONNECTED } : TEAMBRAIN_OFF)) return 1;
+  clearTeamApps();
   log.info('This account is in no team now, so TeamBrain is off on this install (CLAUDE_MEM_TEAMBRAIN_URL and CLAUDE_MEM_TEAMBRAIN_TEAM_ID cleared).');
   if (!seatOnly) {
     log.info('Cloud sync settings were not changed.');
@@ -767,16 +820,19 @@ async function runLeave(argv: string[]): Promise<number> {
   return settleInstallAfterLeave(connection, teamId, settings);
 }
 
+function canOpenBrowser(): boolean {
+  return process.stdout.isTTY === true && !process.env.CI
+    && !process.env.SSH_CONNECTION && !process.env.SSH_TTY
+    && (process.platform !== 'linux' || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY));
+}
+
 function runStart(): number {
   const url = teamBrainStartUrl(cmemProOrigin());
-  const headless = !process.stdout.isTTY || Boolean(process.env.CI)
-    || Boolean(process.env.SSH_CONNECTION || process.env.SSH_TTY)
-    || (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY);
   console.log(`Create your team's TeamBrain: ${styleText('cyan', url)}`);
-  if (headless) {
-    console.log('Open that link in a browser to continue.');
-  } else {
+  if (canOpenBrowser()) {
     openBrowser(url);
+  } else {
+    console.log('Open that link in a browser to continue.');
   }
   return 0;
 }
