@@ -121,8 +121,11 @@ describe('npx CLI subcommand --help', () => {
     mkdirSync(home, { recursive: true });
     const marker = join(dir, 'cli-loaded.marker');
     const preload = join(dir, 'preload.mjs');
+    // Node 18 has no util.styleText, which is what makes the CLI bundle fail to link.
     writeFileSync(preload,
-      "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '18.19.1' }, configurable: true });\n");
+      "import { createRequire, syncBuiltinESMExports } from 'node:module';\n"
+      + "createRequire(import.meta.url)('node:util').styleText = undefined; syncBuiltinESMExports();\n"
+      + "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '18.19.1' }, configurable: true });\n");
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: home,

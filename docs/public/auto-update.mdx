@@ -160,8 +160,9 @@ claude-mem leaves you on a working version:
   back. claude-mem keeps the new version and waits for its worker to start.
 - **The installer cannot run on this machine's Node.js:** claude-mem needs
   Node.js `^20.19.0 || >=22.12.0`. The installer CLI checks its own Node.js
-  when it starts; on an older runtime it prints the version it found and the
-  supported range, exits with code 78 and changes nothing. The attempt is
+  when it starts; on a runtime too old to load it (one without
+  `util.styleText`, such as Node.js 18 or 20.11) it prints the version it found
+  and the supported range, exits with code 78 and changes nothing. The attempt is
   recorded as `installer-node-unsupported` (on a worker older than this check,
   the attempt log has the same message and the outcome stays `installer-exit`
   with code 78). Put a supported Node.js first on the PATH of the environment
