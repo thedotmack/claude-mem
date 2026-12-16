@@ -4,7 +4,9 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { mcpAppFromServer, mcpAppFromTool } from '../../src/shared/mcp-app.js';
 import {
+  backfillDays,
   clearTeamApps,
+  isCutoffSaved,
   readTeamApps,
   recordTeamAppAsk,
   takeTeamAppAsks,
@@ -141,6 +143,23 @@ describe('since when left-out apps were held back everywhere they are now', () =
   it('starts again when cmem.ai says another folder is shared', () => {
     expect(withMemberships(held, [membership('team_1', true, ['a'])], 900).heldSince).toBe(100);
     expect(withMemberships(held, [membership('team_1', true, ['a', 'c'])], 900).heldSince).toBe(900);
+  });
+});
+
+describe('how far back a backfill may go', () => {
+  const DAY = 24 * 60 * 60_000;
+  const shared = [membership('team_1', true, ['a', 'c'])];
+
+  it('stays at nothing however long someone waits, until the choices are saved', () => {
+    for (const apps of [saved({ projects: ['a'], heldSince: 1 }), saved({ projects: ['a', 'c'] })]) {
+      for (const now of [10 * DAY, 20 * DAY]) {
+        expect(backfillDays(apps, shared, 30, now)).toBe(0);
+        expect(isCutoffSaved(apps, shared, now)).toBe(false);
+      }
+      const after = withMemberships(apps, shared, 20 * DAY);
+      expect(isCutoffSaved(after, shared, 20 * DAY + 1)).toBe(true);
+      expect(backfillDays(after, shared, 30, 21 * DAY)).toBe(1);
+    }
   });
 });
 

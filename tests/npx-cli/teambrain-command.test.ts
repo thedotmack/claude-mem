@@ -684,9 +684,16 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
       expect(output).not.toContain('instead of');
     }, 30_000);
 
-    it('copies nothing when the cutoff is under a day old, unknown, unreadable, or a folder was shared since', async () => {
+    it('copies nothing when the cutoff is under a day old, and says when to try again', async () => {
+      const { exitCode, output } = await backfill('30', choice({ heldSince: Date.now() - 0.5 * DAY }));
+      expect(exitCode, output).toBe(1);
+      expect(output).toContain('Nothing can be copied yet');
+      expect(output).toContain('try again a day after the last change');
+      expect(sentDays()).toEqual([]);
+    }, 30_000);
+
+    it('asks for a save when waiting alone would never help: the cutoff is unknown, unreadable, or misses a folder cmem.ai shares', async () => {
       for (const files of [
-        choice({ heldSince: Date.now() - 0.5 * DAY }),
         choice({}),
         { 'teambrain-apps.json': '{broken' },
         choice({ heldSince: Date.now() - 50 * DAY, projects: ['other'] }),
@@ -694,6 +701,8 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
         const { exitCode, output } = await backfill('30', files);
         expect(exitCode, output).toBe(1);
         expect(output).toContain('Nothing can be copied yet');
+        expect(output).toContain('npx claude-mem teambrain share');
+        expect(output).not.toContain('a day after the last change');
       }
       expect(sentDays()).toEqual([]);
     }, 60_000);

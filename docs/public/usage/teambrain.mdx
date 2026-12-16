@@ -118,8 +118,9 @@ npx claude-mem teambrain backfill --days 30
 Only projects you share with the team are copied. Once you have chosen which
 connected apps to include, backfill goes back only to when that choice took
 effect: older notes may include apps you left out. Sharing another project or
-leaving out another app starts that period again. A large backfill can take up
-to two minutes. If the command stops waiting before the server answers, or says
+leaving out another app starts that period again. If the command says your
+choices are not saved on this computer, run `npx claude-mem teambrain share`,
+then try again a day later. A large backfill can take up to two minutes. If the command stops waiting before the server answers, or says
 it stopped at the row cap, run the same command again: copies are never
 duplicated, and it reports what was left. Backfills for one team run at most
 once every 30 seconds.

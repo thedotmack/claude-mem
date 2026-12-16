@@ -44,7 +44,7 @@ import {
   type TeamBrainResult,
   type TeamBrainTeamRef,
 } from '../../shared/teambrain.js';
-import { backfillDays, clearTeamApps, readTeamApps } from '../../shared/team-apps.js';
+import { backfillDays, clearTeamApps, isCutoffSaved, readTeamApps } from '../../shared/team-apps.js';
 import { readLocalApiToken } from '../../shared/hook-settings.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
@@ -726,10 +726,13 @@ async function runBackfill(argv: string[]): Promise<number> {
     log.error(`${team.name} is not sharing projects with the team yet. Choose what to share first: npx claude-mem teambrain share`);
     return 1;
   }
-  const days = backfillDays(readTeamApps(), teams, asked);
+  const apps = readTeamApps();
+  const days = backfillDays(apps, teams, asked);
   if (days === 0) {
     log.error('Nothing can be copied yet. Notes saved before your current folder and app choices may include apps you left out, '
-      + 'and backfill copies whole days, so try again a day after the last change.');
+      + (isCutoffSaved(apps, teams)
+        ? 'and backfill copies whole days, so try again a day after the last change.'
+        : 'and this computer has not saved when those choices took effect. Save them with npx claude-mem teambrain share, then try again a day later.'));
     return 1;
   }
   if (days < asked) {
