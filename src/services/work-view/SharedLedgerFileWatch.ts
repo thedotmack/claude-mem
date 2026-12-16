@@ -1,9 +1,11 @@
-import { watch, statSync, type FSWatcher } from 'node:fs';
+import { watch, statSync } from 'node:fs';
+import { macNativeWalWatch } from './node-direct-file-watch.js';
 import { basename, dirname, join } from 'node:path';
 import { isSharedLedgerInputFile } from './shared-ledger-adapter.mjs';
 
 type Scope = 'parent' | 'ledger' | 'progress' | `file:${string}`;
-type Subscription = { watcher: FSWatcher; identity: string };
+type Watch = { on(event: 'error' | 'close', listener: () => void): unknown; close(): void };
+type Subscription = { watcher: Watch; identity: string };
 
 /**
  * Directory notifications (not file handles) survive atomic file replacement.
@@ -23,7 +25,8 @@ export class SharedLedgerFileWatch {
   constructor(private readonly directory: string, private readonly wake: () => void,
     private readonly acceptsFile: (name: string) => boolean = isSharedLedgerInputFile,
     private readonly watchProgress = true,
-    private readonly directFiles: readonly string[] = []) {}
+    private readonly directFiles: readonly string[] = [],
+    private readonly directWatch: typeof macNativeWalWatch = macNativeWalWatch) {}
 
   refresh(): void {
     this.recovering.clear();
@@ -98,7 +101,7 @@ export class SharedLedgerFileWatch {
       // Keep the stable parent nonrecursive: never watch the entire home tree.
       const recursive = scope === 'ledger' && this.directFiles.length > 0 &&
         (process.platform === 'darwin' || process.platform === 'win32');
-      const watcher = watch(path, { persistent: false, recursive }, (event, filename) => {
+      const changed = (event: 'change' | 'rename', filename?: string | Buffer | null) => {
         if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;
         const name = filename?.toString();
         if (scope === 'parent') {
@@ -130,7 +133,9 @@ export class SharedLedgerFileWatch {
           this.recoveryTimers.delete(scope);
         }
         this.wake();
-      });
+      };
+      const watcher: Watch = (direct ? this.directWatch(path, changed) : undefined)
+        ?? watch(path, { persistent: false, recursive }, changed);
       this.subscriptions.set(scope, { watcher, identity });
       const recover = () => {
         if (this.closed || this.subscriptions.get(scope)?.watcher !== watcher) return;

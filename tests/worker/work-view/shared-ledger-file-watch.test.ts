@@ -218,7 +218,7 @@ test('a direct rename keeps recovery owed when reopening the existing file is re
   disposals.push(() => spy.mockRestore());
   let wakes = 0;
   const watcher = new SharedLedgerFileWatch(directory, () => { wakes++; },
-    filename => filename === name, false, [name]);
+    filename => filename === name, false, [name], () => undefined);
   disposals.push(() => watcher.close());
   watcher.refresh();
   const state = watcher as unknown as {
