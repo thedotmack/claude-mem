@@ -39,6 +39,10 @@ async function withServer(
   app.post('/api/tool-uses/batch', (_req, res) => res.json([]));
   app.post('/api/observations/batch', (_req, res) => res.json([]));
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
+  // Server-runtime recall routes, so an advertised call must succeed end to end.
+  for (const route of ['/v1/search', '/v1/timeline', '/v1/observations/batch']) {
+    app.post(route, (_req, res) => res.json({ observations: [] }));
+  }
   app.post('/api/work-state/entries', (req, res) => {
     if (req.body?.fields?.task === 'drop') { res.destroy(); return; }
     if (req.body?.fields?.task === 'plain-refusal') {
@@ -159,11 +163,19 @@ describe('MCP tool inputSchema declarations', () => {
       query: 'restore', limit: 5, projectId: 'p', platformSource: 'claude',
       anchor: 'a1', depth_before: 1, depth_after: 1, ids: ['a1'],
     };
-    await withServer('server', async client => {
+    const serverField: Record<string, string> = { anchor: 'anchorId', depth_before: 'depthBefore', depth_after: 'depthAfter' };
+    const serverRoute: Record<string, string> = { search: '/v1/search', timeline: '/v1/timeline', get_observations: '/v1/observations/batch' };
+    await withServer('server', async (client, requests) => {
       for (const [name, rejected] of Object.entries(rejectedInServerRuntime)) {
         const advertised = properties(name);
+        const before = requests.length;
         const accepted = await client.callTool({ name, arguments: Object.fromEntries(advertised.map(key => [key, sample[key]])) });
+        expect(accepted.isError).toBeFalsy();
         expect(textOf(accepted)).not.toMatch(refusal);
+        const sent = requests.slice(before).filter(request => request.path === serverRoute[name]);
+        expect(sent).toHaveLength(1);
+        // The server API names a few fields differently from the MCP arguments.
+        for (const key of advertised) expect(sent[0].body).toHaveProperty(serverField[key] ?? key, key === 'ids' ? ['a1'] : sample[key]);
         const base = Object.fromEntries(required(name).concat(name === 'timeline' ? ['anchor'] : name === 'search' ? ['query'] : []).map(key => [key, sample[key]]));
         for (const [key, value] of Object.entries(rejected)) {
           const refused = await client.callTool({ name, arguments: { ...base, [key]: value } });
