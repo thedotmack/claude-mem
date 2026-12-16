@@ -135,6 +135,13 @@ jobs:
           & $bun test tests/worker/http/routes/work-view-routes.test.ts -t 'pushes two raw external WAL commits|pushes local rule evidence archive changes|pushes recorded local product availability changes|awaits rule evidence watcher shutdown alongside reader shutdown' --timeout 30000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Native external writer wake and durable receipt
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+          & $bun test tests/worker/work-view/shared-work-sync.test.ts -t 'one explicit external writer wake' --timeout 30000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Deep search subprocess lifecycle and release artifacts
         shell: pwsh
         run: |

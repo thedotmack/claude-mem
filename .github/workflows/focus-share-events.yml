@@ -10,6 +10,7 @@ on:
       - 'src/ui/my-work/test-fixtures/**'
       - 'tests/fixtures/work-view-wal-native-probe.ts'
       - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
+      - 'tests/worker/work-view/shared-work-sync.test.ts'
       - 'tests/worker/work-view/node-direct-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
       - 'tests/worker/http/routes/work-view-routes.test.ts'
@@ -28,6 +29,7 @@ on:
       - 'src/ui/my-work/test-fixtures/**'
       - 'tests/fixtures/work-view-wal-native-probe.ts'
       - 'tests/worker/work-view/shared-ledger-file-watch.test.ts'
+      - 'tests/worker/work-view/shared-work-sync.test.ts'
       - 'tests/worker/work-view/node-direct-file-watch.test.ts'
       - 'tests/worker/http/routes/work-view-focus-share-routes.test.ts'
       - 'tests/worker/http/routes/work-view-routes.test.ts'
@@ -69,3 +71,6 @@ jobs:
       # publisher test fails. Do not treat either native gate as optional.
       - if: success() || failure()
         run: bun test tests/worker/http/routes/work-view-routes.test.ts -t 'pushes two raw external WAL commits|pushes local rule evidence archive changes|pushes recorded local product availability changes|awaits rule evidence watcher shutdown alongside reader shutdown' --timeout 30000
+      # A worker reply, file and independent receipt must agree after one external wake.
+      - if: success() || failure()
+        run: bun test tests/worker/work-view/shared-work-sync.test.ts -t 'one explicit external writer wake' --timeout 30000
