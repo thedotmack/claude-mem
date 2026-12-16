@@ -40,6 +40,7 @@ export interface WorkViewReadRequest {
   localDeviceId: string;
   kind?: 'view' | 'rules';
   reconcileWorkState?: boolean;
+  ownerStateOnly?: boolean;
 }
 export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean } | { kind: 'invalidate-ledger' } | { kind: 'invalidate-raw-source' };
 

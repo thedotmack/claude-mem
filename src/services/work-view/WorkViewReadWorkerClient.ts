@@ -122,7 +122,7 @@ export class WorkViewReadWorkerClient {
       worker.ref();
       try {
         const reconcileWorkState = safePurpose === 'event-initial' || safePurpose === 'overview';
-        worker.postMessage({ id, maxActivityAgeMs, localDeviceId, kind, ...(reconcileWorkState ? { reconcileWorkState } : {}) } satisfies WorkViewReadRequest);
+        worker.postMessage({ id, maxActivityAgeMs, localDeviceId, kind, ...(reconcileWorkState ? { reconcileWorkState } : {}), ...(safePurpose === 'owner-state' ? { ownerStateOnly: true } : {}) } satisfies WorkViewReadRequest);
       }
       catch (error) {
         clearTimeout(pending.timer);

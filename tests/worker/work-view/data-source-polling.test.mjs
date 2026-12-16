@@ -285,3 +285,38 @@ test('raw WAL notifications reconcile each committed version once, including in-
   }
   expect(source.agentRevision).toBe(initial.agentView.revision + 2);
 });
+
+
+test('owner precheck reuses unchanged rows without consuming a raw commit wake', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'todo' }), START);
+  const initial = source.read(POLL);
+  writer.exec('INSERT INTO unrelated_activity VALUES (1)');
+  source.invalidateRawSource();
+  const checked = source.read({ ...POLL, ownerStateOnly: true });
+  expect(checked.agentView.revision).toBe(initial.agentView.revision);
+  // A subsequent full read still reconciles the raw version even inside the
+  // activity window. The precheck must not consume the event.
+  expect(source.read(POLL).agentView.revision).toBe(initial.agentView.revision + 1);
+});
+
+test('owner precheck sees in-place work-state changes without needing a native wake', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', 'work', JSON.stringify({ task: 'Review the result', status: 'todo' }), START);
+  const initial = source.read(POLL);
+  writer.prepare('UPDATE work_state_entries SET fields = ? WHERE id = 1')
+    .run(JSON.stringify({ task: 'Review the result', status: 'done' }));
+  const checked = source.read({ ...POLL, ownerStateOnly: true });
+  expect(checked.lists[0].tasks[0].status).toBe('done');
+  expect(checked.agentView.revision).toBe(initial.agentView.revision + 1);
+});
+
+
+test('owner precheck does not reuse a projection with shared work-state rows', () => {
+  writer.prepare('INSERT INTO work_state_entries VALUES (1, ?, ?, ?, ?)')
+    .run('project', '__my_work_v1:example', '{}', START);
+  const initial = source.read(POLL);
+  writer.exec('INSERT INTO unrelated_activity VALUES (1)');
+  source.invalidateRawSource();
+  expect(source.read({ ...POLL, ownerStateOnly: true }).agentView.revision).toBe(initial.agentView.revision + 1);
+});
