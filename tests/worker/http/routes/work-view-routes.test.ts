@@ -28,8 +28,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, pollIntervalMs = 20, sharingEnabled = true) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs, humanCopy, ledgerDir, autoRefresh: null, focusShares: sharingEnabled ? undefined : null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, pollIntervalMs = 20, sharingEnabled = true, rulePaths?: { rulesFilePath: string; claudeInstructionsPath: string }) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs, humanCopy, ledgerDir, autoRefresh: null, focusShares: sharingEnabled ? undefined : null, setupStatePath: join(directory, 'setup-state.json'), ...rulePaths });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -1044,6 +1044,43 @@ describe('local work view', () => {
       let updated = (await nextView()).humanRequests[0];
       while (updated.items[0].judgedStatus !== 'needs-review') updated = (await nextView()).humanRequests[0];
       expect(updated.items[0].judgedStatus).toBe('needs-review');
+    } finally { clearTimeout(timeout); controller.abort(); }
+  }, 6000);
+
+  it('pushes external Claude instructions edits without sharing or a snapshot tick', async () => {
+    await stop();
+    const config = join(directory, 'claude-config');
+    mkdirSync(config);
+    const claudeInstructionsPath = join(config, 'CLAUDE.md');
+    const rulesFilePath = join(directory, 'MY-RULES.md');
+    writeFileSync(claudeInstructionsPath, 'Existing instructions');
+    await start(null, null, 60_000, false, { claudeInstructionsPath, rulesFilePath });
+    const controller = new AbortController(); controllers.push(controller);
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder(); let buffer = '';
+      const nextView = async (): Promise<any> => {
+        for (;;) {
+          const end = buffer.indexOf('\n\n');
+          if (end >= 0) {
+            const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+            if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+          } else {
+            const part = await reader.read(); if (part.done) throw new Error('stream ended before rules status');
+            buffer += decoder.decode(part.value, { stream: true });
+          }
+        }
+      };
+      expect((await nextView()).rulesFile.loadedInClaudeCode).toBe(false);
+      writeFileSync(claudeInstructionsPath, `Existing instructions\n@${rulesFilePath}\n`);
+      let view = await nextView();
+      while (!view.rulesFile.loadedInClaudeCode) view = await nextView();
+      expect(view.rulesFile.loadedInClaudeCode).toBe(true);
+      writeFileSync(claudeInstructionsPath, 'Existing instructions');
+      view = await nextView();
+      while (view.rulesFile.loadedInClaudeCode) view = await nextView();
+      expect(view.rulesFile.loadedInClaudeCode).toBe(false);
     } finally { clearTimeout(timeout); controller.abort(); }
   }, 6000);
 

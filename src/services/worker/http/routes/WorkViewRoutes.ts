@@ -808,7 +808,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const reviewFiles = reviewPath === ':memory:' ? [] : [reviewPath, reviewPath + '-wal', externalWorkCommitSignalPath(reviewPath)];
       const databaseFiles = this.databasePath === ':memory:' ? [] : [this.databasePath, this.databasePath + '-wal'];
       const settingsFiles = this.focusSharePublisher && options.backgroundFocusShares !== false ? [this.settingsPath] : [];
-      const subscribe = (paths: string[], invalidateSource: boolean) => {
+      const subscribe = (paths: string[], invalidateSource: boolean, wakeShare = true) => {
         const namesByDirectory = new Map<string, Set<string>>();
         for (const path of paths) {
           const absolute = resolve(path);
@@ -828,7 +828,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
               this.sourceReader.invalidateRawSource();
               this.scheduleRawSourceWake();
             } else {
-              this.focusSharePublisher?.wake();
+              if (wakeShare) this.focusSharePublisher?.wake();
               if (!this.ownerEditActive) this.publish();
             }
           }, name => names.has(normalize(name)), false, [...names]);
@@ -838,6 +838,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
       };
       subscribe(databaseFiles, true);
       subscribe([...reviewFiles, ...settingsFiles], false);
+      // The loaded-in-Claude-Code status is local route enrichment, not shared
+      // content or source work. External edits must wake connected viewers too.
+      subscribe([this.claudeInstructionsPath], false, false);
     }
     this.focusSharePublisher?.start();
     // A MY-RULES.md written by an older version lacks the RULES-AND-TOOLS.md import; bring it up to date
