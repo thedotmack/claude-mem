@@ -312,6 +312,8 @@ export interface SyncApplyOptions {
   restoreCatchUpScope?: string;
   /** Injectable clock for the synced_at stamp (tests). NEVER row identity. */
   now?: () => number;
+  /** sync_state cursor key override (default 'cursor' for SyncHub; per-device key for Drive sync). */
+  cursorKey?: string;
 }
 
 export interface ApplyOpsOptions {
@@ -401,6 +403,7 @@ export class SyncApply {
   private readonly restoreCatchUpScope: string | undefined;
   private readonly onSearchDocumentsChanged?: () => void;
   private readonly now: () => number;
+  private readonly cursorKey: string;
 
   constructor(db: Database, options: SyncApplyOptions) {
     if (!options.deviceId) {
@@ -413,6 +416,7 @@ export class SyncApply {
     this.restoreCatchUpScope = options.restoreCatchUpScope;
     this.onSearchDocumentsChanged = options.onSearchDocumentsChanged;
     this.now = options.now ?? Date.now;
+    this.cursorKey = options.cursorKey ?? 'cursor';
   }
 
   // -------------------------------------------------------------------------
@@ -420,7 +424,7 @@ export class SyncApply {
   // -------------------------------------------------------------------------
 
   getCursor(): string {
-    const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = 'cursor'`).get() as { v: string } | undefined;
+    const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = ?`).get(this.cursorKey) as { v: string } | undefined;
     return assertCanonicalDecimal(row?.v ?? '0');
   }
 
@@ -429,7 +433,7 @@ export class SyncApply {
     return row?.v ?? null;
   }
 
-  private setState(k: 'cursor' | 'epoch', v: string): void {
+  private setState(k: string, v: string): void {
     this.db.prepare(`
       INSERT INTO sync_state (k, v) VALUES (?, ?)
       ON CONFLICT(k) DO UPDATE SET v = excluded.v
@@ -462,7 +466,7 @@ export class SyncApply {
     const tx = this.db.transaction(() => {
       this.setState('epoch', epoch);
       if (stored !== null) {
-        this.setState('cursor', '0');
+        this.setState(this.cursorKey, '0');
         for (const { table, kind } of [
           { table: 'observations', kind: 'observation' },
           { table: 'session_summaries', kind: 'summary' },
@@ -651,7 +655,7 @@ export class SyncApply {
       // Cursor advance IN THE SAME TRANSACTION as the rows (crash-safe
       // exactly-once): a crash before COMMIT leaves both unmoved.
       if (compareCanonicalDecimals(lastSeq, cursor) > 0) {
-        this.setState('cursor', lastSeq);
+        this.setState(this.cursorKey, lastSeq);
       }
       if (restore) {
         if (restoreFloors === null || !through || compareCanonicalDecimals(lastSeq, through.headSeq) >= 0) {

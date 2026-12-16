@@ -256,6 +256,7 @@ import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
+import { GoogleDriveRoutes } from './worker/http/routes/GoogleDriveRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
 import { restoreCatchUpScope } from './sync/restore-catch-up.js';
 
@@ -1299,7 +1300,7 @@ export class WorkerService implements WorkerRef {
 
   private notifyReviewStackChanged(): void {
     this.workViewRoutes?.publishReviewStackChanged();
-    this.dbManager.getCloudSync()?.notify();
+    this.dbManager.notifySync();
   }
 
   private async initializeBackground(): Promise<void> {
@@ -1377,7 +1378,7 @@ export class WorkerService implements WorkerRef {
       this.sharedWorkSync = new SharedWorkSync(this.dbManager.getConnection(), {
         databasePath: DB_PATH, directory: path.join(DATA_DIR, 'work-view'),
         deviceId: this.dbManager.getSessionStore().getLocalSyncDeviceId(),
-        notify: () => this.dbManager.getCloudSync()?.notify(),
+        notify: () => this.dbManager.notifySync(),
         enabled: settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true',
       });
       this.sharedWorkSync.start();
@@ -1412,7 +1413,7 @@ export class WorkerService implements WorkerRef {
         // My Rules saves as work-state rows, so a rule change syncs like any other write.
         appendWorkStateEntry: (entry) => {
           this.dbManager.getSessionStore().appendWorkStateEntry(entry);
-          this.dbManager.getCloudSync()?.notify();
+          this.dbManager.notifySync();
         },
         // The install funnel's Scan step stores typed prompts read from every agent's transcripts.
         // Hook rows an agent wrote are kept out of goals, work and rules extraction.
@@ -1632,6 +1633,8 @@ export class WorkerService implements WorkerRef {
       // disabled, and list/restore work against snapshots already on disk.
       this.server.registerRoutes(new BackupRoutes(this.dbManager));
       logger.info('WORKER', 'BackupRoutes registered');
+      this.server.registerRoutes(new GoogleDriveRoutes(this.dbManager, { publicViewerUrl: this.publicViewerUrl }));
+      logger.info('WORKER', 'GoogleDriveRoutes registered');
 
       // Install the terminal 404 and error handlers after the last route.
       // Without them the worker keeps Express's default handler, which answers a
@@ -1733,6 +1736,8 @@ export class WorkerService implements WorkerRef {
       // baseline. Null when no token/user id/hub URL is configured
       // (DatabaseManager gates construction).
       this.dbManager.getCloudSync()?.start();
+      this.dbManager.getGoogleDriveSync()?.start();
+      this.dbManager.getGoogleDriveBackup()?.start();
       // Pull loop start (plan Phase 3 task 3): immediate catch-up pull, then
       // 30 s active / 5 min idle / suspended after 1 h without sessions.
       this.syncClient?.start();

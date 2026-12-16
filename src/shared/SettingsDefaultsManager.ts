@@ -530,6 +530,15 @@ export interface SettingsDefaults {
   CLAUDE_MEM_BACKUP_ENABLED: string;
   CLAUDE_MEM_BACKUP_INTERVAL_HOURS: string;
   CLAUDE_MEM_BACKUP_RETAIN_COUNT: string;
+  // Optional per-user Google Drive backup & multi-device sync. Off by default.
+  CLAUDE_MEM_GDRIVE_ENABLED: string;
+  CLAUDE_MEM_GDRIVE_MODE: string;
+  CLAUDE_MEM_GDRIVE_CLIENT_ID: string;
+  CLAUDE_MEM_GDRIVE_CLIENT_SECRET: string;
+  CLAUDE_MEM_GDRIVE_REFRESH_TOKEN: string;
+  CLAUDE_MEM_GDRIVE_ACCOUNT_EMAIL: string;
+  CLAUDE_MEM_GDRIVE_FOLDER_ID: string;
+  CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC: string;
   CLAUDE_MEM_TELEGRAM_ENABLED: string;
   CLAUDE_MEM_TELEGRAM_BOT_TOKEN: string;
   CLAUDE_MEM_TELEGRAM_CHAT_ID: string;
@@ -905,6 +914,15 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_BACKUP_ENABLED: 'false',
     CLAUDE_MEM_BACKUP_INTERVAL_HOURS: '24',   // Snapshot cadence in hours
     CLAUDE_MEM_BACKUP_RETAIN_COUNT: '7',      // Keep the N most-recent snapshots
+    // Optional per-user Google Drive storage (backup + multi-device sync). Off by default.
+    CLAUDE_MEM_GDRIVE_ENABLED: 'false',
+    CLAUDE_MEM_GDRIVE_MODE: 'both',           // 'both' | 'sync' | 'backup' | 'off'
+    CLAUDE_MEM_GDRIVE_CLIENT_ID: '',          // Optional user override for Google OAuth Client ID
+    CLAUDE_MEM_GDRIVE_CLIENT_SECRET: '',      // Optional OAuth Client Secret (file/env only)
+    CLAUDE_MEM_GDRIVE_REFRESH_TOKEN: '',      // Per-user OAuth refresh token (file/env only)
+    CLAUDE_MEM_GDRIVE_ACCOUNT_EMAIL: '',      // Connected Google account email
+    CLAUDE_MEM_GDRIVE_FOLDER_ID: '',          // User's claude-mem Drive root folder ID
+    CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC: '60', // Remote op-log poll cadence in seconds (15-3600)
     CLAUDE_MEM_TELEGRAM_ENABLED: 'true',
     CLAUDE_MEM_TELEGRAM_BOT_TOKEN: '',
     CLAUDE_MEM_TELEGRAM_CHAT_ID: '',

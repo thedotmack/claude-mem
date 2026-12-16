@@ -49,6 +49,8 @@ const SECRET_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
   'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
   'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
+  'CLAUDE_MEM_GDRIVE_REFRESH_TOKEN',
+  'CLAUDE_MEM_GDRIVE_CLIENT_SECRET',
   'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
   'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
   'CLAUDE_MEM_SERVER_API_KEY',
@@ -147,6 +149,11 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // a caller that could point it at its own host over HTTP would only have to wait
   // for the next hook to hand it the token (#6390).
   'CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST',
+  // Google Drive OAuth secrets & linked account metadata stay file/env/OAuth-flow managed.
+  'CLAUDE_MEM_GDRIVE_REFRESH_TOKEN',
+  'CLAUDE_MEM_GDRIVE_CLIENT_SECRET',
+  'CLAUDE_MEM_GDRIVE_ACCOUNT_EMAIL',
+  'CLAUDE_MEM_GDRIVE_FOLDER_ID',
 ]);
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);

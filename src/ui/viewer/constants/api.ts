@@ -7,6 +7,13 @@ export const API_ENDPOINTS = {
   SETTINGS_METADATA: '/api/settings/metadata',
   SESSIONS: '/api/sessions',
   BACKUP_STATUS: '/api/backup/status',
+  GDRIVE_STATUS: '/api/gdrive/status',
+  GDRIVE_CONNECT: '/api/gdrive/connect',
+  GDRIVE_DISCONNECT: '/api/gdrive/disconnect',
+  GDRIVE_SYNC_RUN: '/api/gdrive/sync/run',
+  GDRIVE_BACKUP_RUN: '/api/gdrive/backup/run',
+  GDRIVE_BACKUP_LIST: '/api/gdrive/backup/list',
+  GDRIVE_BACKUP_RESTORE: '/api/gdrive/backup/restore',
   SEARCH_STATUS: '/api/search/status',
   STREAM: '/stream',
 } as const;

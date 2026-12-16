@@ -1333,6 +1333,7 @@ export class SessionRoutes extends BaseRouteHandler {
     // saved prompt nudges — including cursor sessions, which skip the
     // non-cursor branch below entirely.
     this.dbManager.getCloudSync()?.notify();
+    this.dbManager.getGoogleDriveSync?.()?.notify();
 
     const contextInjected = this.sessionManager.getSession(sessionDbId) !== undefined;
 

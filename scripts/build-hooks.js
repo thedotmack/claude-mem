@@ -723,6 +723,10 @@ async function buildHooks() {
     });
 
     console.log(`\n🔧 Building worker service...`);
+    const gdriveAppDefines = {
+      '__DEFAULT_GDRIVE_CLIENT_ID__': JSON.stringify((process.env.CLAUDE_MEM_GDRIVE_APP_CLIENT_ID ?? process.env.CLAUDE_MEM_GDRIVE_CLIENT_ID ?? '').trim()),
+      '__DEFAULT_GDRIVE_CLIENT_SECRET__': JSON.stringify((process.env.CLAUDE_MEM_GDRIVE_APP_CLIENT_SECRET ?? process.env.CLAUDE_MEM_GDRIVE_CLIENT_SECRET ?? '').trim()),
+    };
     const workerLocationOptions = {
       define: { ...DIRNAME_DEFINE, 'import.meta.url': '__IMPORT_META_URL__' },
       banner: {
@@ -790,7 +794,7 @@ async function buildHooks() {
         ...POSTHOG_OPTIONAL_IMPORTS,
       ],
       ...workerLocationOptions,
-      define: { ...workerLocationOptions.define, '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
+      define: { ...workerLocationOptions.define, ...gdriveAppDefines, '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
       banner: {
         js: `#!/usr/bin/env bun\n${workerLocationOptions.banner.js}`,
       }
@@ -1040,6 +1044,7 @@ async function buildHooks() {
       ],
       define: {
         '__DEFAULT_PACKAGE_VERSION__': `"${version}"`,
+        ...gdriveAppDefines,
         ...DIRNAME_DEFINE
       },
       banner: {
@@ -1097,6 +1102,7 @@ async function buildHooks() {
       ],
       define: {
         '__DEFAULT_PACKAGE_VERSION__': `"${version}"`,
+        ...gdriveAppDefines,
         ...DIRNAME_DEFINE
       },
       banner: {
@@ -1150,6 +1156,7 @@ async function buildHooks() {
       external: ['bun:sqlite', 'zod'],
       define: {
         '__DEFAULT_PACKAGE_VERSION__': `"${version}"`,
+        ...gdriveAppDefines,
         ...DIRNAME_DEFINE
       },
       banner: {
@@ -1183,6 +1190,7 @@ async function buildHooks() {
       external: ['sharp', 'bun:sqlite', 'zod', ...POSTHOG_OPTIONAL_IMPORTS],
       define: {
         '__DEFAULT_PACKAGE_VERSION__': `"${version}"`,
+        ...gdriveAppDefines,
         ...DIRNAME_DEFINE
       },
       banner: {

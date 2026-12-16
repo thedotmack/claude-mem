@@ -21,6 +21,7 @@ import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { getDefaultServerPort } from '../../shared/install-port.js';
 import { ServerV1PostgresRoutes } from '../routes/v1/ServerV1PostgresRoutes.js';
+import { GoogleDriveServerRoutes } from '../routes/v1/GoogleDriveServerRoutes.js';
 import { SessionsObservationsAdapter } from '../compat/SessionsObservationsAdapter.js';
 import { SessionsSummarizeAdapter } from '../compat/SessionsSummarizeAdapter.js';
 import { ActiveServerQueueManager } from './ActiveServerQueueManager.js';
@@ -236,6 +237,10 @@ export class ServerService {
     server.registerRoutes(new SessionsSummarizeAdapter({
       pool: this.graph.postgres.pool,
       endSession: v1Routes.getEndSessionService(),
+      authMode: compatAuthMode,
+    }));
+    server.registerRoutes(new GoogleDriveServerRoutes({
+      pool: this.graph.postgres.pool,
       authMode: compatAuthMode,
     }));
 

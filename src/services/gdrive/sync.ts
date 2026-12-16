@@ -1,0 +1,559 @@
+import { randomUUID } from 'node:crypto';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import type { Database } from 'bun:sqlite';
+import { hostname } from 'node:os';
+import { GDRIVE_ROOT_FOLDER_NAME, type GDriveState } from '../../shared/gdrive.js';
+import { logger } from '../../utils/logger.js';
+import {
+  assertCanonicalDecimal,
+  buildContentOperation,
+  buildMutationOperation,
+  parseCanonicalOperation,
+  type CanonicalMutation,
+  type CanonicalWireOp,
+  type ContentKind,
+} from '../sync/CanonicalContent.js';
+import { contentKindSpecs, TABLE_BY_KIND, type KindSpec } from '../sync/CloudSync.js';
+import { localPayload } from '../sync/SyncClient.js';
+import { SyncApply, type SyncOp } from '../sync/SyncApply.js';
+import type { MediaStore } from '../media/store.js';
+import type { GoogleDriveClient } from './client.js';
+import { GDriveAuthError } from './oauth.js';
+
+const DEFAULT_BATCH_SIZE = 100;
+const DEFAULT_DEBOUNCE_MS = 2_000;
+const DEFAULT_POLL_INTERVAL_MS = 60_000;
+const OPS_FILE_PREFIX = 'ops-';
+const BATCH_SEQ_MULTIPLIER = 10_000n;
+
+interface DriveOpBatchFile {
+  version: 1;
+  deviceId: string;
+  batchSeq: string;
+  createdAt: string;
+  ops: CanonicalWireOp[];
+}
+
+interface PendingRowMeta {
+  kind: ContentKind;
+  originLocalId: string;
+  syncRev: string;
+}
+
+interface MutationRow {
+  id: string;
+  op_uuid: string;
+  rev: string;
+  body: string;
+  canonical_body: string | null;
+  operation_sha256: string | null;
+}
+
+export interface GoogleDriveSyncStatus {
+  enabled: boolean;
+  state: GDriveState;
+  deviceId: string;
+  pending: number;
+  lastSyncAt: number | null;
+  lastPushAt: number | null;
+  lastPullAt: number | null;
+  lastError: string | null;
+  authPaused: boolean;
+}
+
+export interface GoogleDriveSyncOptions {
+  deviceId: string;
+  deviceName?: string;
+  rootFolderId?: string;
+  pollIntervalMs?: number;
+  debounceMs?: number;
+  batchSize?: number;
+  mediaStore?: Pick<MediaStore, 'readVariant'> | null;
+  mediaUploadsEnabled?: () => boolean;
+  onSearchDocumentsChanged?: () => void;
+  onFolderResolved?: (folderId: string) => void;
+  now?: () => number;
+}
+
+function parseBatchSeqFromFilename(name: string): bigint | null {
+  const match = /^ops-([0-9]+)-/.exec(name);
+  if (!match) return null;
+  try {
+    const value = BigInt(match[1]);
+    return value > 0n ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Per-user multi-device sync over the user's own Google Drive.
+ *
+ * Each device writes immutable gzipped canonical op-batch files into
+ * `claude-mem/devices/<deviceId>/ops/` and applies other devices' batches via
+ * `SyncApply` with per-device cursors in `sync_state` (`gdrive_cursor:<id>`).
+ * Only already-saved records are transported; this service never triggers
+ * observer LLM inference.
+ */
+export class GoogleDriveSyncService {
+  private readonly deviceId: string;
+  private readonly deviceName: string;
+  private readonly pollIntervalMs: number;
+  private readonly debounceMs: number;
+  private readonly batchSize: number;
+  private readonly mediaStore: Pick<MediaStore, 'readVariant'> | null;
+  private readonly mediaUploadsEnabled: () => boolean;
+  private readonly onSearchDocumentsChanged?: () => void;
+  private readonly onFolderResolved?: (folderId: string) => void;
+  private readonly now: () => number;
+  private readonly contentKinds: KindSpec[];
+
+  private rootFolderId: string | null;
+  private devicesFolderId: string | null = null;
+  private ownOpsFolderId: string | null = null;
+  private mediaFolderId: string | null = null;
+
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private started = false;
+  private stopped = false;
+  private syncingPromise: Promise<void> | null = null;
+  private syncAgainRequested = false;
+
+  private state: GDriveState = 'connected';
+  private lastSyncAt: number | null = null;
+  private lastPushAt: number | null = null;
+  private lastPullAt: number | null = null;
+  private lastError: string | null = null;
+
+  constructor(
+    private readonly db: Database,
+    private readonly client: GoogleDriveClient,
+    options: GoogleDriveSyncOptions,
+  ) {
+    if (!options.deviceId) throw new Error('GoogleDriveSyncService requires a non-empty deviceId');
+    this.deviceId = options.deviceId;
+    this.deviceName = (options.deviceName ?? hostname()).slice(0, 80);
+    this.rootFolderId = options.rootFolderId?.trim() || null;
+    this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+    this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.mediaStore = options.mediaStore ?? null;
+    this.mediaUploadsEnabled = options.mediaUploadsEnabled ?? (() => false);
+    this.onSearchDocumentsChanged = options.onSearchDocumentsChanged;
+    this.onFolderResolved = options.onFolderResolved;
+    this.now = options.now ?? Date.now;
+    this.contentKinds = contentKindSpecs();
+  }
+
+  start(): void {
+    if (this.started || this.stopped) return;
+    this.started = true;
+    void this.syncNow().catch(() => undefined);
+    this.schedulePoll(this.pollIntervalMs);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  notify(): void {
+    if (this.stopped || this.state === 'paused') return;
+    if (this.syncingPromise) {
+      this.syncAgainRequested = true;
+      return;
+    }
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null;
+      void this.syncNow().catch(() => undefined);
+    }, this.debounceMs);
+    this.debounceTimer.unref?.();
+  }
+
+  status(): GoogleDriveSyncStatus {
+    return {
+      enabled: true,
+      state: this.state,
+      deviceId: this.deviceId,
+      pending: this.countPending(),
+      lastSyncAt: this.lastSyncAt,
+      lastPushAt: this.lastPushAt,
+      lastPullAt: this.lastPullAt,
+      lastError: this.lastError,
+      authPaused: this.state === 'paused',
+    };
+  }
+
+  private countPending(): number {
+    let total = 0;
+    for (const kind of this.contentKinds) {
+      const row = this.db.prepare(
+        `SELECT COUNT(*) AS n FROM ${kind.localTable} WHERE synced_at IS NULL AND origin_device_id IS NULL`,
+      ).get() as { n: number } | null;
+      total += row?.n ?? 0;
+    }
+    const mut = this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get() as { n: number } | null;
+    return total + (mut?.n ?? 0);
+  }
+
+  async syncNow(): Promise<{ pushedOps: number; pulledOps: number; uploadedMedia: number }> {
+    if (this.stopped) return { pushedOps: 0, pulledOps: 0, uploadedMedia: 0 };
+    if (this.syncingPromise) {
+      await this.syncingPromise;
+      return { pushedOps: 0, pulledOps: 0, uploadedMedia: 0 };
+    }
+    let summary = { pushedOps: 0, pulledOps: 0, uploadedMedia: 0 };
+    const run = (async () => {
+      this.state = 'syncing';
+      try {
+        do {
+          this.syncAgainRequested = false;
+          const pushed = await this.pushPendingBatches();
+          const pulled = await this.pullRemoteDevices();
+          const media = await this.pushPendingMedia();
+          summary.pushedOps += pushed;
+          summary.pulledOps += pulled;
+          summary.uploadedMedia += media;
+        } while (this.syncAgainRequested && !this.stopped);
+
+        if (!this.stopped) {
+          this.lastSyncAt = this.now();
+          this.lastError = null;
+          this.state = 'connected';
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.lastError = message;
+        this.state = error instanceof GDriveAuthError ? 'paused' : 'error';
+        logger.warn('GDRIVE', 'Google Drive sync cycle failed', {
+          deviceId: this.deviceId,
+          authPaused: this.state === 'paused',
+        }, error instanceof Error ? error : new Error(message));
+        throw error;
+      }
+    })();
+
+    this.syncingPromise = run;
+    try {
+      await run;
+      return summary;
+    } finally {
+      if (this.syncingPromise === run) this.syncingPromise = null;
+    }
+  }
+
+  private async ensureFolders(): Promise<{ rootId: string; devicesId: string; ownOpsId: string }> {
+    if (this.rootFolderId) {
+      const existing = await this.client.verifyFolderAccess(this.rootFolderId);
+      if (!existing) this.rootFolderId = null;
+    }
+    if (!this.rootFolderId) {
+      this.rootFolderId = await this.client.ensureFolder(GDRIVE_ROOT_FOLDER_NAME);
+      this.onFolderResolved?.(this.rootFolderId);
+    }
+    if (!this.devicesFolderId) {
+      this.devicesFolderId = await this.client.ensureFolder('devices', this.rootFolderId);
+    }
+    if (!this.ownOpsFolderId) {
+      const ownDeviceFolderId = await this.client.ensureFolder(this.deviceId, this.devicesFolderId);
+      const manifest = await this.client.findFile('device.json', ownDeviceFolderId);
+      if (!manifest) {
+        await this.client.uploadFile({
+          name: 'device.json',
+          parentId: ownDeviceFolderId,
+          mimeType: 'application/json',
+          body: JSON.stringify({
+            deviceId: this.deviceId,
+            deviceName: this.deviceName,
+            createdAt: new Date(this.now()).toISOString(),
+          }),
+        });
+      }
+      this.ownOpsFolderId = await this.client.ensureFolder('ops', ownDeviceFolderId);
+    }
+    return {
+      rootId: this.rootFolderId,
+      devicesId: this.devicesFolderId,
+      ownOpsId: this.ownOpsFolderId,
+    };
+  }
+
+  private nextPushBatchSeq(): bigint {
+    const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = 'gdrive_push_batch_seq'`).get() as { v: string } | undefined;
+    const current = row ? BigInt(assertCanonicalDecimal(row.v)) : 0n;
+    return current + 1n;
+  }
+
+  private async pushPendingBatches(): Promise<number> {
+    let totalPushed = 0;
+    while (!this.stopped) {
+      const ops: CanonicalWireOp[] = [];
+      const stampedRows: PendingRowMeta[] = [];
+      const ackedMutationIds: string[] = [];
+
+      const mutations = this.db.prepare(`
+        SELECT CAST(id AS TEXT) AS id, op_uuid, CAST(rev AS TEXT) AS rev,
+               body, canonical_body, operation_sha256
+        FROM sync_outbox ORDER BY id LIMIT ?
+      `).all(this.batchSize) as MutationRow[];
+
+      for (const row of mutations) {
+        try {
+          if (row.canonical_body && row.operation_sha256) {
+            const wire = { body: row.canonical_body, operation_sha256: row.operation_sha256 };
+            parseCanonicalOperation(wire);
+            ops.push(wire);
+          } else {
+            const parsed = JSON.parse(row.body) as CanonicalMutation & { target?: Record<string, unknown> };
+            if (parsed.op === 'set_prompt_session' && parsed.target && parsed.target.origin_device_id == null) {
+              parsed.target.origin_device_id = this.deviceId;
+            }
+            const wire = buildMutationOperation({
+              originDeviceId: this.deviceId,
+              mutationId: row.op_uuid,
+              entityRev: row.rev,
+              mutation: parsed,
+            });
+            ops.push(wire);
+          }
+          ackedMutationIds.push(row.id);
+        } catch (error) {
+          logger.warn('GDRIVE', 'Skipped invalid sync_outbox mutation during Drive push', { mutationId: row.id },
+            error instanceof Error ? error : new Error(String(error)));
+          ackedMutationIds.push(row.id);
+        }
+      }
+
+      const remainingBudget = Math.max(1, this.batchSize - ops.length);
+      for (const spec of this.contentKinds) {
+        if (ops.length >= this.batchSize) break;
+        const limit = Math.max(1, remainingBudget - (ops.length - mutations.length));
+        const rows = this.db.prepare(spec.selectSql).all(
+          ...(spec.kind === 'work_state' ? [1, limit] : [limit]),
+        ) as Array<{ id: string; sync_rev: string } & Record<string, unknown>>;
+        for (const row of rows) {
+          const id = assertCanonicalDecimal(row.id);
+          const rev = assertCanonicalDecimal(row.sync_rev, { positive: true });
+          try {
+            const wire = buildContentOperation({
+              kind: spec.kind,
+              originDeviceId: this.deviceId,
+              originLocalId: id,
+              entityRev: rev,
+              payload: spec.toBody(row),
+            });
+            ops.push(wire);
+            stampedRows.push({ kind: spec.kind, originLocalId: id, syncRev: rev });
+          } catch (error) {
+            logger.warn('GDRIVE', 'Marked unserializable row as excluded from Drive push', {
+              kind: spec.kind,
+              originLocalId: id,
+            }, error instanceof Error ? error : new Error(String(error)));
+            this.db.prepare(`UPDATE ${spec.localTable} SET synced_at = -1 WHERE id = ? AND origin_device_id IS NULL`).run(id);
+          }
+        }
+      }
+
+      if (ops.length === 0) break;
+
+      const { ownOpsId } = await this.ensureFolders();
+      if (this.stopped) break;
+
+      const batchSeq = this.nextPushBatchSeq();
+      const batchDoc: DriveOpBatchFile = {
+        version: 1,
+        deviceId: this.deviceId,
+        batchSeq: batchSeq.toString(10),
+        createdAt: new Date(this.now()).toISOString(),
+        ops,
+      };
+      const fileName = `${OPS_FILE_PREFIX}${batchSeq.toString(10).padStart(10, '0')}-${randomUUID().slice(0, 8)}.json.gz`;
+      await this.client.uploadFile({
+        name: fileName,
+        parentId: ownOpsId,
+        mimeType: 'application/gzip',
+        body: gzipSync(Buffer.from(JSON.stringify(batchDoc), 'utf8')),
+        appProperties: {
+          deviceId: this.deviceId,
+          batchSeq: batchSeq.toString(10),
+          opCount: String(ops.length),
+        },
+      });
+      if (this.stopped) break;
+
+      const stampNow = this.now();
+      this.db.transaction(() => {
+        this.db.prepare(`
+          INSERT INTO sync_state (k, v) VALUES ('gdrive_push_batch_seq', ?)
+          ON CONFLICT(k) DO UPDATE SET v = excluded.v
+        `).run(batchSeq.toString(10));
+        for (const id of ackedMutationIds) {
+          this.db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(id);
+        }
+        for (const item of stampedRows) {
+          const table = TABLE_BY_KIND[item.kind];
+          this.db.prepare(`
+            UPDATE ${table} SET synced_at = ?
+            WHERE id = ? AND origin_device_id IS NULL AND CAST(sync_rev AS TEXT) = ?
+          `).run(stampNow, item.originLocalId, item.syncRev);
+        }
+      }).immediate();
+
+      totalPushed += ops.length;
+      this.lastPushAt = stampNow;
+    }
+    return totalPushed;
+  }
+
+  private async pullRemoteDevices(): Promise<number> {
+    const { devicesId } = await this.ensureFolders();
+    const deviceFolders = await this.client.listFiles(devicesId, { foldersOnly: true });
+    let totalPulled = 0;
+
+    for (const deviceFolder of deviceFolders) {
+      if (this.stopped) break;
+      const remoteDeviceId = deviceFolder.name;
+      if (!remoteDeviceId || remoteDeviceId === this.deviceId) continue;
+
+      const opsFolder = await this.client.findFile('ops', deviceFolder.id);
+      if (!opsFolder) continue;
+
+      const cursorKey = `gdrive_cursor:${remoteDeviceId}`;
+      const syncApply = new SyncApply(this.db, {
+        deviceId: this.deviceId,
+        cursorKey,
+        onSearchDocumentsChanged: this.onSearchDocumentsChanged,
+        now: this.now,
+      });
+      const currentOpCursor = BigInt(syncApply.getCursor());
+      const currentBatchFloor = currentOpCursor / BATCH_SEQ_MULTIPLIER;
+
+      const files = await this.client.listFiles(opsFolder.id, { filesOnly: true, namePrefix: OPS_FILE_PREFIX });
+      const pendingFiles = files
+        .map(file => ({ file, batchSeq: parseBatchSeqFromFilename(file.name) }))
+        .filter((entry): entry is { file: typeof files[number]; batchSeq: bigint } =>
+          entry.batchSeq !== null && entry.batchSeq > currentBatchFloor,
+        )
+        .sort((a, b) => (a.batchSeq < b.batchSeq ? -1 : a.batchSeq > b.batchSeq ? 1 : 0));
+
+      for (const { file, batchSeq } of pendingFiles) {
+        if (this.stopped) break;
+        const raw = await this.client.downloadFile(file.id);
+        const jsonText = file.name.endsWith('.gz') || (raw[0] === 0x1f && raw[1] === 0x8b)
+          ? gunzipSync(raw).toString('utf8')
+          : raw.toString('utf8');
+        const batch = JSON.parse(jsonText) as Partial<DriveOpBatchFile>;
+        if (!Array.isArray(batch.ops)) continue;
+
+        const syncOps: SyncOp[] = batch.ops.map((wireOp, index) => {
+          const parsed = parseCanonicalOperation(wireOp);
+          const seq = (batchSeq * BATCH_SEQ_MULTIPLIER + BigInt(index + 1)).toString(10);
+          return {
+            seq,
+            kind: parsed.kind,
+            origin_device: parsed.origin_device_id,
+            origin_id: parsed.origin_local_id ?? parsed.id.slice('mutation:'.length),
+            rev: parsed.entity_rev,
+            body: JSON.stringify(parsed.kind === 'mutation' ? parsed.mutation : localPayload(parsed.payload)),
+            server_ts: Date.parse(batch.createdAt ?? '') || this.now(),
+            entity_id: parsed.id,
+            entity_rev: parsed.entity_rev,
+            operation_sha256: wireOp.operation_sha256,
+            deleted: parsed.deleted,
+            deleted_at: parsed.deleted_at,
+          };
+        });
+
+        const applied = syncApply.applyOps(syncOps, { requireContiguous: false });
+        totalPulled += applied.applied;
+        this.lastPullAt = this.now();
+      }
+    }
+    return totalPulled;
+  }
+
+  private async pushPendingMedia(): Promise<number> {
+    if (!this.mediaStore || !this.mediaUploadsEnabled()) return 0;
+    const rows = this.db.prepare(`
+      SELECT ma.id, ma.provenance, ma.encoder_version, ma.variants
+      FROM media_attachments ma
+      WHERE ma.state = 'ready' AND ma.origin = 'native'
+        AND NOT EXISTS (
+          SELECT 1 FROM sync_state ss WHERE ss.k = 'gdrive_media:' || ma.id
+        )
+      LIMIT 16
+    `).all() as Array<{ id: string; provenance: string; encoder_version: string | null; variants: string | null }>;
+    if (rows.length === 0) return 0;
+
+    const { rootId } = await this.ensureFolders();
+    if (!this.mediaFolderId) {
+      this.mediaFolderId = await this.client.ensureFolder('media', rootId);
+    }
+    let uploaded = 0;
+    for (const row of rows) {
+      if (this.stopped) break;
+      try {
+        const bytes = await this.mediaStore.readVariant(row.id, 'viewer');
+        const folderId = await this.client.ensureFolder(row.id, this.mediaFolderId);
+        await this.client.uploadFile({
+          name: 'canonical.webp',
+          parentId: folderId,
+          mimeType: 'image/webp',
+          body: bytes,
+        });
+        await this.client.uploadFile({
+          name: 'manifest.json',
+          parentId: folderId,
+          mimeType: 'application/json',
+          body: JSON.stringify({
+            id: row.id,
+            encoderVersion: row.encoder_version,
+            variants: row.variants ? JSON.parse(row.variants) : null,
+          }),
+        });
+        this.db.prepare(`
+          INSERT INTO sync_state (k, v) VALUES (?, ?)
+          ON CONFLICT(k) DO UPDATE SET v = excluded.v
+        `).run(`gdrive_media:${row.id}`, String(this.now()));
+        uploaded++;
+      } catch (error) {
+        logger.warn('GDRIVE', 'Media upload to Google Drive skipped', { attachmentId: row.id },
+          error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    return uploaded;
+  }
+
+  private schedulePoll(delayMs: number): void {
+    if (this.stopped || this.state === 'paused') return;
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.pollTick();
+    }, delayMs);
+    this.pollTimer.unref?.();
+  }
+
+  private async pollTick(): Promise<void> {
+    if (this.stopped) return;
+    if (this.state !== 'paused') {
+      try {
+        await this.syncNow();
+      } catch {
+        // Error state already recorded in syncNow()
+      }
+    }
+    if (!this.stopped && this.state !== 'paused') {
+      this.schedulePoll(this.pollIntervalMs);
+    }
+  }
+}

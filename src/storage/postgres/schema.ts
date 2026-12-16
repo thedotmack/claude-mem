@@ -22,7 +22,8 @@ export const SERVER_POSTGRES_TABLES = [
   'observation_sources',
   'observation_generation_job_events',
   'usage_events',
-  'rate_limit_counters'
+  'rate_limit_counters',
+  'user_drive_connections'
 ] as const;
 
 /**
@@ -478,6 +479,23 @@ CREATE INDEX IF NOT EXISTS idx_server_sessions_content_session_platform
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_generation_key_scope
   ON observations(team_id, project_id, generation_key)
   WHERE generation_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS user_drive_connections (
+  user_id TEXT PRIMARY KEY,
+  team_id TEXT REFERENCES teams(id) ON DELETE SET NULL,
+  google_email TEXT,
+  encrypted_refresh_token TEXT NOT NULL,
+  drive_folder_id TEXT,
+  mode TEXT NOT NULL DEFAULT 'both' CHECK (mode IN ('both', 'sync', 'backup', 'off')),
+  state TEXT NOT NULL DEFAULT 'connected' CHECK (state IN ('unconfigured', 'connected', 'syncing', 'paused', 'error')),
+  last_sync_at TIMESTAMPTZ,
+  last_backup_at TIMESTAMPTZ,
+  last_error TEXT,
+  sync_cursor_epoch BIGINT NOT NULL DEFAULT 0,
+  device_cursors JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observation_jobs_source_scope
   ON observation_generation_jobs(team_id, project_id, source_type, source_id, job_type);
 CREATE INDEX IF NOT EXISTS idx_projects_team ON projects(team_id, id);

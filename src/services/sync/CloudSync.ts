@@ -297,14 +297,14 @@ export function identifyRejectedOp(
   return null;
 }
 
-const TABLE_BY_KIND: Record<RowKind, string> = {
+export const TABLE_BY_KIND: Record<RowKind, string> = {
   observation: 'observations',
   summary: 'session_summaries',
   prompt: 'user_prompts',
   work_state: 'work_state_entries',
 };
 
-interface KindSpec {
+export interface KindSpec {
   kind: RowKind;
   localTable: string;
   /**
@@ -353,7 +353,7 @@ function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'ob
   return parsed;
 }
 
-const contentKindSpecs = (accountSql?: string): KindSpec[] => [
+export const contentKindSpecs = (accountSql?: string): KindSpec[] => [
   {
     kind: 'observation',
     localTable: 'observations',

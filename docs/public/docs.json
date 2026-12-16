@@ -180,7 +180,8 @@
           "hosted-server",
           "cloud-sync",
           "cmem-pro-headless",
-          "usage/backups"
+          "usage/backups",
+          "usage/google-drive"
         ]
       },
       {

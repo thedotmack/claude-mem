@@ -111,6 +111,7 @@ function persistMemory(dbManager: DatabaseManager, defaultProject: string, input
   const result = store.storeObservation(sessionId, project, observation, 0, 0, undefined, undefined, { skipTitleDedup: true });
   logger.info('HTTP', 'Manual observation saved', { id: result.id, project, title: observation.title });
   dbManager.getCloudSync()?.notify();
+  dbManager.getGoogleDriveSync?.()?.notify();
   notifyGrokBotIndex();
   if (!result.mergedIntoExisting) notifyNotion({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });
   if (!result.mergedIntoExisting) notifyHindsight({ observations: [observation], observationIds: [result.id], project, memorySessionId: sessionId, createdAtEpoch: result.createdAtEpoch });

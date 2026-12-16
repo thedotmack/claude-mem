@@ -1,0 +1,274 @@
+---
+title: "Connect Google Drive"
+description: "Complete guide to setting up and connecting per-user Google Drive sync and snapshot backups"
+---
+
+# How to Connect Google Drive
+
+Google Drive storage in `claude-mem` is **optional and strictly per-user**.
+Each user signs into their own personal Google account so their memories stay
+inside their own Drive under `My Drive/claude-mem/`. Users who do not connect
+a Google account incur zero Drive API calls, no background timers, and no remote
+storage usage.
+
+<Note>
+**Bring Your Own Drive:** In multi-user server deployments, user `abc` signs into
+`abc`'s Google Drive and user `bcf` signs into `bcf`'s Google Drive. The server
+encrypts each user's refresh token per `user_id` and never shares Drive storage
+across users.
+</Note>
+
+---
+
+## Step 1: Build and Install Locally (from this repository)
+
+If you cloned this repository and want your local Claude Code / Antigravity /
+Viewer installation to run with Google Drive support:
+
+```bash
+bun install
+npm run build-and-sync
+```
+
+`npm run build-and-sync` compiles all bundles (`worker-service.cjs`,
+`server-service.cjs`, `npx-cli`, Viewer UI), syncs them to your local plugin
+marketplace/cache, and restarts the local worker (`http://127.0.0.1:37770`).
+
+Verify the worker and CLI are live:
+
+```bash
+node dist/npx-cli/index.js status
+node dist/npx-cli/index.js gdrive status
+```
+
+---
+
+## Step 2: Create Google Drive OAuth Credentials (Google Cloud Console)
+
+Skip this step only if an app-level OAuth Client ID + Secret was already baked
+into your build (`CLAUDE_MEM_GDRIVE_APP_CLIENT_ID`) or configured on your team
+server.
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or
+   select a project (for example `claude-mem-drive`).
+2. Go to **APIs & Services → Library**, search **Google Drive API**, and click
+   **Enable**. Once enabled, open the **Credentials** tab and click
+   **+ Create credentials → OAuth client ID**:
+
+![Google Drive API Credentials in Google Cloud Console](../images/google-drive/google-cloud-drive-credentials.png)
+
+3. Configure **APIs & Services → OAuth consent screen** *(Google Auth platform)*:
+   - User Type: **External** *(or **Internal** for a single Google Workspace org)*.
+   - Enter an App name (e.g. `claude-mem`), User support email, and Developer
+     contact email.
+   - Under **Scopes / Data Access**, add:
+     - `https://www.googleapis.com/auth/drive.file` *(only accesses folders and
+       files created by `claude-mem`)*
+     - `https://www.googleapis.com/auth/userinfo.email` *(displays the connected
+       Google account email)*
+   - Under **Audience / Test users**:
+     - While the app status is **Testing**, add every Google email allowed to
+       sign in (`you@gmail.com`, `abc@gmail.com`, `bcf@gmail.com`, etc. — up to
+       100 test users).
+     - To allow arbitrary public users without adding Test users, click
+       **Publish App** in Google Cloud Console and complete Google's verification.
+4. Go to **APIs & Services → Credentials → + Create Credentials → OAuth client ID**:
+   - **For Local Worker mode (Viewer UI / CLI)**:
+     - Choose **Desktop app** (NOT *Web application* — `claude-mem` uses an
+       ephemeral loopback listener `http://127.0.0.1:<port>/callback` with PKCE
+       `S256`, which Google allows automatically for Desktop app clients).
+   - **For Multi-User Server mode**:
+     - Choose **Web application**.
+     - Under **Authorized redirect URIs**, add `<YOUR_PUBLIC_URL>/api/gdrive/oauth/callback`:
+       - Local testing: `http://localhost:3000/api/gdrive/oauth/callback`
+       - Production: `https://your-domain.example/api/gdrive/oauth/callback`
+5. Copy **both** the **Client ID** (`...apps.googleusercontent.com`) and
+   **Client secret** (`GOCSPX-...`), or download the JSON file.
+
+> Do **not** commit your downloaded OAuth JSON (`client_secret_*.json` /
+> `google-drive.json`) into git — keep secrets out of source control.
+
+---
+
+## Step 3: Connect Your Google Account
+
+### Option A: Connect via Viewer UI (Desktop app client)
+
+1. Open the Viewer UI at `http://127.0.0.1:37770/#settings/backups`.
+2. Scroll to **Google Drive (optional · per user)**.
+3. If your build already includes an app Client ID + Secret, simply click
+   **Connect Google Drive**.
+4. If self-hosting with your own Desktop OAuth client:
+   - Click **Advanced** right below **Connect Google Drive**.
+   - Paste **Google OAuth Client ID (optional)** and **Google OAuth Client
+     Secret (optional)**.
+   - Click **Connect Google Drive**.
+5. Pick your Google account in the browser tab that opens and allow access.
+
+![Claude-Mem Viewer Backups Google Drive panel](../images/google-drive/viewer-backups-gdrive.png)
+
+Once connected, `claude-mem` automatically creates `My Drive/claude-mem/`, sets
+`CLAUDE_MEM_GDRIVE_ENABLED = "true"`, defaults mode to `both` (`sync` +
+`backup`), defaults sync polling to `60s`, and begins syncing immediately with
+no restart needed.
+
+### Option B: Connect via CLI (or directly from a downloaded Desktop JSON)
+
+From the repository root:
+
+```bash
+# Link using environment/saved or built-in app credentials
+node dist/npx-cli/index.js gdrive connect
+
+# Or pass your Desktop Client ID & Secret directly
+node dist/npx-cli/index.js gdrive connect \
+  --client-id "<YOUR_DESKTOP_CLIENT_ID>" \
+  --client-secret "<YOUR_DESKTOP_CLIENT_SECRET>" \
+  --mode both
+```
+
+If you downloaded a Google Cloud Desktop JSON file (for example `google-drive.json`
+with an `"installed"` block) in PowerShell on Windows:
+
+```powershell
+$cfg = (Get-Content -Raw "google-drive.json" | ConvertFrom-Json).installed
+node dist/npx-cli/index.js gdrive connect --client-id $cfg.client_id --client-secret $cfg.client_secret --mode both
+```
+
+### Option C: Bake App Credentials into a Release Build
+
+If you distribute `claude-mem` to others and want end users to click **Connect
+Google Drive** without ever entering keys:
+
+```bash
+export CLAUDE_MEM_GDRIVE_APP_CLIENT_ID="1234567890-abc.apps.googleusercontent.com"
+export CLAUDE_MEM_GDRIVE_APP_CLIENT_SECRET="GOCSPX-..."
+npm run build
+```
+
+*(Make sure your Google Cloud OAuth app is Published or includes your users in
+Test users.)*
+
+### Option D: Multi-User Server Mode (`abc`, `bcf`, ...)
+
+Set the **Web application** OAuth credentials once in the server environment:
+
+```bash
+CLAUDE_MEM_GDRIVE_CLIENT_ID="1234567890-web.apps.googleusercontent.com"
+CLAUDE_MEM_GDRIVE_CLIENT_SECRET="GOCSPX-..."
+CLAUDE_MEM_PUBLIC_URL="https://your-domain.example"
+CLAUDE_MEM_GDRIVE_TOKEN_ENCRYPTION_KEY="replace-with-32-plus-char-random-secret"
+```
+
+*(If `CLAUDE_MEM_GDRIVE_TOKEN_ENCRYPTION_KEY` is omitted, the server falls back
+to `BETTER_AUTH_SECRET` or `CLAUDE_MEM_SERVER_ENCRYPTION_KEY`.)*
+
+Each authenticated user links only their own Drive:
+
+1. Call `POST /api/gdrive/connect` with that user's API key:
+   ```bash
+   curl -X POST https://your-domain.example/api/gdrive/connect \
+     -H "Authorization: Bearer <USER_API_KEY>" \
+     -H "Content-Type: application/json" \
+     -d '{}'
+   ```
+2. Open the returned `authUrl` in the browser and sign into that user's Google
+   account (`abc@gmail.com` for `abc`, `bcf@gmail.com` for `bcf`).
+3. Google redirects to `GET /api/gdrive/oauth/callback`, which encrypts the
+   user's refresh token (AES-256-GCM) and stores it in Postgres table
+   `user_drive_connections` keyed by `user_id`.
+
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /api/gdrive/status` | View the caller's Drive connection state, email, mode, and timestamps |
+| `POST /api/gdrive/connect` | Generate a per-user Google OAuth `authUrl` |
+| `GET /api/gdrive/oauth/callback` | Exchange OAuth code and save encrypted token for that `user_id` |
+| `POST /api/gdrive/mode` | Switch caller's mode (`both`, `sync`, `backup`, `off`) |
+| `POST /api/gdrive/sync/run` | Sync caller's team observations to/from their Drive |
+| `POST /api/gdrive/backup/run` | Upload a gzipped team snapshot to caller's Drive |
+| `GET /api/gdrive/backup/list` | List snapshots in caller's Drive |
+| `POST /api/gdrive/backup/restore` | Import a snapshot from caller's Drive (`{ "fileId": "..." }`) |
+| `POST /api/gdrive/disconnect` | Revoke token and remove caller's `user_drive_connections` row |
+
+---
+
+## Step 4: Where Files Are Stored & Expected Storage Usage
+
+Inside each connected user's personal Google Drive, `claude-mem` creates only
+one top-level folder (`My Drive/claude-mem/`):
+
+```text
+My Drive/
+  claude-mem/
+    backups/
+      <deviceId>/
+        claude-mem-<timestamp>.db.gz          # Local SQLite snapshots (default: keep newest 7)
+        claude-mem-server-<timestamp>.json.gz # Server mode team snapshots
+    devices/
+      <deviceId>/
+        ops/
+          ops-<batchSeq>-<uuid>.json.gz       # Incremental multi-device sync batches
+    media-v1/                                 # Only if Privacy -> Keep images is enabled
+```
+
+- **Typical storage**: Snapshots are gzip-compressed (`~80%` smaller than the
+  local `.db` file — e.g. a ~27 MB database compresses to ~5.4 MB per snapshot,
+  so retaining 7 snapshots takes ~38 MB). Incremental sync op-batches add only
+  a few MB over months.
+
+---
+
+## Step 5: Sync Across Multiple Devices, Back Up, Restore & Disconnect
+
+Connect a second computer by signing into the **same Google account** on Device 2.
+Both devices exchange op-batches under `claude-mem/devices/<deviceId>/ops/` on
+your Drive automatically.
+
+Useful CLI commands:
+
+```bash
+node dist/npx-cli/index.js gdrive status                  # Account, mode, pending ops, last sync/backup
+node dist/npx-cli/index.js gdrive sync                    # Push & pull op-batches immediately
+node dist/npx-cli/index.js gdrive backup                  # Upload a verified SQLite snapshot now
+node dist/npx-cli/index.js gdrive list                    # List snapshots stored in your Drive
+node dist/npx-cli/index.js gdrive restore <file-id> --restart  # Verify & stage a Drive snapshot for restore
+node dist/npx-cli/index.js gdrive disconnect              # Unlink Drive (keeps all local data intact)
+```
+
+---
+
+## Settings Reference (`~/.claude-mem/settings.json`)
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `CLAUDE_MEM_GDRIVE_ENABLED` | `"false"` | Enables local Drive sync/backups when configured |
+| `CLAUDE_MEM_GDRIVE_MODE` | `"both"` | `"both"`, `"sync"`, `"backup"`, or `"off"` |
+| `CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC` | `"60"` | Remote op-log poll cadence in seconds (`15`–`3600`) |
+| `CLAUDE_MEM_GDRIVE_CLIENT_ID` | `""` | Optional user override for Google OAuth Client ID |
+| `CLAUDE_MEM_GDRIVE_CLIENT_SECRET` | `""` | Optional OAuth client secret (file/env/connect only; redacted on HTTP GET) |
+| `CLAUDE_MEM_GDRIVE_REFRESH_TOKEN` | `""` | Per-user OAuth refresh token (file/env only; redacted on HTTP GET) |
+| `CLAUDE_MEM_GDRIVE_ACCOUNT_EMAIL` | `""` | Linked Google account email (managed by OAuth flow) |
+| `CLAUDE_MEM_GDRIVE_FOLDER_ID` | `""` | Root `claude-mem/` Google Drive folder ID (managed by OAuth flow) |
+
+---
+
+## Troubleshooting
+
+- **`No Google OAuth Client ID is configured`**: No app Client ID is baked in
+  and none is configured yet. Open **Advanced** under **Google Drive** in the
+  Viewer UI or run `node dist/npx-cli/index.js gdrive connect --client-id ... --client-secret ...`.
+- **`client_secret is missing` during login**: Google Cloud **Desktop app** OAuth
+  clients require **both** `client_id` and `client_secret` at token exchange.
+  Provide both under **Advanced** or via `--client-id` + `--client-secret`.
+- **`redirect_uri_mismatch`**: You used a **Web application** OAuth client for
+  local CLI/Viewer login instead of a **Desktop app** client, or your server's
+  `<PUBLIC_URL>/api/gdrive/oauth/callback` is missing from **Authorized redirect URIs**.
+- **`Access blocked: app has not completed verification`**: Add your Google
+  email under **Google Cloud Console → OAuth consent screen / Audience → Test users**
+  (or publish the app).
+- **Status shows `Reconnect required` (`paused`)**: Google revoked or expired
+  the refresh token (`invalid_grant`). Local memories are untouched; click
+  **Reconnect Google Drive** or run `gdrive connect` again.
+- **`Google did not issue a refresh token`**: Remove access for the app in
+  [Google Account Permissions](https://myaccount.google.com/permissions) and
+  connect again.

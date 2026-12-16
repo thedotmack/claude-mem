@@ -1020,6 +1020,7 @@ export class ClaudeProvider {
                   missedInput + (resultUsage.output_tokens || 0),
                 );
                 this.dbManager.getCloudSync()?.notify();
+                this.dbManager.getGoogleDriveSync?.()?.notify();
               }
             }
           }

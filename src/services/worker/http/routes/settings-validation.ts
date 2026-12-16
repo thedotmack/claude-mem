@@ -6,6 +6,7 @@ import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from '../../search/types.js';
 import { parseLogLevel } from '../../../../utils/logger.js';
+import { parseGDriveMode, parseGDriveSyncIntervalMs } from '../../../../shared/gdrive.js';
 
 const WORK_VIEW_MODEL_KEYS = [
   'CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL', 'CLAUDE_MEM_WORK_VIEW_CODEX_MODEL',
@@ -165,6 +166,12 @@ export function restartSettingValue(key: SettingKey, value: unknown, fallback: s
       const count = Number.parseInt(String(value), 10);
       return Number.isFinite(count) && count > 0 ? count : Number(fallback);
     }
+    case 'CLAUDE_MEM_GDRIVE_ENABLED':
+      return value === 'true';
+    case 'CLAUDE_MEM_GDRIVE_MODE':
+      return parseGDriveMode(value);
+    case 'CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC':
+      return parseGDriveSyncIntervalMs(value);
     default:
       return String(value ?? fallback);
   }

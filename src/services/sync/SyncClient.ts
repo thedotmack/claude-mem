@@ -86,7 +86,7 @@ const LOCAL_DECIMAL_FIELDS = new Set(['created_at_epoch', 'discovery_tokens', 'p
 const LOCAL_JSON_FIELDS = new Set(['concepts', 'facts', 'files_edited', 'files_modified', 'files_read']);
 
 /** Convert lossless wire types back to the native SQLite column shapes. */
-function localPayload(payload: Record<string, unknown> | null): Record<string, unknown> | null {
+export function localPayload(payload: Record<string, unknown> | null): Record<string, unknown> | null {
   if (payload === null) return null;
   const result: Record<string, unknown> = { ...payload };
   for (const [key, value] of Object.entries(result)) {

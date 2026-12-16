@@ -128,7 +128,7 @@ async function authenticatePostgresRequest(
   }
 
   const ctx: AuthContext = {
-    userId: null,
+    userId: verified.actorId,
     organizationId: null,
     teamId: verified.teamId,
     projectId: verified.projectId,
@@ -142,6 +142,7 @@ async function authenticatePostgresRequest(
 
 interface VerifiedPostgresApiKey {
   apiKeyId: string;
+  actorId: string;
   teamId: string | null;
   projectId: string | null;
   scopes: string[];
@@ -211,6 +212,7 @@ export async function verifyPostgresApiKey(
   }
   return {
     apiKeyId: matched.id,
+    actorId: matched.actorId,
     teamId: matched.teamId,
     projectId: matched.projectId,
     scopes,

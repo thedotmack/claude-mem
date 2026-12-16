@@ -6,6 +6,9 @@ import {
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
 import { WORK_VIEW_AGENT_OPTIONS } from './work-view-agent-options.js';
+import {
+  GDRIVE_MODE_LABELS, GDRIVE_MODES, GDRIVE_SYNC_INTERVAL_MAX_SEC, GDRIVE_SYNC_INTERVAL_MIN_SEC,
+} from './gdrive.js';
 
 export const SETTINGS_GROUPS = ['start', 'next-session', 'record-and-summarize', 'search', 'privacy', 'backups', 'appearance', 'advanced'] as const;
 export type SettingsGroup = typeof SETTINGS_GROUPS[number];
@@ -197,6 +200,21 @@ export const SETTINGS_SCHEMA = {
     "Hours between automatic snapshots ({min}-{max})", { kind: 'number', min: 1, max: 168 }, restart),
   CLAUDE_MEM_BACKUP_RETAIN_COUNT: field('backups', "Snapshots to keep",
     "How many local snapshots to retain before old ones are deleted ({min}-{max})", { kind: 'count', min: 1, max: 100 }, restart),
+  CLAUDE_MEM_GDRIVE_ENABLED: field('backups', 'Google Drive storage',
+    'Optional per-user Google Drive backup and multi-device sync (connect your own Google account below)', boolean, restart),
+  CLAUDE_MEM_GDRIVE_MODE: field('backups', 'Google Drive mode',
+    'Choose whether your linked Google Drive runs multi-device sync, snapshot backups, both, or stays paused', {
+      kind: 'select',
+      options: GDRIVE_MODES.map(value => ({ value, label: GDRIVE_MODE_LABELS[value] })),
+    }, restart),
+  CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC: field('backups', 'Google Drive sync interval (seconds)',
+    'How often to check your Google Drive for updates from your other devices ({min}-{max})', {
+      kind: 'count',
+      min: GDRIVE_SYNC_INTERVAL_MIN_SEC,
+      max: GDRIVE_SYNC_INTERVAL_MAX_SEC,
+    }, restart),
+  CLAUDE_MEM_GDRIVE_CLIENT_ID: field('backups', 'Google OAuth Client ID (optional)',
+    'Optional override if using your own Google Cloud OAuth Desktop app instead of the built-in client', { kind: 'text', maxLength: 256 }),
   CLAUDE_MEM_WORK_VIEW_AGENT: field('advanced', 'My Work refresh agent',
     "Runs the refresh that groups, reviews and titles your work, on that agent's own login. It does not change the AI provider that writes memories. If that provider is an API, following it uses the first signed-in agent.", { kind: 'select', options: WORK_VIEW_AGENT_OPTIONS }),
   CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER: field('advanced', 'My Work summary provider',

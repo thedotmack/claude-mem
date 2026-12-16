@@ -193,3 +193,13 @@ export const ShieldIcon = ({ size }: { size?: number }) => (
 export const ShieldAlertIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="M12 8v4" /><path d="M12 16h.01" /></Icon>
 );
+export const GoogleDriveIcon = ({ size = 16 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 -4 92 88" aria-hidden="true" focusable="false">
+    <polygon fill="#00AC47" points="32,4 46,28 32,52 4,52" />
+    <polygon fill="#00832D" points="32,4 60,4 46,28" />
+    <polygon fill="#2684FC" points="60,4 88,52 60,52 46,28" />
+    <polygon fill="#0066DA" points="4,52 32,52 18,76" />
+    <polygon fill="#FFBA00" points="32,52 60,52 74,76 18,76" />
+    <polygon fill="#EA4335" points="60,52 88,52 74,76" />
+  </svg>
+);

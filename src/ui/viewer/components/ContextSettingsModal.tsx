@@ -10,10 +10,12 @@ import { AppearanceSettings } from './AppearanceSettings';
 import { SettingsField, SettingsMessage, formatSettingIssue } from './SettingsField';
 import { SettingsSearchStatus } from './SettingsSearchStatus';
 import type { ResolvedTheme } from '../../theme-choice';
-import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
+import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, GoogleDriveIcon } from './icons';
 import { ObserverUsagePanel } from './ObserverUsagePanel';
 import { useObserverUsage } from '../hooks/useObserverUsage';
 import { useBackupStatus } from '../hooks/useBackupStatus';
+import { useGoogleDriveStatus } from '../hooks/useGoogleDriveStatus';
+import { GDRIVE_STATE_LABELS } from '../../../shared/gdrive';
 import { formatCount, formatShortTime } from '../utils/formatters';
 import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, savedCount, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash, type ViewRoute } from '../utils/memory-route';
@@ -257,6 +259,171 @@ function BackupStatusPanel() {
       <BackupStatusRow label={t('Last snapshot')} value={formatEpochMs(status.lastSnapshotAt, t)} />
       <BackupStatusRow label={t('Snapshots on disk')} value={formatCount(status.snapshotCount ?? 0)} />
       {status.lastError && <BackupStatusRow label={t('Last error')} value={t(status.lastError)} />}
+    </div>
+  );
+}
+
+function GoogleDrivePanel({
+  clientIdDraft,
+  canEdit,
+  forceAdvancedOpen,
+  advancedFields,
+}: {
+  clientIdDraft: string;
+  canEdit: boolean;
+  forceAdvancedOpen?: boolean;
+  advancedFields?: React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const [clientSecretDraft, setClientSecretDraft] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const {
+    status,
+    snapshots,
+    isLoading,
+    busyAction,
+    error,
+    notice,
+    connect,
+    disconnect,
+    syncNow,
+    backupNow,
+    restoreSnapshot,
+  } = useGoogleDriveStatus(true);
+
+  if (isLoading && !status) {
+    return <span className="toggle-description">{t('Loading Google Drive status...')}</span>;
+  }
+
+  const handleConnect = async () => {
+    if (status && !status.oauthClientConfigured && !clientIdDraft.trim()) {
+      setAdvancedOpen(true);
+    }
+    await connect(clientIdDraft, clientSecretDraft);
+    setClientSecretDraft('');
+  };
+
+  return (
+    <div className="toggle-group">
+      {!status?.configured && (
+        <p className="toggle-description">
+          {t('Sign in with your Google account to automatically set up your Drive folder, sync schedule, and snapshot backups.')}
+        </p>
+      )}
+      <BackupStatusRow
+        label={t('Google Drive status')}
+        value={status ? t(GDRIVE_STATE_LABELS[status.state]) : t('Unknown')}
+      />
+      {status?.accountEmail && (
+        <BackupStatusRow label={t('Connected Google account')} value={status.accountEmail} />
+      )}
+      {status?.folderId && (
+        <BackupStatusRow label={t('Google Drive folder ID')} value={status.folderId} />
+      )}
+      {status?.configured && (
+        <>
+          <BackupStatusRow label={t('Pending sync operations')} value={formatCount(status.sync.pending)} />
+          <BackupStatusRow label={t('Last Drive sync')} value={formatEpochMs(status.sync.lastSyncAt, t)} />
+          <BackupStatusRow label={t('Last Drive backup')} value={formatEpochMs(status.backup.lastBackupAt, t)} />
+        </>
+      )}
+      {(error || status?.lastError) && (
+        <p className="toggle-description error">{error ?? status?.lastError}</p>
+      )}
+      {notice && <p className="toggle-description success">{notice}</p>}
+      <div className="mem-footeracts" style={{ marginTop: 8, flexWrap: 'wrap', gap: 8 }}>
+        {!status?.configured || status.state === 'paused' ? (
+          <button
+            type="button"
+            className="mem-btn mem-btn--primary"
+            disabled={!canEdit || busyAction !== null}
+            onClick={() => void handleConnect()}
+          >
+            <GoogleDriveIcon size={16} />
+            {busyAction === 'connect' || status?.connecting
+              ? t('Waiting for Google sign-in...')
+              : status?.state === 'paused'
+                ? t('Reconnect Google Drive')
+                : t('Connect Google Drive')}
+          </button>
+        ) : (
+          <>
+            {status.sync.enabled && (
+              <button
+                type="button"
+                className="mem-btn"
+                disabled={!canEdit || busyAction !== null}
+                onClick={() => void syncNow()}
+              >
+                {busyAction === 'sync' ? t('Syncing...') : t('Sync now')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="mem-btn"
+              disabled={!canEdit || busyAction !== null}
+              onClick={() => void backupNow()}
+            >
+              {busyAction === 'backup' ? t('Uploading...') : t('Back up to Drive')}
+            </button>
+            <button
+              type="button"
+              className="mem-btn"
+              disabled={!canEdit || busyAction !== null}
+              onClick={() => void disconnect()}
+            >
+              {busyAction === 'disconnect' ? t('Disconnecting...') : t('Disconnect')}
+            </button>
+          </>
+        )}
+      </div>
+      {snapshots.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <span className="subsection-label">{t('Drive snapshots')}</span>
+          <div className="toggle-group">
+            {snapshots.slice(0, 5).map(snap => (
+              <div key={snap.id} className="toggle-row">
+                <div className="toggle-info">
+                  <span className="toggle-label">{snap.name}</span>
+                  <span className="toggle-description">{snap.deviceId}</span>
+                </div>
+                <button
+                  type="button"
+                  className="mem-btn"
+                  disabled={!canEdit || busyAction !== null}
+                  onClick={() => void restoreSnapshot(snap.id, snap.name)}
+                >
+                  {busyAction === `restore:${snap.id}` ? t('Staging...') : t('Restore')}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <details
+        className="settings-error-details"
+        style={{ marginTop: 12 }}
+        open={Boolean(forceAdvancedOpen || advancedOpen)}
+        onToggle={event => setAdvancedOpen(event.currentTarget.open)}
+      >
+        <summary>{t('Advanced')}</summary>
+        <div className="settings-subgroup-fields" style={{ marginTop: 10 }}>
+          {advancedFields}
+          <div className="form-field">
+            <label htmlFor="gdrive-client-secret-draft">{t('Google OAuth Client Secret (optional)')}</label>
+            <input
+              id="gdrive-client-secret-draft"
+              type="password"
+              autoComplete="new-password"
+              spellCheck={false}
+              disabled={!canEdit}
+              value={clientSecretDraft}
+              placeholder="GOCSPX-..."
+              onChange={event => setClientSecretDraft(event.target.value)}
+            />
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -657,14 +824,42 @@ export function SettingsPage({
                   <p className="field-help">{hiddenSettingReason(match, formState, t)}</p>
                 </div>
               )}
-              {renderSectionFields(section)}
-              {section === 'backups' && <>
-                <Subsection label={t('Status')}>
-                  {section === activeSection && <BackupStatusPanel />}
-                </Subsection>
-                <p className="toggle-description"><SettingsMessage message="Run {command} to restore a snapshot."
-                  values={{ command: <code>npx claude-mem restore &lt;file&gt;</code> }} /></p>
-              </>}
+              {section === 'backups' ? <>
+                <div className="settings-subgroup">
+                  <h3 className="settings-subgroup-title">{t('Automatic snapshots')}</h3>
+                  <div className="settings-subgroup-fields">
+                    {renderField('CLAUDE_MEM_BACKUP_ENABLED')}
+                    {renderField('CLAUDE_MEM_BACKUP_INTERVAL_HOURS')}
+                    {renderField('CLAUDE_MEM_BACKUP_RETAIN_COUNT')}
+                  </div>
+                  <Subsection label={t('Status')}>
+                    {section === activeSection && <BackupStatusPanel />}
+                  </Subsection>
+                  <p className="toggle-description"><SettingsMessage message="Run {command} to restore a snapshot."
+                    values={{ command: <code>npx claude-mem restore &lt;file&gt;</code> }} /></p>
+                </div>
+                <div className="settings-subgroup">
+                  <h3 className="settings-subgroup-title">{t('Google Drive (optional · per user)')}</h3>
+                  {section === activeSection && (
+                    <GoogleDrivePanel
+                      clientIdDraft={formState.CLAUDE_MEM_GDRIVE_CLIENT_ID ?? ''}
+                      canEdit={canEdit && isLoaded}
+                      forceAdvancedOpen={
+                        match === 'CLAUDE_MEM_GDRIVE_CLIENT_ID'
+                        || match === 'CLAUDE_MEM_GDRIVE_MODE'
+                        || match === 'CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC'
+                        || match === 'CLAUDE_MEM_GDRIVE_ENABLED'
+                      }
+                      advancedFields={<>
+                        {renderField('CLAUDE_MEM_GDRIVE_MODE')}
+                        {renderField('CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC')}
+                        {renderField('CLAUDE_MEM_GDRIVE_ENABLED')}
+                        {renderField('CLAUDE_MEM_GDRIVE_CLIENT_ID')}
+                      </>}
+                    />
+                  )}
+                </div>
+              </> : renderSectionFields(section)}
             </>))}
           </div>}
         </div>

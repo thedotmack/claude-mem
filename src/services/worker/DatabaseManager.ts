@@ -21,6 +21,16 @@ import type { DBSession } from '../worker-types.js';
 import { ensureLocalDeviceIdentity } from '../sync/local-device-identity.js';
 import { SyncRecoveryReader } from '../sync/SyncRecoveryReader.js';
 import { initializeConflictRecoverySchema, SyncConflictRecovery } from '../sync/SyncConflictRecovery.js';
+import { updateSettingsDocument } from '../../shared/settings-document.js';
+import {
+  isGoogleDriveBackupEnabled,
+  isGoogleDriveSyncEnabled,
+  parseGDriveSyncIntervalMs,
+  resolveGDriveOAuthClientConfig,
+} from '../../shared/gdrive.js';
+import { GoogleDriveClient } from '../gdrive/client.js';
+import { GoogleDriveBackupService } from '../gdrive/backup.js';
+import { GoogleDriveSyncService } from '../gdrive/sync.js';
 
 export class DatabaseManager {
   private db: Database | null = null;
@@ -35,6 +45,9 @@ export class DatabaseManager {
   private mediaCleanupTimer: ReturnType<typeof setInterval> | null = null;
   private mediaCloudSync: MediaCloudSync | null = null;
   private mediaReplicaResolver: MediaCloudReplicaResolver | null = null;
+  private googleDriveClient: GoogleDriveClient | null = null;
+  private googleDriveSync: GoogleDriveSyncService | null = null;
+  private googleDriveBackup: GoogleDriveBackupService | null = null;
 
   private rawSearchEnabled = false;
   private searchIndexAbort = new AbortController();
@@ -69,12 +82,15 @@ export class DatabaseManager {
     // CloudSync's ack path, so an install without a CloudSync must not
     // produce mutation ops either — they would accumulate forever.
     const cloudSyncConfigured = isCloudSyncConfigured(settings);
+    // Avoid dual-sync conflict on synced_at / sync_outbox when cmem.ai Cloud Sync is active;
+    // Drive backup still runs independently if configured.
+    const googleDriveSyncConfigured = !cloudSyncConfigured && isGoogleDriveSyncEnabled(settings);
 
     // The launch schema is SyncHub-native. SessionStore marks any pre-launch
     // local corpus as a nonqueued baseline once; only subsequent writes enter
     // the canonical v2 outbox.
     this.sessionStore = new SessionStore(this.db, {
-      syncOpsEnabled: cloudSyncConfigured,
+      syncOpsEnabled: cloudSyncConfigured || googleDriveSyncConfigured,
       onSearchDocumentSaved: () => this.meaningSearch?.indexer.noteDocumentsChanged(),
     });
     this.sessionSearch = new SessionSearch(this.db);
@@ -128,11 +144,13 @@ export class DatabaseManager {
           listEvidence: limit => this.syncRecoveryReader!.conflicts(limit),
         });
       }
-    } else {
+    } else if (!googleDriveSyncConfigured) {
       // Sync is off: no banner for a feature not in use, and no queue that
       // nothing will ever drain (#4228).
       clearSyncHealth();
       purgeUndrainableSyncOutbox(this.db);
+    } else {
+      clearSyncHealth();
     }
     // Work-state reads fold native rows as this device's writes (the order
     // other devices and cmem.ai use), under the id CloudSync resolved.
@@ -148,7 +166,69 @@ export class DatabaseManager {
     }
 
     this.meaningSearch = createMeaningSearchIndex(this.db, settings.CLAUDE_MEM_SEARCH_BY_MEANING, undefined, settings);
+    this.configureGoogleDrive(settings);
     logger.info('DB', 'Database initialized (shared connection)');
+  }
+
+  private configureGoogleDrive(settings: SettingsDefaults): void {
+    this.googleDriveSync?.stop();
+    this.googleDriveSync = null;
+    this.googleDriveBackup?.stop();
+    this.googleDriveBackup = null;
+    this.googleDriveClient = null;
+
+    if (!this.db) return;
+    const oauthClient = resolveGDriveOAuthClientConfig(settings);
+    const refreshToken = (settings.CLAUDE_MEM_GDRIVE_REFRESH_TOKEN ?? '').trim();
+    const wantSync = !isCloudSyncConfigured(settings) && isGoogleDriveSyncEnabled(settings);
+    const wantBackup = isGoogleDriveBackupEnabled(settings);
+    if ((!wantSync && !wantBackup) || !oauthClient.clientId || !refreshToken) return;
+
+    this.googleDriveClient = new GoogleDriveClient({
+      clientId: oauthClient.clientId,
+      clientSecret: oauthClient.clientSecret || undefined,
+      refreshToken,
+      onRefreshTokenRotated: (nextToken) => {
+        updateSettingsDocument(USER_SETTINGS_PATH, { CLAUDE_MEM_GDRIVE_REFRESH_TOKEN: nextToken });
+      },
+    });
+    const deviceId = this.sessionStore?.getLocalSyncDeviceId() ?? settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID;
+    const persistFolderId = (folderId: string) => {
+      updateSettingsDocument(USER_SETTINGS_PATH, { CLAUDE_MEM_GDRIVE_FOLDER_ID: folderId });
+    };
+
+    if (wantSync) {
+      this.googleDriveSync = new GoogleDriveSyncService(this.db, this.googleDriveClient, {
+        deviceId,
+        deviceName: settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME,
+        rootFolderId: settings.CLAUDE_MEM_GDRIVE_FOLDER_ID,
+        pollIntervalMs: parseGDriveSyncIntervalMs(settings.CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC),
+        mediaStore: this.mediaStore,
+        mediaUploadsEnabled: () => SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true',
+        onSearchDocumentsChanged: () => this.meaningSearch?.indexer.noteDocumentsChanged(),
+        onFolderResolved: persistFolderId,
+      });
+    }
+    if (wantBackup) {
+      const hours = Number.parseFloat(settings.CLAUDE_MEM_BACKUP_INTERVAL_HOURS || '24');
+      const retain = Number.parseInt(settings.CLAUDE_MEM_BACKUP_RETAIN_COUNT || '7', 10);
+      this.googleDriveBackup = new GoogleDriveBackupService(this.googleDriveClient, {
+        deviceId,
+        rootFolderId: settings.CLAUDE_MEM_GDRIVE_FOLDER_ID,
+        intervalHours: Number.isFinite(hours) && hours > 0 ? hours : 24,
+        retainCount: Number.isFinite(retain) && retain > 0 ? retain : 7,
+        onFolderResolved: persistFolderId,
+      });
+    }
+  }
+
+  reloadGoogleDrive(startImmediately = true): void {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    this.configureGoogleDrive(settings);
+    if (startImmediately) {
+      this.googleDriveSync?.start();
+      this.googleDriveBackup?.start();
+    }
   }
 
   async close(): Promise<void> {
@@ -166,6 +246,11 @@ export class DatabaseManager {
 
     this.cloudSync?.stop();
     this.cloudSync = null;
+    this.googleDriveSync?.stop();
+    this.googleDriveSync = null;
+    this.googleDriveBackup?.stop();
+    this.googleDriveBackup = null;
+    this.googleDriveClient = null;
     this.syncRecoveryReader?.close();
     this.syncRecoveryReader = null;
     this.syncConflictRecovery = null;
@@ -232,6 +317,19 @@ export class DatabaseManager {
 
   getCloudSync(): CloudSync | null {
     return this.cloudSync;
+  }
+
+  getGoogleDriveSync(): GoogleDriveSyncService | null {
+    return this.googleDriveSync;
+  }
+
+  getGoogleDriveBackup(): GoogleDriveBackupService | null {
+    return this.googleDriveBackup;
+  }
+
+  notifySync(): void {
+    this.cloudSync?.notify();
+    this.googleDriveSync?.notify();
   }
 
   getSyncRecoveryReader(): SyncRecoveryReader | null { return this.syncRecoveryReader; }

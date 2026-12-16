@@ -36,6 +36,7 @@ export type Component =
   | 'DEDUP'
   | 'ENV'
   | 'FOLDER_INDEX'
+  | 'GDRIVE'
   | 'GIT'
   | 'GROK_BUILD'
   | 'GROK_INDEX'

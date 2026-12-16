@@ -508,7 +508,10 @@ function recordSkippedMediaEvents(dbManager: DatabaseManager, keys: TurnMediaEve
     changedRows: linkResult.changedNativeRows.length,
     eventLevelRefs: linkResult.eventLevelRefs,
   });
-  if (linkResult.changedNativeRows.length > 0) dbManager.getCloudSync()?.notify();
+  if (linkResult.changedNativeRows.length > 0) {
+    dbManager.getCloudSync()?.notify();
+    dbManager.getGoogleDriveSync?.()?.notify();
+  }
 }
 
 /**
@@ -1279,6 +1282,7 @@ export async function processAgentResponse(
   }
   if ((mediaLinkResult as MediaLinkageWriteResult | null)?.changedNativeRows.length) {
     dbManager.getCloudSync()?.notify();
+    dbManager.getGoogleDriveSync?.()?.notify();
   }
 
   // Storage is the irreversible step: confirm the batch at once, before the
@@ -1640,6 +1644,7 @@ async function syncAndBroadcastObservations(
       continue;
     }
     dbManager.getCloudSync()?.notify();
+    dbManager.getGoogleDriveSync?.()?.notify();
 
     // Media refs come from the committed row, so SSE carries exactly what the
     // paged and by-id feeds serialize. A row can hold a manifest when this
@@ -1730,6 +1735,7 @@ async function syncAndBroadcastSummary(
   }
 
   dbManager.getCloudSync()?.notify();
+  dbManager.getGoogleDriveSync?.()?.notify();
 
   const branch = savedRowBranch(dbManager, 'session_summaries', result.summaryId);
   broadcastSummary(worker, {
