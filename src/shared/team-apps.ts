@@ -25,6 +25,13 @@ const teamAppsSchema = z.object({
   projects: z.array(z.string()).nullable(),
   /** When cmem.ai last confirmed `projects`. */
   checkedAt: z.number(),
+  /**
+   * Since when every app left out now has been held back in every folder shared
+   * now. Anything saved earlier may contain a left-out app, and a memory does
+   * not say which app it came from, so this is as far back as older memories
+   * can be copied to a team. Missing means not known.
+   */
+  heldSince: z.number().optional(),
   apps: z.record(z.string(), z.object({ label: z.string(), included: z.boolean() })),
   /** Apps used in a shared folder with no choice yet. `told` once the person was asked. */
   asks: z.record(z.string(), z.object({ label: z.string(), project: z.string(), told: z.boolean() })),
@@ -85,11 +92,22 @@ export function sharedProjects(memberships: readonly TeamBrainMembership[]): Tea
   return [...new Set(sharing.flatMap(team => team.projects ?? []))];
 }
 
+/** TeamApps.heldSince after a change: `now` when it holds back an app or covers a folder that was not before. */
+export function heldSince(before: TeamApps | null, after: TeamApps, now: number): number {
+  if (before?.heldSince === undefined) return now;
+  const sameFolders = after.projects === null
+    ? before.projects === null
+    : after.projects.every(project => isTeamProject(before.projects, project));
+  const sameApps = Object.entries(before.apps).every(([key, app]) =>
+    !app.included || (Object.hasOwn(after.apps, key) && after.apps[key].included));
+  return sameFolders && sameApps ? before.heldSince : now;
+}
+
 /** The saved choice, brought up to what cmem.ai says is shared now. */
 export function withMemberships(apps: TeamApps, memberships: readonly TeamBrainMembership[], now = Date.now()): TeamApps {
   const sharing = memberships.filter(team => team.broadcasting).map(team => team.id);
   const newTeam = sharing.some(id => !apps.teams.includes(id));
-  return {
+  const after: TeamApps = {
     ...apps,
     teams: newTeam ? sharing : apps.teams,
     projects: sharedProjects(memberships),
@@ -97,6 +115,7 @@ export function withMemberships(apps: TeamApps, memberships: readonly TeamBrainM
     apps: newTeam ? {} : apps.apps,
     asks: newTeam ? {} : apps.asks,
   };
+  return { ...after, heldSince: heldSince(apps, after, now) };
 }
 
 /** Remember to ask about an app first used in a shared folder. Once per app. */

@@ -9,6 +9,7 @@ import {
   recordTeamAppAsk,
   takeTeamAppAsks,
   teamAppHold,
+  heldSince,
   withMemberships,
   writeTeamApps,
   type TeamApps,
@@ -112,7 +113,34 @@ describe('following what cmem.ai says is shared', () => {
 
   it('never carries an included app over to a team it was not chosen for', () => {
     const asked = saved({ asks: { granola: { label: 'Granola', project: 'a', told: true } } });
-    expect(withMemberships(asked, [membership('team_9', true, ['a'])], 5)).toEqual(saved({ teams: ['team_9'], projects: ['a'], checkedAt: 5, apps: {} }));
+    expect(withMemberships(asked, [membership('team_9', true, ['a'])], 5)).toEqual(saved({ teams: ['team_9'], projects: ['a'], checkedAt: 5, apps: {}, heldSince: 5 }));
+  });
+});
+
+describe('since when left-out apps were held back everywhere they are now', () => {
+  const held = saved({ projects: ['a', 'b'], heldSince: 100 });
+  const since = (before: TeamApps | null, change: Partial<TeamApps>) => heldSince(before, { ...held, ...change }, 900);
+
+  it('stays when the same or fewer things are held back', () => {
+    expect(since(held, {})).toBe(100);
+    expect(since(held, { projects: ['a'] })).toBe(100);
+    expect(since(held, { projects: ['A/some-branch'] })).toBe(100);
+    expect(since(held, { apps: { linear: { label: 'Linear', included: true }, slack: { label: 'Slack', included: true } } })).toBe(100);
+    expect(since({ ...held, projects: null }, {})).toBe(100);
+  });
+
+  it('starts again when a folder or an app is newly held back, or when it is not known', () => {
+    expect(since(held, { projects: ['a', 'c'] })).toBe(900);
+    expect(since(held, { projects: null })).toBe(900);
+    expect(since(held, { apps: { linear: { label: 'Linear', included: false } } })).toBe(900);
+    expect(since(held, { apps: {} })).toBe(900);
+    expect(since(null, {})).toBe(900);
+    expect(since({ ...held, heldSince: undefined }, {})).toBe(900);
+  });
+
+  it('starts again when cmem.ai says another folder is shared', () => {
+    expect(withMemberships(held, [membership('team_1', true, ['a'])], 900).heldSince).toBe(100);
+    expect(withMemberships(held, [membership('team_1', true, ['a', 'c'])], 900).heldSince).toBe(900);
   });
 });
 

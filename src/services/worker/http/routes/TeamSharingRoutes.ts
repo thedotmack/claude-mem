@@ -2,7 +2,7 @@ import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { logger } from '../../../../utils/logger.js';
 import {
-  clearTeamApps, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
+  clearTeamApps, heldSince, readTeamApps, sharedProjects, withMemberships, writeTeamApps, type TeamApps,
 } from '../../../../shared/team-apps.js';
 import type { TeamSharing, TeamSharingChange } from '../../../../shared/team-sharing.js';
 import {
@@ -75,6 +75,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
     const before = readTeamApps();
     const after = withMemberships(before ?? NOTHING_CHOSEN, found.teams.map(other => other.id === team.id ? team : other));
     after.apps = { ...after.apps, ...chosen };
+    after.heldSince = heldSince(before, after, after.checkedAt);
     // Someone who shared before app choices existed keeps what they have until they make one.
     const keep = before !== null || change.apps !== undefined;
 
@@ -85,6 +86,7 @@ export class TeamSharingRoutes extends BaseRouteHandler {
       projects: after.projects && union(after.projects, sharedProjects(found.teams)),
       apps: Object.fromEntries(Object.entries(after.apps).filter(([key, app]) => !app.included || before?.apps[key]?.included)),
     };
+    during.heldSince = heldSince(before, during, after.checkedAt);
     if (keep) writeTeamApps(during);
     const result = await updateTeamBrainMembership(connection, { teamId: team.id, broadcasting, projects: change.projects }, this.timeoutMs);
     if (result.ok) {

@@ -139,6 +139,19 @@ describe('saving what a TeamBrain gets', () => {
     expect(teamAppHold(readTeamApps(), 'acme-web', slack)).toBe('undecided');
   });
 
+  it('records since when left-out apps were held back, and starts again when one more is', async () => {
+    const start = Date.now();
+    await save({ teamId: 'team_1', projects: ['acme-web'], apps: { linear: true, slack: false } });
+    expect(readTeamApps()!.heldSince).toBeGreaterThanOrEqual(start);
+
+    const held = { ...readTeamApps()!, heldSince: 5 };
+    writeTeamApps(held);
+    await save({ teamId: 'team_1', projects: ['acme-web'], apps: { slack: true } });
+    expect(readTeamApps()!.heldSince).toBe(5);
+    await save({ teamId: 'team_1', projects: ['acme-web'], apps: { linear: false } });
+    expect(readTeamApps()!.heldSince).toBeGreaterThanOrEqual(start);
+  });
+
   it('refuses an app or body it does not know', async () => {
     for (const body of [{ teamId: 'team_1', projects: null, apps: { nope: true } }, { teamId: 'team_1', projects: 'all' }, { projects: null }]) {
       expect((await save(body)).status).toBe(400);
