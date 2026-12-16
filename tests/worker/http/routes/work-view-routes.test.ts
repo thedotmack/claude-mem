@@ -1461,6 +1461,148 @@ describe('native work view teardown controls', () => {
     }
   });
 
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (failed review migration releases handles)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-migration-'));
+    const path = join(root, 'private-review.db');
+    const seed = new Database(path);
+    seed.exec('CREATE VIEW work_view_review_overrides AS SELECT 1 AS checked');
+    seed.close(true);
+    const store = new LocalReviewStore(path);
+    try {
+      expect(store.read('request', 'old').available).toBe(false);
+      store.close();
+      if (process.platform === 'linux') {
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (review adoption rollback and commit wake)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-rollback-'));
+    const path = join(root, 'private-review.db');
+    const marker = path + '.work-view-commit';
+    const store = new LocalReviewStore(path);
+    try {
+      store.set('request', 'old', true);
+      const reviewWake = readFileSync(marker, 'utf8');
+      store.setOverride('request', 'old', false, 'shared');
+      const overrideWake = readFileSync(marker, 'utf8');
+      expect(overrideWake).not.toBe(reviewWake);
+      const seed = new Database(path);
+      seed.exec("CREATE TRIGGER fail_adoption BEFORE UPDATE ON work_view_review_overrides BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+      seed.close(true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'old').checked).toBe(true);
+      expect(store.read('request', 'new').checked).toBe(false);
+      expect(store.readOverride('request', 'old', 'shared')?.checked).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe(overrideWake);
+      const repair = new Database(path);
+      repair.exec('DROP TRIGGER fail_adoption');
+      repair.close(true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'new').checked).toBe(true);
+      expect(store.readOverride('request', 'new', 'shared')?.checked).toBe(false);
+      expect(readFileSync(marker, 'utf8')).not.toBe(overrideWake);
+      // A current decision wins over an older override; no stale adoption.
+      store.setOverride('request', 'older', true);
+      store.adoptFingerprint('request', 'older', 'new');
+      expect(store.readOverride('request', 'older')).toBeNull();
+      expect(store.read('request', 'new').checked).toBe(true);
+      store.set('request', 'new', false);
+      expect(store.read('request', 'new').checked).toBe(false);
+      store.close();
+      store.close();
+      if (process.platform === 'linux') {
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (failed review migration releases handles)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-migration-'));
+    const path = join(root, 'private-review.db');
+    const seed = new Database(path);
+    seed.exec('CREATE VIEW work_view_review_overrides AS SELECT 1 AS checked');
+    seed.close(true);
+    const store = new LocalReviewStore(path);
+    try {
+      expect(store.read('request', 'old').available).toBe(false);
+      store.close();
+      if (process.platform === 'linux') {
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('awaits rule evidence watcher shutdown alongside reader shutdown (review adoption rollback and commit wake)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-view-review-rollback-'));
+    const path = join(root, 'private-review.db');
+    const marker = path + '.work-view-commit';
+    const store = new LocalReviewStore(path);
+    try {
+      store.set('request', 'old', true);
+      const reviewWake = readFileSync(marker, 'utf8');
+      store.setOverride('request', 'old', false, 'shared');
+      const overrideWake = readFileSync(marker, 'utf8');
+      expect(overrideWake).not.toBe(reviewWake);
+      const seed = new Database(path);
+      seed.exec("CREATE TRIGGER fail_adoption BEFORE UPDATE ON work_view_review_overrides BEGIN SELECT RAISE(ABORT, 'injected failure'); END");
+      seed.close(true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'old').checked).toBe(true);
+      expect(store.read('request', 'new').checked).toBe(false);
+      expect(store.readOverride('request', 'old', 'shared')?.checked).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe(overrideWake);
+      const repair = new Database(path);
+      repair.exec('DROP TRIGGER fail_adoption');
+      repair.close(true);
+      store.adoptFingerprint('request', 'old', 'new');
+      expect(store.read('request', 'new').checked).toBe(true);
+      expect(store.readOverride('request', 'new', 'shared')?.checked).toBe(false);
+      expect(readFileSync(marker, 'utf8')).not.toBe(overrideWake);
+      // A current decision wins over an older override; no stale adoption.
+      store.setOverride('request', 'older', true);
+      store.adoptFingerprint('request', 'older', 'new');
+      expect(store.readOverride('request', 'older')).toBeNull();
+      expect(store.read('request', 'new').checked).toBe(true);
+      store.set('request', 'new', false);
+      expect(store.read('request', 'new').checked).toBe(false);
+      store.close();
+      store.close();
+      if (process.platform === 'linux') {
+        const held = readdirSync('/proc/self/fd').flatMap(fd => {
+          try { return [readlinkSync('/proc/self/fd/' + fd)]; } catch { return []; }
+        }).filter(target => target.startsWith(root + '/'));
+        expect(held).toEqual([]);
+      }
+      rmSync(root, { recursive: true, force: true });
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // Real SQLite handles, selectively combined with the exact route input
   // subscriptions. Synthetic file-only watcher controls already pass Windows.
   for (const [label, withWriter, withReview, watchInputs] of [
