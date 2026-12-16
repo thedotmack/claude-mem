@@ -158,6 +158,15 @@ claude-mem leaves you on a working version:
 - **The database was already upgraded:** if the new version moved the database
   to a newer format, your previous version cannot open it, so it is not put
   back. claude-mem keeps the new version and waits for its worker to start.
+- **The installer cannot run on this machine's Node.js:** claude-mem needs
+  Node.js `^20.19.0 || >=22.12.0`. The installer CLI checks its own Node.js
+  when it starts; on an older runtime it prints the version it found and the
+  supported range, exits with code 78 and changes nothing. The attempt is
+  recorded as `installer-node-unsupported` (on a worker older than this check,
+  the attempt log has the same message and the outcome stays `installer-exit`
+  with code 78). Put a supported Node.js first on the PATH of the environment
+  that runs claude-mem (for a worker service, fix the service's PATH and
+  restart it), then retry. The next daily check tries again.
 
 You hear about a failed update in a session only when your install may not
 work and you need to act. Your next Claude Code session then shows one notice
