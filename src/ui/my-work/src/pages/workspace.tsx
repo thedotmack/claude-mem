@@ -116,6 +116,7 @@ export function Workspace() {
   const artwork = useStore((state) => state.view.focusArtwork)
   const { setTheme, setShowSpec, setWorkspace, setFocusArtwork, goToPage } = useStore.getState()
   const machineHref = usePageHref('machine')
+  const teamSharingHref = usePageHref('teambrain')
   const [open, setOpen] = useState<WorkspaceChoice | null>(null)
   const toggle = (choice: WorkspaceChoice) => () => setOpen((current) => current === choice ? null : choice)
   const cloud = isServedFromCloud(window.location.hostname)
@@ -195,6 +196,7 @@ export function Workspace() {
         {/* Named as Machine and sync names the same panel: the cloud viewer reads no computer of the person's. */}
         <Panel title={cloud ? t('Cloud viewer') : t('This computer')}>
           <LinkRow icon={MonitorIcon} title={pageHeading('machine', t)} meta={machineMeta} href={machineHref} onPress={() => goToPage('machine')} />
+          {!cloud && <LinkRow icon={UsersIcon} title={pageHeading('teambrain', t)} meta={t('What your team sees from this computer')} href={teamSharingHref} onPress={() => goToPage('teambrain')} />}
           <LinkRow icon={LibraryIcon} title={t('Memory viewer')} meta={t('Timeline and sessions')} href={MEMORY_PLACE.address} />
           <LinkRow icon={SettingsIcon} title={t('Memory settings')} href={MEMORY_SETTINGS_ADDRESS} />
         </Panel>

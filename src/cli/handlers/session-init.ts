@@ -17,7 +17,7 @@ import { HOOK_EXIT_CODES, HOOK_TIMEOUTS } from '../../shared/hook-constants.js';
 import { shouldTrackProject as defaultShouldTrackProject } from '../../shared/should-track-project.js';
 import { loadFromFileOnce as defaultLoadFromFileOnce } from '../../shared/hook-settings.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
-import { teamAppNotice } from '../../shared/team-sharing.js';
+import { teamAppNotice } from '../../shared/team-app-notice.js';
 import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { SEMANTIC_CONTEXT_MIN_QUERY_CHARS } from '../../shared/semantic-context.js';
 import { ruleFiles } from '../../services/context/RuleFileMatcher.js';

@@ -20,7 +20,7 @@ const DEFAULT_POSTHOG_HOST = 'https://us.i.posthog.com';
  * tests/work-view/hosted-usage-views.test.ts fails when the two lists differ.
  */
 export const HOSTED_USAGE_VIEWS = [
-  'setup', 'work', 'focus', 'requests', 'review-stack', 'rules', 'suggested', 'past-focus', 'build-story', 'workspace', 'machine', 'find',
+  'setup', 'work', 'focus', 'requests', 'review-stack', 'rules', 'suggested', 'past-focus', 'build-story', 'workspace', 'machine', 'find', 'teambrain',
 ] as const;
 const VIEWS = new Set<string>(HOSTED_USAGE_VIEWS);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

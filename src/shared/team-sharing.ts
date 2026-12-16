@@ -2,8 +2,6 @@
  * What the sharing page and `claude-mem teambrain` read and send
  * (GET and POST /api/teambrain/sharing). No Node imports: the page loads it.
  */
-import { relayedLine } from './relayed-text.js';
-
 /** What the person chose for an app. An app with no choice yet is null, and is held back like a left-out one. */
 export const TEAM_APP_CHOICES = ['included', 'left_out'] as const;
 export type TeamAppChoice = (typeof TEAM_APP_CHOICES)[number];
@@ -47,11 +45,4 @@ export const TEAM_SHARING_VIEW = 'teambrain';
 
 export function teamSharingUrl(workerPort: number | string): string {
   return `http://localhost:${workerPort}/?view=${TEAM_SHARING_VIEW}`;
-}
-
-/** The line that asks the person about apps first used in a shared folder. */
-export function teamAppNotice(labels: readonly string[], project: string, workerPort: number): string {
-  const apps = labels.map(label => relayedLine(label)).join(', ');
-  return `TeamBrain: you used ${apps} in ${relayedLine(project)}, a folder your team can see. `
-    + `Nothing from ${labels.length === 1 ? 'it' : 'them'} is saved or shared there until you choose: ${teamSharingUrl(workerPort)}`;
 }
