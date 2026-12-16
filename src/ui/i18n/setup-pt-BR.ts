@@ -34,6 +34,8 @@ export const setupPtBr: Record<string, string> = {
   'Confirm your plan in the new tab and connect this device. Setup continues here.': 'Confirme o plano na nova aba e conecte este dispositivo. A configuração continua aqui.',
   "Start your free trial": "Inicie seu teste gratuito",
   "Start Cloud Sync in the new tab. Connect this computer after your trial is active.": "Inicie o Cloud Sync na nova aba. Conecte este computador depois que o teste estiver ativo.",
+  "1. Start your trial in the new tab. 2. Come back here and press Connect your device.": "1. Inicie seu teste na nova aba. 2. Volte aqui e pressione Conecte seu dispositivo.",
+  "Trial tab didn’t open?": "A aba do teste não abriu?",
   "Start your trial without connecting this computer": "Inicie seu teste sem conectar este computador",
   'Cloud Sync setup didn’t finish.': 'A configuração do Cloud Sync não foi concluída.',
   'Reopen Cloud Sync setup to try again.': 'Reabra a configuração do Cloud Sync para tentar novamente.',

@@ -306,10 +306,13 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
       target: '_blank', features: 'noopener,noreferrer',
     }]);
     expect(worker.state().checkout).toBeNull();
-    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    // Connect your device is the main button; the trial is a fallback link beside the steps.
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions button.primary').textContent`)).toContain('Connect your device');
+    expect(await page.browser.evaluate(`!!document.querySelector('.setup-actions a.primary')`)).toBe(false);
+    expect(await page.browser.evaluate(`document.querySelector('.checkout-trial-link a').href`)).toContain('flow=account_first');
     worker.reportSetup({ checkout: { state: 'failed', error: 'Device unavailable' } });
     await page.until(`document.querySelector('.setup-error')?.textContent.includes('Cloud Sync setup didn’t finish')`, 'optional device failure');
-    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    expect(await page.browser.evaluate(`document.querySelector('.checkout-trial-link a').href`)).toContain('flow=account_first');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'paid', error: null }, alreadyPro: true });
     // The confirmed trial goes straight on to Finish Setup: the hosted offer waits for Work View.

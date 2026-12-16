@@ -219,7 +219,9 @@ describe('setup checkout', () => {
     const setupFlowId = '11111111-1111-4111-8111-111111111111';
     for (const [checkout, installerStopped] of [[null, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
       const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
-      expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);
+      // A fallback text link under the steps, not the screen's main button (5.1: half never pressed Connect).
+      expect(html).toMatch(/Trial tab didn’t open\? <a class="text-action" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial<\/a>/);
+      expect(html).not.toMatch(/<a class="primary"[^>]*cloud-sync\/start/);
       expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
     }
     expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('flow=account_first');
@@ -257,6 +259,17 @@ describe('setup checkout', () => {
     const fresh = app.renderCheckout(null, false);
     expect(fresh).not.toContain('Waiting for this device to connect…');
     expect(buttons(fresh)).toContain('Connect your device');
+    // Before the first press, Connect your device is the one navy button and the line names the order.
+    expect(navyButtons(fresh)).toHaveLength(1);
+    expect(fresh).toMatch(/<button[^>]*class="[^"]*\bprimary\b[^"]*"[^>]*>Connect your device/);
+    expect(fresh).toContain('1. Start your trial in the new tab. 2. Come back here and press Connect your device.');
+    // After the press the button reopens setup, so the line no longer tells the person to press Connect.
+    const waiting = app.renderCheckout({ state: 'waiting', error: null }, false);
+    expect(navyButtons(waiting)).toHaveLength(1);
+    expect(waiting).not.toContain('press Connect your device');
+    expect(waiting).toContain('Connect this computer after your trial is active.');
+    // Paid moves on: no trial link left to press.
+    expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('Trial tab didn’t open?');
   });
 
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {

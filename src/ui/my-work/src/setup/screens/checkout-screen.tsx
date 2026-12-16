@@ -156,22 +156,25 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         <div className="panel checkout-handoff">
           {!monthlyTrial && <SecureCardArt />}
           <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
-          <p>{t(monthlyTrial ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>
+          {/* Before the first press the line names the order: the trial tab first, then Connect your device here. */}
+          <p>{t(!monthlyTrial ? 'Finish checkout in the new tab, then connect this device. Setup continues here.'
+            : state ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.'
+              : '1. Start your trial in the new tab. 2. Come back here and press Connect your device.')}</p>
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
           {/* No installer left means nothing waits on that pairing any more, so its code is not offered. */}
           {/* Keyed by the code, so a fresh pairing's code starts with no copy status left from the old one. */}
           {state === 'waiting' && !installerStopped && checkout?.userCode && codeLive(checkout) && <DeviceCode key={checkout.userCode} code={checkout.userCode} trial={monthlyTrial} />}
+          {/* The trial opened in its own tab on the choice screen; this is the way back if a browser blocked it. */}
+          {monthlyTrial && state !== 'paid' && <p className="checkout-trial-link">{t('Trial tab didn’t open?')} <a className="text-action" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your free trial')}</a></p>}
           {checkout?.state === 'failed' && <SetupError title={t(monthlyTrial ? 'Cloud Sync setup didn’t finish.' : 'Checkout didn’t finish.')} check={t(monthlyTrial ? 'Reopen Cloud Sync setup to try again.' : 'Open checkout again to try once more.')} detail={checkout.error} />}
         </div>
       </div>
       <SetupActions back={back}>
-        {/* Paid: the way on. Otherwise "Open checkout", unless no installer is left to open it (the page's alert says how to restart). */}
+        {/* Paid: the way on. Otherwise "Connect your device" (trial) or "Open checkout", unless no installer is left to open it (the page's alert says how to restart). */}
         {state === 'paid' ? <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
-          : monthlyTrial ? <>
-            {!installerStopped && <SetupButton look="outline" onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Connect your device')}</SetupButton>}
-            <a className="primary" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your free trial')} <ArrowRightIcon aria-hidden="true" /></a>
-          </> : !installerStopped && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening checkout…') : state ? t('Open checkout again') : t('Open checkout')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
+          : monthlyTrial ? !installerStopped && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening Cloud Sync…') : state ? t('Reopen Cloud Sync setup') : t('Connect your device')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
+          : !installerStopped && <SetupButton onClick={onOpen} disabled={state === 'requested'}>{state === 'requested' ? t('Opening checkout…') : state ? t('Open checkout again') : t('Open checkout')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
       </SetupActions>
     </section>
   )
