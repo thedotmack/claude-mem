@@ -92,20 +92,28 @@ export async function uploadRemoteHookSpool(): Promise<void> {
   }, undefined, { shouldContinue: canContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
   // Live observer events a hook could not hand off while the remote worker was
   // down: replay them in capture order. The worker skips a live event past its
-  // five-minute capture window anyway, so drop those here instead of uploading.
+  // five-minute capture window anyway, so retire those here instead of
+  // uploading them. Expiry is pruned even when a metadata upload failed: a
+  // long outage must not leave stale live payloads (full tool inputs/results)
+  // accumulating on disk while newer events keep arriving.
   const liveOutbox = remoteLiveObserverOutbox();
-  if (!failed && liveOutbox.hasEntries()) {
+  if (liveOutbox.hasEntries()) {
+    let liveAttempted = 0;
+    const liveDeadline = Date.now() + REMOTE_SPOOL_TIMEOUT_MS;
+    const liveContinue = () => Date.now() < liveDeadline && liveAttempted < REMOTE_SPOOL_MAX_ENTRIES;
     await liveOutbox.drain(async entry => {
       if (isLiveObserverEvent(entry.kind) && isExpiredObserverEvent(entry.enqueuedAtEpochMs)) {
-        logger.debug('HOOK', 'Dropped an expired live observer event from the remote retry outbox', { kind: entry.kind });
-        return true;
+        logger.debug('HOOK', 'Retired an expired live observer event from the remote retry outbox', { kind: entry.kind });
+        return 'expired';
       }
+      if (failed) return false;
+      liveAttempted++;
       return uploadEntry(entry);
-    }, undefined, { shouldContinue: canContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
+    }, undefined, { shouldContinue: liveContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
   }
 }
 
-function scheduleRemoteHookSpoolUpload(): Promise<void> {
+export function scheduleRemoteHookSpoolUpload(): Promise<void> {
   if (pendingRemoteUpload) return pendingRemoteUpload;
   if (remoteUploadInFlight) {
     remoteUploadAgain = true;

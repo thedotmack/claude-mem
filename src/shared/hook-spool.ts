@@ -451,20 +451,22 @@ export class HookSpool {
 
   /**
    * Writes an already-built live observer entry (observation, file_edit or
-   * summarize) that a remote worker handoff could not deliver. The capture
-   * timestamp is kept so replay order and the worker's expiry policy match the
-   * original event, and an existing queued copy keeps its first timestamp.
+   * summarize) that a remote worker handoff could not deliver. The file is
+   * keyed by the entry's receipt — a hash of the COMPLETE entry, including its
+   * capture timestamp — so two same-content events from different turns keep
+   * separate files, receipts and expiry deadlines. A payload-only key would
+   * let a later Stop overwrite an older summary and inherit its first
+   * timestamp; once that timestamp passed the worker's capture window, the
+   * uploader would drop the newer summary as expired too.
    */
   enqueueEntry(entry: HookSpoolEntry): string {
     const normalized = {
       ...entry,
       payload: { ...entry.payload, platformSource: normalizePlatformSource(entry.payload.platformSource) },
     } as HookSpoolEntry;
-    const payload = normalized.payload as HookSpoolPayloadByKind[HookSpoolKind];
-    const entryPath = join(this.directory, `${normalized.kind}-${hookSpoolKeyFor(normalized.kind, payload)}.json`);
-    const enqueuedAtEpochMs = this.existingEnqueuedAt(entryPath) ?? normalized.enqueuedAtEpochMs;
+    const entryPath = join(this.directory, `${remoteHookSpoolReceipt(normalized)}.json`);
     ensurePrivateDir(this.directory);
-    writeJsonFileAtomic(entryPath, { ...normalized, enqueuedAtEpochMs }, { mode: SPOOL_ENTRY_MODE });
+    writeJsonFileAtomic(entryPath, normalized, { mode: SPOOL_ENTRY_MODE });
     return entryPath;
   }
 

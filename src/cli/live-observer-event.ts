@@ -5,7 +5,7 @@ import { remoteHookSpoolToken, usesRemoteHookSpool, REMOTE_SPOOL_PROTOCOL_VERSIO
 import { logger } from '../utils/logger.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { deliverLiveObserverHandoff, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS, LiveObserverHandoffRejectedError } from '../shared/live-observer-handoff.js';
-import { queueRemoteLiveObserverRetry } from './remote-live-observer-outbox.js';
+import { deferLiveToOutbox, queueRemoteLiveObserverRetry } from './remote-live-observer-outbox.js';
 
 /**
  * One live handoff attempt. A local worker keeps no disk outbox, background
@@ -37,6 +37,9 @@ export function parseHandoffTimeoutMs(raw: string | undefined): number {
 
 export function sendLiveObserverEvent(entry: HookSpoolEntry, deadlineAt?: number): string {
   const receipt = remoteHookSpoolReceipt(entry);
+  // If earlier live events are already waiting in the retry outbox, this event
+  // must go behind them so the worker sees observations before their summary.
+  if (deferLiveToOutbox(entry)) return receipt;
   const handoff = deliver(entry, deadlineAt).catch((error: unknown) => {
     // A remote client retries a failed handoff from its spool: the worker's
     // ingest route dedupes the receipt, so an ambiguous attempt is safe to

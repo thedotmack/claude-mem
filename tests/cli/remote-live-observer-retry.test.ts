@@ -105,6 +105,71 @@ describe('remote live observer retry outbox', () => {
     expect(await outbox.entries()).toEqual([]);
   });
 
+  it('defers a fresh live event behind older queued events so a summary cannot overtake its observations', async () => {
+    const outbox = new HookSpool(resolveRemoteLiveObserverOutboxDirectory());
+    outbox.enqueueEntry({
+      kind: 'observation',
+      payload: { contentSessionId: 's', platformSource: 'claude', toolName: 'Read', toolUseId: 'older-obs' },
+      enqueuedAtEpochMs: Date.now() - 1000,
+    });
+    // The new summary has a reachable worker, but must still be deferred so
+    // the older observation is uploaded first by the single replay pass.
+    const post = spyOn(worker, 'workerHttpRequest').mockResolvedValue(new Response('{}', { status: 200 }));
+    const sum = spyOn(logger, 'warn').mockImplementation(() => {});
+    void sum;
+    const { deferLiveToOutbox } = await import('../../src/cli/remote-live-observer-outbox.js');
+    const deferred = deferLiveToOutbox({
+      kind: 'summarize',
+      payload: { contentSessionId: 's', platformSource: 'claude', lastAssistantMessage: 'done' },
+      enqueuedAtEpochMs: Date.now(),
+    });
+    expect(deferred).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+    const entries = await outbox.entries();
+    expect(entries).toHaveLength(2);
+    expect(entries.map(entry => entry.kind)).toEqual(['observation', 'summarize']);
+  });
+
+  it('keeps two same-content summaries from different turns as separate entries with their own timestamps', async () => {
+    const outbox = new HookSpool(resolveRemoteLiveObserverOutboxDirectory());
+    const payload = { contentSessionId: 's', platformSource: 'claude', lastAssistantMessage: 'same text in two turns' };
+    const older = Date.now() - 6 * 60_000;
+    const newer = Date.now();
+    outbox.enqueueEntry({ kind: 'summarize', payload, enqueuedAtEpochMs: older });
+    outbox.enqueueEntry({ kind: 'summarize', payload, enqueuedAtEpochMs: newer });
+    const entries = await outbox.entries();
+    expect(entries).toHaveLength(2);
+    expect(new Set(entries.map(entry => entry.enqueuedAtEpochMs))).toEqual(new Set([older, newer]));
+    // Both receipts must be distinct, so each upload has its own ack.
+    expect(new Set(entries.map(remoteHookSpoolReceipt)).size).toBe(2);
+  });
+
+  it('prunes expired live entries even when a metadata upload fails', async () => {
+    // A durable metadata entry the worker refuses, so `failed` is set during
+    // the first drain and the old code skipped the live outbox entirely.
+    new HookSpool().enqueue('work_state_telemetry', {
+      contentSessionId: 's', platformSource: 'claude', eventId: 'e1', kind: 'instruction', state: 'returned',
+    });
+    const outbox = new HookSpool(resolveRemoteLiveObserverOutboxDirectory());
+    outbox.enqueueEntry({
+      kind: 'observation',
+      payload: { contentSessionId: 's', platformSource: 'claude', toolName: 'Read', toolUseId: 'stale-1' },
+      enqueuedAtEpochMs: Date.now() - 6 * 60_000,
+    });
+    const post = spyOn(worker, 'workerHttpRequest').mockImplementation(async (_path, options) => {
+      const sent = JSON.parse(String(options?.body)).entry;
+      if (sent.kind === 'work_state_telemetry') return new Response('{}', { status: 500 });
+      throw new Error('an expired live handoff must not be uploaded');
+    });
+    spyOn(logger, 'warn').mockImplementation(() => {});
+    spyOn(logger, 'debug').mockImplementation(() => {});
+    await uploadRemoteHookSpool();
+    // The stale live payload is retired despite the metadata failure.
+    expect(await outbox.entries()).toEqual([]);
+    // The refused metadata entry stays for a later retry.
+    expect(new HookSpool().hasEntries()).toBe(true);
+  });
+
   it('drops an expired queued live event locally instead of uploading a stale handoff', async () => {
     const outbox = new HookSpool(resolveRemoteLiveObserverOutboxDirectory());
     outbox.enqueueEntry({
