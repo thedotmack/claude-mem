@@ -19,7 +19,7 @@ import {
   isLocalhost,
   parseBearerToken,
 } from './request-auth-helpers.js';
-import { hasRequiredScopes, localDevBypassSatisfies } from '../auth/required-scopes.js';
+import { hasRequiredScopes } from '../auth/required-scopes.js';
 import { logger } from '../../utils/logger.js';
 
 // Postgres-backed auth middleware for the server-beta runtime.
@@ -85,7 +85,6 @@ async function authenticatePostgresRequest(
     !rawKey
     && authMode === 'local-dev'
     && allowLocalDevBypass
-    && localDevBypassSatisfies(options.requiredScopes)
     && isLocalhost(req)
     && hasLoopbackHostHeader(req)
     && !hasForwardedClientHeaders(req)

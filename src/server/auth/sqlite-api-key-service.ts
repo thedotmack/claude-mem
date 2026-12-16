@@ -5,7 +5,6 @@
 // Postgres-backed server-beta runtime uses a separate path
 // (src/server/middleware/postgres-auth.ts).
 import { hasRequiredScopes } from './required-scopes.js';
-export { hasRequiredScopes } from './required-scopes.js';
 
 import { randomBytes } from 'node:crypto';
 import { Database } from 'bun:sqlite';
