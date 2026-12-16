@@ -1,10 +1,10 @@
 'use strict';
 // The recap never sends data or checks an account. A deliberate click opens
 // one fixed, referrer-free URL. The signed-in page resolves current access.
-function cloudJourney(view, sample, tools) {
+function cloudJourney(view, sample, tools, total) {
   const line = Object.hasOwn(JOURNEYS, view) ? JOURNEYS[view] : null;
   if (!line) return '';
-  const [icon, heading, cta, note] = line;
+  const [icon, heading, cta, note, details] = line;
   const plan =
     'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&trial_entry=skills&utm_source=claude_mem_skill&utm_campaign=year_in_review_2026';
   const svg = (path) =>
@@ -15,20 +15,29 @@ function cloudJourney(view, sample, tools) {
     check: svg('M9 19H6a4.7 4.7 0 0 1-.4-9.4A6.8 6.8 0 0 1 19 10a4.3 4.3 0 0 1-.6 9H15M8 13l3 3 5-5'),
   };
   const synced = view === 'synced';
+  const offer = view === 'offer';
+  const title = offer
+    ? `You’ve built <span>${nfmt(total)} ${total === 1 ? 'memory' : 'memories'}.</span><br>${total === 1 ? 'Take it everywhere.' : heading}`
+    : heading;
   const apps = tools.length > 2 ? `your ${tools.length} tools` : tools.map((t) => t.name).join(' and ');
-  const context = !apps || synced || view === 'check' ? '' : view === 'connect'
-    ? `Connect once to sync new memories from ${apps}.`
-    : `Keep new memories from ${apps} in sync across computers.`;
+  let context = '';
+  if (offer) {
+    context = `Pick up where you left off. Sync new memories${apps ? ' from ' + apps : ''} across computers.`;
+  } else if (apps && !synced && view !== 'check') {
+    context = view === 'connect'
+      ? `Connect once to sync new memories from ${apps}.`
+      : `Keep new memories from ${apps} in sync across computers.`;
+  }
   const link = sample ? '<span class="terms">Preview only</span>'
     : `<a class="action ${synced ? 'quiet' : 'primary'}" href="${plan.replaceAll('&', '&amp;')}" target="_blank"
         rel="noopener noreferrer" referrerpolicy="no-referrer" data-cloud="handoff" data-action="cloud">${cta} <span aria-hidden="true">↗</span></a>`;
-  return `<section class="carry" aria-labelledby="offer-title">
+  return `<section class="carry${offer && !sample ? ' trial-offer' : ''}" aria-labelledby="offer-title">
     <div class="label mono">${icons[icon]} Cloud Sync</div>
-    ${view === 'offer' || view === 'options'
-      ? '<button type="button" data-cloud="decline" class="dismiss" aria-label="Dismiss Cloud Sync">×</button>' : ''}
-    <h2 id="offer-title">${heading}</h2>
+    <h2 id="offer-title">${title}</h2>
     ${context ? `<p class="sync-context">${context}</p>` : ''}
     <div class="actions">${link}</div>
-    ${note ? `<small class="terms">${note}</small>` : ''}
+    ${note ? `<small class="terms">${note}${details ? '<br>' + details : ''}</small>` : ''}
+    ${offer || view === 'options'
+      ? '<button type="button" data-cloud="decline" class="dismiss" aria-label="Dismiss Cloud Sync">×</button>' : ''}
   </section>`;
 }
