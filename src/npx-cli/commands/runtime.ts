@@ -1,4 +1,4 @@
-import { spawnHidden } from '../../shared/spawn.js';
+import { commandInvocation, spawnHidden } from '../../shared/spawn.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -71,8 +71,10 @@ function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureL
   if (args[1] === 'memory' && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
     env.CLAUDE_CODE_PROJECT_DIR_NAME = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
   }
-  const child = spawnHidden(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args], {
+  const invocation = commandInvocation(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd,
     env,
   });
@@ -255,8 +257,10 @@ export function runHookCommand(extraArgs: string[] = []): void {
   }
 
   const bunPath = resolveBunOrExit();
-  const child = spawnHidden(bunPath, [workerScript, 'hook', ...extraArgs], {
+  const invocation = commandInvocation(bunPath, [workerScript, 'hook', ...extraArgs]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd: process.cwd(),
     env: sanitizeEnv(process.env),
   });
