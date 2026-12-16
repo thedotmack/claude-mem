@@ -17,10 +17,16 @@
 import { MAX_DECISION_BODY_BYTES, type DecisionClient } from '../work-view/request-judge.mjs';
 import type { ObservationSearchResult, SessionSummarySearchResult } from '../sqlite/types.js';
 
+/** Sessions kept after step 1: the setting measured on LoCoMo (see the evaluation linked above). */
 export const SESSIONS_KEPT = 5;
-/** The newest observations in scope that make up the sessions Drex reads. */
+/**
+ * The newest observations in scope that make up the sessions Drex reads, and the newest session summaries.
+ * These are cost and latency caps on a call the user pays Nace for on every prompt. They sit near the largest
+ * project measured (all 10 LoCoMo conversations pooled: 272 sessions, 2,541 observations, about 49,600 Drex input
+ * tokens and 3–4 s per prompt), which stays inside the prompt hook's 10 s budget. When a cap is hit, the route
+ * logs it (universeCapsHit), so older rows left unread are never a silent drop.
+ */
 export const UNIVERSE_OBSERVATIONS = 2000;
-/** The newest session summaries in scope. */
 export const UNIVERSE_SESSIONS = 500;
 
 const SESSION_QUESTION = 'Could this session contain information that helps answer the query?';
@@ -29,9 +35,24 @@ const OBSERVATION_QUESTION = 'Does this memory help answer the query?';
 const MAX_QUESTIONS_PER_REQUEST = 512;
 /** Room in each request body for the state and the JSON around the questions. */
 const BODY_MARGIN_BYTES = 8 * 1024;
+/**
+ * Per-question text caps. They keep one question to about 2–4 KB (a summary's five fields at FIELD_CHARS each, an
+ * observation's title + subtitle + NARRATIVE_CHARS of narrative, or UNSUMMARIZED_TITLES titles of
+ * UNSUMMARIZED_TITLE_CHARS each), so a request under MAX_DECISION_BODY_BYTES carries roughly 15–30 questions and the
+ * Drex input per prompt stays near the measured cost above. Clipped text ends in "…", so Drex sees it was cut.
+ */
 const FIELD_CHARS = 400;
 const NARRATIVE_CHARS = 800;
 const UNSUMMARIZED_TITLES = 30;
+const UNSUMMARIZED_TITLE_CHARS = 120;
+
+/** The caps a read reached, for the route to report: a full read may have left older rows in scope unread. */
+export function universeCapsHit(observationsRead: number, summariesRead: number): string[] {
+  return [
+    ...(observationsRead >= UNIVERSE_OBSERVATIONS ? [`observations (newest ${UNIVERSE_OBSERVATIONS})`] : []),
+    ...(summariesRead >= UNIVERSE_SESSIONS ? [`session summaries (newest ${UNIVERSE_SESSIONS})`] : []),
+  ];
+}
 
 export interface DrexRetrievalInput {
   prompt: string;
@@ -150,7 +171,7 @@ export async function retrieveWithDrex(input: DrexRetrievalInput): Promise<DrexR
       const summary = summaryBySession.get(id);
       const described = summary ? summaryText(summary) : '';
       if (described) return described;
-      const titles = sessionObservations.get(id)!.slice(0, UNSUMMARIZED_TITLES).map(row => clip(row.title || row.text, 120)).filter(Boolean);
+      const titles = sessionObservations.get(id)!.slice(0, UNSUMMARIZED_TITLES).map(row => clip(row.title || row.text, UNSUMMARIZED_TITLE_CHARS)).filter(Boolean);
       return `Observations: ${titles.join('; ')}`;
     });
     const scores = await scoreAll(client, prompt, texts, 'Session summary', SESSION_QUESTION, signal);

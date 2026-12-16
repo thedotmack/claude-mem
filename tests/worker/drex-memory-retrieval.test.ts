@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { retrieveWithDrex, SESSIONS_KEPT } from '../../src/services/worker/drex-memory-retrieval.js';
+import { retrieveWithDrex, SESSIONS_KEPT, universeCapsHit, UNIVERSE_OBSERVATIONS, UNIVERSE_SESSIONS } from '../../src/services/worker/drex-memory-retrieval.js';
 import { MAX_DECISION_BODY_BYTES, type DecisionClient } from '../../src/services/work-view/request-judge.mjs';
 import type { ObservationSearchResult, SessionSummarySearchResult } from '../../src/services/sqlite/types.js';
 
@@ -155,5 +155,13 @@ describe('Drex memory retrieval', () => {
     const client = { decide: async () => ({ answers: {} }) } as unknown as DecisionClient;
     await expect(retrieveWithDrex({ prompt: 'q', candidates: [], universe: [observation('s', 't')], summaries: [], client }))
       .rejects.toThrow('Drex answered without a probability for memory 0.');
+  });
+});
+
+describe('universeCapsHit', () => {
+  it('names each read that reached its cap, so the route can report rows left unread', () => {
+    expect(universeCapsHit(UNIVERSE_OBSERVATIONS - 1, UNIVERSE_SESSIONS - 1)).toEqual([]);
+    expect(universeCapsHit(UNIVERSE_OBSERVATIONS, 0)).toEqual([`observations (newest ${UNIVERSE_OBSERVATIONS})`]);
+    expect(universeCapsHit(0, UNIVERSE_SESSIONS)).toEqual([`session summaries (newest ${UNIVERSE_SESSIONS})`]);
   });
 });

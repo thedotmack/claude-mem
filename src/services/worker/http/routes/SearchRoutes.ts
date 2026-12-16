@@ -28,7 +28,7 @@ import {
 import { hasContextMemory } from '../../../context/ObservationCompiler.js';
 import { observationsForInjection } from '../../../context/ManualMemory.js';
 import { drexClientFromSettings } from '../../../work-view/request-judge.mjs';
-import { retrieveWithDrex, UNIVERSE_OBSERVATIONS, UNIVERSE_SESSIONS } from '../../drex-memory-retrieval.js';
+import { retrieveWithDrex, universeCapsHit, UNIVERSE_OBSERVATIONS, UNIVERSE_SESSIONS } from '../../drex-memory-retrieval.js';
 import { filterToActiveModeIds, loadContextConfig } from '../../../context/ContextConfigLoader.js';
 import { ModeManager } from '../../../domain/ModeManager.js';
 import { platformModeId } from '../../session/session-mode.js';
@@ -1096,6 +1096,10 @@ export class SearchRoutes extends BaseRouteHandler {
           newest('observations', UNIVERSE_OBSERVATIONS, observationFilters),
           newest('sessions', UNIVERSE_SESSIONS),
         ]);
+        const capsHit = universeCapsHit(universe?.observations?.length ?? 0, sessions?.sessions?.length ?? 0);
+        if (capsHit.length) {
+          logger.info('HTTP', 'Drex memory retrieval read only the newest rows in scope; older ones were not read', { project, capsHit });
+        }
         const retrieved = await retrieveWithDrex({
           prompt: query,
           candidates: observations,
