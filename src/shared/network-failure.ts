@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { isLoopbackHostname } from './worker-url.js';
+
 /**
  * What a request that never got a response says about the connection, for the
  * message a user reads. #4092: a LAN endpoint (192.168.x) failed instantly
@@ -24,6 +26,23 @@ function isLocalNetworkHostname(hostname: string): boolean {
     || /^192\.168\./.test(host)
     || /^169\.254\./.test(host)
     || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+}
+
+/**
+ * A destination that stays on a private network: this machine, the
+ * isLocalNetworkHostname ranges, CGNAT 100.64/10 (Tailscale), IPv6 unique-local
+ * fc00::/7 and link-local fe80::/10, a single-label name (a docker-compose
+ * service such as `ollama`), and the `.internal` / `.lan` / `.home.arpa`
+ * suffixes (`host.docker.internal`). Plain http to these never crosses the
+ * public internet.
+ */
+export function isPrivateNetworkHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isLoopbackHostname(host) || isLocalNetworkHostname(host)) return true;
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true;
+  if (host.includes(':')) return /^f[cd][0-9a-f]{0,2}:/.test(host) || /^fe[89ab][0-9a-f]?:/.test(host);
+  if (/^\d+(\.\d+){3}$/.test(host)) return false;
+  return !host.includes('.') || /\.(internal|lan|home\.arpa)$/.test(host);
 }
 
 function errorCode(cause: unknown): string | undefined {
