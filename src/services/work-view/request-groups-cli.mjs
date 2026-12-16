@@ -121,8 +121,8 @@ try {
 catch (error) { console.error(error.message); process.exitCode = 1; }
 finally {
   stopSharedWriter?.();
-  // The marker is a fallback push for focus publication, not a replacement for
-  // the shared-ledger reconciler's HTTP notification or durable recovery.
+  // The marker is a fallback push to the live views and shared-ledger
+  // reconciler when the primary loopback notification fails.
   const committedPath = committed && sharedDatabase && !sharedDatabase.inTransaction ? sharedDatabase.filename : null;
   sharedDatabase?.close();
   if (!(await wakeLocalWorker()) && committedPath) signalExternalWorkCommitPath(committedPath);

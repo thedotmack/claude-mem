@@ -16,6 +16,8 @@ import { isSharedProjectionValue } from '../../../src/services/work-view/shared-
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import { buildContentOperation } from '../../../src/services/sync/CanonicalContent.js';
+import { WorkViewRoutes } from '../../../src/services/worker/http/routes/WorkViewRoutes.js';
+import { signalExternalWorkCommit } from '../../../src/services/work-view/external-commit-signal.js';
 import { emitContextInvalidation } from '../../../src/shared/context-invalidation.js';
 
 const disposals: Array<() => void> = [];
@@ -416,3 +418,47 @@ for (const mode of ['commit', 'rollback', 'silent'] as const) {
     }
   }, 15_000);
 }
+
+test('one explicit external writer wake via commit marker settles unattended materialization', async () => {
+  const f = fixture(), sync = createSync(f);
+  const baseline = { narrative: 'Previously acknowledged decision', preferences: [] };
+  const updated = { narrative: 'Committed by standalone writer', preferences: [] };
+  sync.saveFile('story.json', baseline);
+  const runtime = sync as unknown as {
+    pending: Promise<void> | null;
+    fileWatch: { close(): Promise<void> } | null;
+  };
+  sync.start();
+  const startup = runtime.pending;
+  await runtime.fileWatch?.close();
+  await startup;
+  const routes = new WorkViewRoutes({
+    databasePath: f.databasePath, reviewPath: join(f.directory, 'review.db'),
+    ledgerDir: null, humanCopy: null, autoRefresh: null, focusShares: null,
+    settingsPath: join(f.directory, 'settings.json'),
+    setupStatePath: join(f.directory, 'setup-state.json'),
+    rulesFilePath: join(f.directory, 'MY-RULES.md'),
+    claudeInstructionsPath: join(f.directory, 'CLAUDE.md'),
+    pollIntervalMs: 60_000,
+    wakeSharedLedger: (committed, rulesChanged) => sync.wakeExternalWriter(committed, rulesChanged),
+  });
+  disposals.push(() => routes.close());
+  expect(routes.getClientCount()).toBe(0);
+  const external = new Database(f.databasePath);
+  disposals.push(() => external.close(true));
+  const adapter = new SharedLedgerAdapter(external, { directory: f.ledger, deviceId: f.options.deviceId });
+  const path = join(f.ledger, 'story.json');
+  const pending = () => {
+    const stmt = external.query("SELECT pending_json FROM my_work_file_state WHERE name = 'story.json'");
+    try { return (stmt.get() as { pending_json: string | null }).pending_json; }
+    finally { stmt.finalize(); }
+  };
+  expect(adapter.beforeWrite('story.json', updated)).toBeDefined();
+  expect(pending()).toBe(JSON.stringify(updated));
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(baseline);
+  // No HTTP wake, SSE client, direct reconcile or compatibility tick.
+  signalExternalWorkCommit(external);
+  await waitForCommit(() => pending() === null);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(updated);
+  expect(sync.status()).toMatchObject({ invalid: 0, files: [] });
+}, 15_000);

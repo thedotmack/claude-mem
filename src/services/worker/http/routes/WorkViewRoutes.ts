@@ -803,6 +803,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
       const name = normalize(basename(marker));
       const watcher = new SharedLedgerFileWatch(dirname(marker), () => {
+        // A standalone writer can leave a durable pending ledger file when its
+        // loopback notification fails. The same marker must wake the existing
+        // background reconciler, even when there are no viewers. The marker
+        // carries no rule metadata; the worker discovers changes from SQLite.
+        this.wakeSharedLedger?.(true, false);
         this.sourceReader.invalidateActivity(true);
         this.focusSharePublisher?.wake();
         this.publish();
