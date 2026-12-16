@@ -4,7 +4,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
 import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/VectorIndexer.js';
-import { CloudSync, isCloudSyncConfigured, TABLE_BY_KIND } from '../sync/CloudSync.js';
+import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
 import { BackupManager, type BackupSettingKeys } from '../backup/BackupManager.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
@@ -211,6 +211,7 @@ export class DatabaseManager {
       this.googleDriveSync = new GoogleDriveSyncService(this.db, this.googleDriveClient, {
         deviceId,
         deviceName: settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME,
+        accountEmail: settings.CLAUDE_MEM_GDRIVE_ACCOUNT_EMAIL,
         rootFolderId: settings.CLAUDE_MEM_GDRIVE_FOLDER_ID,
         pollIntervalMs: parseGDriveSyncIntervalMs(settings.CLAUDE_MEM_GDRIVE_SYNC_INTERVAL_SEC),
         mediaStore: this.mediaStore,
@@ -243,12 +244,12 @@ export class DatabaseManager {
   }
 
   /**
-   * When switching to a different Google account or Drive root folder, clear
-   * prior Drive cursors/media markers and (unless CMEM Cloud Sync owns
-   * synced_at) reset local synced_at stamps so existing records upload to the
-   * new Drive destination.
+   * Record the active Drive account/folder and clear prior destination state
+   * only when reusing the exact same folder ID under a different Google email
+   * (distinct folder IDs already have isolated keys in gdrive_destination_state
+   * and sync_state, leaving Cloud Sync's synced_at untouched).
    */
-  resetGoogleDriveSyncDestination(email: string, folderId: string, resetSyncedAt: boolean): boolean {
+  resetGoogleDriveSyncDestination(email: string, folderId: string): boolean {
     if (!this.db) return false;
     const nextEmail = email.trim().toLowerCase();
     const nextFolder = folderId.trim();
@@ -262,15 +263,21 @@ export class DatabaseManager {
       || (prevFolder !== '' && nextFolder !== '' && prevFolder !== nextFolder);
 
     this.db.transaction(() => {
-      if (changed) {
+      if (changed && nextFolder && prevFolder === nextFolder) {
+        const destKey = `folder:${nextFolder}`;
+        this.db!.exec(`
+          CREATE TABLE IF NOT EXISTS gdrive_destination_state (
+            destination_key TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            local_id TEXT NOT NULL,
+            synced_rev TEXT NOT NULL,
+            PRIMARY KEY (destination_key, kind, local_id)
+          )
+        `);
+        this.db!.prepare(`DELETE FROM gdrive_destination_state WHERE destination_key = ?`).run(destKey);
         this.db!.prepare(
-          `DELETE FROM sync_state WHERE k LIKE 'gdrive_cursor:%' OR k LIKE 'gdrive_media:%' OR k = 'gdrive_push_batch_seq'`,
-        ).run();
-        if (resetSyncedAt) {
-          for (const table of new Set(Object.values(TABLE_BY_KIND))) {
-            this.db!.prepare(`UPDATE ${table} SET synced_at = NULL WHERE origin_device_id IS NULL`).run();
-          }
-        }
+          `DELETE FROM sync_state WHERE k LIKE ? OR k LIKE ? OR k = ?`,
+        ).run(`gdrive_cursor:${destKey}:%`, `gdrive_media:${destKey}:%`, `gdrive_push_batch_seq:${destKey}`);
       }
       const upsert = this.db!.prepare(
         `INSERT INTO sync_state (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`,

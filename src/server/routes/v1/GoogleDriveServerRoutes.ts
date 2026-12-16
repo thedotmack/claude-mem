@@ -613,9 +613,11 @@ export class GoogleDriveServerRoutes implements RouteHandler {
       await this.repo.updateConnection(userId, { state: 'syncing' });
       const devicesFolderId = await client.ensureFolder('devices', rootFolderId);
 
-      // 1. Push new/updated server observations for this user/team using keyset pagination
-      //    so identical timestamps never drop rows and pulled Drive records do not echo back.
+      // 1. Push new/updated server observations for this user/team using monotonic
+      //    sync_seq pagination so identical timestamps and backdated restores/imports
+      //    never drop rows and pulled Drive records do not echo back.
       let pushed = 0;
+      let cursorSeq = conn.syncCursorSeq;
       let cursorEpoch = conn.syncCursorEpoch;
       let cursorId = conn.syncCursorId;
       let nextPushSeq = BigInt(nextCursors[SERVER_PUSH_SEQ_KEY] ?? '0');
@@ -624,26 +626,30 @@ export class GoogleDriveServerRoutes implements RouteHandler {
       const ownOpsFolder = await client.ensureFolder('ops', ownDeviceFolder);
 
       for (let page = 0; page < 25; page++) {
-        const freshObs = await this.repo.listObservationsAfterCursor(
+        const freshObs = await this.repo.listObservationsAfterSeq(
           teamId,
-          cursorEpoch,
-          cursorId,
+          cursorSeq,
           req.authContext?.projectId,
           200,
         );
         if (freshObs.length === 0) break;
 
+        const revMap = await this.repo.allocateExportedObservationRevs(
+          userId,
+          freshObs.map(obs => obs.id),
+        );
         const nowBig = BigInt(Date.now());
         nextPushSeq = nowBig > nextPushSeq ? nowBig : nextPushSeq + 1n;
         const ops: CanonicalWireOp[] = [];
         for (const obs of freshObs) {
+          cursorSeq = obs.syncSeq;
           cursorEpoch = obs.updatedAtEpoch;
           cursorId = obs.id;
           const wire = buildContentOperation({
             kind: 'observation',
             originDeviceId: serverDeviceId,
             originLocalId: stableDecimalIdFromServerId(obs.id),
-            entityRev: '1',
+            entityRev: revMap.get(obs.id) ?? '1',
             payload: {
               memory_session_id: obs.serverSessionId ?? `server-session-${obs.id}`,
               project: obs.projectName,
@@ -684,6 +690,12 @@ export class GoogleDriveServerRoutes implements RouteHandler {
           }), 'utf8')),
         });
         nextCursors[SERVER_PUSH_SEQ_KEY] = nextPushSeq.toString(10);
+        await this.repo.updateConnection(userId, {
+          syncCursorEpoch: cursorEpoch,
+          syncCursorId: cursorId,
+          syncCursorSeq: cursorSeq,
+          deviceCursors: nextCursors,
+        });
         pushed += ops.length;
         if (freshObs.length < 200) break;
       }
@@ -726,6 +738,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
                 teamId,
                 scopedProjectId: req.authContext?.projectId,
                 generationKey,
+                entityRev: parsed.entity_rev,
               });
               continue;
             }
@@ -752,6 +765,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
             if (changed) pulled++;
           }
           nextCursors[folder.name] = item.seq;
+          await this.repo.updateConnection(userId, { deviceCursors: nextCursors });
         }
       }
 
@@ -761,6 +775,7 @@ export class GoogleDriveServerRoutes implements RouteHandler {
         lastError: null,
         syncCursorEpoch: cursorEpoch,
         syncCursorId: cursorId,
+        syncCursorSeq: cursorSeq,
         deviceCursors: nextCursors,
       });
       res.json({ success: true, pushed, pulled });

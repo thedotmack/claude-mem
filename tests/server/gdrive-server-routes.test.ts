@@ -30,6 +30,7 @@ interface StoredConn {
   last_error: string | null;
   sync_cursor_epoch: number;
   sync_cursor_id: string;
+  sync_cursor_seq: number;
   device_cursors: Record<string, string>;
   created_at: Date;
   updated_at: Date;
@@ -45,6 +46,7 @@ interface StoredObs {
   metadata: Record<string, unknown>;
   created_at: Date;
   updated_at: Date;
+  sync_seq: number;
 }
 
 function createFakePostgresPool(keys: StoredKey[]): {
@@ -53,6 +55,9 @@ function createFakePostgresPool(keys: StoredKey[]): {
   observations: StoredObs[];
 } {
   const connections = new Map<string, StoredConn>();
+  const exportedRevs = new Map<string, number>();
+  const deletedTombstones = new Map<string, number>();
+  let obsSeqCounter = 0;
   const projects = [
     { id: 'proj-abc', team_id: 'team-abc', name: 'project-team-abc' },
     { id: 'proj-bcf', team_id: 'team-bcf', name: 'project-team-bcf' },
@@ -68,6 +73,7 @@ function createFakePostgresPool(keys: StoredKey[]): {
       metadata: {},
       created_at: new Date(2000),
       updated_at: new Date(2000),
+      sync_seq: ++obsSeqCounter,
     },
     {
       id: 'obs-bcf-1',
@@ -79,6 +85,7 @@ function createFakePostgresPool(keys: StoredKey[]): {
       metadata: {},
       created_at: new Date(2000),
       updated_at: new Date(2000),
+      sync_seq: ++obsSeqCounter,
     },
   ];
   let idSeq = 0;
@@ -154,12 +161,31 @@ function createFakePostgresPool(keys: StoredKey[]): {
         last_error: null,
         sync_cursor_epoch: changedDest ? 0 : (existing?.sync_cursor_epoch ?? 0),
         sync_cursor_id: changedDest ? '' : (existing?.sync_cursor_id ?? ''),
+        sync_cursor_seq: changedDest ? 0 : (existing?.sync_cursor_seq ?? 0),
         device_cursors: changedDest ? {} : (existing?.device_cursors ?? {}),
         created_at: existing?.created_at ?? new Date(),
         updated_at: new Date(),
       };
       connections.set(userId, row);
       return { rows: [row], rowCount: 1 };
+    }
+    if (q.startsWith('DELETE FROM user_drive_exported_revs WHERE user_id = $1')) {
+      const uid = String(params[0]);
+      for (const k of Array.from(exportedRevs.keys())) {
+        if (k.startsWith(`${uid}\u0000`)) exportedRevs.delete(k);
+      }
+      return { rows: [], rowCount: 0 };
+    }
+    if (q.includes('INSERT INTO user_drive_exported_revs')) {
+      const userId = String(params[0]);
+      const ids = params[1] as string[];
+      const out = ids.map(id => {
+        const key = `${userId}\u0000${id}`;
+        const nextRev = (exportedRevs.get(key) ?? 0) + 1;
+        exportedRevs.set(key, nextRev);
+        return { observation_id: id, entity_rev: String(nextRev) };
+      });
+      return { rows: out, rowCount: out.length };
     }
     if (q.startsWith('UPDATE user_drive_connections SET')) {
       const userId = String(params[0]);
@@ -183,6 +209,8 @@ function createFakePostgresPool(keys: StoredKey[]): {
       if (epochM) updated.sync_cursor_epoch = Number(params[Number(epochM[1]) - 1]);
       const idM = colMatch('sync_cursor_id');
       if (idM) updated.sync_cursor_id = String(params[Number(idM[1]) - 1]);
+      const seqM = colMatch('sync_cursor_seq');
+      if (seqM) updated.sync_cursor_seq = Number(params[Number(seqM[1]) - 1]);
       const cursorsM = colMatch('device_cursors');
       if (cursorsM) updated.device_cursors = JSON.parse(String(params[Number(cursorsM[1]) - 1])) as Record<string, string>;
       connections.set(userId, updated);
@@ -212,18 +240,40 @@ function createFakePostgresPool(keys: StoredKey[]): {
     if (q.includes('FROM server_sessions WHERE team_id = $1')) {
       return { rows: [], rowCount: 0 };
     }
+    if (q.includes('SELECT entity_rev FROM user_drive_deleted_entities')) {
+      const key = `${params[0]}\u0000${params[1]}`;
+      const rev = deletedTombstones.get(key);
+      return { rows: rev !== undefined ? [{ entity_rev: rev }] : [], rowCount: rev !== undefined ? 1 : 0 };
+    }
+    if (q.includes('INSERT INTO user_drive_deleted_entities')) {
+      const key = `${params[0]}\u0000${params[1]}`;
+      const nextRev = Number(params[2] ?? 0);
+      const prev = deletedTombstones.get(key) ?? 0;
+      deletedTombstones.set(key, Math.max(prev, nextRev));
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.includes('DELETE FROM user_drive_deleted_entities')) {
+      deletedTombstones.delete(`${params[0]}\u0000${params[1]}`);
+      return { rows: [], rowCount: 1 };
+    }
     if (q.includes('SELECT id, metadata FROM observations WHERE team_id = $1 AND project_id = $2 AND generation_key = $3')) {
       const matched = observations.filter(o => o.team_id === params[0] && o.project_id === params[1] && o.generation_key === params[2]);
       return { rows: matched.map(o => ({ id: o.id, metadata: o.metadata })), rowCount: matched.length };
     }
-    if (q.startsWith('UPDATE observations')) {
-      const [kind, content, metaJson, id] = params as [string, string, string, string];
+    if (q.includes('SELECT id, metadata FROM observations WHERE team_id = $1 AND generation_key = $2')) {
+      const matched = observations.filter(o => o.team_id === params[0] && o.generation_key === params[1]);
+      return { rows: matched.map(o => ({ id: o.id, metadata: o.metadata })), rowCount: matched.length };
+    }
+    if (q.startsWith('UPDATE observations') && q.includes('WHERE id = $5')) {
+      const [projectId, kind, content, metaJson, id] = params as [string, string, string, string, string];
       const obs = observations.find(o => o.id === id);
       if (!obs) return { rows: [], rowCount: 0 };
+      obs.project_id = projectId;
       obs.kind = kind;
       obs.content = content;
       obs.metadata = JSON.parse(metaJson) as Record<string, unknown>;
       obs.updated_at = new Date();
+      obs.sync_seq = ++obsSeqCounter;
       return { rows: [], rowCount: 1 };
     }
     if (q.startsWith('INSERT INTO observations')) {
@@ -240,7 +290,14 @@ function createFakePostgresPool(keys: StoredKey[]): {
         metadata: JSON.parse(metaJson) as Record<string, unknown>,
         created_at: createdAt,
         updated_at: new Date(),
+        sync_seq: ++obsSeqCounter,
       });
+      return { rows: [], rowCount: 1 };
+    }
+    if (q.startsWith('DELETE FROM observations WHERE id = $1')) {
+      const idx = observations.findIndex(o => o.id === params[0]);
+      if (idx === -1) return { rows: [], rowCount: 0 };
+      observations.splice(idx, 1);
       return { rows: [], rowCount: 1 };
     }
     if (q.startsWith('DELETE FROM observations WHERE')) {
@@ -256,21 +313,20 @@ function createFakePostgresPool(keys: StoredKey[]): {
       }
       return { rows: [], rowCount: before - observations.length };
     }
-    if (q.includes('FROM observations o') && q.includes('o.updated_at ASC, o.id ASC')) {
+    if (q.includes('FROM observations o') && q.includes('ORDER BY o.sync_seq ASC')) {
       const teamId = String(params[0]);
-      const afterMs = (params[1] as Date).getTime();
-      const afterId = String(params[2]);
+      const afterSeq = Number(params[1] ?? 0);
       const limit = Number(params[params.length - 1]);
-      const projectId = params.length === 5 ? String(params[3]) : null;
+      const projectId = params.length === 4 ? String(params[2]) : null;
       const matched = observations
         .filter(o =>
           o.team_id === teamId
           && (!projectId || o.project_id === projectId)
           && !('gdrive_origin_device' in o.metadata)
           && !(o.generation_key ?? '').startsWith('gdrive:')
-          && (o.updated_at.getTime() > afterMs || (o.updated_at.getTime() === afterMs && o.id > afterId)),
+          && o.sync_seq > afterSeq,
         )
-        .sort((a, b) => (a.updated_at.getTime() - b.updated_at.getTime()) || a.id.localeCompare(b.id))
+        .sort((a, b) => a.sync_seq - b.sync_seq)
         .slice(0, limit);
       return {
         rows: matched.map(o => ({
@@ -284,6 +340,7 @@ function createFakePostgresPool(keys: StoredKey[]): {
           metadata: o.metadata,
           created_at: o.created_at,
           updated_at: o.updated_at,
+          sync_seq: String(o.sync_seq),
         })),
         rowCount: matched.length,
       };
@@ -597,6 +654,7 @@ describe('GoogleDriveServerRoutes per-user BYO Google Drive isolation', () => {
         metadata: {},
         created_at: new Date(2000),
         updated_at: new Date(2000),
+        sync_seq: observations.length + 1,
       });
       // Seed a remote local-device batch with one create, then later an edit and a delete.
       const abcRootId = connections.get('user-abc')!.drive_folder_id!;
@@ -687,9 +745,36 @@ describe('GoogleDriveServerRoutes per-user BYO Google Drive isolation', () => {
       await fetch(`${base}/api/gdrive/sync/run`, { method: 'POST', headers: { Authorization: `Bearer ${keyAbc}` } });
       expect(observations.filter(o => o.generation_key === expectedGenKey)).toHaveLength(0);
 
-      // 8. Invalid grant during backup/list returns 401 cleanly instead of hanging.
-      connections.get('user-abc')!.encrypted_refresh_token = connections.get('user-abc')!.encrypted_refresh_token;
-      // Disconnect abc leaves bcf connected.
+      // Stale rev-1 insert arriving after rev-3 deletion cannot resurrect deleted memory:
+      driveStore.set('laptop-batch-4', {
+        id: 'laptop-batch-4', name: 'ops-0000000004-dddd.json.gz', mimeType: 'application/gzip', parentId: localOps.id, owner: 'abc',
+        bytes: gzipSync(Buffer.from(JSON.stringify({ version: 1, deviceId: 'laptop-1', batchSeq: '4', ops: [wireV1] }))),
+      });
+      await fetch(`${base}/api/gdrive/sync/run`, { method: 'POST', headers: { Authorization: `Bearer ${keyAbc}` } });
+      expect(observations.filter(o => o.generation_key === expectedGenKey)).toHaveLength(0);
+
+      // Updating an exported server observation advances entityRev ('1' -> '2') so SyncApply accepts it,
+      // and late imports with older timestamps still advance sync_seq and get exported.
+      const abcObs = observations.find(o => o.id === 'obs-abc-1')!;
+      const revBeforeUpdate = uploadedOps
+        .filter(u => u.tokenUsed.includes('at-abc'))
+        .flatMap(u => u.ops.map(w => parseCanonicalOperation(w)))
+        .filter(op => op.kind === 'observation')
+        .map(op => op.entity_rev);
+      expect(revBeforeUpdate).toEqual(['1', '1']);
+
+      abcObs.content = 'ABC updated memory v2';
+      abcObs.updated_at = new Date(500); // older timestamp still gets picked up because sync_seq advances
+      abcObs.sync_seq += 100;
+      await fetch(`${base}/api/gdrive/sync/run`, { method: 'POST', headers: { Authorization: `Bearer ${keyAbc}` } });
+      const exportedAbcObs1Ops = uploadedOps
+        .filter(u => u.tokenUsed.includes('at-abc'))
+        .flatMap(u => u.ops.map(w => parseCanonicalOperation(w)))
+        .filter(op => op.kind === 'observation');
+      expect(exportedAbcObs1Ops.map(op => op.entity_rev)).toEqual(['1', '1', '2']);
+      expect(exportedAbcObs1Ops[2].payload?.text).toBe('ABC updated memory v2');
+
+      // 8. Disconnect abc leaves bcf connected.
       const abcDisconnect = await fetch(`${base}/api/gdrive/disconnect`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${keyAbc}` },
@@ -765,6 +850,7 @@ describe('GoogleDriveServerRoutes per-user BYO Google Drive isolation', () => {
         last_error: null,
         sync_cursor_epoch: 0,
         sync_cursor_id: '',
+        sync_cursor_seq: 0,
         device_cursors: {},
         created_at: new Date(),
         updated_at: new Date(),

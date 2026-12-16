@@ -27,7 +27,6 @@ import {
   startLoopbackOAuthCallbackServer,
 } from '../../../gdrive/oauth.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
-import { isCloudSyncConfigured } from '../../../sync/CloudSync.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 
@@ -235,7 +234,7 @@ export class GoogleDriveRoutes extends BaseRouteHandler {
       if (saved.status === 'refused') {
         throw new Error('Could not persist Google Drive credentials to settings.json');
       }
-      this.dbManager.resetGoogleDriveSyncDestination(email ?? '', folderId, !isCloudSyncConfigured(currentSettings));
+      this.dbManager.resetGoogleDriveSyncDestination(email ?? '', folderId);
       this.dbManager.reloadGoogleDrive(true);
       logger.info('GDRIVE', 'Google Drive connected for user', { email: email ?? 'unknown', folderId });
     }).catch((error: unknown) => {

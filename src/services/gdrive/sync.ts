@@ -14,7 +14,7 @@ import {
   type CanonicalWireOp,
   type ContentKind,
 } from '../sync/CanonicalContent.js';
-import { contentKindSpecs, TABLE_BY_KIND, type KindSpec } from '../sync/CloudSync.js';
+import { contentKindSpecs, type KindSpec } from '../sync/CloudSync.js';
 import { localPayload } from '../sync/SyncClient.js';
 import { SyncApply, type SyncOp } from '../sync/SyncApply.js';
 import type { CloudCallOutcome, CloudMediaDescriptor, MediaReplicaReader } from '../media/cloud.js';
@@ -66,6 +66,7 @@ export interface GoogleDriveSyncStatus {
 export interface GoogleDriveSyncOptions {
   deviceId: string;
   deviceName?: string;
+  accountEmail?: string;
   rootFolderId?: string;
   pollIntervalMs?: number;
   debounceMs?: number;
@@ -100,6 +101,7 @@ function parseBatchSeqFromFilename(name: string): bigint | null {
 export class GoogleDriveSyncService {
   private readonly deviceId: string;
   private readonly deviceName: string;
+  private readonly accountEmail: string | null;
   private readonly pollIntervalMs: number;
   private readonly debounceMs: number;
   private readonly batchSize: number;
@@ -111,6 +113,7 @@ export class GoogleDriveSyncService {
   private readonly contentKinds: KindSpec[];
 
   private rootFolderId: string | null;
+  private destinationKey: string | null;
   private devicesFolderId: string | null = null;
   private ownOpsFolderId: string | null = null;
   private mediaFolderId: string | null = null;
@@ -137,7 +140,9 @@ export class GoogleDriveSyncService {
     if (!options.deviceId) throw new Error('GoogleDriveSyncService requires a non-empty deviceId');
     this.deviceId = options.deviceId;
     this.deviceName = (options.deviceName ?? hostname()).slice(0, 80);
+    this.accountEmail = options.accountEmail?.trim().toLowerCase() || null;
     this.rootFolderId = options.rootFolderId?.trim() || null;
+    this.destinationKey = this.computeDestinationKey(this.accountEmail, this.rootFolderId);
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
@@ -147,6 +152,31 @@ export class GoogleDriveSyncService {
     this.onFolderResolved = options.onFolderResolved;
     this.now = options.now ?? Date.now;
     this.contentKinds = contentKindSpecs();
+    this.ensureDestinationLedgerTable();
+  }
+
+  private computeDestinationKey(email: string | null, folderId: string | null): string | null {
+    if (!folderId && !email) return null;
+    if (email && folderId) return `${email}:${folderId}`;
+    return folderId ? `folder:${folderId}` : `email:${email}`;
+  }
+
+  private ensureDestinationLedgerTable(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS gdrive_destination_state (
+        destination_key TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        local_id TEXT NOT NULL,
+        synced_rev TEXT NOT NULL,
+        PRIMARY KEY (destination_key, kind, local_id)
+      )
+    `);
+  }
+
+  private buildDriveSelectSql(spec: KindSpec): string {
+    const alias = spec.kind === 'prompt' ? 'up.' : '';
+    const notSentClause = `NOT EXISTS (SELECT 1 FROM gdrive_destination_state ds WHERE ds.destination_key = ? AND ds.kind = ? AND ds.local_id = CAST(${alias}id AS TEXT) AND ds.synced_rev = CAST(${alias}sync_rev AS TEXT))`;
+    return spec.selectSql.replace(/\b(?:up\.)?synced_at IS NULL\b/, notSentClause);
   }
 
   start(): void {
@@ -196,12 +226,17 @@ export class GoogleDriveSyncService {
     };
   }
 
+  private activeDestinationKey(): string {
+    return this.destinationKey ?? 'unassigned';
+  }
+
   private countPending(): number {
+    const destKey = this.activeDestinationKey();
     let total = 0;
-    for (const kind of this.contentKinds) {
-      const row = this.db.prepare(
-        `SELECT COUNT(*) AS n FROM ${kind.localTable} WHERE synced_at IS NULL AND origin_device_id IS NULL`,
-      ).get() as { n: number } | null;
+    for (const spec of this.contentKinds) {
+      const selectSql = this.buildDriveSelectSql(spec).replace(/\s+ORDER BY\s+(?:up\.)?id\s+LIMIT\s+\?\s*$/i, '');
+      const params = spec.kind === 'work_state' ? [destKey, spec.kind, 1] : [destKey, spec.kind];
+      const row = this.db.prepare(`SELECT COUNT(*) AS n FROM (${selectSql})`).get(...params) as { n: number } | null;
       total += row?.n ?? 0;
     }
     const mut = this.db.prepare('SELECT COUNT(*) AS n FROM sync_outbox').get() as { n: number } | null;
@@ -263,6 +298,7 @@ export class GoogleDriveSyncService {
       this.rootFolderId = await this.client.ensureFolder(GDRIVE_ROOT_FOLDER_NAME);
       this.onFolderResolved?.(this.rootFolderId);
     }
+    this.destinationKey = this.computeDestinationKey(this.accountEmail, this.rootFolderId);
     if (!this.devicesFolderId) {
       this.devicesFolderId = await this.client.ensureFolder('devices', this.rootFolderId);
     }
@@ -296,9 +332,14 @@ export class GoogleDriveSyncService {
    * restoring an older snapshot or retrying an interrupted upload never
    * reuses a consumed batch number.
    */
-  private async nextPushBatchSeq(ownOpsId: string): Promise<bigint> {
+  private batchSeqStateKey(destKey: string): string {
+    return `gdrive_push_batch_seq:${destKey}`;
+  }
+
+  private async nextPushBatchSeq(ownOpsId: string, destKey: string): Promise<bigint> {
     if (this.highestPublishedBatchSeq === null) {
-      const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = 'gdrive_push_batch_seq'`).get() as { v: string } | undefined;
+      const seqKey = this.batchSeqStateKey(destKey);
+      const row = this.db.prepare(`SELECT v FROM sync_state WHERE k = ?`).get(seqKey) as { v: string } | undefined;
       let floor = row ? BigInt(assertCanonicalDecimal(row.v)) : 0n;
       const remoteFiles = await this.client.listFiles(ownOpsId, { filesOnly: true, namePrefix: OPS_FILE_PREFIX });
       for (const file of remoteFiles) {
@@ -313,6 +354,8 @@ export class GoogleDriveSyncService {
   }
 
   private async pushPendingBatches(): Promise<number> {
+    const { ownOpsId } = await this.ensureFolders();
+    const destKey = this.activeDestinationKey();
     let totalPushed = 0;
     while (!this.stopped) {
       const ops: CanonicalWireOp[] = [];
@@ -356,8 +399,9 @@ export class GoogleDriveSyncService {
       for (const spec of this.contentKinds) {
         if (ops.length >= this.batchSize) break;
         const limit = Math.max(1, remainingBudget - (ops.length - mutations.length));
-        const rows = this.db.prepare(spec.selectSql).all(
-          ...(spec.kind === 'work_state' ? [1, limit] : [limit]),
+        const selectSql = this.buildDriveSelectSql(spec);
+        const rows = this.db.prepare(selectSql).all(
+          ...(spec.kind === 'work_state' ? [destKey, spec.kind, 1, limit] : [destKey, spec.kind, limit]),
         ) as Array<{ id: string; sync_rev: string } & Record<string, unknown>>;
         for (const row of rows) {
           const id = assertCanonicalDecimal(row.id);
@@ -377,17 +421,19 @@ export class GoogleDriveSyncService {
               kind: spec.kind,
               originLocalId: id,
             }, error instanceof Error ? error : new Error(String(error)));
-            this.db.prepare(`UPDATE ${spec.localTable} SET synced_at = -1 WHERE id = ? AND origin_device_id IS NULL`).run(id);
+            this.db.prepare(`
+              INSERT INTO gdrive_destination_state (destination_key, kind, local_id, synced_rev)
+              VALUES (?, ?, ?, ?)
+              ON CONFLICT(destination_key, kind, local_id) DO UPDATE SET synced_rev = excluded.synced_rev
+            `).run(destKey, spec.kind, id, rev);
           }
         }
       }
 
       if (ops.length === 0) break;
-
-      const { ownOpsId } = await this.ensureFolders();
       if (this.stopped) break;
 
-      const batchSeq = await this.nextPushBatchSeq(ownOpsId);
+      const batchSeq = await this.nextPushBatchSeq(ownOpsId, destKey);
       const batchDoc: DriveOpBatchFile = {
         version: 1,
         deviceId: this.deviceId,
@@ -410,20 +456,22 @@ export class GoogleDriveSyncService {
       if (this.stopped) break;
 
       const stampNow = this.now();
+      const seqKey = this.batchSeqStateKey(destKey);
       this.db.transaction(() => {
         this.db.prepare(`
-          INSERT INTO sync_state (k, v) VALUES ('gdrive_push_batch_seq', ?)
+          INSERT INTO sync_state (k, v) VALUES (?, ?)
           ON CONFLICT(k) DO UPDATE SET v = excluded.v
-        `).run(batchSeq.toString(10));
+        `).run(seqKey, batchSeq.toString(10));
         for (const id of ackedMutationIds) {
           this.db.prepare('DELETE FROM sync_outbox WHERE id = ?').run(id);
         }
+        const upsertDest = this.db.prepare(`
+          INSERT INTO gdrive_destination_state (destination_key, kind, local_id, synced_rev)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(destination_key, kind, local_id) DO UPDATE SET synced_rev = excluded.synced_rev
+        `);
         for (const item of stampedRows) {
-          const table = TABLE_BY_KIND[item.kind];
-          this.db.prepare(`
-            UPDATE ${table} SET synced_at = ?
-            WHERE id = ? AND origin_device_id IS NULL AND CAST(sync_rev AS TEXT) = ?
-          `).run(stampNow, item.originLocalId, item.syncRev);
+          upsertDest.run(destKey, item.kind, item.originLocalId, item.syncRev);
         }
       }).immediate();
 
@@ -435,6 +483,7 @@ export class GoogleDriveSyncService {
 
   private async pullRemoteDevices(): Promise<number> {
     const { devicesId } = await this.ensureFolders();
+    const destKey = this.activeDestinationKey();
     const deviceFolders = await this.client.listFiles(devicesId, { foldersOnly: true });
     let totalPulled = 0;
 
@@ -446,7 +495,7 @@ export class GoogleDriveSyncService {
       const opsFolder = await this.client.findFile('ops', deviceFolder.id);
       if (!opsFolder) continue;
 
-      const cursorKey = `gdrive_cursor:${remoteDeviceId}`;
+      const cursorKey = `gdrive_cursor:${destKey}:${remoteDeviceId}`;
       const syncApply = new SyncApply(this.db, {
         deviceId: this.deviceId,
         cursorKey,
@@ -580,18 +629,19 @@ export class GoogleDriveSyncService {
 
   private async pushPendingMedia(): Promise<number> {
     if (!this.mediaStore || !this.mediaUploadsEnabled()) return 0;
+    const mediaFolderId = await this.ensureMediaFolder();
+    const mediaKeyPrefix = `gdrive_media:${this.activeDestinationKey()}:`;
     const rows = this.db.prepare(`
       SELECT ma.id, ma.recipe, ma.encoder_version, ma.variants
       FROM media_attachments ma
       WHERE ma.state = 'ready' AND ma.origin = 'native'
         AND NOT EXISTS (
-          SELECT 1 FROM sync_state ss WHERE ss.k = 'gdrive_media:' || ma.id
+          SELECT 1 FROM sync_state ss WHERE ss.k = ? || ma.id
         )
       LIMIT 16
-    `).all() as Array<{ id: string; recipe: string; encoder_version: string | null; variants: string | null }>;
+    `).all(mediaKeyPrefix) as Array<{ id: string; recipe: string; encoder_version: string | null; variants: string | null }>;
     if (rows.length === 0) return 0;
 
-    const mediaFolderId = await this.ensureMediaFolder();
     let uploaded = 0;
     for (const row of rows) {
       if (this.stopped) break;
@@ -632,7 +682,7 @@ export class GoogleDriveSyncService {
         this.db.prepare(`
           INSERT INTO sync_state (k, v) VALUES (?, ?)
           ON CONFLICT(k) DO UPDATE SET v = excluded.v
-        `).run(`gdrive_media:${row.id}`, String(this.now()));
+        `).run(`${mediaKeyPrefix}${row.id}`, String(this.now()));
         uploaded++;
       } catch (error) {
         logger.warn('GDRIVE', 'Media upload to Google Drive skipped', { attachmentId: row.id },

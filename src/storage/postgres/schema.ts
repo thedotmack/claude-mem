@@ -480,6 +480,34 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_observations_generation_key_scope
   ON observations(team_id, project_id, generation_key)
   WHERE generation_key IS NOT NULL;
 
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS sync_seq BIGSERIAL;
+CREATE INDEX IF NOT EXISTS idx_observations_team_sync_seq
+  ON observations(team_id, sync_seq)
+  WHERE generation_key IS NULL OR generation_key NOT LIKE 'gdrive:%';
+
+CREATE OR REPLACE FUNCTION cmem_bump_observation_sync_seq() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.sync_seq := nextval(pg_get_serial_sequence('observations', 'sync_seq'));
+    RETURN NEW;
+  END IF;
+  IF NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.content IS DISTINCT FROM OLD.content
+     OR NEW.project_id IS DISTINCT FROM OLD.project_id
+     OR NEW.generation_key IS DISTINCT FROM OLD.generation_key
+     OR NEW.metadata IS DISTINCT FROM OLD.metadata
+     OR NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+    NEW.sync_seq := nextval(pg_get_serial_sequence('observations', 'sync_seq'));
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS cmem_observations_bump_sync_seq ON observations;
+CREATE TRIGGER cmem_observations_bump_sync_seq
+BEFORE INSERT OR UPDATE ON observations
+FOR EACH ROW EXECUTE FUNCTION cmem_bump_observation_sync_seq();
+
 CREATE TABLE IF NOT EXISTS user_drive_connections (
   user_id TEXT PRIMARY KEY,
   team_id TEXT REFERENCES teams(id) ON DELETE SET NULL,
@@ -494,12 +522,30 @@ CREATE TABLE IF NOT EXISTS user_drive_connections (
   last_error TEXT,
   sync_cursor_epoch BIGINT NOT NULL DEFAULT 0,
   sync_cursor_id TEXT NOT NULL DEFAULT '',
+  sync_cursor_seq BIGINT NOT NULL DEFAULT 0,
   device_cursors JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE user_drive_connections ADD COLUMN IF NOT EXISTS project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
 ALTER TABLE user_drive_connections ADD COLUMN IF NOT EXISTS sync_cursor_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE user_drive_connections ADD COLUMN IF NOT EXISTS sync_cursor_seq BIGINT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS user_drive_exported_revs (
+  user_id TEXT NOT NULL REFERENCES user_drive_connections(user_id) ON DELETE CASCADE,
+  observation_id TEXT NOT NULL,
+  entity_rev BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, observation_id)
+);
+
+CREATE TABLE IF NOT EXISTS user_drive_deleted_entities (
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  generation_key TEXT NOT NULL,
+  entity_rev BIGINT NOT NULL DEFAULT 0,
+  deleted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (team_id, generation_key)
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_observation_jobs_source_scope
   ON observation_generation_jobs(team_id, project_id, source_type, source_id, job_type);
 CREATE INDEX IF NOT EXISTS idx_projects_team ON projects(team_id, id);

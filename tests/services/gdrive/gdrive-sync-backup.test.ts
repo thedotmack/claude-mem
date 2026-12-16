@@ -386,7 +386,7 @@ describe('Google Drive optionality, multi-device sync, backup/restore, and secre
     expect((await syncB.syncNow()).pulledOps).toBe(1);
 
     // Simulate snapshot restore rolling local gdrive_push_batch_seq back to 0 on device-a:
-    dbA.prepare(`DELETE FROM sync_state WHERE k = 'gdrive_push_batch_seq'`).run();
+    dbA.prepare(`DELETE FROM sync_state WHERE k LIKE 'gdrive_push_batch_seq%'`).run();
     storeA.storeObservation('m-seq-1', 'proj-seq', {
       type: 'discovery', title: 'After restore', subtitle: null, facts: [], narrative: 'second',
       concepts: [], files_read: [], files_modified: [],
@@ -431,6 +431,24 @@ describe('Google Drive optionality, multi-device sync, backup/restore, and secre
     const resolverB = new MediaCloudReplicaResolver(mediaB, syncB.createMediaReplicaReader());
     await resolverB.resolve(fakeId);
     expect(mediaB.getMetadata(fakeId).state).toBe('ready');
+
+    // Switching to a second Google account/folder uploads all historical records from
+    // baseline even if Cloud Sync already populated synced_at.
+    dbA.prepare(`UPDATE observations SET synced_at = 999999 WHERE origin_device_id IS NULL`).run();
+    const driveFetchSecondAccount = createMockDriveFetch();
+    const clientSecond = new GoogleDriveClient({ clientId: 'cid', refreshToken: 'rt-second', fetchImpl: driveFetchSecondAccount });
+    const folderSecond = await clientSecond.ensureFolder('claude-mem');
+    const syncSecond = new GoogleDriveSyncService(dbA, clientSecond, {
+      deviceId: 'device-a',
+      accountEmail: 'second@gmail.com',
+      rootFolderId: folderSecond,
+    });
+    expect(syncSecond.status().pending).toBeGreaterThanOrEqual(2);
+    expect((await syncSecond.syncNow()).pushedOps).toBe(2);
+    expect(syncSecond.status().pending).toBe(0);
+    // Cloud Sync's synced_at remained untouched:
+    const stillStamped = dbA.prepare(`SELECT COUNT(*) AS n FROM observations WHERE synced_at = 999999`).get() as { n: number };
+    expect(stillStamped.n).toBe(2);
 
     storeA.finalizeCachedStatements();
     storeB.finalizeCachedStatements();
