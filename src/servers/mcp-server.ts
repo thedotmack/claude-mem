@@ -64,6 +64,7 @@ import {
   TEAMBRAIN_TOOL_NAMES,
   withoutDisabledWorkStateTools,
   withoutUnjoinedTeamBrainTools,
+  withRuntimeRecallSchemas,
   WORK_STATE_TOOL_NAMES,
 } from './mcp-tool-visibility.js';
 import { loadFromFileOnce, readLocalApiToken } from '../shared/hook-settings.js';
@@ -1403,8 +1404,12 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   if (stdioCwd) server.setNotificationHandler(RootsListChangedNotificationSchema, async () => stdioCwd.markRootsStale());
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const runtime = selectRuntime();
     const advertisedTools = withoutUnjoinedTeamBrainTools(
-      withoutDisabledWorkStateTools(getAdvertisedMcpToolsForRuntime(tools, selectRuntime()), workStateEnabled()),
+      withoutDisabledWorkStateTools(
+        withRuntimeRecallSchemas(getAdvertisedMcpToolsForRuntime(tools, runtime), runtime),
+        workStateEnabled(),
+      ),
       teamBrainJoined(),
     );
     return {
