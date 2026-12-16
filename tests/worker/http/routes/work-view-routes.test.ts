@@ -42,8 +42,10 @@ async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string
 
 async function stop() {
   controllers.forEach(controller => controller.abort());
-  routes.close();
+  const closed = routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  // Windows cannot remove a fixture while the reader still holds SQLite handles.
+  await closed;
 }
 
 beforeEach(async () => {
@@ -122,6 +124,24 @@ describe('local work view', () => {
     await snapshot(); // Starts the worker, so the next read reaches a lock at once rather than while it loads.
     return new Database(databasePath);
   }
+
+  it('exposes the same reader shutdown completion to repeated close callers', async () => {
+    await snapshot();
+    const reader = (routes as any).sourceReader;
+    const closeReader = reader.close.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let closed = false;
+    reader.close = async () => { await closeReader(); await gate; };
+    const closing = routes.close();
+    const completion = closing.then(() => { closed = true; });
+    try {
+      expect(routes.close()).toBe(closing);
+      await Promise.resolve();
+      expect(closed).toBe(false);
+    } finally { release(); await completion; }
+    expect(closed).toBe(true);
+  });
 
   it('answers another request while a real read is held open in the worker thread', async () => {
     const lock = await restartOnLockableDatabase();

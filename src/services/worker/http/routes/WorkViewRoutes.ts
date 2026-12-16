@@ -622,6 +622,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
+  private closing: Promise<void> | null = null;
   private pollIntervalMs: number;
   private heartbeatIntervalMs: number;
   private getLocalDeviceId: () => string;
@@ -2416,7 +2417,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.broadcast('conversation-continuation', notice);
   }
 
-  close(): void {
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     this.closed = true;
     // Stops every turn and open started from My Work, and refuses new ones (ConversationContinuationRunner.close).
     this.conversationContinuationRunner?.close();
@@ -2434,9 +2436,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.clients.clear();
     this.overviewClients.clear();
     this.source.close();
-    void this.sourceReader.close();
+    this.closing = this.sourceReader.close();
     this.reviews.close();
     this.humanCopy?.close();
     this.autoRefresh?.close();
+    return this.closing;
   }
 }
