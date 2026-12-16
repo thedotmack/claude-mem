@@ -190,6 +190,30 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
     }
   });
 
+  test('alternating caps under overload still warn at most once per cap per interval (#7320)', () => {
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const buffer = new SessionMessageBuffer();
+      const sessions = Math.ceil(LIVE_OBSERVER_MAX_TOTAL_MESSAGES / LIVE_OBSERVER_MAX_SESSION_MESSAGES);
+      for (let sessionDbId = 1; sessionDbId <= sessions; sessionDbId++) {
+        for (let i = 0; i < LIVE_OBSERVER_MAX_SESSION_MESSAGES; i++) {
+          buffer.enqueue(sessionDbId, obs('Read'));
+        }
+      }
+      // Session 1 is itself full ("session+total"); session 99 is not ("total").
+      for (let i = 0; i < 10; i++) {
+        expect(buffer.enqueue(1, obs('Read', `full-session-${i}`))).toBe(0);
+        expect(buffer.enqueue(99, obs('Read', `other-session-${i}`))).toBe(0);
+      }
+      const fullBufferWarnings = warnSpy.mock.calls
+        .filter(call => call[1] === 'Live observer buffer full; dropping events until it drains')
+        .map(call => (call[2] as { limit: string }).limit);
+      expect(fullBufferWarnings.sort()).toEqual(['session+total', 'total']);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   /** Every entry held in RAM for a session, parked ones included. */
   const heldEntries = (buffer: SessionMessageBuffer, sessionDbId: number) =>
     buffer.getPendingCount(sessionDbId) + buffer.getParkedMessages(sessionDbId).length;

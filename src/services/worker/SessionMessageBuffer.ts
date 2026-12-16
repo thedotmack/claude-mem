@@ -96,9 +96,8 @@ export class SessionMessageBuffer {
   };
   /** The kind and instant of the most recent loss, not of the last flush. */
   private lastInputLoss: { kind: ObserverInputLossKind; at: number } | null = null;
-  /** Rate-limit state for the full-buffer drop warning (#7320). */
-  private lastFullBufferWarnAt = 0;
-  private lastFullBufferWarnLimit: string | null = null;
+  /** When each binding cap last warned about a full-buffer drop (#7320). */
+  private readonly lastFullBufferWarnAtByLimit = new Map<'session' | 'total' | 'session+total', number>();
 
   constructor(private readonly onMutate?: () => void) {}
 
@@ -181,9 +180,9 @@ export class SessionMessageBuffer {
   /**
    * Warn that a live input was dropped at a hard cap, naming which cap
    * filled (per-session, total, or both) with the current depths (#7320).
-   * Rate-limited to one line per binding cap per interval, and re-warns when
-   * the binding cap changes, so sustained loss stays visible without one
-   * log line per dropped event. The drop itself is still counted per event
+   * Rate-limited to one line per binding cap per interval, tracked per cap so
+   * drops that alternate between caps cannot bypass the limit, so sustained
+   * loss stays visible without one log line per dropped event. The drop itself is still counted per event
    * via recordInputLoss for the status API.
    */
   private warnFullBufferDrop(sessionDbId: number, sessionLiveCount: number, totalLiveCount: number): void {
@@ -191,10 +190,9 @@ export class SessionMessageBuffer {
     const totalFull = totalLiveCount >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES;
     const limit = sessionFull && totalFull ? 'session+total' : sessionFull ? 'session' : 'total';
     const now = Date.now();
-    if (limit === this.lastFullBufferWarnLimit
-      && now - this.lastFullBufferWarnAt < FULL_BUFFER_WARN_INTERVAL_MS) return;
-    this.lastFullBufferWarnLimit = limit;
-    this.lastFullBufferWarnAt = now;
+    const lastWarnAt = this.lastFullBufferWarnAtByLimit.get(limit);
+    if (lastWarnAt !== undefined && now - lastWarnAt < FULL_BUFFER_WARN_INTERVAL_MS) return;
+    this.lastFullBufferWarnAtByLimit.set(limit, now);
     logger.warn('QUEUE', 'Live observer buffer full; dropping events until it drains', {
       sessionId: sessionDbId,
       limit,
