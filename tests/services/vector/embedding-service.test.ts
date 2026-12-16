@@ -11,6 +11,7 @@ import {
 import { LOAD_RETRY_MS } from '../../../src/services/vector/models.js';
 import { getSupervisor } from '../../../src/supervisor/index.js';
 import { meaningSearchNotice, type MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
+import { logger } from '../../../src/utils/logger.js';
 
 const FAKE_HOST = `
   process.on('message', ({ id, text, texts }) => {
@@ -25,7 +26,7 @@ const FAKE_HOST = `
     if (texts?.[0] === 'long' || texts?.[0] === 'download') {
       let steps = 0;
       const interval = setInterval(() => {
-        process.send(texts[0] === 'download' ? { type: 'downloading' } : { type: 'processing', id });
+        process.send(texts[0] === 'download' ? { type: 'downloading', file: 'onnx/model_quantized.onnx' } : { type: 'processing', id });
         if (++steps === 10) {
           clearInterval(interval);
           process.send({ type: 'result', id, vectors });
@@ -66,6 +67,18 @@ it('resolves concurrent requests by ID across IPC', async () => {
   expect(await Promise.all([first, second])).toEqual([Float32Array.of(1), Float32Array.of(2)]);
   expect(await embeddings.embedDocuments(['document'])).toEqual([[Float32Array.of(1)]]);
   expect(hosts).toHaveLength(1);
+});
+
+it('logs one line per downloaded file while the host streams progress', async () => {
+  const info = spyOn(logger, 'info');
+  try {
+    const embeddings = setup();
+    await embeddings.embedDocuments(['download']);
+    const lines = info.mock.calls.filter(([, message]) => message === 'Downloading search model file');
+    expect(lines).toEqual([['SEARCH', 'Downloading search model file', { file: 'onnx/model_quantized.onnx' }]]);
+  } finally {
+    info.mockRestore();
+  }
 });
 
 it('exits when idle, unregisters its PID, and starts a new host on demand', async () => {
