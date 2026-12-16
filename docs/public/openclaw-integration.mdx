@@ -277,6 +277,12 @@ curl -fsSL https://install.cmem.ai/openclaw.sh | bash -s -- --non-interactive
 curl -fsSL https://install.cmem.ai/openclaw.sh | bash -s -- --upgrade
 ```
 
+If a previous installation is missing skills, run the upgrade command above.
+Check `openclaw skills list` for `2026`, `do` and `make-plan`. Use `/2026` in
+a private local session on the computer that holds your Claude-Mem history.
+For a remote or shared session, run `npx claude-mem@latest 2026` in Terminal
+on that computer.
+
 ### Manual Configuration
 
 Add `claude-mem` to your OpenClaw gateway's plugin configuration:
