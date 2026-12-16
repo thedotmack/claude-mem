@@ -218,7 +218,7 @@ git push "$remote" "HEAD:$head"    # a bare `git push` is refused: the local nam
 If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pull --no-rebase "$remote" "$head"`, re-verify and push again. If their new head already does what you did, drop yours.
 
 **CI.**
-- First-time contributors' runs sit in `action_required`. Read the whole diff for anything that executes in CI (workflows, package scripts, postinstall, tests that shell out). Then approve every waiting run for the PR head except `Claude Code`: `CI` and `Windows` always, plus `Media native runtime`, `Native ODS integration`, and `iMessage Mac app` when the PR's paths start them. Look them up by head SHA: `gh run list --branch` misses fork PRs.
+- First-time contributors' runs sit in `action_required`. Read the whole diff for anything that executes in CI (workflows, package scripts, postinstall, tests that shell out). Then approve every waiting run for the PR head except `Claude Code`. Only `CI` runs on every PR. `Windows`, `Media native runtime`, `Native ODS integration`, `iMessage Mac app`, `Codex experience smoke`, `OpenCode live harness smoke` and `Worker log events` start only when the PR's paths match their `pull_request.paths` in `.github/workflows/`, so the query below, not a fixed list, says which ones are waiting. Look them up by head SHA: `gh run list --branch` misses fork PRs.
 
   ```bash
   sha=$(gh pr view <N> --repo thedotmack/claude-mem --json headRefOid --jq .headRefOid)
