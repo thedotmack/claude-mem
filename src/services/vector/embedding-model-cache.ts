@@ -14,6 +14,9 @@ interface ModelAssets {
 
 // Below the 180 s the worker waits for progress, so the reported error names the download.
 const DOWNLOAD_HEADERS_TIMEOUT_MS = 120_000;
+// The same bound for a body that stops sending bytes. A host loading its model
+// with no request pending has no worker deadline at all, so without this a stall
+// lasts until the idle retire kills the host (#7343).
 const DOWNLOAD_BODY_IDLE_TIMEOUT_MS = 120_000;
 
 /**
