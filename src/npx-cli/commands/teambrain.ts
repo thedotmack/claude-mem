@@ -44,7 +44,7 @@ import {
   type TeamBrainResult,
   type TeamBrainTeamRef,
 } from '../../shared/teambrain.js';
-import { clearTeamApps } from '../../shared/team-apps.js';
+import { backfillDays, clearTeamApps, readTeamApps } from '../../shared/team-apps.js';
 import { teamSharingUrl } from '../../shared/team-sharing.js';
 import { getWorkerPort, workerHttpRequest } from '../../shared/worker-utils.js';
 import { WORKER_REQUEST_TIMEOUT_MS } from '../install/browser-setup.js';
@@ -709,8 +709,8 @@ async function runBackfill(argv: string[]): Promise<number> {
     log.error('Pass how many days of recent work to copy: npx claude-mem teambrain backfill --days 30 (1–90).');
     return 1;
   }
-  const days = Number(daysText);
-  if (days < 1 || days > 90) {
+  const asked = Number(daysText);
+  if (asked < 1 || asked > 90) {
     log.error('Pass a whole number of days from 1 to 90: npx claude-mem teambrain backfill --days 30.');
     return 1;
   }
@@ -718,10 +718,19 @@ async function runBackfill(argv: string[]): Promise<number> {
   if (!connection) return 1;
   const chosen = await chooseTeam(connection, parsed.values.team);
   if (!chosen) return 1;
-  const { team } = chosen;
+  const { team, teams } = chosen;
   if (!team.broadcasting) {
     log.error(`${team.name} is not sharing projects with the team yet. Choose what to share first: npx claude-mem teambrain share`);
     return 1;
+  }
+  const days = backfillDays(readTeamApps(), teams, asked);
+  if (days === 0) {
+    log.error('Nothing can be copied yet. Notes saved before your current folder and app choices may include apps you left out, '
+      + 'and backfill copies whole days, so try again a day after the last change.');
+    return 1;
+  }
+  if (days < asked) {
+    log.info(`Copying ${days} day${days === 1 ? '' : 's'} instead of ${asked}: older notes may include apps you left out.`);
   }
   const result = await backfillTeamBrain(connection, { teamId: team.id, days }, TEAMBRAIN_BACKFILL_TIMEOUT_MS);
   if (!result.ok) {
@@ -730,8 +739,8 @@ async function runBackfill(argv: string[]): Promise<number> {
   }
   const copied = result.value.copied;
   log.success(copied === 0
-    ? `Nothing new to copy into the TeamBrain feed for ${team.name} from the last ${days} days.`
-    : `Copied ${copied} observation${copied === 1 ? '' : 's'} from the last ${days} days into the TeamBrain feed for ${team.name}.`);
+    ? `Nothing new to copy into the TeamBrain feed for ${team.name} from the last ${days} day${days === 1 ? '' : 's'}.`
+    : `Copied ${copied} observation${copied === 1 ? '' : 's'} from the last ${days} day${days === 1 ? '' : 's'} into the TeamBrain feed for ${team.name}.`);
   if (result.value.truncated) log.warn("Stopped at this call's row cap; run the same command again to continue.");
   return 0;
 }

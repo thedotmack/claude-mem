@@ -610,6 +610,49 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     expect(backfillFailureMessage('Acme', { ok: false, kind: 'http_error', reason: 'boom', status: 500 })).toBe('Could not backfill Acme: boom');
   });
 
+  describe('backfill after app choices', () => {
+    const DAY = 24 * 60 * 60_000;
+    const choice = (change: Record<string, unknown>) => ({ 'teambrain-apps.json': JSON.stringify({
+      version: 1, teams: [MOCK_TEAM.id], projects: ['proj-a'], checkedAt: 1, asks: {},
+      apps: { slack: { label: 'Slack', included: false } }, ...change }) });
+    const backfill = (days: string, files: Record<string, string>) =>
+      runCli(['teambrain', 'backfill', '--days', days], joinedSettings(), {}, files);
+    const sentDays = () => server.requestsTo('/api/teambrain/cli/backfill').map(request => (request.body as { days: number }).days);
+
+    beforeEach(() => {
+      server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+      server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    });
+
+    it('copies only whole days since left-out apps were held back', async () => {
+      const { exitCode, output } = await backfill('30', choice({ heldSince: Date.now() - 5.5 * DAY }));
+      expect(exitCode, output).toBe(0);
+      expect(sentDays()).toEqual([5]);
+      expect(output).toContain('Copying 5 days instead of 30');
+      expect(output).toContain('from the last 5 days');
+    }, 30_000);
+
+    it('copies the days asked for when the choices are older than that', async () => {
+      const { output } = await backfill('3', choice({ heldSince: Date.now() - 5.5 * DAY }));
+      expect(sentDays()).toEqual([3]);
+      expect(output).not.toContain('instead of');
+    }, 30_000);
+
+    it('copies nothing when the cutoff is under a day old, unknown, unreadable, or a folder was shared since', async () => {
+      for (const files of [
+        choice({ heldSince: Date.now() - 0.5 * DAY }),
+        choice({}),
+        { 'teambrain-apps.json': '{broken' },
+        choice({ heldSince: Date.now() - 50 * DAY, projects: ['other'] }),
+      ]) {
+        const { exitCode, output } = await backfill('30', files);
+        expect(exitCode, output).toBe(1);
+        expect(output).toContain('Nothing can be copied yet');
+      }
+      expect(sentDays()).toEqual([]);
+    }, 60_000);
+  });
+
   it('backfill relays a rate-limited answer plainly', async () => {
     server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
     server.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };

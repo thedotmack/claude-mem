@@ -118,6 +118,20 @@ export function withMemberships(apps: TeamApps, memberships: readonly TeamBrainM
   return { ...after, heldSince: heldSince(apps, after, now) };
 }
 
+const DAY_MS = 24 * 60 * 60_000;
+
+/**
+ * How many of the days asked for `teambrain backfill` may copy: whole days
+ * since left-out apps were held back, so none of their earlier data goes
+ * along. With no choice made nothing is left out, and all of them may.
+ */
+export function backfillDays(apps: TeamApps | null, memberships: readonly TeamBrainMembership[], days: number, now = Date.now()): number {
+  if (!apps) return days;
+  // cmem.ai may share a folder this install has not noticed yet.
+  const since = withMemberships(apps, memberships, now).heldSince ?? now;
+  return Math.min(days, Math.max(0, Math.floor((now - since) / DAY_MS)));
+}
+
 /** Remember to ask about an app first used in a shared folder. Once per app. */
 export function recordTeamAppAsk(app: McpApp, project: string, file = paths.teamApps()): void {
   const apps = readTeamApps(file);
