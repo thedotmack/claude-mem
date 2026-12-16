@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// createAuth built better-auth with no secret: session cookies were unsigned
-// (or signed with an ephemeral/low-entropy fallback) and changed on restart.
-// The secret now resolves from BETTER_AUTH_SECRET when strong enough, else a
-// persisted per-install file (mode 0600) minted once and reused.
+// createAuth built better-auth with no secret, so with no env value set
+// better-auth signed session cookies with its public, hard-coded default
+// secret. The secret now resolves from BETTER_AUTH_SECRET (or AUTH_SECRET)
+// when strong enough, else a persisted per-install file (mode 0600) minted
+// once and reused.
 
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { createAuth, resolveServerAuthSecret } from '../../src/server/auth/auth.js';
+import { logger } from '../../src/utils/logger.js';
 
 describe('resolveServerAuthSecret', () => {
   let dir: string;
@@ -22,6 +24,7 @@ describe('resolveServerAuthSecret', () => {
     dir = mkdtempSync(join(tmpdir(), 'cm-auth-secret-'));
     file = join(dir, 'auth-secret');
     delete env.BETTER_AUTH_SECRET;
+    delete env.AUTH_SECRET;
   });
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -38,6 +41,25 @@ describe('resolveServerAuthSecret', () => {
     expect(secret.length).toBeGreaterThanOrEqual(32);
     expect(secret).not.toBe('too-short');
     expect(existsSync(file)).toBe(true);
+  });
+
+  it('uses a strong AUTH_SECRET when BETTER_AUTH_SECRET is unset, as better-auth itself does', () => {
+    env.AUTH_SECRET = 'a'.repeat(48);
+    expect(resolveServerAuthSecret(file, env)).toBe('a'.repeat(48));
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('reports a weak env secret in the log instead of ignoring it silently', () => {
+    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      env.BETTER_AUTH_SECRET = 'too-short';
+      resolveServerAuthSecret(file, env);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(String(warnSpy.mock.calls[0][1])).toContain('BETTER_AUTH_SECRET');
+      expect(String(warnSpy.mock.calls[0][1])).not.toContain('too-short');
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('mints once and reuses the same secret across calls', () => {

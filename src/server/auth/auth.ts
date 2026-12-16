@@ -10,8 +10,9 @@ import { dirname, join } from 'node:path';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
+import { logger } from '../../utils/logger.js';
 
-/** Minimum length for an env-provided better-auth secret to be trusted as-is. */
+/** Minimum length for an env-provided secret: better-auth's own warning threshold. */
 export const MIN_SERVER_AUTH_SECRET_LENGTH = 32;
 
 function defaultAuthSecretPath(): string {
@@ -19,20 +20,26 @@ function defaultAuthSecretPath(): string {
 }
 
 /**
- * The better-auth signing secret. A strong `BETTER_AUTH_SECRET` from the
- * environment wins (container deployments); otherwise a per-install secret is
- * minted once into an owner-only file beside the data dir and reused, so
- * session cookies survive restarts and are never signed with an ephemeral or
- * low-entropy fallback. A weak env value is ignored rather than trusted —
- * better-auth warns on low entropy, and a short operator secret silently
- * downgrades cookie signing exactly when it was meant to pin it.
+ * The better-auth signing secret. Without one, better-auth falls back to its
+ * public, hard-coded default secret, so anyone could forge session cookies.
+ *
+ * A strong `BETTER_AUTH_SECRET` (or `AUTH_SECRET`, which better-auth also
+ * reads) from the environment wins, for container deployments. Otherwise a
+ * per-install secret is minted once into an owner-only file in the data dir
+ * and reused, so sessions survive restarts. A weak env value is not used: it
+ * is reported in the log and the persisted secret signs instead.
  */
 export function resolveServerAuthSecret(
   secretPath: string = defaultAuthSecretPath(),
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const fromEnv = env.BETTER_AUTH_SECRET?.trim() ?? '';
-  if (fromEnv.length >= MIN_SERVER_AUTH_SECRET_LENGTH) return fromEnv;
+  // Same precedence as better-auth's own lookup: BETTER_AUTH_SECRET, then AUTH_SECRET.
+  const envName = env.BETTER_AUTH_SECRET?.trim() ? 'BETTER_AUTH_SECRET' : env.AUTH_SECRET?.trim() ? 'AUTH_SECRET' : null;
+  if (envName) {
+    const fromEnv = env[envName]!.trim();
+    if (fromEnv.length >= MIN_SERVER_AUTH_SECRET_LENGTH) return fromEnv;
+    logger.warn('SECURITY', `${envName} is shorter than ${MIN_SERVER_AUTH_SECRET_LENGTH} characters, so it is not used to sign sessions; using the per-install secret instead. Set a random value of at least ${MIN_SERVER_AUTH_SECRET_LENGTH} characters (openssl rand -base64 32) to choose the secret yourself.`, { secretFile: secretPath });
+  }
 
   if (existsSync(secretPath)) {
     const persisted = readFileSync(secretPath, 'utf-8').trim();
