@@ -27,48 +27,12 @@ const toggleMcpSchema = z.object({
 
 const updateSettingsSchema = z.object({}).passthrough();
 
-// GET /api/settings has no auth. Mask known secrets before they leave the
-// process. Explicit allowlist — a /API_KEY|_TOKEN|SECRET/i regex also matches
+// GET /api/settings has no auth. Secrets are masked via SECRET_SETTING_KEYS,
+// derived from the schema flags and the file-only set below (see its
+// definition for why derivation beats a hand list). A bare
+// /API_KEY|_TOKEN|SECRET/i regex over ALL keys would also match
 // CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS / SHOW_WORK_TOKENS (boolean display
-// prefs) and corrupts them on every GET (#3680 / #3861).
-const SECRET_SETTING_KEYS = new Set<string>([
-  ...SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret),
-  // The rotation pools hold credentials exactly like the singular keys above.
-  // Leaving them out would mask the primary key and hand back every rotation
-  // key in cleartext from an unauthenticated GET.
-  'CLAUDE_MEM_GEMINI_API_KEYS',
-  'CLAUDE_MEM_OPENROUTER_API_KEYS',
-  'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
-  // The profile registry can receive a credential pasted into a profile, and
-  // the selectors can receive one pasted as a name. The parser drops unknown
-  // profile fields at use time, but this unauthenticated GET reads settings.json
-  // directly, so the raw values must be masked here too.
-  'CLAUDE_MEM_OPENAI_COMPAT_PROFILES',
-  'CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE',
-  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE',
-  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
-  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
-  'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
-  'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
-  'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
-  'CLAUDE_MEM_SERVER_API_KEY',
-  'CLAUDE_MEM_SERVER_BETA_API_KEY',
-  'CLAUDE_MEM_LOCAL_API_TOKEN',
-  'CLAUDE_MEM_WORKER_INGEST_TOKEN',
-  'CLAUDE_MEM_PRO_MEMORY_KEY',
-  'CLAUDE_MEM_REDIS_URL',
-  // Brainbeat webhook: the shared secret, and the URL (it can carry userinfo
-  // or query tokens). Both are file/env only — never on the POST whitelist.
-  'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
-  'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
-  'CLAUDE_MEM_NOTION_TOKEN',
-  'CLAUDE_MEM_HINDSIGHT_API_KEY',
-  // Contact details, not credentials, but this GET answers any localhost page.
-  // The viewer never shows them, and HTTP cannot write them.
-  'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',
-  'CLAUDE_MEM_ONLINE_SIGNUP_NOTE',
-  'CLAUDE_MEM_PRO_TRIAL_EMAIL',
-]);
+// prefs) and corrupt them on every GET (#3680 / #3861).
 
 function maskSecretString(value: string): string {
   if (value.length <= 4) return '*'.repeat(value.length);
@@ -147,6 +111,46 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   // a caller that could point it at its own host over HTTP would only have to wait
   // for the next hook to hand it the token (#6390).
   'CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST',
+]);
+
+// The GET mask set, derived: schema-flagged secrets (incl. the rotation
+// pools), every credential-shaped file-only key above, and the contact
+// details the viewer never shows. The file-only scope is what makes the
+// shape test safe - display prefs like CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS
+// are not file-only, so they are never masked. Adding a secret to the schema
+// (secret: true) or the file-only set masks it by construction;
+// settings-mask-derivation.test.ts pins the derivation.
+const CREDENTIAL_SHAPED_KEY = /TOKEN|SECRET|API_KEY|_KEYS$|PASSWORD|PROFILE/;
+export const SECRET_SETTING_KEYS: ReadonlySet<string> = new Set<string>([
+  ...SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret),
+  ...[...FILE_ONLY_SETTING_KEYS].filter(key => CREDENTIAL_SHAPED_KEY.test(key)),
+  // Credentials that live in neither registry above (not schema-flagged, not
+  // file-only) but must never leave via this unauthenticated GET. Keep this
+  // list short: prefer schema/file-only membership for new secrets.
+  // The rotation pools hold credentials exactly like the singular keys;
+  // leaving them out would mask the primary key and hand back every rotation
+  // key in cleartext from an unauthenticated GET.
+  'CLAUDE_MEM_GEMINI_API_KEYS',
+  'CLAUDE_MEM_OPENROUTER_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
+  'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
+  'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
+  'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
+  'CLAUDE_MEM_SERVER_API_KEY',
+  'CLAUDE_MEM_SERVER_BETA_API_KEY',
+  'CLAUDE_MEM_PRO_MEMORY_KEY',
+  'CLAUDE_MEM_REDIS_URL',
+  'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
+  'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
+  'CLAUDE_MEM_NOTION_TOKEN',
+  'CLAUDE_MEM_HINDSIGHT_API_KEY',
+  // Contact details, not credentials, but this GET answers any localhost page.
+  // The viewer never shows them, and HTTP cannot write them.
+  'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',
+  'CLAUDE_MEM_ONLINE_SIGNUP_NOTE',
+  'CLAUDE_MEM_PRO_TRIAL_EMAIL',
 ]);
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
