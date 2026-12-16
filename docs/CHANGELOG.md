@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+## Choose which connected apps go into TeamBrain folders, plus 5 fixes
+
+- **TeamBrain: choose which connected apps are part of the folders you share** (#7328 by @Screddyice). Joining a TeamBrain now opens a **TeamBrain sharing** page in the local viewer that lists your folders and the apps (MCP connections) on your account. You pick which of each the team gets. Every app starts left out: in a shared folder, claude-mem saves nothing a left-out app returns, not even to personal memory. The first time a new app is used in a shared folder, you get one line with a link to the page. `teambrain share` asks the same questions in the terminal and takes `--apps <a,b>|none`; `teambrain status` shows the choice and `teambrain leave` clears it. Members who already share see no change until they save the page or choose apps in the terminal.
+
+## Fixes
+
+- **Windows: `npx claude-mem start` and `hook` work when Bun came from npm** (#7352 by @Aashutosh-Mahajan, refs #3604). npm installs Bun as a `bun.cmd` shim, and Node refuses to start a `.cmd` file directly, so every command that launched Bun died with `spawn EINVAL`. Those launches now go through `cmd.exe` for `.cmd` shims. `bun.exe` and macOS/Linux are unchanged.
+- **The search model download logs each file and keeps a verified file whose download never ends** (#7347 by @LuckVd, fixes #7343 reported by @chris-yyau). A file that arrived complete but never signalled its end is kept when it matches its pinned SHA-256, instead of failing on every retry. The worker logs one `Downloading search model file` line per file, so a stuck download shows in the log.
+
+## Security and safety
+
+- **Plain-http inference: only real private IP addresses count as private** (#7358 by @thedotmack, follows #7313 by @DeryFerd). The plain-http refusal added in 17.12.0 treated names that only start like a private range, such as `192.168.attacker.com` or `10.example.com`, as private, so an API key could still go over plain http to a public host. The 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10 ranges now match only dotted-quad IPv4 addresses. `.local`, single-label names like `ollama`, and the `.internal`, `.lan` and `.home.arpa` suffixes keep working, so LAN, Tailscale and Docker setups over http are unaffected. 17.11.0 allowed plain http to any host, so 17.12.0 was not a regression.
+- **The file tools turn off when the workspace is your home directory** (#7307 by @DeryFerd). `smart_outline`, `smart_unfold` and `smart_search` already refused the filesystem root; with the workspace set to `~`, they could read `~/.ssh` and every other file you own. They now refuse it, including through a link to home. Search, timeline and work state are unaffected.
+- **The file tools check missing files and dangling links before the workspace check** (#7308 by @DeryFerd). A path to a file that does not exist yet, under an in-workspace link that points outside, or a dangling link to an outside path, is now refused.
+
+## Tests
+
+All by @LeviReisJs, for the Windows test run:
+
+- **The server-mode context test expects the home-shortened rules pointer** (#7357).
+- **The Windsurf hook tests run the installed hooks in PowerShell on Windows** (#7356).
+- **Four SQLite suites retry temp-directory removal on Windows** (#7359).
+
+Thanks to everyone who contributed: @Screddyice, @Aashutosh-Mahajan, @LuckVd, @chris-yyau, @DeryFerd and @LeviReisJs.
+
 ## [17.12.0] - 2026-12-16
 
 ## Search by meaning starts again, plus 24 community fixes and features
