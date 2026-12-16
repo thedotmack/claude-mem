@@ -151,6 +151,30 @@ describe('npx CLI subcommand --help', () => {
     }
   });
 
+  it('loads the CLI under Bun even when Bun reports a Node-compat version outside the Node range', () => {
+    // Bun 1.2.16 and 1.2.17 report process.versions.node 22.6.0; the browser setup
+    // resume runs this CLI under Bun (src/services/setup/resume-installer.ts).
+    const dir = mkdtempSync(join(tmpdir(), 'claude-mem-guard-bun-'));
+    const marker = join(dir, 'cli-loaded.marker');
+    const preload = join(dir, 'preload.mjs');
+    writeFileSync(preload,
+      "Object.defineProperty(process, 'versions', { value: { ...process.versions, node: '22.6.0' }, configurable: true });\n");
+    try {
+      const result = spawnSync(process.execPath, ['--preload', preload, prodGuardEntry, '--version'], {
+        encoding: 'utf-8',
+        timeout: 30_000,
+        stdin: 'ignore',
+        cwd: dir,
+        env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', CLAUDE_MEM_GUARD_CLI_MARKER: marker },
+      });
+      expect(result.stderr).not.toContain('22.6.0');
+      expect(result.status).toBe(0);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   for (const [index, sub] of ['install', 'update', 'upgrade', 'uninstall', 'remove', 'repair', 'prune', 'start', 'stop', 'restart', 'adopt', 'cleanup'].entries()) {
     const flag = index % 2 === 0 ? '--help' : '-h';
     it(`${sub} ${flag} prints help and does not run the command`, () => {

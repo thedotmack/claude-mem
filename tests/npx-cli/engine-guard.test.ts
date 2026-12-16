@@ -18,6 +18,13 @@ describe('the npx CLI runtime guard', () => {
   it('does not block an unknown version when styleText exists', () => {
     expect(nodeEngineRefusal('not-a-version', true)).toBeNull();
   });
+  it('lets Bun through when its Node-compat version is outside the Node range', () => {
+    // Bun 1.2.16 and 1.2.17 report process.versions.node 22.6.0 (engines.bun >=1.2.16).
+    expect(nodeEngineRefusal('22.6.0', true, '1.2.16')).toBeNull();
+  });
+  it('still refuses Bun when styleText is missing', () => {
+    expect(nodeEngineRefusal('22.6.0', false, '1.2.16')).toBe(describeMissingStyleText('22.6.0'));
+  });
   it('refuses an unknown version that lacks styleText', () => {
     expect(nodeEngineRefusal('not-a-version', false)).toBe(describeMissingStyleText('not-a-version'));
   });
