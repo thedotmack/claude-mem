@@ -22,6 +22,7 @@ import { resolvePythonCommand } from './python.js';
 import { parseBoundedNumber } from '../../shared/bounded-setting.js';
 import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { maxConcurrentAgents } from '../../shared/max-concurrent-agents.js';
 import { logger } from '../../utils/logger.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { activeRuleStatements, dismissedRuleStatements, FOCUS_BATCH, groupingInput, preferenceRule, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type ActiveRuleSummary, type DismissedRule, type RefusedStoryPreference, type PreferenceRule, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
@@ -49,12 +50,7 @@ const SAVE_GOALS_FAILED_AFTER_WRITING_EXIT = 3;
  * than a number of its own. Read on every run, so raising the setting takes effect without a restart.
  */
 export function reviewConcurrency(dataDir: string): number {
-  // A 0, negative or non-numeric value would start no review lanes and skip every review without a failure,
-  // so each source is used only when it is a positive count: settings file, then environment, then built-in default.
-  const positive = (value: string | undefined) => { const count = parseInt(value ?? '', 10); return Number.isFinite(count) && count >= 1 ? count : null; };
-  return positive(SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true }).CLAUDE_MEM_MAX_CONCURRENT_AGENTS)
-    ?? positive(SettingsDefaultsManager.get('CLAUDE_MEM_MAX_CONCURRENT_AGENTS'))
-    ?? parseInt(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_MAX_CONCURRENT_AGENTS, 10);
+  return maxConcurrentAgents(dataDir);
 }
 
 /** The most groups one review question may carry, from CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH (#6766). Each question is

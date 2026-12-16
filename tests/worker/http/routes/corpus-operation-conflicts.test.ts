@@ -152,7 +152,7 @@ describe('corpus operations preserve one another', () => {
     } finally { await close(server); }
   });
 
-  it('caps concurrent corpus operations across names instead of admitting unbounded long work', async () => {
+  it('caps concurrent corpus agent calls across names at the agent limit, and leaves builds out of it', async () => {
     const store = storeFixture();
     ['gamma', 'delta'].forEach(name => store.write(corpus(name)));
     const enteredAll = deferred(); const release = deferred();
@@ -162,7 +162,8 @@ describe('corpus operations preserve one another', () => {
       await release.promise;
       store.write({ ...value, session_id: 'primed' }); return 'primed';
     } };
-    const routes = new CorpusRoutes(store as any, {} as any, agent as any, { maxConcurrentCorpusOperations: 2 });
+    const builder = { build: async (name: string) => corpus(name) };
+    const routes = new CorpusRoutes(store as any, builder as any, agent as any, { maxConcurrentAgentCalls: 2 });
     const { server, url } = await serve(routes);
     const first = post(url + '/api/corpus/alpha/prime');
     const second = post(url + '/api/corpus/beta/prime');
@@ -170,7 +171,12 @@ describe('corpus operations preserve one another', () => {
       await enteredAll.promise;
       const third = await post(url + '/api/corpus/gamma/prime');
       assert.equal(third.status, 429);
-      assert.equal((await third.json() as any).code, 'CORPUS_CAPACITY');
+      const refusal = await third.json() as any;
+      assert.equal(refusal.code, 'CORPUS_CAPACITY');
+      assert.match(refusal.error, /CLAUDE_MEM_MAX_CONCURRENT_AGENTS \(2\)/);
+      assert.equal(third.headers.get('retry-after'), null);
+      // A rebuild only filters saved observations, so it is not an agent call.
+      assert.equal((await post(url + '/api/corpus/delta/rebuild')).status, 200);
       release.resolve();
       assert.equal((await first).status, 200);
       assert.equal((await second).status, 200);
