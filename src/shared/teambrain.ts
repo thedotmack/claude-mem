@@ -348,7 +348,7 @@ export function parseTeamBrainTeamRef(value: unknown): TeamBrainTeamRef | null {
 }
 
 /** Match the hosted normalizeProject contract, including its qualified repository alias. */
-function briefProjectKey(project: string): string {
+export function teamProjectKey(project: string): string {
   const qualified = project.trim().toLowerCase();
   if (qualified === 'thedotmack/claude-mem' || qualified.startsWith('thedotmack/claude-mem/')) return 'claude-mem';
   return project.split('/')[0].trim().toLowerCase();
@@ -373,7 +373,7 @@ export async function fetchTeamBrief(
   const team = parseTeamBrainTeamRef(result.value.team);
   const key = result.value.projectKey;
   if (requireProjectKey && (!teamId || !isJsonObject(result.value.team) || result.value.team.id !== teamId
-    || !key || key !== briefProjectKey(project))) return scopeMismatch();
+    || !key || key !== teamProjectKey(project))) return scopeMismatch();
   if (!team || typeof result.value.text !== 'string') return unexpected(result.host, 'brief');
   // Older hosts select the team automatically. A mismatched reply must not
   // be relayed to a workspace-specific surface, even if its name matches.

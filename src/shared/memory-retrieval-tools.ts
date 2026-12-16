@@ -9,11 +9,15 @@ const RETRIEVAL_TOOLS = new Set([
 // claude-mem-ro). The letters "cmem" also occur inside "basicmemory".
 const CLAUDE_MEM_SERVER = /(?:^|[-_:./])(?:claude[-_]mem|mcp[-_]search|cmem)(?:$|[-_:./])/i;
 
+export function isClaudeMemServer(server: string): boolean {
+  return CLAUDE_MEM_SERVER.test(server);
+}
+
 /** Return the tool segment only for MCP servers owned by claude-mem. */
 export function claudeMemToolName(name: string): string | null {
   if (!name.startsWith('mcp__')) return null;
   const parts = name.split('__');
-  if (parts.length < 3 || !CLAUDE_MEM_SERVER.test(parts[1])) return null;
+  if (parts.length < 3 || !isClaudeMemServer(parts[1])) return null;
   return parts.slice(2).join('__');
 }
 
