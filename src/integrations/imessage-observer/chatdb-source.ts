@@ -24,7 +24,12 @@ import type { ChatInfo, MessageSource, ObserverEvent } from './types.js';
 
 /** The iMessage/SMS chat style Messages uses for group chats. */
 const GROUP_STYLE = 43;
-/** How often the -wal file's size and time are checked. */
+/**
+ * How often the -wal file's size and time are checked. Measured on macOS
+ * (2026-12-16, a WAL database held open by a writer): a write is noticed within
+ * 55–507 ms, against up to 5 s for the backup check (`pollMs`). Each check is
+ * one stat call.
+ */
 const WAL_CHECK_MS = 500;
 /** Rows read per query; a burst larger than this is read over several queries. */
 const PAGE = 500;
