@@ -13,7 +13,9 @@ import type { AgentRole, InstructionState, WorkStateOutcome } from './work-state
  *
  * Only metadata (advisor records, SessionEnd, deliverables, usage) is written
  * here. Observation/edit/summary shapes remain readable for upgrade cleanup.
- * Live observer inputs use the non-durable handoff instead. Metadata never waits
+ * Live observer inputs use the non-durable handoff instead; a remote worker's
+ * failed handoff waits in the `remote-live/` subdirectory until `upload-spool`
+ * replays it. Metadata never waits
  * for the worker. The worker drains the directory in order (boot, a nudge from
  * the hook, an fs.watch of the directory, and a slow safety sweep).
  *
@@ -256,6 +258,16 @@ export function resolveHookSpoolDirectory(): string {
   return join(resolveDataDir(), 'state', 'hook-spool');
 }
 
+/**
+ * Where a remote client keeps a live observer event whose single handoff to an
+ * unreachable worker failed, until `upload-spool` replays it (issue #7326).
+ * A subdirectory, so the worker-side drain that discards legacy inference
+ * entries never touches it.
+ */
+export function resolveRemoteLiveObserverOutboxDirectory(): string {
+  return join(resolveHookSpoolDirectory(), 'remote-live');
+}
+
 export function resolveLegacySessionEndReplayDirectory(): string {
   return join(resolveDataDir(), 'state', LEGACY_SESSION_END_REPLAY_DIRNAME);
 }
@@ -434,6 +446,25 @@ export class HookSpool {
     const enqueuedAtEpochMs = this.existingEnqueuedAt(entryPath) ?? requestedAtEpochMs ?? monotonicNowEpochMs();
     ensurePrivateDir(this.directory);
     writeJsonFileAtomic(entryPath, { kind, payload: normalizedPayload, enqueuedAtEpochMs }, { mode: SPOOL_ENTRY_MODE });
+    return entryPath;
+  }
+
+  /**
+   * Writes an already-built live observer entry (observation, file_edit or
+   * summarize) that a remote worker handoff could not deliver. The capture
+   * timestamp is kept so replay order and the worker's expiry policy match the
+   * original event, and an existing queued copy keeps its first timestamp.
+   */
+  enqueueEntry(entry: HookSpoolEntry): string {
+    const normalized = {
+      ...entry,
+      payload: { ...entry.payload, platformSource: normalizePlatformSource(entry.payload.platformSource) },
+    } as HookSpoolEntry;
+    const payload = normalized.payload as HookSpoolPayloadByKind[HookSpoolKind];
+    const entryPath = join(this.directory, `${normalized.kind}-${hookSpoolKeyFor(normalized.kind, payload)}.json`);
+    const enqueuedAtEpochMs = this.existingEnqueuedAt(entryPath) ?? normalized.enqueuedAtEpochMs;
+    ensurePrivateDir(this.directory);
+    writeJsonFileAtomic(entryPath, { ...normalized, enqueuedAtEpochMs }, { mode: SPOOL_ENTRY_MODE });
     return entryPath;
   }
 

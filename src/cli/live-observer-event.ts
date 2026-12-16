@@ -4,9 +4,14 @@ import { remoteHookSpoolReceipt, type HookSpoolEntry } from '../shared/hook-spoo
 import { remoteHookSpoolToken, usesRemoteHookSpool, REMOTE_SPOOL_PROTOCOL_VERSION } from '../shared/hook-spool-remote.js';
 import { logger } from '../utils/logger.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
-import { deliverLiveObserverHandoff, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS } from '../shared/live-observer-handoff.js';
+import { deliverLiveObserverHandoff, LIVE_OBSERVER_HANDOFF_TIMEOUT_MS, LiveObserverHandoffRejectedError } from '../shared/live-observer-handoff.js';
+import { queueRemoteLiveObserverRetry } from './remote-live-observer-outbox.js';
 
-/** One live handoff, no disk outbox, background child, or delivery retry. */
+/**
+ * One live handoff attempt. A local worker keeps no disk outbox, background
+ * child, or delivery retry. A remote client's failed attempt is queued in the
+ * retry outbox for `upload-spool` to replay while the event is still fresh.
+ */
 export { LIVE_OBSERVER_HANDOFF_TIMEOUT_MS };
 const handoffs = new Set<Promise<void>>();
 
@@ -32,8 +37,16 @@ export function parseHandoffTimeoutMs(raw: string | undefined): number {
 
 export function sendLiveObserverEvent(entry: HookSpoolEntry, deadlineAt?: number): string {
   const receipt = remoteHookSpoolReceipt(entry);
-  const handoff = deliver(entry, deadlineAt).catch(() => {
-    // An ambiguous handoff is never resent: the worker may already have it.
+  const handoff = deliver(entry, deadlineAt).catch((error: unknown) => {
+    // A remote client retries a failed handoff from its spool: the worker's
+    // ingest route dedupes the receipt, so an ambiguous attempt is safe to
+    // resend. A refusal (4xx/5xx) is the worker's answer, not an outage, and is
+    // never queued. A local worker keeps the single-attempt contract: an
+    // ambiguous handoff is never resent, the worker may already have it.
+    if (!(error instanceof LiveObserverHandoffRejectedError) && queueRemoteLiveObserverRetry(entry)) {
+      logger.warn('HOOK', 'Live observer handoff unavailable; queued event for remote retry', { kind: entry.kind });
+      return;
+    }
     logger.warn('HOOK', 'Live observer handoff unavailable; skipped event', { kind: entry.kind });
   });
   handoffs.add(handoff);

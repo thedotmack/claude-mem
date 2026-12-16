@@ -1,4 +1,4 @@
-import { HookSpool, remoteHookSpoolReceipt, type HookSpoolKind, type DurableHookSpoolKind, type HookSpoolPayloadByKind } from '../shared/hook-spool.js';
+import { HookSpool, remoteHookSpoolReceipt, type HookSpoolAcceptance, type HookSpoolEntry, type HookSpoolKind, type DurableHookSpoolKind, type HookSpoolPayloadByKind } from '../shared/hook-spool.js';
 import { workerHttpRequest, getWorkerHost } from '../shared/worker-utils.js';
 import { resolveWorkerScriptPath } from '../shared/worker-utils.js';
 import { spawn } from 'child_process';
@@ -11,8 +11,9 @@ import { selectRuntime } from '../services/hooks/runtime-selector.js';
 import { REMOTE_SPOOL_PROTOCOL_VERSION, REMOTE_SPOOL_TIMEOUT_MS, REMOTE_SPOOL_REQUEST_TIMEOUT_MS, REMOTE_SPOOL_MAX_ENTRIES,
   usesRemoteHookSpool, remoteHookSpoolToken } from '../shared/hook-spool-remote.js';
 import { logger } from '../utils/logger.js';
-import { isLiveObserverEvent } from '../shared/observer-work-policy.js';
+import { isExpiredObserverEvent, isLiveObserverEvent } from '../shared/observer-work-policy.js';
 import { sendLiveObserverEvent, settleLiveObserverEvents } from './live-observer-event.js';
+import { remoteLiveObserverOutbox } from './remote-live-observer-outbox.js';
 import { normalizePlatformSource } from '../shared/platform-source.js';
 
 export const SPOOL_NUDGE_TIMEOUT_MS = 250;
@@ -42,50 +43,66 @@ export async function uploadRemoteHookSpool(): Promise<void> {
     deadline ??= Date.now() + REMOTE_SPOOL_TIMEOUT_MS;
     return Date.now() < deadline && attempted < REMOTE_SPOOL_MAX_ENTRIES && !failed;
   };
+  const uploadEntry = async (entry: HookSpoolEntry): Promise<HookSpoolAcceptance> => {
+    attempted++;
+    try {
+      const response = await workerHttpRequest('/api/spool/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ protocolVersion: REMOTE_SPOOL_PROTOCOL_VERSION, entry }),
+        timeoutMs: REMOTE_SPOOL_REQUEST_TIMEOUT_MS,
+        idleTimeoutMs: REMOTE_SPOOL_REQUEST_TIMEOUT_MS,
+      });
+      if (!response.ok) {
+        let rejection: unknown;
+        try { rejection = await response.json(); } catch {}
+        if (response.status === 413 || (response.status === 400 && rejection !== null
+          && typeof rejection === 'object' && (rejection as Record<string, unknown>).code === 'INVALID_SPOOL_ENTRY')) {
+          // Workers predating pathless deliverable capture reject the new kind with this code.
+          // Acknowledge this optional item locally without holding up existing hook events.
+          if (entry.kind === 'remote_deliverables' && response.status === 400) {
+            logger.warn('HOOK', 'Remote worker declined deliverable metadata; update the remote worker to receive review cards');
+            return true;
+          }
+          logger.error('HOOK', 'Remote worker rejected a capture event; preserving it in corrupt/ and continuing', { status: response.status });
+          return 'rejected';
+        }
+        throw new Error(`Remote spool ingestion returned HTTP ${response.status}`);
+      }
+      const ack: unknown = await response.json();
+      if (ack === null || typeof ack !== 'object'
+        || (ack as Record<string, unknown>).protocolVersion !== REMOTE_SPOOL_PROTOCOL_VERSION
+        || (ack as Record<string, unknown>).status !== 'accepted'
+        || (ack as Record<string, unknown>).receipt !== remoteHookSpoolReceipt(entry)) {
+        throw new Error('Remote worker did not acknowledge the exact spool event');
+      }
+      return true;
+    } catch (error: unknown) {
+      failed = true;
+      logger.warn('HOOK', 'Remote hook capture remains queued locally; the next hook retries delivery', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  };
   await new HookSpool().drain(async entry => {
       // Upgrade cleanup: old inference fragments are not an upload backlog.
       if (isLiveObserverEvent(entry.kind)) return true;
-      attempted++;
-      try {
-        const response = await workerHttpRequest('/api/spool/ingest', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-          body: JSON.stringify({ protocolVersion: REMOTE_SPOOL_PROTOCOL_VERSION, entry }),
-          timeoutMs: REMOTE_SPOOL_REQUEST_TIMEOUT_MS,
-          idleTimeoutMs: REMOTE_SPOOL_REQUEST_TIMEOUT_MS,
-        });
-        if (!response.ok) {
-          let rejection: unknown;
-          try { rejection = await response.json(); } catch {}
-          if (response.status === 413 || (response.status === 400 && rejection !== null
-            && typeof rejection === 'object' && (rejection as Record<string, unknown>).code === 'INVALID_SPOOL_ENTRY')) {
-            // Workers predating pathless deliverable capture reject the new kind with this code.
-            // Acknowledge this optional item locally without holding up existing hook events.
-            if (entry.kind === 'remote_deliverables' && response.status === 400) {
-              logger.warn('HOOK', 'Remote worker declined deliverable metadata; update the remote worker to receive review cards');
-              return true;
-            }
-            logger.error('HOOK', 'Remote worker rejected a capture event; preserving it in corrupt/ and continuing', { status: response.status });
-            return 'rejected';
-          }
-          throw new Error(`Remote spool ingestion returned HTTP ${response.status}`);
-        }
-        const ack: unknown = await response.json();
-        if (ack === null || typeof ack !== 'object'
-          || (ack as Record<string, unknown>).protocolVersion !== REMOTE_SPOOL_PROTOCOL_VERSION
-          || (ack as Record<string, unknown>).status !== 'accepted'
-          || (ack as Record<string, unknown>).receipt !== remoteHookSpoolReceipt(entry)) {
-          throw new Error('Remote worker did not acknowledge the exact spool event');
-        }
-        return true;
-      } catch (error: unknown) {
-        failed = true;
-        logger.warn('HOOK', 'Remote hook capture remains queued locally; the next hook retries delivery', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return false;
-      }
+      return uploadEntry(entry);
   }, undefined, { shouldContinue: canContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
+  // Live observer events a hook could not hand off while the remote worker was
+  // down: replay them in capture order. The worker skips a live event past its
+  // five-minute capture window anyway, so drop those here instead of uploading.
+  const liveOutbox = remoteLiveObserverOutbox();
+  if (!failed && liveOutbox.hasEntries()) {
+    await liveOutbox.drain(async entry => {
+      if (isLiveObserverEvent(entry.kind) && isExpiredObserverEvent(entry.enqueuedAtEpochMs)) {
+        logger.debug('HOOK', 'Dropped an expired live observer event from the remote retry outbox', { kind: entry.kind });
+        return true;
+      }
+      return uploadEntry(entry);
+    }, undefined, { shouldContinue: canContinue, verifyUnchanged: true, maxEntries: REMOTE_SPOOL_MAX_ENTRIES });
+  }
 }
 
 function scheduleRemoteHookSpoolUpload(): Promise<void> {
@@ -214,7 +231,7 @@ export async function settleHookSpoolNudges(): Promise<void> {
   if (!pendingNudge && !remoteUploadRequested && selectRuntime() === 'worker') {
     const settings = loadFromFileOnce();
     if (usesRemoteHookSpool(getWorkerHost(), settings.CLAUDE_MEM_HOOK_SPOOL_TRANSPORT, settings.CLAUDE_MEM_WORKER_URL)
-      && new HookSpool().hasEntries()) {
+      && (new HookSpool().hasEntries() || remoteLiveObserverOutbox().hasEntries())) {
       void nudgeWorkerToDrainHookSpool();
     }
   }
@@ -223,8 +240,9 @@ export async function settleHookSpoolNudges(): Promise<void> {
 }
 
 /**
- * Compatibility entry point for hook capture. Inference inputs take a single
- * live handoff; only non-inference metadata goes to disk. hookCommand settles
+ * Compatibility entry point for hook capture. Inference inputs take a live
+ * handoff (a failed remote attempt waits in the retry outbox for `upload-spool`);
+ * only non-inference metadata goes to the durable spool. hookCommand settles
  * the handoff within the hook budget. Neither path starts a worker or waits for readiness.
  */
 export function spoolHookEvent<K extends HookSpoolKind>(kind: K, payload: HookSpoolPayloadByKind[K], deadlineAt?: number): string {
