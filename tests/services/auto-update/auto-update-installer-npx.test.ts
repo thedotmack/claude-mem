@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { execFileSync, spawnSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import path from 'path';
 import {
   autoUpdateInstallerEnv,
@@ -173,10 +173,14 @@ describe('the installer run folder with real npx (#5500)', () => {
     writeFileSync(path.join(standIn, 'cli.sh'), '#!/bin/sh\n/usr/bin/env | /usr/bin/grep -i "^npm_config_"\n', { mode: 0o755 });
     const made = makeAutoUpdateInstallerRunFolder(RUN_FOLDER_NAME, path.join(npmScratch, 'claude-mem-data'));
     if (made.kind !== 'made') throw new Error(made.message);
+    // Homebrew's npm ships an npmrc of its own, whose prefix wins over PREFIX but not over the environment's.
+    const npmrcShippedWithNpm = path.join(path.dirname(realpathSync(npmOnPath!)), '..', 'npmrc');
+    const npmShipsAPrefix = existsSync(npmrcShippedWithNpm) && /^prefix\s*=/m.test(readFileSync(npmrcShippedWithNpm, 'utf-8'));
     const env = autoUpdateInstallerEnv({
       PATH: [binDirectory, '/usr/bin', '/bin'].join(path.delimiter),
       HOME: npmScratch,
       PREFIX: globalPrefix,
+      ...(npmShipsAPrefix ? { npm_config_prefix: globalPrefix } : {}),
       npm_config_cache: path.join(npmScratch, 'cache'),
       npm_config_offline: 'true',
       npm_config_logs_max: '0',
