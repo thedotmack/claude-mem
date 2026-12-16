@@ -3,6 +3,7 @@ import {
   bunVersionHonoursBunBeBun,
   bunVersionHonoursMacosSignatureFix,
   bunVersionKeepsWorkerMemorySteadyOnWindows,
+  bunVersionReadsSearchRuntimeLockfile,
 } from '../../src/launcher/bun-be-bun-support.js';
 
 // #4933: BUN_BE_BUN only turns a `bun build --compile` binary into the bun CLI
@@ -50,6 +51,22 @@ describe('bunVersionKeepsWorkerMemorySteadyOnWindows', () => {
   it('is false for the measured growing versions, older ones, and anything unparseable', () => {
     for (const bunVersion of ['1.4.4', '1.3.14', '1.3.11', '1.2.16', '', 'garbage', undefined]) {
       expect(bunVersionKeepsWorkerMemorySteadyOnWindows(bunVersion)).toBe(false);
+    }
+  });
+});
+
+// #7342: the search runtime's bun.lock is lockfileVersion 2, which Bun 1.3.14
+// and older refuse with "Unknown lockfile version".
+describe('bunVersionReadsSearchRuntimeLockfile', () => {
+  it('is true from Bun 1.4.0 on', () => {
+    for (const bunVersion of ['1.4.0', '1.4.5', '1.5.0', '1.10.0', '2.0.0', '1.4.0-canary.1']) {
+      expect(bunVersionReadsSearchRuntimeLockfile(bunVersion)).toBe(true);
+    }
+  });
+
+  it('is false for Bun 1.3.x, older ones, and anything unparseable', () => {
+    for (const bunVersion of ['1.3.14', '1.3.0', '1.2.16', '0.9.0', '', 'garbage', undefined]) {
+      expect(bunVersionReadsSearchRuntimeLockfile(bunVersion)).toBe(false);
     }
   });
 });

@@ -151,8 +151,19 @@ describe('npx doctor Bun runtime', () => {
 
   it('accepts Bun 1.4.5 on Windows and keeps the memory warning off other platforms', () => {
     expect(bunRuntimeCheck('v1.4.5', 'win32')).toMatchObject({ status: 'ok', detail: 'v1.4.5' });
-    expect(bunRuntimeCheck('1.3.14', 'linux').status).toBe('ok');
+    expect(bunRuntimeCheck('1.4.4', 'linux').status).toBe('ok');
     expect(bunRuntimeCheck(null, 'win32').status).toBe('fail');
+  });
+
+  it('warns on every platform when the Bun cannot read the search runtime lockfile (#7342)', () => {
+    for (const bunVersion of ['1.3.14', 'v1.3.14', '1.2.16']) {
+      const result = bunRuntimeCheck(bunVersion, 'linux');
+      expect(result).toMatchObject({ status: 'warn', required: true });
+      expect(result.detail).toContain('Search by meaning cannot install its runtime on Bun older than 1.4.0');
+      expect(result.detail).toContain('bun upgrade');
+      expect(result.detail).toContain('npx claude-mem restart');
+    }
+    expect(bunRuntimeCheck('1.4.0', 'linux')).toMatchObject({ status: 'ok', detail: 'v1.4.0' });
   });
 });
 

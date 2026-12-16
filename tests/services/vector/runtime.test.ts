@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ensureVectorRuntime, vectorRuntimeDir } from '../../../src/services/vector/runtime.js';
+import { ensureVectorRuntime, installVectorRuntime, vectorRuntimeDir } from '../../../src/services/vector/runtime.js';
+import { MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE } from '../../../src/launcher/bun-be-bun-support.js';
 import { VECTOR_RUNTIME_LOCKFILE } from '../../../src/services/vector/runtime-lockfile.js';
 
 const TRANSFORMERS_VERSION = VECTOR_RUNTIME_LOCKFILE.match(/"@huggingface\/transformers@([^"]+)"/)![1];
@@ -129,4 +130,25 @@ it('shares a failed installation and permits a later explicit request without re
   expect(await first).toEqual({ ok: false, reason: 'offline attempt 1' });
   expect(attempts).toBe(1);
   expect(await ensureVectorRuntime({ dir, install })).toEqual({ ok: false, reason: 'offline attempt 2' });
+});
+
+// #7342: Bun 1.3.14 answers the frozen install with "Unknown lockfile version"
+// and exit 1, and the worker only reported the exit code.
+it.each(['1.3.14', '1.2.16', 'unknown'])('names the Bun upgrade instead of running an install Bun %s cannot read', async bunVersion => {
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'bun.lock'), VECTOR_RUNTIME_LOCKFILE);
+  const install = (staging: string) => installVectorRuntime(staging, bunVersion);
+  expect(await ensureVectorRuntime({ dir: join(root, 'published'), install })).toEqual({
+    ok: false,
+    reason: `Bun ${bunVersion} is too old to install the search runtime: it needs Bun 1.4.0 or newer (run \`bun upgrade\`, then \`npx claude-mem restart\`)`,
+  });
+  await expect(installVectorRuntime(dir, bunVersion)).rejects.toThrow('too old to install the search runtime');
+  expect(readdirSync(dir)).toEqual(['bun.lock']);
+});
+
+it('keeps the Bun floor on the version that first reads the shipped lockfile format', () => {
+  // Bun 1.4.0 is the first to read lockfileVersion 2. A regenerated lockfile in
+  // a newer format needs MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE raised with it.
+  expect(VECTOR_RUNTIME_LOCKFILE).toContain('"lockfileVersion": 2,');
+  expect(MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE).toBe('1.4.0');
 });

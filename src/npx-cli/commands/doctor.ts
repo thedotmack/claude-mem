@@ -96,6 +96,8 @@ import {
 import {
   bunVersionHonoursMacosSignatureFix,
   bunVersionKeepsWorkerMemorySteadyOnWindows,
+  bunVersionReadsSearchRuntimeLockfile,
+  MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE,
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
   MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS,
 } from '../../launcher/bun-be-bun-support.js';
@@ -148,6 +150,14 @@ export function bunRuntimeCheck(bunVersion: string | null, platform: NodeJS.Plat
       name,
       status: 'warn',
       detail: `v${version}. On Windows the worker's memory can keep growing on Bun older than ${MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS} (#7121). Run \`bun upgrade\`, then \`npx claude-mem restart\`.`,
+      required: true,
+    };
+  }
+  if (!bunVersionReadsSearchRuntimeLockfile(version)) {
+    return {
+      name,
+      status: 'warn',
+      detail: `v${version}. Search by meaning cannot install its runtime on Bun older than ${MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE} (#7342). Run \`bun upgrade\`, then \`npx claude-mem restart\`.`,
       required: true,
     };
   }

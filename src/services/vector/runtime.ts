@@ -4,7 +4,11 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { Database } from 'bun:sqlite';
-import { bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
+import {
+  bunVersionHonoursBunBeBun,
+  bunVersionReadsSearchRuntimeLockfile,
+  MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE,
+} from '../../launcher/bun-be-bun-support.js';
 import { ensurePrivateDir, resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
@@ -58,11 +62,16 @@ function vectorRuntimeInstalled(dir: string): boolean {
   }
 }
 
-async function installVectorRuntime(dir: string): Promise<void> {
-  if (!process.versions.bun) throw new Error('Bun is required to install the search runtime');
+/** `bunVersion` is the Bun that runs the install: this process's own. Tests name an older one. */
+export async function installVectorRuntime(dir: string, bunVersion = process.versions.bun): Promise<void> {
+  if (!bunVersion) throw new Error('Bun is required to install the search runtime');
   const compiled = isStandaloneVectorRuntime();
-  if (compiled && !bunVersionHonoursBunBeBun(process.versions.bun)) {
+  if (compiled && !bunVersionHonoursBunBeBun(bunVersion)) {
     throw new Error('The embedded Bun cannot install the search runtime');
+  }
+  // An older Bun cannot read the lockfile, and its "exit 1" names no cause (#7342).
+  if (!bunVersionReadsSearchRuntimeLockfile(bunVersion)) {
+    throw new Error(`Bun ${bunVersion} is too old to install the search runtime: it needs Bun ${MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE} or newer${compiled ? '' : ' (run `bun upgrade`, then `npx claude-mem restart`)'}`);
   }
   const supervisor = getSupervisor();
   supervisor.assertCanSpawn('search runtime installer');

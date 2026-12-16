@@ -57,3 +57,16 @@ export const MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS = '1.4.5';
 export function bunVersionKeepsWorkerMemorySteadyOnWindows(bunVersion: string | undefined): boolean {
   return bunVersionIsAtLeast(bunVersion, MINIMUM_BUN_VERSION_FOR_STEADY_WORKER_MEMORY_ON_WINDOWS);
 }
+
+/**
+ * The search runtime ships a `bun.lock` with `lockfileVersion` 2, which Bun
+ * reads from 1.4.0 on. Bun 1.3.14 and older answer `--frozen-lockfile` with
+ * "Unknown lockfile version" and exit 1, so search by meaning never starts
+ * (#7342). The worker names the upgrade instead of running that install.
+ */
+export const MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE = '1.4.0';
+
+/** False for an unparseable version: never start an install its Bun may not be able to read. */
+export function bunVersionReadsSearchRuntimeLockfile(bunVersion: string | undefined): boolean {
+  return bunVersionIsAtLeast(bunVersion, MINIMUM_BUN_VERSION_FOR_SEARCH_RUNTIME_LOCKFILE);
+}

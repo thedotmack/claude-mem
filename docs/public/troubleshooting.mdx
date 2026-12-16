@@ -145,6 +145,8 @@ work tracked in [issue #4068](https://github.com/thedotmack/claude-mem/issues/40
 
 The worker can still answer keyword searches. Check the search state and index progress in **Settings → Search → Search by meaning**, or run `npx claude-mem doctor` for details about a runtime or model load failure.
 
+The search runtime needs Bun 1.4.0 or newer to install. On an older Bun the reason shown is `Bun <version> is too old to install the search runtime`: run `bun upgrade`, then `npx claude-mem restart`.
+
 ### Turning off tool-hook capture (PreToolUse / PostToolUse)
 
 **When to use it**: you want claude-mem to stop capturing tool calls (`PostToolUse` `observation`) or injecting file history before `Read` (`PreToolUse` `file-context`), for example because the per-tool-call hook cost is too high on your machine. Do not rename those keys in `hooks.json` instead: Claude Code rejects unknown hook keys and drops the entire plugin hook set.
