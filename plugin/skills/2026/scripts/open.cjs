@@ -90,8 +90,8 @@ function main() {
   const msg = outcome.empty
     ? 'No qualifying prompt links were found for 2026. See the review for the breakdown.'
     : open
-      ? 'Your private review is opening on this device.'
-      : 'Your private review is ready on this device.';
+      ? 'Your 2026 recap is opening. Pick a card to share at the end.'
+      : 'Your 2026 recap is ready. Pick a card to share at the end.';
   console.log(msg + '\n[Claude-Mem 2026: Year in Review](<' + uri + '>)');
 }
 try {

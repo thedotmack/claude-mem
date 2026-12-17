@@ -10,17 +10,19 @@ Open your recap on the computer where Claude-Mem saved your work. All your suppo
 
 You need a version that includes the command, Node.js, Bun and eligible local history. For an existing npm installation, run `npx claude-mem@latest update` after release and start a new client session. If you installed through a plugin marketplace, update that plugin too. A client can cache its own copy.
 
-The terminal command works without a running worker. Use `--no-open` to print the private file link without opening a browser. In a hosted agent, container or shared channel, run the command yourself on the original computer. Keep the HTML private.
+The terminal command works without a running worker. Use `--no-open` to print the local file link without opening a browser. In a hosted agent, container or shared channel, run the command yourself on the original computer.
 
 ## What you’ll see
 
 The recap plays automatically. With reduced motion enabled, you go straight to the cards. Use **Share** for a PNG. Based on your browser, it opens a share sheet, copies the image or saves it. You choose where to post it.
 
-In **More cards**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the private report.
+[Watch @thedotmack’s public film](https://claude-mem.ai/2026/thedotmack) to see how a published recap works. Choose **Share** to copy the film link. Running the local command creates your recap on this computer. It does not reserve a username or upload a page.
 
-The private recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner. Open **What counted** to see details.
+In **More cards**, each card has a suggested caption. **Copy caption and link** copies the visible text and the public [Wrapped page](https://cmem.ai/2026). Sharing a PNG never attaches a caption or a link to the local report.
 
-The recap uses eligible local records from calendar year 2026. Remote copies, imports and explicit recap commands are excluded. A new installation with no qualifying history explains how to get started. By default the report omits saved titles. Only use `--with-titles` if you want them included in the private file.
+The recap can show which tools you used most. It counts distinct eligible sessions by their recorded source. A session with ten memories still counts once, regardless of duration. Legacy sessions can carry a default label. Unrecognized sources are left out of the tool breakdown, and a tie has no single winner. Open **What counted** to see details.
+
+The recap uses eligible local records from calendar year 2026. Remote copies, imports and explicit recap commands are excluded. A new installation with no qualifying history explains how to get started. By default the report omits saved titles. Only use `--with-titles` if you want them included in the HTML file. The PNG cards omit titles.
 
 ## Cloud Sync is optional
 
@@ -30,4 +32,4 @@ If you set up local memory and have no previous Cloud Sync activity on this comp
 
 ## Other plugins
 
-The dedicated Cursor, Grok Bot, Cowork and OpenClaw plugins include instructions for using the terminal command privately. Each plugin needs its own update. A bot or remote workspace cannot read history from your personal computer through this command.
+The dedicated Cursor, Grok Bot, Cowork and OpenClaw plugins include instructions for using the terminal command. Each plugin needs its own update. A bot or remote workspace cannot read history from your personal computer through this command.
