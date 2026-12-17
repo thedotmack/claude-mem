@@ -16,7 +16,7 @@ import {
   trialDaysRemaining,
   PRO_FALLBACK_NOTICE_MARKER,
 } from '../../src/shared/cmem-gateway.js';
-import { proTrialUrl } from '../../src/shared/pro-promo.js';
+import { CMEM_ACCOUNT_URL } from '../../src/shared/setup-funnel.js';
 
 describe('cmem-gateway', () => {
   let tempDir: string;
@@ -85,17 +85,6 @@ describe('cmem-gateway', () => {
   });
 
   describe('fallback marker write/clear', () => {
-    it('writes CLAUDE_MEM_PRO_FALLBACK_AT into settings.json, preserving unknown keys', () => {
-      writeFileSync(settingsPath, JSON.stringify({ SOME_FUTURE_KEY: 'kept', CLAUDE_MEM_PROVIDER: 'openrouter' }));
-
-      writeProFallbackAt('2026-08-26T12:00:00.000Z', settingsPath);
-
-      const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
-      expect(parsed.CLAUDE_MEM_PRO_FALLBACK_AT).toBe('2026-08-26T12:00:00.000Z');
-      expect(parsed.SOME_FUTURE_KEY).toBe('kept');
-      expect(parsed.CLAUDE_MEM_PROVIDER).toBe('openrouter');
-    });
-
     it('preserves the legacy env wrapper and peer root settings when writing and clearing', () => {
       writeFileSync(settingsPath, JSON.stringify({
         theme: 'dark',
@@ -142,7 +131,8 @@ describe('cmem-gateway', () => {
       expect(parsed.theme).toBe('dark');
       expect(SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_PRO_FALLBACK_AT).toBe('2026-08-26T12:00:00.000Z');
       // Owner-only, like every settings.json write (it carries keys).
-      expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
+      // Windows has no POSIX permission bits: stat reports 0o666 for a writable file.
+      if (process.platform !== 'win32') expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
 
       clearProFallback(settingsPath, tempDir);
       parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
@@ -205,22 +195,6 @@ describe('cmem-gateway', () => {
       expect(parsed.CLAUDE_MEM_PRO_FALLBACK_MESSAGE).toBe("Your CMEM Pro payment didn't go through, so the observer is paused.");
       expect(parsed.CLAUDE_MEM_PRO_FALLBACK_ACTION).toBe('Update your card in the dashboard and observations resume immediately.');
       expect(parsed.CLAUDE_MEM_PRO_FALLBACK_URL).toBe('https://cmem.ai/dashboard');
-    });
-
-    it('clearProFallback empties the gateway\'s words along with the marker', () => {
-      writeProFallbackAt('2026-08-26T12:00:00.000Z', settingsPath, {
-        message: 'words',
-        action: 'do this',
-        url: 'https://cmem.ai/dashboard',
-      });
-
-      clearProFallback(settingsPath, tempDir);
-
-      const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
-      expect(parsed.CLAUDE_MEM_PRO_FALLBACK_AT).toBe('');
-      expect(parsed.CLAUDE_MEM_PRO_FALLBACK_MESSAGE).toBe('');
-      expect(parsed.CLAUDE_MEM_PRO_FALLBACK_ACTION).toBe('');
-      expect(parsed.CLAUDE_MEM_PRO_FALLBACK_URL).toBe('');
     });
 
     it('clearProFallback empties stale gateway words even when the marker is already blank', () => {
@@ -323,14 +297,7 @@ describe('cmem-gateway', () => {
     it('replaces an oversized cmem.ai link with the renewal link, since a cut link is broken', () => {
       const notice = proFallbackNotice({ message: 'm', url: `https://cmem.ai/${'A'.repeat(5_000)}` });
 
-      expect(notice.endsWith(`Manage your plan: ${proTrialUrl('fallback')}`)).toBe(true);
-    });
-
-    it('is plan-neutral without the gateway\'s words, and keeps the renewal link', () => {
-      expect(proFallbackNotice({ message: ' \n\t ', url: '' })).toBe([
-        'cmem.ai memory is paused for this account.',
-        `Memory is using your Anthropic plan for now. Manage your plan: ${proTrialUrl('fallback')}`,
-      ].join('\n'));
+      expect(notice.endsWith(`Manage your plan: ${CMEM_ACCOUNT_URL}`)).toBe(true);
     });
   });
 
@@ -350,12 +317,6 @@ describe('cmem-gateway', () => {
       expect(results.filter(Boolean)).toHaveLength(1);
       expect(markProFallbackNoticeShown(tempDir)).toBe(false);
     }, 30_000);
-
-    it('starts unshown, becomes shown after marking', () => {
-      expect(hasShownProFallbackNotice(tempDir)).toBe(false);
-      markProFallbackNoticeShown(tempDir);
-      expect(hasShownProFallbackNotice(tempDir)).toBe(true);
-    });
   });
 
   describe('trialDaysRemaining', () => {

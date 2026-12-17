@@ -27,10 +27,13 @@ async function fixture(path: string, exportName: string) {
     useEffect() {},
     useMemo: (compute: () => unknown) => compute(),
     useCallback: (callback: unknown) => callback,
-    useI18n: () => ({ t: (s: string) => locale === 'en' ? s : catalog[s] ?? s, locale }),
+    useI18n: () => ({ t: runtimeT, locale }),
+    // The viewer's shared formatters (utils/formatters.ts) import t and getLocale from the same module.
+    t: (s: string) => runtimeT(s),
     getLocale: () => locale,
     interpolate,
   };
+  function runtimeT(s: string) { return locale === 'en' ? s : catalog[s] ?? s; }
   const compiled = await build({
     entryPoints: [fileURLToPath(new URL(path, import.meta.url))],
     tsconfig: fileURLToPath(new URL('../src/ui/my-work/tsconfig.app.json', import.meta.url)),
@@ -41,7 +44,7 @@ async function fixture(path: string, exportName: string) {
       build.onResolve({ filter: /\/i18n$/ }, () => ({ path: 'i18n', namespace: 'fixture' }));
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: path === 'react'
         ? `export * from '__react'; export {default} from '__react'; export const {useState,useRef,useEffect,useMemo,useCallback}=require('__runtime');`
-        : `export const {useI18n,getLocale,interpolate}=require('__runtime');` }));
+        : `export const {useI18n,getLocale,interpolate,t}=require('__runtime');` }));
     } }],
   });
   const module = { exports: {} as any };
@@ -67,6 +70,9 @@ function find(tree: any, predicate: (element: any) => boolean): any {
   }
 }
 const byClass = (tree: any, name: string) => find(tree, e => e.props?.className === name);
+/** The logs page's "Log actions" draws its items from a function (MenuButton's children); this calls it to reach them. */
+const logAction = (tree: any, predicate: (element: any) => boolean) =>
+  find(find(tree, e => typeof e.props?.children === 'function').props.children(() => {}), predicate);
 
 test('workspace search and save statuses rerender in the selected language; raw errors stay verbatim', async () => {
   const ui = await fixture('../src/ui/my-work/src/setup/screens/workspace-screen.tsx', 'WorkspaceScreen');
@@ -97,29 +103,39 @@ test('workspace search and save statuses rerender in the selected language; raw 
   search();
   await new Promise(resolve => setImmediate(resolve));
   ui.language('zh-CN');
-  assert.equal(byClass(ui.render(props), 'workspace-status').props.children, 'Note saved.');
+  // A failure says what failed in the selected language; the raw error stays verbatim under Details (plan G17).
+  const failure = find(ui.render(props), e => e.type?.name === 'SetupError');
+  assert.equal(failure.props.title, setupZh['Couldn’t search your memory.']);
+  assert.equal(failure.props.failure.detail, 'Note saved.');
 });
 
 test('logs fetch and clear errors translate at render time without refetching', async () => {
-  const ui = await fixture('../src/ui/viewer/components/LogsModal.tsx', 'LogsDrawer');
+  const ui = await fixture('../src/ui/viewer/components/LogsPage.tsx', 'LogsPage');
   const originalFetch = globalThis.fetch;
   const originalConfirm = globalThis.confirm;
   let requests = 0;
-  globalThis.fetch = (async () => { requests++; return { ok: false, statusText: '$& {reason}' }; }) as any;
-  globalThis.confirm = () => true;
-  const props = { isOpen: true, onClose() {} };
-  const errorText = () => byClass(ui.render(props), 'console-error').props.children.join('');
+  // One read that works, then refusals. A file read once keeps "Clear logs…" offered after a later read is refused (a
+  // file never read is not offered for clearing).
+  const answers: unknown[] = [{ ok: true, json: async () => ({ logs: '', path: '/x/claude-mem.log', totalLines: 0 }) }];
+  globalThis.fetch = (async () => { requests++; return answers.shift() ?? { ok: false, statusText: '$& {reason}' }; }) as any;
+  // The page asks in place before clearing (16.0); the browser's confirm box must never be called.
+  globalThis.confirm = () => { throw new Error('the logs page must not use the browser confirm box'); };
+  const props = {};
+  const errorText = () => byClass(ui.render(props), 'mem-logs-error').props.children.join('');
   try {
-    await find(ui.render(props), e => e.props?.title === 'Refresh logs').props.onClick();
+    await logAction(ui.render(props), e => e.props?.children === 'Refresh').props.onSelect();
+    await logAction(ui.render(props), e => e.props?.children === 'Refresh').props.onSelect();
     assert.match(errorText(), /Failed to fetch logs: \$& \{reason\}/);
     ui.language('zh-CN');
     assert.match(errorText(), /获取日志失败：\$& \{reason\}/);
-    assert.equal(requests, 1);
-    await find(ui.render(props), e => e.props?.title === viewerZh['Clear logs']).props.onClick();
+    assert.equal(requests, 2);
+    // "Clear logs…" (in Log actions) opens the in-page question; its red button sends the clear.
+    logAction(ui.render(props), e => String(e.props?.className ?? '').split(' ').includes('mem-logs-clear')).props.onClick();
+    await find(ui.render(props), e => typeof e.props?.onConfirm === 'function').props.onConfirm();
     assert.match(errorText(), /清除日志失败：\$& \{reason\}/);
     ui.language('en');
     assert.match(errorText(), /Failed to clear logs: \$& \{reason\}/);
-    assert.equal(requests, 2);
+    assert.equal(requests, 3);
   } finally { globalThis.fetch = originalFetch; globalThis.confirm = originalConfirm; }
 });
 
@@ -153,12 +169,12 @@ test('workspace pending, plural and empty results translate without repeating th
 });
 
 test('a stale log failure cannot overwrite a newer response after switching languages', async () => {
-  const ui = await fixture('../src/ui/viewer/components/LogsModal.tsx', 'LogsDrawer');
+  const ui = await fixture('../src/ui/viewer/components/LogsPage.tsx', 'LogsPage');
   const originalFetch = globalThis.fetch;
   const pending: ((value: any) => void)[] = [];
   globalThis.fetch = (() => new Promise(resolve => pending.push(resolve))) as any;
-  const props = { isOpen: true, onClose() {} };
-  const refresh = () => find(ui.render(props), e => e.props?.title === (uiLocale === 'en' ? 'Refresh logs' : viewerZh['Refresh logs'])).props.onClick();
+  const props = {};
+  const refresh = () => logAction(ui.render(props), e => e.props?.children === (uiLocale === 'en' ? 'Refresh' : viewerZh['Refresh'])).props.onSelect();
   let uiLocale = 'en';
   try {
     const older = refresh();
@@ -170,10 +186,33 @@ test('a stale log failure cannot overwrite a newer response after switching lang
     pending[0]({ ok: false, statusText: 'OLD' });
     await older;
     assert.equal(pending.length, 2);
-    assert.match(byClass(ui.render(props), 'console-error').props.children.join(''), /获取日志失败：NEW \{reason\} \$&/);
+    assert.match(byClass(ui.render(props), 'mem-logs-error').props.children.join(''), /获取日志失败：NEW \{reason\} \$&/);
     ui.language('en');
-    assert.match(byClass(ui.render(props), 'console-error').props.children.join(''), /Failed to fetch logs: NEW \{reason\} \$&/);
+    assert.match(byClass(ui.render(props), 'mem-logs-error').props.children.join(''), /Failed to fetch logs: NEW \{reason\} \$&/);
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test('setup Copy URL words a copy as a copy (Copying…, Copied, Not copied), never as a save, in the reader’s language', async () => {
+  const ui = await fixture('../src/ui/my-work/src/setup/screens/finish-setup-screen.tsx', 'FinishSetupScreen');
+  const props = { branch: 'go', tools: [{ id: 'tool', name: 'Other', mark: 'terminal', kind: 'mcp', guide: { href: '#', label: 'Guide' } }], selected: ['tool'], history: null, importStatus: 'none', importResult: null };
+  const connection = find(ui.render(props), e => e.type?.name === 'Connection');
+  const copyUrl = find(ui.render(connection.props, connection.type), e => e.type?.name === 'CopyUrl');
+  // CopyUrl words the shared CopyText (screens/shared.tsx), which draws the button.
+  const copyText = find(ui.render(copyUrl.props, copyUrl.type), e => e.type?.name === 'CopyText');
+  // The SaveButton's words for its three states other than rest: the screen gives its own, so its defaults
+  // ("Saving…", "Saved", "Not saved") never show or speak there.
+  const words = () => {
+    const button = find(ui.render(copyText.props, copyText.type), e => typeof e.props?.onClick === 'function').props;
+    return [button.savingLabel, button.savedLabel, button.notSavedLabel];
+  };
+  try {
+    assert.deepEqual(words(), ['Copying…', 'Copied', 'Not copied']);
+    ui.language('zh-CN');
+    assert.deepEqual(words(), [setupZh['Copying…'], setupZh['Copied'], setupZh['Not copied']]);
+    for (const word of words()) assert.ok(word && !/Copying|Copied|copied/.test(word), `${word} is Chinese`);
+  } finally {
+    ui.language('en');
+  }
 });
 
 for (const copied of [true, false]) {
@@ -185,7 +224,11 @@ for (const copied of [true, false]) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { async writeText() { if (!copied) throw Error('denied'); } } } });
     try {
-      const render = () => ui.render(copyUrl.props, copyUrl.type);
+      // CopyUrl words the shared CopyText in the current language, and CopyText draws the button and status line.
+      const render = () => {
+        const copyText = find(ui.render(copyUrl.props, copyUrl.type), e => e.type?.name === 'CopyText');
+        return ui.render(copyText.props, copyText.type);
+      };
       assert.equal(await find(render(), e => typeof e.props?.onClick === 'function').props.onClick(), copied);
       const key = copied ? 'URL copied.' : 'Select and copy the URL above.';
       assert.equal(byClass(render(), 'connection-status').props.children, key);

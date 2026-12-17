@@ -1,5 +1,9 @@
 
-FROM node:20
+# Debian trixie (glibc 2.41): the grammar postinstalls in `npm install` below
+# run tree-sitter-cli 0.26's prebuilt binary, and the tree-sitter 0.26 runtime
+# loads in the server; both need glibc >= 2.39. Plain node:20 is bookworm
+# (glibc 2.36), where the build stops at @derekstride/tree-sitter-sql (#6379).
+FROM node:20-trixie
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -18,15 +22,15 @@ RUN apt-get update \
 
 ARG BUN_VERSION=1.3.12
 ENV BUN_INSTALL="/usr/local/bun"
-RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}" \
+# Pin the installer script itself by SHA-256 (re-pin when bun.sh ships a new
+# one): the release is already pinned by BUN_VERSION, but piping an
+# unchecksummed script into bash would execute whatever the CDN serves today.
+RUN curl -fsSL https://bun.sh/install -o /tmp/bun-install.sh \
+ && echo "04882bf41679d49d9af108657a1e5515bf04fdf2940d12c0d0b1e5d79dc53be8  /tmp/bun-install.sh" | sha256sum -c - \
+ && bash /tmp/bun-install.sh "bun-v${BUN_VERSION}" \
+ && rm -f /tmp/bun-install.sh \
  && chmod -R a+rX /usr/local/bun
 ENV PATH="/usr/local/bun/bin:${PATH}"
-
-ARG UV_VERSION=0.11.7
-ENV UV_INSTALL_DIR="/usr/local/bin"
-RUN set -eux \
- && curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh \
- && { chmod a+rX /usr/local/bin/uv /usr/local/bin/uvx 2>/dev/null || true; }
 
 RUN mkdir -p /usr/local/share/npm-global \
  && chown -R node:node /usr/local/share/npm-global

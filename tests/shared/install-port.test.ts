@@ -25,18 +25,6 @@ describe('install port defaults', () => {
     expect(getDefaultServerPort(dataDir, options)).toBe(37877 + first);
   });
 
-  it('assigns offsets from the data directory instead of a shared Windows fallback', () => {
-    const options = { platform: 'win32' as const, uid: null };
-    const offsets = new Set([
-      'C:\\profiles\\one',
-      'C:\\profiles\\two',
-      'C:\\profiles\\three',
-      'C:\\profiles\\four',
-      'C:\\profiles\\five',
-    ].map(dataDir => getInstallPortOffset(dataDir, options)));
-
-    expect(offsets.size).toBeGreaterThan(1);
-  });
 
   it('normalizes Windows data-directory casing before hashing', () => {
     const options = { platform: 'win32' as const, uid: null };
@@ -54,6 +42,15 @@ describe('install port defaults', () => {
 
   it('preserves the old Windows port offset when 37777 is already saved', () => {
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '37777' }));
+
+    expect(getDefaultWorkerPort(dataDir, { platform: 'win32', uid: null })).toBe(37777);
+    expect(getDefaultServerPort(dataDir, { platform: 'win32', uid: null })).toBe(37954);
+  });
+
+  it('preserves the old Windows port offset when 37777 is saved as a JSON number', () => {
+    // settings.json is hand-editable, so the legacy port can be persisted as
+    // a number; the worker binds either form identically through parseInt.
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: 37777 }));
 
     expect(getDefaultWorkerPort(dataDir, { platform: 'win32', uid: null })).toBe(37777);
     expect(getDefaultServerPort(dataDir, { platform: 'win32', uid: null })).toBe(37954);

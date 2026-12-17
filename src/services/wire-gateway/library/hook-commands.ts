@@ -100,8 +100,3 @@ function tomlString(value: string): string {
   if (!value.includes("'")) return `'${value}'`;
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
-
-/** Whether a hook command is one claude-mem's unified CLI wrote for `platform` (`worker-service … hook <platform> …`). */
-export function isWorkerHookCommandFor(command: unknown, platformMarker: string): boolean {
-  return typeof command === 'string' && command.includes('worker-service') && command.includes(platformMarker);
-}

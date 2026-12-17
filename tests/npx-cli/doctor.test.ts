@@ -1,20 +1,31 @@
-import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import * as fileSystem from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, win32 as windowsPath } from 'path';
 
 import {
   autoUpdateCheck,
+  bunRuntimeCheck,
+  databaseFileCheck,
+  DATABASE_WAL_STEADY_STATE_BYTES,
   hookLauncherCheck,
+  legacyAliasCheck,
   observerProviderCheck,
-  probeChromaDiagnostics,
+  packagesCheck,
   probeWorkerDependencies,
+  resolveDoctorOpenAICompatKeys,
+  resolveDoctorOpenRouterCheckState,
   treeSitterCliCheck,
   workerDependencyChecks,
+  workerDoctorHealthChecks,
   type AutoUpdateDoctorSources,
 } from '../../src/npx-cli/commands/doctor.js';
+import * as launcher from '../../src/launcher/install-launcher.js';
 import { LAUNCHER_PROTOCOL } from '../../src/launcher/launcher-protocol.js';
+import { DEPENDENCY_STATUS_LABELS } from '../../src/shared/dependency-health.js';
 import {
+  AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
   describeAutoUpdateDecision,
   readAutoUpdateSwitches,
   type AutoUpdateDecision,
@@ -24,6 +35,14 @@ import {
   type ClaudeMemMarketplaceDeclaration,
 } from '../../src/services/auto-update/auto-update-check.js';
 import type { ClaudeMemInstallShape } from '../../src/services/auto-update/auto-update-install-shape.js';
+import * as workerUtils from '../../src/shared/worker-utils.js';
+import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import * as hostDiagnosis from '../../src/shared/openai-compat-host-diagnosis.js';
+import {
+  HOST_MODEL_STATUS_WORDS,
+  type HostModelDiagnostic,
+  type HostModelStatus,
+} from '../../src/shared/openai-compat-host-diagnosis.js';
 import {
   AUTO_UPDATE_FORWARD_FIX_COMMAND,
   defaultAutoUpdateState,
@@ -32,22 +51,13 @@ import {
   type AutoUpdateState,
 } from '../../src/services/auto-update/auto-update-state.js';
 
-// `npx claude-mem doctor` reads the worker's /api/admin/doctor `health.chroma`
 // block (#3362). These rows are optional: a missing, malformed or unreachable
 // payload must never produce a row or change the worker's own status.
 
 const WORKER_URL = 'http://127.0.0.1:37777';
-const OVERRIDES = ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'];
 
 let fetchSpy: ReturnType<typeof spyOn> | null = null;
 let requestedUrls: string[] = [];
-
-function workerReportingChroma(chroma: unknown, status = 200): void {
-  fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
-    requestedUrls.push(String(input));
-    return new Response(JSON.stringify({ health: { chroma } }), { status });
-  });
-}
 
 function workerReportingDependencies(dependencies: unknown, status = 200): void {
   fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
@@ -55,113 +65,6 @@ function workerReportingDependencies(dependencies: unknown, status = 200): void 
     return new Response(JSON.stringify({ health: { dependencies } }), { status });
   });
 }
-
-function chromaState(overrides: Record<string, unknown> = {}) {
-  return {
-    count: 1,
-    lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-    chromaMcpVersion: '0.2.6',
-    dependencyOverrides: OVERRIDES,
-    prewarm: { consecutiveFailures: 0, state: 'ok' },
-    ...overrides,
-  };
-}
-
-describe('npx doctor Chroma diagnostics', () => {
-  beforeEach(() => {
-    requestedUrls = [];
-    fetchSpy = spyOn(globalThis, 'fetch');
-  });
-
-  afterEach(() => {
-    fetchSpy?.mockRestore();
-    fetchSpy = null;
-  });
-
-  it('reports the last exit by signal with versions and overrides', async () => {
-    workerReportingChroma(chromaState());
-
-    const [row, ...rest] = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(requestedUrls).toEqual([`${WORKER_URL}/api/admin/doctor`]);
-    expect(rest).toEqual([]);
-    expect(row).toMatchObject({ name: 'Chroma child exits', status: 'warn', required: false });
-    expect(row.detail).toContain('1 unexpected exit(s) since the worker started, last by signal SIGSEGV');
-    expect(row.detail).toContain('2026-07-23T12:00:00.000Z');
-    expect(row.detail).toContain('chroma-mcp 0.2.6');
-    expect(row.detail).toContain('onnxruntime>=1.20, protobuf<7, chromadb==1.5.9');
-  });
-
-  it('reports a crash inside chroma-mcp as uvx\'s exit code', async () => {
-    // uvx is the direct child: a SIGSEGV in the Python engine arrives as uvx's
-    // exit code, with no signal on uvx itself.
-    workerReportingChroma(chromaState({
-      count: 3,
-      lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: 139, signal: null },
-    }));
-
-    const [row] = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(row.detail).toContain('3 unexpected exit(s) since the worker started, last by exit code 139');
-  });
-
-  it('warns when the prewarm breaker has paused or stopped spawning uvx', async () => {
-    workerReportingChroma(chromaState({ count: 0, lastExit: null, prewarm: { consecutiveFailures: 20, state: 'stopped' } }));
-    const stopped = await probeChromaDiagnostics(WORKER_URL);
-    expect(stopped).toHaveLength(1);
-    expect(stopped[0]).toMatchObject({ name: 'Chroma prewarm', status: 'warn', required: false });
-    expect(stopped[0].detail).toContain('stopped after 20 consecutive uvx failures');
-
-    workerReportingChroma(chromaState({ count: 0, lastExit: null, prewarm: { consecutiveFailures: 6, state: 'paused' } }));
-    const paused = await probeChromaDiagnostics(WORKER_URL);
-    expect(paused[0].detail).toContain('paused after 6 consecutive uvx failures');
-  });
-
-  it('warns when a corrupt collection was dropped and is being rebuilt (#3202)', async () => {
-    workerReportingChroma(chromaState({
-      count: 0,
-      lastExit: null,
-      collectionDrop: {
-        collection: 'cm__claude-mem',
-        droppedAt: '2026-09-30T10:00:00.000Z',
-        documentCount: 48213,
-        error: 'Failed to apply logs to the hnsw segment writer',
-      },
-    }));
-
-    const rows = await probeChromaDiagnostics(WORKER_URL);
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ name: 'Chroma collection', status: 'warn', required: false });
-    expect(rows[0].detail).toContain('cm__claude-mem had a corrupt HNSW segment and was dropped at 2026-09-30T10:00:00.000Z (48213 documents)');
-    expect(rows[0].detail).toContain('rebuilt from SQLite');
-  });
-
-  it('shows no rows for a healthy child, including from an older worker without prewarm state', async () => {
-    workerReportingChroma({ ...chromaState({ count: 0, lastExit: null }), prewarm: undefined });
-
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-
-  it('shows no rows when the worker is unreachable or the endpoint fails', async () => {
-    fetchSpy?.mockImplementation(async () => { throw new Error('connection refused'); });
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(chromaState(), 500);
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-
-  it('ignores a missing or malformed admin Chroma payload', async () => {
-    workerReportingChroma({ count: 'not-a-number' });
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(chromaState({ prewarm: { consecutiveFailures: 3, state: 'exploded' } }));
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-
-    workerReportingChroma(undefined);
-    expect(await probeChromaDiagnostics(WORKER_URL)).toEqual([]);
-  });
-});
 
 describe.skipIf(process.platform === 'win32')('npx doctor tree-sitter CLI row', () => {
   let root: string;
@@ -225,6 +128,72 @@ describe.skipIf(process.platform === 'win32')('npx doctor tree-sitter CLI row', 
   });
 });
 
+describe('npx doctor Bun runtime', () => {
+  it('warns about rebuilding with an older Bun on macOS', () => {
+    const result = bunRuntimeCheck('1.4.0', 'darwin');
+    expect(result).toMatchObject({ status: 'warn', required: true });
+    expect(result.detail).toContain('1.4.1');
+    expect(result.detail).toContain('bun upgrade');
+  });
+
+  it('accepts a supported Bun on macOS and leaves the Linux minimum alone', () => {
+    expect(bunRuntimeCheck('v1.4.1', 'darwin')).toMatchObject({ status: 'ok', detail: 'v1.4.1' });
+    expect(bunRuntimeCheck('1.4.0', 'linux').status).toBe('ok');
+    expect(bunRuntimeCheck(null, 'darwin').status).toBe('fail');
+  });
+
+  it('warns on Windows when the Bun is older than the one measured steady (#7121)', () => {
+    const result = bunRuntimeCheck('1.3.14', 'win32');
+    expect(result).toMatchObject({ status: 'warn', required: true });
+    expect(result.detail).toContain('can keep growing on Bun older than 1.4.5');
+    expect(result.detail).toContain('bun upgrade');
+    expect(result.detail).toContain('npx claude-mem restart');
+  });
+
+  it('accepts Bun 1.4.5 on Windows and keeps the memory warning off other platforms', () => {
+    expect(bunRuntimeCheck('v1.4.5', 'win32')).toMatchObject({ status: 'ok', detail: 'v1.4.5' });
+    expect(bunRuntimeCheck('1.3.14', 'linux').status).toBe('ok');
+    expect(bunRuntimeCheck(null, 'win32').status).toBe('fail');
+  });
+});
+
+describe('npx doctor legacy shell alias', () => {
+  it('is ok when no shell rc carries the alias', () => {
+    expect(legacyAliasCheck([])).toMatchObject({ name: 'Legacy shell alias', status: 'ok', required: false });
+  });
+
+  it('warns, names the files, and points at the command that strips the alias', () => {
+    const result = legacyAliasCheck([
+      { filePath: '/home/u/.bashrc', spansMultipleLines: false },
+      { filePath: '/home/u/.zshrc', spansMultipleLines: false },
+    ]);
+    expect(result.status).toBe('warn');
+    expect(result.required).toBe(false);
+    expect(result.detail).toContain('/home/u/.bashrc');
+    expect(result.detail).toContain('/home/u/.zshrc');
+    expect(result.detail).toContain('npx claude-mem install');
+  });
+
+  // install leaves a multiline definition alone (deleting its first line would
+  // break the shell rc), so pointing at install would never fix it.
+  it('tells the user to remove a multiline alias by hand, not to run install', () => {
+    const result = legacyAliasCheck([{ filePath: '/home/u/.bashrc', spansMultipleLines: true }]);
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('/home/u/.bashrc');
+    expect(result.detail).toContain('by hand');
+    expect(result.detail).not.toContain('npx claude-mem install');
+  });
+
+  it('gives each file its own fix when only one alias spans multiple lines', () => {
+    const result = legacyAliasCheck([
+      { filePath: '/home/u/.bashrc', spansMultipleLines: true },
+      { filePath: '/home/u/.zshrc', spansMultipleLines: false },
+    ]);
+    expect(result.detail).toContain('run `npx claude-mem install` to remove it from /home/u/.zshrc');
+    expect(result.detail).toContain('remove it by hand from /home/u/.bashrc');
+  });
+});
+
 // `npx claude-mem doctor` runs with npx's own `node_modules/.bin` first on PATH, so the first `claude-mem` there is
 // this CLI, not the hook launcher. Hooks run outside npx and find the launcher, so doctor must look past itself.
 describe.skipIf(process.platform === 'win32')('npx doctor hook launcher', () => {
@@ -238,8 +207,8 @@ describe.skipIf(process.platform === 'win32')('npx doctor hook launcher', () => 
     chmodSync(path, 0o755);
   }
 
-  function host(pathValue: string) {
-    return { homeDirectory: root, platform: process.platform, environmentVariables: { PATH: pathValue } };
+  function host(pathValue: string, platform: NodeJS.Platform = 'linux') {
+    return { homeDirectory: root, platform, environmentVariables: { PATH: pathValue } };
   }
 
   beforeEach(() => {
@@ -265,6 +234,81 @@ describe.skipIf(process.platform === 'win32')('npx doctor hook launcher', () => 
     const result = hookLauncherCheck(host(`${npxBin}:${launcherDir}:/usr/bin:/bin`), runningCli);
     expect(result.status).toBe('ok');
     expect(result.detail).toContain(join(launcherDir, 'claude-mem'));
+  });
+
+  // A launcher that answers runs on this macOS; only macOS 27 kills it, so doctor warns instead of failing (#5247).
+  it('warns on macOS when a launcher answers --version but fails signature verification', () => {
+    const launcher = join(launcherDir, 'claude-mem');
+    const verify = (binaryPath: string) => {
+      expect(binaryPath).toBe(launcher);
+      return { status: 1, stderr: 'invalid signature\n' };
+    };
+
+    const result = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, verify, '1.4.1');
+
+    expect(result).toMatchObject({ status: 'warn', required: true });
+    expect(result.detail).toContain('codesign --verify --strict');
+    expect(result.detail).toContain('invalid signature');
+    expect(result.detail).toContain('macOS 27 will kill it');
+    // The installer keeps a launcher that answers the current protocol, so it has to be moved first.
+    expect(result.detail).toContain('move it aside, then run `npx claude-mem install`');
+    expect(result.detail).not.toContain('bun upgrade');
+  });
+
+  // Bun below 1.4.1 builds the same rejected signature, so moving the launcher aside first would only rebuild it broken.
+  it('names bun upgrade before the rebuild when an old Bun built a launcher that fails verification', () => {
+    const result = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, () => ({ status: 1, stderr: 'invalid signature' }), 'v1.4.0');
+
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('run `bun upgrade` first (Bun 1.4.0 builds a launcher macOS 27 rejects; 1.4.1 or newer does not), then move it aside');
+  });
+
+  it('rebuilds an older-protocol launcher that fails verification without moving it aside', () => {
+    executable(join(launcherDir, 'claude-mem'), String(LAUNCHER_PROTOCOL - 1));
+    const result = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, () => ({ status: 1, stderr: 'invalid signature' }), '1.4.1');
+
+    expect(result.status).toBe('warn');
+    expect(result.detail).toContain('run `npx claude-mem install`');
+    expect(result.detail).not.toContain('move it aside');
+  });
+
+  // `npx claude-mem install` rebuilds a killed launcher in place (#5253), so the hint never asks to move it.
+  it('fails a macOS launcher killed before --version can answer and says the install rebuilds it', () => {
+    const launcher = join(launcherDir, 'claude-mem');
+    writeFileSync(launcher, '#!/bin/sh\nkill -KILL $$\n# usage: claude-mem hook <platform> <event>\n# continuing without memory\n');
+    const verify = () => ({ status: 1, stderr: 'code object is not signed at all' });
+
+    const result = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, verify, '1.4.1');
+    expect(result).toMatchObject({ status: 'fail', required: true });
+    expect(result.detail).toContain('killed by SIGKILL');
+    expect(result.detail).toContain('code object is not signed at all');
+    expect(result.detail).toContain('run `npx claude-mem install`, which rebuilds it');
+    expect(result.detail).not.toContain('move it aside');
+    expect(result.detail).not.toContain('bun upgrade');
+
+    const withOldBun = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, verify, '1.3.12');
+    expect(withOldBun.status).toBe('fail');
+    expect(withOldBun.detail).toContain('run `bun upgrade` first (Bun 1.3.12');
+    expect(withOldBun.detail).toContain('then run `npx claude-mem install`, which rebuilds it');
+  });
+
+  // codesign missing or timed out proves nothing about the launcher, so it cannot fail a required check.
+  it('warns, not fails, when codesign could not run on a working launcher', () => {
+    const result = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, () => ({ status: null, stderr: 'spawnSync codesign ENOENT' }), '1.4.1');
+
+    expect(result).toMatchObject({ status: 'warn', required: true });
+    expect(result.detail).toContain(`protocol ${LAUNCHER_PROTOCOL}`);
+    expect(result.detail).toContain('could not check its code signature (spawnSync codesign ENOENT)');
+  });
+
+  it('keeps the protocol result for a signed launcher', () => {
+    const result = hookLauncherCheck(host(launcherDir, 'darwin'), runningCli, () => ({
+      status: 0,
+      stderr: '',
+    }));
+
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain(`protocol ${LAUNCHER_PROTOCOL}`);
   });
 
   it('still fails when another claude-mem that is not the launcher comes first', () => {
@@ -294,6 +338,61 @@ describe.skipIf(process.platform === 'win32')('npx doctor hook launcher', () => 
     const result = hookLauncherCheck(host(`${npxBin}:/usr/bin:/bin`), runningCli);
     expect(result.status).toBe('fail');
     expect(result.detail).toContain('not on PATH');
+  });
+});
+
+describe('npx doctor Windows hook launcher', () => {
+  const homeDirectory = String.raw`C:\Users\Fixture User`;
+  const npmModules = windowsPath.join(homeDirectory, '.npm', '_npx', 'abc123', 'node_modules');
+  const npxBin = windowsPath.join(npmModules, '.bin');
+  const npxShim = windowsPath.join(npxBin, 'claude-mem.cmd');
+  const runningCli = windowsPath.join(npmModules, 'claude-mem', 'dist', 'npx-cli', 'index.js');
+  const launcherDir = windowsPath.join(homeDirectory, '.local', 'bin');
+  const launcherPath = windowsPath.join(launcherDir, 'claude-mem.exe');
+
+  afterEach(() => mock.restore());
+
+  it.each([npxBin, `"${npxBin}"`])('finds the installed launcher after the npx entry %s', (pathEntry) => {
+    spyOn(fileSystem, 'realpathSync').mockImplementation((path) => {
+      if (path === runningCli) return runningCli;
+      throw new Error('fixture file not found');
+    });
+    spyOn(fileSystem, 'readFileSync').mockImplementation((path) => {
+      if (path === npxShim) return String.raw`"%_prog%" "%dp0%\..\claude-mem\dist\npx-cli\index.js" %*`;
+      throw new Error('fixture file not found');
+    });
+    spyOn(fileSystem, 'existsSync').mockImplementation((path) => path === npxShim || path === launcherPath);
+    const probe = spyOn(launcher, 'probeLauncherVersion').mockImplementation((path) => ({
+      protocol: path === launcherPath ? LAUNCHER_PROTOCOL : null,
+      failure: path === launcherPath ? null : 'not a hook launcher',
+      failedToStart: false,
+      signal: null,
+    }));
+
+    const result = hookLauncherCheck({
+      homeDirectory,
+      platform: 'win32',
+      environmentVariables: { PATH: `${pathEntry};${launcherDir}` },
+    }, runningCli);
+
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain(launcherPath);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(launcherPath);
+  });
+
+  it('passes when the hooks use the Node launcher instead of a blocked exe', () => {
+    const probe = spyOn(launcher, 'probeLauncherVersion');
+    const result = hookLauncherCheck(
+      { homeDirectory, platform: 'win32', environmentVariables: { PATH: 'C:\\Windows' } },
+      runningCli,
+      undefined,
+      null,
+      () => 'node',
+    );
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain('Node launcher');
+    expect(probe).not.toHaveBeenCalled();
   });
 });
 
@@ -496,6 +595,16 @@ describe('npx doctor Auto-update row', () => {
       ]);
     });
 
+    it('renders the Node.js runtime refusal like any other stage', () => {
+      const row = autoUpdateCheck(sources({
+        state: {
+          ...afterApply,
+          lastAttemptOutcome: ended('failed', { failureStage: 'installer-node-unsupported' }),
+        },
+      }));
+      expect(lines(row.detail)).toContain(`Last update: ${INSTALLED} → ${TARGET}, failed at installer-node-unsupported, [-2 min]`);
+    });
+
     it('restored: did not complete, with its stage, and no warning (the previous version was put back)', () => {
       const row = autoUpdateCheck(sources({ state: { ...afterApply, lastAttemptOutcome: ended('restored', { failureStage: 'prove-install' }) } }));
       expect(row.status).toBe('ok');
@@ -603,11 +712,32 @@ describe('npx doctor Auto-update row', () => {
   });
 
   describe('warnings only when the person needs to act', () => {
-    it('failed: information with its stage, no warning and no fix line (the installed version still works)', () => {
-      const row = autoUpdateCheck(sources({ state: { ...checked, lastAttemptOutcome: outcome('failed', { failureStage: 'installer-exit' }) } }));
-      expect(row.status).toBe('ok');
-      expect(lines(row.detail)).toContain(`Last update: ${INSTALLED} → ${TARGET}, failed at installer-exit, [-20 min]`);
-      expect(row.detail).not.toContain('Fix:');
+
+    it('offers an optional manual retry for a promoted update whose supervisor never started', () => {
+      const command = `npx claude-mem@${TARGET} update`;
+      const state: Partial<AutoUpdateState> = {
+        ...checked,
+        lastSeenPromotedVersion: TARGET,
+        lastDecision: recorded({ decision: 'apply', targetVersion: TARGET, previousVersion: INSTALLED, applyReason: 'quiet' }),
+        lastAttemptOutcome: outcome('failed', { failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE, fixCommand: command, fixCommandWhen: 'now' }),
+      };
+      const row = autoUpdateCheck(sources({ state }));
+      expect(row).toMatchObject({ status: 'ok', required: false });
+      expect(lines(row.detail)).toContain(`To retry the update manually, run \`${command}\`.`);
+
+      const olderOutcome = outcome('failed', { failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE });
+      const olderRow = autoUpdateCheck(sources({ state: { ...state, lastAttemptOutcome: olderOutcome } }));
+      expect(lines(olderRow.detail)).toContain(`To retry the update manually, run \`${command}\`.`);
+
+      // The failed attempt stays in the history, but its command is no longer current.
+      const laterAttempt = { targetVersion: TARGET, previousVersion: INSTALLED, startedAt: NOW - MINUTE_MS, supervisorPid: null };
+      for (const options of [
+        { state, installedVersion: TARGET },
+        { state: { ...state, lastSeenPromotedVersion: '15.14.0' } },
+        { state: { ...state, inFlightAttempt: laterAttempt } },
+      ]) {
+        expect(autoUpdateCheck(sources(options)).detail).not.toContain(command);
+      }
     });
 
     it('restore_failed not resolved: a warning, and the fix the outcome recorded, never one rebuilt from the previous version', () => {
@@ -632,20 +762,6 @@ describe('npx doctor Auto-update row', () => {
       ]);
     });
 
-    it('restore_failed blocked by the schema: the whole instruction, the command and when to run it', () => {
-      const row = autoUpdateCheck(sources({
-        state: { ...checked, lastAttemptOutcome: outcome('restore_failed', { failureStage: 'restore-blocked-by-schema', fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND, fixCommandWhen: 'once-a-release-newer-than-the-target-is-out' }) },
-      }));
-      expect(lines(row.detail).at(-1)).toBe(`Fix: once a claude-mem release newer than ${TARGET} is out, run \`npx claude-mem@latest update\`, then restart Claude Code.`);
-    });
-
-    it('restore_failed with the installer still running: the fix, for once that update has finished', () => {
-      const row = autoUpdateCheck(sources({
-        state: { ...checked, lastAttemptOutcome: outcome('restore_failed', { failureStage: 'installer-still-running', fixCommand: `npx claude-mem@${INSTALLED} update`, fixCommandWhen: 'once-the-running-update-has-finished' }) },
-      }));
-      expect(lines(row.detail).at(-1)).toBe(`Fix: once the update that is still running has finished, run \`npx claude-mem@${INSTALLED} update\`, then restart Claude Code.`);
-    });
-
     it('restore_failed resolved by a ready worker: no warning and no fix line, with the worker\'s version and when', () => {
       const row = autoUpdateCheck(sources({
         state: {
@@ -659,9 +775,6 @@ describe('npx doctor Auto-update row', () => {
       expect(row.detail).not.toContain('may not work');
     });
 
-    it('restored: no warning, the install works', () => {
-      expect(autoUpdateCheck(sources({ state: { ...checked, lastAttemptOutcome: outcome('restored') } })).status).toBe('ok');
-    });
 
     it('the last check failed while the updater is on: a warning with its message', () => {
       const row = autoUpdateCheck(sources({
@@ -769,7 +882,7 @@ describe('npx doctor Auto-update row', () => {
     it('a state file that cannot be read: said as information, and the facts it holds left out', () => {
       const row = autoUpdateCheck(sources({ readStateFile: () => { throw new Error('EACCES: permission denied'); } }));
       expect(row.status).toBe('ok');
-      expect(lines(row.detail)).toEqual([`On ${WORKED_OUT_HERE}`, `Cannot read ${STATE_PATH}: EACCES: permission denied`, `Installed: ${INSTALLED}`, 'Claude Code\'s background update: off (set in /fixture/.claude/plugins/known_marketplaces.json)']);
+      expect(lines(row.detail)).toEqual([`On ${WORKED_OUT_HERE}`, `Cannot read ${STATE_PATH}: EACCES: permission denied`, `Installed: ${INSTALLED}`, `Claude Code's background update: off (set in ${KNOWN_MARKETPLACES})`]);
     });
   });
 
@@ -800,270 +913,196 @@ describe('npx doctor Auto-update row', () => {
 });
 
 describe('npx doctor observerProviderCheck (#5359)', () => {
-  it('passes when configured for claude and Claude CLI is detected', () => {
-    const res = observerProviderCheck({
-      provider: 'claude',
-      claudeDetected: true,
-      detectedClaudeVersion: '2.1.316',
-      codexDetected: false,
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'ok',
-      required: false,
-    });
-    expect(res.detail).toContain('claude (Claude Code v2.1.316)');
+  type Input = Parameters<typeof observerProviderCheck>[0];
+  const cases: Array<{
+    name: string; input: Partial<Input> & Pick<Input, 'provider'>; status: 'ok' | 'warn';
+    fragments?: string[]; detail?: string;
+  }> = [
+    {
+      name: 'passes when configured for claude and Claude CLI is detected',
+      input: { provider: 'claude', claudeDetected: true, detectedClaudeVersion: '2.1.316' }, status: 'ok',
+      fragments: ['claude (Claude Code v2.1.316)'],
+    },
+    {
+      name: 'warns when configured for claude and Claude CLI is missing but Codex CLI is detected on PATH',
+      input: { provider: 'claude', codexDetected: true, codexOnPath: true }, status: 'warn',
+      fragments: ['Claude CLI not found on PATH or at CLAUDE_CODE_PATH',
+        'Codex CLI is available — set CLAUDE_MEM_PROVIDER to codex in ~/.claude-mem/settings.json'],
+    },
+    {
+      name: 'warns with CLAUDE_MEM_CODEX_PATH when Codex is detected at an off-PATH bundle location',
+      input: { provider: 'claude', codexDetected: true, codexOnPath: false, codexPath: '/Applications/Codex.app/Contents/Resources/codex' }, status: 'warn',
+      fragments: ['set CLAUDE_MEM_PROVIDER to codex and CLAUDE_MEM_CODEX_PATH to "/Applications/Codex.app/Contents/Resources/codex"'],
+    },
+    {
+      name: 'warns when configured for claude and neither Claude nor Codex is detected',
+      input: { provider: 'claude' }, status: 'warn',
+      fragments: ['Claude CLI not found on PATH or at CLAUDE_CODE_PATH'],
+    },
+    {
+      name: 'passes when configured for codex and Codex CLI is on PATH',
+      input: { provider: 'codex', codexDetected: true, codexOnPath: true }, status: 'ok',
+      fragments: ['codex (Codex CLI available)'],
+    },
+    {
+      name: 'warns when configured for codex without path override and codex is only in app bundle',
+      input: { provider: 'codex', codexDetected: true, codexOnPath: false, codexPath: '/Applications/Codex.app/Contents/Resources/codex' }, status: 'warn',
+      fragments: ['codex is not on PATH. Found at /Applications/Codex.app/Contents/Resources/codex',
+        'set CLAUDE_MEM_CODEX_PATH to "/Applications/Codex.app/Contents/Resources/codex"'],
+    },
+    {
+      name: 'handles explicit CLAUDE_MEM_CODEX_PATH configured: ok',
+      input: { provider: 'codex', codexDetected: true, codexPath: '/opt/custom/codex', configuredCodexPath: '/opt/custom/codex' }, status: 'ok',
+      detail: 'codex (/opt/custom/codex)',
+    },
+    {
+      name: 'handles explicit CLAUDE_MEM_CODEX_PATH configured: missing',
+      input: { provider: 'codex', configuredCodexPath: '/nonexistent/codex' }, status: 'warn',
+      fragments: ['CLAUDE_MEM_CODEX_PATH "/nonexistent/codex" is missing or not executable'],
+    },
+    {
+      name: 'handles explicit CLAUDE_MEM_CODEX_PATH configured: tilde',
+      input: { provider: 'codex', configuredCodexPath: '~/bin/codex' }, status: 'warn',
+      fragments: ['starts with ~, which the worker does not expand'],
+    },
+    {
+      name: 'warns when configured for codex and Codex CLI is missing completely',
+      input: { provider: 'codex' }, status: 'warn',
+      fragments: ['codex configured, but Codex CLI not found on PATH or at CLAUDE_MEM_CODEX_PATH'],
+    },
+    {
+      name: 'validates openrouter provider with and without API key: withKey',
+      input: { provider: 'openrouter', hasOpenRouterKey: true }, status: 'ok',
+      fragments: ['API key configured', 'endpoint: openrouter.ai'],
+    },
+    {
+      name: 'validates openrouter provider with cmem endpoint class',
+      input: { provider: 'openrouter', hasOpenRouterKey: true, openrouterEndpointClass: 'cmem' }, status: 'ok',
+      fragments: ['API key configured', 'endpoint: cmem.ai'],
+    },
+    {
+      name: 'validates openrouter provider with custom endpoint class',
+      input: { provider: 'openrouter', hasOpenRouterKey: true, openrouterEndpointClass: 'custom' }, status: 'ok',
+      fragments: ['API key configured', 'endpoint: custom'],
+    },
+    {
+      name: 'warns when openrouter key is withheld by cmem.ai key lock',
+      input: { provider: 'openrouter', hasOpenRouterKey: false, openrouterKeyWithheld: true, openrouterEndpointClass: 'custom' }, status: 'warn',
+      fragments: ['endpoint: custom', 'cmem.ai key lock', 'withheld'],
+    },
+    {
+      name: 'validates openrouter provider with and without API key: withoutKey',
+      input: { provider: 'openrouter', hasOpenRouterKey: false }, status: 'warn',
+      fragments: ['no API key configured', 'endpoint: openrouter.ai'],
+    },
+    {
+      name: 'validates gemini provider with and without API key: withKey',
+      input: { provider: 'gemini', hasGeminiKey: true }, status: 'ok',
+      fragments: ['API key configured'],
+    },
+    {
+      name: 'validates gemini provider with and without API key: withoutKey',
+      input: { provider: 'gemini', hasGeminiKey: false }, status: 'warn',
+      fragments: ['no API key configured'],
+    },
+    {
+      name: 'validates openai-compatible provider configurations (#5359): noEndpoint',
+      input: { provider: 'openai-compatible', openaiCompat: { hasEndpoint: false, hasModel: false, hasKey: false, requiresKey: false } }, status: 'warn',
+      fragments: ['no endpoint URL or preset is set'],
+    },
+    {
+      name: 'validates openai-compatible provider configurations (#5359): noModel',
+      input: { provider: 'openai-compatible',
+        openaiCompat: { hasEndpoint: true, hasModel: false, hasKey: false, requiresKey: false, endpointUrl: 'https://integrate.api.nvidia.com/v1' } }, status: 'warn',
+      fragments: ['no model is configured'],
+    },
+    {
+      name: 'validates openai-compatible provider configurations: a disabled default stays selected',
+      input: { provider: 'openai-compatible',
+        openaiCompat: { hasEndpoint: true, hasModel: false, hasKey: true, requiresKey: true, defaultDisabled: true, endpointUrl: 'https://custom.example.com/v1' } }, status: 'warn',
+      fragments: ['CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL=none', 'provider stays selected'],
+    },
+    {
+      name: 'none-with-usable-host-model-reports-the-served-id',
+      input: { provider: 'openai-compatible',
+        openaiCompat: { hasEndpoint: true, hasModel: false, hasKey: true, requiresKey: true, defaultDisabled: true, hostServedModel: 'endpoint-main', endpointUrl: 'https://custom.example.com/v1' } }, status: 'ok',
+      fragments: ['endpoint-main', 'host model'],
+    },
+    {
+      name: 'none-with-missing-key-names-the-key-remedy',
+      input: { provider: 'openai-compatible',
+        openaiCompat: { hasEndpoint: true, hasModel: false, hasKey: false, requiresKey: true, defaultDisabled: true, hostServedModel: 'endpoint-main', endpointUrl: 'https://custom.example.com/v1' } }, status: 'warn',
+      fragments: ['CLAUDE_MEM_OPENAI_COMPAT_API_KEY', 'OPENAI_COMPAT_API_KEY'],
+    },
+    {
+      name: 'validates openai-compatible provider configurations (#5359): missingKey',
+      input: { provider: 'openai-compatible',
+        openaiCompat:
+         { hasEndpoint: true,
+           hasModel: true,
+           hasKey: false,
+           requiresKey: true,
+           endpointUrl: 'https://integrate.api.nvidia.com/v1',
+           model: 'nvidia/nemotron-3.5' } }, status: 'warn',
+      fragments: ['required API key is missing'],
+    },
+    {
+      name: 'warns when openai-compatible cm_pro_ key is withheld by key lock',
+      input: { provider: 'openai-compatible',
+        openaiCompat:
+         { hasEndpoint: true,
+           hasModel: true,
+           hasKey: false,
+           keyWithheld: true,
+           requiresKey: true,
+           endpointUrl: 'https://api.openai.com/v1',
+           model: 'gpt-4o-mini' } }, status: 'warn',
+      fragments: ['cm_pro_', 'cannot be sent to a third-party openai-compatible endpoint'],
+    },
+    {
+      name: 'validates openai-compatible provider configurations (#5359): validRemote',
+      input: { provider: 'openai-compatible',
+        openaiCompat:
+         { hasEndpoint: true,
+           hasModel: true,
+           hasKey: true,
+           requiresKey: true,
+           endpointUrl: 'https://integrate.api.nvidia.com/v1',
+           model: 'nvidia/nemotron-3.5' } }, status: 'ok',
+      detail: 'openai-compatible (nvidia/nemotron-3.5 via https://integrate.api.nvidia.com/v1)',
+    },
+    {
+      name: 'validates openai-compatible provider configurations (#5359): validLocalNoKey',
+      input: { provider: 'openai-compatible',
+        openaiCompat: { hasEndpoint: true, hasModel: true, hasKey: false, requiresKey: false, endpointUrl: 'http://localhost:11434/v1', model: 'llama3' } }, status: 'ok',
+      detail: 'openai-compatible (llama3 via http://localhost:11434/v1)',
+    },
+    {
+      name: 'warns when provider value is unrecognized: unknown',
+      input: { provider: 'unsupported-llm' }, status: 'warn',
+      fragments: ['Unknown provider "unsupported-llm"'],
+    },
+  ];
+
+  it.each(cases)('$name', ({ input, status, fragments, detail }) => {
+    const result = observerProviderCheck({ claudeDetected: false, codexDetected: false, ...input });
+    expect(result).toMatchObject({ name: 'Observer provider', status, required: false });
+    if (detail !== undefined) expect(result.detail).toBe(detail);
+    for (const fragment of fragments ?? []) expect(result.detail).toContain(fragment);
   });
 
-  it('warns when configured for claude and Claude CLI is missing but Codex CLI is detected on PATH', () => {
-    const res = observerProviderCheck({
-      provider: 'claude',
-      claudeDetected: false,
-      codexDetected: true,
-      codexOnPath: true,
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'warn',
-      required: false,
-    });
-    expect(res.detail).toContain('Claude CLI not found on PATH or at CLAUDE_CODE_PATH');
-    expect(res.detail).toContain('Codex CLI is available — set CLAUDE_MEM_PROVIDER to codex in ~/.claude-mem/settings.json');
-  });
-
-  it('warns with CLAUDE_MEM_CODEX_PATH when Codex is detected at an off-PATH bundle location', () => {
-    const res = observerProviderCheck({
-      provider: 'claude',
-      claudeDetected: false,
-      codexDetected: true,
-      codexOnPath: false,
-      codexPath: '/Applications/Codex.app/Contents/Resources/codex',
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'warn',
-      required: false,
-    });
-    expect(res.detail).toContain('set CLAUDE_MEM_PROVIDER to codex and CLAUDE_MEM_CODEX_PATH to "/Applications/Codex.app/Contents/Resources/codex"');
-  });
-
-  it('warns when configured for claude and neither Claude nor Codex is detected', () => {
-    const res = observerProviderCheck({
-      provider: 'claude',
-      claudeDetected: false,
-      codexDetected: false,
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'warn',
-      required: false,
-    });
-    expect(res.detail).toContain('Claude CLI not found on PATH or at CLAUDE_CODE_PATH');
-  });
-
-  it('passes when configured for codex and Codex CLI is on PATH', () => {
-    const res = observerProviderCheck({
-      provider: 'codex',
-      claudeDetected: false,
-      codexDetected: true,
-      codexOnPath: true,
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'ok',
-      required: false,
-    });
-    expect(res.detail).toContain('codex (Codex CLI available)');
-  });
-
-  it('warns when configured for codex without path override and codex is only in app bundle', () => {
-    const res = observerProviderCheck({
-      provider: 'codex',
-      claudeDetected: false,
-      codexDetected: true,
-      codexOnPath: false,
-      codexPath: '/Applications/Codex.app/Contents/Resources/codex',
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'warn',
-      required: false,
-    });
-    expect(res.detail).toContain('codex is not on PATH. Found at /Applications/Codex.app/Contents/Resources/codex');
-    expect(res.detail).toContain('set CLAUDE_MEM_CODEX_PATH to "/Applications/Codex.app/Contents/Resources/codex"');
-  });
-
-  it('handles explicit CLAUDE_MEM_CODEX_PATH configured', () => {
-    const ok = observerProviderCheck({
-      provider: 'codex',
-      claudeDetected: false,
-      codexDetected: true,
-      codexPath: '/opt/custom/codex',
-      configuredCodexPath: '/opt/custom/codex',
-    });
-    expect(ok.status).toBe('ok');
-    expect(ok.detail).toBe('codex (/opt/custom/codex)');
-
-    const missing = observerProviderCheck({
-      provider: 'codex',
-      claudeDetected: false,
-      codexDetected: false,
-      configuredCodexPath: '/nonexistent/codex',
-    });
-    expect(missing.status).toBe('warn');
-    expect(missing.detail).toContain('CLAUDE_MEM_CODEX_PATH "/nonexistent/codex" is missing or not executable');
-
-    const tilde = observerProviderCheck({
-      provider: 'codex',
-      claudeDetected: false,
-      codexDetected: false,
-      configuredCodexPath: '~/bin/codex',
-    });
-    expect(tilde.status).toBe('warn');
-    expect(tilde.detail).toContain('starts with ~, which the worker does not expand');
-  });
-
-  it('warns when configured for codex and Codex CLI is missing completely', () => {
-    const res = observerProviderCheck({
-      provider: 'codex',
-      claudeDetected: false,
-      codexDetected: false,
-    });
-    expect(res).toMatchObject({
-      name: 'Observer provider',
-      status: 'warn',
-      required: false,
-    });
-    expect(res.detail).toContain('codex configured, but Codex CLI not found on PATH or at CLAUDE_MEM_CODEX_PATH');
-  });
-
-  it('validates openrouter provider with and without API key', () => {
-    const withKey = observerProviderCheck({
-      provider: 'openrouter',
-      claudeDetected: false,
-      codexDetected: false,
-      hasOpenRouterKey: true,
-    });
-    expect(withKey.status).toBe('ok');
-    expect(withKey.detail).toContain('API key configured');
-
-    const withoutKey = observerProviderCheck({
-      provider: 'openrouter',
-      claudeDetected: false,
-      codexDetected: false,
-      hasOpenRouterKey: false,
-    });
-    expect(withoutKey.status).toBe('warn');
-    expect(withoutKey.detail).toContain('no API key configured');
-  });
-
-  it('validates gemini provider with and without API key', () => {
-    const withKey = observerProviderCheck({
-      provider: 'gemini',
-      claudeDetected: false,
-      codexDetected: false,
-      hasGeminiKey: true,
-    });
-    expect(withKey.status).toBe('ok');
-    expect(withKey.detail).toContain('API key configured');
-
-    const withoutKey = observerProviderCheck({
-      provider: 'gemini',
-      claudeDetected: false,
-      codexDetected: false,
-      hasGeminiKey: false,
-    });
-    expect(withoutKey.status).toBe('warn');
-    expect(withoutKey.detail).toContain('no API key configured');
-  });
-
-  it('validates openai-compatible provider configurations (#5359)', () => {
-    const noEndpoint = observerProviderCheck({
-      provider: 'openai-compatible',
-      claudeDetected: false,
-      codexDetected: false,
-      openaiCompat: {
-        hasEndpoint: false,
-        hasModel: false,
-        hasKey: false,
-        requiresKey: false,
-      },
-    });
-    expect(noEndpoint.status).toBe('warn');
-    expect(noEndpoint.detail).toContain('no endpoint URL or preset is set');
-
-    const noModel = observerProviderCheck({
-      provider: 'openai-compatible',
-      claudeDetected: false,
-      codexDetected: false,
-      openaiCompat: {
-        hasEndpoint: true,
-        hasModel: false,
-        hasKey: false,
-        requiresKey: false,
-        endpointUrl: 'https://integrate.api.nvidia.com/v1',
-      },
-    });
-    expect(noModel.status).toBe('warn');
-    expect(noModel.detail).toContain('no model is configured');
-
-    const missingKey = observerProviderCheck({
-      provider: 'openai-compatible',
-      claudeDetected: false,
-      codexDetected: false,
-      openaiCompat: {
-        hasEndpoint: true,
-        hasModel: true,
-        hasKey: false,
-        requiresKey: true,
-        endpointUrl: 'https://integrate.api.nvidia.com/v1',
-        model: 'nvidia/nemotron-3.5',
-      },
-    });
-    expect(missingKey.status).toBe('warn');
-    expect(missingKey.detail).toContain('required API key is missing');
-
-    const validRemote = observerProviderCheck({
-      provider: 'openai-compatible',
-      claudeDetected: false,
-      codexDetected: false,
-      openaiCompat: {
-        hasEndpoint: true,
-        hasModel: true,
-        hasKey: true,
-        requiresKey: true,
-        endpointUrl: 'https://integrate.api.nvidia.com/v1',
-        model: 'nvidia/nemotron-3.5',
-      },
-    });
-    expect(validRemote.status).toBe('ok');
-    expect(validRemote.detail).toBe('openai-compatible (nvidia/nemotron-3.5 via https://integrate.api.nvidia.com/v1)');
-
-    const validLocalNoKey = observerProviderCheck({
-      provider: 'openai-compatible',
-      claudeDetected: false,
-      codexDetected: false,
-      openaiCompat: {
-        hasEndpoint: true,
-        hasModel: true,
-        hasKey: false,
-        requiresKey: false,
-        endpointUrl: 'http://localhost:11434/v1',
-        model: 'llama3',
-      },
-    });
-    expect(validLocalNoKey.status).toBe('ok');
-    expect(validLocalNoKey.detail).toBe('openai-compatible (llama3 via http://localhost:11434/v1)');
-  });
-
-  it('warns when provider value is unrecognized', () => {
-    const unknown = observerProviderCheck({
-      provider: 'unsupported-llm',
-      claudeDetected: false,
-      codexDetected: false,
-    });
-    expect(unknown.status).toBe('warn');
-    expect(unknown.detail).toContain('Unknown provider "unsupported-llm"');
+  it('reports a disabled implicit default without duplicating the resolver', () => {
+    const source = readFileSync('src/npx-cli/commands/doctor.ts', 'utf-8');
+    expect(source).toContain('resolvePresetDefaultModel(');
+    expect(source).toContain('CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL');
+    expect(source).not.toContain('compatConfiguredModel || compatPreset.defaultModel');
+    expect(source).toContain('fallbackModel: compatModel');
+    expect(source).not.toContain('fallbackModel: compatPreset.defaultModel');
+    expect(source.indexOf('const compatModel =')).toBeLessThan(source.indexOf('diagnoseHostModel('));
+    // The disabled-default wording is derived from the shared resolver, not a
+    // second copy of the `none` rule, and reaches the provider row.
+    expect(source).toMatch(/defaultDisabled[,:]/);
+    expect(source.indexOf('const defaultDisabled =')).toBeLessThan(source.lastIndexOf('observerProviderCheck('));
   });
 });
 
@@ -1141,23 +1180,37 @@ describe('npx doctor probeWorkerDependencies (#5359)', () => {
     expect(rows[0].detail).not.toContain('Codex CLI is installed');
   });
 
-  it('surfaces codex_cli, uvx, and chroma degraded statuses', () => {
+  it('surfaces Codex and observer directory setup requirements', () => {
     const statuses = [
       { dependency: 'codex_cli', kind: 'setup_required', message: 'Codex CLI missing', remediation: 'codex login' },
-      { dependency: 'uvx', kind: 'vector_search_unavailable', message: 'uvx not on PATH', remediation: 'brew install uv' },
-      { dependency: 'chroma', kind: 'vector_search_unavailable', message: 'port in use', remediation: 'stop worker' },
       { dependency: 'observer_dir', kind: 'setup_required', message: 'directory not writable', remediation: 'chmod' },
     ];
 
     const rows = workerDependencyChecks(statuses);
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(2);
     expect(rows.map(r => r.name)).toEqual([
       'Codex CLI setup',
-      'uvx (vector search)',
-      'Chroma vector search',
       'Observer data directory',
     ]);
     expect(rows.every(r => r.status === 'warn' && !r.required)).toBe(true);
+  });
+
+  it('names every dependency the worker can report from the shared label table', () => {
+    for (const [dependency, labels] of Object.entries(DEPENDENCY_STATUS_LABELS)) {
+      const rows = workerDependencyChecks([{ dependency, kind: labels.kind, message: 'broken', remediation: 'fix it' }]);
+
+      expect(rows).toEqual([{ name: labels.doctorCheckName, status: 'warn', detail: 'broken — fix it', required: false }]);
+    }
+  });
+
+  it('shows a status from a newer worker instead of dropping it', () => {
+    const rows = workerDependencyChecks([
+      { dependency: 'future_dependency', kind: 'future_kind', message: 'something new is missing', remediation: 'install it' },
+    ]);
+
+    expect(rows).toEqual([
+      { name: 'future_dependency (future_kind)', status: 'warn', detail: 'something new is missing — install it', required: false },
+    ]);
   });
 
   it('returns no checks when worker dependencies are healthy', async () => {
@@ -1171,5 +1224,429 @@ describe('npx doctor probeWorkerDependencies (#5359)', () => {
 
     fetchSpy?.mockImplementation(async () => { throw new Error('network down'); });
     expect(await probeWorkerDependencies(WORKER_URL, true)).toEqual([]);
+  });
+});
+
+describe('npx doctor single /api/admin/doctor read', () => {
+  beforeEach(() => {
+    requestedUrls = [];
+    fetchSpy = spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    fetchSpy?.mockRestore();
+    fetchSpy = null;
+  });
+
+  it('reads both health blocks from one request', async () => {
+    fetchSpy?.mockImplementation(async (input: RequestInfo | URL) => {
+      requestedUrls.push(String(input));
+      return new Response(JSON.stringify({
+        health: {
+          meaningSearch: { state: 'unavailable', indexed: 1, total: 2, reason: 'runtime unavailable' },
+          dependencies: { degraded: true, statuses: [{ dependency: 'claude_cli', kind: 'missing', message: 'not found' }] },
+        },
+      }), { status: 200 });
+    });
+
+    const checks = await workerDoctorHealthChecks(WORKER_URL, true, true);
+
+    expect(requestedUrls).toEqual([`${WORKER_URL}/api/admin/doctor`]);
+    expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
+      detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
+    expect(checks.dependencies.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the search status when the dependencies block is malformed', async () => {
+    fetchSpy?.mockImplementation(async () => new Response(JSON.stringify({
+      health: {
+        meaningSearch: { state: 'unavailable', indexed: 1, total: 2, reason: 'runtime unavailable' },
+        dependencies: { degraded: true, statuses: [null] },
+      },
+    }), { status: 200 }));
+
+    const checks = await workerDoctorHealthChecks(WORKER_URL, true, true);
+    expect(checks.search).toEqual([{ name: 'Search by meaning', status: 'warn', required: false,
+      detail: 'Search by meaning is unavailable (1 of 2 records indexed). runtime unavailable' }]);
+    expect(checks.dependencies).toEqual([]);
+
+    expect(await probeWorkerDependencies(WORKER_URL)).toEqual([]);
+  });
+});
+
+describe('databaseFileCheck', () => {
+  it('derives its steady-state WAL size from the worker journal_size_limit', async () => {
+    const { SQLITE_JOURNAL_SIZE_LIMIT_BYTES } = await import('../../src/services/sqlite/connection.js');
+    expect(DATABASE_WAL_STEADY_STATE_BYTES).toBe(SQLITE_JOURNAL_SIZE_LIMIT_BYTES);
+  });
+
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'cm-doctor-db-'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('reports a database the worker has not created yet as informational', () => {
+    const row = databaseFileCheck(join(root, 'missing.db'));
+    expect(row.status).toBe('ok');
+    expect(row.detail).toContain('not created yet');
+  });
+
+  it('reports the database, its WAL and its SHM file', () => {
+    const db = join(root, 'claude-mem.db');
+    writeFileSync(db, Buffer.alloc(2048));
+    writeFileSync(`${db}-wal`, Buffer.alloc(1024));
+    writeFileSync(`${db}-shm`, Buffer.alloc(32));
+
+    const row = databaseFileCheck(db, 10 * 1024 * 1024);
+    expect(row.status).toBe('ok');
+    expect(row.detail).toContain('2.0 KiB database');
+    expect(row.detail).toContain('1.0 KiB WAL');
+    expect(row.detail).toContain('SHM present');
+  });
+
+  it('reads a size that rounds up to a mebibyte as one, never as 1024.0 KiB', () => {
+    const db = join(root, 'claude-mem.db');
+    // The last half KiB under a mebibyte: the rounded figure reaches the next unit, so the smaller one
+    // cannot be the unit either — before this it printed "1024.0 KiB database" and then "1.0 MiB" one
+    // byte later. A database file this size is ordinary; the row is what the user reads.
+    writeFileSync(db, Buffer.alloc(1024 * 1024 - 1));
+
+    const row = databaseFileCheck(db, 10 * 1024 * 1024);
+    expect(row.detail).toContain('1.0 MiB database');
+    expect(row.detail).not.toContain('1024.0 KiB');
+  });
+
+  it('warns when the WAL is past the threshold', () => {
+    const db = join(root, 'claude-mem.db');
+    writeFileSync(db, Buffer.alloc(64));
+    writeFileSync(`${db}-wal`, Buffer.alloc(64));
+
+    const row = databaseFileCheck(db, 63);
+    expect(row.status).toBe('warn');
+    expect(row.detail).toContain('has not checkpointed');
+  });
+
+  it('names a lone SHM sidecar without a WAL', () => {
+    const db = join(root, 'claude-mem.db');
+    writeFileSync(db, Buffer.alloc(64));
+    writeFileSync(`${db}-shm`, Buffer.alloc(32));
+
+    const row = databaseFileCheck(db);
+    expect(row.detail).toContain('SHM without WAL');
+  });
+});
+
+/**
+ * The Host model row is printed by runDoctorCommand itself, from the shared
+ * diagnosis. Settings, the host config lookup and every network probe are
+ * isolated, so only the row wiring is under test. The statuses come from the
+ * one exported Record, never from a list copied into this file.
+ */
+describe('npx doctor Host model row', () => {
+  const scratchRoot = join(import.meta.dir, '..', '..', '.scratch', 'test-runs');
+  const ANSI_STYLE = /\x1b\[[0-9;]*m/g;
+  const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'PATH', 'CLAUDE_PLUGIN_ROOT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'npm_config_cache', 'NPM_CONFIG_CACHE'] as const;
+
+  let claudeConfigDirectory: string;
+  let savedEnv: Record<string, string | undefined>;
+  let savedExitCode: number | undefined;
+  let hostModelSettings: ReturnType<typeof SettingsDefaultsManager.getAllDefaults>;
+
+  beforeEach(() => {
+    mkdirSync(scratchRoot, { recursive: true });
+    claudeConfigDirectory = mkdtempSync(join(scratchRoot, 'doctor-host-model-'));
+    savedEnv = {};
+    for (const key of ENV_KEYS) savedEnv[key] = process.env[key];
+    process.env.CLAUDE_CONFIG_DIR = claudeConfigDirectory;
+    process.env.PATH = '/usr/bin:/bin';
+    delete process.env.CLAUDE_PLUGIN_ROOT;
+    process.env.OPENCODE_CONFIG = join(claudeConfigDirectory, 'no-host-config.json');
+    process.env.OPENCODE_CONFIG_DIR = join(claudeConfigDirectory, 'opencode');
+    process.env.XDG_CONFIG_HOME = claudeConfigDirectory;
+    process.env.npm_config_cache = join(claudeConfigDirectory, 'empty-npm-cache');
+    delete process.env.NPM_CONFIG_CACHE;
+
+    spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 503 }));
+    spyOn(workerUtils, 'resolvePluginRoot').mockReturnValue(null);
+    // A hosted preset gives the diagnosis a real fallback model, as in a live
+    // install; the 'custom' default would leave that field blank.
+    hostModelSettings = {
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'nvidia-nim',
+    };
+    spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => hostModelSettings);
+  });
+
+  afterEach(() => {
+    mock.restore();
+    for (const key of ENV_KEYS) {
+      const previous = savedEnv[key];
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
+    process.exitCode = savedExitCode ?? 0;
+    rmSync(claudeConfigDirectory, { recursive: true, force: true });
+  });
+
+  async function doctorOutputLines(): Promise<string[]> {
+    const { runDoctorCommand } = await import('../../src/npx-cli/commands/doctor.js');
+    const pathsModule = await import('../../src/npx-cli/utils/paths.js');
+    spyOn(pathsModule, 'readPluginVersion').mockReturnValue('0.0.0-test');
+    spyOn(process, 'exit').mockImplementation((() => { throw new Error('doctor exited'); }) as never);
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    savedExitCode = process.exitCode;
+    try {
+      await runDoctorCommand().catch((error: unknown) => {
+        if (!(error instanceof Error) || error.message !== 'doctor exited') throw error;
+      });
+    } finally {
+      process.exitCode = savedExitCode ?? 0;
+    }
+    return log.mock.calls.map(call => call.map(String).join(' ')).join('\n').replace(ANSI_STYLE, '').split('\n');
+  }
+
+  for (const status of Object.keys(HOST_MODEL_STATUS_WORDS) as HostModelStatus[]) {
+    it(`host-model-doctor-lines: prints ${status} with the Record's check and the exact diagnosis`, async () => {
+      const diagnostic: HostModelDiagnostic = {
+        status,
+        line: `host model: ${status} diagnostic line`,
+      };
+      spyOn(hostDiagnosis, 'diagnoseHostModel').mockReturnValue(diagnostic);
+
+      const output = await doctorOutputLines();
+      const icon = HOST_MODEL_STATUS_WORDS[status].check === 'ok' ? '✓' : '!';
+      const expected = `  ${icon} ${'Host model'.padEnd(22)} ${diagnostic.line}`;
+      const row = output.find(line => line.includes(' Host model '));
+      expect(row).toBe(expected);
+    });
+  }
+
+  it('passes the doctor settings and a fallback model to the shared diagnosis', async () => {
+    const diagnose = spyOn(hostDiagnosis, 'diagnoseHostModel').mockReturnValue({
+      status: 'off',
+      line: 'host model: off',
+    });
+
+    await doctorOutputLines();
+
+    expect(diagnose).toHaveBeenCalledTimes(1);
+    const input = diagnose.mock.calls[0][0] as { settings: { CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: string }; fallbackModel: string };
+    expect(input.settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST).toBe('false');
+    expect(input.fallbackModel.length).toBeGreaterThan(0);
+  });
+
+  it('none-is-not-a-refusal-in-doctor: a disabled default is not blamed on the endpoint', async () => {
+    hostModelSettings = {
+      ...hostModelSettings,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: 'true',
+      CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: 'none',
+    };
+
+    const output = await doctorOutputLines();
+    const row = output.find(line => line.includes(' Host model '));
+    expect(row).toBeDefined();
+    expect(row).toContain('no model');
+    expect(row).not.toContain('refused');
+  });
+
+  /** Greptile P2: doctor must name the model the worker actually sends. */
+  const writeUsableHost = (): void => {
+    writeFileSync(process.env.OPENCODE_CONFIG!, JSON.stringify({
+      model: 'host/main',
+      provider: { host: { models: { main: { modelID: 'endpoint-main' } } } },
+    }));
+  };
+  const noneSettings = (apiKey: string) => ({
+    ...hostModelSettings,
+    CLAUDE_MEM_PROVIDER: 'openai-compatible',
+    CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'custom',
+    CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://custom.example.com/v1',
+    CLAUDE_MEM_OPENAI_COMPAT_API_KEY: apiKey,
+    CLAUDE_MEM_OPENAI_COMPAT_MODEL: '',
+    CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: 'true',
+    CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: 'none',
+  });
+  const providerRow = async (): Promise<string> => {
+    const output = await doctorOutputLines();
+    const row = output.find(line => line.includes(' Observer provider '));
+    expect(row).toBeDefined();
+    return row!;
+  };
+
+  it('none-with-usable-host-model-does-not-claim-capture-stopped', async () => {
+    writeUsableHost();
+    hostModelSettings = noneSettings('fixture-key');
+
+    const row = await providerRow();
+    expect(row).toContain('endpoint-main');
+    expect(row).toContain('host model');
+    expect(row).not.toContain('stops without sending');
+    expect(row).not.toContain('no model is configured');
+  });
+
+  it('none-with-missing-key-names-the-key-remedy', async () => {
+    writeUsableHost();
+    hostModelSettings = noneSettings('');
+
+    const row = await providerRow();
+    expect(row).toContain('CLAUDE_MEM_OPENAI_COMPAT_API_KEY');
+    expect(row).toContain('OPENAI_COMPAT_API_KEY');
+    expect(row).not.toContain('stops without sending');
+    expect(row).not.toContain('no model is configured');
+  });
+
+  it('none-without-any-model-still-reports-the-stop', async () => {
+    // No host config file was written: the disable sentinel is the only state.
+    hostModelSettings = { ...noneSettings('fixture-key'), CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: 'false' };
+
+    const row = await providerRow();
+    expect(row).toContain('stops without sending');
+    expect(row).toContain('CLAUDE_MEM_OPENAI_COMPAT_MODEL');
+  });
+});
+
+describe('resolveDoctorOpenRouterCheckState and resolveDoctorOpenAICompatKeys', () => {
+  const noCred = () => undefined;
+
+  it('withholds cm_pro_ key on custom endpoint', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_xxx',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_xxx',
+      },
+      {},
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'custom', hasKey: false, keyWithheld: true });
+  });
+
+  it('withholds personal sk-or- key on cmem.ai endpoint', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      {},
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'cmem', hasKey: false, keyWithheld: true });
+  });
+
+  it('ignores personal .env key when persisted cmem.ai tuple has blank key', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: '',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_API_KEY: '',
+      },
+      {},
+      (name) => (name === 'OPENROUTER_API_KEY' ? 'sk-or-personal' : undefined),
+    );
+    expect(state).toEqual({ endpointClass: 'cmem', hasKey: false, keyWithheld: false });
+  });
+
+  it('resolves custom endpoint from OPENROUTER_BASE_URL env when disk base URL is blank', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      {
+        CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+      },
+      { OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1' },
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'custom', hasKey: true, keyWithheld: false });
+  });
+
+  it('handles non-string CLAUDE_MEM_OPENROUTER_BASE_URL without throwing', () => {
+    const state = resolveDoctorOpenRouterCheckState(
+      { CLAUDE_MEM_OPENROUTER_BASE_URL: 42 as unknown as string },
+      { CLAUDE_MEM_OPENROUTER_BASE_URL: 42 as unknown as string },
+      {},
+      noCred,
+    );
+    expect(state).toEqual({ endpointClass: 'openrouter', hasKey: false, keyWithheld: false });
+  });
+
+  it('detects withheld cm_pro_ keys on third-party openai-compatible endpoints', () => {
+    expect(resolveDoctorOpenAICompatKeys('https://api.openai.com/v1', ['cm_pro_123'])).toEqual({
+      keys: [],
+      hasKey: false,
+      keyWithheld: true,
+    });
+    expect(resolveDoctorOpenAICompatKeys('https://api.openai.com/v1', ['sk-proj-123'])).toEqual({
+      keys: ['sk-proj-123'],
+      hasKey: true,
+      keyWithheld: false,
+    });
+  });
+});
+
+describe('npx doctor Packages row', () => {
+  it('renders claude-mem npx entries and plugin cache counts/versions/sizes read-only, and never throws', () => {
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'cmem-doctor-packages-')));
+    try {
+      const npmCache = join(scratch, 'npm'); const npxRoot = join(npmCache, '_npx');
+      for (const [key, version] of [['aaa', '17.11.0'], ['bbb', '17.11.0'], ['ccc', '17.5.0']]) {
+        const dir = join(npxRoot, key, 'node_modules', 'claude-mem');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'claude-mem', version }));
+        writeFileSync(join(npxRoot, key, 'package.json'), JSON.stringify({ dependencies: { 'claude-mem': `^${version}` } }));
+      }
+      const sharedDir = join(npxRoot, 'shared', 'node_modules', 'claude-mem');
+      mkdirSync(sharedDir, { recursive: true });
+      writeFileSync(join(sharedDir, 'package.json'), JSON.stringify({ name: 'claude-mem', version: '17.3.3' }));
+      writeFileSync(join(npxRoot, 'shared', 'package.json'), JSON.stringify({
+        dependencies: { 'claude-mem': '^17.3.3', 'is-odd': '^3.0.1' },
+      }));
+      const pluginRoot = join(scratch, 'plugin');
+      mkdirSync(join(pluginRoot, '17.11.0'), { recursive: true });
+      const measured: string[] = [];
+      const row = packagesCheck({
+        npmCacheRoot: npmCache, pluginCacheRoot: pluginRoot,
+        measure: (root) => { measured.push(root); return 1024 * 1024; },
+      });
+      expect(row.name).toBe('Packages');
+      expect(row.status).toBe('ok');
+      expect(row.required).toBe(false);
+      expect(row.detail).toContain('3 claude-mem entries');
+      expect(row.detail).toContain('17.11.0 ×2');
+      expect(row.detail).toContain('17.5.0');
+      expect(row.detail).toContain('3.0 MiB');
+      expect(row.detail).toContain('1.0 MiB');
+      expect(row.detail).toContain('prune --npx --dry-run');
+      expect(measured).toHaveLength(4);
+      expect([...measured].sort()).toEqual([join(npxRoot, 'aaa'), join(npxRoot, 'bbb'), join(npxRoot, 'ccc'), pluginRoot].sort());
+      const noSize = packagesCheck({ npmCacheRoot: npmCache, pluginCacheRoot: pluginRoot, measure: () => null });
+      expect(noSize.status).toBe('ok');
+      expect(noSize.required).toBe(false);
+      expect(noSize.detail).toContain('size unavailable');
+      const empty = packagesCheck({ npmCacheRoot: join(scratch, 'missing'), pluginCacheRoot: join(scratch, 'missing'), measure: () => 0 });
+      expect(empty.status).toBe('ok');
+      expect(empty.detail).toContain('no claude-mem entries');
+      writeFileSync(join(npxRoot, 'ccc', 'node_modules', 'claude-mem', 'package.json'), '{');
+      const throwingMeasure = packagesCheck({ npmCacheRoot: npmCache, pluginCacheRoot: pluginRoot, measure: () => { throw new Error('boom'); } });
+      expect(throwingMeasure.status).toBe('ok');
+      expect(throwingMeasure.detail).toContain('size unavailable');
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 });

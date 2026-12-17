@@ -52,9 +52,9 @@ const spawnGate = {
 // below. The ghost-recovery behavior itself has dedicated unit coverage in
 // tests/shared/port-reclaim.test.ts and a Windows integration gate.
 const portReclaim = {
-  reclaimGhostListeningPort: mock(async () => ({
+  reclaimUnresponsiveWorkerPort: mock(async () => ({
     reclaimed: false,
-    reason: 'not-supported',
+    reason: 'no-owned-worker',
     killedPids: [] as number[],
   })),
 };
@@ -89,28 +89,6 @@ const { ensureWorkerStarted, getLastWorkerBootFailure } = await import('../../sr
 
 type TimedProbe = (port: number, timeout: number) => Promise<boolean>;
 
-async function modelBaseLivePidResult(
-  port: number,
-  waitForHealthImpl: TimedProbe,
-  waitForReadinessImpl: TimedProbe
-): Promise<'ready' | 'warming'> {
-  const healthy = await waitForHealthImpl(port, HOOK_TIMEOUTS.PORT_IN_USE_WAIT);
-  if (!healthy) return 'warming';
-  const ready = await waitForReadinessImpl(port, HOOK_TIMEOUTS.READINESS_WAIT);
-  return ready ? 'ready' : 'warming';
-}
-
-async function modelBaseSpawnResult(
-  port: number,
-  waitForHealthImpl: TimedProbe,
-  waitForReadinessImpl: TimedProbe
-): Promise<'ready' | 'warming'> {
-  const healthy = await waitForHealthImpl(port, HOOK_TIMEOUTS.POST_SPAWN_WAIT);
-  if (!healthy) return 'warming';
-  const ready = await waitForReadinessImpl(port, HOOK_TIMEOUTS.READINESS_WAIT);
-  return ready ? 'ready' : 'warming';
-}
-
 function resetMocks(): void {
   processManager.cleanStalePidFile.mockReset();
   processManager.cleanStalePidFile.mockReturnValue('dead');
@@ -140,11 +118,11 @@ function resetMocks(): void {
   // The spawner reads CLAUDE_MEM_DATA_DIR at call time, so point it at the
   // throwaway tree for every test (another suite file may have changed it).
   process.env.CLAUDE_MEM_DATA_DIR = TEST_DATA_DIR;
-  rmSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), { force: true });
+  rmSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), { force: true });
 }
 
 describe('ensureWorkerStarted startup readiness', () => {
-  it('returns ready for a live PID when base would have warmed after the old 3s gate', async () => {
+  it('waits for the full readiness budget for a live PID', async () => {
     resetMocks();
     const port = 39001;
     const becomesReadyOnlyAtReadinessBudget: TimedProbe = async (_port, timeout) =>
@@ -154,14 +132,8 @@ describe('ensureWorkerStarted startup readiness', () => {
     healthMonitor.waitForHealth.mockImplementation(becomesReadyOnlyAtReadinessBudget);
     healthMonitor.waitForReadiness.mockImplementation(becomesReadyOnlyAtReadinessBudget);
 
-    const baseResult = await modelBaseLivePidResult(
-      port,
-      becomesReadyOnlyAtReadinessBudget,
-      becomesReadyOnlyAtReadinessBudget
-    );
     const result = await ensureWorkerStarted(port, import.meta.filename);
 
-    expect(baseResult).toBe('warming');
     expect(result).toBe('ready');
     expect(healthMonitor.waitForHealth).not.toHaveBeenCalled();
     expect(healthMonitor.waitForReadiness).toHaveBeenCalledWith(port, HOOK_TIMEOUTS.READINESS_WAIT);
@@ -169,7 +141,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     expect(processManager.touchPidFile).not.toHaveBeenCalled();
   });
 
-  it('returns ready after spawn when base would have warmed after the old 15s gate', async () => {
+  it('waits for the full readiness budget after spawn', async () => {
     resetMocks();
     const port = 39002;
     const becomesReadyOnlyAtReadinessBudget: TimedProbe = async (_port, timeout) =>
@@ -178,14 +150,8 @@ describe('ensureWorkerStarted startup readiness', () => {
     healthMonitor.waitForHealth.mockImplementation(becomesReadyOnlyAtReadinessBudget);
     healthMonitor.waitForReadiness.mockImplementation(becomesReadyOnlyAtReadinessBudget);
 
-    const baseResult = await modelBaseSpawnResult(
-      port,
-      becomesReadyOnlyAtReadinessBudget,
-      becomesReadyOnlyAtReadinessBudget
-    );
     const result = await ensureWorkerStarted(port, import.meta.filename);
 
-    expect(baseResult).toBe('warming');
     expect(result).toBe('ready');
     expect(healthMonitor.waitForHealth).toHaveBeenCalledWith(port, 1000);
     expect(healthMonitor.waitForReadiness).toHaveBeenCalledWith(port, HOOK_TIMEOUTS.READINESS_WAIT);
@@ -219,23 +185,25 @@ describe('ensureWorkerStarted startup readiness', () => {
     expect(healthMonitor.waitForHealth).toHaveBeenCalledWith(39004, 1000);
     expect(healthMonitor.waitForReadiness).toHaveBeenCalledWith(39004, HOOK_TIMEOUTS.READINESS_WAIT);
     expect(processManager.touchPidFile).not.toHaveBeenCalled();
-    // A worker we spawned that died after boot leaves a durable marker and a
-    // boot-failure event (#3557); no reproduced crash → the neutral category.
-    expect(existsSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'))).toBe(true);
+    // A worker we spawned that died after boot leaves a runner-errors.log entry
+    // and a boot-failure event (#3557); no reproduced crash → the neutral
+    // category. No CAPTURE_BROKEN marker: nothing ever read it (#6631).
+    expect(readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8')).toContain('[worker-spawner]');
+    expect(existsSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'))).toBe(false);
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
       'worker_start_failed',
       expect.objectContaining({ outcome: 'dead', error_category: 'unreachable_after_boot' }),
     );
   });
 
-  it('records a reproduced boot crash in the marker and reports it as boot_crash', async () => {
+  it('records a reproduced boot crash in runner-errors.log and reports it as boot_crash', async () => {
     resetMocks();
     processManager.probeWorkerBootFailure.mockReturnValue('Error: Cannot find module "zod"');
 
     const result = await ensureWorkerStarted(39014, import.meta.filename);
 
     expect(result).toBe('dead');
-    const marker = readFileSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), 'utf-8');
+    const marker = readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8');
     expect(marker).toContain('Cannot find module "zod"');
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
       'worker_start_failed',
@@ -255,7 +223,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     expect(processManager.spawnDaemon).not.toHaveBeenCalled();
     expect(getLastWorkerBootFailure()).toContain('EACCES');
     expect(getLastWorkerBootFailure()).toContain('CLAUDE_MEM_WORKER_PORT');
-    const marker = readFileSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), 'utf-8');
+    const marker = readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8');
     expect(marker).toContain('cannot be bound');
     expect(marker).toContain('EACCES');
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
@@ -285,7 +253,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     // The spawn-lock holder owns the failure record; the loser must not
     // double-write it.
     expect(cliTelemetry.captureCliEvent).not.toHaveBeenCalled();
-    expect(existsSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'))).toBe(false);
+    expect(existsSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'))).toBe(false);
   });
 
   it('keeps unknown occupied ports on the short health path', async () => {
@@ -305,7 +273,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     resetMocks();
     healthMonitor.isPortInUse.mockResolvedValue(true);
     healthMonitor.waitForReadiness.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({
       reclaimed: true,
       killedPids: [3001, 3002],
     });
@@ -315,7 +283,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     // The ghost is gone, so the launcher must NOT give up: it proceeds to the
     // spawn path like a free port would.
     expect(result).toBe('ready');
-    expect(portReclaim.reclaimGhostListeningPort).toHaveBeenCalledWith(39008);
+    expect(portReclaim.reclaimUnresponsiveWorkerPort).toHaveBeenCalledWith(39008);
     expect(processManager.spawnDaemon).toHaveBeenCalledTimes(1);
     expect(healthMonitor.waitForReadiness).toHaveBeenCalledWith(39008, HOOK_TIMEOUTS.READINESS_WAIT);
   });
@@ -323,9 +291,9 @@ describe('ensureWorkerStarted startup readiness', () => {
   it('stays dead when the ghost port cannot be reclaimed', async () => {
     resetMocks();
     healthMonitor.isPortInUse.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({
       reclaimed: false,
-      reason: 'owner-alive',
+      reason: 'no-owned-worker',
       killedPids: [],
     });
 
@@ -375,7 +343,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     healthMonitor.waitForReadiness
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({
       reclaimed: true,
       killedPids: [4242],
     });
@@ -383,7 +351,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     const result = await ensureWorkerStarted(39012, import.meta.filename);
 
     expect(result).toBe('ready');
-    expect(portReclaim.reclaimGhostListeningPort).toHaveBeenCalledWith(39012);
+    expect(portReclaim.reclaimUnresponsiveWorkerPort).toHaveBeenCalledWith(39012);
     // The reclaim proves ownership through the PID file, so it must still be
     // there when the reclaim runs.
     expect(processManager.removePidFileIfOwner).not.toHaveBeenCalled();
@@ -408,7 +376,7 @@ describe('ensureWorkerStarted startup readiness', () => {
 
     expect(await ensureWorkerStarted(39008, import.meta.filename)).toBe('dead');
     expect(getLastWorkerBootFailure()).toBe('C:\\bun\\bun.exe could not launch the worker: spawn ENOENT');
-    const marker = readFileSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), 'utf-8');
+    const marker = readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8');
     expect(marker).toContain('could not be launched');
     expect(marker).toContain('spawn ENOENT');
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
@@ -447,8 +415,8 @@ describe('Windows spawn cooldown keyed to a proven boot crash (plan-15 step 7)',
 
   beforeEach(() => {
     resetMocks();
-    portReclaim.reclaimGhostListeningPort.mockReset();
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({ reclaimed: false, reason: 'not-supported', killedPids: [] });
+    portReclaim.reclaimUnresponsiveWorkerPort.mockReset();
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({ reclaimed: false, reason: 'no-owned-worker', killedPids: [] });
     dataDir = mkdtempSync(join(tmpdir(), 'cmem-spawn-cooldown-'));
     process.env.CLAUDE_MEM_DATA_DIR = dataDir;
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
@@ -493,7 +461,7 @@ describe('Windows spawn cooldown keyed to a proven boot crash (plan-15 step 7)',
 
   it('does not cool down after a port-bound failure: once the port is free it spawns at once', async () => {
     healthMonitor.isPortInUse.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({ reclaimed: false, reason: 'owner-alive', killedPids: [] });
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({ reclaimed: false, reason: 'no-owned-worker', killedPids: [] });
 
     expect(await ensureWorkerStarted(39104, import.meta.filename)).toBe('dead');
     expect(existsSync(marker())).toBe(false);
@@ -515,7 +483,7 @@ describe('Windows spawn cooldown keyed to a proven boot crash (plan-15 step 7)',
     writeFileSync(marker(), 'SyntaxError: bad bundle');
     healthMonitor.isPortInUse.mockResolvedValue(true);
     healthMonitor.waitForReadiness.mockResolvedValue(true);
-    portReclaim.reclaimGhostListeningPort.mockResolvedValue({ reclaimed: true, killedPids: [3001] });
+    portReclaim.reclaimUnresponsiveWorkerPort.mockResolvedValue({ reclaimed: true, killedPids: [3001] });
 
     expect(await ensureWorkerStarted(39106, import.meta.filename)).toBe('ready');
     expect(processManager.spawnDaemon).toHaveBeenCalledTimes(1);
@@ -534,7 +502,7 @@ describe('ensureWorkerStarted with CLAUDE_MEM_WORKER_AUTOSTART=false', () => {
 
   beforeEach(() => {
     resetMocks();
-    portReclaim.reclaimGhostListeningPort.mockReset();
+    portReclaim.reclaimUnresponsiveWorkerPort.mockReset();
     dataDir = mkdtempSync(join(tmpdir(), 'cmem-spawn-autostart-'));
     process.env.CLAUDE_MEM_DATA_DIR = dataDir;
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_AUTOSTART: 'false' }));
@@ -560,7 +528,7 @@ describe('ensureWorkerStarted with CLAUDE_MEM_WORKER_AUTOSTART=false', () => {
 
     expect(await ensureWorkerStarted(39202, import.meta.filename)).toBe('dead');
     expect(processManager.spawnDaemon).not.toHaveBeenCalled();
-    expect(portReclaim.reclaimGhostListeningPort).not.toHaveBeenCalled();
+    expect(portReclaim.reclaimUnresponsiveWorkerPort).not.toHaveBeenCalled();
     expect(spawnGate.acquireSpawnLock).not.toHaveBeenCalled();
   });
 });

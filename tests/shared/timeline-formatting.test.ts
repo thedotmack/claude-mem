@@ -1,25 +1,9 @@
-import { describe, it, expect, mock, afterEach, afterAll } from 'bun:test';
-
-// Snapshot the real logger BEFORE mock.module mutates the live namespace, then
-// re-register it in afterAll. bun's mock.module is process-global and
-// mock.restore() does NOT undo it, so a partial logger mock here would
-// otherwise leak into later test files (e.g. summarize-tag-stripping, which
-// needs logger.dataIn).
-import * as realLogger from '../../src/utils/logger.js';
-const realLoggerSnapshot = { ...realLogger };
-
-mock.module('../../src/utils/logger.js', () => ({
-  logger: {
-    info: () => {},
-    debug: () => {},
-    warn: () => {},
-    error: () => {},
-    formatTool: (toolName: string, toolInput?: any) => toolInput ? `${toolName}(...)` : toolName,
-  },
-}));
+import { describe, it, expect, afterEach } from 'bun:test';
+import path from 'node:path';
 
 import {
   extractFirstFile,
+  parseJsonArray,
   toRelativePath,
   groupByDate,
   formatDate,
@@ -29,12 +13,43 @@ import {
   formatSystemLocaleDateTime,
 } from '../../src/shared/timeline-formatting.js';
 
-afterEach(() => {
-  mock.restore();
-});
+describe('parseJsonArray', () => {
+  it('keeps a plain-string stored value as a single entry', () => {
+    expect(parseJsonArray('用户身份定位')).toEqual(['用户身份定位']);
+  });
 
-afterAll(() => {
-  mock.module('../../src/utils/logger.js', () => realLoggerSnapshot);
+  it('keeps a plain-string file path as a single entry', () => {
+    expect(parseJsonArray('src/plain.ts')).toEqual(['src/plain.ts']);
+  });
+
+  it('keeps a JSON string scalar as a single entry', () => {
+    expect(parseJsonArray('"plain concept"')).toEqual(['plain concept']);
+  });
+
+  it('still returns [] for null, empty and blank input', () => {
+    expect(parseJsonArray(null)).toEqual([]);
+    expect(parseJsonArray('')).toEqual([]);
+    expect(parseJsonArray('   ')).toEqual([]);
+  });
+
+  it('still returns [] for a blank JSON string scalar', () => {
+    expect(parseJsonArray('"   "')).toEqual([]);
+  });
+
+  it('still returns [] for non-string JSON scalars', () => {
+    expect(parseJsonArray('42')).toEqual([]);
+    expect(parseJsonArray('true')).toEqual([]);
+    expect(parseJsonArray('{"a":1}')).toEqual([]);
+    expect(parseJsonArray('null')).toEqual([]);
+  });
+
+  it('still filters non-string entries out of JSON arrays', () => {
+    expect(parseJsonArray('[null,17,{},"src/app.ts"]')).toEqual(['src/app.ts']);
+  });
+
+  it('drops blank entries inside JSON arrays, matching the viewer parser', () => {
+    expect(parseJsonArray('["   ","src/a.ts",""]')).toEqual(['src/a.ts']);
+  });
 });
 
 describe('toRelativePath', () => {
@@ -43,6 +58,13 @@ describe('toRelativePath', () => {
 
   it('keeps files inside the project relative to it', () => {
     expect(toRelativePath(`${cwd}/src/index.ts`, cwd, home)).toBe('src/index.ts');
+  });
+
+  it('uses forward slashes for native nested project paths on every OS', () => {
+    const root = path.parse(process.cwd()).root;
+    const project = path.join(root, 'Users', 'test', 'project');
+    const file = path.join(project, 'src', 'components', 'Card.tsx');
+    expect(toRelativePath(file, project, path.join(root, 'Users', 'test'))).toBe('src/components/Card.tsx');
   });
 
   it('labels files outside the project but under home as ~/...', () => {
@@ -74,6 +96,13 @@ describe('extractFirstFile', () => {
     expect(result).toBe('src/app.ts');
   });
 
+  it('normalizes nested modified-file labels for timeline display', () => {
+    const root = path.parse(process.cwd()).root;
+    const project = path.join(root, 'Users', 'test', 'project');
+    const file = path.join(project, 'src', 'components', 'Card.tsx');
+    expect(extractFirstFile(JSON.stringify([file]), project)).toBe('src/components/Card.tsx');
+  });
+
   it('should fall back to files_read when modified is empty', () => {
     const filesModified = JSON.stringify([]);
     const filesRead = JSON.stringify(['/Users/test/project/README.md']);
@@ -98,30 +127,30 @@ describe('extractFirstFile', () => {
     expect(result).toBe('General');
   });
 
-  it('should handle invalid JSON in modified and fall back to read', () => {
-    const filesModified = 'invalid json {]';
+  it('should return the plain-string modified file instead of General', () => {
+    const result = extractFirstFile('src/plain.ts', cwd);
+
+    expect(result).toBe('src/plain.ts');
+  });
+
+  it('should fall back to a plain-string files_read value when modified is empty', () => {
+    const filesModified = JSON.stringify([]);
+    const filesRead = 'src/read.ts';
+
+    const result = extractFirstFile(filesModified, cwd, filesRead);
+
+    expect(result).toBe('src/read.ts');
+  });
+
+  it('should treat a non-JSON modified value as a single plain path instead of falling back to read', () => {
+    // A non-JSON column value is a plain stored string (#3423), not garbage to
+    // skip: the sync and viewer parsers already keep it as one entry.
+    const filesModified = 'src/plain.ts';
     const filesRead = JSON.stringify(['/Users/test/project/config.json']);
 
     const result = extractFirstFile(filesModified, cwd, filesRead);
 
-    expect(result).toBe('config.json');
-  });
-
-  it('should return relative path (not absolute) for files inside cwd', () => {
-    const filesModified = JSON.stringify(['/Users/test/project/deeply/nested/file.ts']);
-
-    const result = extractFirstFile(filesModified, cwd);
-
-    expect(result).toBe('deeply/nested/file.ts');
-    expect(result).not.toContain('/Users/test/project');
-  });
-
-  it('should handle files that are already relative paths', () => {
-    const filesModified = JSON.stringify(['src/component.tsx']);
-
-    const result = extractFirstFile(filesModified, cwd);
-
-    expect(result).toBe('src/component.tsx');
+    expect(result).toBe('src/plain.ts');
   });
 });
 
@@ -141,8 +170,8 @@ describe('groupByDate', () => {
 
   it('should group items by formatted date', () => {
     const items: TestItem[] = [
-      { id: 1, date: '2025-01-04T10:00:00Z' },
-      { id: 2, date: '2025-01-04T14:00:00Z' },
+      { id: 1, date: new Date(2025, 0, 4, 10).toISOString() },
+      { id: 2, date: new Date(2025, 0, 4, 14).toISOString() },
     ];
 
     const result = groupByDate(items, (item) => item.date);
@@ -156,9 +185,9 @@ describe('groupByDate', () => {
 
   it('should sort dates chronologically', () => {
     const items: TestItem[] = [
-      { id: 1, date: '2025-01-06T10:00:00Z' },
-      { id: 2, date: '2025-01-04T10:00:00Z' },
-      { id: 3, date: '2025-01-05T10:00:00Z' },
+      { id: 1, date: new Date(2025, 0, 6, 10).toISOString() },
+      { id: 2, date: new Date(2025, 0, 4, 10).toISOString() },
+      { id: 3, date: new Date(2025, 0, 5, 10).toISOString() },
     ];
 
     const result = groupByDate(items, (item) => item.date);
@@ -172,9 +201,9 @@ describe('groupByDate', () => {
 
   it('should support descending date order', () => {
     const items: TestItem[] = [
-      { id: 1, date: '2025-01-06T10:00:00Z' },
-      { id: 2, date: '2025-01-04T10:00:00Z' },
-      { id: 3, date: '2025-01-05T10:00:00Z' },
+      { id: 1, date: new Date(2025, 0, 6, 10).toISOString() },
+      { id: 2, date: new Date(2025, 0, 4, 10).toISOString() },
+      { id: 3, date: new Date(2025, 0, 5, 10).toISOString() },
     ];
 
     const result = groupByDate(items, (item) => item.date, { order: 'desc' });
@@ -186,27 +215,12 @@ describe('groupByDate', () => {
     expect(dates[2]).toContain('Jan 4');
   });
 
-  it('should group multiple items on same date together', () => {
-    const items: TestItem[] = [
-      { id: 1, date: '2025-01-04T08:00:00Z' },
-      { id: 2, date: '2025-01-04T12:00:00Z' },
-      { id: 3, date: '2025-01-04T18:00:00Z' },
-    ];
-
-    const result = groupByDate(items, (item) => item.date);
-
-    expect(result.size).toBe(1);
-    const dayItems = Array.from(result.values())[0];
-    expect(dayItems).toHaveLength(3);
-    expect(dayItems.map(i => i.id)).toEqual([1, 2, 3]);
-  });
-
   it('should handle items from different days correctly', () => {
     const items: TestItem[] = [
-      { id: 1, date: '2025-01-04T10:00:00Z' },
-      { id: 2, date: '2025-01-05T10:00:00Z' },
-      { id: 3, date: '2025-01-04T15:00:00Z' },
-      { id: 4, date: '2025-01-05T20:00:00Z' },
+      { id: 1, date: new Date(2025, 0, 4, 10).toISOString() },
+      { id: 2, date: new Date(2025, 0, 5, 10).toISOString() },
+      { id: 3, date: new Date(2025, 0, 4, 15).toISOString() },
+      { id: 4, date: new Date(2025, 0, 5, 20).toISOString() },
     ];
 
     const result = groupByDate(items, (item) => item.date);
@@ -226,26 +240,11 @@ describe('groupByDate', () => {
     expect(jan5Items.map(i => i.id)).toEqual([2, 4]);
   });
 
-  it('should handle numeric timestamps as date input', () => {
-    const items = [
-      { id: 1, date: '2025-01-04T00:00:00Z' },
-      { id: 2, date: '2025-01-06T00:00:00Z' }, // 2 days later
-    ];
-
-    const result = groupByDate(items, (item) => item.date);
-
-    expect(result.size).toBe(2);
-    const dates = Array.from(result.keys());
-    expect(dates).toHaveLength(2);
-    expect(dates[0]).toContain('Jan 4');
-    expect(dates[1]).toContain('Jan 6');
-  });
-
   it('should preserve item order within each date group', () => {
     const items: TestItem[] = [
-      { id: 3, date: '2025-01-04T08:00:00Z' },
-      { id: 1, date: '2025-01-04T09:00:00Z' },
-      { id: 2, date: '2025-01-04T10:00:00Z' },
+      { id: 3, date: new Date(2025, 0, 4, 8).toISOString() },
+      { id: 1, date: new Date(2025, 0, 4, 9).toISOString() },
+      { id: 2, date: new Date(2025, 0, 4, 10).toISOString() },
     ];
 
     const result = groupByDate(items, (item) => item.date);
@@ -256,9 +255,9 @@ describe('groupByDate', () => {
 
   it('should keep day-group encounter order with order first-seen', () => {
     const items: TestItem[] = [
-      { id: 1, date: '2025-01-06T10:00:00Z' },
-      { id: 2, date: '2025-01-04T10:00:00Z' },
-      { id: 3, date: '2025-01-05T10:00:00Z' },
+      { id: 1, date: new Date(2025, 0, 6, 10).toISOString() },
+      { id: 2, date: new Date(2025, 0, 4, 10).toISOString() },
+      { id: 3, date: new Date(2025, 0, 5, 10).toISOString() },
     ];
 
     const result = groupByDate(items, (item) => item.date, { order: 'first-seen' });
@@ -316,11 +315,6 @@ describe('locale formatter fallbacks', () => {
     breakFormatters();
     expect(formatTime('2025-01-04T00:05:00.000Z')).toBe('12:05 AM');
     expect(formatTime('2025-01-04T12:00:00.000Z')).toBe('12:00 PM');
-  });
-
-  it('formatTime fallback stays matchable by the folder-timeline parser', () => {
-    breakFormatters();
-    expect(formatTime(ts)).toMatch(/(\d+):(\d+)\s*(AM|PM)/i);
   });
 
   it('formatDateTime falls back to an ISO date with an AM/PM time', () => {

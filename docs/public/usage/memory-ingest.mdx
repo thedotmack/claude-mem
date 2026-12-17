@@ -19,13 +19,15 @@ letter or digit replaced by `-` (e.g. `/home/you/code/my_app` →
 
 `claude-mem memory ingest` imports those topic files **directly** into your
 memory database as observations.
+UTF-8 files with a byte-order mark are supported, including frontmatter and
+Markdown headings. A file containing only frontmatter is skipped as empty.
 
 ## Why it doesn't cost anything
 
 Auto-memory is **already distilled** — each topic file is the same *kind* of
 artifact the observation generator produces. So memory-ingest does **not** run
 the Haiku generation pipeline. It stores each file's prose directly through
-claude-mem's existing observation seam (content-hash dedup + Chroma sync).
+claude-mem's existing observation seam (content-hash dedup and local indexing).
 Re-running generation on already-distilled prose would be lossy and pay for
 negative value.
 
@@ -61,7 +63,7 @@ npx claude-mem memory ingest --all
 
 | Flag | Effect |
 |------|--------|
-| *(none)* | Source = the memory dir of the repo you run the command in. |
+| *(none)* | Use the repo's memory directory. If you set `CLAUDE_CODE_PROJECT_DIR_NAME`, ingest reads `projects/<name>/memory/` under the Claude Code config directory instead. |
 | `--source <dir>` | Ingest from an explicit `memory/` directory. It must be inside Claude Code's projects directory (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`); anything else, including a symlink that leads outside it, is refused. |
 | `--all` | Sweep every `~/.claude/projects/*/memory/` directory. |
 | `--dry-run` | Zero-spend parse + count only. No worker, no DB writes. Run this first. |
@@ -106,6 +108,12 @@ metadata:
 `metadata.type` (e.g. `project`, `feedback`, `reference`, `user`) and
 `metadata.originSessionId` are carried through; files without frontmatter are
 stored using their body as-is.
+
+These fields accept single-line quoted values. Single quotes use doubled
+apostrophes (`name: 'Don''t forget the cache'`); double quotes decode YAML escapes,
+including escaped quotes, backslashes and Unicode characters. Backslash sequences
+in plain or single-quoted values and in the Markdown body remain literal. This small
+frontmatter parser does not interpret multiline YAML scalars.
 
 ## Idempotency
 

@@ -1,23 +1,35 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
-import { redactForLog } from '../../utils/redaction.js';
-import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData } from '../worker-types.js';
+import { logSafeToolSummary } from '../../utils/tag-stripping.js';
+import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData, SessionModeSource } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
 import { getSdkProcessForSession, ensureSdkProcessExit, getParkedSlotWaiterCount } from '../../supervisor/process-registry.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
 import { deliverSessionWrapup, type TelegramWrapupFormatter } from '../integrations/TelegramWrapupNotifier.js';
+import type { ConversationObserverCall } from './conversation-observation.js';
 import { MAX_LLM_TIMEOUT_MS, resolveLlmTimeoutMs } from './retry.js';
 import { canCmemGatewayServe } from '../../shared/cmem-gateway.js';
 import { planUnattendedGatewayResume, unattendedGatewayResumesSpent } from './session/response-pacer.js';
-import { PROVIDER_SWITCH_BOUNDARY_ABORT_REASON } from './session/abort-reason.js';
+import { CAPTURE_DISABLED_ABORT_REASON, PROVIDER_SWITCH_BOUNDARY_ABORT_REASON } from './session/abort-reason.js';
 import { isSimpleTierMessage } from './session/tier-routing.js';
 import { claudeStandInStillServes } from '../../shared/claude-fallback-readiness.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { drainLiveObserverWork, type LiveObserverDrainResult } from './live-observer-drain.js';
+import type { RememberedMode, RememberedModeEntries } from './session/remembered-modes-file.js';
+import {
+  OBSERVER_INPUT_LOSS_KINDS,
+  totalLiveObserverLoss,
+  type ObserverInputLossKind,
+} from '../../shared/observer-work-policy.js';
+import { recordObserverInputLosses } from '../../shared/observer-loss.js';
+import type { SessionCompletionHandler } from './session/SessionCompletionHandler.js';
 
 export const SESSION_END_WRAPUP_GRACE_MS = 5_000;
+// Coalesces a burst of input losses into one locked write of observer-loss.json per second.
+const INPUT_LOSS_FLUSH_DELAY_MS = 1_000;
 
 export interface TransportResumeClock {
   setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
@@ -49,12 +61,29 @@ type ReadyTransportResume = {
   state: TransportResumeState;
 };
 
+/** Sessions whose mode is remembered past their live session. */
+const REMEMBERED_MODES_MAX = 1000;
+
 export class SessionManager {
   private dbManager: DatabaseManager;
   private sessions: Map<number, ActiveSession> = new Map();
+  /**
+   * The mode each session was last set to, kept after its live session ends:
+   * a session evicted and created again, or Cursor's observer created lazily
+   * after its first prompt, starts in it. Oldest dropped past the cap.
+   */
+  private readonly rememberedModes = new Map<number, RememberedMode>();
+  /** Saves rememberedModes after each change, so a worker restart keeps them. */
+  private persistRememberedModes: ((entries: RememberedModeEntries) => void) | null = null;
+  /** The file is behind memory after a failed save; the next mode set of any kind saves again. */
+  private rememberedModesUnsaved = false;
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
-  private readonly buffer = new SessionMessageBuffer(() => this.onPendingMutate?.());
+  private conversationObserver: ConversationObserverCall | null = null;
+  private readonly buffer = new SessionMessageBuffer(() => {
+    this.reportInputLoss();
+    this.onPendingMutate?.();
+  });
   private generatorStarter: ((sessionDbId: number, source: string) => void | Promise<void>) | null = null;
   private transportResumes = new Map<number, TransportResumeState>();
   private transportResumeReady: ReadyTransportResume[] = [];
@@ -65,6 +94,25 @@ export class SessionManager {
   private readonly summarizeRescues = new Set<number>();
   /** Telegram wrap-ups started by deliverSessionWrapupInBackground and not yet settled. */
   private sessionWrapupsInFlight = 0;
+  /** Live-input loss deltas observed but not yet persisted. */
+  private pendingInputLoss: Record<ObserverInputLossKind, number> = {
+    expired: 0,
+    evicted_parked: 0,
+    full_buffer: 0,
+    discarded: 0,
+  };
+  /** Cumulative counters already turned into deltas, so nothing is reported twice. */
+  private reportedInputLoss: Record<ObserverInputLossKind, number> = {
+    expired: 0,
+    evicted_parked: 0,
+    full_buffer: 0,
+    discarded: 0,
+  };
+  /** The buffer's last loss point, carried to the ledger with the next flush. */
+  private lastObservedLoss: { kind: ObserverInputLossKind; at: number } | null = null;
+  private inputLossFlushTimer: NodeJS.Timeout | null = null;
+  private recordLoss: typeof recordObserverInputLosses | null = null;
+  private completionHandler: Pick<SessionCompletionHandler, 'finalizeSession'> | null = null;
 
   constructor(
     dbManager: DatabaseManager,
@@ -73,8 +121,149 @@ export class SessionManager {
     this.dbManager = dbManager;
   }
 
+  /**
+   * Start from the modes a previous worker remembered and save every change.
+   * Production wires the data directory's file in worker-service.ts; tests
+   * that never call this stay in memory only.
+   */
+  setRememberedModesPersistence(initial: RememberedModeEntries, persist: (entries: RememberedModeEntries) => void): void {
+    for (const [sessionDbId, mode] of initial) {
+      this.rememberedModes.delete(sessionDbId);
+      this.rememberedModes.set(sessionDbId, { modeId: mode.modeId, source: mode.source });
+    }
+    while (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
+      const oldest = this.rememberedModes.keys().next().value;
+      if (oldest === undefined) break;
+      this.rememberedModes.delete(oldest);
+    }
+    for (const [sessionDbId, mode] of this.rememberedModes) {
+      const session = this.sessions.get(sessionDbId);
+      if (session && !session.modeSource) {
+        session.modeOverride = mode.modeId;
+        session.modeSource = mode.source;
+      }
+    }
+    this.persistRememberedModes = persist;
+  }
+
   setOnPendingMutate(cb: () => void): void {
     this.onPendingMutate = cb;
+  }
+
+  /**
+   * The single seam that persists live-input losses. Production wires the real
+   * ledger in worker-service.ts; tests that never call this stay hermetic and
+   * never touch the data directory.
+   */
+  setLossLedgerRecorder(recorder: typeof recordObserverInputLosses): void {
+    this.recordLoss = recorder;
+  }
+
+  /** Single completion writer for sessions dropped without a generator exit (#6892). */
+  setCompletionHandler(handler: Pick<SessionCompletionHandler, 'finalizeSession'>): void {
+    this.completionHandler = handler;
+  }
+
+  /**
+   * Whether this session still has a running generator, live buffered work, or
+   * a scheduled/active resume that will eventually finalize it (#6892).
+   */
+  hasActiveOrPendingWork(sessionDbId: number): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (session?.generatorPromise) return true;
+    if (this.buffer.getPendingCount(sessionDbId) > 0) return true;
+    if (
+      session?.scheduledResumeTimer !== undefined
+      || session?.stallResumeTimer !== undefined
+      || session?.respawnTimer !== undefined
+    ) {
+      return true;
+    }
+    if (
+      this.transportResumes.get(sessionDbId)?.timer !== undefined
+      || this.activeTransportResume?.sessionDbId === sessionDbId
+      || this.transportResumeReady.some(ready => ready.sessionDbId === sessionDbId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  /** SessionEnd found pending work: completion waits for it (#6892). */
+  deferSessionEndCompletion(sessionDbId: number): void {
+    const session = this.sessions.get(sessionDbId);
+    if (session) session.sessionEndDeferredAtPromptNumber = session.lastPromptNumber;
+  }
+
+  /**
+   * True, once, when a deferred SessionEnd's pending work is gone and no later
+   * prompt reopened the session. A deferred retry that finds an empty queue
+   * uses this to complete the session instead of leaving it active (#6892).
+   */
+  takeIdleDeferredSessionEnd(sessionDbId: number): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (session?.sessionEndDeferredAtPromptNumber == null) return false;
+    if (session.sessionEndDeferredAtPromptNumber !== session.lastPromptNumber) {
+      session.sessionEndDeferredAtPromptNumber = null;
+      return false;
+    }
+    if (this.hasActiveOrPendingWork(sessionDbId)) return false;
+    session.sessionEndDeferredAtPromptNumber = null;
+    return true;
+  }
+
+  /**
+   * Turn the buffer's cumulative loss counters into pending deltas. Flushes at
+   * most once per second, and only when a recorder is wired.
+   */
+  reportInputLoss(): void {
+    const snapshot = this.buffer.getInputLossSnapshot();
+    let changed = false;
+    for (const kind of OBSERVER_INPUT_LOSS_KINDS) {
+      const total = snapshot.counts[kind];
+      const delta = total - this.reportedInputLoss[kind];
+      if (delta > 0) {
+        this.pendingInputLoss[kind] += delta;
+        this.reportedInputLoss[kind] = total;
+        changed = true;
+      } else if (delta < 0) {
+        // Counters are cumulative and never reset inside one buffer. A smaller
+        // read means a new buffer, so rebase without inventing a loss.
+        this.reportedInputLoss[kind] = total;
+      }
+    }
+    if (!changed) return;
+    if (snapshot.last) this.lastObservedLoss = { ...snapshot.last };
+    if (!this.recordLoss || this.inputLossFlushTimer) return;
+    this.inputLossFlushTimer = setTimeout(this.flushInputLossTimer, INPUT_LOSS_FLUSH_DELAY_MS);
+    this.inputLossFlushTimer.unref?.();
+  }
+
+  private readonly flushInputLossTimer = (): void => {
+    this.inputLossFlushTimer = null;
+    this.flushInputLossLedger();
+  };
+
+  /**
+   * Persist every pending delta in one write. A failed write keeps the deltas
+   * and the last loss point so the next report or shutdown retries them.
+   */
+  flushInputLossLedger(): void {
+    if (this.inputLossFlushTimer) {
+      clearTimeout(this.inputLossFlushTimer);
+      this.inputLossFlushTimer = null;
+    }
+    if (!this.recordLoss) return;
+    if (OBSERVER_INPUT_LOSS_KINDS.every(kind => this.pendingInputLoss[kind] <= 0)) return;
+    const persisted = this.recordLoss({ ...this.pendingInputLoss }, this.lastObservedLoss);
+    if (persisted) {
+      this.pendingInputLoss = { expired: 0, evicted_parked: 0, full_buffer: 0, discarded: 0 };
+      this.lastObservedLoss = null;
+      return;
+    }
+    logger.warn('SESSION', 'Could not persist live observer input losses; keeping them for retry', {
+      pending: { ...this.pendingInputLoss },
+    });
   }
 
   setGeneratorStarter(starter: (sessionDbId: number, source: string) => void | Promise<void>): void {
@@ -254,6 +443,104 @@ export class SessionManager {
     this.telegramWrapupFormatter = formatter;
   }
 
+  /** The TITANS request sender, registered by SessionRoutes (it holds the providers). */
+  setConversationObserver(observer: ConversationObserverCall): void {
+    this.conversationObserver = observer;
+  }
+
+  getConversationObserver(): ConversationObserverCall | null {
+    return this.conversationObserver;
+  }
+
+  /**
+   * Note the account a live session exports (#6996). No session is created
+   * here: callers run after queueObservation/queueSummarize or an explicit
+   * initializeSession, so a missing entry only means the event was skipped
+   * before it could carry work.
+   */
+  setObserverClaudeConfigDir(sessionDbId: number, configDir: string | null): void {
+    const session = this.sessions.get(sessionDbId);
+    if (session) session.observerClaudeConfigDir = configDir;
+  }
+
+  /**
+   * Set the mode one live session observes in. The project's
+   * `.claude-mem.json` always wins: `source: 'project'` with no id clears only
+   * a project mode (the file was removed), and a GStack command switches a
+   * session only when its project picked no mode. A change while a generator
+   * runs ends it at the next message boundary; nothing buffered is lost.
+   * Returns whether the session's mode changed.
+   */
+  setSessionMode(sessionDbId: number, modeId: string | undefined, source: SessionModeSource): boolean {
+    const session = this.sessions.get(sessionDbId);
+    if (!session) {
+      // Only the project's file is known before a live session exists.
+      if (source === 'project') this.rememberMode(sessionDbId, modeId, source);
+      return false;
+    }
+    if (
+      (source === 'gstack' && session.modeSource === 'project') ||
+      (!modeId && session.modeSource !== source)
+    ) {
+      // Nothing changes, but a set still writes a file a failed save left behind.
+      this.retryUnsavedModes();
+      return false;
+    }
+    const previous = session.modeOverride;
+    session.modeOverride = modeId;
+    session.modeSource = modeId ? source : undefined;
+    this.rememberMode(sessionDbId, modeId, source);
+    if (previous === modeId) return false;
+    if (session.generatorPromise) session.modeSwitchPending = true;
+    logger.info('SESSION', 'Session mode changed', {
+      sessionDbId,
+      mode: modeId ?? 'global',
+      previous: previous ?? 'global',
+      source,
+    });
+    return true;
+  }
+
+  private rememberMode(sessionDbId: number, modeId: string | undefined, source: SessionModeSource): void {
+    const before = this.rememberedModes.get(sessionDbId);
+    if (!modeId) {
+      // A removed project file clears only the project's choice.
+      if (before?.source !== source) {
+        this.retryUnsavedModes();
+        return;
+      }
+      this.rememberedModes.delete(sessionDbId);
+      this.saveRememberedModes();
+      return;
+    }
+    const unchanged = before?.modeId === modeId && before.source === source;
+    this.rememberedModes.delete(sessionDbId);
+    this.rememberedModes.set(sessionDbId, { modeId, source });
+    // Re-setting an unchanged mode keeps the session last in line for removal;
+    // the order reaches the file with the next real change, or now if a save failed.
+    if (unchanged && !this.rememberedModesUnsaved) return;
+    if (this.rememberedModes.size > REMEMBERED_MODES_MAX) {
+      const oldest = this.rememberedModes.keys().next().value;
+      if (oldest !== undefined) this.rememberedModes.delete(oldest);
+    }
+    this.saveRememberedModes();
+  }
+
+  private retryUnsavedModes(): void {
+    if (this.rememberedModesUnsaved) this.saveRememberedModes();
+  }
+
+  private saveRememberedModes(): void {
+    if (!this.persistRememberedModes) return;
+    try {
+      this.persistRememberedModes([...this.rememberedModes]);
+      this.rememberedModesUnsaved = false;
+    } catch (error) {
+      this.rememberedModesUnsaved = true;
+      logger.warn('SESSION', 'Could not save session modes; the next mode set tries again', {}, error as Error);
+    }
+  }
+
   initializeSession(
     sessionDbId: number,
     currentUserPrompt?: string,
@@ -394,6 +681,12 @@ export class SessionManager {
       lastPromptNumber: promptNumber || this.dbManager.getSessionStore().getPromptNumberFromUserPrompts(dbSession.content_session_id, sessionDbId)
     });
 
+    const remembered = this.rememberedModes.get(sessionDbId);
+    if (remembered) {
+      session.modeOverride = remembered.modeId;
+      session.modeSource = remembered.source;
+    }
+
     this.sessions.set(sessionDbId, session);
 
     logger.info('SESSION', 'Session initialized', {
@@ -405,6 +698,10 @@ export class SessionManager {
     });
 
     return session;
+  }
+
+  getPendingMessageCount(sessionDbId: number): number {
+    return this.buffer.peekPendingCount(sessionDbId);
   }
 
   getSession(sessionDbId: number): ActiveSession | undefined {
@@ -505,10 +802,12 @@ export class SessionManager {
       tool_input: data.tool_input,
       tool_response: data.tool_response,
       prompt_number: data.prompt_number,
+      userRequest: data.userRequest,
       cwd: data.cwd,
       agentId: data.agentId,
       agentType: data.agentType,
       toolUseId: data.toolUseId,
+      ...(data.commitSha ? { branch: data.branch ?? null, commitSha: data.commitSha } : {}),
       // Bounded side references only; tool_input/tool_response stay text and
       // the durable identity lives in media_events, never this RAM buffer ID.
       ...(data.mediaRefs ? { mediaRefs: data.mediaRefs, mediaEventKey: data.mediaEventKey } : {}),
@@ -517,7 +816,7 @@ export class SessionManager {
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);
     const queueDepth = this.buffer.getPendingCount(sessionDbId);
-    const toolSummary = redactForLog(logger.formatTool(data.tool_name, data.tool_input));
+    const toolSummary = logSafeToolSummary(data.tool_name, data.tool_input);
     if (messageId === 0) {
       logger.debug('QUEUE', `SKIPPED_DUPLICATE_OR_LIMIT | sessionDbId=${sessionDbId} | type=observation | tool=${toolSummary} | toolUseId=${data.toolUseId ?? 'null'} | depth=${queueDepth}`, {
         sessionId: sessionDbId
@@ -536,6 +835,9 @@ export class SessionManager {
     lastAssistantMessage?: string,
     promptNumber?: number,
     enqueuedAtEpochMs?: number,
+    cwd?: string,
+    gitHead?: { branch: string | null; commitSha: string } | null,
+    userRequest?: string,
   ): number {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
@@ -545,7 +847,14 @@ export class SessionManager {
     const message: PendingMessage = {
       type: 'summarize',
       prompt_number: promptNumber ?? session.lastPromptNumber,
-      last_assistant_message: lastAssistantMessage
+      userRequest,
+      last_assistant_message: lastAssistantMessage,
+      // Carry the checkout like an observation does: the generator resolves
+      // the host/project model from the message's cwd, and a summary-only turn
+      // has no observation to inherit one from.
+      ...(cwd ? { cwd } : {}),
+      // Branch-scoped memory: the summary is stamped with the checkout the session stopped on.
+      ...(gitHead ? { branch: gitHead.branch, commitSha: gitHead.commitSha } : {}),
     };
 
     const messageId = this.buffer.enqueue(sessionDbId, message, enqueuedAtEpochMs);
@@ -565,13 +874,18 @@ export class SessionManager {
   async clearPendingForSession(sessionDbId: number): Promise<number> {
     const session = this.sessions.get(sessionDbId);
     if (session) {
+      // Every caller is a capture-off guard at a safe send boundary. Carry
+      // that decision through provider exit: normal finalization would
+      // dispose the receipts we are keeping below and admit old events again.
+      session.abortReason = CAPTURE_DISABLED_ABORT_REASON;
+      session.abortController.abort();
       session.claimedMessageIds = [];
       session.earliestPendingTimestamp = null;
     }
-    return this.buffer.clear(sessionDbId);
+    return this.buffer.discardKeepingDedup(sessionDbId);
   }
 
-  /** Discard a session's buffered work for good: unlike clearPendingForSession, nothing in it can be re-enqueued. */
+  /** Discard a session's buffered work without permitting old tool IDs to re-enter. */
   discardBufferedWork(sessionDbId: number): number {
     const session = this.sessions.get(sessionDbId);
     if (session) {
@@ -801,7 +1115,16 @@ export class SessionManager {
     this.buffer.dispose(sessionDbId);
   }
 
-  async shutdownAll(): Promise<void> {
+  /**
+   * End every session. With `drainTimeoutMs` (restart only), first give live
+   * inputs already in RAM up to that long to finish. The HTTP server is already
+   * closed by then (GracefulShutdown closes it before this step), so hook events
+   * sent during the drain are skipped by the hook's own handoff deadline and
+   * are not counted in observer-loss.json: this worker never sees them. The
+   * drain cannot move before the HTTP close, or new arrivals would keep the
+   * queue from emptying.
+   */
+  async shutdownAll(options: { drainTimeoutMs?: number } = {}): Promise<void> {
     const sessionIds = Array.from(this.sessions.keys());
     const pendingCountAtShutdownStart = sessionIds.reduce((total, id) => total + this.buffer.getPendingCount(id), 0);
     if (pendingCountAtShutdownStart > 0) {
@@ -809,11 +1132,89 @@ export class SessionManager {
         pendingCountAtShutdownStart,
       });
     }
-    await Promise.all(sessionIds.map(id => this.deleteSession(id)));
+    const drainTimeoutMs = options.drainTimeoutMs ?? 0;
+    if (pendingCountAtShutdownStart > 0 && drainTimeoutMs > 0) {
+      const before = this.buffer.getInputLossSnapshot();
+      let result: LiveObserverDrainResult | null = null;
+      try {
+        result = await drainLiveObserverWork({
+          getPendingDepth: () => this.buffer.getTotalDepth(),
+          timeoutMs: drainTimeoutMs,
+        });
+      } catch (error) {
+        logger.warn('SESSION', 'Live observer drain failed before shutdown; continuing', {},
+          error instanceof Error ? error : new Error(String(error)));
+      }
+      const after = this.buffer.getInputLossSnapshot();
+      const lostDuringDrain = totalLiveObserverLoss(after) - totalLiveObserverLoss(before);
+      if (result !== null && result.drained) {
+        if (lostDuringDrain === 0) {
+          logger.info('SESSION', 'Live observer drain completed before shutdown; pending work confirmed', {
+            waitedMs: result.waitedMs,
+          });
+        } else {
+          logger.warn('SESSION', 'Live observer drain emptied the queue with input losses; see observer-loss.json', {
+            waitedMs: result.waitedMs,
+            lostDuringDrain,
+          });
+        }
+      } else if (result !== null) {
+        const discardedNow = this.abortAndDiscardUnclaimedLive(sessionIds);
+        logger.warn('SESSION', 'Live observer drain timed out before shutdown; remaining unclaimed inputs will be discarded', {
+          pendingCount: result.pendingCount,
+          claimedRemaining: Math.max(0, result.pendingCount - discardedNow),
+          waitedMs: result.waitedMs,
+          discarded: discardedNow,
+        });
+      } else {
+        this.abortAndDiscardUnclaimedLive(sessionIds);
+      }
+      if (lostDuringDrain > 0 || result === null || !result.drained) {
+        this.reportInputLoss();
+        this.flushInputLossLedger();
+      }
+    }
+    try {
+      const results = await Promise.allSettled(sessionIds.map(async id => {
+        await this.deleteSession(id);
+        if (!this.sessions.has(id)) {
+          await this.completionHandler?.finalizeSession(id);
+        }
+      }));
+      const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (rejected) throw rejected.reason;
+    } finally {
+      // Persist losses from dispose() on stop/signal/idle too, and retry any
+      // delta a failed write left pending.
+      this.flushInputLossLedger();
+    }
+  }
+
+  /**
+   * Abort every generator and drop only live inputs no generator claimed.
+   * Claimed in-flight work keeps its evidence for a bounded exit, and parked
+   * batches stay for deleteSession's end-of-session log.
+   */
+  private abortAndDiscardUnclaimedLive(sessionIds: number[]): number {
+    const beforeDiscard = this.buffer.getInputLossSnapshot();
+    for (const id of sessionIds) {
+      const session = this.sessions.get(id);
+      if (session) {
+        session.abortReason = 'shutdown';
+        session.abortController.abort();
+      }
+      this.buffer.discardUnclaimedLiveKeepingDedup(id);
+    }
+    const afterDiscard = this.buffer.getInputLossSnapshot();
+    return afterDiscard.counts.discarded - beforeDiscard.counts.discarded;
   }
 
   getActiveSessionCount(): number {
     return this.sessions.size;
+  }
+
+  getActiveSessions(): ActiveSession[] {
+    return Array.from(this.sessions.values());
   }
 
   /**
@@ -901,18 +1302,38 @@ export class SessionManager {
     return this.buffer.getTotalDepth();
   }
 
-  /** See SessionMessageBuffer.getLastAssignedId. */
-  getLastBufferedMessageId(): number {
-    return this.buffer.getLastAssignedId();
-  }
-
-  /** See SessionMessageBuffer.getOldestPendingId. */
-  getOldestPendingMessageId(sessionDbId: number): number | null {
-    return this.buffer.getOldestPendingId(sessionDbId);
-  }
-
   async getTotalActiveWork(): Promise<number> {
     return this.getTotalQueueDepth();
+  }
+
+  /**
+   * Live inputs discarded by expiry over this worker's lifetime (#6391).
+   *
+   * Expired inputs get no replay, so this counter is the only signal
+   * that the observer lost work; the status endpoint reports it next to the
+   * queue depth so a busy queue can be told apart from a healthy one.
+   */
+  getExpiredObserverInputCount(): number {
+    return this.buffer.getExpiredInputCount();
+  }
+
+  /**
+   * Parked inputs evicted to make room for live ones over this worker's
+   * lifetime. Parked inputs are never resent, so eviction loses nothing that
+   * would have been sent; the counter keeps the eviction visible.
+   */
+  getEvictedParkedObserverInputCount(): number {
+    return this.buffer.getEvictedParkedInputCount();
+  }
+
+  /** Live inputs rejected because the buffer was full over this worker's lifetime. */
+  getSkippedFullBufferObserverInputCount(): number {
+    return this.buffer.getSkippedFullBufferInputCount();
+  }
+
+  /** Live inputs explicitly discarded over this worker's lifetime. */
+  getDiscardedObserverInputCount(): number {
+    return this.buffer.getDiscardedInputCount();
   }
 
   async isAnySessionProcessing(): Promise<boolean> {
@@ -943,8 +1364,8 @@ export class SessionManager {
     })) {
       // Re-check at every message boundary so a settings-file edit made while
       // a generator is already alive takes effect after its current request.
-      // Clear the RAM-only queue: transcript replay remains the durable
-      // recovery path if capture is enabled again later.
+      // Drop buffered payloads but keep delivery identities: enabling capture
+      // again permits fresh work, not a replay of these discarded events.
       if (!isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) {
         const discarded = await this.clearPendingForSession(sessionDbId);
         logger.info('SESSION', 'Observer capture disabled at message boundary; discarding buffered work', {
@@ -966,16 +1387,22 @@ export class SessionManager {
       // whole life, so a Bash/Edit/Write that arrives later ends it here and
       // the next generator routes it to CLAUDE_MEM_MODEL (#4963).
       const leavesSimpleTier = this.leavesSimpleTier(session, message);
-      if (session.providerSwitchPending || standInLapsed || leavesSimpleTier) {
+      // A changed session mode (project file or GStack) ends the run the same
+      // way, so the next generator starts with the new mode's prompts.
+      const modeSwitch = Boolean(session.modeSwitchPending);
+      if (session.providerSwitchPending || standInLapsed || leavesSimpleTier || modeSwitch) {
         logger.info('SESSION', standInLapsed
           ? 'Primary Claude credential may serve again; ending the quota-fallback run at a message boundary'
           : leavesSimpleTier
             ? 'Ending the simple-tier run at a message boundary for a message it should not serve'
-            : 'Ending generator at a message boundary to switch providers', {
+            : modeSwitch && !session.providerSwitchPending
+              ? 'Ending generator at a message boundary to switch modes'
+              : 'Ending generator at a message boundary to switch providers', {
           sessionDbId,
           currentProvider: session.currentProvider,
           ...(standInLapsed ? { credential: session.claudeAuthOverride } : {}),
           ...(leavesSimpleTier ? { messageType: message.type, toolName: message.tool_name } : {}),
+          ...(modeSwitch ? { mode: session.modeOverride ?? 'global' } : {}),
         });
         session.abortReason = PROVIDER_SWITCH_BOUNDARY_ABORT_REASON;
         session.abortController.abort();
@@ -1005,6 +1432,9 @@ export class SessionManager {
   claimNextObservation(sessionDbId: number, accepts: (message: PendingMessageWithId) => boolean): PendingMessageWithId | null {
     const session = this.sessions.get(sessionDbId);
     if (!session || session.abortController.signal.aborted) return null;
+    // A pending mode switch ends this run at the next boundary, so nothing
+    // more joins a request still under the old mode's prompts.
+    if (session.modeSwitchPending) return null;
     const message = this.buffer.claimNextMatching(sessionDbId,
       candidate => candidate.type === 'observation'
         && !this.leavesSimpleTier(session, candidate)

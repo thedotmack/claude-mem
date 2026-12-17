@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -11,7 +11,9 @@ import {
   parseOpenRouterReasoningEffort,
   resolveOpenRouterConfig,
 } from '../../src/services/worker/OpenRouterProvider.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
+import { SETTINGS_SCHEMA } from '../../src/shared/settings-schema.js';
+import { settingVisible } from '../../src/ui/viewer/utils/settings-form.js';
 import { logger } from '../../src/utils/logger.js';
 import { OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT } from '../../src/services/worker/reasoning-budget.js';
 
@@ -43,10 +45,6 @@ describe('buildOpenRouterRequestBody reasoning effort', () => {
     // OpenRouter takes `effort` or `max_tokens` in `reasoning`, never both;
     // only `max_tokens` is a cap the provider enforces.
     expect(OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT).toEqual({ minimal: 455, low: 1024, medium: 4096, high: 16384 });
-    for (const effort of ['minimal', 'low', 'medium', 'high'] as const) {
-      expect(buildOpenRouterRequestBody({ ...base, apiUrl: OPENROUTER_URL, reasoningEffort: effort }).reasoning)
-        .toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT[effort] });
-    }
   });
 
   it('sends a typed effort to openrouter.ai only; cmem stays reasoning-off and a custom gateway stays unset', () => {
@@ -93,6 +91,31 @@ describe('buildOpenRouterRequestBody reasoning effort', () => {
       ...base, apiUrl: OPENROUTER_URL, label: { kind: 'observation', sessionId: 'session-1' }, reasoningEffort: 'high',
     });
     expect(observation.reasoning).toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high });
+  });
+
+  it('caps a summary turn at low while observation turns keep the effort (#7321)', () => {
+    const summary = buildOpenRouterRequestBody({
+      ...base, apiUrl: OPENROUTER_URL, label: { kind: 'summary', sessionId: 'session-summary' }, reasoningEffort: 'high',
+    });
+    expect(summary.reasoning).toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low });
+    expect(summary.max_tokens).toBe(base.maxOutputTokens + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low);
+
+    const observation = buildOpenRouterRequestBody({
+      ...base, apiUrl: OPENROUTER_URL, label: { kind: 'observation', sessionId: 'session-observation' }, reasoningEffort: 'high',
+    });
+    expect(observation.reasoning).toEqual({ max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high });
+    expect(observation.max_tokens).toBe(base.maxOutputTokens + OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.high);
+
+    // none/low/minimal summaries and unset stays as configured.
+    for (const effort of ['none', 'minimal', 'low'] as const) {
+      const body = buildOpenRouterRequestBody({
+        ...base, apiUrl: OPENROUTER_URL, label: { kind: 'summary', sessionId: 's' }, reasoningEffort: effort,
+      });
+      expect(body.reasoning).toEqual(effort === 'none' ? { enabled: false } : { max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT[effort] });
+    }
+    expect(openRouterReasoningBudgetTokens({
+      apiUrl: OPENROUTER_URL, reasoningEffort: 'high', label: { kind: 'summary', sessionId: 's' },
+    })).toBe(OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT.low);
   });
 
   it('can omit the reasoning field, including one the extra body would put back', () => {
@@ -244,25 +267,21 @@ describe('resolveOpenRouterConfig reads the reasoning effort', () => {
 });
 
 describe('the viewer reasoning-effort select', () => {
-  const modal = readFileSync('src/ui/viewer/components/ContextSettingsModal.tsx', 'utf-8');
-  const select = modal.slice(modal.indexOf('label="Reasoning effort"'), modal.indexOf('</select>', modal.indexOf('label="Reasoning effort"')));
-
   it('offers exactly the accepted values, defaulting to reasoning off', () => {
-    const values = [...select.matchAll(/<option value="([^"]*)"/g)].map(match => match[1]);
-    expect(values).toEqual(['', ...OPENROUTER_REASONING_EFFORTS]);
+    const field = SETTINGS_SCHEMA.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT;
+    if (field.kind !== 'select') throw new Error('Expected a reasoning effort select');
+    expect(field.options.map(option => option.value)).toEqual(['', ...OPENROUTER_REASONING_EFFORTS]);
   });
 
   it('is hidden for the claude-mem observer, which sets its own reasoning policy', () => {
-    const gate = modal.lastIndexOf('{!observerManagesBaseUrl && (', modal.indexOf('label="Reasoning effort"'));
-    expect(gate).toBeGreaterThan(-1);
-    expect(modal.indexOf('label="Reasoning effort"') - gate).toBeLessThan(200);
+    const settings = { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1' };
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_REASONING_EFFORT', settings)).toBe(false);
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_REASONING_EFFORT', { ...settings, CLAUDE_MEM_OPENROUTER_BASE_URL: '' })).toBe(true);
   });
 });
 
 describe('the settings API validates the reasoning effort', () => {
-  const validate = (value: string) => (new SettingsRoutes({} as never) as unknown as {
-    validateSettings(settings: unknown): { valid: boolean; error?: string };
-  }).validateSettings({ CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: value });
+  const validate = (value: string) => validateSettings({ CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: value });
 
   it('accepts empty and the documented values', () => {
     for (const value of ['', 'none', 'minimal', 'low', 'medium', 'high']) expect(validate(value).valid).toBe(true);
@@ -271,6 +290,6 @@ describe('the settings API validates the reasoning effort', () => {
   it('rejects anything else with the allowed values', () => {
     const result = validate('turbo');
     expect(result.valid).toBe(false);
-    expect(result.error).toContain('none, minimal, low, medium, high');
+    if (!result.valid) expect(result.error).toContain('none, minimal, low, medium, high');
   });
 });

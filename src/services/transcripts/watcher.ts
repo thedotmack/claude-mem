@@ -1,22 +1,19 @@
 import { createHash } from 'crypto';
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, watch as fsWatch } from 'fs';
-import { open } from 'fs/promises';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, statSync, watch as fsWatch } from 'fs';
+import { open, stat as statAsync } from 'fs/promises';
 import { basename, join, resolve as resolvePath, sep as pathSep } from 'path';
 import { logger } from '../../utils/logger.js';
+import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { expandHomePath } from './config.js';
 import { loadWatchState, saveWatchState, type TranscriptWatchState } from './state.js';
-import type { TranscriptCheckpointGate, TranscriptWatchConfig, TranscriptSchema, WatchTarget } from './types.js';
+import type { TranscriptWatchConfig, TranscriptSchema, WatchTarget } from './types.js';
 import {
-  TranscriptAnchorError,
   TranscriptEventProcessor,
-  TranscriptObservationError,
-  TranscriptSummaryError,
-  TranscriptSpoolError,
   type TranscriptFileContext,
   type TranscriptObservationTransport,
 } from './processor.js';
 import { recordTimeEpochMs } from './field-utils.js';
-import { decompressZstdFrame, decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, type ZstdScanResult } from './zstd-frames.js';
+import { decompressZstdFrameBytes, isZstdSupported, scanZstdFramesInFile, ZstdFrameTooLargeError, type ZstdScanResult } from './zstd-frames.js';
 
 interface TailState {
   /**
@@ -40,9 +37,6 @@ const WRITTEN_SINCE_STARTUP_SLACK_MS = 2000;
  */
 const MISSING_TRANSCRIPT_GRACE_MS = 1000;
 
-/** How often held checkpoints are checked against the buffer once lines stop arriving. */
-const HELD_CHECKPOINT_POLL_MS = 2000;
-
 /**
  * A transcript discovered after startup with a fresh mtime whose first record
  * carries no timestamp is read from byte 0 only while it is this small: a
@@ -59,6 +53,19 @@ const NEW_TRANSCRIPT_REPLAY_MAX_BYTES = 256 * 1024;
  * event loop back between them.
  */
 const MAX_BYTES_PER_PASS = 4 * 1024 * 1024;
+/**
+ * The largest JSONL record the tailer holds. An unterminated record is kept
+ * across passes until its newline arrives, so without a ceiling a runaway
+ * writer or a corrupt transcript grows worker memory without bound. A record
+ * over the cap is skipped whole and logged at WARN with its offset and size.
+ *
+ * Measured 2026-11-21 on the maintainer's machine by splitting every file on
+ * newlines and recording each record's byte length: 1.2 M Codex rollout
+ * records (~/.codex/sessions, .jsonl and .zst) peaked at 44.17 MiB, 73 of them
+ * above 8 MiB; 2.1 M Claude Code records (~/.claude/projects) peaked at
+ * 25.99 MiB. 64 MiB sits above every measured record with room for growth.
+ */
+export const MAX_RECORD_BYTES = 64 * 1024 * 1024;
 
 /** The startAtEnd frame scan of a zstd file walks this many bytes of frames between yields. */
 const RESUME_SCAN_BYTES_PER_STEP = 16 * 1024 * 1024;
@@ -70,6 +77,23 @@ const RESUME_SCAN_BYTES_PER_STEP = 16 * 1024 * 1024;
  * milliseconds can raise no event on it.
  */
 const WATCH_ROOT_SETTLE_MS = 100;
+
+/**
+ * How often already-tailed transcripts are checked for bytes fs.watch did not
+ * report. Bun on macOS delivers no fs.watch event while another process
+ * appends to a file it keeps open (Codex Desktop holds a rollout open for the
+ * life of the thread), and the recursive root watch stays quiet until that
+ * process closes the file, so poke-on-root-event (#2192) never runs.
+ * Only files that already have a tailer are visited. Nothing is scanned into
+ * existence, and bytes already covered by readOffset are not read again.
+ *
+ * Why 3000 ms: #6283 asks for appended lines to be processed "within seconds",
+ * as under Node. The reporter's 15 s chmod workaround measured an 8.3 s lag, so
+ * the poll must run well under that; 3 s keeps the worst-case lag near 3 s.
+ * Each tick awaits one stat at a time (see pollTailedAppends), so a large
+ * history of tailed files lengthens the tick without blocking the event loop.
+ */
+const TAILED_APPEND_POLL_MS = 3000;
 
 // A bulk backfill can walk hundreds of files and tens of thousands of lines on
 // the Bun event loop that also serves the worker's HTTP API. Awaiting line
@@ -117,21 +141,40 @@ async function zstdResumeOffset(filePath: string, size: number): Promise<number>
 const FIRST_LINE_MAX_BYTES = 1024 * 1024;
 
 /**
- * A transcript's first line: of a JSONL file, or of the text in a zstd file's
- * first frame. Only the first `limit` bytes count; null when the line (or the
- * frame) does not end within them.
+ * A transcript's first line, including a JSONL header split across zstd
+ * frames. Only the first `limit` file bytes count; null when the line (or
+ * its final frame) does not end within them.
  */
 async function readFirstLine(filePath: string, isZstd: boolean, limit: number): Promise<string | null> {
-  let text: string;
   if (isZstd) {
-    const { frames } = scanZstdFramesInFile(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES), 1);
-    if (frames.length === 0) return null;
-    text = decompressZstdFrame(await readByteRange(filePath, 0, frames[0].end), frames[0]);
-  } else {
-    text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
+    const parts: Buffer[] = [];
+    const end = Math.min(limit, FIRST_LINE_MAX_BYTES);
+    for (let offset = 0; offset < end;) {
+      const { frames } = scanZstdFramesInFile(filePath, offset, end, 1);
+      if (frames.length === 0) return null;
+      const frame = frames[0];
+      const compressed = await readByteRange(filePath, frame.start, frame.end - frame.start);
+      let bytes: Buffer;
+      try {
+        bytes = decompressZstdFrameBytes(compressed, { start: 0, end: compressed.length, contentSize: frame.contentSize });
+      } catch (error: unknown) {
+        // A first line this large cannot be read from the frames the caller
+        // allowed anyway; the watcher logs the frame it skipped and reads the
+        // rest of the transcript from the next frame boundary.
+        if (error instanceof ZstdFrameTooLargeError) return null;
+        throw error;
+      }
+      const newline = bytes.indexOf(0x0a);
+      parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
+      // Decode only after the line is complete: a frame can also split UTF-8.
+      if (newline >= 0) return stripUtf8Bom(Buffer.concat(parts).toString('utf8'));
+      offset = frame.end;
+    }
+    return null;
   }
+  const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
-  return newline < 0 ? null : text.slice(0, newline);
+  return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
 }
 
 /**
@@ -223,10 +266,11 @@ class FileTailer {
   private closed = false;
   private readonly isZstd: boolean;
   /** JSONL only: the bytes of the unterminated record between `offset` and `readOffset`. */
-  private pendingRecord: Buffer = Buffer.alloc(0);
+  private pendingRecordParts: Buffer[] = [];
+  private pendingRecordBytes = 0;
   /**
    * zstd only: how many lines of the frame at `offset` were dispatched before
-   * a turn in it failed, so the retry resumes at the failed line. Persisted
+   * reading stopped, so a restart resumes at the next unread line. Persisted
    * with the checkpoint.
    */
   private frameLinesDone: number;
@@ -236,13 +280,6 @@ class FileTailer {
   private fileIdentity?: string;
   /** sha256 of the up-to-4 KiB before the checkpoint (fingerprintBeforeOffset). Persisted. */
   private checkpointFingerprint?: string;
-  /**
-   * Take a recovery point after every JSONL line: set when checkpoints are
-   * held in memory. Those per-line points are only held; the state file is
-   * written at most once per YIELD_EVERY_N_LINES batch, poll tick, or read end.
-   */
-  checkpointEachLine = false;
-
   constructor(
     private filePath: string,
     initialOffset: number,
@@ -253,9 +290,7 @@ class FileTailer {
       frameLinesDone: number,
       fileIdentity?: string,
       checkpointFingerprint?: string,
-      partialBytes?: string,
-      /** Held in memory only; a later checkpoint or the poll writes it. */
-      recoveryPointOnly?: boolean
+      partialBytes?: string
     ) => void,
     // zstd only: the unterminated JSONL prefix and the lines of the frame at
     // the offset already dispatched, persisted with the frame-aligned offset.
@@ -297,6 +332,15 @@ class FileTailer {
 
   poke(): void {
     this.requestRead();
+  }
+
+  /** True when the file ends past the bytes already read. A missing file does not. */
+  async hasBytesPastReadOffset(): Promise<boolean> {
+    try {
+      return (await statAsync(this.filePath)).size > this.tailState.readOffset;
+    } catch {
+      return false;
+    }
   }
 
   private requestRead(): void {
@@ -344,7 +388,8 @@ class FileTailer {
       if (keepsCheckpointBytes(this.filePath, identity, size, this.tailState.offset, this.checkpointFingerprint)) {
         // An unterminated record past the checkpoint is read again, from the new file.
         this.tailState.readOffset = this.tailState.offset;
-        this.pendingRecord = Buffer.alloc(0);
+        this.pendingRecordParts = [];
+        this.pendingRecordBytes = 0;
       } else {
         replaced = true;
       }
@@ -358,7 +403,8 @@ class FileTailer {
       this.tailState.readOffset = 0;
       this.tailState.partial = '';
       this.zstdPartialBytes = undefined;
-      this.pendingRecord = Buffer.alloc(0);
+      this.pendingRecordParts = [];
+      this.pendingRecordBytes = 0;
       this.frameLinesDone = 0;
     }
 
@@ -376,14 +422,14 @@ class FileTailer {
   }
 
   /** Durable checkpoint: record and persist where the next pass (or a restart) resumes. */
-  private checkpoint(offset: number, partial = '', partialBytes = this.zstdPartialBytes, recoveryPointOnly = false): void {
+  private checkpoint(offset: number, partial = '', partialBytes = this.zstdPartialBytes): void {
     this.zstdPartialBytes = partialBytes;
     this.tailState.offset = offset;
     this.tailState.partial = partial;
     this.checkpointFingerprint = this.fileIdentity === undefined
       ? undefined
       : fingerprintBeforeOffset(this.filePath, offset, this.fileIdentity) ?? undefined;
-    this.onOffset(offset, partial, this.frameLinesDone, this.fileIdentity, this.checkpointFingerprint, this.zstdPartialBytes?.toString('base64'), recoveryPointOnly);
+    this.onOffset(offset, partial, this.frameLinesDone, this.fileIdentity, this.checkpointFingerprint, this.zstdPartialBytes?.toString('base64'));
   }
 
   /**
@@ -392,9 +438,7 @@ class FileTailer {
    * that went through, byte-exact, so a restart resumes at the first record
    * not yet dispatched, never inside the unterminated one still being written.
    *
-   * A turn that fails (the worker did not record its prompt) ends the pass
-   * with the checkpoint AT that line: the retry resends it and everything
-   * after it, and nothing before it.
+   * Failed live handoffs are consumed too: a later read must not replay them.
    */
   private async readNewJsonl(size: number): Promise<void> {
     const readFrom = this.tailState.readOffset;
@@ -408,39 +452,71 @@ class FileTailer {
     if (chunk.length === 0) return;
     this.tailState.readOffset = readFrom + chunk.length;
 
-    // buffer[0] is the byte at the checkpoint.
-    const buffer = this.pendingRecord.length > 0 ? Buffer.concat([this.pendingRecord, chunk]) : chunk;
-    const base = this.tailState.offset;
     let lineStart = 0;
     let dispatched = 0;
-    for (let newline = buffer.indexOf(0x0a); newline !== -1; newline = buffer.indexOf(0x0a, lineStart)) {
+    for (let newline = chunk.indexOf(0x0a); newline !== -1; newline = chunk.indexOf(0x0a, lineStart)) {
       if (this.closed) {
-        this.checkpoint(base + lineStart);
+        this.checkpoint(this.tailState.offset);
         return;
       }
-      const line = buffer.toString('utf8', lineStart, newline).trim();
+      // The record runs from the checkpoint to this newline, however many
+      // passes it took to arrive, so the cap does not depend on write timing.
+      const recordStartOffset = this.tailState.offset;
+      const recordBytes = readFrom + newline - recordStartOffset;
+      let line: string | null = null;
+      if (recordBytes > MAX_RECORD_BYTES) {
+        logger.warn('TRANSCRIPT', 'Skipped a transcript record larger than the record cap', {
+          file: this.filePath,
+          capBytes: MAX_RECORD_BYTES,
+          recordStartOffset,
+          skippedBytes: recordBytes,
+        });
+      } else {
+        const tail = chunk.subarray(lineStart, newline);
+        const bytes = this.pendingRecordParts.length
+          ? Buffer.concat([...this.pendingRecordParts, tail], this.pendingRecordBytes + tail.length)
+          : tail;
+        line = bytes.toString('utf8').trim() || null;
+      }
+      this.pendingRecordParts = [];
+      this.pendingRecordBytes = 0;
       if (line) {
         try {
           await this.onLine(line);
         } catch {
-          this.pendingRecord = Buffer.alloc(0);
-          this.tailState.readOffset = base + lineStart;
-          this.checkpoint(base + lineStart);
-          return;
+          // Failed live handoffs do not park the source cursor.
         }
       }
       lineStart = newline + 1;
-      this.tailState.offset = base + lineStart;
+      this.tailState.offset = readFrom + lineStart;
       if (line && ++dispatched % YIELD_EVERY_N_LINES === 0) {
         this.checkpoint(this.tailState.offset);
         await yieldToEventLoop();
-      } else if (line && this.checkpointEachLine) {
-        this.checkpoint(this.tailState.offset, '', undefined, true);
       }
     }
 
-    this.pendingRecord = Buffer.from(buffer.subarray(lineStart));
-    this.checkpoint(base + lineStart);
+    if (lineStart < chunk.length) {
+      const recordStartOffset = this.tailState.offset;
+      const heldBytes = this.tailState.readOffset - recordStartOffset;
+      if (heldBytes <= MAX_RECORD_BYTES) {
+        const tail = lineStart === 0 ? chunk : Buffer.from(chunk.subarray(lineStart));
+        this.pendingRecordParts.push(tail);
+        this.pendingRecordBytes += tail.length;
+      } else if (readFrom - recordStartOffset <= MAX_RECORD_BYTES) {
+        // This pass took the unterminated record over the cap. Drop what is
+        // held instead of growing it; the record is skipped when its newline
+        // arrives, and the cursor stays at its start until then.
+        this.pendingRecordParts = [];
+        this.pendingRecordBytes = 0;
+        logger.warn('TRANSCRIPT', 'Transcript record passed the record cap; it will be skipped when it ends', {
+          file: this.filePath,
+          capBytes: MAX_RECORD_BYTES,
+          recordStartOffset,
+          heldBytes,
+        });
+      }
+    }
+    this.checkpoint(this.tailState.offset);
     if (this.tailState.readOffset < size) this.readPending = true;
   }
 
@@ -452,10 +528,8 @@ class FileTailer {
    * change event. A frame that fails to decode stops the pass without
    * advancing past it, so it is retried rather than skipped.
    *
-   * The checkpoint moves past a frame once its lines are dispatched. A turn
-   * that fails keeps the checkpoint at its frame, with the partial record that
-   * frame began with, and the retry resumes at the failed line: frames before
-   * it are never sent twice.
+   * The checkpoint moves past a frame once its lines are consumed, including
+   * failed live handoffs. Decode failures still wait for a readable frame.
    */
   private async readNewZstdFrames(size: number): Promise<void> {
     const start = this.tailState.offset;
@@ -479,8 +553,29 @@ class FileTailer {
     for (const frame of scan.frames) {
       let plain: Buffer;
       try {
-        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start });
-      } catch {
+        plain = decompressZstdFrameBytes(bytes, { start: frame.start - start, end: frame.end - start, contentSize: frame.contentSize });
+      } catch (error) {
+        if (error instanceof ZstdFrameTooLargeError) {
+          // Skip the frame rather than park the cursor on it: the JSONL path
+          // skips a record past MAX_RECORD_BYTES the same way, and a frame that
+          // is over the cap every time would otherwise be retried on every
+          // change event and never make progress. Unlike that path, one frame can
+          // hold several records, and every one of them is lost here, along with
+          // the carried prefix its first line would have completed.
+          logger.warn('TRANSCRIPT', 'zstd frame decodes past the output cap; skipping the frame', {
+            file: this.filePath,
+            frameStart: frame.start,
+            frameEnd: frame.end,
+            declaredBytes: error.declaredBytes,
+            capBytes: error.limitBytes,
+          });
+          this.frameLinesDone = 0;
+          this.tailState.offset = frame.end;
+          this.tailState.readOffset = frame.end;
+          this.tailState.partial = '';
+          this.zstdPartialBytes = undefined;
+          continue;
+        }
         // decompressZstdFrame logged it; retried on the next change event.
         this.checkpoint(this.tailState.offset, this.tailState.partial);
         return;
@@ -509,10 +604,7 @@ class FileTailer {
         try {
           await this.onLine(line);
         } catch {
-          this.frameLinesDone = index;
-          this.tailState.readOffset = frame.start;
-          this.checkpoint(frame.start, partialBefore, partialBytesBefore);
-          return;
+          // Failed live handoffs do not park the source cursor.
         }
         if (++dispatched % YIELD_EVERY_N_LINES === 0) await yieldToEventLoop();
       }
@@ -540,9 +632,6 @@ export class TranscriptWatcher {
   /** Transcripts with saved tool calls that may be gone, checked together once the grace has passed. */
   private retirementCandidates = new Set<string>();
   private retirementTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Checkpoints taken but not saved yet, oldest first, while a gate holds them. */
-  private heldCheckpoints = new Map<string, Array<{ sequence: number; apply: () => void }>>();
-  private heldCheckpointTimer: ReturnType<typeof setInterval> | null = null;
   private missingTranscriptGraceMs = MISSING_TRANSCRIPT_GRACE_MS;
   private rootWatchers: Array<ReturnType<typeof fsWatch>> = [];
   /** One-shot re-checks of a root watch on a missing root's ancestor, or one that just moved (WATCH_ROOT_SETTLE_MS). */
@@ -552,12 +641,16 @@ export class TranscriptWatcher {
   private startingTailers = new Set<string>();
   /** Set by stop(): a tailer still awaiting its start offset then never starts. */
   private stopped = false;
+  /** Re-reads already-tailed files when fs.watch misses an append (TAILED_APPEND_POLL_MS). */
+  private appendPollTimer: ReturnType<typeof setInterval> | null = null;
+  /** True while a poll tick is still awaiting stats; the next tick is skipped, never stacked. */
+  private appendPollInFlight = false;
 
   constructor(
     private config: TranscriptWatchConfig,
     private statePath: string,
     observationTransport: TranscriptObservationTransport = 'in-process',
-    private checkpointGate?: TranscriptCheckpointGate
+    private appendPollIntervalMs = TAILED_APPEND_POLL_MS,
   ) {
     this.processor = new TranscriptEventProcessor(observationTransport);
     this.state = loadWatchState(statePath);
@@ -574,6 +667,7 @@ export class TranscriptWatcher {
     for (const file of Object.keys(this.state.pendingTools ?? {})) {
       if (!this.tailers.has(file)) this.scheduleRetirementCheck(file);
     }
+    this.startAppendPoll();
   }
 
   stop(): void {
@@ -591,61 +685,37 @@ export class TranscriptWatcher {
     if (this.retirementTimer) clearTimeout(this.retirementTimer);
     this.retirementTimer = null;
     this.retirementCandidates.clear();
-    // Held checkpoints stay unsaved: the buffered work they wait for dies with this process.
-    if (this.heldCheckpointTimer) clearInterval(this.heldCheckpointTimer);
-    this.heldCheckpointTimer = null;
-    this.heldCheckpoints.clear();
+    if (this.appendPollTimer) clearInterval(this.appendPollTimer);
+    this.appendPollTimer = null;
+  }
+
+  private startAppendPoll(): void {
+    if (this.appendPollTimer !== null || this.appendPollIntervalMs <= 0) return;
+    this.appendPollTimer = setInterval(() => {
+      void this.pollTailedAppends();
+    }, this.appendPollIntervalMs);
+    this.appendPollTimer.unref?.();
   }
 
   /**
-   * Saves, for each file, the newest held checkpoint whose buffered work is
-   * stored. Work is stored in sequence order per session, so once a checkpoint
-   * qualifies every older one does too.
+   * Already-tailed files only. Stats are awaited one at a time, so a user with
+   * thousands of historical rollouts never blocks hook or HTTP handling on a
+   * synchronous stat loop, and the poll holds at most one stat in flight. A
+   * tick still running when the next one fires makes that one a no-op. stop()
+   * ends the tick at the next file, and a tailer removed meanwhile is skipped.
    */
-  private commitHeldCheckpoints(): void {
-    const gate = this.checkpointGate;
-    if (!gate) return;
-    let changed = false;
+  private async pollTailedAppends(): Promise<void> {
+    if (this.stopped || this.appendPollInFlight) return;
+    this.appendPollInFlight = true;
     try {
-      for (const [file, held] of this.heldCheckpoints) {
-        const sessions = this.fileContexts.get(file)?.sessions ?? new Map<string, string>();
-        let lo = 0;
-        let hi = held.length - 1;
-        let newest = -1;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          if (gate.drainedThrough(sessions, held[mid].sequence)) { newest = mid; lo = mid + 1; } else hi = mid - 1;
-        }
-        if (newest < 0) continue;
-        held[newest].apply();
-        held.splice(0, newest + 1);
-        if (held.length === 0) this.heldCheckpoints.delete(file);
-        changed = true;
+      for (const [file, tailer] of [...this.tailers]) {
+        if (this.stopped) return;
+        const unread = await tailer.hasBytesPastReadOffset();
+        if (this.stopped) return;
+        if (unread && this.tailers.get(file) === tailer) tailer.poke();
       }
-    } catch (error) {
-      logger.warn('TRANSCRIPT', 'Could not check buffered work for held checkpoints', {}, error instanceof Error ? error : undefined);
-    }
-    if (changed) saveWatchState(this.statePath, this.state);
-    if (this.heldCheckpoints.size === 0 && this.heldCheckpointTimer) {
-      clearInterval(this.heldCheckpointTimer);
-      this.heldCheckpointTimer = null;
-    }
-  }
-
-  private holdCheckpoint(file: string, apply: () => void, commitNow: boolean): void {
-    const gate = this.checkpointGate!;
-    const sequence = gate.sequence();
-    const held = this.heldCheckpoints.get(file) ?? [];
-    // A checkpoint that buffered nothing new supersedes the one before it.
-    if (held.length > 0 && held[held.length - 1].sequence === sequence) held[held.length - 1] = { sequence, apply };
-    else held.push({ sequence, apply });
-    this.heldCheckpoints.set(file, held);
-    // A per-line recovery point stays in memory: committing writes the whole
-    // state file, so that waits for the batch's checkpoint or the poll.
-    if (commitNow) this.commitHeldCheckpoints();
-    if (this.heldCheckpoints.size > 0 && !this.heldCheckpointTimer) {
-      this.heldCheckpointTimer = setInterval(() => this.commitHeldCheckpoints(), HELD_CHECKPOINT_POLL_MS);
-      this.heldCheckpointTimer.unref?.();
+    } finally {
+      this.appendPollInFlight = false;
     }
   }
 
@@ -710,6 +780,17 @@ export class TranscriptWatcher {
     }
   }
 
+  private isTranscriptFilePath(filePath: string): boolean {
+    return filePath.endsWith('.jsonl') || filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX);
+  }
+
+  private queueDiscoveredTailer(filePath: string, watch: WatchTarget, schema: TranscriptSchema): void {
+    if (this.tailers.has(filePath) || this.startingTailers.has(filePath)) return;
+    void this.addTailer(filePath, watch, schema, true).catch(error => {
+      logger.debug('TRANSCRIPT', 'Failed to add transcript tailer', { file: filePath, watch: watch.name }, error instanceof Error ? error : undefined);
+    });
+  }
+
   private handleRootWatchEvent(
     watchRoot: string,
     resolvedPath: string,
@@ -718,7 +799,16 @@ export class TranscriptWatcher {
     name: string | null
   ): void {
     if (!name) return;
-    const changed = resolvePath(watchRoot, name).replace(/\\/g, '/');
+    // Bun.Glob.scanSync and expandHomePath store native OS separators on Windows
+    // (`\`). Look up the native resolved path first, with a forward-slash fallback
+    // for callers or configs that keep POSIX separators on Windows (#2192).
+    const nativeChanged = expandHomePath(resolvePath(watchRoot, name));
+    const slashChanged = nativeChanged.replace(/\\/g, '/');
+    const changed = this.tailers.has(nativeChanged)
+      ? nativeChanged
+      : this.tailers.has(slashChanged)
+        ? slashChanged
+        : nativeChanged;
     const existingTailer = this.tailers.get(changed);
     if (existingTailer) {
       // A transcript that is gone is no longer tailed. Its saved tool calls are
@@ -732,8 +822,49 @@ export class TranscriptWatcher {
       existingTailer.poke();
       return;
     }
+    if (this.startingTailers.has(nativeChanged) || this.startingTailers.has(slashChanged)) return;
     // Sibling writes (a literal file's directory) cannot add matches.
-    if (!this.touchesLiteralPrefix(changed, resolvedPath)) return;
+    if (!this.touchesLiteralPrefix(nativeChanged, resolvedPath)) return;
+
+    // For non-glob watches (a directory tree like ~/.dsh/sessions, or a literal
+    // file), inspect only the changed path instead of running a full recursive
+    // Bun.Glob.scanSync across every historical session on every write event.
+    if (!this.hasGlob(resolvedPath)) {
+      const resolvedTarget = expandHomePath(resolvePath(resolvedPath));
+      if (nativeChanged === resolvedTarget || this.isTranscriptFilePath(nativeChanged)) {
+        try {
+          if (statSync(nativeChanged).isFile()) {
+            this.queueDiscoveredTailer(nativeChanged, watch, schema);
+          }
+        } catch {
+          // Path vanished before statSync; nothing to tail.
+        }
+        return;
+      }
+      // A newly created or renamed session directory may already hold a
+      // transcript file; inspect only its immediate entries so parent-directory
+      // events never trigger a recursive scan of sibling sessions.
+      try {
+        if (statSync(nativeChanged).isDirectory()) {
+          for (const entry of readdirSync(nativeChanged)) {
+            const candidate = expandHomePath(join(nativeChanged, entry));
+            if (candidate !== resolvedTarget && !this.isTranscriptFilePath(entry)) continue;
+            if (!this.touchesLiteralPrefix(candidate, resolvedPath)) continue;
+            try {
+              if (statSync(candidate).isFile()) {
+                this.queueDiscoveredTailer(candidate, watch, schema);
+              }
+            } catch {
+              // Entry vanished before statSync.
+            }
+          }
+        }
+      } catch {
+        // Path vanished or is unreadable.
+      }
+      return;
+    }
+
     this.addDiscoveredTailers(resolvedPath, watch, schema);
   }
 
@@ -841,9 +972,6 @@ export class TranscriptWatcher {
       const context = this.fileContexts.get(file);
       if (context) this.processor.retireFileContext(context);
       this.fileContexts.delete(file);
-      // A held checkpoint carries its own copy of these tool calls: committing it
-      // would write the retired inputs back.
-      this.heldCheckpoints.delete(file);
       if (this.state.pendingTools?.[file]) {
         delete this.state.pendingTools[file];
         retired = true;
@@ -854,7 +982,6 @@ export class TranscriptWatcher {
 
   /** A replaced transcript's tool calls and directory belonged to the old file. */
   private forgetReplacedTranscript(filePath: string, fileContext: TranscriptFileContext): void {
-    this.heldCheckpoints.delete(filePath);
     this.processor.resetFileContext(fileContext);
     delete this.state.pendingTools?.[filePath];
     delete this.state.cwds?.[filePath];
@@ -862,11 +989,7 @@ export class TranscriptWatcher {
 
   private addDiscoveredTailers(resolvedPath: string, watch: WatchTarget, schema: TranscriptSchema): void {
     for (const filePath of this.resolveWatchFiles(resolvedPath)) {
-      if (!this.tailers.has(filePath)) {
-        void this.addTailer(filePath, watch, schema, true).catch(error => {
-          logger.debug('TRANSCRIPT', 'Failed to add transcript tailer', { file: filePath, watch: watch.name }, error instanceof Error ? error : undefined);
-        });
-      }
+      this.queueDiscoveredTailer(filePath, watch, schema);
     }
   }
 
@@ -1112,8 +1235,8 @@ export class TranscriptWatcher {
           }
           await this.handleLine(line, watch, schema, filePath, sessionIdOverride, fileContext);
         } finally {
-          // Saved with the next checkpoint. A gated checkpoint carries its own copy.
-          if (fileContext.pendingTools && !this.checkpointGate) {
+          // Saved with the next checkpoint.
+          if (fileContext.pendingTools) {
             (this.state.pendingTools ??= {})[filePath] = fileContext.pendingTools;
           }
           if (fileContext.cwd && fileContext.cwd !== this.state.cwds?.[filePath]) {
@@ -1121,12 +1244,8 @@ export class TranscriptWatcher {
           }
         }
       },
-      (newOffset: number, partial: string, frameLinesDone: number, fileIdentity?: string, checkpointFingerprint?: string, partialBytes?: string, recoveryPointOnly = false) => {
-        const pendingTools = this.checkpointGate && fileContext.pendingTools
-          ? Object.fromEntries(Object.entries(fileContext.pendingTools).map(([key, tools]) => [key, { ...tools }]))
-          : undefined;
+      (newOffset: number, partial: string, frameLinesDone: number, fileIdentity?: string, checkpointFingerprint?: string, partialBytes?: string) => {
         const apply = () => {
-          if (pendingTools) (this.state.pendingTools ??= {})[filePath] = pendingTools;
           if (fileIdentity !== undefined) (this.state.fileIdentities ??= {})[filePath] = fileIdentity;
           if (checkpointFingerprint !== undefined) {
             (this.state.checkpointFingerprints ??= {})[filePath] = checkpointFingerprint;
@@ -1147,10 +1266,6 @@ export class TranscriptWatcher {
             delete this.state.frameLines[filePath];
           }
         };
-        if (this.checkpointGate) {
-          this.holdCheckpoint(filePath, apply, !recoveryPointOnly);
-          return;
-        }
         apply();
         saveWatchState(this.statePath, this.state);
       },
@@ -1162,7 +1277,6 @@ export class TranscriptWatcher {
       this.state.partialBytes?.[filePath]
     );
 
-    tailer.checkpointEachLine = Boolean(this.checkpointGate);
     tailer.start();
     this.tailers.set(filePath, tailer);
     logger.info('TRANSCRIPT', 'Watching transcript file', {
@@ -1217,17 +1331,6 @@ export class TranscriptWatcher {
       const entry = JSON.parse(line);
       await this.processor.processEntry(entry, watch, schema, sessionIdOverride ?? undefined, fileContext);
     } catch (error: unknown) {
-      // A turn whose prompt the worker did not record, or an event it did not
-      // accept, stops the pass with the checkpoint at its line (or frame), so
-      // it is retried, not misfiled or lost.
-      if (error instanceof TranscriptAnchorError || error instanceof TranscriptObservationError || error instanceof TranscriptSummaryError || error instanceof TranscriptSpoolError) {
-        logger.warn('TRANSCRIPT', 'Transcript event not accepted; it is retried from its own line', {
-          watch: watch.name,
-          file: basename(filePath),
-          error: error.message,
-        });
-        throw error;
-      }
       if (error instanceof Error) {
         logger.debug('TRANSCRIPT', 'Failed to parse transcript line', {
           watch: watch.name,

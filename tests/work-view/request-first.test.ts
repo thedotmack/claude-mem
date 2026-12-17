@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { buildAgentView, readAgentRecords } from '../../src/services/work-view/agent-view.mjs';
 import { reduceWorkState } from '../../src/services/work-view/data-source.mjs';
 import { buildRefreshTask } from '../../src/services/work-view/refresh-task.js';
@@ -11,6 +12,8 @@ import { applyGroupDecisions, groupIdFor, groupingInput, linkBackwards, readCand
 import { buildHumanRequests } from '../../src/services/work-view/request-projection.mjs';
 import { NO_PROJECT, folderNeedsProject, pathsIn, projectFromToolPaths, withDerivedProjects, projectRoot, upgradedGroupRoot } from '../../src/services/work-view/session-project.mjs';
 import { everyRequestInOther, focusWriter } from '../helpers/fake-focus-writer.js';
+import { scratchDir } from '../helpers/scratch-dir.js';
+import { removeTempDir } from '../helpers/temp-dir.js';
 
 const DAY = 86400000, NOW = 100 * DAY;
 const key = (session: string) => JSON.stringify(['conversation', 'claude', session]);
@@ -33,6 +36,71 @@ const addSession = (db: Database, id: number, content: string, project: string, 
   db.prepare('INSERT INTO sdk_sessions (id, platform_source, content_session_id, memory_session_id, project, user_prompt, started_at_epoch, cwd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, 'claude', content, `m${id}`, project, ask, at, cwd);
   db.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)').run(id, 1, ask, at);
 };
+
+describe('request-progress CLI data directory', () => {
+  it.each(['default home', 'flat settings redirect', 'wrapped settings redirect', 'absolute env override', 'tilde env override', 'explicit database override'] as const)(
+    'reads and groups the selected installation’s prompts with %s', async mode => {
+      const home = scratchDir('request-progress-data-dir');
+      try {
+        const base = join(home, '.claude-mem');
+        const redirected = join(home, 'Saved Memory');
+        const exported = join(home, 'Env Memory');
+        for (const dir of [base, redirected, exported]) mkdirSync(dir);
+
+        const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_MEM_WORK_VIEW_SHARED_STATE: 'false' };
+        delete env.CLAUDE_MEM_DATA_DIR;
+        delete env.CLAUDE_MEM_DB;
+        const homePath = (folder: string) => process.platform === 'win32' ? `~\\${folder}` : `~/${folder}`;
+        const selected = mode === 'default home' || mode === 'explicit database override' ? base
+          : mode.endsWith('env override') ? exported : redirected;
+        if (mode === 'wrapped settings redirect') {
+          writeFileSync(join(base, 'settings.json'), '\uFEFF' + JSON.stringify({
+            CLAUDE_MEM_DATA_DIR: exported, env: { CLAUDE_MEM_DATA_DIR: homePath('Saved Memory') },
+          }));
+        } else if (selected !== base) {
+          writeFileSync(join(base, 'settings.json'), JSON.stringify({ CLAUDE_MEM_DATA_DIR: redirected }));
+        }
+        if (mode === 'absolute env override') env.CLAUDE_MEM_DATA_DIR = exported;
+        if (mode === 'tilde env override') env.CLAUDE_MEM_DATA_DIR = homePath('Env Memory');
+        if (mode === 'explicit database override') env.CLAUDE_MEM_DB = join(redirected, 'claude-mem.db');
+
+        for (const [dir, id] of [[base, 'home'], [redirected, 'saved'], [exported, 'env']]) {
+          const store = new SessionStore(join(dir, 'claude-mem.db'));
+          try {
+            const ask = `Fix the ${id} deployment script`;
+            const sessionId = store.createSDKSession(id, 'release-scripts', ask);
+            store.saveUserPrompt(id, 1, ask, sessionId);
+          } finally { store.close(); }
+        }
+        const databaseDir = env.CLAUDE_MEM_DB ? redirected : selected;
+        const id = databaseDir === redirected ? 'saved' : databaseDir === exported ? 'env' : 'home';
+        const title = 'Repair the deployment script';
+        const decisions = join(home, 'decisions.json');
+        writeFileSync(decisions, JSON.stringify({ groups: [{ title, conversations: [key(id)] }] }));
+        const cli = fileURLToPath(new URL('../../src/services/work-view/request-groups-cli.mjs', import.meta.url));
+        const run = (...args: string[]) => {
+          const result = Bun.spawnSync([process.execPath, cli, ...args], { env, cwd: home });
+          expect(result.exitCode, result.stderr.toString()).toBe(0);
+          return JSON.parse(result.stdout.toString());
+        };
+
+        run('apply', decisions);
+        const { candidates } = run('candidates', '--brief');
+        const ledger = (dir: string) => join(dir, 'work-view', 'request-groups.json');
+        expect({
+          candidates: candidates.map(({ conversationKey, firstAsk, currentGroup }: Record<string, unknown>) => ({
+            conversationKey, firstAsk, currentGroup,
+          })),
+          ledgers: [base, redirected, exported].filter(dir => existsSync(ledger(dir))),
+        }).toEqual({
+          candidates: [{ conversationKey: key(id), firstAsk: `Fix the ${id} deployment script`, currentGroup: groupIdFor(key(id)) }],
+          ledgers: [selected],
+        });
+        expect(readLedger(join(selected, 'work-view')).groups.groups[groupIdFor(key(id))].title).toBe(title);
+      } finally { await removeTempDir(home); }
+    },
+  );
+});
 
 describe('a human request is the top level', () => {
   it('cards come from prompts: a group with no work and an ungrouped ask each show, with their asks', () => {
@@ -299,7 +367,7 @@ describe('only new opening prompts are checked', () => {
           const shows = JSON.parse(readFileSync(/is in (\S+\.json)/.exec(question)![1], 'utf8'));
           return JSON.stringify({ reviews: shows.map((show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 10, summary: 'Started.', reviewBasis: show.reviewBasis })) });
         }
-        if (question.includes('Do only section 3')) return everyRequestInOther(question);
+        if (question.includes('Do only section 4')) return everyRequestInOther(question);
         return JSON.stringify({ narrative: 'Under way.', preferences: [] });
       };
       expect(await task.run(ask as any, 'codex')).toMatch(/^2 new conversations grouped/);
@@ -317,6 +385,46 @@ const git = (cwd: string, ...args: string[]) => {
   if (result.exitCode !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr.toString()}`);
 };
 const gitRepo = (dir: string) => { mkdirSync(dir, { recursive: true }); git(dir, 'init', '-q'); git(dir, 'commit', '-q', '--allow-empty', '-m', 'init'); };
+
+describe('a grouping answer on the refresh\'s retry', () => {
+  const input = {
+    root: 'repo', proposedLinks: [], remaining: 0,
+    conversations: ['b', 'c', 'd', 'e'].map(id => ({ conversationKey: key(id), project: 'repo', startedAt: null, openingAsk: null, workLists: [] })),
+    openRequests: [{ groupId: groupIdFor(key('a')), title: 'Release cards', anchor: key('a'), anchorAsk: null, recentAsks: [], lastActivityAt: null }],
+  };
+
+  it('is cut to what apply accepts: no key outside the batch, no join without a link, no ignore reason past 200 characters', () => {
+    const answer = { groups: [
+      // The link names a conversation of another request (x); c is listed but linked to nothing.
+      { title: 'Release cards', conversations: [key('a'), key('b'), key('c'), key('x')], links: link([key('a'), key('b'), key('x')]) },
+      // An open request's anchor counts only when it comes first.
+      { title: 'Pricing', conversations: [key('d'), key('a')], links: link([key('d'), key('a')]) },
+    ], ignored: [{ conversation: key('e'), reason: 'Only a greeting. '.repeat(15) }, { conversation: key('y'), reason: 'From another batch.' }] };
+    expect(() => validateGroupingAnswer(answer, input)).toThrow('not asked about');
+    const coercedFields = new Set<string>();
+    const coerced = validateGroupingAnswer(answer, input, { coerce: true, coercedFields });
+    expect(coerced.groups.map(group => [group.title, group.conversations, group.links.map(entry => entry.conversations)])).toEqual([
+      ['Release cards', [key('a'), key('b')], [[key('a'), key('b')]]],
+      ['Release cards', [key('c')], []],
+      ['Pricing', [key('d')], []],
+    ]);
+    expect(coerced.ignored).toHaveLength(1);
+    expect(coerced.ignored[0].reason.length).toBeLessThanOrEqual(200);
+    expect(coerced.ignored[0].reason.endsWith('…')).toBe(true);
+    expect([...coercedFields]).toEqual(['groups[0]', 'groups[1]', 'ignored[0].reason', 'ignored[1]']);
+    expect(() => applyGroupDecisions(null, coerced, NOW)).not.toThrow();
+  });
+
+  it('a sound answer comes back as it was, with nothing named', () => {
+    const answer = { groups: [
+      { title: 'Release cards', conversations: [key('a'), key('b')], links: link([key('a'), key('b')]) },
+      { title: 'Pricing', conversations: [key('c'), key('d')], links: link([key('c'), key('d')]) },
+    ], ignored: [{ conversation: key('e'), reason: 'Only a greeting.' }] };
+    const coercedFields = new Set<string>();
+    expect(validateGroupingAnswer(answer, input, { coerce: true, coercedFields })).toEqual(answer);
+    expect(coercedFields.size).toBe(0);
+  });
+});
 
 describe('the real project of an agent scratch-folder session', () => {
   it('is named the way claude-mem names the checkout, so git-remote naming does not split one repo in two', () => {
@@ -370,6 +478,12 @@ describe('the real project of an agent scratch-folder session', () => {
     expect(pathsIn(input, 'win32')).toEqual(['C:\\work\\repo\\src\\app.ts', 'D:/code/site', 'C:\\work\\repo']);
     // Elsewhere a drive path is not a local path and is not looked up.
     expect(pathsIn(input, 'darwin')).toEqual([]);
+  });
+
+  it('does not treat a shell regex beginning with slash and backslash as a Windows path', () => {
+    const input = JSON.stringify({ command: String.raw`s.replace(/\r\n/g, ' ')` });
+    expect(pathsIn(input, 'win32')).toEqual([]);
+    expect(pathsIn(input, 'linux')).toEqual([String.raw`/\r\n/g,`]);
   });
 
 

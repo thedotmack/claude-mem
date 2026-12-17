@@ -15,6 +15,8 @@ export interface LiveSessionItem {
   session: SessionRef;
   project: string;
   createdAtEpoch: number;
+  /** A live summary's request: the session's newest summary title from now on. */
+  summaryTitle?: string;
 }
 
 /**
@@ -54,8 +56,8 @@ export function useSSE(handlers: StreamHandlers) {
   const [prompts, setPrompts] = useState<UserPrompt[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [queueDepth, setQueueDepth] = useState(0);
   const [isConnected, setIsConnected] = useState(false);
+  const [streamSupportsMemorySearch, setStreamSupportsMemorySearch] = useState(false);
   const [syncStatus, setSyncStatus] = useState(() => presentSync(null, null, performance.now()));
   const eventSourceRef = useRef<EventSource | null>(null);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | undefined>(undefined);
@@ -111,9 +113,10 @@ export function useSSE(handlers: StreamHandlers) {
     setProjects(prev => prev.includes(project) ? prev : [...prev, project]);
   };
 
-  const reportLiveItem = (row: { content_session_id?: string | null; session_id?: string | null; platform_source?: string | null; project: string; created_at_epoch: number }) => {
+  const reportLiveItem = (row: { content_session_id?: string | null; session_id?: string | null; platform_source?: string | null; project: string; created_at_epoch: number; request?: string | null }) => {
     const session = sessionRefOf(row);
-    if (session) handlersRef.current.onLiveItem({ session, project: row.project, createdAtEpoch: row.created_at_epoch });
+    const summaryTitle = typeof row.request === 'string' && row.request.trim() ? row.request.trim() : undefined;
+    if (session) handlersRef.current.onLiveItem({ session, project: row.project, createdAtEpoch: row.created_at_epoch, summaryTitle });
   };
 
   useEffect(() => {
@@ -135,24 +138,23 @@ export function useSSE(handlers: StreamHandlers) {
     const host = window.location.hostname;
     const stopActivity = startViewerActivity({ enabled: host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' });
 
-    // A quiet or disconnected stream can leave an old queue count on screen.
-    // Reconcile with the worker, but never overwrite a newer stream event.
+    // Recover on connection/lifecycle events. Queue mutations push status
+    // through SSE; a quiet connected stream does not need periodic reads.
+    // Never overwrite a newer stream event.
     const refreshProcessingStatus = async () => {
       if (closed || document.visibilityState === 'hidden' || statusRequest) return;
       const controller = new AbortController();
       statusRequest = controller;
       const version = processingVersion;
-      // 10 s bounds a hung request below the 15 s reconcile interval, so one
-      // stuck fetch cannot hold the single in-flight slot past the next tick.
+      // Bound a hung catch-up request so a future lifecycle event can recover.
       const timeout = setTimeout(() => controller.abort(), 10000);
       try {
         const response = await fetch('/api/processing-status', { cache: 'no-store', signal: controller.signal });
         if (!response.ok) return;
         const status = await response.json();
         if (!closed && !controller.signal.aborted && version === processingVersion
-          && typeof status.isProcessing === 'boolean' && Number.isSafeInteger(status.queueDepth) && status.queueDepth >= 0) {
+          && typeof status.isProcessing === 'boolean') {
           setIsProcessing(status.isProcessing);
-          setQueueDepth(status.queueDepth);
         }
       } catch {
         // Keep the last known status through a temporary worker outage.
@@ -214,6 +216,7 @@ export function useSSE(handlers: StreamHandlers) {
             projectRequestRef.current?.abort();
             projectRequestRef.current = null;
             setProjects(data.projects || []);
+            setStreamSupportsMemorySearch(data.capabilities?.memorySearch === true);
             acceptSync(data.sync);
             break;
 
@@ -272,9 +275,8 @@ export function useSSE(handlers: StreamHandlers) {
           case 'processing_status':
             if (typeof data.isProcessing === 'boolean') {
               processingVersion++;
-              console.log('[SSE] Processing status:', data.isProcessing, 'Queue depth:', data.queueDepth);
+              console.log('[SSE] Processing status:', data.isProcessing);
               setIsProcessing(data.isProcessing);
-              setQueueDepth(data.queueDepth || 0);
             }
             break;
         }
@@ -283,10 +285,7 @@ export function useSSE(handlers: StreamHandlers) {
 
     connect();
     void refreshProcessingStatus();
-    // 15 s matches the heartbeat cadence of the worker's other event stream
-    // (WorkViewRoutes sends one every 15 s): one cheap status read per beat
-    // while visible; hidden tabs skip it (see refreshProcessingStatus).
-    const statusInterval = setInterval(refreshProcessingStatus, 15000);
+    // This clock ages already-received sync evidence locally; no network read.
     const syncClock = setInterval(refreshSync, 1000);
     window.addEventListener('focus', refreshProcessingStatus);
     document.addEventListener('visibilitychange', refreshProcessingStatus);
@@ -295,7 +294,6 @@ export function useSSE(handlers: StreamHandlers) {
       closed = true;
       mountedRef.current = false;
       projectRequestRef.current?.abort();
-      clearInterval(statusInterval);
       clearInterval(syncClock);
       stopActivity();
       statusRequest?.abort();
@@ -316,8 +314,8 @@ export function useSSE(handlers: StreamHandlers) {
     prompts,
     projects,
     isProcessing,
-    queueDepth,
     isConnected,
+    streamSupportsMemorySearch,
     syncStatus,
     captureLiveVersion,
     clearLiveThrough,

@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import { defaultWorkerUrl, run } from '../plugin/skills/screenpipe/screenpipe.mjs';
 import { stripMemoryTags } from '../src/utils/tag-stripping.js';
+import { getDefaultWorkerPort } from '../src/shared/install-port.js';
 
 const searchArgs = ['search', '--start', '2026-10-07T09:00:00-07:00', '--end', '2026-10-07T10:00:00-07:00'];
 const servers: ReturnType<typeof Bun.serve>[] = [];
@@ -109,6 +110,41 @@ describe('packaged Screenpipe integration', () => {
     expect(stripMemoryTags(stdout)).not.toContain('Quarterly numbers draft');
   });
 
+  it('defaults to the port the worker picks when there is no user id, as on Windows (#6477)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'screenpipe-port-'));
+    dirs.push(dir);
+    const windows = { platform: 'win32' as const, uid: null };
+    const port = getDefaultWorkerPort(dir, windows);
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: dir }, windows)).toBe(`http://127.0.0.1:${port}`);
+    const homeDir = '~/.claude-mem-screenpipe-port-test';
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: homeDir }, windows))
+      .toBe(`http://127.0.0.1:${getDefaultWorkerPort(homeDir, windows)}`);
+
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '37777' }));
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: dir }, windows)).toBe('http://127.0.0.1:37777');
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: dir }, { platform: 'linux', uid: 1042 })).toBe('http://127.0.0.1:37777');
+    await rm(join(dir, 'settings.json'));
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: dir }, { platform: 'linux', uid: 1042 })).toBe('http://127.0.0.1:37742');
+  });
+
+  it('reads the port saved under a ~ data folder, as the worker does', async () => {
+    const dir = await mkdtemp(join(homedir(), '.screenpipe-tilde-'));
+    dirs.push(dir);
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '37777' }));
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: `~/${basename(dir)}` }, { platform: 'win32', uid: null }))
+      .toBe('http://127.0.0.1:37777');
+  });
+
+  it('reads a saved port from an env-nested or BOM-prefixed settings.json, as the worker does', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'screenpipe-settings-shape-'));
+    dirs.push(dir);
+    const windows = { platform: 'win32' as const, uid: null };
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ theme: 'dark', env: { CLAUDE_MEM_WORKER_PORT: '37777' } }));
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: dir }, windows)).toBe('http://127.0.0.1:37777');
+    await writeFile(join(dir, 'settings.json'), `﻿${JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '37777' })}`);
+    expect(defaultWorkerUrl({ CLAUDE_MEM_DATA_DIR: dir }, windows)).toBe('http://127.0.0.1:37777');
+  });
+
   it('finds the local worker from settings.json and reads the note from stdin', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'screenpipe-settings-'));
     dirs.push(dir);
@@ -145,5 +181,23 @@ describe('packaged Screenpipe integration', () => {
     expect(stderr).toContain('Screenpipe returned HTTP 401');
     expect(stderr).not.toContain('secret-token');
     expect(stderr).not.toContain('sensitive response body');
+  });
+
+  // Local API token mode (#5141): the worker refuses the save without the token.
+  it('sends the settings.json local API token to the worker it found, and never to a --worker-url', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'screenpipe-token-'));
+    dirs.push(dir);
+    const tokens: Array<string | null> = [];
+    const url = serve(req => {
+      tokens.push(req.headers.get('x-claude-mem-token'));
+      return Response.json({ success: true, id: 9 });
+    });
+    await writeFile(join(dir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: new URL(url).port, CLAUDE_MEM_LOCAL_API_TOKEN: ' screenpipe-secret ' }));
+    const note = join(dir, 'note.txt');
+    await writeFile(note, 'Ship Friday.');
+    const env = { CLAUDE_MEM_DATA_DIR: dir, CLAUDE_MEM_LOCAL_API_TOKEN: 'from-the-environment' };
+    await run(['save', '--file', note, '--project', 'demo'], env);
+    await run(['save', '--file', note, '--project', 'demo', '--worker-url', url], env);
+    expect(tokens).toEqual(['screenpipe-secret', null]);
   });
 });

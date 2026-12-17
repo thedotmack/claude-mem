@@ -7,37 +7,24 @@ import { SettingsRoutes } from '../../../src/services/worker/http/routes/Setting
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager';
 import { paths } from '../../../src/shared/paths';
 import {
-  UNTHROTTLED_TIMER_FLAGS, chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, launchChrome,
-  readViewerTemplateStyles, withTimeout, type DevToolsPage, type OwnedChrome,
+  UNTHROTTLED_TIMER_FLAGS, chromeExecutablePath, failOnCiWithoutChrome, type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { compileSettingsFixture, connectLoadedSettings, launchSettingsFixture, settingsFixtureHtml, showSection } from './settings-fixture';
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-save regression tests.');
 
 // The stored counts differ from the defaults, so a clear the form ignored
 // cannot pass for a clear that fell back to the default.
 const COUNT_FIELDS = [
-  { label: 'Observations', key: 'CLAUDE_MEM_CONTEXT_OBSERVATIONS', stored: '75' },
-  { label: 'Sessions', key: 'CLAUDE_MEM_CONTEXT_SESSION_COUNT', stored: '20' },
-  { label: 'Count', key: 'CLAUDE_MEM_CONTEXT_FULL_COUNT', stored: '3' },
+  { label: 'Observations', key: 'CLAUDE_MEM_CONTEXT_OBSERVATIONS', stored: '75', section: 'Next session' },
+  { label: 'Sessions', key: 'CLAUDE_MEM_CONTEXT_SESSION_COUNT', stored: '20', section: 'Next session' },
+  { label: 'Full observations count', key: 'CLAUDE_MEM_CONTEXT_FULL_COUNT', stored: '3', section: 'Next session' },
 ] as const;
 
-(chromeExecutablePath ? it : it.skip)('saves the shipped default when a count field is cleared', async () => {
+(chromeExecutablePath ? it : it.skip)('keeps cleared counts blank until explicitly reset to the shipped defaults', async () => {
   const shipped = COUNT_FIELDS.map(({ key }) => SettingsDefaultsManager.getAllDefaults()[key]);
-  const bundle = compileBrowserFixture(`
-      import React from 'react';
-      import { createRoot } from 'react-dom/client';
-      import { ContextSettingsModal } from './src/ui/viewer/components/ContextSettingsModal';
-      import { useSettings } from './src/ui/viewer/hooks/useSettings';
-      function Fixture() {
-        const state = useSettings();
-        return <ContextSettingsModal isOpen={true} onClose={() => {}} onSave={state.saveSettings}
-          settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
-          onRetryLoad={state.reload} isSaving={state.isSaving} saveStatus={state.saveStatus} />;
-      }
-      createRoot(document.getElementById('root')).render(<Fixture />);
-      fetch('/ready');
-    `);
-  const styles = readViewerTemplateStyles();
+  const bundle = compileSettingsFixture();
+  const html = settingsFixtureHtml();
   const root = mkdtempSync(join(tmpdir(), 'claude-mem-count-clear-'));
   const settingsPath = join(root, 'settings.json');
   writeFileSync(settingsPath, JSON.stringify(Object.fromEntries(COUNT_FIELDS.map(({ key, stored }) => [key, stored]))));
@@ -60,18 +47,15 @@ const COUNT_FIELDS = [
   app.get('/fixture.js', (_request, response) => response.type('application/javascript').send(bundle));
   app.get('/ready', (_request, response) => { markReady(); response.send('ready'); });
   app.get('/api/projects', (_request, response) => response.json({ projects: [], sources: [], projectsBySource: {} }));
-  app.use((_request, response) => response.type('html').send('<style>' + styles + '</style><div id="root"></div><script src="/fixture.js"></script>'));
+  app.use((_request, response) => response.type('html').send(html));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
   let chrome: OwnedChrome | undefined;
   let page: DevToolsPage | undefined;
   try {
-    chrome = launchChrome(url, { profilePrefix: 'claude-mem-count-clear-chrome-', extraFlags: UNTHROTTLED_TIMER_FLAGS, remoteDebugging: true });
-    // Separate Chrome's cold start from the settings steps. Chrome writes
-    // DevToolsActivePort before it loads the page, so it exists by now.
-    await withTimeout(ready, 30000, 'Owned browser did not become ready');
-    page = await connectToPage(chrome, url);
+    chrome = await launchSettingsFixture(url, ready, 'claude-mem-count-clear-chrome-', UNTHROTTLED_TIMER_FLAGS);
+    page = await connectLoadedSettings(chrome, url, 20000);
     const { send, evaluate, settle } = page;
     const input = (label: string) => `[...document.querySelectorAll('.form-field')]
       .find(field => field.querySelector('.form-field-label')?.firstChild?.textContent === ${JSON.stringify(label)})?.querySelector('input')`;
@@ -80,15 +64,17 @@ const COUNT_FIELDS = [
     // disabled input ignores the keys. The stored counts show once it has.
     const loadDeadline = Date.now() + 20000;
     const stored = JSON.stringify(COUNT_FIELDS.map(({ stored }) => stored));
-    while (!(await evaluate(`document.querySelector('fieldset.settings-column')?.disabled === false`)
+    while (!(await evaluate(`document.querySelector('fieldset.settings-fields')?.disabled === false`)
       && JSON.stringify(await shown()) === stored)) {
       if (Date.now() > loadDeadline) throw new Error('Settings did not load: ' + JSON.stringify(await shown()));
       await Bun.sleep(10);
     }
-    for (const { label } of COUNT_FIELDS) {
+    for (const { label, section } of COUNT_FIELDS) {
+      // One section shows at a time; a field in a hidden section cannot take focus.
+      await evaluate(showSection(section));
+      await settle();
       await evaluate(`${input(label)}.focus()`);
-      // DOM select() does not reliably select a number input's text, so use
-      // the browser's own editing command, as a user's select-all would.
+      // Use the browser's select-all and Backspace so clearing fires real input events.
       await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, commands: ['selectAll'] });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 });
       await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
@@ -97,6 +83,16 @@ const COUNT_FIELDS = [
     }
     const displayed = await shown();
     await evaluate('document.querySelector(".save-btn").click()');
+    expect(displayed).toEqual(['', '', '']);
+    expect(await evaluate('document.querySelector(".save-btn").getAttribute("aria-disabled")')).toBe('true');
+    expect(posted).toBeUndefined();
+    expect(COUNT_FIELDS.map(({ key }) => JSON.parse(readFileSync(settingsPath, 'utf8'))[key]))
+      .toEqual(COUNT_FIELDS.map(({ stored }) => stored));
+    for (const { label } of COUNT_FIELDS) {
+      await evaluate(`${input(label)}.closest('.form-field').querySelector('.settings-field-reset').click()`);
+    }
+    expect(await shown()).toEqual(shipped);
+    await evaluate('document.querySelector(".save-btn").click()');
     const saveDeadline = Date.now() + 10000;
     while (!await evaluate('!!document.querySelector(".save-status .success")')) {
       if (Date.now() > saveDeadline) throw new Error('Save did not succeed: ' + await evaluate('document.querySelector(".save-status").textContent'));
@@ -104,10 +100,9 @@ const COUNT_FIELDS = [
     }
     const persisted = JSON.parse(readFileSync(settingsPath, 'utf8'));
     expect({
-      displayed,
       posted: COUNT_FIELDS.map(({ key }) => posted?.[key]),
       persisted: COUNT_FIELDS.map(({ key }) => persisted[key]),
-    }).toEqual({ displayed: shipped, posted: shipped, persisted: shipped });
+    }).toEqual({ posted: shipped, persisted: shipped });
   } finally {
     page?.close(); await chrome?.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

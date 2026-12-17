@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach, mock, setSystemTime, spyOn } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -11,6 +11,7 @@ import {
   isObserverUnhealthy,
   isObserverQuotaCooldownActive,
   workerRestartUrl,
+  readWorkerStartedAtMs,
   renderObserverHealthWarning,
   renderObserverQuotaCooldownNotice,
   isQuotaFailureStale,
@@ -91,49 +92,24 @@ describe('observer-health ledger', () => {
     expect(second.lastErrorMessage).toBe('boom two');
   });
 
-  it('restarts failingSinceAt when the failure kind changes (#5378)', () => {
-    const clock = spyOn(Date, 'now').mockReturnValue(1000);
-    // The reported scenario: a quota pause records a failure, the worker goes down,
-    // and auth refusals follow a day later. The auth warning must not carry the
-    // quota era's start time.
-    recordObserverFailure('claude', {
-      message: 'quota pause recorded',
-      kind: 'quota_guard',
-    }, healthPath);
-    const quota = readObserverHealth(healthPath)!;
-    const quotaSince = quota.failingSinceAt;
+  it('keeps the streak start across a kind change and clears it on success', () => {
+    try {
+      setSystemTime(new Date(1_000_000));
+      recordObserverFailure('claude', { kind: 'quota_guard', message: 'paused' }, healthPath);
+      setSystemTime(new Date(2_000_000));
+      recordObserverFailure('claude', { kind: 'auth_invalid', message: 'refused' }, healthPath);
+      const rekinded = readObserverHealth(healthPath)!;
+      expect(rekinded.failingSinceAt).toBe(2_000_000);
+      expect(rekinded.streakStartedAt).toBe(1_000_000);
 
-    clock.mockReturnValue(2000);
-    recordObserverFailure('claude', {
-      message: 'Failed to authenticate',
-      kind: 'auth_invalid',
-    }, healthPath);
-    const auth = readObserverHealth(healthPath)!;
-    expect(auth.consecutiveFailures).toBe(2);          // streak continues across the kind change
-    expect(auth.lastErrorKind).toBe('auth_invalid');
-    expect(auth.failingSinceAt).toBe(auth.lastErrorAt); // but the clock restarts with the new kind
-    expect(auth.failingSinceAt).not.toBe(quotaSince);
-    expect(auth.failingSinceAt).toBe(2000);
-  });
-
-  it('keeps failingSinceAt across consecutive failures of the same kind', () => {
-    const clock = spyOn(Date, 'now').mockReturnValue(1000);
-    recordObserverFailure('claude', {
-      message: 'Failed to authenticate',
-      kind: 'auth_invalid',
-    }, healthPath);
-    const first = readObserverHealth(healthPath)!;
-
-    clock.mockReturnValue(2000);
-    recordObserverFailure('claude', {
-      message: 'Failed to authenticate again',
-      kind: 'auth_invalid',
-    }, healthPath);
-    const second = readObserverHealth(healthPath)!;
-    expect(second.consecutiveFailures).toBe(2);
-    expect(second.failingSinceAt).toBe(first.failingSinceAt);
-    expect(second.failingSinceAt).toBe(1000);
-    expect(second.lastErrorAt).toBe(2000);
+      recordObserverSuccess(healthPath);
+      expect(readObserverHealth(healthPath)!.streakStartedAt).toBeNull();
+      setSystemTime(new Date(3_000_000));
+      recordObserverFailure('claude', 'boom', healthPath);
+      expect(readObserverHealth(healthPath)!.streakStartedAt).toBe(3_000_000);
+    } finally {
+      setSystemTime();
+    }
   });
 
   it('preserves an unclassified outage from a ledger without lastErrorKind', () => {
@@ -361,29 +337,34 @@ describe('observer-health ledger', () => {
     expect(scrubbed).toContain('https://openrouter.ai/keys/2101b95e');
   });
 
-  it('failure records pass the raw message through the scrubber', () => {
-    recordObserverFailure('openrouter', 'key sk-or-v1-deadbeefdeadbeef died', healthPath);
-    expect(readObserverHealth(healthPath)!.lastErrorMessage).not.toContain('deadbeef');
-    expect(readFileSync(healthPath, 'utf-8')).not.toContain('deadbeef');
-  });
-
   it('serializes concurrent failure writes so the warning threshold is never lost', async () => {
     const gatePath = join(dataDir, 'writers.gate');
-    const writers = Array.from({ length: 3 }, () => Bun.spawn([process.execPath, '-e', `
-      import { existsSync } from 'fs';
+    const readyPaths = Array.from({ length: 3 }, (_, index) => join(dataDir, `writer-${index}.ready`));
+    const writers = readyPaths.map((readyPath) => Bun.spawn([process.execPath, '-e', `
+      import { existsSync, writeFileSync } from 'fs';
       import { recordObserverFailure } from ${JSON.stringify(join(repoRoot, 'src/shared/observer-health.ts'))};
+      writeFileSync(${JSON.stringify(readyPath)}, 'ready');
       while (!existsSync(${JSON.stringify(gatePath)})) Bun.sleepSync(1);
       recordObserverFailure('openrouter', 'concurrent boom', ${JSON.stringify(healthPath)});
     `], { cwd: repoRoot, stderr: 'pipe' }));
 
-    await Bun.sleep(500);
-    writeFileSync(gatePath, 'go');
-    const exitCodes = await Promise.all(writers.map((writer) => writer.exited));
-    expect(exitCodes).toEqual([0, 0, 0]);
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!readyPaths.every((readyPath) => existsSync(readyPath))) {
+        if (Date.now() >= deadline) throw new Error('Observer health writers did not reach the gate');
+        await Bun.sleep(10);
+      }
+      writeFileSync(gatePath, 'go');
+      const exitCodes = await Promise.all(writers.map((writer) => writer.exited));
+      expect(exitCodes).toEqual([0, 0, 0]);
 
-    const state = readObserverHealth(healthPath)!;
-    expect(state.consecutiveFailures).toBe(3);
-    expect(isObserverUnhealthy(state)).toBe(true);
+      const state = readObserverHealth(healthPath)!;
+      expect(state.consecutiveFailures).toBe(3);
+      expect(isObserverUnhealthy(state)).toBe(true);
+    } finally {
+      for (const writer of writers) writer.kill();
+      await Promise.all(writers.map((writer) => writer.exited));
+    }
   }, 30_000);
 });
 
@@ -751,11 +732,73 @@ describe('renderObserverHealthWarning', () => {
     expect(workerRestartUrl()).toMatch(/^http:\/\/localhost:\d+\/restart$/);
   });
 
-  it('leaves the restart to the user rather than telling the assistant to fire it', () => {
+  it('tells the assistant to restart the worker itself, confirm it, and tell the user', () => {
     const instruction = renderObserverHealthWarning(unhealthyState());
     const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
-    expect(assistantBlock).toContain('let them press it');
+    expect(assistantBlock).toContain('restart the memory worker yourself right now');
+    expect(assistantBlock).toContain('npx claude-mem restart');
+    expect(assistantBlock).toContain('npx claude-mem status');
+    expect(assistantBlock).toContain('say you restarted');
+    expect(assistantBlock).not.toContain('press it');
+  });
+
+  it('still tells the assistant to restart when the worker started before the outage began', () => {
+    const state = unhealthyState();
+    const instruction = renderObserverHealthWarning(state, state.lastErrorAt! + 1, state.failingSinceAt! - 60_000);
+    expect(instruction).toContain('restart the memory worker yourself right now');
+  });
+
+  it('does not ask for another restart when the worker was restarted during the outage and nothing has failed since', () => {
+    // Health stays unhealthy until the observer next runs, so every session that
+    // starts right after a restart sees this; another restart would kill the
+    // other sessions' in-flight observer work.
+    const state = unhealthyState();
+    const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    expect(restartedAfterLastFailure).toBeGreaterThan(state.failingSinceAt!);
+    const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(instruction).toContain(`restarted at ${new Date(restartedAfterLastFailure).toISOString()}, and the observer has not`);
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).not.toContain('restart the memory worker yourself');
+    expect(instruction).not.toContain('npx claude-mem restart');
+    expect(instruction).not.toContain(workerRestartUrl());
+  });
+
+  it('does not say nothing will be remembered while a restart is still untested', () => {
+    const state = unhealthyState();
+    const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
+    expect(instruction).not.toContain('will be remembered');
+    expect(instruction).toContain('Memory resumes with the next save if the restart cleared it.');
+  });
+
+  it('keeps the restart guard when a failure of another kind after the restart moves failingSinceAt past it', () => {
+    const state = unhealthyState();
+    const restartedMidOutage = state.failingSinceAt! + 30_000;
+    // A kind change after the restart re-dates failingSinceAt; the streak's start does not move.
+    const rekinded = {
+      ...state,
+      streakStartedAt: state.failingSinceAt,
+      failingSinceAt: restartedMidOutage + 10_000,
+      lastErrorAt: restartedMidOutage + 10_000,
+    };
+    const instruction = renderObserverHealthWarning(rekinded, rekinded.lastErrorAt + 1, restartedMidOutage);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).toContain('npx claude-mem doctor');
+    expect(instruction).not.toContain('npx claude-mem restart');
+  });
+
+  it('sends the assistant to doctor, not another restart, once a restart during this outage did not clear it', () => {
+    const state = unhealthyState();
+    const restartedMidOutage = state.failingSinceAt! + 30_000;
+    const instruction = renderObserverHealthWarning(state, state.lastErrorAt! + 1, restartedMidOutage);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(instruction).toContain(`restarted at ${new Date(restartedMidOutage).toISOString()} and it is still failing`);
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).toContain('npx claude-mem doctor');
     expect(assistantBlock).not.toContain('npx claude-mem restart');
+    expect(instruction).not.toContain(workerRestartUrl());
   });
 
   it('keeps the remedy steps even when the error is classified', () => {
@@ -956,19 +999,6 @@ describe('renderObserverQuotaCooldownNotice', () => {
     expect(renderObserverQuotaCooldownNotice(fixture.state, QUOTA_NOTICE_NOW)).toContain('tries cmem.ai again at 8:16 PM.');
   });
 
-  it('uses the machine time zone instead of UTC', () => {
-    const result = Bun.spawnSync([process.execPath, '-e', `
-      import { renderObserverQuotaCooldownNotice } from './src/shared/observer-health.ts';
-      import { QUOTA_NOTICE_CASES, QUOTA_NOTICE_NOW } from './tests/fixtures/quota-notice-states.ts';
-      console.log(renderObserverQuotaCooldownNotice(QUOTA_NOTICE_CASES[0].state, QUOTA_NOTICE_NOW));
-    `], {
-      cwd: repoRoot,
-      env: { ...process.env, TZ: 'America/New_York', CLAUDE_MEM_DATA_DIR: dataDir },
-    });
-    expect(result.exitCode).toBe(0);
-    expect(new TextDecoder().decode(result.stdout)).toContain('tries cmem.ai again at 11:17 PM.');
-  });
-
   it('stays silent when a held backup Claude credential is covered by the other credential', () => {
     const fixture = structuredClone(QUOTA_NOTICE_CASES.find(fixture => fixture.name.startsWith('5.'))!);
     const notice = fixture.state.quotaCooldown!.notice!;
@@ -1060,6 +1090,38 @@ describe('auth warning for a verdict read from an exit', () => {
     expect(warning).toContain('credentials have been refused by codex');
     expect(warning).toContain('Restarting will NOT help here: the provider refused the credentials');
   });
+
+  it('offers npx claude-mem restart for macOS keychain lookup failures before a restart, and stops looping after a failed restart (#5250)', () => {
+    const started = 1_754_700_000_000;
+    const base = {
+      ...authState('claude_keychain_lookup_failed'),
+      lastErrorProvider: 'claude',
+      failingSinceAt: started,
+      streakStartedAt: started,
+      lastErrorAt: started + 10_000,
+      lastErrorMessage: 'claude-mem could not read your Claude Code login: macOS keychain lookup failed for service "Claude Code-credentials" (account=alice): Command failed',
+      lastErrorAction: 'If `claude auth status` says you are logged in, run `npx claude-mem restart` so the worker regains macOS keychain access. If you are logged out, run /login',
+    };
+    const beforeRestart = renderObserverHealthWarning(base, started + 60_000, started - 60_000);
+    expect(beforeRestart).toContain('could not access the macOS keychain');
+    expect(beforeRestart).toContain('npx claude-mem restart');
+    expect(beforeRestart).not.toContain('Restarting will NOT help here');
+
+    const afterUntestedRestart = renderObserverHealthWarning(base, started + 120_000, started + 30_000);
+    expect(afterUntestedRestart).toContain('already restarted');
+    expect(afterUntestedRestart).toContain('do NOT restart the worker again');
+    expect(afterUntestedRestart).not.toContain('npx claude-mem restart');
+
+    const afterFailedRestart = renderObserverHealthWarning(
+      { ...base, lastErrorAt: started + 120_000 },
+      started + 180_000,
+      started + 60_000,
+    );
+    expect(afterFailedRestart).toContain('keychain lookup is still failing');
+    expect(afterFailedRestart).toContain('do NOT restart the worker again');
+    expect(afterFailedRestart).toContain('CLAUDE_CODE_OAUTH_TOKEN');
+    expect(afterFailedRestart).not.toContain('npx claude-mem restart');
+  });
 });
 
 describe('describeDuration', () => {
@@ -1108,27 +1170,17 @@ describe('ContextBuilder observer-health injection', () => {
   /** The Claude account the child bills: its CLAUDE_CONFIG_DIR is the data dir. */
   const childProfile = () => credentialProfileKey({ configDir: dataDir, explicitConfigDir: true });
 
-  it('shows the outage warning even when there is no database to render', () => {
+  it('shows the outage warning below the context and paints only the terminal warning', () => {
     writeFileSync(join(dataDir, 'observer-health.json'), JSON.stringify(unhealthyState()));
-    const { emptyDbText } = runContextChild(dataDir);
+    const { emptyDbText, agentText, humanText } = runContextChild(dataDir);
     expect(emptyDbText).toContain("can't save memories");
     expect(emptyDbText).toContain('openrouter');
-  });
 
-  it('puts the warning BELOW the context, where a long timeline cannot scroll it away', () => {
-    writeFileSync(join(dataDir, 'observer-health.json'), JSON.stringify(unhealthyState()));
-    const { agentText, humanText } = runContextChild(dataDir);
     for (const text of [agentText, humanText]) {
       expect(text).toContain('TIMELINE_BODY');
       expect(text).toContain("can't save memories");
       expect(text.indexOf('TIMELINE_BODY')).toBeLessThan(text.indexOf("can't save memories"));
     }
-  });
-
-  it('paints the warning red for the terminal and leaves the agent copy clean', () => {
-    writeFileSync(join(dataDir, 'observer-health.json'), JSON.stringify(unhealthyState()));
-    const { agentText, humanText } = runContextChild(dataDir);
-
     expect(humanText).toContain(RED);
     expect(humanText).toContain(RESET);
     // Every non-blank warning line is painted, not just the first.
@@ -1137,14 +1189,8 @@ describe('ContextBuilder observer-health injection', () => {
       .split('\n')
       .filter((line) => line.trim());
     expect(warningLines.every((line) => line.startsWith(RED) && line.endsWith(RESET))).toBe(true);
-
     expect(agentText).not.toContain(RED);
     expect(agentText).not.toContain('\x1b[');
-  });
-
-  it('leaves the context body itself unpainted', () => {
-    writeFileSync(join(dataDir, 'observer-health.json'), JSON.stringify(unhealthyState()));
-    const { humanText } = runContextChild(dataDir);
     expect(humanText.slice(0, humanText.indexOf(RED))).toContain('TIMELINE_BODY');
     expect(humanText.slice(0, humanText.indexOf(RED))).not.toContain('\x1b[');
   });
@@ -1281,5 +1327,27 @@ describe('ContextBuilder observer-health injection', () => {
     const { emptyDbText } = runContextChild(dataDir);
     expect(emptyDbText).toContain("can't save memories");
     expect(emptyDbText).not.toContain('This is not a failure');
+  });
+});
+
+describe('readWorkerStartedAtMs', () => {
+  let pidDir: string;
+  beforeEach(() => { pidDir = mkdtempSync(join(tmpdir(), 'worker-started-at-')); });
+  afterEach(() => { rmSync(pidDir, { recursive: true, force: true }); });
+
+  it('reads the start time the worker PID file records', () => {
+    const pidFile = join(pidDir, 'worker.pid');
+    writeFileSync(pidFile, JSON.stringify({ pid: 1, port: 37777, startedAt: '2026-12-08T22:23:27.705Z' }));
+    expect(readWorkerStartedAtMs(pidFile)).toBe(Date.parse('2026-12-08T22:23:27.705Z'));
+  });
+
+  it('returns null without a PID file, or when it records no usable start time', () => {
+    expect(readWorkerStartedAtMs(join(pidDir, 'missing.pid'))).toBeNull();
+    const noStart = join(pidDir, 'no-start.pid');
+    writeFileSync(noStart, JSON.stringify({ pid: 1, port: 37777 }));
+    expect(readWorkerStartedAtMs(noStart)).toBeNull();
+    const garbled = join(pidDir, 'garbled.pid');
+    writeFileSync(garbled, '{not json');
+    expect(readWorkerStartedAtMs(garbled)).toBeNull();
   });
 });

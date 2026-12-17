@@ -9,7 +9,7 @@
 // Runs under Bun (worker-service.cjs), like `claude-mem wire`.
 
 import { MARKETPLACE_ROOT } from '../../../shared/paths.js';
-import { LIBRARY_AGENT_TARGETS, findLibraryAgentTarget } from './agent-library-targets.js';
+import { LIBRARY_AGENT_ALIASES, LIBRARY_AGENT_TARGETS, findLibraryAgentTarget } from './agent-library-targets.js';
 import { libraryStatus } from './library-engine.js';
 import { defaultLibraryContext } from './library-runtime.js';
 import { LIBRARY_INSTALL_MCP_STEP_FAILED_EXIT_CODE, type LibraryContext } from './types.js';
@@ -95,7 +95,47 @@ const AGENT_ACTIONS: Record<string, LibraryAgentActions> = {
       return 0;
     },
   },
+  // `install --ide junie|zed|amp|copilot-vscode` runs here in a Bun child under
+  // npx (install.ts runIdeInstallStep), and `uninstall` runs `library uninstall
+  // junie|zed|amp` (uninstall.ts). Their own uninstallers also take out an
+  // entry an install from before the Library wrote.
+  junie: {
+    install: mcpOnlyActions('junie').install,
+    uninstall: async () => uninstallReportingFailure('JetBrains Junie', async () => (await import('../../integrations/McpIntegrations.js')).uninstallJunieMcpIntegration()),
+  },
+  zed: {
+    install: mcpOnlyActions('zed').install,
+    uninstall: async () => uninstallReportingFailure('Zed', async () => (await import('../../integrations/McpIntegrations.js')).uninstallZedMcpIntegration()),
+  },
+  amp: {
+    install: mcpOnlyActions('amp').install,
+    uninstall: async () => uninstallReportingFailure('Amp', async () => (await import('../../integrations/McpIntegrations.js')).uninstallAmpMcpIntegration()),
+  },
+  // Writes Copilot CLI's file under copilot-cli's record (LIBRARY_AGENT_ALIASES): removing it is copilot-cli's remove.
+  'copilot-vscode': {
+    install: mcpOnlyActions('copilot-vscode').install,
+    uninstall: async () => AGENT_ACTIONS['copilot-cli'].uninstall(),
+  },
 };
+
+/**
+ * These uninstallers throw on a config file that does not parse (and leave it
+ * untouched); here that is a failed remove with the reason, as uninstall.ts
+ * reports it when the uninstaller runs in its own process.
+ */
+async function uninstallReportingFailure(name: string, uninstall: () => Promise<number>): Promise<number> {
+  try {
+    return await uninstall();
+  } catch (error) {
+    console.error(`${name}: removing claude-mem failed: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}
+
+/** The agent whose Library record an install id writes under (itself, unless it is an alias). */
+function recordedAgentOf(agentId: string): string {
+  return LIBRARY_AGENT_ALIASES[agentId] ?? agentId;
+}
 
 function mcpOnlyActions(agentId: string): LibraryAgentActions {
   return {
@@ -134,7 +174,7 @@ export function libraryUsage(): string {
     '  status [<agent>] [--json]   What claude-mem wrote into each agent (or one), checked against the files',
     '  sync <agent>                 Write claude-mem\'s hooks, MCP server, instructions and bundles into the agent',
     '  remove <agent>               Take out only what claude-mem wrote; every other entry stays',
-    `Agents: ${LIBRARY_AGENT_TARGETS.map((target) => target.id).join(', ')}`,
+    `Agents: ${[...LIBRARY_AGENT_TARGETS.map((target) => target.id), ...Object.keys(LIBRARY_AGENT_ALIASES)].join(', ')}`,
   ].join('\n');
 }
 
@@ -143,7 +183,7 @@ function requireAgent(agentId: string | undefined, runtime: LibraryCliRuntime): 
     runtime.writeError(libraryUsage());
     return null;
   }
-  if (!findLibraryAgentTarget(agentId) || !AGENT_ACTIONS[agentId]) {
+  if (!findLibraryAgentTarget(recordedAgentOf(agentId)) || !AGENT_ACTIONS[agentId]) {
     runtime.writeError(`Unknown agent: ${agentId}`);
     runtime.writeError(libraryUsage());
     return null;
@@ -186,7 +226,7 @@ export async function runLibraryCli(args: string[], runtime: LibraryCliRuntime):
       const json = rest.includes('--json');
       if (positional[0]) {
         const agentId = requireAgent(positional[0], runtime);
-        return agentId ? printStatus([agentId], json, runtime) : 1;
+        return agentId ? printStatus([recordedAgentOf(agentId)], json, runtime) : 1;
       }
       return printStatus(LIBRARY_AGENT_TARGETS.map((target) => target.id), json, runtime);
     }

@@ -49,9 +49,8 @@ process.env.CLAUDE_CONFIG_DIR = FROZEN_CONFIG_DIR;
 const { buildIsolatedEnv, buildIsolatedEnvWithFreshOAuth, resolveConfigDirProfileKey } = await import(
   '../../src/shared/EnvManager.js'
 );
-const { readClaudeOAuthToken, deriveMacKeychainServiceName, resolveClaudeCredentialProfile } = await import(
-  '../../src/shared/oauth-token.js'
-);
+const oauthToken = await import('../../src/shared/oauth-token.js');
+const { readClaudeOAuthToken, deriveMacKeychainServiceName, resolveClaudeCredentialProfile } = oauthToken;
 type OAuthTokenResult = Awaited<ReturnType<typeof readClaudeOAuthToken>>;
 const { paths } = await import('../../src/shared/paths.js');
 
@@ -290,6 +289,14 @@ describe('#4689 — credential identity is unaffected by the transcript-only dir
   });
 
   it('env-fallback still wins when the default keychain entry is missing (the #4689 reporter scenario)', async () => {
+    // The darwin branch falls through a keychain miss to
+    // ${defaultProfileConfigDir()}/.credentials.json before it ever reaches
+    // the env token. Run alone, that dir is the empty frozen temp dir; run
+    // after another file froze paths.CLAUDE_CONFIG_DIR, it is the machine's
+    // real ~/.claude, whose valid login outranks the env fallback (#3121).
+    // Probe it the way the sibling test below does instead of assuming it is
+    // empty.
+    const storedProbe = await probeStoredCredential();
     setPlatform('darwin');
     stubSettingsFile({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: TRANSCRIPT_DIR });
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'sk-ant-oat01-4689-env-fallback';
@@ -302,8 +309,13 @@ describe('#4689 — credential identity is unaffected by the transcript-only dir
 
     expect(result.kind).toBe('present');
     if (result.kind === 'present') {
-      expect(result.source).toBe('env-fallback');
-      expect(result.token).toBe('sk-ant-oat01-4689-env-fallback');
+      if (storedProbe.kind === 'present') {
+        expect(result.source).toBe('credentials-file');
+        expect(result.token).toBe(storedProbe.token);
+      } else {
+        expect(result.source).toBe('env-fallback');
+        expect(result.token).toBe('sk-ant-oat01-4689-env-fallback');
+      }
     }
   });
 });
@@ -335,20 +347,70 @@ describe('#4689 — buildIsolatedEnvWithFreshOAuth injects a usable credential i
     expect(result.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
-  it('without the transcript-only dir, the child env stays CLAUDE_CONFIG_DIR-free and still gets the token (#4149 guard)', async () => {
-    const envToken = 'sk-ant-oat01-4689-fresh-spawn';
-    const storedProbe = await probeStoredCredential();
-    process.env.CLAUDE_CODE_OAUTH_TOKEN = envToken;
-    setPlatform('aix');
+  it('still leaves a near-expiry stored login to the CLI when the child reads the default credential profile', async () => {
     stubSettingsFile({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: '' });
+    const oauthSpy = spyOn(oauthToken, 'readClaudeOAuthToken').mockResolvedValue({
+      kind: 'present',
+      token: 'sk-ant-oat01-4689-default-refresh',
+      source: 'credentials-file',
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    try {
+      const result = await buildIsolatedEnvWithFreshOAuth();
 
-    const result = await buildIsolatedEnvWithFreshOAuth();
+      expect(result.CLAUDE_CONFIG_DIR).toBeUndefined();
+      expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    } finally {
+      oauthSpy.mockRestore();
+    }
+  });
 
-    expect(result.CLAUDE_CONFIG_DIR).toBeUndefined();
-    if (storedProbe.kind === 'present') {
-      expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBe(storedProbe.token);
-    } else {
-      expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBe(envToken);
+  it('still injects a stored login inside the refresh window when the child cannot see the credential profile (#7098)', async () => {
+    // #6650 leaves a login within 15 minutes of expiry to the CLI, which then
+    // refreshes the credential store itself. That only works when the child's
+    // CLAUDE_CONFIG_DIR is the credential profile. The transcript-only dir is
+    // not: it holds no .credentials.json, so leaving the refresh to the CLI
+    // makes every spawn answer "Not logged in" until an interactive session
+    // refreshes the default profile. Keep injecting the still-valid token.
+    const nearExpiryToken = 'sk-ant-oat01-4689-near-expiry';
+    stubSettingsFile({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: TRANSCRIPT_DIR });
+    const oauthSpy = spyOn(oauthToken, 'readClaudeOAuthToken').mockResolvedValue({
+      kind: 'present',
+      token: nearExpiryToken,
+      source: 'credentials-file',
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    try {
+      const result = await buildIsolatedEnvWithFreshOAuth();
+
+      expect(result.CLAUDE_CONFIG_DIR).toBe(TRANSCRIPT_DIR);
+      expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBe(nearExpiryToken);
+    } finally {
+      oauthSpy.mockRestore();
+    }
+  });
+
+  it('still injects a near-expiry stored login when the transcript-only dir names the default profile dir (#7098, #4149)', async () => {
+    // Same path, different keychain identity: on macOS Claude Code picks the
+    // suffixed keychain entry whenever CLAUDE_CONFIG_DIR is SET, whatever its
+    // value, while the worker read the bare default entry. Matching paths
+    // must not let the #6650 skip strand the child without a credential.
+    const nearExpiryToken = 'sk-ant-oat01-4689-same-path-near-expiry';
+    const defaultDir = defaultProfileConfigDir();
+    stubSettingsFile({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: defaultDir });
+    const oauthSpy = spyOn(oauthToken, 'readClaudeOAuthToken').mockResolvedValue({
+      kind: 'present',
+      token: nearExpiryToken,
+      source: 'keychain',
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    try {
+      const result = await buildIsolatedEnvWithFreshOAuth();
+
+      expect(result.CLAUDE_CONFIG_DIR).toBe(defaultDir);
+      expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBe(nearExpiryToken);
+    } finally {
+      oauthSpy.mockRestore();
     }
   });
 });

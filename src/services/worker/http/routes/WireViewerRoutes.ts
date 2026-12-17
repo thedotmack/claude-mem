@@ -10,7 +10,7 @@ import {
   WIRE_STATUS_REQUEST_TIMEOUT_MS,
   readWireGatewayRuntimeState,
   wireStatusGatewayOrigin,
-} from '../../../wire-gateway/WireGatewayService.js';
+} from '../../../wire-gateway/gateway-lifecycle.js';
 import {
   describeDirectHttpFailure,
   requestDirectlyWithOutcome,

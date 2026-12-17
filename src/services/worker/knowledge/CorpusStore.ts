@@ -29,6 +29,10 @@ export class CorpusStore {
     }
   }
 
+  exists(name: string): boolean {
+    return fs.lstatSync(this.getFilePath(name), { throwIfNoEntry: false }) !== undefined;
+  }
+
   write(corpus: CorpusFile): void {
     const filePath = this.getFilePath(corpus.name);
     writeJsonFileAtomic(filePath, corpus);

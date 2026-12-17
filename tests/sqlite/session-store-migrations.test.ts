@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
@@ -137,7 +137,7 @@ function insertSchemaVersions(db: Database, throughVersion: number): void {
 function seedHistoricalSdkSchema(
   db: Database,
   throughVersion: number,
-  options: { customTitle?: boolean; platformSource?: boolean; deadPendingColumns?: boolean } = {},
+  options: { customTitle?: boolean; platformSource?: boolean } = {},
 ): void {
   const now = new Date().toISOString();
   const epoch = Date.now();
@@ -242,8 +242,7 @@ function seedHistoricalSdkSchema(
         last_assistant_message TEXT,
         prompt_number INTEGER,
         status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'processing')),
-        created_at_epoch INTEGER NOT NULL
-        ${options.deadPendingColumns ? ', retry_count INTEGER DEFAULT 0, failed_at_epoch INTEGER, completed_at_epoch INTEGER' : ''},
+        created_at_epoch INTEGER NOT NULL,
         FOREIGN KEY (session_db_id) REFERENCES sdk_sessions(id) ON DELETE CASCADE
       )
     `);
@@ -454,6 +453,21 @@ describe('SessionStore migrations', () => {
   afterEach(() => {
     store?.close();
     store = undefined;
+  });
+
+  it('initializes a fresh database on SQLite without JSON arrow operators', () => {
+    using db = new Database(':memory:');
+    const query = db.query.bind(db);
+    db.query = (sql) => {
+      // Monterey's SQLite rejects these operators when it prepares a statement, even for an empty table.
+      if (/->>?/.test(sql)) throw new Error('SQLite 3.37 cannot prepare JSON arrow operators');
+      return query(sql);
+    };
+
+    new SessionStore(db);
+
+    expect(db.query('SELECT version FROM schema_versions WHERE version = 78').get()).toEqual({ version: 78 });
+    expect(db.query('SELECT * FROM history_replay_projects').all()).toEqual([]);
   });
 
   it('preserves legacy NULL content_hash rows, dedupes non-NULL duplicates, and creates the UNIQUE index (v29)', () => {
@@ -691,16 +705,6 @@ describe('SessionStore migrations', () => {
     }
   });
 
-  it('fresh-DB init creates the SessionStore core tables', () => {
-    store = new SessionStore(':memory:');
-    const expected = ['schema_versions', 'sdk_sessions', 'observations', 'session_summaries', 'user_prompts', 'pending_messages'];
-
-    for (const table of expected) {
-      const row = store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(table) as { name: string } | undefined;
-      expect(row?.name).toBe(table);
-    }
-  });
-
   it('applies required SQLite pragmas to injected worker and search connections', () => {
     const db = new Database(':memory:');
     try {
@@ -727,20 +731,14 @@ describe('SessionStore migrations', () => {
     }
   });
 
-  it('a fresh observations FK uses ON UPDATE CASCADE and ON DELETE CASCADE', () => {
+  it('fresh observation and summary FKs use ON UPDATE CASCADE and ON DELETE CASCADE', () => {
     store = new SessionStore(':memory:');
-    const fks = store.db.query('PRAGMA foreign_key_list(observations)').all() as Array<{ table: string; on_update: string; on_delete: string }>;
-    const sessionFk = fks.find(fk => fk.table === 'sdk_sessions');
-    expect(sessionFk?.on_update).toBe('CASCADE');
-    expect(sessionFk?.on_delete).toBe('CASCADE');
-  });
-
-  it('a fresh session_summaries FK uses ON UPDATE CASCADE and ON DELETE CASCADE', () => {
-    store = new SessionStore(':memory:');
-    const fks = store.db.query('PRAGMA foreign_key_list(session_summaries)').all() as Array<{ table: string; on_update: string; on_delete: string }>;
-    const sessionFk = fks.find(fk => fk.table === 'sdk_sessions');
-    expect(sessionFk?.on_update).toBe('CASCADE');
-    expect(sessionFk?.on_delete).toBe('CASCADE');
+    for (const table of ['observations', 'session_summaries']) {
+      const fks = store.db.query(`PRAGMA foreign_key_list(${table})`).all() as Array<{ table: string; on_update: string; on_delete: string }>;
+      const sessionFk = fks.find(fk => fk.table === 'sdk_sessions');
+      expect(sessionFk?.on_update).toBe('CASCADE');
+      expect(sessionFk?.on_delete).toBe('CASCADE');
+    }
   });
 
   it('fresh DB uses composite sdk session identity and session-scoped prompt/pending indexes', () => {
@@ -788,24 +786,6 @@ describe('SessionStore migrations', () => {
       expect(hasUniqueIndexOnColumns(db, 'sdk_sessions', ['platform_source', 'content_session_id'])).toBe(true);
       expect((db.prepare('SELECT session_db_id FROM user_prompts WHERE content_session_id = ?').get('historical-content') as { session_db_id: number }).session_db_id).toBe(7);
       expect((db.prepare('SELECT session_db_id FROM pending_messages WHERE content_session_id = ?').get('historical-content') as { session_db_id: number }).session_db_id).toBe(7);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('directly upgrades a v31-era schema with dead pending columns and old tool indexes', () => {
-    const db = new Database(':memory:');
-    try {
-      seedHistoricalSdkSchema(db, 31, { customTitle: true, platformSource: true, deadPendingColumns: true });
-
-      new SessionStore(db);
-
-      const pendingCols = new Set((db.query('PRAGMA table_info(pending_messages)').all() as Array<{ name: string }>).map(col => col.name));
-      expect(pendingCols.has('retry_count')).toBe(false);
-      expect(pendingCols.has('failed_at_epoch')).toBe(false);
-      expect(pendingCols.has('completed_at_epoch')).toBe(false);
-      expect(pendingCols.has('tool_use_id')).toBe(true);
-      expect(hasUniqueIndexOnColumns(db, 'pending_messages', ['session_db_id', 'tool_use_id'])).toBe(true);
     } finally {
       db.close();
     }
@@ -874,39 +854,6 @@ describe('SessionStore migrations', () => {
     }
   });
 
-  it('drops the dead pending_messages columns (retry_count / failed_at_epoch / completed_at_epoch / worker_pid) on a legacy db', () => {
-    const db = new Database(':memory:');
-    try {
-      db.run(`
-        CREATE TABLE schema_versions (id INTEGER PRIMARY KEY, version INTEGER UNIQUE NOT NULL, applied_at TEXT NOT NULL)
-      `);
-      db.run(`
-        CREATE TABLE pending_messages (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          session_db_id INTEGER NOT NULL,
-          content_session_id TEXT NOT NULL,
-          message_type TEXT NOT NULL,
-          status TEXT NOT NULL,
-          created_at_epoch INTEGER NOT NULL,
-          retry_count INTEGER DEFAULT 0,
-          failed_at_epoch INTEGER,
-          completed_at_epoch INTEGER,
-          worker_pid INTEGER
-        )
-      `);
-
-      new SessionStore(db);
-
-      const cols = new Set((db.query('PRAGMA table_info(pending_messages)').all() as Array<{ name: string }>).map(c => c.name));
-      expect(cols.has('retry_count')).toBe(false);
-      expect(cols.has('failed_at_epoch')).toBe(false);
-      expect(cols.has('completed_at_epoch')).toBe(false);
-      expect(cols.has('worker_pid')).toBe(false);
-    } finally {
-      db.close();
-    }
-  });
-
   it('v49 truncates prefixed concept tags so the injection query matches them again (#3379)', () => {
     const db = new Database(':memory:');
     try {
@@ -943,8 +890,6 @@ describe('SessionStore migrations', () => {
         sessionCount: 20,
         showReadTokens: true,
         showWorkTokens: true,
-        showSavingsAmount: true,
-        showSavingsPercent: true,
         observationTypes: new Set(['discovery']),
         observationConcepts: new Set(['gotcha']),
         fullObservationField: 'narrative',
@@ -1047,5 +992,122 @@ describe('SessionStore migrations', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe('legacy observations type CHECK', () => {
+  let db: Database;
+
+  function observationsDdl(): string {
+    return db.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE name = 'observations'").get()!.sql;
+  }
+
+  function insertObservation(title: string, type = 'discovery'): number {
+    const [row] = db.query<{ id: number }, [string, string]>(`
+      INSERT INTO observations (memory_session_id, project, text, title, type, created_at, created_at_epoch)
+      VALUES ('s', 'p', 'body', ?, ?, 'now', 0)
+      RETURNING id
+    `).all(title, type);
+    return row.id;
+  }
+
+  function rejectV79Stamp(): void {
+    db.run(`CREATE TRIGGER reject_v79 BEFORE INSERT ON schema_versions
+      WHEN new.version = 79 BEGIN SELECT RAISE(ABORT, 'reject v79 stamp'); END`);
+  }
+
+  beforeEach(() => {
+    db = new Database(':memory:');
+    const store = new SessionStore(db);
+    const sessionId = store.createSDKSession('content-v79', 'p', 'prompt');
+    store.updateMemorySessionId(sessionId, 's');
+
+    // Restore the pre-v79 CHECK before issuing any observation IDs.
+    const legacyDdl = observationsDdl().replace('type TEXT NOT NULL',
+      "type TEXT NOT NULL CHECK(type IN ('decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change'))");
+    expect(legacyDdl).toContain('CHECK');
+    const dependents = db.query<{ sql: string }, []>(`
+      SELECT sql FROM sqlite_master WHERE tbl_name = 'observations' AND type IN ('index', 'trigger') AND sql IS NOT NULL
+    `).all();
+    db.run('DROP TABLE observations');
+    db.run(legacyDdl);
+    for (const { sql } of dependents) db.run(sql);
+    db.run('DELETE FROM schema_versions WHERE version = 79');
+  });
+
+  afterEach(() => db.close());
+
+  it('does not reuse deleted observation IDs after v79', () => {
+    const kept = insertObservation('kept');
+    insertObservation('deleted first');
+    const lastIssued = insertObservation('deleted last');
+    db.run('DELETE FROM observations WHERE id > ?', [kept]);
+
+    const store = new SessionStore(db);
+    const next = store.storeObservation('s', 'p', {
+      type: 'security_note', title: 'new', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    });
+    expect(next.id).toBe(lastIssued + 1);
+    expect(store.getObservationById(lastIssued)).toBeNull();
+    expect(store.getObservationById(kept)?.title).toBe('kept');
+  });
+
+  it('removes the constraint without losing rows, indexes or ID order when nothing was deleted', () => {
+    const kept = insertObservation('existing');
+    new SessionStore(db);
+
+    expect(observationsDdl()).not.toContain('CHECK');
+    expect(db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_observations_type'").get()).toBeTruthy();
+    expect(insertObservation('new', 'security_note')).toBe(kept + 1);
+    expect(db.query('SELECT id, title FROM observations ORDER BY id').all()).toEqual([
+      { id: kept, title: 'existing' }, { id: kept + 1, title: 'new' },
+    ]);
+    expect(db.query('SELECT version FROM schema_versions WHERE version = 79').get()).toEqual({ version: 79 });
+  });
+
+  it('skips v79 when it is already recorded', () => {
+    new SessionStore(db);
+    const lastIssued = insertObservation('deleted');
+    db.run('DELETE FROM observations');
+    const ddl = observationsDdl();
+    rejectV79Stamp();
+
+    new SessionStore(db);
+
+    expect(observationsDdl()).toBe(ddl);
+    expect(insertObservation('new', 'security_note')).toBe(lastIssued + 1);
+  });
+
+  it('starts at ID 1 when observations has never issued an ID', () => {
+    new SessionStore(db);
+    expect(insertObservation('first', 'security_note')).toBe(1);
+  });
+
+  it('retains the observation ID counter when all rows were deleted before v79', () => {
+    const lastIssued = insertObservation('deleted');
+    db.run('DELETE FROM observations');
+
+    new SessionStore(db);
+
+    expect(insertObservation('new', 'security_note')).toBe(lastIssued + 1);
+  });
+
+  it('rolls back the observations rebuild and its ID counter if recording v79 fails', () => {
+    const kept = insertObservation('kept');
+    const lastIssued = insertObservation('deleted');
+    db.run('DELETE FROM observations WHERE id = ?', [lastIssued]);
+    const ddl = observationsDdl();
+    rejectV79Stamp();
+
+    expect(() => new SessionStore(db)).toThrow('reject v79 stamp');
+
+    expect(observationsDdl()).toBe(ddl);
+    expect(db.query("SELECT name FROM sqlite_master WHERE name = 'observations_new'").get()).toBeNull();
+    expect(db.query('SELECT id, title FROM observations').all()).toEqual([{ id: kept, title: 'kept' }]);
+    expect(db.query("SELECT name, seq FROM sqlite_sequence WHERE name IN ('observations', 'observations_new')").all())
+      .toEqual([{ name: 'observations', seq: lastIssued }]);
+    expect(db.query('SELECT version FROM schema_versions WHERE version = 79').get()).toBeNull();
+    expect(db.query('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
   });
 });

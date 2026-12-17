@@ -41,6 +41,7 @@ let ownedPidInfo: { pid: number; port: number; startedAt: string } | null = null
 let staleWorkerAlive = true;
 let successorUp = false;
 let successorVersion: string | null = null;
+let incumbentReadiness: 'ready' | 'failed' = 'ready';
 
 // Records every spawn attempt (lazy-spawn seam: spawnDetachedWorkerDaemon).
 const spawnCalls: Array<{ command: string; args: string[] }> = [];
@@ -118,6 +119,11 @@ function installFetchMock(): void {
         version: staleWorkerAlive ? versionMatchResult.workerVersion : (successorVersion ?? versionMatchResult.pluginVersion),
       });
     }
+    if (u.endsWith('/api/ready') && staleWorkerAlive && incumbentReadiness === 'failed') {
+      return Promise.resolve(new Response('event: phase\ndata: {"phase":"failed"}\n\n', {
+        headers: { 'content-type': 'text/event-stream' },
+      }));
+    }
     return okResponse({});
   }) as unknown as typeof fetch;
 }
@@ -147,6 +153,7 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
     staleWorkerAlive = true;
     successorUp = false;
     successorVersion = null;
+    incumbentReadiness = 'ready';
     ownedPidInfo = null;
     killCalls = [];
     killError = null;
@@ -193,6 +200,40 @@ describe('ensureWorkerRunning — stale-worker recycle on version mismatch', () 
     expect(spawnCalls[0].args).toContain('--daemon');
     const restartCalls = fetchLog.filter(c => c.url.includes('/api/admin/restart'));
     expect(restartCalls.length).toBe(0);
+  });
+
+  it.each([
+    ['17.2.1', '17.2.2'],
+    ['17.2.9', '17.2.10'],
+  ])('keeps a ready worker at %s → %s instead of downgrading it', async (pluginVersion, workerVersion) => {
+    versionMatchResult = { matches: false, pluginVersion, workerVersion };
+    const workerUtils = await importWorkerUtilsFresh();
+    ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: new Date().toISOString() };
+
+    expect(await workerUtils.ensureWorkerRunning()).toBe(true);
+    expect(killCalls).toEqual([]);
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it('does not launch an older bundle if the newer worker reports failed readiness', async () => {
+    versionMatchResult = { matches: false, pluginVersion: '17.2.1', workerVersion: '17.2.2' };
+    const workerUtils = await importWorkerUtilsFresh();
+    ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: new Date().toISOString() };
+    incumbentReadiness = 'failed';
+
+    expect(await workerUtils.ensureWorkerRunning()).toBe(false);
+    expect(killCalls).toEqual([]);
+    expect(spawnCalls).toEqual([]);
+  });
+
+  it('keeps existing recycle behavior for a prerelease mismatch', async () => {
+    versionMatchResult = { matches: false, pluginVersion: '17.2.2', workerVersion: '17.2.2-beta.10' };
+    const workerUtils = await importWorkerUtilsFresh();
+    ownedPidInfo = { pid: STALE_PID, port: workerUtils.getWorkerPort(), startedAt: new Date().toISOString() };
+
+    expect(await workerUtils.ensureWorkerRunning()).toBe(true);
+    expect(killCalls).toEqual([{ pid: STALE_PID, signal: 'SIGKILL' }]);
+    expect(spawnCalls.length).toBe(1);
   });
 
   it('does not recycle the same stale bundle again in a later hook, but retries after the bundle changes', async () => {

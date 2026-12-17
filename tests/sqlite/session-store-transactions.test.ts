@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 
 function obs(overrides: Partial<Parameters<SessionStore['storeObservations']>[2][number]> = {}) {
@@ -167,11 +167,56 @@ describe('SessionStore.storeObservations', () => {
     store.updateDiscoveryTokens(result.observationIds, result.summaryId, 4096);
 
     const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ?').all('mem-backfill') as Array<{ discovery_tokens: number }>;
-    expect(obsRows.length).toBe(2);
-    expect(obsRows.every(r => r.discovery_tokens === 4096)).toBe(true);
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([4096, 0]);
 
     const summaryRow = store.db.prepare('SELECT discovery_tokens FROM session_summaries WHERE id = ?').get(result.summaryId) as { discovery_tokens: number };
     expect(summaryRow.discovery_tokens).toBe(4096);
+  });
+
+  it('counts a turn\'s discovery tokens once across the observations it inserted', () => {
+    const result = store.storeObservations(
+      session('mem-share'),
+      'project',
+      [obs({ title: 'A', narrative: 'a' }), obs({ title: 'B', narrative: 'b' }), obs({ title: 'C', narrative: 'c' })],
+      summary(),
+      1,
+      100
+    );
+
+    const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ? ORDER BY id').all('mem-share') as Array<{ discovery_tokens: number }>;
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([100, 0, 0]);
+
+    const summaryRow = store.db.prepare('SELECT discovery_tokens FROM session_summaries WHERE id = ?').get(result.summaryId) as { discovery_tokens: number };
+    expect(summaryRow.discovery_tokens).toBe(100);
+  });
+
+  it('keeps an earlier turn\'s row out of a later turn\'s discovery tokens', () => {
+    const mem = session('mem-share-dedup');
+    const duplicate = obs({ title: 'Same', narrative: 'same' });
+
+    const first = store.storeObservations(mem, 'project', [duplicate], null, 1, 500);
+    const second = store.storeObservations(mem, 'project', [duplicate, obs({ title: 'New', narrative: 'new' })], null, 2, 80);
+
+    const tokens = (id: number) => (store.db.prepare('SELECT discovery_tokens FROM observations WHERE id = ?').get(id) as { discovery_tokens: number }).discovery_tokens;
+    expect(tokens(first.observationIds[0])).toBe(500);
+    expect(second.insertedObservationIds.length).toBe(1);
+    expect(tokens(second.insertedObservationIds[0])).toBe(80);
+  });
+
+  it('updateDiscoveryTokens gives the total to the first existing, distinct row', () => {
+    const result = store.storeObservations(
+      session('mem-backfill-ids'),
+      'project',
+      [obs({ title: 'A', narrative: 'a' }), obs({ title: 'B', narrative: 'b' })],
+      null,
+      1,
+      0
+    );
+
+    store.updateDiscoveryTokens([...result.observationIds, ...result.observationIds, 999999], null, 101);
+
+    const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ? ORDER BY id').all('mem-backfill-ids') as Array<{ discovery_tokens: number }>;
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([101, 0]);
   });
 
   it('updateDiscoveryTokens is a no-op with no rows to patch', () => {
@@ -358,5 +403,69 @@ describe('SessionStore.storeObservations', () => {
 
     const row = store.db.prepare('SELECT files_read FROM session_summaries WHERE id = ?').get(first.summaryId) as any;
     expect(JSON.parse(row.files_read)).toEqual(['legacy/path.ts', 'b.ts']);
+  });
+
+  it('prepares a turn\'s statements once, not on every stored turn', () => {
+    const mem = session('mem-cached-statements');
+    let toolUse = 0;
+    const turn = (promptNumber: number, observations: ReturnType<typeof obs>[]) => {
+      const stored = store.storeObservations(
+        mem, 'project', observations, summary(), promptNumber, 0,
+        undefined, undefined, {
+          committedToolUses: { platformSource: 'claude', contentSessionId: 'content-mem-cached-statements', toolUseIds: [`toolu_${++toolUse}`] },
+        });
+      store.updateDiscoveryTokens(stored.observationIds, stored.summaryId, 100 + toolUse);
+      return stored;
+    };
+    // One prompt's two stops reach every cached statement of the turn: the first inserts the observations and the
+    // summary; the repeat updates the summary, re-finds the exact observation (lookupExistingStmt), takes the old
+    // NUL-tuple hash lookup (`previous`) and merges a same-title variant into it (Tier-0 occurrence_count).
+    const stops = (promptNumber: number, title: string) => {
+      turn(promptNumber, [obs({ title, narrative: title, files_read: ['a.ts'] }), obs({ title: `${title} tuple`, narrative: 'a\x00b' })]);
+      turn(promptNumber, [obs({ title, narrative: title, files_read: ['a.ts'] }), obs({ title: `${title} tuple`, narrative: 'a\x00b' }), obs({ title, narrative: `${title} again` })]);
+    };
+    // The statements the cache owns. reinforceObservation (reinforcement_dates) and findTier0Canonical
+    // (title_norm_key) live in other modules and are left out on purpose.
+    const cachedTurnSql = [
+      /INSERT OR IGNORE INTO committed_observation_tool_uses/,
+      /INSERT OR IGNORE INTO observation_files/,
+      /FROM sdk_sessions WHERE memory_session_id/,
+      /INSERT INTO observations/,
+      /FROM observations WHERE memory_session_id = \? AND content_hash = \?/,
+      /FROM observations\s+WHERE memory_session_id = \? AND content_hash IN/,
+      /UPDATE observations SET occurrence_count/,
+      /FROM session_summaries/,
+      /UPDATE session_summaries SET\s+request/,
+      /INSERT INTO session_summaries/,
+      /UPDATE observations SET discovery_tokens/,
+      /UPDATE session_summaries SET discovery_tokens/,
+    ];
+    const preparedTurnSql = (spy: ReturnType<typeof spyOn>) => spy.mock.calls.map(([sql]) => String(sql))
+      .filter(sql => cachedTurnSql.some(pattern => pattern.test(sql)));
+
+    // Tier-0 merges run only with dedup on.
+    const savedDedup = process.env.CLAUDE_MEM_DEDUP_ENABLED;
+    process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
+    const firstSpy = spyOn(store.db, 'prepare');
+    try {
+      stops(1, 'First');
+      // Every listed statement is reached, so the check below covers each of them.
+      const firstSql = preparedTurnSql(firstSpy);
+      expect(cachedTurnSql.filter(pattern => !firstSql.some(sql => pattern.test(sql))).map(String)).toEqual([]);
+    } finally {
+      firstSpy.mockRestore();
+    }
+
+    const prepareSpy = spyOn(store.db, 'prepare');
+    try {
+      stops(2, 'Second');
+      expect(preparedTurnSql(prepareSpy)).toEqual([]);
+    } finally {
+      prepareSpy.mockRestore();
+      if (savedDedup === undefined) delete process.env.CLAUDE_MEM_DEDUP_ENABLED; else process.env.CLAUDE_MEM_DEDUP_ENABLED = savedDedup;
+    }
+    expect(store.hasCommittedToolUse('claude', 'content-mem-cached-statements', `toolu_${toolUse}`)).toBe(true);
+    const merged = store.db.prepare("SELECT occurrence_count FROM observations WHERE memory_session_id = ? AND title = 'Second' ORDER BY id LIMIT 1").get(mem) as { occurrence_count: number };
+    expect(merged.occurrence_count).toBe(2);
   });
 });

@@ -134,7 +134,7 @@ describe('ingest facts the wire gateway relies on', () => {
     expect(await ingestObservation(payload)).toMatchObject({ ok: true });
     expect(sessionManager.queueObservation).toHaveBeenCalledTimes(2);
 
-    store.linkToolUsesToObservation({ contentSessionId: 'dup-s', toolUseIds: ['call_dup'], observationId: 7 });
+    store.linkToolUsesToObservation({ contentSessionId: 'dup-s', platformSource: 'codex', toolUseIds: ['call_dup'], observationId: 7 });
     expect(await ingestObservation(payload)).toEqual({ ok: true, status: 'skipped', reason: 'tool_use_already_observed' });
     expect(sessionManager.queueObservation).toHaveBeenCalledTimes(2);
     expect(countRows('tool_uses')).toBe(1);

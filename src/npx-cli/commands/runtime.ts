@@ -1,4 +1,4 @@
-import { spawnHidden } from '../../shared/spawn.js';
+import { commandInvocation, spawnHidden } from '../../shared/spawn.js';
 import { sanitizeEnv, sanitizeEnvForUserAgentLaunch } from '../../supervisor/env-sanitizer.js';
 import { relaySignalsToInteractiveChild } from '../../shared/interactive-child-signals.js';
 import { existsSync } from 'fs';
@@ -7,8 +7,9 @@ import { styleText } from 'node:util';
 import { ensureServerEmbedder, getBunPath, hasServerEmbedder } from '../install/setup-runtime.js';
 import { npmPackageRootDirectory } from '../utils/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { resolvePluginRoot, buildWorkerUrl } from '../../shared/worker-utils.js';
+import { resolvePluginRoot, buildWorkerUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 import { isConnectionRefusedError } from '../../shared/connection-errors.js';
+import { BUN_NO_AUTO_INSTALL_FLAG } from '../../shared/bun-auto-install.js';
 
 /**
  * The plugin root the worker spawns from — the shared resolveWorkerScript()
@@ -61,13 +62,23 @@ function packagePluginScriptPath(scriptName: string): string {
  * process with the child's exit code. `args[0]` is the script path. Sanitizes
  * host CLI bleed-through and Anthropic credentials before launch; credentials
  * are re-read from ~/.claude-mem/.env at SDK spawn time (#2357 / #2375).
+ * Bun's auto-install is off: the worker, server and transcript watcher can
+ * load sharp, which auto-install resolves to a wasm build that freezes on its
+ * first decode (#5601).
  */
 function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureLabel = 'Bun', hostsInteractiveChild = false): void {
-  const child = spawnHidden(bunPath, args, {
+  // `wire run` hands this env down to the user's own agent, so it keeps the user's settings.
+  const env = hostsInteractiveChild ? sanitizeEnvForUserAgentLaunch(process.env) : sanitizeEnv(process.env);
+  // Only the ingest client needs Claude Code's directory override to locate the caller's notes.
+  if (args[1] === 'memory' && process.env.CLAUDE_CODE_PROJECT_DIR_NAME) {
+    env.CLAUDE_CODE_PROJECT_DIR_NAME = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+  }
+  const invocation = commandInvocation(bunPath, [BUN_NO_AUTO_INSTALL_FLAG, ...args]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd,
-    // `wire run` hands this env down to the user's own agent, so it keeps the user's settings.
-    env: hostsInteractiveChild ? sanitizeEnvForUserAgentLaunch(process.env) : sanitizeEnv(process.env),
+    env,
   });
   if (hostsInteractiveChild) relaySignalsToInteractiveChild(child);
 
@@ -79,6 +90,16 @@ function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureL
   child.on('close', (exitCode) => {
     process.exit(exitCode ?? 1);
   });
+}
+
+/** Use this CLI's matching worker bundle so a PR can be tested alongside an older installation. */
+export function runHistoricalChatImportCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'import-chats', ...args], process.cwd());
+}
+
+/** Use this CLI's matching worker bundle for explicit local work-state recovery. */
+export function runWorkStateRecoverCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'work-state-recover', ...args], process.cwd());
 }
 
 function spawnBunWorkerCommand(command: string, extraArgs: string[] = []): void {
@@ -258,8 +279,10 @@ export function runHookCommand(extraArgs: string[] = []): void {
   }
 
   const bunPath = resolveBunOrExit();
-  const child = spawnHidden(bunPath, [workerScript, 'hook', ...extraArgs], {
+  const invocation = commandInvocation(bunPath, [workerScript, 'hook', ...extraArgs]);
+  const child = spawnHidden(invocation.command, invocation.args, {
     stdio: 'inherit',
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     cwd: process.cwd(),
     env: sanitizeEnv(process.env),
   });
@@ -285,7 +308,7 @@ export async function runSearchCommand(queryParts: string[]): Promise<void> {
 
   let response: Response;
   try {
-    response = await fetch(searchUrl);
+    response = await fetch(searchUrl, withWorkerAuth());
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     if (isConnectionRefusedError(error)) {
@@ -352,4 +375,12 @@ export function runTranscriptWatchCommand(): void {
 // with --source, which resolves against this directory.
 export function runMemoryIngestCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('memory', ['ingest', '--cwd', process.cwd(), ...extraArgs]);
+}
+
+export function runObserverGapsCommand(extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
+}
+
+export function runObserverSubcommand(subcommand: 'gaps' | 'recover', extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', [subcommand, ...extraArgs]);
 }

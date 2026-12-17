@@ -8,11 +8,14 @@ on:
       - 'install/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Copy install scripts to deploy directory
         run: |
@@ -20,7 +23,8 @@ jobs:
           cp openclaw/install.sh install/public/openclaw.sh
 
       - name: Deploy to Vercel
-        uses: amondnet/vercel-action@v25
+        # Third-party action that receives VERCEL_TOKEN: pinned to a commit so a moved tag can't change it (#6711).
+        uses: amondnet/vercel-action@16e87c0a08142b0d0d33b76aeaf20823c381b9b9 # v25 (v25.2.0)
         with:
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
           vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}

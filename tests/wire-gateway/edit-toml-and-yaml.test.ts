@@ -259,12 +259,24 @@ describe('YAML editor: byte-exact set → delete round trips', () => {
     expect(patchYaml('p:\n  a: |\n    hi\n\nb: 1\n', { delete: ['p.a'] })).toBe('p: {}\n\nb: 1\n');
   });
 
+  it('keeps a final document end (`...`) and inserts new entries before it', () => {
+    // Goose's config.yaml can end its document with `...`; an entry after it is not loaded.
+    const ended = '---\na: 1\n... # end of settings\n# trailing note\n';
+    const withKey = expectRoundTrip(ended, 'b', 2);
+    expect(withKey).toBe('---\na: 1\nb: 2\n... # end of settings\n# trailing note\n');
+    expect(expectRoundTrip('a: 1\n...\n', 'x.k', 'v', 'x')).toBe('a: 1\nx:\n  k: v\n...\n');
+    expect(expectRoundTrip('---\n...\n', 'a', 1)).toBe('---\na: 1\n...\n');
+    expect(patchYaml('a: 1\nb: 2\n...\n', { delete: ['b'] })).toBe('a: 1\n...\n');
+  });
+
   it('refuses anchors, aliases, several documents, flow-mapping parents and other unsafe edits, unchanged', () => {
     expectRefusedUnchanged(patchYamlDocument, 'model:\n  default: &chosen old\nother: *chosen\n', { set: [{ keyPath: 'model.default', value: 'n' }] }, 'anchor');
     expectRefusedUnchanged(patchYamlDocument, 'a: &x 1\nb: *x\n', { delete: ['b'] }, 'anchor');
     expectRefusedUnchanged(patchYamlDocument, 'base: &b {x: 1}\nc:\n  <<: *b\n', { set: [{ keyPath: 'd', value: 1 }] }, 'edit the file by hand');
     expectRefusedUnchanged(patchYamlDocument, 'a: 1\n---\nb: 2\n', { set: [{ keyPath: 'c', value: 1 }] }, 'second YAML document');
-    expectRefusedUnchanged(patchYamlDocument, 'a: 1\n...\n', { set: [{ keyPath: 'c', value: 1 }] }, 'ends a YAML document');
+    // A final `...` is kept (see the document-end test); anything after it would be another document.
+    expectRefusedUnchanged(patchYamlDocument, 'a: 1\n...\nb: 2\n', { set: [{ keyPath: 'c', value: 1 }] }, 'follows the end of the YAML document');
+    expectRefusedUnchanged(patchYamlDocument, 'a: 1\n... b\n', { set: [{ keyPath: 'c', value: 1 }] }, 'value on the document end marker');
     expectRefusedUnchanged(patchYamlDocument, '%YAML 1.2\n---\na: 1\n', { set: [{ keyPath: 'c', value: 1 }] }, 'directive');
     expectRefusedUnchanged(patchYamlDocument, 'a: {b: 1}\n', { set: [{ keyPath: 'a.c', value: 1 }] }, 'flow mapping');
     expectRefusedUnchanged(patchYamlDocument, 'a: {b: 1}\n', { delete: ['a.b'] }, 'flow mapping');

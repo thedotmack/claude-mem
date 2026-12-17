@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import * as fs from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { swapDatabaseFromSnapshot } from '../../src/services/backup/restore-swap.js';
 import { SNAPSHOT_FILE_PATTERN } from '../../src/services/backup/snapshot-files.js';
+import { RESTORE_FIXTURE_SCHEMA } from './fixtures/restore-schema.js';
 
 let tempRoot: string | undefined;
 
@@ -13,12 +15,10 @@ afterEach(() => {
   tempRoot = undefined;
 });
 
-const CREATE_TABLE = 'CREATE TABLE IF NOT EXISTS observations (id INTEGER PRIMARY KEY AUTOINCREMENT, note TEXT NOT NULL)';
-
 function makeDb(path: string, notes: string[]): void {
   const db = new Database(path);
   db.run('PRAGMA journal_mode = WAL');
-  db.run(CREATE_TABLE);
+  db.exec(RESTORE_FIXTURE_SCHEMA);
   const insert = db.prepare('INSERT INTO observations (note) VALUES (?)');
   for (const note of notes) insert.run(note);
   insert.finalize();
@@ -45,7 +45,7 @@ function makeCrashedLiveDb(dir: string): string {
   const writer = new Database(scratch);
   writer.run('PRAGMA journal_mode = WAL');
   writer.run('PRAGMA wal_autocheckpoint = 0');
-  writer.run(CREATE_TABLE);
+  writer.exec(RESTORE_FIXTURE_SCHEMA);
   writer.run("INSERT INTO observations (note) VALUES ('live-1'), ('live-2-wal-only')");
   const dbPath = join(dir, 'claude-mem.db');
   copyFileSync(scratch, dbPath);
@@ -104,6 +104,27 @@ describe('swapDatabaseFromSnapshot', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('keeps the live database when the checkpoint helper exits unexpectedly', async () => {
+    const { dir, dbPath, snapshotPath, backupsDir } = setup();
+    const spawn = Bun.spawn;
+    const spawnSpy = spyOn(Bun, 'spawn').mockImplementation((command: any, options: any) => {
+      const job = JSON.parse(options?.env?.CLAUDE_MEM_SQLITE_FILE_JOB ?? '{}');
+      if (job.kind === 'checkpoint') {
+        return spawn([process.execPath, '-e', 'process.exit(2)'], options);
+      }
+      return spawn(command, options);
+    });
+    try {
+      await expect(swapDatabaseFromSnapshot(dbPath, snapshotPath, { preRestoreDir: backupsDir }))
+        .rejects.toThrow('sqlite checkpoint job exited 2');
+    } finally {
+      spawnSpy.mockRestore();
+    }
+    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only']);
+    expect(leftovers(dir)).toEqual([]);
+    expect(readdirSync(backupsDir).filter(name => name.endsWith('-pre-restore.db'))).toEqual([]);
   });
 
   it('keeps the old database whole and readable when the final rename fails', async () => {
@@ -178,12 +199,40 @@ describe('swapDatabaseFromSnapshot', () => {
     expect(readFileSync(join(backupsDir, `${copy}-wal`), 'utf8')).toBe('frames that may still matter');
   });
 
+  it.skipIf(process.platform === 'win32')('blocks a new writer after publishing the pre-restore copy', async () => {
+    const { dbPath, snapshotPath, backupsDir } = setup();
+    let writeOutcome = '';
+    const { preRestoreCopy } = await swapDatabaseFromSnapshot(dbPath, snapshotPath, {
+      preRestoreDir: backupsDir,
+      renameSync(from, to) {
+        const writer = Bun.spawnSync([process.execPath, '-e', `
+          const { Database } = require('bun:sqlite');
+          const db = new Database(process.argv[1], { readwrite: true, create: false });
+          try {
+            db.exec("INSERT INTO observations (note) VALUES ('concurrent commit')");
+            console.log('committed');
+          } catch (error) {
+            console.log(error.code);
+          } finally { db.close(); }
+        `, dbPath], { env: { ...process.env, BUN_BE_BUN: '1' } });
+        expect(writer.exitCode).toBe(0);
+        writeOutcome = writer.stdout.toString().trim();
+        fs.renameSync(from, to);
+      },
+    });
+    expect(writeOutcome).toBe('SQLITE_BUSY');
+    expect(readNotes(preRestoreCopy!)).toEqual(['live-1', 'live-2-wal-only']);
+    expect(readNotes(dbPath)).toEqual(['snap-1']);
+  });
+
   it('puts the live sidecars back when the rename fails', async () => {
     const { dbPath, snapshotPath, backupsDir } = setup();
-    // An idle second connection keeps the -wal and -shm on disk on every
-    // platform without blocking the checkpoint.
-    const idle = new Database(dbPath);
-    idle.query('SELECT COUNT(*) FROM observations').get();
+    // Model a stale sidecar with no connection attached to it.
+    const exists = fs.existsSync;
+    const existsSpy = spyOn(fs, 'existsSync').mockImplementation(path => {
+      if (path === `${dbPath}-shm`) writeFileSync(path, 'stale sidecar');
+      return exists(path);
+    });
     let parkedAtRename: string[] = [];
     const failingRename = (): void => {
       parkedAtRename = readdirSync(join(dbPath, '..')).filter(name => name.includes('.live-'));
@@ -194,13 +243,27 @@ describe('swapDatabaseFromSnapshot', () => {
         .rejects.toThrow('injected rename failure');
 
       expect(parkedAtRename.length).toBeGreaterThan(0);
-      expect(existsSync(`${dbPath}-wal`)).toBe(true);
-      expect(existsSync(`${dbPath}-shm`)).toBe(true);
+      expect(readFileSync(`${dbPath}-shm`, 'utf8')).toBe('stale sidecar');
       expect(readdirSync(join(dbPath, '..')).filter(name => name.includes('.live-'))).toEqual([]);
+    } finally {
+      existsSpy.mockRestore();
+      rmSync(`${dbPath}-shm`, { force: true });
+    }
+    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only']);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses to swap while an idle WAL connection can still write', async () => {
+    const { dbPath, snapshotPath, backupsDir } = setup();
+    const idle = new Database(dbPath);
+    try {
+      idle.exec('SELECT count(*) FROM observations');
+      await expect(swapDatabaseFromSnapshot(dbPath, snapshotPath, { preRestoreDir: backupsDir }))
+        .rejects.toThrow(/in use/);
+      idle.exec("INSERT INTO observations (note) VALUES ('after refused restore')");
     } finally {
       idle.close();
     }
-    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only']);
+    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only', 'after refused restore']);
   });
 
   it('waits out a connection that lets go within the retry window', async () => {

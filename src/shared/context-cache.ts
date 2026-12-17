@@ -17,10 +17,11 @@ import { createHash, randomBytes } from 'crypto';
 import { existsSync, readdirSync, readFileSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { resolveDataDir } from './paths.js';
-import { writeJsonFileAtomic } from './atomic-json.js';
+import { readJsonFileWithBom, writeJsonFileAtomic } from './atomic-json.js';
 import { formatHeaderDateTime } from './timeline-formatting.js';
 import { describeDuration } from './observer-health.js';
 import { logger } from '../utils/logger.js';
+import { parseBranchHead, type BranchHead } from '../utils/git-head.js';
 import { workerData } from 'node:worker_threads';
 
 /**
@@ -43,26 +44,15 @@ if (inheritedNonce !== undefined && (typeof inheritedNonce !== 'string' || !PLAC
 }
 export const CONTEXT_PLACEHOLDER_NONCE = typeof inheritedNonce === 'string' ? inheritedNonce : randomBytes(6).toString('hex');
 
-function headerTimePlaceholderFor(nonce: string): string {
+/**
+ * Blocks cached before the header became the one Rules + Tools line carry this
+ * header-time placeholder. The worker re-renders every cached block when it
+ * starts, so only a block read before the upgraded worker boots still has it;
+ * it is filled so that read never shows a raw placeholder.
+ */
+function legacyHeaderTimePlaceholderFor(nonce: string): string {
   return `⟦CMEM_NOW_HEADER:${nonce}⟧`;
 }
-
-/** Where the header's "recent context, <date time tz>" goes. */
-export const CONTEXT_HEADER_TIME_PLACEHOLDER = headerTimePlaceholderFor(CONTEXT_PLACEHOLDER_NONCE);
-
-/**
- * The longest header time `formatHeaderDateTime` prints: `2026-10-03 12:45pm
- * GMT+10:30` is 27 characters; 40 leaves room for unusual zone names.
- */
-export const HEADER_TIME_MAX_FILLED_CHARS = 40;
-
-/**
- * Characters the header placeholder can grow by when filled. The budget fitter
- * measures the block WITH the placeholder, so this is taken off its limit and
- * the filled block still fits the 10,000-character delivery limit.
- */
-export const HEADER_TIME_EXPANSION_RESERVE_CHARS =
-  Math.max(0, HEADER_TIME_MAX_FILLED_CHARS - CONTEXT_HEADER_TIME_PLACEHOLDER.length);
 
 const RELATIVE_TIME_EPOCH_DIGITS = 13;
 
@@ -93,7 +83,7 @@ export function fillContextPlaceholders(
   const headerTime = formatHeaderDateTime(new Date(nowEpochMs));
   const relativeTimePattern = new RegExp(`⟦CMEM_AGO:${placeholderNonce}:(\\d{${RELATIVE_TIME_EPOCH_DIGITS}})⟧`, 'g');
   return body
-    .replaceAll(headerTimePlaceholderFor(placeholderNonce), () => headerTime)
+    .replaceAll(legacyHeaderTimePlaceholderFor(placeholderNonce), () => headerTime)
     .replace(relativeTimePattern, (_match, epochDigits: string) =>
       describeDuration(nowEpochMs - Number(epochDigits)));
 }
@@ -112,6 +102,18 @@ export interface ContextCacheKeys {
    * cwd would split one checkout's cache by every directory a session starts in.
    */
   cwd?: string;
+  /**
+   * The branch the block was read from (CLAUDE_MEM_BRANCH_SCOPED_MEMORY), so
+   * one branch is never served a block that shows another branch's unmerged
+   * work. Absent when the checkout has no branch or the setting is off.
+   */
+  branchHead?: BranchHead;
+  /**
+   * The project's own mode (`.claude-mem.json`), when it picked one. A block
+   * rendered in a project mode lists that mode's types, so it is its own
+   * variant; absent means the global mode, as every variant was before.
+   */
+  mode?: string;
 }
 
 export const ALL_PLATFORM_SOURCES_CACHE_KEY = 'all';
@@ -126,22 +128,100 @@ export function contextCacheKeys(
   platformSource: string | undefined,
   colors: boolean,
   cwd?: string,
+  branchHead?: BranchHead | null,
+  mode?: string,
 ): ContextCacheKeys {
   return {
     projects: projects.filter(project => project.trim().length > 0),
     platformSource: platformSource || ALL_PLATFORM_SOURCES_CACHE_KEY,
     colors,
     ...(colors && cwd ? { cwd } : {}),
+    ...(branchHead ? { branchHead: {
+      repoRoot: branchHead.repoRoot, branch: branchHead.branch, headSha: branchHead.headSha,
+      ...(branchHead.refsDigest ? { refsDigest: branchHead.refsDigest } : {}),
+    } } : {}),
+    ...(mode ? { mode } : {}),
   };
+}
+
+/** A persisted branch head is valid, or absent; anything else makes the entry unusable. */
+export function isValidCachedBranchHead(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object') return false;
+  const head = value as Record<string, unknown>;
+  if (head.refsDigest !== undefined && parseBranchHead(head.repoRoot, head.branch, head.headSha, head.refsDigest)?.refsDigest === undefined) return false;
+  return parseBranchHead(head.repoRoot, head.branch, head.headSha) !== null;
 }
 
 export function contextCacheDir(): string {
   return join(resolveDataDir(), 'state', 'context-cache');
 }
 
+function contextProjectCatalogPath(): string {
+  return join(contextCacheDir(), 'project-catalog.json');
+}
+
+/**
+ * The last project list the worker's catalog gave an all-project SessionStart
+ * (CLAUDE_MEM_CONTEXT_PROJECTS=all), sorted. The hook keeps it so a cache hit
+ * can name the all-project variant without asking the worker, and so a worker
+ * outage still finds that variant (#6403). The worker rewrites it when a write
+ * names a project it lacks (refreshContextProjectCatalog), so a stored list
+ * never hides a new project behind an older variant the worker keeps fresh.
+ * It holds project keys only, never paths. Null when there is none.
+ */
+export function readContextProjectCatalog(): string[] | null {
+  const filePath = contextProjectCatalogPath();
+  if (!existsSync(filePath)) return null;
+  try {
+    const projects = readJsonFileWithBom<unknown>(filePath);
+    if (Array.isArray(projects) && projects.every(project => typeof project === 'string')) return projects;
+    logger.warn('HOOK', 'Stored SessionStart project catalog malformed; asking the worker', { filePath });
+  } catch (error) {
+    logger.warn('HOOK', 'Stored SessionStart project catalog unreadable; asking the worker', { filePath },
+      error instanceof Error ? error : new Error(String(error)));
+  }
+  return null;
+}
+
+/** Store `projects`, sorted, as the catalog. Writes only when the list changed. */
+export function saveContextProjectCatalog(projects: string[]): void {
+  const sorted = [...projects].sort();
+  if (JSON.stringify(readContextProjectCatalog()) === JSON.stringify(sorted)) return;
+  try {
+    writeJsonFileAtomic(contextProjectCatalogPath(), sorted);
+  } catch (error) {
+    // Only the cache-first read is lost: the next SessionStart asks the worker.
+    logger.warn('HOOK', 'Could not save the SessionStart project catalog', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Worker side: a write touched these projects ('all' when it can change any).
+ * Once a SessionStart has stored a catalog, a write naming a project the list
+ * lacks, or touching all of them, stores the current list.
+ */
+export function refreshContextProjectCatalog(touchedProjects: string[] | 'all', listProjects: () => string[]): void {
+  const stored = readContextProjectCatalog();
+  if (!stored) return;
+  if (touchedProjects !== 'all' && touchedProjects.every(project => stored.includes(project))) return;
+  saveContextProjectCatalog(listProjects());
+}
+
 export function contextCacheVariantId(keys: ContextCacheKeys): string {
   return createHash('sha256')
-    .update(JSON.stringify([keys.projects.join(','), keys.platformSource, keys.colors, ...(keys.colors && keys.cwd ? [keys.cwd] : [])]))
+    .update(JSON.stringify([
+      keys.projects, keys.platformSource, keys.colors,
+      ...(keys.colors && keys.cwd ? [keys.cwd] : []),
+      // Appended only when present, so blocks cached without a branch keep their ids.
+      // The other branches' refs decide what's hidden too, so their fingerprint is part of the id.
+      ...(keys.branchHead ? [['branchHead', keys.branchHead.repoRoot, keys.branchHead.branch, keys.branchHead.headSha,
+        ...(keys.branchHead.refsDigest ? [keys.branchHead.refsDigest] : [])]] : []),
+      // Likewise only when a project picked its own mode.
+      ...(keys.mode ? [{ mode: keys.mode }] : []),
+    ]))
     .digest('hex');
 }
 

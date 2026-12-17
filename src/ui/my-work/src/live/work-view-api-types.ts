@@ -1,5 +1,10 @@
 // Types for GET /api/work-view on the local worker (claude-mem 15.0.1), written from a real response
 // (.scratch/work-view-sample.json). Only the keys the mapper reads are typed; the rest are left out on purpose.
+// A status the worker declares a type for is taken from that declaration, never retyped here.
+import type { FocusAreaStatus, SubFocusDecidedBy } from '../../../../services/work-view/my-focus.mjs'
+import type { SavedRule } from '../../../../services/work-view/my-rules.mjs'
+import type { RulesLearning } from '../data-rules.ts'
+import type { ProgressState } from '../../../../services/work-view/progress-states.mjs'
 
 /** One image ref, as src/shared/media-contract.ts MediaAttachmentRef defines it. Restated because My Work's tsconfig
  * (erasableSyntaxOnly) cannot load that file; src/services/work-view/overview.ts fails the root typecheck if they differ. */
@@ -20,6 +25,8 @@ export interface WorkViewItem {
   kind: 'work-state' | 'session-request'
   title: string
   status: string
+  /** The recorded status Jev's label stands for (work-state-labels.mjs), when it may replace `status`. Older workers leave it out. */
+  judgedStatus?: string | null
   nextStep: WorkViewTextField | null
   lastUpdateEpoch: number
   sourceRefs: WorkViewSourceRef[]
@@ -35,6 +42,11 @@ export interface WorkViewActivity {
   url: string
   /** The observation's image refs (agent-view.mjs). Absent on image-free rows. Older workers leave it out. */
   media?: WorkViewMediaManifest
+  /**
+   * The conversation it was recorded in, as the worker keys conversations (`["conversation", platform, session id]`,
+   * request-projection.mjs conversationKey); null when no captured call links it. Workers before the design pass leave it out.
+   */
+  conversationKey?: string | null
 }
 
 /** A request's images for its card (request-projection.mjs requestMediaSummary): the number of distinct images its
@@ -81,17 +93,23 @@ export interface WorkViewReview {
 
 /** A request-progress memory review of one overall request (request-groups.mjs `record-progress`). */
 export interface WorkViewProgress {
-  state: 'shipped' | 'in-progress' | 'stalled' | 'abandoned' | 'unknown'
+  state: ProgressState
   percent: number
   summary?: string
   narrative?: string
   milestones?: { at: string | null; text: string }[]
   /** ISO time the review was recorded. */
   checkedAt?: string
+  /** ISO time the reviewer's `show` ran: everything recorded before it was in front of the reviewer. Earlier than checkedAt.
+   * Older shared records may omit it. */
+  reviewedThrough?: string
   /** ISO time the work shipped; set only when state is shipped. */
   shippedAt?: string | null
   /** Recorded history, oldest first; valid older or minimal shared records may omit it. */
   readings?: { at: string; percent: number }[]
+  /** Present only while the next action is the owner's: what they have to do, and when the wait began (ISO, or null).
+   * Never on a shipped or abandoned review. Older workers leave it out. */
+  ownerMove?: { what: string; since: string | null }
 }
 
 /** One thing a request produced (work-product.mjs). Git kinds carry the sha or branch; `url` is absent when there is
@@ -159,6 +177,8 @@ export interface WorkViewHumanRequest {
   anchorConversationKey?: string | null
   /** A focus area id, 'other', or absent while it is not sorted yet. Older workers leave it out. */
   focusAreaId?: string
+  /** Its sub focus in that area (one of the area's subFocuses); absent while it has none. Older workers leave it out. */
+  subFocusId?: string
   /** The judge thinks this conversation is part of another request; absent when there is nothing to ask. Older workers leave it out. */
   suggestion?: WorkViewRequestSuggestion
 }
@@ -174,6 +194,12 @@ export interface WorkViewAgent {
   sessionTitle: string | null
   project: string | null
   contentSessionId: string | null
+  /**
+   * A subagent's launch: its parent's Agent call (agent-view.mjs readAgentLaunches). Only `description`, the call's
+   * short task title, is read; `prompt` is the whole task text and stays off the screens. Null when none is recorded;
+   * older workers leave it out.
+   */
+  launch?: { description?: string | null } | null
 }
 
 export interface WorkViewSource {
@@ -238,17 +264,29 @@ export interface WorkViewRule {
   when: string
   then: string
   setBy: 'owner' | 'approved' | 'learned'
-  status: 'on' | 'off' | 'suggested' | 'replaced' | 'dismissed'
+  status: SavedRule['status']
   kind: string
   source: string
   timesSeen: number
   /** ISO time of the latest quote or save; null when not recorded. */
   latestAt: string | null
   /** `at` is ISO or null. */
-  quotes: { at: string | null; quote: string; kind: string }[]
+  quotes: SavedRule['quotes']
+  /** Absent on older workers. Local evidence can still include omitted saved quotes. */
+  quotesOmitted?: SavedRule['quotesOmitted']
   replacedBy: string | null
   replacedAt: string | null
   savedAt: string | null
+  mergeVersion?: string
+  similarTo?: SavedRule['similarTo']
+}
+
+/** One live sub focus of an area: a named group of related requests inside it (my-focus.mjs). */
+export interface WorkViewSubFocus {
+  subFocusId: string
+  name: string
+  /** 'system': a refresh grouped it; 'owner': the owner renamed or merged it, and a refresh no longer changes it. */
+  decidedBy: SubFocusDecidedBy
 }
 
 /** One focus area from the my-focus list. Merged and dismissed areas are included; the viewer decides what to show. */
@@ -259,7 +297,7 @@ export interface WorkViewFocusArea {
   goal: string | null
   /** What belongs in the area, beyond its goal. Older workers leave it out. */
   about?: string | null
-  status: 'suggested' | 'kept' | 'dismissed' | 'done'
+  status: FocusAreaStatus
   priorityRank: number | null
   /** The owner's order; when set it wins over priorityRank. */
   ownerRank: number | null
@@ -270,12 +308,21 @@ export interface WorkViewFocusArea {
   /** 'owner-restore': the owner handed it back to suggestions, so refreshes may update it again. */
   decidedBy: 'owner' | 'system' | 'owner-restore'
   savedAt: string | null
+  /** When the row that marked it done was written (ISO); null unless done (my-focus.mjs). Older workers leave it out. */
+  doneAt?: string | null
+  /** Its live sub focuses, in the order they were first written. One that holds no request now is listed too; a screen
+   * shows only those a request's subFocusId names. Older workers leave it out. */
+  subFocuses?: WorkViewSubFocus[]
 }
 
 export interface WorkViewRuleScope { id: string; tier: 'everywhere' | 'project' | 'situation'; name: string }
 
 /** What the last request-progress story found; null when it has not run. */
-export interface WorkViewRulesLearning { preferencesFound: number; newSuggestions: number; reviewsRead: number; writtenAt: string | null }
+export interface WorkViewRulesLearning {
+  preferencesFound: number; newSuggestions: number; reviewsRead: number; writtenAt: string | null
+  /** Suggestions held back because they read like a rejected rule. Older workers leave it out. */
+  closeToRejected?: RulesLearning['closeToRejected']
+}
 
 /** ~/.claude-mem/MY-RULES.md, and whether ~/.claude/CLAUDE.md imports it. */
 export interface WorkViewRulesFile { path: string; instructionsPath?: string; approvedCount: number; loadedInClaudeCode: boolean }
@@ -320,9 +367,16 @@ export interface WorkViewSharedState {
   error?: string
 }
 
+/**
+ * A refresh run's state, as the worker reports it in refresh.json and in the setup extraction view.
+ * `waiting-for-agent`: no logged-in agent could run it yet, and the next check tries again. Every screen that shows
+ * a run uses this one list.
+ */
+export type WorkViewRefreshState = 'idle' | 'running' | 'ok' | 'failed' | 'waiting-for-agent'
+
 /** refresh.json, written by the worker's automatic refresh (auto-refresh-worker.mjs). */
 export interface WorkViewRefresh {
-  state: 'idle' | 'running' | 'ok' | 'failed' | 'waiting-for-agent'
+  state: WorkViewRefreshState
   startedAt?: string
   finishedAt?: string
   error?: string | null

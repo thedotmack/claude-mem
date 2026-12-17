@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ObservationCard } from '../../src/ui/viewer/components/ObservationCard';
+import { RecordRow } from '../../src/ui/viewer/components/RecordRow';
 import { MediaLightboxDialog, ObservationMediaStripView } from '../../src/ui/viewer/components/ObservationMedia';
 import { formatDate } from '../../src/ui/viewer/utils/formatters';
 import {
   MAX_CARD_THUMBNAILS,
   canRetryMediaState,
+  formatMediaBytes,
   galleryKeyAction,
   mediaDisplayStateFrom,
   nextFocusIndex,
@@ -39,17 +40,17 @@ const readyMetadata = (id: string): MediaMetadataResponse => ({
 });
 const render = (element: React.ReactElement) => renderToStaticMarkup(element);
 const noop = () => {};
+// An observation's opened row: its images show in place under its facts and narrative.
+const opened = (observation: Observation) => <RecordRow item={{ ...observation, itemType: 'observation' }} open onToggle={noop} />;
 // Never in any generic rendering: locators, raw URLs, provenance internals.
 const FORBIDDEN = ['/Users/', 'file://', 'data:image', 'source_pointer', 'sourceLocatorPath', 'http://', 'https://'];
 
 describe('image-free observations', () => {
-  it('render exactly the pre-media markup', () => {
-    // Captured from main's ObservationCard (no media code path), rebased onto main.
-    const before = '<div class="card"><div class="card-header"><div class="card-header-left"><span class="card-type type-discovery">discovery</span><span class="card-source source-claude">claude</span><span class="card-project">demo</span></div><div class="view-mode-toggles"><button class="view-mode-toggle " aria-pressed="false"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg><span>facts</span></button><button class="view-mode-toggle " aria-pressed="false"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg><span>narrative</span></button><button class="card-delete-btn" title="Delete observation" aria-label="Delete observation"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg></button></div></div><h3 class="card-title">Found the bug</h3><div class="view-mode-content"><div class="card-subtitle">In the parser</div></div><div class="card-meta"><span class="meta-date">#42 • DATE</span></div></div>'
-      .replace('DATE', formatDate(baseObservation.created_at_epoch));
-    expect(render(<ObservationCard observation={baseObservation} onDeleted={noop} />)).toBe(before);
+  it('renders no media strip without attachments', () => {
+    const html = render(opened(baseObservation));
+    expect(html).not.toContain('media-strip');
     // An empty ref set renders the same way.
-    expect(render(<ObservationCard observation={{ ...baseObservation, media: { version: 1, attachments: [] } }} onDeleted={noop} />)).toBe(before);
+    expect(render(opened({ ...baseObservation, media: { version: 1, attachments: [] } }))).toBe(html);
   });
 });
 
@@ -66,12 +67,15 @@ describe('thumbnail strip', () => {
     expect(html).toContain('Downloading…');
     expect(html).not.toContain('Failed');
     expect(html).toContain('Loading…');
-    expect(html.match(/not inspected/g)).toHaveLength(3);
+    // One line under the strip replaces the tag on each picture: the kind and how many were only stored.
+    expect(html).not.toContain('not inspected');
+    expect(html).toContain(' · screenshots');
+    expect(html).toContain(' · 5 stored only');
     for (const forbidden of FORBIDDEN) expect(html).not.toContain(forbidden);
   });
 
-  it('a card with refs renders the strip in loading state before metadata resolves', () => {
-    const html = render(<ObservationCard observation={{ ...baseObservation, media: mediaWith(1) }} onDeleted={noop} />);
+  it('an opened row with refs renders the strip in loading state before metadata resolves', () => {
+    const html = render(opened({ ...baseObservation, media: mediaWith(1) }));
     expect(html).toContain('class="media-strip"');
     expect(html).toContain('Loading…');
     expect(html).not.toContain('<img');
@@ -231,5 +235,26 @@ describe('lightbox dialog', () => {
     expect(error).toContain('>Retry<');
     expect(error).not.toContain('<img');
     expect(error).not.toContain('Show source details');
+  });
+});
+
+describe('formatMediaBytes', () => {
+  it('never reads 1024.0 KiB: a size that rounds up to a mebibyte is shown as one', () => {
+    // The unit was chosen before the figure was rounded, so the last half KiB under a mebibyte read
+    // "1024.0 KiB" while the next byte read "1.00 MiB". The size is on the lightbox and on every tile.
+    expect(formatMediaBytes(1024 * 1024 - 1)).toBe('1.00 MiB');
+    // One tenth of a KiB below the boundary is where one decimal place rounds up to 1024.0.
+    expect(formatMediaBytes(1024 * 1024 - 51)).toBe('1.00 MiB');
+    expect(formatMediaBytes(1024 * 1024)).toBe('1.00 MiB');
+    // Any further down, the figure still rounds below the next unit and keeps KiB.
+    expect(formatMediaBytes(1024 * 1024 - 52)).toBe('1023.9 KiB');
+  });
+
+  it('leaves every reading that was already right alone', () => {
+    expect(formatMediaBytes(0)).toBe('0 B');
+    expect(formatMediaBytes(1023)).toBe('1023 B');
+    expect(formatMediaBytes(1536)).toBe('1.5 KiB');
+    expect(formatMediaBytes(200 * 1024)).toBe('200.0 KiB');
+    expect(formatMediaBytes(2.5 * 1024 * 1024)).toBe('2.50 MiB');
   });
 });

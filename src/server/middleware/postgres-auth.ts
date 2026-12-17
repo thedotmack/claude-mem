@@ -19,6 +19,7 @@ import {
   isLocalhost,
   parseBearerToken,
 } from './request-auth-helpers.js';
+import { hasRequiredScopes } from '../auth/required-scopes.js';
 import { logger } from '../../utils/logger.js';
 
 // Postgres-backed auth middleware for the server-beta runtime.
@@ -241,7 +242,12 @@ async function resolveApiKeyRow(
   const inFlight = poolScopedMap(inFlightVerificationsByPool, pool);
   const pending = inFlight.get(rawKeyDigest);
   if (pending) {
-    return pending;
+    const proof = await pending;
+    if (!proof) return null;
+    // Share the expensive derivation, not the first request's authorization
+    // snapshot: this request may have arrived after a revocation or scope edit.
+    const row = await repo.getApiKeyById(proof.id);
+    return row?.keyHash === proof.keyHash ? row : null;
   }
   const verification = deriveAndMatchApiKeyRow(repo, rawKey).then(row => {
     if (row && isSaltedHash(row.keyHash)) {
@@ -312,11 +318,4 @@ function normalizeScopes(value: unknown): string[] {
     return [];
   }
   return value.filter((item): item is string => typeof item === 'string');
-}
-
-function hasRequiredScopes(grantedScopes: string[], requiredScopes: string[]): boolean {
-  if (requiredScopes.length === 0 || grantedScopes.includes('*')) {
-    return true;
-  }
-  return requiredScopes.every(scope => grantedScopes.includes(scope));
 }

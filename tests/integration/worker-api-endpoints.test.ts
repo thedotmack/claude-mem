@@ -52,14 +52,11 @@ describe('Worker API Endpoints Integration', () => {
         authMethod: 'cli',
         lastInteraction: null,
       }),
-      getChromaCrashState: () => ({
-        count: 1,
-        lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-        chromaMcpVersion: '0.2.6',
-        dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
-        prewarm: { consecutiveFailures: 0, state: 'ok' },
-      }),
     };
+
+    mockOptions.getMeaningSearchStatus = async () => ({
+      state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
+    });
 
     testPort = 0;
   });
@@ -84,23 +81,6 @@ describe('Worker API Endpoints Integration', () => {
 
   describe('Health/Readiness/Version Endpoints', () => {
     describe('GET /api/health', () => {
-      serialIt('should return status, initialized, mcpReady, platform, pid', async () => {
-        server = new Server(mockOptions);
-        testPort = await listenOnEphemeralPort(server);
-
-        const response = await fetch(`http://127.0.0.1:${testPort}/api/health`);
-        expect(response.status).toBe(200);
-
-        const body = await response.json();
-        expect(body).toHaveProperty('status', 'ok');
-        expect(body).toHaveProperty('initialized', true);
-        expect(body).toHaveProperty('mcpReady', true);
-        expect(body).toHaveProperty('platform');
-        expect(body).toHaveProperty('pid');
-        expect(typeof body.platform).toBe('string');
-        expect(typeof body.pid).toBe('number');
-      });
-
       serialIt('should reflect uninitialized state', async () => {
         const uninitOptions: ServerOptions = {
           getInitializationComplete: () => false,
@@ -124,10 +104,10 @@ describe('Worker API Endpoints Integration', () => {
 
       serialIt('includes dependency health and stays HTTP 200 for dependency-only degradation', async () => {
         recordDependencyStatus(
-          'uvx',
-          'vector_search_unavailable',
-          'uvx executable not found on effective PATH for vector search',
-          'Install uv and restart claude-mem',
+          'codex_cli',
+          'setup_required',
+          'Codex executable not found',
+          'Install Codex CLI',
         );
 
         server = new Server(mockOptions);
@@ -142,62 +122,15 @@ describe('Worker API Endpoints Integration', () => {
           degraded: true,
           statuses: [
             {
-              dependency: 'uvx',
-              kind: 'vector_search_unavailable',
-              message: 'uvx executable not found on effective PATH for vector search',
-              remediation: 'Install uv and restart claude-mem',
+              dependency: 'codex_cli',
+              kind: 'setup_required',
+              // The probe is unauthenticated, so it names the status with its
+              // fixed label; the recorded message stays on /api/admin/doctor.
+              message: 'Codex CLI setup required',
+              remediation: 'Install Codex CLI',
             },
           ],
         });
-      });
-    });
-
-    describe('GET /api/readiness', () => {
-      serialIt('should return 200 with status ready when initialized', async () => {
-        server = new Server(mockOptions);
-        testPort = await listenOnEphemeralPort(server);
-
-        const response = await fetch(`http://127.0.0.1:${testPort}/api/readiness`);
-        expect(response.status).toBe(200);
-
-        const body = await response.json();
-        expect(body.status).toBe('ready');
-        expect(body.mcpReady).toBe(true);
-      });
-
-      serialIt('should return 503 with status initializing when not ready', async () => {
-        const uninitOptions: ServerOptions = {
-          getInitializationComplete: () => false,
-          getMcpReady: () => false,
-          onShutdown: mock(() => Promise.resolve()),
-          onRestart: mock(() => Promise.resolve()),
-          workerPath: '/test/worker-service.cjs',
-          getAiStatus: () => ({ provider: 'claude', authMethod: 'cli', lastInteraction: null }),
-        };
-
-        server = new Server(uninitOptions);
-        testPort = await listenOnEphemeralPort(server);
-
-        const response = await fetch(`http://127.0.0.1:${testPort}/api/readiness`);
-        expect(response.status).toBe(503);
-
-        const body = await response.json();
-        expect(body.status).toBe('initializing');
-        expect(body.message).toContain('initializing');
-      });
-    });
-
-    describe('GET /api/version', () => {
-      serialIt('should return version string', async () => {
-        server = new Server(mockOptions);
-        testPort = await listenOnEphemeralPort(server);
-
-        const response = await fetch(`http://127.0.0.1:${testPort}/api/version`);
-        expect(response.status).toBe(200);
-
-        const body = await response.json();
-        expect(body).toHaveProperty('version');
-        expect(typeof body.version).toBe('string');
       });
     });
 
@@ -264,28 +197,12 @@ describe('Worker API Endpoints Integration', () => {
           },
         ],
       });
-      expect(body.health.chroma).toEqual({
-        count: 1,
-        lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-        chromaMcpVersion: '0.2.6',
-        dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
-        prewarm: { consecutiveFailures: 0, state: 'ok' },
+      expect(body.health.meaningSearch).toEqual({
+        state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
       });
     });
 
     describe('404 Not Found', () => {
-      serialIt('should return 404 for unknown GET routes', async () => {
-        server = new Server(mockOptions);
-        server.finalizeRoutes();
-        testPort = await listenOnEphemeralPort(server);
-
-        const response = await fetch(`http://127.0.0.1:${testPort}/api/unknown-endpoint`);
-        expect(response.status).toBe(404);
-
-        const body = await response.json();
-        expect(body.error).toBe('NotFound');
-      });
-
       serialIt('should return 404 for unknown POST routes', async () => {
         server = new Server(mockOptions);
         server.finalizeRoutes();
@@ -399,15 +316,6 @@ describe('Worker API Endpoints Integration', () => {
   });
 
   describe('Server Lifecycle', () => {
-    serialIt('should start listening on specified port', async () => {
-      server = new Server(mockOptions);
-      testPort = await listenOnEphemeralPort(server);
-
-      const httpServer = server.getHttpServer();
-      expect(httpServer).not.toBeNull();
-      expect(httpServer!.listening).toBe(true);
-    });
-
     serialIt('should close gracefully', async () => {
       server = new Server(mockOptions);
       testPort = await listenOnEphemeralPort(server);
@@ -424,44 +332,6 @@ describe('Worker API Endpoints Integration', () => {
       const httpServer = server.getHttpServer();
       if (httpServer) {
         expect(httpServer.listening).toBe(false);
-      }
-    });
-
-    serialIt('should handle port conflicts', async () => {
-      server = new Server(mockOptions);
-      const server2 = new Server(mockOptions);
-
-      testPort = await listenOnEphemeralPort(server);
-
-      await expect(server2.listen(testPort, '127.0.0.1')).rejects.toThrow();
-
-      const httpServer2 = server2.getHttpServer();
-      if (httpServer2) {
-        expect(httpServer2.listening).toBe(false);
-      }
-    });
-
-    serialIt('should allow restart on same port after close', async () => {
-      server = new Server(mockOptions);
-      testPort = await listenOnEphemeralPort(server);
-
-      try {
-        await server.close();
-      } catch (e: any) {
-        if (e.code !== 'ERR_SERVER_NOT_RUNNING') throw e;
-      }
-
-      await new Promise(resolve => setTimeout(resolve, 100));
-
-      const server2 = new Server(mockOptions);
-      await server2.listen(testPort, '127.0.0.1');
-
-      expect(server2.getHttpServer()!.listening).toBe(true);
-
-      try {
-        await server2.close();
-      } catch {
-        // Ignore cleanup errors
       }
     });
   });

@@ -1,116 +1,225 @@
-import React, { useState, useCallback, useEffect, useId } from 'react';
+import React, { useState, useId, useEffect, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
-import { useDialogFocus } from '../hooks/useDialogFocus';
+import { isSettingKey, isValidNumericSetting, PROVIDER_LABELS, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
+import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
+import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
-import { TerminalPreview } from './TerminalPreview';
-import { useContextPreview } from '../hooks/useContextPreview';
+import { InlineConfirm } from './InlineConfirm';
+import { AppearanceSettings } from './AppearanceSettings';
+import { SettingsField, SettingsMessage, formatSettingIssue } from './SettingsField';
+import { SettingsSearchStatus } from './SettingsSearchStatus';
+import type { ResolvedTheme } from '../../theme-choice';
+import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
+import { ObserverUsagePanel } from './ObserverUsagePanel';
+import { useObserverUsage } from '../hooks/useObserverUsage';
 import { useBackupStatus } from '../hooks/useBackupStatus';
-import { DEFAULT_SETTINGS } from '../constants/settings';
-import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
-import { claudeProviderOptionLabel } from '../utils/claude-auth-method';
-import { OPENAI_COMPAT_PRESET_OPTIONS, openAICompatPresetOption } from '../constants/openai-compat-presets';
+import { formatCount, formatShortTime } from '../utils/formatters';
+import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, savedCount, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
+import { contextPreviewHash, settingsHash, timelineHash, type ViewRoute } from '../utils/memory-route';
+import { isPlainClick } from '../utils/links';
+import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
 
-interface ContextSettingsModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+interface SettingsPageProps {
+  /** The address: the category shown (#/settings/<category>) and, from `?setting=<key>`, a field to focus. */
+  route: Extract<ViewRoute, { view: 'settings' }>;
+  /** The saved settings. The fields edit the draft (`draft.values`), held in App by useSettingsDraft. */
   settings: Settings;
-  /** False until GET /api/settings succeeds; `settings` holds defaults until then. */
+  metadata: SettingsMetadata | null;
+  metadataLoadError: string | null;
+  isMetadataRefreshing: boolean;
   isLoaded: boolean;
-  /** Why the initial GET failed, or null. */
+  /** Why the initial GET failed, as the network or the worker said it ("HTTP 500"), or null. */
   loadError: string | null;
   onRetryLoad: () => void;
   onSave: (settings: Settings) => void;
   isSaving: boolean;
-  saveStatus: string;
+  /** How the last save ended (useSettings is its one writer). */
+  saveStatus: SaveStatus;
+  draft: SettingsDraft;
+  /** Saves a theme choice (App's useTheme): choosing a reading palette also chooses the theme it belongs to. */
+  onThemeChange: (theme: ResolvedTheme) => void;
 }
 
+type Translate = (english: string) => string;
+
+export const SECTION_WORDS: Record<SettingsSection, { title: string; help: string; navTitle?: string }> = {
+  start: { title: 'Start', help: 'Review the settings the worker saved.' },
+  'next-session': { title: 'What the next session receives', navTitle: 'Next session', help: 'Choose the memories and details to pass to the next session.' },
+  'record-and-summarize': { title: 'Record and summarize', help: 'Choose the AI that writes observations and summaries.' },
+  search: { title: 'Search', help: 'Set how meaning search filters matches.' },
+  privacy: { title: 'Privacy', help: 'Choose what to keep and what to redact.' },
+  backups: { title: 'Backups', help: 'Automatic snapshots of your memory database' },
+  appearance: { title: 'Appearance and language', help: 'These preferences apply in this browser.' },
+  advanced: { title: 'Advanced', help: 'Set worker logging and My Work summaries.' },
+};
+
+export const PRESET_WORDS: Record<PresetId, { title: string; help: string }> = {
+  standard: { title: 'Standard', help: 'Use the worker defaults for the next session limits and the HTTP reply cap.' },
+  'lower-cost': { title: 'Lower cost', help: 'Pass fewer memories to the next session and cap HTTP replies at fewer tokens.' },
+  thorough: { title: 'Thorough', help: 'Pass more memories to the next session and allow longer HTTP replies.' },
+};
+
+export interface SettingsSubgroup {
+  title: string;
+  keys: readonly SettingKey[];
+}
+
+export const SECTION_SUBGROUPS: Partial<Record<SettingsSection, readonly SettingsSubgroup[]>> = {
+  'next-session': [
+    {
+      title: 'Context size and sources',
+      keys: [
+        'CLAUDE_MEM_CONTEXT_OBSERVATIONS',
+        'CLAUDE_MEM_CONTEXT_SESSION_COUNT',
+        'CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES',
+        'CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY',
+        'CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE',
+      ],
+    },
+    {
+      title: 'Detail and token display',
+      keys: [
+        'CLAUDE_MEM_CONTEXT_FULL_COUNT',
+        'CLAUDE_MEM_CONTEXT_FULL_FIELD',
+        'CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS',
+        'CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS',
+      ],
+    },
+    {
+      title: 'Agent behavior and startup',
+      keys: [
+        'CLAUDE_MEM_FILE_READ_GATE_ENABLED',
+        'CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY',
+        'CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED',
+        'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT',
+        'CLAUDE_MEM_WELCOME_HINT_ENABLED',
+      ],
+    },
+  ],
+  'record-and-summarize': [
+    {
+      title: 'Capture and AI provider',
+      keys: [
+        'CLAUDE_MEM_OBSERVER_ENABLED',
+        'CLAUDE_MEM_PROVIDER',
+        'CLAUDE_MEM_MODEL',
+        'CLAUDE_MEM_CLAUDE_AUTH_METHOD',
+        'CLAUDE_MEM_CODEX_MODEL',
+        'CLAUDE_MEM_CODEX_REASONING_EFFORT',
+        'CLAUDE_MEM_GEMINI_API_KEY',
+        'CLAUDE_MEM_GEMINI_MODEL',
+        'CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED',
+        'CLAUDE_MEM_OPENROUTER_API_KEY',
+        'CLAUDE_MEM_OPENROUTER_MODEL',
+        'CLAUDE_MEM_OPENROUTER_BASE_URL',
+        'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT',
+        'CLAUDE_MEM_OPENROUTER_SITE_URL',
+        'CLAUDE_MEM_OPENROUTER_APP_NAME',
+        'CLAUDE_MEM_OPENAI_COMPAT_PRESET',
+        'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
+        'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
+        'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
+        'CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL',
+        'CLAUDE_MEM_OPENAI_COMPAT_REASONING',
+        'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT',
+      ],
+    },
+    {
+      title: 'Quota fallback',
+      keys: [
+        'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER',
+        'CLAUDE_MEM_QUOTA_FALLBACK_MODEL',
+        'CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD',
+      ],
+    },
+    {
+      title: 'Budget and capture filters',
+      keys: [
+        'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW',
+        'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
+        'CLAUDE_MEM_FIELD_CONDENSE_ENABLED',
+        'CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED',
+        'CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED',
+        'CLAUDE_MEM_SKIP_TOOLS',
+        'CLAUDE_MEM_PROVIDER_BY_SOURCE',
+      ],
+    },
+  ],
+  advanced: [
+    {
+      title: 'My Work AI models',
+      keys: [
+        'CLAUDE_MEM_WORK_VIEW_AGENT',
+        'CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER',
+        'CLAUDE_MEM_WORK_VIEW_COPY_MODEL',
+        'CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER',
+        'CLAUDE_MEM_DREX_API_KEY',
+        'CLAUDE_MEM_DREX_MODEL',
+        'CLAUDE_MEM_DREX_BASE_URL',
+      ],
+    },
+    {
+      title: 'Worker and paths',
+      keys: [
+        'CLAUDE_MEM_LOG_LEVEL',
+        'CLAUDE_MEM_WORKER_PORT',
+        'CLAUDE_MEM_DATA_DIR',
+        'CLAUDE_CODE_PATH',
+        'CLAUDE_MEM_CODEX_PATH',
+      ],
+    },
+  ],
+};
+
+/** The categories that show observer usage, below their fields: a compact readout on Start, the full one on Record and summarize. */
+function showsObserverUsage(section: SettingsSection): boolean {
+  return section === 'start' || section === 'record-and-summarize';
+}
+
+interface FooterDetail { changed: number; savedAt: number | null }
+
+/**
+ * What the footer says in each state (settingsFooterState in utils/settings-form.ts is the one writer). A failed load
+ * says so in plain words; its raw cause is folded under Details (G17).
+ */
+const FOOTER_WORDS: Record<SettingsFooterState, (t: Translate, detail: FooterDetail) => string> = {
+  loading: t => t('Loading settings…'),
+  'load-failed': t => t('Could not load settings.'),
+  clean: t => t('No changes to save.'),
+  dirty: (t, detail) => interpolate(detail.changed === 1 ? t('{count} unsaved change') : t('{count} unsaved changes'), { count: formatCount(detail.changed) }),
+  saving: t => t('Saving...'),
+  saved: (t, detail) => interpolate(t('Saved at {time}'), { time: detail.savedAt === null ? '' : formatShortTime(detail.savedAt) }),
+};
+
+/**
+ * The line a save's outcome adds to the footer. A save that went through says so in the footer's own "saved" state
+ * ("Saved at …"); a refused one says it here, its reason folded under Details.
+ */
+const SAVE_OUTCOME_WORDS: Record<SaveOutcome, ((t: Translate) => string) | null> = {
+  none: null,
+  saved: null,
+  failed: t => t('Could not save settings.'),
+};
+
+function Subsection({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="display-subsection">
+      <span className="subsection-label">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+/** A save message's look: '✗' marks a failure, '✓' a success. The Wire page's consent card reads its own messages by it. */
 export function saveStatusClass(saveStatus: string): string {
   return saveStatus.includes('✗') ? 'error' : saveStatus.includes('✓') ? 'success' : '';
 }
 
-function CollapsibleSection({
-  title,
-  description,
-  children,
-  defaultOpen = true
-}: {
-  title: string;
-  description?: string;
-  children: React.ReactNode;
-  defaultOpen?: boolean;
-}) {
-  const { t } = useI18n();
-  const [isOpen, setIsOpen] = useState(defaultOpen);
-  const contentId = useId();
-
-  return (
-    <div className={`settings-section-collapsible ${isOpen ? 'open' : ''}`}>
-      <button
-        className="section-header-btn"
-        onClick={() => setIsOpen(!isOpen)}
-        type="button"
-        aria-expanded={isOpen}
-        aria-controls={contentId}
-      >
-        <div className="section-header-content">
-          <span className="section-title">{t(title)}</span>
-          {description && <span className="section-description">{t(description)}</span>}
-        </div>
-        <svg
-          className={`chevron-icon ${isOpen ? 'rotated' : ''}`}
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-        >
-          <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </button>
-      {isOpen && <div className="section-content" id={contentId}>{children}</div>}
-    </div>
-  );
-}
-
-function FormField({
-  label,
-  tooltip,
-  children
-}: {
-  label: string;
-  tooltip?: string;
-  children: React.ReactNode;
-}) {
-  const { t } = useI18n();
-  const fieldId = useId();
-  const control = React.Children.map(children, child => {
-    if (!React.isValidElement<{ id?: string; 'aria-describedby'?: string }>(child)
-      || typeof child.type !== 'string' || !['input', 'select', 'textarea'].includes(child.type)) return child;
-    return React.cloneElement(child, { id: fieldId, 'aria-describedby': tooltip ? `${fieldId}-hint` : undefined });
-  });
-  return (
-    <div className="form-field">
-      <label className="form-field-label" htmlFor={fieldId}>
-        {t(label)}
-        {tooltip && (
-          <span className="tooltip-trigger" title={t(tooltip)}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <circle cx="12" cy="12" r="10" />
-              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
-              <line x1="12" y1="17" x2="12.01" y2="17" />
-            </svg>
-          </span>
-        )}
-      </label>
-      {control}
-      {tooltip && <span className="visually-hidden" id={`${fieldId}-hint`}>{t(tooltip)}</span>}
-    </div>
-  );
-}
-
-/** The settings switch row; the Wire page's consent card uses it too. */
+/**
+ * A labelled on/off switch for a page outside the settings form (the Wire page's consent card). Settings fields draw
+ * their own switch (SettingsField); this one uses the same track, knob and On/Off word.
+ */
 export function ToggleSwitch({
   id,
   label,
@@ -138,28 +247,28 @@ export function ToggleSwitch({
         id={id}
         role="switch"
         aria-checked={checked}
-        className={`toggle-switch ${checked ? 'on' : ''} ${disabled ? 'disabled' : ''}`}
+        className={`toggle-switch${checked ? ' on' : ''}`}
         onClick={() => !disabled && onChange(!checked)}
         disabled={disabled}
       >
-        <span className="toggle-knob" />
+        <span className="toggle-track" aria-hidden="true"><span className="toggle-knob" /></span>
+        <span className="toggle-word" aria-hidden="true">{t(checked ? 'On' : 'Off')}</span>
       </button>
     </div>
   );
 }
 
-function formatEpochMs(epochMs: number | null | undefined, t: (text: string) => string): string {
+function formatEpochMs(epochMs: number | null | undefined, t: Translate): string {
   if (typeof epochMs !== 'number' || !Number.isFinite(epochMs)) return t('never');
   return new Date(epochMs).toLocaleString(getLocale());
 }
 
 /** One label/value line in the backup status readout (toggle-row styling). */
 function BackupStatusRow({ label, value }: { label: string; value: React.ReactNode }) {
-  const { t } = useI18n();
   return (
     <div className="toggle-row">
       <div className="toggle-info">
-        <span className="toggle-label">{t(label)}</span>
+        <span className="toggle-label">{label}</span>
       </div>
       <span className="toggle-description">{value}</span>
     </div>
@@ -167,9 +276,8 @@ function BackupStatusRow({ label, value }: { label: string; value: React.ReactNo
 }
 
 /**
- * Live backup status readout (GET /api/backup/status). Rendered inside the
- * Backups CollapsibleSection's content, so it mounts — and fetches — only
- * while the section is open.
+ * Live backup status readout (GET /api/backup/status). Mounted only while the Backups section is the one on
+ * screen, so it fetches only when someone looks at it.
  */
 function BackupStatusPanel() {
   const { t } = useI18n();
@@ -193,737 +301,491 @@ function BackupStatusPanel() {
 
   return (
     <div className="toggle-group">
-      <BackupStatusRow label="Last snapshot" value={formatEpochMs(status.lastSnapshotAt, t)} />
-      <BackupStatusRow label="Snapshots on disk" value={String(status.snapshotCount ?? 0)} />
-      {status.lastError && <BackupStatusRow label="Last error" value={t(status.lastError)} />}
+      <BackupStatusRow label={t('Last snapshot')} value={formatEpochMs(status.lastSnapshotAt, t)} />
+      <BackupStatusRow label={t('Snapshots on disk')} value={formatCount(status.snapshotCount ?? 0)} />
+      {status.lastError && <BackupStatusRow label={t('Last error')} value={t(status.lastError)} />}
     </div>
   );
 }
 
-export function ContextSettingsModal({
-  isOpen,
-  onClose,
-  settings,
-  isLoaded,
-  loadError,
-  onRetryLoad,
-  onSave,
-  isSaving,
-  saveStatus
-}: ContextSettingsModalProps) {
-  const dialogRef = useDialogFocus(isOpen);
+/** The question asked in the page before the settings pages are left with unsaved changes (useSettingsDraft asks it). */
+export function LeaveQuestion({ draft }: { draft: SettingsDraft }) {
   const { t } = useI18n();
-  const [formState, setFormState] = useState<Settings>(settings);
-  // From the saved settings, not the form: the field stays editable while a
-  // user types any other URL, and read-only for the observer's own endpoint.
-  const observerManagesBaseUrl = isClaudeMemObserverBaseUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL);
+  if (!draft.leaveQuestion) return null;
+  const count = draft.changedKeys.length;
+  return (
+    <InlineConfirm
+      question={count === 1
+        ? t('Leave without saving? Your 1 unsaved change will be lost.')
+        : interpolate(t('Leave without saving? Your {count} unsaved changes will be lost.'), { count: formatCount(count) })}
+      confirmLabel={t('Discard changes')}
+      busyLabel={t('Discard changes')}
+      busy={false}
+      onConfirm={draft.discardAndLeave}
+      onCancel={draft.keepEditing}
+    />
+  );
+}
 
-  useEffect(() => {
-    setFormState(settings);
-  }, [settings]);
+/**
+ * What a category's name adds after it: Images says whether images are kept (#5426), once the saved settings are read.
+ * `keepImages` is null before then, when the form holds defaults that must not be presented as this install's.
+ */
+export function categoryHint(section: SettingsSection, keepImages: boolean | null, t: Translate): string | null {
+  return section === 'privacy' && keepImages !== null ? (keepImages ? t('Images kept') : t('Images not kept')) : null;
+}
 
-  const {
-    preview,
-    isLoading,
-    error,
-    projects,
-    sources,
-    selectedSource,
-    setSelectedSource,
-    selectedProject,
-    setSelectedProject
-  } = useContextPreview(formState);
+/** A category's name as the phone's select shows it, with its hint. */
+export function categoryLabel(section: SettingsSection, keepImages: boolean | null, t: Translate): string {
+  const title = t(SECTION_WORDS[section].title);
+  const hint = categoryHint(section, keepImages, t);
+  return hint ? `${title} · ${hint}` : title;
+}
 
-  const updateSetting = useCallback((key: keyof Settings, value: string) => {
-    const newState = { ...formState, [key]: value };
-    setFormState(newState);
-  }, [formState]);
+function modelSettingKey(provider: string): SettingKey {
+  switch (provider) {
+    case 'codex': return 'CLAUDE_MEM_CODEX_MODEL';
+    case 'gemini': return 'CLAUDE_MEM_GEMINI_MODEL';
+    case 'openrouter': return 'CLAUDE_MEM_OPENROUTER_MODEL';
+    case 'openai-compatible': return 'CLAUDE_MEM_OPENAI_COMPAT_MODEL';
+    default: return 'CLAUDE_MEM_MODEL';
+  }
+}
 
-  const handleSave = useCallback(() => {
-    onSave(formState);
-  }, [formState, onSave]);
+function savedSettingLabel(key: SettingKey, settings: Settings, defaultValue: string | undefined, t: Translate): string {
+  const field = SETTINGS_SCHEMA[key];
+  const value = settings[key] || (field.kind === 'select' ? defaultValue : undefined);
+  const option = field.kind === 'select' ? field.options.find(option => option.value === value) : undefined;
+  return option ? t(settingOptionLabel(key, option, settings)) : value || t('Default');
+}
 
-  const toggleBoolean = useCallback((key: keyof Settings) => {
-    const currentValue = formState[key];
-    const newValue = currentValue === 'true' ? 'false' : 'true';
-    updateSetting(key, newValue);
-  }, [formState, updateSetting]);
+/** A saved count for the Start summary: the number the worker uses, or "Default" when neither it nor the default reads. */
+function savedCountLabel(key: SettingKey, settings: Settings, defaultValue: string | undefined, t: Translate): string {
+  const count = savedCount(key, settings, defaultValue);
+  return count === null ? t('Default') : formatCount(count);
+}
 
-  useEffect(() => {
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    if (isOpen) {
-      window.addEventListener('keydown', handleEsc);
-      return () => window.removeEventListener('keydown', handleEsc);
+function hiddenSettingReason(key: SettingKey, settings: Settings, t: Translate): string {
+  if (isHostedObserverReasoningSetting(key, settings)) return t('Unavailable with the hosted claude-mem observer.');
+  const providers = SETTINGS_SCHEMA[key].visibleFor;
+  return providers?.length
+    ? interpolate(t('Available for {providers}.'), { providers: providers.map(provider => t(PROVIDER_LABELS[provider])).join(', ') })
+    : t('Available when the corresponding fallback is active.');
+}
+
+/**
+ * Memory settings as a page (#/settings/<category>; design pass Phase 11, Codex D19, Claude D20), not a dialog over
+ * the timeline. One category at a time, chosen in a column on a desktop and in a select on a phone (the template's
+ * 767px breakpoint draws one or the other); a choice replaces the address, so Back leaves the settings rather than
+ * stepping through the categories. The saved context preview is its own page, one link from every category, under the
+ * column on a desktop and beside the select on a phone. The draft, its save state and the leave question live in App
+ * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
+ */
+export function SettingsPage({
+  route, settings, metadata, metadataLoadError, isMetadataRefreshing, isLoaded: settingsLoaded,
+  loadError: settingsLoadError,
+  onRetryLoad, onSave, isSaving, saveStatus, draft, onThemeChange,
+}: SettingsPageProps) {
+  const { t, locale } = useI18n();
+  const activeSection = route.section;
+  const idPrefix = useId();
+  const observerUsage = useObserverUsage(showsObserverUsage(activeSection) ? activeSection : null);
+  const formState = draft.values;
+  const { updateSetting, applySettingsPatch, discardSetting, changedKeys, savedAt } = draft;
+  const [preview, setPreview] = useState<{ id: PresetId; changes: PresetChange[] } | null>(null);
+  const presetFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (activeSection !== 'start' && preview) setPreview(null);
+    if (!preview && presetFocus.current) {
+      presetFocus.current.focus();
+      presetFocus.current = null;
     }
-  }, [isOpen, onClose]);
+  }, [activeSection, preview]);
 
-  if (!isOpen) return null;
+  const previewPreset = (id: PresetId, button: HTMLElement) => {
+    if (!metadata) return;
+    presetFocus.current = button;
+    setPreview({ id, changes: presetDiff(id, formState, metadata) });
+  };
+
+  const confirmPreset = () => {
+    if (!preview || !metadata || isMetadataRefreshing || isSaving) return;
+    const latest = presetDiff(preview.id, formState, metadata);
+    const stillMatches = latest.length === preview.changes.length && latest.every((change, index) => {
+      const shown = preview.changes[index];
+      return change.key === shown.key && change.before === shown.before && change.after === shown.after;
+    });
+    if (!stillMatches) {
+      setPreview({ id: preview.id, changes: latest });
+      return;
+    }
+    applySettingsPatch(Object.fromEntries(latest.map(({ key, after }) => [key, after])));
+    setPreview(null);
+  };
+  const isLoaded = settingsLoaded && metadata !== null;
+  const loadError = settingsLoadError ?? (metadata === null ? metadataLoadError : null);
+  const isDirty = changedKeys.length > 0;
+  const canEdit = isLoopbackHttpOrigin(window.location);
+  const showRestart = canEdit && isLoaded && !isMetadataRefreshing && !metadataLoadError && !!metadata?.restartPendingKeys.length;
+  const restartDisabled = isDirty || isSaving;
+  const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
+  const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];
+  const validationIssues = reportedIssues.filter(issue => issue.code !== 'env-overridden' &&
+    (issue.submittedValue === undefined || !isSettingKey(issue.key) || formState[issue.key] === issue.submittedValue));
+  const staleKeys = changedKeys.filter(key =>
+    metadata?.envOverriddenKeys.includes(key) || reportedIssues.some(issue => issue.key === key && issue.code === 'env-overridden'));
+  const numericIssues = changedKeys.flatMap(key => numericSettingIssue(formState[key] ?? '', key) ?? []);
+  const staleIssues = staleKeys.map((key): SettingIssue => ({ key, code: 'env-overridden', params: {} }));
+  const saveBlocked = staleIssues.length > 0 || numericIssues.length > 0;
+  const issueByKey = new Map([
+    ...numericIssues, ...validationIssues, ...staleIssues,
+  ].map(issue => [issue.key, issue]));
+  const fieldVisible = (key: SettingKey) => settingVisible(key, formState);
+  const hiddenIssues = [...issueByKey.values()].filter(({ key }) =>
+    !isSettingKey(key) || activeSection !== SETTINGS_SCHEMA[key].group || !fieldVisible(key));
+  const failureWords = showFailure ? SAVE_OUTCOME_WORDS[saveStatus.outcome]?.(t) ?? null : null;
+
+  const handleSave = () => {
+    if (canEdit && isLoaded && isDirty && !saveBlocked) onSave(formState);
+  };
+  const chooseCategory = (section: SettingsSection) => replaceAddress(settingsHash(section));
+  const leaveByLink = (hash: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainClick(event)) return;
+    event.preventDefault();
+    draft.requestLeave(hash);
+  };
+
+  const [query, setQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [selection, setSelection] = useState<{ key: SettingKey } | null>(null);
+  const focusedSelection = useRef<typeof selection>(null);
+  const searchBoxRef = useRef<HTMLDivElement>(null);
+  const match = selection?.key;
+  const searchResults = findSettingKeys(query, locale, t);
+  const mainRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!isSearchOpen) return;
+    const closeIfOutside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && searchBoxRef.current?.contains(target)) return;
+      setIsSearchOpen(false);
+    };
+    document.addEventListener('mousedown', closeIfOutside);
+    document.addEventListener('focusin', closeIfOutside);
+    return () => {
+      document.removeEventListener('mousedown', closeIfOutside);
+      document.removeEventListener('focusin', closeIfOutside);
+    };
+  }, [isSearchOpen]);
+  // A link that names a field (#/settings/<category>?setting=<key>, from "Ways to lower this") selects it like a search result.
+  useLayoutEffect(() => {
+    if (route.setting && isSettingKey(route.setting)) setSelection({ key: route.setting });
+  }, [route.section, route.setting]);
+  useLayoutEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [activeSection]);
+  useLayoutEffect(() => {
+    if (!isLoaded || !selection || selection === focusedSelection.current || SETTINGS_SCHEMA[selection.key].group !== activeSection) return;
+    const match = selection.key;
+    const control = document.getElementById(match);
+    const field = control?.matches(':disabled') ? control.closest<HTMLElement>('.form-field') : control;
+    const target = field ?? document.getElementById(`${match}-condition`);
+    if (target) {
+      target.focus();
+      focusedSelection.current = selection;
+    }
+  }, [selection, activeSection, isLoaded]);
+
+  const footerState = settingsFooterState({ isLoaded, loadError, isSaving, changedCount: changedKeys.length, savedAt });
+  const footerWords = loadError === 'HTTP 404' && settingsLoaded
+    ? t('The connected worker does not provide editable settings.')
+    : FOOTER_WORDS[footerState](t, { changed: changedKeys.length, savedAt });
+  const footerLineId = `${idPrefix}-footer-line`;
+  const categorySelectId = `${idPrefix}-category`;
+  const imagesKeptHint = settingsLoaded
+    ? (formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED ?? metadata?.defaults.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED) === 'true'
+    : null;
+  const providerDefault = metadata?.defaults.CLAUDE_MEM_PROVIDER || 'claude';
+  const modelKey = modelSettingKey(settings.CLAUDE_MEM_PROVIDER || providerDefault);
+  const previewPresetLabel = t('Preview preset');
+
+  const renderField = (key: SettingKey) => {
+    if (!metadata || !fieldVisible(key)) return null;
+    const definition = SETTINGS_SCHEMA[key];
+    const isDraftEdit = changedKeys.includes(key);
+    const useDefault = definition.kind === 'boolean'
+      || ((definition.kind === 'count' || definition.kind === 'number') && !definition.allowEmpty);
+    const value = formState[key] ?? (useDefault ? metadata.defaults[key] ?? '' : '');
+    return <SettingsField key={key} settingKey={key} value={value} metadata={metadata} values={formState}
+      issue={isDraftEdit ? issueByKey.get(key) : undefined}
+      isDraftEdit={isDraftEdit} onChange={next => updateSetting(key, next)}
+      onReset={() => definition.secret || staleKeys.includes(key) ? discardSetting(key) : updateSetting(key, metadata.defaults[key] ?? '')} />;
+  };
+
+  const renderSectionFields = (section: SettingsSection) => {
+    const sectionKeys = SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].group === section);
+    const subgroups = SECTION_SUBGROUPS[section];
+    if (!subgroups?.length) return sectionKeys.map(renderField);
+    const grouped = new Set<SettingKey>();
+    const blocks: React.ReactNode[] = [];
+    for (const subgroup of subgroups) {
+      const visible = subgroup.keys.filter(key => SETTINGS_SCHEMA[key].group === section);
+      visible.forEach(key => grouped.add(key));
+      const rendered = visible.map(renderField).filter(Boolean);
+      if (rendered.length) {
+        blocks.push(
+          <div key={subgroup.title} className="settings-subgroup">
+            <h3 className="settings-subgroup-title">{t(subgroup.title)}</h3>
+            <div className="settings-subgroup-fields">{rendered}</div>
+          </div>
+        );
+      }
+    }
+    const remaining = sectionKeys.filter(key => !grouped.has(key)).map(renderField).filter(Boolean);
+    if (remaining.length) {
+      blocks.push(<div key="__remaining" className="settings-subgroup-fields">{remaining}</div>);
+    }
+    return blocks;
+  };
+
+  const panel = (section: SettingsSection, children: React.ReactNode) => (
+    <section
+      key={section}
+      id={`${idPrefix}-panel-${section}`}
+      aria-labelledby={`${idPrefix}-heading-${section}`}
+      hidden={activeSection !== section}
+      className="mem-panel settings-category-panel"
+    >
+      <div className="settings-category-heading">
+        <h2 className="mem-panel-title" id={`${idPrefix}-heading-${section}`}>{t(SECTION_WORDS[section].title)}</h2>
+        <p>{t(SECTION_WORDS[section].help)}</p>
+      </div>
+      {section === 'appearance' ? children : (
+        // Before the initial load the form holds defaults; saving them would overwrite settings.json. The usage
+        // readout sits outside, so its Retry still works while the settings cannot be edited.
+        <fieldset className="settings-fields" disabled={isSaving || !isLoaded || !canEdit}>
+          {children}
+        </fieldset>
+      )}
+      {section === activeSection && showsObserverUsage(section) && (
+        <ObserverUsagePanel usage={observerUsage} compact={section === 'start'} />
+      )}
+    </section>
+  );
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div ref={dialogRef} tabIndex={-1} className="context-settings-modal" role="dialog" aria-modal="true" aria-labelledby="memory-settings-title" onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
-        <div className="modal-header">
-          <div className="settings-heading"><h2 id="memory-settings-title">{t('Settings')}</h2><p>{t('Choose the context your next session receives.')}</p></div>
-          <div className="header-controls">
-            <label className="preview-selector">
-              {t('Source:')}
-              <select
-                value={selectedSource || ''}
-                onChange={(e) => setSelectedSource(e.target.value)}
-                disabled={sources.length === 0}
-              >
-                <option value="">{t('All sources')}</option>
-                {sources.map(source => (
-                  <option key={source} value={source}>{source}</option>
-                ))}
-              </select>
-            </label>
-            <label className="preview-selector">
-              {t('Project:')}
-              <select
-                value={selectedProject || ''}
-                onChange={(e) => setSelectedProject(e.target.value)}
-                disabled={projects.length === 0}
-              >
-                {projects.map(project => (
-                  <option key={project} value={project}>{project}</option>
-                ))}
-              </select>
-            </label>
-            <button
-              onClick={onClose}
-              className="modal-close-btn"
-              title={t('Close (Esc)')}
-              aria-label={t('Close settings')}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
-        </div>
-
-        {/* Body - 2 columns */}
-        <div className="modal-body">
-          {/* Left column - Terminal Preview */}
-          <div className="preview-column">
-            <div className="settings-preview-heading"><h3>{t('Saved context preview')}</h3><p>{t('Preview the saved configuration for the selected source and project.')}</p></div>
-            <div className="preview-content">
-              {error ? (
-                <div style={{ color: 'var(--color-accent-error)' }}>
-                  {interpolate(t('Error loading preview: {error}'), { error })}
-                </div>
-              ) : (
-                <TerminalPreview content={preview} isLoading={isLoading} />
-              )}
+    <main ref={mainRef} className="mem-scroll settings-page" aria-labelledby={`${idPrefix}-title`}>
+      <div className="mem-page mem-page--reading">
+        <nav className="mem-crumbs" aria-label={t('Breadcrumb')}>
+          <a href={timelineHash()} onClick={leaveByLink(timelineHash())}><ChevronLeftIcon size={14} />{t('Memory')}</a>
+        </nav>
+        <header className="mem-pagehead settings-pagehead">
+          <div className="settings-pagehead-row">
+            <h1 className="mem-title" id={`${idPrefix}-title`} tabIndex={-1}>{t('Memory settings')}</h1>
+            <div className="settings-search-box" ref={searchBoxRef}>
+              <label className="visually-hidden" htmlFor={`${idPrefix}-search`}>{t('Find a setting')}</label>
+              <input id={`${idPrefix}-search`} className="mem-input settings-search-input" type="search"
+                placeholder={t('Find a setting')}
+                value={query}
+                onFocus={() => { if (query.trim()) setIsSearchOpen(true); }}
+                onChange={event => {
+                  const next = event.target.value;
+                  setQuery(next);
+                  setSelection(null);
+                  setIsSearchOpen(next.trim().length > 0);
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Escape' && isSearchOpen) {
+                    event.preventDefault();
+                    setIsSearchOpen(false);
+                  }
+                }} />
+              {isSearchOpen && query.trim() && <ul className="settings-search-results" aria-label={t('Matching settings')}>
+                {!searchResults.length && <li className="settings-search-empty">{t('No matching settings')}</li>}
+                {searchResults.map(key => <li key={key}>
+                  <button type="button" className="mem-textbtn" data-setting-result={key} onClick={() => {
+                    setSelection({ key });
+                    setIsSearchOpen(false);
+                    chooseCategory(SETTINGS_SCHEMA[key].group);
+                  }}><strong>{t(SETTINGS_SCHEMA[key].label)}</strong> <span>{t(SECTION_WORDS[SETTINGS_SCHEMA[key].group].title)}</span></button>
+                </li>)}
+              </ul>}
             </div>
           </div>
+        </header>
 
-          {/* Right column - Settings Panel. Before the initial load the form
-              holds defaults; saving them would overwrite settings.json. */}
-          <fieldset className="settings-column" disabled={isSaving || !isLoaded}
-            style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
-            {/* Section 1: Loading */}
-            <CollapsibleSection
-              title={t('Loading')}
-              description={t('How many observations to inject')}
-            >
-              <FormField
-                label={t('Observations')}
-                tooltip={t('Number of recent observations to include in context (1-200)')}
-              >
-                <input
-                  type="number"
-                  min="1"
-                  max="200"
-                  value={formState.CLAUDE_MEM_CONTEXT_OBSERVATIONS || DEFAULT_SETTINGS.CLAUDE_MEM_CONTEXT_OBSERVATIONS}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_CONTEXT_OBSERVATIONS', e.target.value || DEFAULT_SETTINGS.CLAUDE_MEM_CONTEXT_OBSERVATIONS)}
-                />
-              </FormField>
-              <ToggleSwitch
-                id="session-start-all-sources"
-                label={t('Include all sources at session start')}
-                description={t('Show observations from Claude, Codex, and other harnesses in startup context')}
-                checked={formState.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === 'true'}
-                onChange={() => toggleBoolean('CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES')}
-              />
-              <FormField
-                label={t('Sessions')}
-                tooltip={t('Number of recent sessions to pull observations from (1-50)')}
-              >
-                <input
-                  type="number"
-                  min="1"
-                  max="50"
-                  value={formState.CLAUDE_MEM_CONTEXT_SESSION_COUNT || DEFAULT_SETTINGS.CLAUDE_MEM_CONTEXT_SESSION_COUNT}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_CONTEXT_SESSION_COUNT', e.target.value || DEFAULT_SETTINGS.CLAUDE_MEM_CONTEXT_SESSION_COUNT)}
-                />
-              </FormField>
-            </CollapsibleSection>
-
-            {/* Section 2: Display */}
-            <CollapsibleSection
-              title={t('Display')}
-              description={t('What to show in context tables')}
-            >
-              <div className="display-subsection">
-                <span className="subsection-label">{t('Full Observations')}</span>
-                <FormField
-                  label="Count"
-                  tooltip="How many observations show expanded details (0-20)"
-                >
-                  <input
-                    type="number"
-                    min="0"
-                    max="20"
-                    value={formState.CLAUDE_MEM_CONTEXT_FULL_COUNT || DEFAULT_SETTINGS.CLAUDE_MEM_CONTEXT_FULL_COUNT}
-                    onChange={(e) => updateSetting('CLAUDE_MEM_CONTEXT_FULL_COUNT', e.target.value || DEFAULT_SETTINGS.CLAUDE_MEM_CONTEXT_FULL_COUNT)}
-                  />
-                </FormField>
-                <FormField
-                  label="Field"
-                  tooltip="Which field to expand for full observations"
-                >
-                  <select
-                    value={formState.CLAUDE_MEM_CONTEXT_FULL_FIELD || 'narrative'}
-                    onChange={(e) => updateSetting('CLAUDE_MEM_CONTEXT_FULL_FIELD', e.target.value)}
-                  >
-                    <option value="narrative">{t('Narrative')}</option>
-                    <option value="facts">{t('Facts')}</option>
-                  </select>
-                </FormField>
-              </div>
-
-              <div className="display-subsection">
-                <span className="subsection-label">{t('Token Economics')}</span>
-                <div className="toggle-group">
-                  <ToggleSwitch
-                    id="show-read-tokens"
-                    label="Read cost"
-                    description="Tokens to read this observation"
-                    checked={formState.CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS === 'true'}
-                    onChange={() => toggleBoolean('CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS')}
-                  />
-                  <ToggleSwitch
-                    id="show-work-tokens"
-                    label="Work investment"
-                    description="Tokens spent creating this observation"
-                    checked={formState.CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS === 'true'}
-                    onChange={() => toggleBoolean('CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS')}
-                  />
-                  <ToggleSwitch
-                    id="show-savings-amount"
-                    label="Savings"
-                    description="Total tokens saved by reusing context"
-                    checked={formState.CLAUDE_MEM_CONTEXT_SHOW_SAVINGS_AMOUNT === 'true'}
-                    onChange={() => toggleBoolean('CLAUDE_MEM_CONTEXT_SHOW_SAVINGS_AMOUNT')}
-                  />
-                </div>
-              </div>
-            </CollapsibleSection>
-
-            {/* Images: open by default so the capture switch is in plain view */}
-            <CollapsibleSection
-              title="Images"
-              description="Screenshots and images from your agent's tools"
-            >
-              <div className="toggle-group">
-                <ToggleSwitch
-                  id="media-capture-enabled"
-                  label="Keep images"
-                  description="Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay."
-                  checked={formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true'}
-                  onChange={(checked) => updateSetting('CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', checked ? 'true' : 'false')}
-                />
-              </div>
-            </CollapsibleSection>
-
-            {/* Section 3: Backups */}
-            <CollapsibleSection
-              title={t('Backups')}
-              description={t('Automatic snapshots of your memory database')}
-              defaultOpen={false}
-            >
-              <div className="toggle-group">
-                <ToggleSwitch
-                  id="backup-enabled"
-                  label={t('Automatic snapshots')}
-                  description={t('Snapshot the database on a schedule (restart the worker to apply)')}
-                  checked={formState.CLAUDE_MEM_BACKUP_ENABLED === 'true'}
-                  onChange={() => toggleBoolean('CLAUDE_MEM_BACKUP_ENABLED')}
-                />
-              </div>
-
-              <div style={{ marginTop: '12px' }}>
-                <FormField
-                  label="Interval (hours)"
-                  tooltip="Hours between automatic snapshots (1-168)"
-                >
-                  <input
-                    type="number"
-                    min="1"
-                    max="168"
-                    value={formState.CLAUDE_MEM_BACKUP_INTERVAL_HOURS || '24'}
-                    onChange={(e) => updateSetting('CLAUDE_MEM_BACKUP_INTERVAL_HOURS', e.target.value)}
-                  />
-                </FormField>
-                <FormField
-                  label="Snapshots to keep"
-                  tooltip="How many local snapshots to retain before old ones are deleted (1-100)"
-                >
-                  <input
-                    type="number"
-                    min="1"
-                    max="100"
-                    value={formState.CLAUDE_MEM_BACKUP_RETAIN_COUNT || '7'}
-                    onChange={(e) => updateSetting('CLAUDE_MEM_BACKUP_RETAIN_COUNT', e.target.value)}
-                  />
-                </FormField>
-              </div>
-
-              <div className="display-subsection" style={{ marginTop: '12px' }}>
-                <span className="subsection-label">{t('Status')}</span>
-                <BackupStatusPanel />
-              </div>
-
-              <div style={{ marginTop: '12px' }}>
-                <span className="toggle-description">
-                  {t('Restore from a snapshot:')} <code>npx claude-mem restore &lt;file&gt;</code>
-                </span>
-              </div>
-            </CollapsibleSection>
-
-            {/* Section 4: Advanced */}
-            <CollapsibleSection
-              title={t('Advanced')}
-              description={t('AI provider and model selection')}
-              defaultOpen={false}
-            >
-              <div className="toggle-group" style={{ marginBottom: '16px' }}>
-                <ToggleSwitch
-                  id="observer-enabled"
-                  label="Memory capture"
-                  description="Generate new observations and session summaries with the selected AI provider. Turn this off to stop those capture calls; existing memories, search, and SessionStart context remain available."
-                  checked={formState.CLAUDE_MEM_OBSERVER_ENABLED !== 'false'}
-                  onChange={(checked) => updateSetting('CLAUDE_MEM_OBSERVER_ENABLED', checked ? 'true' : 'false')}
-                />
-              </div>
-
-              <FormField
-                label={t('AI Provider')}
-                tooltip={t('Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint')}
-              >
-                <select
-                  value={formState.CLAUDE_MEM_PROVIDER || 'claude'}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_PROVIDER', e.target.value)}
-                >
-                  <option value="claude">{t(claudeProviderOptionLabel(formState.CLAUDE_MEM_CLAUDE_AUTH_METHOD))}</option>
-                  <option value="gemini">{t('Gemini (uses API key)')}</option>
-                  <option value="openrouter">{t('OpenRouter / claude-mem observer')}</option>
-                  <option value="codex">{t('Codex (uses your ChatGPT subscription)')}</option>
-                  <option value="openai-compatible">{t('OpenAI-compatible endpoint (BYOK)')}</option>
-                </select>
-              </FormField>
-
-              {formState.CLAUDE_MEM_PROVIDER === 'claude' && (
-                <>
-                  <FormField
-                    label="Claude Model"
-                    tooltip="Claude model used for generating observations"
-                  >
-                    <select
-                      value={formState.CLAUDE_MEM_MODEL || 'haiku'}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_MODEL', e.target.value)}
-                    >
-                      <option value="haiku">{t('haiku (fastest)')}</option>
-                      <option value="sonnet">{t('sonnet (balanced)')}</option>
-                      <option value="opus">{t('opus (highest quality)')}</option>
-                    </select>
-                  </FormField>
-                  <FormField
-                    label="Claude Auth Method"
-                    tooltip="Records which Claude credential this install uses: your Claude account login (subscription), an ANTHROPIC_API_KEY (api-key), a custom ANTHROPIC_BASE_URL endpoint (gateway), or Claude Code's own credentials (cli). The credential itself comes from ~/.claude-mem/.env: an ANTHROPIC_BASE_URL or ANTHROPIC_API_KEY there is used even when this says subscription. Shared with the Quota Fallback Claude option."
-                  >
-                    <select
-                      value={formState.CLAUDE_MEM_CLAUDE_AUTH_METHOD || 'subscription'}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_CLAUDE_AUTH_METHOD', e.target.value)}
-                    >
-                      <option value="subscription">{t('subscription (Claude account login)')}</option>
-                      <option value="api-key">{t('api-key (ANTHROPIC_API_KEY)')}</option>
-                      <option value="gateway">{t('gateway (custom endpoint + token)')}</option>
-                      <option value="cli">{t('cli (Claude Code credentials)')}</option>
-                    </select>
-                  </FormField>
-                </>
-              )}
-
-              {formState.CLAUDE_MEM_PROVIDER === 'codex' && (
-                <FormField
-                  label="Codex Model"
-                  tooltip="Optional model available through your Codex subscription; leave empty for the Codex default. Run codex login before starting the worker."
-                >
-                  <input
-                    type="text"
-                    value={formState.CLAUDE_MEM_CODEX_MODEL || ''}
-                    onChange={(e) => updateSetting('CLAUDE_MEM_CODEX_MODEL', e.target.value)}
-                    placeholder={t('Codex default (e.g. gpt-6-luna)')}
-                  />
-                </FormField>
-              )}
-
-              {formState.CLAUDE_MEM_PROVIDER === 'gemini' && (
-                <>
-                  <FormField
-                    label="Gemini API Key"
-                    tooltip="Your Google AI Studio API key (or set GEMINI_API_KEY env var)"
-                  >
-                    <input
-                      type="password"
-                      value={formState.CLAUDE_MEM_GEMINI_API_KEY || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_GEMINI_API_KEY', e.target.value)}
-                      placeholder={t('Enter Gemini API key...')}
-                    />
-                  </FormField>
-                  <FormField
-                    label="Gemini Model"
-                    tooltip="Gemini model used for generating observations"
-                  >
-                    <select
-                      value={formState.CLAUDE_MEM_GEMINI_MODEL || 'gemini-flash-latest'}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_GEMINI_MODEL', e.target.value)}
-                    >
-                      <option value="gemini-flash-latest">{t('gemini-flash-latest (default, latest GA Flash)')}</option>
-                      <option value="gemini-flash-lite-latest">{t('gemini-flash-lite-latest (latest GA Flash-Lite)')}</option>
-                      <option value="gemini-3.5-flash">{t('gemini-3.5-flash')}</option>
-                      <option value="gemini-3.1-flash-lite">{t('gemini-3.1-flash-lite')}</option>
-                      <option value="gemini-3-flash-preview">{t('gemini-3-flash-preview (preview)')}</option>
-                    </select>
-                  </FormField>
-                  <div className="toggle-group" style={{ marginTop: '8px' }}>
-                    <ToggleSwitch
-                      id="gemini-rate-limiting"
-                      label="Rate Limiting"
-                      description="Enable for free tier (10-30 RPM). Disable if you have billing set up (1000+ RPM)."
-                      checked={formState.CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED === 'true'}
-                      onChange={(checked) => updateSetting('CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED', checked ? 'true' : 'false')}
-                    />
-                  </div>
-                </>
-              )}
-
-              {formState.CLAUDE_MEM_PROVIDER === 'openrouter' && (
-                <>
-                  <FormField
-                    label="OpenRouter API Key"
-                    tooltip="Your OpenRouter API key from openrouter.ai (or set OPENROUTER_API_KEY env var)"
-                  >
-                    <input
-                      type="password"
-                      value={formState.CLAUDE_MEM_OPENROUTER_API_KEY || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_API_KEY', e.target.value)}
-                      placeholder={t('Enter OpenRouter API key...')}
-                    />
-                  </FormField>
-                  <FormField
-                    label="OpenRouter Model"
-                    tooltip="Model identifier from openrouter.ai/models (e.g., anthropic/claude-haiku-4.5, google/gemini-2.5-flash)"
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_OPENROUTER_MODEL || DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_MODEL}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_MODEL', e.target.value)}
-                      placeholder={interpolate(t('e.g., {model}'), { model: DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_MODEL })}
-                    />
-                  </FormField>
-                  <FormField
-                    label="OpenRouter Base URL"
-                    tooltip={observerManagesBaseUrl
-                      ? t('Managed by the claude-mem observer. Run npx claude-mem install to use your own endpoint.')
-                      : t('Optional OpenAI-compatible base URL. Leave blank to use openrouter.ai.')}
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_OPENROUTER_BASE_URL || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_BASE_URL', e.target.value)}
-                      placeholder="https://openrouter.ai/api/v1"
-                      readOnly={observerManagesBaseUrl}
-                    />
-                  </FormField>
-                  {!observerManagesBaseUrl && (
-                    <FormField
-                      label="Reasoning effort"
-                      tooltip="openrouter.ai only. Empty (the default) sends reasoning off. Set an effort to opt back in. A custom gateway does not get this field until an empty length-truncated reply retries once."
-                    >
-                      <select
-                        value={formState.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT || ''}
-                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_REASONING_EFFORT', e.target.value)}
+        <div className="settings-layout">
+          {/* The categories and the preview: a column on a desktop; at 767px and below the select takes the column's
+              place, with the preview beside it. */}
+          <div className="settings-side">
+            <nav className="settings-categories" aria-label={t('Settings category')}>
+              <ul>
+                {SETTINGS_SECTIONS.map(section => {
+                  const hint = categoryHint(section, imagesKeptHint, t);
+                  const dirtyCount = changedKeys.filter(key => SETTINGS_SCHEMA[key].group === section).length;
+                  return (
+                    <li key={section}>
+                      <a
+                        href={settingsHash(section)}
+                        aria-current={activeSection === section ? 'page' : undefined}
+                        onClick={event => {
+                          if (!isPlainClick(event)) return;
+                          event.preventDefault();
+                          setSelection(null);
+                          chooseCategory(section);
+                        }}
                       >
-                        <option value="">{t('Off (default)')}</option>
-                        <option value="none">{t('None (reasoning off)')}</option>
-                        <option value="minimal">{t('Minimal')}</option>
-                        <option value="low">{t('Low')}</option>
-                        <option value="medium">{t('Medium')}</option>
-                        <option value="high">{t('High')}</option>
-                      </select>
-                    </FormField>
-                  )}
-                  <FormField
-                    label="Site URL (Optional)"
-                    tooltip="Your site URL for OpenRouter analytics (optional)"
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_OPENROUTER_SITE_URL || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_SITE_URL', e.target.value)}
-                      placeholder="https://yoursite.com"
-                    />
-                  </FormField>
-                  <FormField
-                    label="App Name (Optional)"
-                    tooltip="Your app name for OpenRouter analytics (optional)"
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_OPENROUTER_APP_NAME || 'claude-mem'}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_APP_NAME', e.target.value)}
-                      placeholder="claude-mem"
-                    />
-                  </FormField>
-                </>
-              )}
-
-              {formState.CLAUDE_MEM_PROVIDER === 'openai-compatible' && (
-                <>
-                  <FormField
-                    label="Endpoint preset"
-                    tooltip="Fills in the base URL and default model; the fields below override it"
-                  >
-                    <select
-                      value={openAICompatPresetOption(formState.CLAUDE_MEM_OPENAI_COMPAT_PRESET).id}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENAI_COMPAT_PRESET', e.target.value)}
-                    >
-                      {OPENAI_COMPAT_PRESET_OPTIONS.map(preset => (
-                        <option key={preset.id} value={preset.id}>{t(preset.label)}</option>
-                      ))}
-                    </select>
-                  </FormField>
-                  {openAICompatPresetOption(formState.CLAUDE_MEM_OPENAI_COMPAT_PRESET).note && (
-                    <span className="toggle-description">
-                      {t(openAICompatPresetOption(formState.CLAUDE_MEM_OPENAI_COMPAT_PRESET).note!)}
-                    </span>
-                  )}
-                  <FormField
-                    label="Base URL"
-                    tooltip="Leave blank to use the preset's endpoint"
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL', e.target.value)}
-                      placeholder={openAICompatPresetOption(formState.CLAUDE_MEM_OPENAI_COMPAT_PRESET).baseUrl || 'https://my-gateway.example.com/v1'}
-                    />
-                  </FormField>
-                  <FormField
-                    label="Model"
-                    tooltip="Model id, passed verbatim. Leave blank to use the preset's default"
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_OPENAI_COMPAT_MODEL || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENAI_COMPAT_MODEL', e.target.value)}
-                      placeholder={openAICompatPresetOption(formState.CLAUDE_MEM_OPENAI_COMPAT_PRESET).defaultModel || t('model id')}
-                    />
-                  </FormField>
-                  <FormField
-                    label="Reasoning"
-                    tooltip="Off (default) sends reasoning disabled so a reasoning model cannot spend the output cap thinking. On leaves it to the endpoint. A server that rejects the field is retried once without it."
-                  >
-                    <select
-                      value={formState.CLAUDE_MEM_OPENAI_COMPAT_REASONING || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_OPENAI_COMPAT_REASONING', e.target.value)}
-                    >
-                      <option value="">{t('Off (default)')}</option>
-                      <option value="on">{t('On (endpoint decides)')}</option>
-                    </select>
-                  </FormField>
-                  <span className="toggle-description">
-                    {t('The API key is set outside the viewer:')} <code>CLAUDE_MEM_OPENAI_COMPAT_API_KEY</code>{' '}{t('in')}{' '}
-                    <code>~/.claude-mem/settings.json</code>{t(', or')} <code>OPENAI_COMPAT_API_KEY</code>{' '}{t('in')}{' '}
-                    <code>~/.claude-mem/.env</code>{t('. Local servers need none.')}
-                  </span>
-                </>
-              )}
-
-              <FormField
-                label="My Work summary provider"
-                tooltip="Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider's usual charges."
-              >
-                <select
-                  value={formState.CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER || ''}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER', e.target.value)}
-                >
-                  <option value="">{t('OpenRouter when it is the primary provider')}</option>
-                  <option value="openrouter">{t('OpenRouter')}</option>
-                  <option value="openai-compatible">{t('OpenAI-compatible endpoint')}</option>
-                  <option value="off">{t('Off (recorded wording only)')}</option>
-                </select>
-              </FormField>
-              <FormField
-                label="My Work summary model override"
-                tooltip="Optional model id for generated card wording. Empty uses the selected provider's configured model."
-              >
-                <input
-                  type="text"
-                  maxLength={200}
-                  value={formState.CLAUDE_MEM_WORK_VIEW_COPY_MODEL || ''}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_WORK_VIEW_COPY_MODEL', e.target.value)}
-                  placeholder={t('Use the provider\'s configured model')}
-                />
-              </FormField>
-
-              <FormField
-                label="Quota Fallback"
-                tooltip="While the selected provider cannot serve (allowance spent, rate limited or over capacity past its retries, unavailable, or repeatedly returning unusable replies), send observation work here until it recovers. Claude (your Anthropic plan) is the default and is used only when a Claude login or key exists. Off: work waits for the provider."
-              >
-                <select
-                  value={formState.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER || 'claude'}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER', e.target.value)}
-                >
-                  <option value="claude">{t(claudeProviderOptionLabel(formState.CLAUDE_MEM_CLAUDE_AUTH_METHOD))}</option>
-                  <option value="off">{t('Off (wait for the provider)')}</option>
-                  <option value="gemini">{t('Gemini (uses API key)')}</option>
-                  <option value="openrouter">{t('OpenRouter / claude-mem observer')}</option>
-                  <option value="openai-compatible">{t('OpenAI-compatible endpoint')}</option>
-                </select>
-              </FormField>
-
-              {(formState.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER || 'claude') === 'claude' && (
-                <>
-                  <FormField
-                    label="Claude Auth Method"
-                    tooltip="The same CLAUDE_MEM_CLAUDE_AUTH_METHOD setting as the AI Provider's Claude Auth Method. Fallback Claude runs use the same credential, which comes from ~/.claude-mem/.env when an ANTHROPIC_BASE_URL or ANTHROPIC_API_KEY is set there."
-                  >
-                    <select
-                      value={formState.CLAUDE_MEM_CLAUDE_AUTH_METHOD || 'subscription'}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_CLAUDE_AUTH_METHOD', e.target.value)}
-                    >
-                      <option value="subscription">{t('subscription (Claude account login)')}</option>
-                      <option value="api-key">{t('api-key (ANTHROPIC_API_KEY)')}</option>
-                      <option value="gateway">{t('gateway (custom endpoint + token)')}</option>
-                      <option value="cli">{t('cli (Claude Code credentials)')}</option>
-                    </select>
-                  </FormField>
-                  <FormField
-                    label="Fallback Claude Model"
-                    tooltip="Claude model for fallback runs only. Blank uses the Claude Model setting and tier routing."
-                  >
-                    <input
-                      type="text"
-                      value={formState.CLAUDE_MEM_QUOTA_FALLBACK_MODEL || ''}
-                      onChange={(e) => updateSetting('CLAUDE_MEM_QUOTA_FALLBACK_MODEL', e.target.value)}
-                      placeholder={t('e.g., claude-haiku-4-5-20251001')}
-                    />
-                  </FormField>
-                </>
-              )}
-
-              <FormField
-                label="Claude Credential Fallback"
-                tooltip="For a Claude observer: the other credential to run on while the primary one is held for quota, tried before the Quota Fallback provider. Subscription: a spent ANTHROPIC_API_KEY (e.g. credit balance too low) hands over to your Claude Code login, still protected by the quota guard. API key: a login that is spent or paused by the quota guard hands over to ANTHROPIC_FALLBACK_API_KEY in ~/.claude-mem/.env, billed per request. Either returns to the primary once it recovers; neither applies under ANTHROPIC_BASE_URL."
-              >
-                <select
-                  value={formState.CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD || ''}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD', e.target.value)}
-                >
-                  <option value="">{t('Off (wait for the primary credential)')}</option>
-                  <option value="subscription">{t('Subscription (Claude Code login)')}</option>
-                  <option value="api-key">{t('API key (ANTHROPIC_FALLBACK_API_KEY)')}</option>
-                </select>
-              </FormField>
-
-              <FormField
-                label="Claude Code CLI path"
-                tooltip="Executable path for the Claude Code CLI. File/env only — edit ~/.claude-mem/settings.json or set CLAUDE_CODE_PATH in the environment, then restart the worker."
-              >
-                <input
-                  type="text"
-                  value={formState.CLAUDE_CODE_PATH || ''}
-                  readOnly
-                  disabled
-                  placeholder={t('Auto-detect (set via settings.json or env)')}
-                />
-                <span className="toggle-description">
-                  {t('Read-only here. Set')} <code>CLAUDE_CODE_PATH</code> {t('in')} <code>~/.claude-mem/settings.json</code> {t('or the environment.')}
-                </span>
-              </FormField>
-
-              <FormField
-                label="Worker Port"
-                tooltip="Port for the background worker service"
-              >
-                <input
-                  type="number"
-                  min="1024"
-                  max="65535"
-                  value={formState.CLAUDE_MEM_WORKER_PORT || DEFAULT_SETTINGS.CLAUDE_MEM_WORKER_PORT}
-                  onChange={(e) => updateSetting('CLAUDE_MEM_WORKER_PORT', e.target.value)}
-                />
-              </FormField>
-
-              <div className="toggle-group" style={{ marginTop: '12px' }}>
-                <ToggleSwitch
-                  id="show-last-summary"
-                  label="Include last summary"
-                  description="Add previous session's summary to context"
-                  checked={formState.CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY === 'true'}
-                  onChange={() => toggleBoolean('CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY')}
-                />
-                <ToggleSwitch
-                  id="show-last-message"
-                  label="Include last message"
-                  description="Add previous session's final message"
-                  checked={formState.CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE === 'true'}
-                  onChange={() => toggleBoolean('CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE')}
-                />
-                <ToggleSwitch
-                  id="file-read-gate"
-                  label="Block full-file reads"
-                  description="Send Claude to smart_outline/smart_unfold and past observations instead of reading whole code files of 32 KB and up that have history"
-                  checked={formState.CLAUDE_MEM_FILE_READ_GATE_ENABLED !== 'false'}
-                  onChange={(checked) => updateSetting('CLAUDE_MEM_FILE_READ_GATE_ENABLED', checked ? 'true' : 'false')}
-                />
-              </div>
-            </CollapsibleSection>
-          </fieldset>
-        </div>
-
-        {/* Footer with Save button */}
-        <div className="modal-footer">
-          <div className="save-status" role="status" aria-live="polite">
-            {loadError ? (
-              <span className="error" role="alert">
-                {translateSettingsStatus(loadError, t)}{' '}
-                <button type="button" onClick={onRetryLoad}>{t('Retry')}</button>
-              </span>
-            ) : !isLoaded ? (
-              <span>{t('Loading settings…')}</span>
-            ) : (
-              saveStatus && <span className={saveStatusClass(saveStatus)}>{translateSettingsStatus(saveStatus, t)}</span>
-            )}
+                        <span className="settings-category-name">{t(SECTION_WORDS[section].navTitle ?? SECTION_WORDS[section].title)}</span>
+                        {/* Images are kept by default (#5426), so whether they are is in view from the list itself. */}
+                        {hint && <span className="settings-category-hint">{hint}</span>}
+                        {dirtyCount > 0 && <span className="settings-category-dirty" aria-hidden="true">{formatCount(dirtyCount)}</span>}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+            <div className="mem-formrow settings-category-select">
+              <label htmlFor={categorySelectId}>{t('Settings category')}</label>
+              <select id={categorySelectId} className="mem-select" value={activeSection}
+                onChange={event => { setSelection(null); chooseCategory(event.target.value as SettingsSection); }}>
+                {SETTINGS_SECTIONS.map(section => <option key={section} value={section}>{categoryLabel(section, imagesKeptHint, t)}</option>)}
+              </select>
+            </div>
+            <section className="settings-preview-link" aria-labelledby={`${idPrefix}-preview`}>
+              <h2 className="settings-preview-link-title" id={`${idPrefix}-preview`}>{t('Saved context preview')}</h2>
+              <p className="visually-hidden" id={`${idPrefix}-preview-text`}>{t('See what the saved settings include for a source and project.')}</p>
+              <a className="mem-textbtn" href={contextPreviewHash()} aria-describedby={`${idPrefix}-preview-text`}>
+                {t('Open preview')}<ArrowRightIcon size={18} />
+              </a>
+            </section>
           </div>
-          <button
-            className="save-btn"
-            onClick={handleSave}
-            disabled={isSaving || !isLoaded}
-          >
-            {isSaving ? t('Saving...') : t('Save settings')}
-          </button>
+
+          {activeSection === 'appearance' ? <div className="settings-column">
+            {panel('appearance', <AppearanceSettings onThemeChange={onThemeChange} />)}
+          </div> : <div className="settings-column">
+            {SETTINGS_SECTIONS.filter(section => section !== 'appearance').map(section => panel(section, <>
+              {section === activeSection && section === 'start' && <>
+                {settingsLoaded && <dl className="settings-summary">
+                  <div className="settings-summary-item"><dt>{t('Saved AI provider')}</dt><dd>{savedSettingLabel('CLAUDE_MEM_PROVIDER', settings, providerDefault, t)}</dd></div>
+                  <div className="settings-summary-item"><dt>{t('Model')}</dt><dd>{savedSettingLabel(modelKey, settings, metadata?.defaults[modelKey], t)}</dd></div>
+                  <div className="settings-summary-item"><dt>{t('Observations')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_OBSERVATIONS', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_OBSERVATIONS, t)}</dd></div>
+                  <div className="settings-summary-item"><dt>{t('Sessions')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_SESSION_COUNT', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_SESSION_COUNT, t)}</dd></div>
+                </dl>}
+                <SettingsSearchStatus />
+                {metadata && <section className="settings-presets" aria-label={t('Presets')}>
+                  <h3>{t('Presets')}</h3>
+                  <ul>{PRESET_IDS.map(id => <li key={id}>
+                    <div><strong>{t(PRESET_WORDS[id].title)}</strong><p>{t(PRESET_WORDS[id].help)}</p></div>
+                    <button type="button" className="mem-btn" data-settings-preset={id}
+                      aria-label={`${previewPresetLabel} (${t(PRESET_WORDS[id].title)})`}
+                      onClick={event => previewPreset(id, event.currentTarget)}>{previewPresetLabel}</button>
+                  </li>)}</ul>
+                  {preview && <div className="settings-preset-preview" aria-label={t(PRESET_WORDS[preview.id].title)}>
+                    <h4>{t(PRESET_WORDS[preview.id].title)}</h4>
+                    {preview.changes.length ? <>
+                      <ul className="settings-preset-diff">{preview.changes.map(({ key, before, after }) => (
+                        <li key={key}><span>{t(SETTINGS_SCHEMA[key].label)}</span>{' '}
+                          {isValidNumericSetting(key, before) ? formatCount(Number(before)) : before || '—'} → {formatCount(Number(after))}</li>
+                      ))}</ul>
+                      <InlineConfirm question={t('Apply these changes to the draft? Save to send them to the worker.')}
+                        confirmLabel={t('Apply to draft')} busyLabel={t('Apply to draft')} busy={isMetadataRefreshing}
+                        onConfirm={confirmPreset} onCancel={() => setPreview(null)} />
+                    </> : <>
+                      <p role="status">{t('Already matches this preset.')}</p>
+                      <button type="button" className="mem-btn" onClick={() => setPreview(null)}>{t('Dismiss')}</button>
+                    </>}
+                  </div>}
+                </section>}
+              </>}
+              {section === 'search' && section === activeSection && <SettingsSearchStatus />}
+              {match && section === activeSection && SETTINGS_SCHEMA[match].group === section && !fieldVisible(match) && (
+                <div id={`${match}-condition`} tabIndex={-1} className="form-field">
+                  <p>{t(SETTINGS_SCHEMA[match].label)}</p>
+                  <p className="field-help">{t(SETTINGS_SCHEMA[match].help)}</p>
+                  <p className="field-help">{hiddenSettingReason(match, formState, t)}</p>
+                </div>
+              )}
+              {renderSectionFields(section)}
+              {section === 'backups' && <>
+                <Subsection label={t('Status')}>
+                  {section === activeSection && <BackupStatusPanel />}
+                </Subsection>
+                <p className="toggle-description"><SettingsMessage message="Run {command} to restore a snapshot."
+                  values={{ command: <code>npx claude-mem restore &lt;file&gt;</code> }} /></p>
+              </>}
+            </>))}
+          </div>}
         </div>
+
+        {/* Stays in view at the foot of the window however long the category is, as the dialog's footer did. */}
+        <footer className={`settings-footer${isDirty ? ' settings-footer--dirty' : ''}${activeSection === 'appearance' && !isDirty ? ' settings-footer--browser-only' : ''}`}>
+          <LeaveQuestion draft={draft} />
+          <div className="mem-footeracts settings-footer-acts" hidden={!!draft.leaveQuestion}>
+            <button
+              type="button"
+              className="mem-btn mem-btn--primary save-btn"
+              onClick={handleSave}
+              disabled={isSaving || !isLoaded || !canEdit}
+              aria-disabled={!isDirty || saveBlocked || undefined}
+              aria-describedby={footerLineId}
+            >
+              {isSaving ? t('Saving...') : t('Save settings')}
+            </button>
+            {/* Leaving asks first when changes would be lost (useSettingsDraft). */}
+            <a className="mem-textbtn settings-cancel" href={timelineHash()} onClick={leaveByLink(timelineHash())}>{t('Cancel')}</a>
+            {showRestart && <a className="mem-btn settings-restart" href={restartDisabled ? undefined : '/restart'}
+              role={restartDisabled ? 'link' : undefined} aria-disabled={restartDisabled || undefined}>{t('Restart worker')}</a>}
+            <div className="settings-footer-state" id={footerLineId}>
+              {!canEdit && <p>{t('Open the viewer on the worker machine to change worker settings.')}</p>}
+              {canEdit && (footerState === 'clean' || footerState === 'dirty') && (
+                <p className={`settings-changes settings-changes--${footerState}`}>{footerWords}</p>
+              )}
+              <div className="save-status" role="status" aria-live="polite">
+                {isLoaded && metadataLoadError && (
+                  <span className="error">
+                    {t('Could not refresh settings details. Showing the last loaded details.')}
+                    <button type="button" className="mem-btn" onClick={onRetryLoad}>{t('Retry')}</button>
+                  </span>
+                )}
+                {footerState === 'loading' && <span>{footerWords}</span>}
+                {footerState === 'load-failed' && (
+                  // G17: the plain words, the raw cause folded under Details in monospace, then Retry. A refused read
+                  // (the Fly host's gate refuses /api/settings) lands here: the fields stay disabled on their defaults.
+                  <span className="error" role="alert">
+                    {footerWords}
+                    {loadError && (
+                      <details className="settings-error-details">
+                        <summary>{t('Details')}</summary>
+                        <pre>{loadError}</pre>
+                      </details>
+                    )}
+                    <button type="button" className="mem-btn" onClick={onRetryLoad}>{t('Retry')}</button>
+                  </span>
+                )}
+                {footerState === 'saving' && <span>{footerWords}</span>}
+                {footerState === 'saved' && <span className="success"><CheckCircleIcon size={16} />{footerWords}</span>}
+                {failureWords && footerState !== 'saving' && (
+                  <span className="error">
+                    {failureWords}
+                    {saveStatus.reason && !reportedIssues.length && (
+                      <details className="settings-error-details">
+                        <summary>{t('Details')}</summary>
+                        <pre>{translateSettingsStatus(saveStatus.reason, t)}</pre>
+                      </details>
+                    )}
+                  </span>
+                )}
+                {hiddenIssues.length > 0 && <ul className="settings-issue-summary error">
+                  {hiddenIssues.map(issue => <li key={issue.key}>
+                    {formatSettingIssue(issue, t)}{' '}
+                    {issue.code === 'env-overridden' && isSettingKey(issue.key) && <button type="button" className="mem-textbtn"
+                      onClick={() => { if (isSettingKey(issue.key)) discardSetting(issue.key); }}>{t('Discard edit')}</button>}
+                  </li>)}
+                </ul>}
+              </div>
+            </div>
+          </div>
+        </footer>
       </div>
-    </div>
+    </main>
   );
 }

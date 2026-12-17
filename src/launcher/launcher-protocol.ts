@@ -15,5 +15,13 @@
  * 3 — `hook` runs the hook-only plugin/scripts/hook-service.cjs when present
  *     (falling back to worker-service.cjs), so a hook no longer parses the
  *     whole worker bundle.
+ * 4 — preserve the exit status of the new local messages subcommand.
+ * 5 — forward a complete hook JSON payload without waiting for stdin to close.
+ * 6 — remember a where.exe Bun path on disk so later hooks skip the lookup
+ *     (#6761).
+ * 7 — quote a .cmd/.bat Bun shim's arguments for cmd.exe per argument ("" for
+ *     embedded quotes) instead of shell:true (#6824).
+ * 8 — scope the Claude Code plugin toggle to Claude hooks so installed
+ *     launchers still dispatch other hosts' hooks and shared worker commands.
  */
-export const LAUNCHER_PROTOCOL = 3;
+export const LAUNCHER_PROTOCOL = 8;

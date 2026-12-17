@@ -58,8 +58,8 @@ async function post(gateway: StartedWireGateway, path: string, body: unknown, he
   return response;
 }
 
-function spooled(kind?: HookSpoolEntry['kind']): HookSpoolEntry[] {
-  const entries = spool.entries();
+async function spooled(kind?: HookSpoolEntry['kind']): Promise<HookSpoolEntry[]> {
+  const entries = await spool.entries();
   return kind ? entries.filter(entry => entry.kind === kind) : entries;
 }
 
@@ -157,10 +157,10 @@ describe('wire capture pipeline', () => {
       await gateway.stop();
     }
 
-    const inits = spooled('session_init');
-    const observations = spooled('observation');
-    const summaries = spooled('summarize');
-    expect(spooled()).toHaveLength(3);
+    const inits = (await spooled('session_init'));
+    const observations = (await spooled('observation'));
+    const summaries = (await spooled('summarize'));
+    expect((await spooled())).toHaveLength(3);
     expect(inits).toHaveLength(1);
     expect(inits[0].payload).toEqual({
       contentSessionId: 'codex-thread-1', platformSource: 'codex', prompt: 'list the files', nativePromptId: 'turn-1', cwd: '/Users/me/proj',
@@ -197,7 +197,7 @@ describe('wire capture pipeline', () => {
     }
     await drainHookSpool(spool);
     // The worker's generator stored the observation and linked its tool use.
-    store.linkToolUsesToObservation({ contentSessionId: 'codex-thread-1', toolUseIds: ['call_1'], observationId: 1 });
+    store.linkToolUsesToObservation({ contentSessionId: 'codex-thread-1', platformSource: 'codex', toolUseIds: ['call_1'], observationId: 1 });
     const rowsBefore = { sessions: countRows('sdk_sessions'), prompts: countRows('user_prompts'), toolUses: countRows('tool_uses') };
 
     const restartedGateway = await startCapturingGateway();
@@ -225,7 +225,7 @@ describe('wire capture pipeline', () => {
       });
       await post(gateway, '/r/claude/v1/messages', request, headers);
       await sleep(TURN_QUIET_MS_FOR_TEST * 4);
-      expect(spooled('summarize')).toHaveLength(0);
+      expect((await spooled('summarize'))).toHaveLength(0);
 
       upstream.setReply({ kind: 'sse', chunks: [sse(
         messageStart,
@@ -239,12 +239,12 @@ describe('wire capture pipeline', () => {
       await gateway.stop();
     }
     // No folder in the request: filed under the agent's unattributed project, with no cwd.
-    expect(spooled('session_init').map(entry => entry.payload)).toEqual([{
+    expect((await spooled('session_init')).map(entry => entry.payload)).toEqual([{
       contentSessionId: 'error-turn', platformSource: 'claude', prompt: 'fix the build',
       nativePromptId: expect.stringMatching(/^wire:[0-9a-f]{32}$/), project: 'claude-code-unattributed',
     }]);
     // The spool normalizes the platform (claude-code → claude), as for the hooks.
-    expect(spooled('summarize').map(entry => entry.payload)).toEqual([{
+    expect((await spooled('summarize')).map(entry => entry.payload)).toEqual([{
       contentSessionId: 'error-turn', platformSource: 'claude', lastAssistantMessage: 'Fixed.',
     }]);
   });
@@ -259,7 +259,7 @@ describe('wire capture pipeline', () => {
     } finally {
       await gateway.stop();
     }
-    expect(spooled()).toEqual([]);
+    expect((await spooled())).toEqual([]);
   });
 
   it('with consent, a turn is recorded without its headers and a helper request is not recorded', async () => {

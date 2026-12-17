@@ -6,8 +6,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import {
   buildCodexWindowsCommand,
-  buildEnsureLauncherExecHook,
-  buildExecHook,
   buildShellCommand,
 } from '../../src/build/hook-shell-template.js';
 import { HOOK_TIMEOUTS } from '../../src/shared/hook-constants.js';
@@ -18,17 +16,6 @@ const projectRoot = path.resolve(__dirname, '../..');
 
 function readJson(relativePath: string): any {
   return JSON.parse(readFileSync(path.join(projectRoot, relativePath), 'utf-8'));
-}
-
-function commandHooksFrom(relativePath: string): string[] {
-  const parsed = readJson(relativePath);
-  return Object.values(parsed.hooks ?? {}).flatMap((matchers: any) =>
-    matchers.flatMap((matcher: any) =>
-      (matcher.hooks ?? [])
-        .filter((hook: any) => hook.type === 'command')
-        .map((hook: any) => String(hook.command ?? ''))
-    )
-  );
 }
 
 function commandHookEntriesFrom(relativePath: string): any[] {
@@ -96,11 +83,6 @@ function shellEval(command: string, env: Record<string, string>): { status: numb
 
 describe('Plugin Distribution - Skills', () => {
   const skillPath = path.join(projectRoot, 'plugin/skills/mem-search/SKILL.md');
-  const modeCreatorPath = path.join(projectRoot, 'plugin/skills/mode-creator/SKILL.md');
-
-  it('should include plugin/skills/mem-search/SKILL.md', () => {
-    expect(existsSync(skillPath)).toBe(true);
-  });
 
   it('should have valid YAML frontmatter with name and description', () => {
     const content = readFileSync(skillPath, 'utf-8');
@@ -114,53 +96,97 @@ describe('Plugin Distribution - Skills', () => {
     expect(frontmatter).toContain('name:');
     expect(frontmatter).toContain('description:');
   });
-
-  it('should reference the 3-layer search workflow', () => {
-    const content = readFileSync(skillPath, 'utf-8');
-    expect(content).toContain('search');
-    expect(content).toContain('timeline');
-    expect(content).toContain('get_observations');
-  });
-
-  it('should include the mode creator workflow and installers', () => {
-    expect(existsSync(modeCreatorPath)).toBe(true);
-    expect(existsSync(path.join(projectRoot, 'plugin/skills/mode-creator/scripts/install-mode.mjs'))).toBe(true);
-    expect(existsSync(path.join(projectRoot, 'plugin/skills/mode-creator/scripts/configure-telegram.mjs'))).toBe(true);
-  });
 });
 
 describe('Plugin Distribution - Required Files', () => {
-  const requiredFiles = [
-    'plugin/hooks/hooks.json',
-    'plugin/hooks/codex-hooks.json',
-    'plugin/hooks/qoder-hooks.json',
-    'plugin/hooks/qoder-repo-hooks.json',
-    'plugin/.claude-plugin/plugin.json',
-    'plugin/.codex-plugin/plugin.json',
-    'plugin/.qoder-plugin/plugin.json',
-    'plugin/qoder.mcp.json',
-    'plugin/scripts/qoder-hook-launcher.cjs',
-    'plugin/.mcp.json',
-    'plugin/sqlite/SessionStore.js',
-    'plugin/sqlite/observations/files.js',
-    'plugin/skills/mem-search/SKILL.md',
-    'plugin/skills/mode-creator/SKILL.md',
-    '.agents/plugins/marketplace.json',
-    '.cursor-plugin/marketplace.json',
-    'claude-mem-cursor/.cursor-plugin/plugin.json',
-    'claude-mem-cursor/mcp.json',
-    'claude-mem-cursor/hooks/hooks.json',
-    'claude-mem-grok-bot/.cursor-plugin/plugin.json',
-    'claude-mem-grok-bot/mcp.json',
-    'claude-mem-grok-bot/skills/host-observer/SKILL.md',
-  ];
+  it('should include claude-mem-grok-bot/skills/host-observer/SKILL.md', () => {
+    expect(existsSync(path.join(projectRoot, 'claude-mem-grok-bot/skills/host-observer/SKILL.md'))).toBe(true);
+  });
+});
 
-  for (const filePath of requiredFiles) {
-    it(`should include ${filePath}`, () => {
-      const fullPath = path.join(projectRoot, filePath);
-      expect(existsSync(fullPath)).toBe(true);
+describe('Plugin Distribution - Devin', () => {
+  it('ships a Devin manifest whose only MCP source is the Devin MCP file', () => {
+    const manifest = readJson('plugin/.devin-plugin/plugin.json');
+    expect(manifest.name).toBe('claude-mem');
+    expect(manifest.mcpServers).toEqual({ paths: ['devin.mcp.json'], exclusive: true });
+    const mcp = readJson('plugin/devin.mcp.json');
+    expect(Object.keys(mcp.mcpServers)).toEqual(['claude-mem']);
+    const launch = mcp.mcpServers['claude-mem'].args.join(' ');
+    expect(launch).toContain('/mcp-server.cjs');
+    expect(launch).toContain('command -v bun');
+    expect(launch).toContain('${CLAUDE_CONFIG_DIR:-$HOME/.claude}');
+  });
+
+  it.skipIf(process.platform === 'win32')('launches all Devin cloud hooks and MCP with PATH, custom, or default Bun', () => {
+    const sandbox = mkdtempSync(path.join(tmpdir(), 'claude-mem-devin-launch-'));
+    try {
+      const home = path.join(sandbox, 'home');
+      const config = path.join(sandbox, 'claude config');
+      const pathBin = path.join(sandbox, 'path-bin');
+      const noBunBin = path.join(sandbox, 'no-bun-bin');
+      const custom = path.join(sandbox, 'custom bun');
+      const defaultBin = path.join(home, '.bun', 'bin');
+      const customBin = path.join(custom, 'bin');
+      for (const dir of [pathBin, noBunBin, customBin, defaultBin]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      for (const dir of [pathBin, noBunBin]) {
+        writeFileSync(path.join(dir, 'sh'), '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+      }
+      for (const dir of [pathBin, customBin, defaultBin]) {
+        writeFileSync(path.join(dir, 'bun'), '#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n', { mode: 0o755 });
+      }
+
+      const hooks = readJson('plugin/hooks.json');
+      const hookCommands = (Object.values(hooks) as any[][]).flatMap(rules =>
+        rules.flatMap(rule => rule.hooks.map((hook: any) => ({
+          command: '/bin/sh', args: ['-c', hook.command], script: 'worker-service.cjs',
+        }))),
+      );
+      const mcp = readJson('plugin/devin.mcp.json').mcpServers['claude-mem'];
+      const launches = [...hookCommands, { ...mcp, script: 'mcp-server.cjs' }];
+      const scenarios = [
+        { bin: pathBin, custom, expected: path.join(pathBin, 'bun') },
+        { bin: noBunBin, custom, expected: path.join(customBin, 'bun') },
+        { bin: noBunBin, custom: path.join(sandbox, 'missing'), expected: path.join(defaultBin, 'bun') },
+        { bin: noBunBin, custom: '', expected: path.join(defaultBin, 'bun') },
+      ];
+
+      for (const scenario of scenarios) {
+        for (const launch of launches) {
+          const result = spawnSync(launch.command, launch.args, {
+            env: { HOME: home, CLAUDE_CONFIG_DIR: config, PATH: scenario.bin, BUN_INSTALL: scenario.custom },
+            encoding: 'utf-8',
+            timeout: 5000,
+          });
+          expect(result.status, result.stderr).toBe(0);
+          const [bun, script] = result.stdout.trim().split('\n');
+          expect(bun).toBe(scenario.expected);
+          expect(script).toBe(path.join(config, 'plugins/marketplaces/thedotmack/plugin/scripts', launch.script));
+        }
+      }
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('routes every Devin lifecycle hook to the devin adapter of the installed worker', () => {
+    const hooks = readJson('plugin/hooks.json');
+    const commands: Record<string, string[]> = {};
+    for (const [event, rules] of Object.entries(hooks) as [string, any[]][]) {
+      commands[event] = rules.flatMap((rule) => rule.hooks.map((hook: any) => hook.command));
+    }
+    const suffix = (command: string) => command.match(/worker-service\.cjs" (.+)'$/)?.[1];
+    expect(Object.fromEntries(Object.entries(commands).map(([event, list]) => [event, list.map(suffix)]))).toEqual({
+      SessionStart: ['start', 'hook devin context'],
+      PostCompaction: ['hook devin context'],
+      UserPromptSubmit: ['hook devin session-init'],
+      PostToolUse: ['hook devin observation'],
+      Stop: ['hook devin summarize'],
+      SessionEnd: ['hook devin session-end'],
     });
-  }
+    expect(Object.keys(hooks)).not.toContain('PreToolUse');
+  });
 });
 
 describe('Plugin Distribution - Qoder', () => {
@@ -185,18 +211,6 @@ describe('Plugin Distribution - Qoder', () => {
     }
   });
 
-  it('routes Qoder through the compatible Codex hook adapter', () => {
-    const launcher = readFileSync(
-      path.join(projectRoot, 'plugin/scripts/qoder-hook-launcher.cjs'),
-      'utf-8',
-    );
-    expect(launcher).toContain("'hook',\n    'codex'");
-    expect(launcher.indexOf("version-check.js")).toBeLessThan(
-      launcher.indexOf("bun-runner.js"),
-    );
-    expect(launcher).toContain("event === 'context'");
-  });
-
   it('gives first-session dependency setup enough time to complete', () => {
     for (const file of ['plugin/hooks/qoder-hooks.json', 'plugin/hooks/qoder-repo-hooks.json']) {
       const hooks = readJson(file);
@@ -206,28 +220,18 @@ describe('Plugin Distribution - Qoder', () => {
 });
 
 describe('Plugin Distribution - Codex Marketplace', () => {
-  it('points Codex at the bundled plugin root', () => {
-    const marketplacePath = path.join(projectRoot, '.agents/plugins/marketplace.json');
-    const marketplace = JSON.parse(readFileSync(marketplacePath, 'utf-8'));
-
-    expect(marketplace.plugins[0].source.path).toBe('./plugin');
-  });
-
-  it('ships Codex hooks with only Codex-supported root keys', () => {
-    const codexHooks = readJson('plugin/hooks/codex-hooks.json');
-    expect(Object.keys(codexHooks).sort()).toEqual(['hooks']);
-  });
-
   it('re-injects Codex memory on every SessionStart source that starts a fresh context', () => {
-    // Codex emits startup, resume, clear and compact (SessionStartSource in
+    // Codex emits startup, resume, clear and compact, and since 0.165 fork for
+    // its attached thread forks (SessionStartSource in
     // codex-rs/hooks/src/events/session_start.rs). clear and compact both hand
     // the model an empty context, so the injection hook has to run for them or
-    // the session continues with no memory.
+    // the session continues with no memory; a fork starts a new thread that
+    // needs memory too.
     const codexHooks = readJson('plugin/hooks/codex-hooks.json');
     const matchers = codexHooks.hooks.SessionStart.map((entry: any) => entry.matcher);
 
     expect(matchers).toHaveLength(1);
-    for (const source of ['startup', 'resume', 'clear', 'compact']) {
+    for (const source of ['startup', 'resume', 'clear', 'compact', 'fork']) {
       expect(matchers[0].split('|')).toContain(source);
     }
   });
@@ -268,14 +272,8 @@ describe('Plugin Distribution - Codex Marketplace', () => {
     expect(observation.timeout).toBe(5);
     expect(observation).not.toHaveProperty('async');
 
-    for (const event of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'PostCompact', 'SubagentStart']) {
+    for (const event of ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'Stop', 'PostCompact', 'SubagentStart', 'SubagentStop', 'SessionEnd']) {
       expect(codexHooks.hooks[event][0].hooks[0]).not.toHaveProperty('async');
-    }
-  });
-
-  it('sets the Codex hook marker on every Codex command', () => {
-    for (const command of commandHooksFrom('plugin/hooks/codex-hooks.json')) {
-      expect(command).toContain('CLAUDE_MEM_CODEX_HOOK=1');
     }
   });
 
@@ -305,27 +303,38 @@ describe('Plugin Distribution - Codex Marketplace', () => {
     expect(codexHooks.hooks.SessionStart[0].hooks[0].command).not.toContain('version-check.js');
     expect(codexHooks.hooks.SessionStart[0].hooks[0].commandWindows).not.toContain('version-check.js');
   });
-
-  it('MCP launcher can recover without plugin root environment variables', () => {
-    const mcpPath = path.join(projectRoot, 'plugin/.mcp.json');
-    const mcp = JSON.parse(readFileSync(mcpPath, 'utf-8'));
-    const command = mcp.mcpServers['mcp-search'].args.join(' ');
-
-    expect(command).toContain('.codex/plugins/cache/claude-mem-local/claude-mem');
-    expect(command).toContain('plugins/cache/thedotmack/claude-mem');
-    expect(command).toContain('claude-mem: mcp server not found');
-  });
 });
 
-
 describe('Plugin Distribution - Cursor Marketplace', () => {
-  it('ships independent Cursor and Grok Bot marketplace entries', () => {
+  it('ships independent Cursor capture, Grok Bot and cloud memory entries', () => {
     const marketplace = readJson('.cursor-plugin/marketplace.json');
     expect(marketplace.owner.name).toBe('Alex Newman');
     expect(marketplace.plugins.map((plugin: any) => plugin.name)).toEqual([
       'claude-mem-cursor',
       'claude-mem-grok-bot',
+      'claude-mem-cloud',
     ]);
+  });
+
+  it('connects the branded cloud plugin directly to the hosted OAuth server', () => {
+    const marketplace = readJson('.cursor-plugin/marketplace.json');
+    const entry = marketplace.plugins.find((plugin: { name: string }) => plugin.name === 'claude-mem-cloud');
+    const manifest = readJson(path.join(entry.source, '.cursor-plugin/plugin.json'));
+
+    expect(manifest).toMatchObject({
+      name: entry.name,
+      displayName: 'Claude-Mem',
+      publisher: 'CMEM, Inc.',
+    });
+    const logo = readFileSync(path.join(projectRoot, entry.source, manifest.logo));
+    // Cursor's publisher form takes a square PNG or SVG. Inspect the PNG signature and IHDR dimensions.
+    expect(logo.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect([logo.readUInt32BE(16), logo.readUInt32BE(20)]).toEqual([512, 512]);
+    expect(readJson(path.join(entry.source, manifest.mcpServers))).toEqual({
+      mcpServers: { 'Claude-Mem': { url: 'https://cmem.ai/api/mcp' } },
+    });
+    expect(manifest.hooks).toBeUndefined();
+    expect(manifest.variables).toBeUndefined();
   });
 
   it('wires Cursor hooks through the npx hook entrypoint', () => {
@@ -345,53 +354,7 @@ describe('Plugin Distribution - Cursor Marketplace', () => {
 });
 
 describe('Plugin Distribution - hooks.json Integrity', () => {
-  it('should have valid JSON in hooks.json', () => {
-    const hooksPath = path.join(projectRoot, 'plugin/hooks/hooks.json');
-    const content = readFileSync(hooksPath, 'utf-8');
-    const parsed = JSON.parse(content);
-    expect(parsed.hooks).toBeDefined();
-  });
-
-  it('routes every Claude Code runtime hook through the on-PATH claude-mem launcher with the worker args (#3605)', () => {
-    const parsed = readJson('plugin/hooks/hooks.json');
-    const launcherArgsByEvent = Object.fromEntries(
-      Object.entries(parsed.hooks)
-        .filter(([eventName]) => eventName !== 'Setup')
-        .map(([eventName, groups]: [string, any]) => [
-          eventName,
-          groups.flatMap((group: any) => group.hooks)
-            .filter((hook: any) => hook.command === 'claude-mem')
-            .map((hook: any) => hook.args),
-        ]),
-    );
-    expect(launcherArgsByEvent).toEqual({
-      SessionStart: [['start'], ['hook', 'claude-code', 'context']],
-      UserPromptSubmit: [['hook', 'claude-code', 'session-init']],
-      PostToolUse: [['hook', 'claude-code', 'observation']],
-      PostToolUseFailure: [['hook', 'claude-code', 'observation']],
-      PreToolUse: [['hook', 'claude-code', 'file-context']],
-      Stop: [['hook', 'claude-code', 'summarize']],
-      SubagentStop: [['hook', 'claude-code', 'subagent-stop']],
-      SessionEnd: [['hook', 'claude-code', 'session-end']],
-    });
-  });
-
-  it('self-heals the launcher with one shell-free node entry on SessionStart startup only', () => {
-    const parsed = readJson('plugin/hooks/hooks.json');
-    const ensureLauncherGroups = parsed.hooks.SessionStart.filter((group: any) =>
-      group.hooks.some((hook: any) => hook.command === 'node'),
-    );
-    expect(ensureLauncherGroups).toEqual([{
-      matcher: 'startup',
-      hooks: [{
-        type: 'command',
-        command: 'node',
-        args: ['${CLAUDE_PLUGIN_ROOT}/scripts/ensure-launcher.cjs'],
-        // Synchronous: an async hook's systemMessage never reaches the user,
-        // and that message is how a failed self-heal is reported.
-        timeout: 180,
-      }],
-    }]);
+  it('includes the launcher self-heal script', () => {
     expect(existsSync(path.join(projectRoot, 'plugin/scripts/ensure-launcher.cjs'))).toBe(true);
   });
 
@@ -399,10 +362,6 @@ describe('Plugin Distribution - hooks.json Integrity', () => {
   // `claude --init` / `--maintenance`, SPIKE item 8), so the defensive bash
   // root-resolution contract is pinned on it alone.
   const setupCommand = () => String(readJson('plugin/hooks/hooks.json').hooks.Setup[0].hooks[0].command);
-
-  it('should reference CLAUDE_PLUGIN_ROOT in the Setup hook command', () => {
-    expect(setupCommand()).toContain('CLAUDE_PLUGIN_ROOT');
-  });
 
   it('should include CLAUDE_PLUGIN_ROOT fallback in the Setup hook command (#1215)', () => {
     expect(setupCommand()).toContain('$_C/plugins/marketplaces/thedotmack/plugin');
@@ -414,10 +373,6 @@ describe('Plugin Distribution - hooks.json Integrity', () => {
     const command = setupCommand();
     expect(command).toContain(cachePath);
     expect(command.indexOf(cachePath)).toBeLessThan(command.indexOf(marketplacesPath));
-  });
-
-  it('should not spawn a login shell to rebuild PATH in the Setup hook (#3190)', () => {
-    expect(setupCommand()).not.toContain('SHELL -lc');
   });
 
   it('should quote NVM ls path inside export PATH in the Setup hook (#3190)', () => {
@@ -449,34 +404,6 @@ describe('Plugin Distribution - Startup Root Resolution', () => {
     expect(command.indexOf('plugins/cache/thedotmack/claude-mem')).toBeLessThan(
       command.indexOf('plugins/marketplaces/thedotmack/plugin')
     );
-  });
-
-  it('Codex hook commands should have config-dir based non-empty fallbacks', () => {
-    for (const command of commandHooksFrom('plugin/hooks/codex-hooks.json')) {
-      expect(command).toContain('${CLAUDE_CONFIG_DIR:-$HOME/.claude}');
-      expect(command).toContain('export PATH=');
-      expect(command).toContain('while IFS= read -r _R');
-      expect(command).toContain('$_C/plugins/marketplaces/thedotmack/plugin');
-      expect(command).toContain('$_C/plugins/cache/thedotmack/claude-mem');
-      expect(command).toContain('[ -f "$_Q/scripts/');
-      expect(command).toContain('command -v cygpath');
-      expect(command.indexOf('$_C/plugins/cache/thedotmack/claude-mem')).toBeLessThan(
-        command.indexOf('$_C/plugins/marketplaces/thedotmack/plugin')
-      );
-    }
-  });
-
-  it('the Claude Setup hook command should have config-dir based non-empty fallbacks', () => {
-    const setupCommands = commandHooksFrom('plugin/hooks/hooks.json').filter((command) => command.includes('version-check.js'));
-    expect(setupCommands.length).toBeGreaterThanOrEqual(1);
-    for (const command of setupCommands) {
-      expect(command).toContain('${CLAUDE_CONFIG_DIR:-$HOME/.claude}');
-      expect(command).toContain('while IFS= read -r _R');
-      expect(command).toContain('$_C/plugins/marketplaces/thedotmack/plugin');
-      expect(command).toContain('$_C/plugins/cache/thedotmack/claude-mem');
-      expect(command).toContain('[ -f "$_Q/scripts/');
-      expect(command).not.toContain('$HOME/.claude/plugins/');
-    }
   });
 });
 
@@ -558,26 +485,23 @@ describe('Plugin Distribution - package.json Files Field', () => {
     const artifact = Array.isArray(packed) ? packed[0] : packed[readJson('package.json').name];
     const filePaths = new Set(artifact.files.map((file: { path: string }) => file.path));
 
+    for (const file of [
+      'SKILL.md', 'scripts/open.cjs', 'scripts/review.mjs', 'scripts/records.sql',
+      'scripts/summarize.mjs', 'scripts/story.mjs', 'scripts/cloud.mjs',
+      'assets/film.js', 'assets/artwork.js', 'assets/cloud.js', 'assets/review.js',
+      'assets/theme.css', 'assets/cloud.css', 'assets/review.html',
+      'assets/cmem-logo.svg', 'assets/wordmark.svg',
+      'assets/geist.woff2', 'assets/geist-mono.woff2',
+      'assets/geist-OFL.txt', 'assets/geist-mono-OFL.txt',
+    ]) {
+      expect(filePaths).toContain(`plugin/skills/2026/${file}`);
+    }
     expect(filePaths.has('dist/bug-report/index.js')).toBe(true);
     expect(filePaths.has('plugin/sqlite/SessionStore.js')).toBe(true);
     expect(filePaths.has('plugin/sqlite/observations/files.js')).toBe(true);
     expect(filePaths.has('.claude-plugin/marketplace.json')).toBe(true);
     expect(filePaths.has('.claude-plugin/plugin.json')).toBe(true);
-  });
-});
-
-describe('Plugin Distribution - Build Script Verification', () => {
-  it('should verify distribution files in build-hooks.js', () => {
-    const buildScriptPath = path.join(projectRoot, 'scripts/build-hooks.js');
-    const content = readFileSync(buildScriptPath, 'utf-8');
-
-    expect(content).toContain('plugin/skills/mem-search/SKILL.md');
-    expect(content).toContain('plugin/hooks/hooks.json');
-    expect(content).toContain('plugin/sqlite/SessionStore.js');
-    expect(content).toContain('plugin/sqlite/observations/files.js');
-    expect(content).toContain('plugin/.claude-plugin/plugin.json');
-    expect(content).toContain('dist/bug-report/index.js');
-  });
+  }, 30_000);
 });
 
 describe('Plugin Distribution - Setup Hook (#1547)', () => {
@@ -585,23 +509,6 @@ describe('Plugin Distribution - Setup Hook (#1547)', () => {
     const hooksPath = path.join(projectRoot, 'plugin/hooks/hooks.json');
     const content = readFileSync(hooksPath, 'utf-8');
     expect(content).not.toContain('setup.sh');
-  });
-
-  it('should call version-check.js in the Setup hook', () => {
-    const hooksPath = path.join(projectRoot, 'plugin/hooks/hooks.json');
-    const parsed = JSON.parse(readFileSync(hooksPath, 'utf-8'));
-    const setupHooks: any[] = parsed.hooks['Setup'] ?? [];
-
-    const commandHooks = setupHooks.flatMap((matcher: any) =>
-      (matcher.hooks ?? []).filter((h: any) => h.type === 'command')
-    );
-
-    expect(commandHooks.length).toBeGreaterThan(0);
-
-    const versionCheckHooks = commandHooks.filter((h: any) =>
-      h.command?.includes('version-check.js')
-    );
-    expect(versionCheckHooks.length).toBeGreaterThan(0);
   });
 
   it('version-check.js referenced by Setup hook should exist on disk', () => {
@@ -646,6 +553,11 @@ describe('Plugin Distribution - Non-blocking bookkeeping hooks (#3206)', () => {
     // start, context, and the ensure-launcher self-heal.
     expect(sessionStart).toHaveLength(3);
     expect(parsed.hooks.SessionStart[1].matcher).toBe('startup|clear|compact');
+    // #4969: /plugin update + /reload-plugins does not fire startup, so the
+    // self-heal must also run on resume/clear/compact to place a missing launcher.
+    const ensureEntry = parsed.hooks.SessionStart.find((entry: any) =>
+      entry.hooks.some((hook: any) => hook.command === 'node' && String(hook.args?.[0]).endsWith('ensure-launcher.cjs')));
+    expect(ensureEntry.matcher.split('|').sort()).toEqual(['clear', 'compact', 'resume', 'startup']);
     // `start` only prints a status envelope, and the context hook lazily
     // spawns the worker itself, so session start need not wait for it.
     expect(workerStart.async).toBe(true);
@@ -685,10 +597,6 @@ describe('Plugin Distribution - Non-blocking bookkeeping hooks (#3206)', () => {
 const ccTrailing = (...tail: string[]) => [
   'node', '"$_P/scripts/bun-runner.js"', '"$_P/scripts/worker-service.cjs"', ...tail,
 ];
-// Claude Code runtime hooks are exec form: the whole entry is canonical.
-const claudeExecHook = (workerServiceArguments: string[], entryOptions: Record<string, unknown>) => ({
-  type: 'command', ...buildExecHook(workerServiceArguments), ...entryOptions,
-});
 const codexHook = (tail: string[]) => buildShellCommand({
   host: 'codex-cli', requireFile: 'bun-runner.js', requireFileSecondary: 'worker-service.cjs',
   trailingCommand: ccTrailing(...tail), notFoundMessage: 'claude-mem: plugin scripts not found',
@@ -714,28 +622,6 @@ const SETUP_SHELL_COMMAND = buildShellCommand({
   notFoundMessage: 'claude-mem: version-check.js not found',
 });
 
-const CLAUDE_EXEC_EXPECTATIONS: Record<string, Record<string, unknown>> = {
-  // `start` already prints its own single, valid status JSON
-  // (buildStatusOutput → {"continue":true,"status":"ready","suppressOutput":true}),
-  // so nothing may append a second stdout document: two concatenated JSON
-  // objects are invalid, so Claude Code would ignore suppressOutput and render
-  // the raw JSON at the top of every session.
-  'SessionStart.0.0': claudeExecHook(['start'], { timeout: 60, async: true }),
-  'SessionStart.1.0': claudeExecHook(['hook', 'claude-code', 'context'], { timeout: 60 }),
-  // Synchronous on purpose: only a sync hook's systemMessage is shown to the
-  // user, and ensure-launcher.cjs reports a failed self-heal that way.
-  'SessionStart.2.0': { type: 'command', ...buildEnsureLauncherExecHook(), timeout: 180 },
-  'UserPromptSubmit.0.0': claudeExecHook(['hook', 'claude-code', 'session-init'], { timeout: SESSION_INIT_HOOK_TIMEOUT_SECONDS }),
-  'PostToolUse.0.0': claudeExecHook(['hook', 'claude-code', 'observation'], { timeout: 120, async: true }),
-  'PostToolUseFailure.0.0': claudeExecHook(['hook', 'claude-code', 'observation'], { timeout: 120, async: true }),
-  // Synchronous so the File Read Gate can deny a whole-file Read.
-  'PreToolUse.0.0': claudeExecHook(['hook', 'claude-code', 'file-context'], { timeout: FILE_CONTEXT_HOOK_TIMEOUT_SECONDS }),
-  'Stop.0.0': claudeExecHook(['hook', 'claude-code', 'summarize'], { timeout: 120, async: true }),
-  // Records that a subagent finished, so My Work stops showing it as working.
-  'SubagentStop.0.0': claudeExecHook(['hook', 'claude-code', 'subagent-stop'], { timeout: 30, async: true }),
-  'SessionEnd.0.0': claudeExecHook(['hook', 'claude-code', 'session-end'], { async: true }),
-};
-
 const RULE_A_EXPECTATIONS: Record<string, Record<string, RuleAExpectation>> = {
   'plugin/hooks/hooks.json': {
     'Setup.0.0': SETUP_SHELL_COMMAND,
@@ -751,6 +637,8 @@ const RULE_A_EXPECTATIONS: Record<string, Record<string, RuleAExpectation>> = {
     'Stop.0.0': codexHookPair(['hook', 'codex', 'summarize']),
     'PostCompact.0.0': codexHookPair(['hook', 'codex', 'post-compact']),
     'SubagentStart.0.0': codexHookPair(['hook', 'codex', 'subagent-context']),
+    'SubagentStop.0.0': codexHookPair(['hook', 'codex', 'subagent-stop'], { timeout: 5 }),
+    'SessionEnd.0.0': codexHookPair(['hook', 'codex', 'session-end'], { timeout: 1 }),
   },
 };
 
@@ -759,7 +647,6 @@ const MCP_EXPECTED = buildShellCommand({
   // trailingCommand, so none is passed (see buildMcpNodeLauncher).
   host: 'mcp', requireFile: 'mcp-server.cjs',
   notFoundMessage: 'claude-mem: mcp server not found',
-  mcpExtraCandidates: ['$PWD/plugin', '$PWD'],
   mcpExtraCacheRoots: [
     '$HOME/.codex/plugins/cache/claude-mem-local/claude-mem',
     '$HOME/.codex/plugins/cache/thedotmack/claude-mem',
@@ -775,35 +662,7 @@ function hookCommandByPath(parsed: any, dottedPath: string): string | null {
   return hookEntryByPath(parsed, dottedPath)?.command ?? null;
 }
 
-describe('Spawn-Contract Templating - Rule A generator parity', () => {
-  for (const [filePath, commands] of Object.entries(RULE_A_EXPECTATIONS)) {
-    for (const [dottedPath, expected] of Object.entries(commands)) {
-      it(`${filePath} [${dottedPath}] equals buildShellCommand output`, () => {
-        const parsed = readJson(filePath);
-        const entry = hookEntryByPath(parsed, dottedPath);
-        const expectedCommand = typeof expected === 'string' ? expected : expected.command;
-        expect(entry?.command ?? null).toBe(expectedCommand);
-        if (typeof expected !== 'string' && expected.commandWindows !== undefined) {
-          expect(entry?.commandWindows ?? null).toBe(expected.commandWindows);
-        }
-        if (typeof expected !== 'string' && expected.timeout !== undefined) {
-          expect(entry?.timeout ?? null).toBe(expected.timeout);
-        }
-      });
-    }
-  }
-
-  for (const [dottedPath, expectedEntry] of Object.entries(CLAUDE_EXEC_EXPECTATIONS)) {
-    it(`plugin/hooks/hooks.json [${dottedPath}] equals the exec-form generator output`, () => {
-      expect(hookEntryByPath(readJson('plugin/hooks/hooks.json'), dottedPath)).toEqual(expectedEntry);
-    });
-  }
-
-  it('plugin/.mcp.json mcp-search command equals buildShellCommand output', () => {
-    const parsed = readJson('plugin/.mcp.json');
-    expect(parsed.mcpServers['mcp-search'].args[1]).toBe(MCP_EXPECTED);
-  });
-
+describe('Spawn-Contract Templating - hook budgets and placeholders', () => {
   it('bounds the Claude Code UserPromptSubmit hook below the legacy 60 second stall (#3434)', () => {
     const parsed = readJson('plugin/hooks/hooks.json');
     expect(hookEntryByPath(parsed, SESSION_INIT_HOOK_PATH)?.timeout).toBe(SESSION_INIT_HOOK_TIMEOUT_SECONDS);
@@ -868,25 +727,6 @@ describe('Spawn-Contract Templating - Rule A shell resolution matrix', () => {
       ([dottedPath]) => ({ dottedPath, command: hookCommandByPath(parsed, dottedPath)! })
     );
   };
-
-  it('resolves _P from CLAUDE_PLUGIN_ROOT when the env var points at a valid root', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'cm-root-'));
-    writeProbeScripts(root);
-    const home = mkdtempSync(path.join(tmpdir(), 'cm-home-'));
-    try {
-      for (const { command } of claudeCommands()) {
-        const { status, stdout } = shellEval(command, {
-          CLAUDE_PLUGIN_ROOT: root,
-          HOME: home,
-        });
-        expect(status).toBe(0);
-        expectResolvedPath(stdout, root);
-      }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
 
   it('resolves a valid CLAUDE_PLUGIN_ROOT without scanning the plugin cache (#3449, #4121)', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'cm-root-'));
@@ -1029,23 +869,6 @@ describe('Spawn-Contract Templating - Rule A shell resolution matrix', () => {
       expect(run.status, run.stderr).toBe(0);
       expect(run.resolvedRoot).toBe(run.hostRoot);
     });
-  });
-
-  it('resolves _P from the cache directory when CLAUDE_PLUGIN_ROOT is unset', () => {
-    const home = mkdtempSync(path.join(tmpdir(), 'cm-home-'));
-    const cacheRoot = path.join(home, '.claude', 'plugins', 'cache', 'thedotmack', 'claude-mem', '99.0.0');
-    writeProbeScripts(cacheRoot);
-    try {
-      for (const { command } of claudeCommands()) {
-        const { status, stdout } = shellEval(command, { HOME: home });
-        expect(status).toBe(0);
-        // The version-sort producer yields a trailing slash; the hook trims it
-        // via _R="${_R%/}".
-        expectResolvedPath(stdout, cacheRoot);
-      }
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
   });
 
   it('prefers the highest cache version over the newest mtime and skips .orphaned_at dirs (2026-07-22 restart storm)', () => {

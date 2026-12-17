@@ -12,6 +12,8 @@ import {
   toJsonObject
 } from './utils.js';
 import { normalizePlatformSourceOrNull } from '../../shared/platform-source.js';
+import { LIKE_METACHARACTER, serverSearchTokens, UNSEGMENTED_SCRIPT } from '../../shared/search-terms.js';
+import { RRF_K } from '../../shared/reciprocal-rank-fusion.js';
 import { bm25Order, usesBm25Index } from './schema.js';
 import { MAX_FACT_PARTS, toVectorLiteral } from './observation-embeddings.js';
 import { withPostgresTransaction, type PostgresPool } from './pool.js';
@@ -24,6 +26,7 @@ export interface PostgresObservation {
   teamId: string;
   serverSessionId: string | null;
   contentSessionId?: string | null;
+  platformSource?: string | null;
   kind: string;
   content: string;
   generationKey: string | null;
@@ -51,6 +54,7 @@ interface ObservationRow {
   team_id: string;
   server_session_id: string | null;
   content_session_id?: string | null;
+  platform_source?: string | null;
   kind: string;
   content: string;
   generation_key: string | null;
@@ -114,6 +118,10 @@ const SEARCH_SCOPE_SQL = `
     OR server_sessions.platform_source = $5
     OR (
       observations.server_session_id IS NULL
+      AND observations.metadata->>'platformSource' = $5
+    )
+    OR (
+      observations.server_session_id IS NULL
       AND EXISTS (
         SELECT 1
         FROM observation_sources
@@ -129,8 +137,21 @@ const SEARCH_SCOPE_SQL = `
   )
 `;
 
-// Reciprocal rank fusion constant: the conventional 60 (Cormack et al. 2009).
-const RRF_K = 60;
+// The bind positions differ between the plain and hybrid reads. They are
+// application-owned SQL fragments; all selected mode IDs remain bound values.
+function observationModeFilterSql(types: string, concepts: string): string {
+  return `(observations.kind = 'summary' OR (
+    (${types}::text[] IS NULL OR observations.kind = ANY(${types}::text[]))
+    AND (${concepts}::text[] IS NULL OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(observations.metadata->'concepts') = 'array'
+          THEN observations.metadata->'concepts' ELSE '[]'::jsonb END
+      ) AS concept(value)
+      WHERE concept.value = ANY(${concepts}::text[])
+    ))
+  ))`;
+}
+
 // Ranked candidates per leg of a hybrid search, at least; a larger limit
 // takes as many, so fusion can fill it.
 const HYBRID_LEG_CANDIDATES = 100;
@@ -154,6 +175,81 @@ function isPool(client: PostgresQueryable): client is PostgresPool {
  */
 export function usesWebsearchSyntax(query: string): boolean {
   return /"|(^|\s)-\S|(^|\s)or(\s|$)/i.test(query);
+}
+
+const SEARCH_WORD_BREAK = /[^\p{L}\p{N}\p{M}_]+/u;
+
+/** One term of a keyword query, classified the way the search predicate needs it. */
+export interface PostgresSearchTerm {
+  /** The token as written in the query. */
+  literal: string;
+  /** Its word forms for websearch_to_tsquery; '' when it holds no word characters. */
+  words: string;
+  /** Whether the term needs a literal substring predicate. */
+  substring: boolean;
+}
+
+/**
+ * Split a keyword query into the deduplicated terms, in query order, that the
+ * search predicate ANDs. Mirrors the server SQLite read's tokenization.
+ */
+export function searchQueryTerms(query: string): PostgresSearchTerm[] {
+  return serverSearchTokens(query).map(({ literal, substring }) => ({
+    literal, substring,
+    words: literal.split(SEARCH_WORD_BREAK).filter(Boolean).join(' '),
+  }));
+}
+
+// A bound ILIKE pattern. The backslash is the ESCAPE character, so it is a
+// literal any time the term itself holds one.
+function likePattern(literal: string): string {
+  return `%${literal.replace(/[\\%_]/g, '\\$&')}%`;
+}
+
+/**
+ * The keyword predicate for a query holding unsegmented-script terms, bound
+ * from $firstParam on, with every parameter position in `params`.
+ *
+ * Each term is one group and the groups are ANDed, as the server SQLite read
+ * ANDs its per-term conditions. A script term matches either as a
+ * case-insensitive literal substring of `content` (the only way to find a term
+ * inside a run the parser keeps whole) or through the tsquery lexemes the term
+ * still produces. Every other term keeps its plain tsquery, except that a term
+ * the parser reduces to nothing (an English stop word such as "the") adds no
+ * condition instead of an always-false one, matching how
+ * websearch_to_tsquery drops it from the whole-query form. Terms containing
+ * LIKE metacharacters require the escaped literal even if tsquery finds words.
+ */
+export function buildSubstringSearchSql(
+  terms: PostgresSearchTerm[],
+  firstParam: number
+): { predicate: string; params: string[] } {
+  const params: string[] = [];
+  const groups: string[] = [];
+  for (const term of terms) {
+    const clauses: string[] = [];
+    if (term.substring) {
+      clauses.push(`observations.content ILIKE $${firstParam + params.length} ESCAPE '\\'`);
+      params.push(likePattern(term.literal));
+    }
+    const literalOnly = term.substring && LIKE_METACHARACTER.test(term.literal);
+    if (term.words && !literalOnly) {
+      const param = `$${firstParam + params.length}`;
+      const tsquery = `websearch_to_tsquery('english', ${param})`;
+      if (term.substring) {
+        clauses.push(`observations.content_search @@ ${tsquery}`);
+      } else {
+        // An English stop word yields an empty tsquery, which matches nothing;
+        // the whole-query parser would have dropped it instead.
+        clauses.push(`(numnode(${tsquery}) = 0 OR observations.content_search @@ ${tsquery})`);
+      }
+      params.push(term.words);
+    }
+    if (clauses.length > 0) {
+      groups.push(`(${clauses.join(' OR ')})`);
+    }
+  }
+  return { predicate: groups.join(' AND '), params };
 }
 
 export class PostgresObservationRepository {
@@ -315,6 +411,14 @@ export class PostgresObservationRepository {
   // `queryEmbedding` (the query's vector and the model that made it, from
   // embedSearchQuery) turns a query search hybrid: see searchHybrid. Without
   // it, or without a query, the read is the keyword/recency one below.
+  //
+  // A plain query holding a term in a script the text-search parser cannot
+  // segment (CJK, kana, Hangul, Thai/Lao, Myanmar, Khmer, Bopomofo) matches that
+  // term by literal substring, because the parser keeps such a run as one
+  // lexeme (#3982). The contract is the server SQLite read's
+  // MemoryItemsRepository.search: every term matches, each by substring or by
+  // its word forms. web-search syntax and the pg_textsearch path keep the
+  // match and ranking they always had.
   async search(input: {
     projectId: string;
     teamId: string;
@@ -326,45 +430,78 @@ export class PostgresObservationRepository {
     queryEmbedding?: { vector: ArrayLike<number>; model: string } | null;
     /** Select summaries (true) or observations (false); omit for both. */
     summary?: boolean;
+    observationTypes?: string[] | null;
+    observationConcepts?: string[] | null;
   }): Promise<PostgresObservation[]> {
     const platformSource = normalizePlatformSourceOrNull(input.platformSource);
     const query = input.query && input.query.trim().length > 0 ? input.query : null;
     const folderProjects = input.folderProjects && input.folderProjects.length > 0
       ? input.folderProjects
       : null;
-    if (query && input.queryEmbedding) {
+    const params: unknown[] = [
+      input.projectId,
+      input.teamId,
+      query,
+      input.limit ?? 20,
+      platformSource,
+      folderProjects,
+      input.excludeSubagents === true,
+      input.summary ?? null,
+    ];
+    const embedding = query ? input.queryEmbedding : null;
+    if (embedding) {
       const legCandidates = Math.max(HYBRID_LEG_CANDIDATES, input.limit ?? 20);
-      return this.searchHybrid([
-        input.projectId,
-        input.teamId,
-        query,
-        input.limit ?? 20,
-        platformSource,
-        folderProjects,
-        input.excludeSubagents === true,
-        input.summary ?? null,
+      params.push(
         legCandidates,
-        toVectorLiteral(input.queryEmbedding.vector),
+        toVectorLiteral(embedding.vector),
         legCandidates * (HYBRID_NEAREST_PARTS / HYBRID_LEG_CANDIDATES),
-        input.queryEmbedding.model,
-      ]);
+        embedding.model,
+      );
     }
+    params.push(input.observationTypes ?? null, input.observationConcepts ?? null);
+
+    // Neither tsquery nor bm25 can find 東京 inside 新東京駅開業. Use the
+    // same substring predicate for plain search and the hybrid keyword leg.
+    const scriptTerms = query !== null && UNSEGMENTED_SCRIPT.test(query) && !usesWebsearchSyntax(query)
+      ? searchQueryTerms(query)
+      : [];
+    const hasSubstringTerm = scriptTerms.some(term => term.substring);
     // On postgres-pgvector-textsearch, a query matches any of its terms,
     // ranked by bm25 through the pg_textsearch index's scan, which scores rows
     // as it yields them; naming the score anywhere else would score each row
     // again outside the index, at milliseconds a row. The scan yields rows with
     // no query term last, scored 0, once the matches run out; matches_query
     // marks those to drop. Elsewhere the query is unchanged.
-    const bm25 = query !== null && usesBm25Index(this.client);
+    const bm25 = query !== null && !hasSubstringTerm && usesBm25Index(this.client);
     // A query written with web-search syntax (a quoted phrase, -term, or) keeps
     // the websearch_to_tsquery match it always had, so phrases, exclusions and
     // alternatives still mean what they say; bm25 only ranks those matches.
     // Plain words match any term on the bm25 path.
     const bm25MatchesAnyTerm = bm25 && !usesWebsearchSyntax(query);
+    const substringSearch = hasSubstringTerm
+      ? buildSubstringSearchSql(scriptTerms, params.length + 1)
+      : null;
+    const keywordPredicate = substringSearch
+      ? `(${substringSearch.predicate})`
+      : "($3::text IS NULL OR observations.content_search @@ websearch_to_tsquery('english', $3))";
+    // A substring match has no tsquery rank to order by, so newest first, the
+    // same shape the plain read falls back to. The leading CASE keeps $3 typed
+    // and is inert here because this path only runs with a query.
+    const keywordOrder = substringSearch
+      ? `CASE WHEN $3::text IS NULL THEN observations.created_at END DESC,
+          observations.updated_at DESC`
+      : `CASE WHEN $3::text IS NULL THEN observations.created_at END DESC,
+          ts_rank(observations.content_search, websearch_to_tsquery('english', $3)) DESC,
+          observations.updated_at DESC`;
+    if (substringSearch) params.push(...substringSearch.params);
+    if (embedding) {
+      return this.searchHybrid(params, { bm25MatchesAnyTerm, keywordPredicate, keywordOrder });
+    }
     const result = await this.client.query<ObservationRow & { matches_query?: boolean }>(
       `
         SELECT observations.*,
-          COALESCE(NULLIF(server_sessions.content_session_id, ''), server_sessions.external_session_id) AS content_session_id
+          COALESCE(NULLIF(server_sessions.content_session_id, ''), server_sessions.external_session_id) AS content_session_id,
+          server_sessions.platform_source AS platform_source
           ${bm25MatchesAnyTerm ? `, observations.content_search @@ ${ANY_TERM_TSQUERY_SQL} AS matches_query` : ''}
         FROM observations
         LEFT JOIN server_sessions
@@ -372,24 +509,12 @@ export class PostgresObservationRepository {
           AND server_sessions.project_id = observations.project_id
           AND server_sessions.team_id = observations.team_id
         WHERE ${SEARCH_SCOPE_SQL}
-          ${bm25MatchesAnyTerm ? '' : "AND ($3::text IS NULL OR observations.content_search @@ websearch_to_tsquery('english', $3))"}
-        ORDER BY ${bm25
-          ? bm25Order('$3')
-          : `CASE WHEN $3::text IS NULL THEN observations.created_at END DESC,
-          ts_rank(observations.content_search, websearch_to_tsquery('english', $3)) DESC,
-          observations.updated_at DESC`}
+          AND ${observationModeFilterSql('$9', '$10')}
+          ${bm25MatchesAnyTerm ? '' : `AND ${keywordPredicate}`}
+        ORDER BY ${bm25 ? bm25Order('$3') : keywordOrder}
         LIMIT $4
       `,
-      [
-        input.projectId,
-        input.teamId,
-        query,
-        input.limit ?? 20,
-        platformSource,
-        folderProjects,
-        input.excludeSubagents === true,
-        input.summary ?? null,
-      ]
+      params
     );
     return result.rows.filter(row => !bm25MatchesAnyTerm || row.matches_query).map(mapObservationRow);
   }
@@ -398,20 +523,28 @@ export class PostgresObservationRepository {
   // its own candidates under the same scope filters; an observation scores
   // 1/(k + rank) per leg it appears in, so one found by both outranks one found
   // by either alone, and a paraphrase that matches no keyword is still found.
-  // The keyword leg ranks as search() does: by bm25 on
-  // postgres-pgvector-textsearch, by every term and ts_rank elsewhere. The
+  // Both reads share the keyword predicate, including substring matches for
+  // unsegmented scripts, so an observation can match before it has a vector. The
   // vector leg takes the project's nearest parts from the HNSW index and ranks
   // an observation by its nearest part. Only parts from the query's own model
   // are compared: while rows are re-embedded after a model change, the others
   // are in another model's space, where distance means nothing.
-  private async searchHybrid(params: unknown[]): Promise<PostgresObservation[]> {
+  private async searchHybrid(
+    params: unknown[],
+    { bm25MatchesAnyTerm, keywordPredicate, keywordOrder }: {
+      bm25MatchesAnyTerm: boolean;
+      keywordPredicate: string;
+      keywordOrder: string;
+    }
+  ): Promise<PostgresObservation[]> {
+    const scopeSql = `${SEARCH_SCOPE_SQL} AND ${observationModeFilterSql('$13', '$14')}`;
     // The bm25 candidates come in the index scan's order, numbered as they
     // come; the score is not named outside ORDER BY, so the scan is not
     // rescored (see search()). The LIMIT keeps the planner from pushing the
     // match filter into the scan, which would walk the whole index whenever
     // fewer than $9 rows match. A query in web-search syntax keeps its
     // websearch_to_tsquery match, as in search().
-    const keyword = usesBm25Index(this.client) && !usesWebsearchSyntax(String(params[2]))
+    const keyword = bm25MatchesAnyTerm
       ? `
       keyword AS (
         SELECT id, row_number() OVER () AS rank
@@ -423,7 +556,7 @@ export class PostgresObservationRepository {
             ON server_sessions.id = observations.server_session_id
             AND server_sessions.project_id = observations.project_id
             AND server_sessions.team_id = observations.team_id
-          WHERE ${SEARCH_SCOPE_SQL}
+          WHERE ${scopeSql}
           ORDER BY ${bm25Order('$3')}
           LIMIT $9
         ) AS candidates
@@ -432,17 +565,14 @@ export class PostgresObservationRepository {
       : `
       keyword AS (
         SELECT observations.id,
-          row_number() OVER (
-            ORDER BY ts_rank(observations.content_search, websearch_to_tsquery('english', $3)) DESC,
-              observations.updated_at DESC
-          ) AS rank
+          row_number() OVER (ORDER BY ${keywordOrder}) AS rank
         FROM observations
         LEFT JOIN server_sessions
           ON server_sessions.id = observations.server_session_id
           AND server_sessions.project_id = observations.project_id
           AND server_sessions.team_id = observations.team_id
-        WHERE ${SEARCH_SCOPE_SQL}
-          AND observations.content_search @@ websearch_to_tsquery('english', $3)
+        WHERE ${scopeSql}
+          AND ${keywordPredicate}
         ORDER BY rank
         LIMIT $9
       )`;
@@ -450,7 +580,8 @@ export class PostgresObservationRepository {
     // nearest-parts cutoff, not after it: otherwise parts from rows the filter
     // drops can fill the cutoff and leave none of the rows it keeps.
     const [, , , , platformSource, folderProjects, excludeSubagents, summary] = params;
-    const narrowed = platformSource !== null || folderProjects !== null || excludeSubagents === true || summary !== null;
+    const narrowed = platformSource !== null || folderProjects !== null || excludeSubagents === true || summary !== null
+      || params[12] !== null || params[13] !== null;
     const sql = `
       WITH ${keyword},
       nearest AS (${narrowed
@@ -462,7 +593,7 @@ export class PostgresObservationRepository {
           ON server_sessions.id = observations.server_session_id
           AND server_sessions.project_id = observations.project_id
           AND server_sessions.team_id = observations.team_id
-        WHERE e.project_id = $1 AND e.team_id = $2 AND e.model = $12 AND ${SEARCH_SCOPE_SQL}
+        WHERE e.project_id = $1 AND e.team_id = $2 AND e.model = $12 AND ${scopeSql}
         ORDER BY e.embedding <=> $10::vector`
         : `
         SELECT observation_id, embedding <=> $10::vector AS distance
@@ -480,7 +611,7 @@ export class PostgresObservationRepository {
           ON server_sessions.id = observations.server_session_id
           AND server_sessions.project_id = observations.project_id
           AND server_sessions.team_id = observations.team_id
-        WHERE ${SEARCH_SCOPE_SQL}
+        WHERE ${scopeSql}
         GROUP BY observations.id
         ORDER BY rank
         LIMIT $9
@@ -492,6 +623,7 @@ export class PostgresObservationRepository {
       )
       SELECT observations.*,
         COALESCE(NULLIF(server_sessions.content_session_id, ''), server_sessions.external_session_id) AS content_session_id,
+        server_sessions.platform_source AS platform_source,
         (SELECT count(*) FROM nearest)::int AS nearest_parts_read,
         (SELECT count(*) FROM semantic)::int AS semantic_candidates
       FROM fused
@@ -741,6 +873,7 @@ function mapObservationRow(row: ObservationRow): PostgresObservation {
     teamId: row.team_id,
     serverSessionId: row.server_session_id,
     ...(row.content_session_id !== undefined ? { contentSessionId: row.content_session_id } : {}),
+    ...(row.platform_source !== undefined ? { platformSource: row.platform_source } : {}),
     kind: row.kind,
     content: row.content,
     generationKey: row.generation_key,

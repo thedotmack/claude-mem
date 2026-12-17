@@ -65,8 +65,8 @@ function rows() {
 
 async function withRoutes(run: (port: number) => Promise<void>) {
   const routes = new SessionRoutes(
-    { getSession: () => undefined, initializeSession: () => ({ project: 'telemetry-work' }) } as any,
-    { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+    { getSession: () => undefined, initializeSession: () => ({ project: 'telemetry-work' }), setSessionMode: () => false } as any,
+    { getSessionStore: () => store, getCloudSync: () => null } as any,
     {} as any, {} as any, {} as any,
     { broadcastNewPrompt: () => {}, broadcastSessionStarted: () => {} } as any,
     {} as any, {} as any,
@@ -140,7 +140,7 @@ describe('work-state capture boundary', () => {
           expect(metrics.some(row => row.captured_write_ok_count === 1 && row.platform === 'codex' && row.agent_role === 'main')).toBe(true);
           expect(metrics.some(row => row.captured_prompt_count === 1 && row.instruction_state === 'returned')).toBe(true);
           expect(queue).not.toHaveBeenCalled();
-          expect(new HookSpool().entries()).toEqual([]);
+          expect((await new HookSpool().entries())).toEqual([]);
         } finally { request.mockRestore(); }
       });
     } finally {
@@ -184,7 +184,7 @@ describe('work-state capture boundary', () => {
     });
   });
 
-  it('reopens a repeated public turn only when its original timestamp is newer', async () => {
+  it('a repeated public ask is a new turn only when its timestamp is newer; retries stay deduped', async () => {
     await withRoutes(async port => {
       const base = { contentSessionId: 'repeated-public', platformSource: 'codex', project: 'telemetry-work' };
       const post = async (path: string, body: Record<string, unknown>) => {
@@ -202,7 +202,10 @@ describe('work-state capture boundary', () => {
         clock.mockReturnValue(at + 10);
         await post('init', { prompt: '<private>private turn</private>', telemetryPromptEpochMs: at + 10 });
         clock.mockReturnValue(at + 20);
-        expect(await post('init', { ...publicPrompt, telemetryPromptEpochMs: at + 20 })).toMatchObject({ reason: 'duplicate' });
+        // The re-ask's own source time is strictly newer than the boundary
+        // the private turn set, so it is a genuine new turn: its tool uses
+        // must resolve to a public row, not to the private anchor.
+        expect(await post('init', { ...publicPrompt, telemetryPromptEpochMs: at + 20 })).toMatchObject({ skipped: false, promptNumber: 3 });
         await post('observations', { tool_name: 'TodoWrite', tool_use_id: 'new-public', enqueuedAtEpochMs: at + 30 });
         clock.mockReturnValue(at + 40);
         await post('init', { prompt: '<private>newer private turn</private>', telemetryPromptEpochMs: at + 40 });
@@ -212,7 +215,13 @@ describe('work-state capture boundary', () => {
         await post('init', publicPrompt); // no original timestamp cannot reopen coverage either
         await post('observations', { tool_name: 'TodoWrite', tool_use_id: 'untimed-public-retry', enqueuedAtEpochMs: at + 60 });
         expect(rows().reduce((n, row) => n + Number(row.properties.native_todo_count ?? 0), 0)).toBe(1);
-        expect(store.db.query('SELECT COUNT(*) AS n FROM user_prompts').get()).toEqual({ n: 1 });
+        // Turn 1 (the original public ask) and turn 3: the re-ask's own
+        // timestamp proved it was typed after the private turn at +10, so it
+        // is a genuine new turn instead of collapsing onto the first row —
+        // its tool use would otherwise resolve to the private anchor and be
+        // suppressed. The old-timestamp retry and the untimed ask prove
+        // nothing and stay deduped.
+        expect(store.db.query('SELECT COUNT(*) AS n FROM user_prompts').get()).toEqual({ n: 2 });
       } finally { clock.mockRestore(); }
     });
   });

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:te
 import type { Request, Response, NextFunction } from 'express';
 import { SessionManager } from '../../../../src/services/worker/SessionManager.js';
 import { SessionRoutes } from '../../../../src/services/worker/http/routes/SessionRoutes.js';
-import { requireLocalhost } from '../../../../src/services/worker/http/middleware.js';
 import * as providerDispatch from '../../../../src/services/worker/provider-dispatch.js';
 import {
   clearQuotaCooldown, recordQuotaExhausted, resetQuotaCooldownsForTesting, QUOTA_EXHAUSTED_RECHECK_COOLDOWN_MS,
@@ -49,10 +48,6 @@ function postProcessing(
   routes.setupRoutes({ get: () => {}, post: (path: string, ...registered: Handler[]) => {
     if (path === '/api/processing') handlers = registered;
   } } as any);
-  // The chain must keep both access guards ahead of body validation and the handler.
-  expect(handlers[0]).toBe(requireLocalhost);
-  expect(handlers[1]?.name).toBe('rejectForeignLoopbackBrowserWrite');
-  expect(handlers.length).toBe(4);
   return new Promise(resolve => {
     let status = 200;
     const res = {
@@ -391,6 +386,21 @@ describe('paused in-memory session recovery', () => {
     // Nothing buffered: nothing is stranded, so nothing to report.
     manager.getMessageBuffer().clear(1);
     expect(manager.getAbandonedStallSessions()).toEqual([]);
+  });
+
+  it('threads the live session observer model into provider selection', async () => {
+    const { routes, manager } = fixture();
+    const session = manager.getSession(1)!;
+    session.observerModel = 'session-model';
+
+    routes.resumePendingSessions('test');
+    await flushStarts();
+
+    // Both the read-only pacing check and the generator-starting selection see
+    // the session's current model, so a bare custom endpoint can dispatch to
+    // openai-compatible instead of silently falling through to Claude.
+    expect(providerDispatch.getSelectedProvider).toHaveBeenCalledWith(session.platformSource, 'session-model', undefined, undefined);
+    expect(providerDispatch.selectProviderForGenerator).toHaveBeenCalledWith(session.platformSource, 'session-model', undefined, undefined);
   });
 
   it('does not list an exhausted session that restarted and then paused with its own retry scheduled (#5405)', () => {

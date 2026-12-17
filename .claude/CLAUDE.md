@@ -14,12 +14,12 @@ npm run build-and-sync        # Build, sync to marketplace, restart worker
 - **Built Plugin**: `<project-root>/plugin/`
 - **Installed Plugin**: `~/.claude/plugins/marketplaces/thedotmack/`
 - **Database**: `~/.claude-mem/claude-mem.db`
-- **Chroma**: `~/.claude-mem/chroma/`
+- **Search model and runtime**: `~/.claude-mem/models/`, `~/.claude-mem/runtime/` (the vectors are in the database)
 
 ## Requirements
 
 - **Bun** (all platforms - auto-installed if missing)
-- **uv** (all platforms - auto-installed if missing, provides Python for Chroma)
+- **uv** (the installer still adds it; nothing in the worker needs it)
 - Node.js
 
 ## Documentation
@@ -30,7 +30,7 @@ npm run build-and-sync        # Build, sync to marketplace, restart worker
 
 ## Important
 
-No need to edit the changelog ever, it's generated automatically.
+Do not edit `docs/CHANGELOG.md` in regular PRs — release notes under `## [Unreleased]` and `npm run changelog:generate` are handled during releases via `plugin/skills/version-bump/SKILL.md` (validated by `scripts/github-tagged-release.mjs`).
 
 ## Hosting
 

@@ -1,9 +1,12 @@
+import { rulesAndToolsFilePath, rulesAndToolsPointerLine } from '../../src/services/context/RulesAndToolsFile.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test';
-import { rmSync } from 'fs';
+import { readFileSync, rmSync } from 'fs';
 import { join } from 'path';
 
 import * as realRuntimeSelector from '../../src/services/hooks/runtime-selector.js';
 import { OBSERVER_HEALTH_FILENAME } from '../../src/shared/observer-health.js';
+import { recordQuotaExhausted, resetQuotaCooldownsForTesting } from '../../src/shared/quota-cooldown.js';
+import '../../src/services/worker/provider-dispatch.js';
 import { paths } from '../../src/shared/paths.js';
 import { SYNC_HEALTH_FILENAME } from '../../src/shared/sync-health.js';
 
@@ -37,7 +40,7 @@ mock.module('../../src/services/hooks/runtime-selector.js', () => ({
 
 const { fetchServerContextRows, toLocalObservationShape, toLocalSummaryShape } =
   await import('../../src/services/context/ServerContextRows.js');
-const { generateContextWithStats, generateServerContextWithStats, generateServerSessionStartContext } =
+const { generateContextWithStats, generateServerContextWithStats, generateServerSessionStartContext, observerHealthWarning } =
   await import('../../src/services/context/ContextBuilder.js');
 const { CONTEXT_OUTPUT_LIMIT } = await import('../../src/services/context/ContextBudget.js');
 const { ModeManager } = await import('../../src/services/domain/ModeManager.js');
@@ -56,7 +59,9 @@ const serverRuntime = () => ({
 }) as never;
 
 const config = (totalObservationCount: number, sessionCount = 10) =>
-  ({ totalObservationCount, sessionCount } as never);
+  ({ totalObservationCount, sessionCount,
+    observationTypes: new Set(['bugfix']), observationConcepts: new Set(['how-it-works']),
+  });
 
 const rowsRequest = (overrides: Record<string, unknown> = {}) => ({
   config: config(20),
@@ -73,7 +78,11 @@ function observationRow(index: number, extra: Record<string, unknown> = {}) {
     serverSessionId: 'server-session-1',
     kind: 'bugfix',
     content: `Observation ${index} body`,
-    metadata: { title: `Observation ${index}`, narrative: 'n'.repeat(400), project: 'demo' },
+    // Carries a mode concept: a store that honors the filters it was sent
+    // (#5623) only returns rows passing them, and the client enforces them
+    // again on what it receives (#5972) -- a concept-less row is one the
+    // store would never have answered with under this file's config.
+    metadata: { title: `Observation ${index}`, narrative: 'n'.repeat(400), project: 'demo', concepts: ['how-it-works'] },
     createdAtEpoch: 1_760_000_000_000 - index * 60_000,
     ...extra,
   };
@@ -160,10 +169,10 @@ describe('the shared store as a row source', () => {
 
   it('asks the store to leave subagent rows out exactly when CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY is on', async () => {
     await fetchServerContextRows(serverRuntime(), rowsRequest({
-      config: { totalObservationCount: 20, sessionCount: 10, mainAgentOnly: true },
+      config: { ...config(20), mainAgentOnly: true },
     }));
     await fetchServerContextRows(serverRuntime(), rowsRequest({
-      config: { totalObservationCount: 20, sessionCount: 10, mainAgentOnly: false },
+      config: { ...config(20), mainAgentOnly: false },
     }));
     expect(contextCalls.map(call => call.excludeSubagents)).toEqual([true, false]);
   });
@@ -242,12 +251,12 @@ describe('session-start context from the shared store', () => {
     respond = async () => ({ observations: Array.from({ length: 200 }, (_, index) => observationRow(index)) });
     const { text, stats } = await generateServerContextWithStats(serverRuntime(), input);
     expect(text.length).toBeLessThanOrEqual(CONTEXT_OUTPUT_LIMIT);
-    expect(text).toContain('# [demo] recent context');
+    expect(text).toStartWith(rulesAndToolsPointerLine());
     expect(text).toContain('Observation 0');
     expect(stats!.observation_count).toBeGreaterThan(0);
   });
 
-  it('prints 8-char display refs and points at observation_search, since server ids have no by-id fetch', async () => {
+  it('prints 8-char display refs, and its Rules + Tools file points at observation_search, since server ids have no by-id fetch', async () => {
     respond = async () => ({
       observations: [
         observationRow(3),
@@ -264,8 +273,9 @@ describe('session-start context from the shared store', () => {
     expect(text).not.toContain('00000003-5048');
     expect(text).toContain('Sabcdef12 Ship the import fix');
     expect(text).not.toContain('abcdef12-5048');
-    expect(text).toContain('observation_search');
-    expect(text).not.toContain('get_observations');
+    const rulesAndTools = readFileSync(rulesAndToolsFilePath(), 'utf-8');
+    expect(rulesAndTools).toContain('Fetch details: observation_search');
+    expect(rulesAndTools).not.toContain('get_observations([IDs])');
   });
 
   it('renders the empty state for an empty answer', async () => {
@@ -319,5 +329,36 @@ describe('session-start context from the shared store', () => {
     runtimeStub = { runtime: 'worker' };
     await generateContextWithStats(input);
     expect(contextCalls).toHaveLength(0);
+  });
+
+  it('observerHealthWarning surfaces compact count for non-pinned MODEL_FROM_SESSION holds on the current endpoint and suppresses them after switching endpoints', () => {
+    const saved = {
+      CLAUDE_MEM_PROVIDER: process.env.CLAUDE_MEM_PROVIDER,
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION,
+    };
+    try {
+      process.env.CLAUDE_MEM_PROVIDER = 'openai-compatible';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://beam.example/v1';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-test-1234';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'default-model';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+      recordQuotaExhausted('openai-compatible', 'beam 429', 'rate_limit', Date.now(), undefined, undefined, undefined, { sessionModel: 'beam' });
+
+      const sameEndpointBanner = observerHealthWarning(false);
+      expect(sameEndpointBanner).toContain('1 session model scope(s) currently in quota cooldown');
+      expect(sameEndpointBanner).not.toContain('⚠');
+
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://nvidia.example/v1';
+      expect(observerHealthWarning(false)).toBe('');
+    } finally {
+      resetQuotaCooldownsForTesting();
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });

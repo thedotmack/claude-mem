@@ -1,15 +1,58 @@
 
 import path from 'path';
 import { homedir } from 'os';
+/*!
+ * JSON5 (https://github.com/json5/json5) — MIT License
+ * Copyright (c) 2012-2018 Aseem Kishore, and others
+ * (https://github.com/json5/json5/contributors).
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+import JSON5 from 'json5';
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { backupOnce } from './config-backup.js';
 import { logger } from '../../utils/logger.js';
 import { getWorkerPort } from '../../shared/worker-utils.js';
 import { LIBRARY_GROUPS } from '../wire-gateway/library/agent-library-targets.js';
 import { applyLibraryForInstaller, removeLibraryForInstaller } from '../wire-gateway/library/library-runtime.js';
 import type { ConfigMemberItem, LibraryConfigEdit, LibraryItem, LibraryMigration, LibraryValue, OwnedFileItem } from '../wire-gateway/library/types.js';
 
+function openClawHome(): string {
+  const override = process.env.OPENCLAW_HOME?.trim();
+  const home = override && override !== 'null' && override !== 'undefined' ? override : homedir();
+  return path.resolve(home.replace(/^~(?=$|[\\/])/, () => homedir()));
+}
+
+function openClawUserPath(value: string): string {
+  return path.resolve(value.trim().replace(/^~(?=$|[\\/])/, () => openClawHome()));
+}
+
+// Match OpenClaw's src/config/state-dir.ts and src/config/paths.ts: extensions
+// belong to the selected state directory, while the config may live elsewhere.
 export function getOpenClawConfigDirectory(): string {
-  return path.join(homedir(), '.openclaw');
+  const override = process.env.OPENCLAW_STATE_DIR?.trim();
+  if (override) return openClawUserPath(override);
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  const suffix = profile && profile.toLowerCase() !== 'default' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(profile)
+    ? `-${profile}` : '';
+  return path.join(openClawHome(), `.openclaw${suffix}`);
 }
 
 export function getOpenClawExtensionsDirectory(): string {
@@ -21,7 +64,8 @@ export function getOpenClawClaudeMemExtensionDirectory(): string {
 }
 
 export function getOpenClawConfigFilePath(): string {
-  return path.join(getOpenClawConfigDirectory(), 'openclaw.json');
+  const override = process.env.OPENCLAW_CONFIG_PATH?.trim();
+  return override ? openClawUserPath(override) : path.join(getOpenClawConfigDirectory(), 'openclaw.json');
 }
 
 const OPENCLAW_MARKETPLACE_ROOTS = [
@@ -70,7 +114,7 @@ function readOpenClawConfig(): Record<string, any> {
   const configFilePath = getOpenClawConfigFilePath();
   if (!existsSync(configFilePath)) return {};
   try {
-    return JSON.parse(readFileSync(configFilePath, 'utf-8'));
+    return JSON5.parse(readFileSync(configFilePath, 'utf-8'));
   } catch (error) {
     const normalizedError = error instanceof Error ? error : new Error(String(error));
     logger.error('WORKER', 'Failed to parse openclaw.json', { path: configFilePath }, normalizedError);
@@ -78,14 +122,52 @@ function readOpenClawConfig(): Record<string, any> {
   }
 }
 
+/**
+ * OpenClaw reads openclaw.json as JSON5 (comments, unquoted keys, single
+ * quotes, a BOM); the Library edits JSON and JSONC only. A file that is not
+ * plain JSON is first rewritten as the JSON it means, as every pre-Library
+ * write of this file did (a dated backup is kept next to it), so the Library
+ * can then edit it. A file that does not parse even as JSON5 throws, unwritten.
+ */
+function normalizeOpenClawConfigToJson(): Record<string, any> {
+  const configFilePath = getOpenClawConfigFilePath();
+  const config = readOpenClawConfig();
+  if (!existsSync(configFilePath)) return config;
+  try {
+    JSON.parse(readFileSync(configFilePath, 'utf-8'));
+  } catch {
+    backupOnce(configFilePath);
+    writeJsonFileAtomic(configFilePath, config);
+  }
+  return config;
+}
+
 const ENTRY_PATH = ['plugins', 'entries', 'claude-mem'];
+
+/** A memory-slot owner other than claude-mem, the one an uninstall hands the slot back to. */
+function isOtherMemorySlotOwner(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value !== 'claude-mem';
+}
+
+/**
+ * The plugin that owned the memory slot before claude-mem: the one in the slot
+ * now, or, when claude-mem already holds it (a reinstall), the one an earlier
+ * install remembered in claude-mem's own config. Never overwritten, so a
+ * reinstall cannot erase the original owner.
+ */
+function displacedMemorySlotOwner(config: Record<string, any>): string | undefined {
+  const current = config.plugins?.slots?.memory;
+  if (isOtherMemorySlotOwner(current)) return current;
+  const remembered = config.plugins?.entries?.['claude-mem']?.config?.previousMemorySlot;
+  return current === 'claude-mem' && isOtherMemorySlotOwner(remembered) ? remembered : undefined;
+}
 
 /**
  * claude-mem in openclaw.json: the memory slot, and the plugin entry enabled
  * with its config defaults. A value the user already set in the plugin's
  * config is kept (each default is written only where absent).
  */
-function openclawConfigItems(workerPort: number, project: string = 'openclaw', syncMemoryFile: boolean = true): LibraryItem[] {
+function openclawConfigItems(workerPort: number, previousMemorySlot: string | undefined, project: string = 'openclaw', syncMemoryFile: boolean = true): LibraryItem[] {
   const file = getOpenClawConfigFilePath();
   // Everything under claude-mem's own plugin entry is claude-mem's, and so is a
   // memory slot naming claude-mem: found before the first write, it came from
@@ -97,11 +179,19 @@ function openclawConfigItems(workerPort: number, project: string = 'openclaw', s
     isPreLibraryValue: () => true,
   });
   return [
-    { ...setting('memory-slot', ['plugins', 'slots', 'memory'], 'claude-mem'), isPreLibraryValue: (current) => current === 'claude-mem' },
+    {
+      ...setting('memory-slot', ['plugins', 'slots', 'memory'], 'claude-mem'),
+      isPreLibraryValue: (current) => current === 'claude-mem',
+      // A slot an earlier install took (and remembered the owner of) goes back to that owner on remove.
+      ...(previousMemorySlot !== undefined ? { valueAfterRemoveOfPreLibraryValue: previousMemorySlot } : {}),
+    },
     setting('enabled', [...ENTRY_PATH, 'enabled'], true),
     setting('worker-port', [...ENTRY_PATH, 'config', 'workerPort'], workerPort, true),
     setting('project', [...ENTRY_PATH, 'config', 'project'], project, true),
     setting('sync-memory-file', [...ENTRY_PATH, 'config', 'syncMemoryFile'], syncMemoryFile, true),
+    // Remembered in the plugin's own config (its configSchema declares it) only when
+    // another plugin really owned the slot, so a fresh install keeps the plain shape.
+    ...(previousMemorySlot !== undefined ? [setting('previous-memory-slot', [...ENTRY_PATH, 'config', 'previousMemorySlot'], previousMemorySlot, true)] : []),
   ];
 }
 
@@ -151,10 +241,11 @@ export function installOpenClawPlugin(): number {
   const skillsDirectory = findPluginSkillsDirectory();
 
   try {
-    readOpenClawConfig(); // an openclaw.json that does not parse stops the install before anything is copied
+    // An openclaw.json that does not parse stops the install before anything is copied.
+    const config = normalizeOpenClawConfigToJson();
     applyLibraryForInstaller({
       agentId: 'openclaw',
-      items: [...openclawBundleItems(preBuiltDistDirectory, manifestPath, skillsDirectory), ...openclawConfigItems(getWorkerPort())],
+      items: [...openclawBundleItems(preBuiltDistDirectory, manifestPath, skillsDirectory), ...openclawConfigItems(getWorkerPort(), displacedMemorySlotOwner(config))],
       ownedGroups: [LIBRARY_GROUPS.bundle, LIBRARY_GROUPS.settings],
     });
     console.log(`  Plugin dist copied to: ${path.join(extensionDirectory, 'dist')}`);
@@ -181,8 +272,15 @@ function openclawPreLibraryRemoval(): LibraryMigration {
     compute: (document) => {
       const plugins = (document as { plugins?: { slots?: Record<string, unknown>; entries?: Record<string, unknown> } }).plugins;
       const edits: LibraryConfigEdit[] = [];
+      const entry = plugins?.entries?.['claude-mem'] as { config?: { previousMemorySlot?: unknown } } | undefined;
+      const previousMemorySlot = entry?.config?.previousMemorySlot;
       if (plugins?.entries && Object.hasOwn(plugins.entries, 'claude-mem')) edits.push({ op: 'delete', keyPath: ENTRY_PATH });
-      if (plugins?.slots?.memory === 'claude-mem') edits.push({ op: 'delete', keyPath: ['plugins', 'slots', 'memory'] });
+      if (plugins?.slots?.memory === 'claude-mem') {
+        // Hand the slot back to the plugin an earlier install displaced.
+        edits.push(isOtherMemorySlotOwner(previousMemorySlot)
+          ? { op: 'set', keyPath: ['plugins', 'slots', 'memory'], value: previousMemorySlot }
+          : { op: 'delete', keyPath: ['plugins', 'slots', 'memory'] });
+      }
       return edits;
     },
   };
@@ -191,6 +289,8 @@ function openclawPreLibraryRemoval(): LibraryMigration {
 export function uninstallOpenClawPlugin(): number {
   const extensionDirectory = getOpenClawClaudeMemExtensionDirectory();
   try {
+    // A malformed openclaw.json stops the uninstall with its bytes as they are.
+    normalizeOpenClawConfigToJson();
     const result = removeLibraryForInstaller({
       agentId: 'openclaw',
       // Files in claude-mem's own extension folder that an install before the Library record copied.

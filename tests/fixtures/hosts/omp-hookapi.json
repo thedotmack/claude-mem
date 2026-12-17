@@ -7,6 +7,7 @@
     "session_start",
     "session_before_switch",
     "session_switch",
+    "session_clear",
     "session_before_branch",
     "session_branch",
     "session_before_compact",

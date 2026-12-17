@@ -33,6 +33,21 @@ describe('explicit native conflict recovery', () => {
   });
   afterEach(() => db.close());
   const preview = (recovery: SyncConflictRecovery) => recovery.preview({ kind: 'observation', originLocalId: id, choice: 'local_current' });
+
+  // The hub is the one origin the user does not control. A repair reply past
+  // the sync response cap must be refused, not buffered whole by response.json().
+  it('refuses an oversized repair reply instead of buffering it', async () => {
+    const oversized = new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"protocol_version":1,"pad":"'));
+        controller.enqueue(new TextEncoder().encode('x'.repeat(33 * 1024 * 1024)));
+        controller.enqueue(new TextEncoder().encode('"}'));
+        controller.close();
+      },
+    }));
+    const recovery = new SyncConflictRecovery(db, { ...config(), fetch: (async () => oversized) as typeof fetch });
+    await expect(preview(recovery)).rejects.toMatchObject({ code: 'invalid_repair_response' });
+  });
   function retainUnknown(lane: 'pull' | 'dead', revision: string | null): void {
     const entityId = stableDocumentId('observation', deviceId, id);
     if (lane === 'pull') db.prepare(`INSERT INTO sync_pull_quarantine(epoch,seq,entity_id,entity_rev,reason,raw_body,created_at_epoch)

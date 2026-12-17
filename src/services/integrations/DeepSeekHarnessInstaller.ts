@@ -5,10 +5,11 @@ import { MARKETPLACE_ROOT, DATA_DIR, USER_SETTINGS_PATH, expandHome } from '../.
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { writeJsonFileAtomic, readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { LIBRARY_GROUPS } from '../wire-gateway/library/agent-library-targets.js';
-import { applyLibraryForInstaller, removeLibraryForInstaller } from '../wire-gateway/library/library-runtime.js';
-import type { JsonFileStyle, LibraryItem, LibraryValue } from '../wire-gateway/library/types.js';
+import { readLibraryRecords, recordedItemsOf } from '../wire-gateway/library/library-record.js';
+import { applyLibraryForInstaller, defaultLibraryContext, removeLibraryForInstaller } from '../wire-gateway/library/library-runtime.js';
+import type { JsonFileStyle, LibraryConfigEdit, LibraryItem, LibraryMigration, LibraryValue } from '../wire-gateway/library/types.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommand, spawnHidden } from '../../shared/spawn.js';
-import type { TranscriptSchema, TranscriptWatchConfig } from '../transcripts/types.js';
+import type { TranscriptSchema, TranscriptWatchConfig, WatchTarget } from '../transcripts/types.js';
 
 const PACKAGE_NAME = '@claude-mem/dsh';
 const WATCH_NAME = 'dsh';
@@ -45,7 +46,14 @@ function readWatchConfig(): TranscriptWatchConfig {
   }
   return config;
 }
-function dshWatchItems(schema: TranscriptSchema | null): LibraryItem[] {
+/**
+ * `schema` is null for a remove (or when the schema is the user's to keep).
+ * `refreshSchema`: claude-mem's own watch is the only dsh watch, so the schema
+ * is brought up to the package's current one even when an install from before
+ * the record wrote it; otherwise it is set only when absent. `managedWatch`:
+ * claude-mem's watch as it is in the file, whose settings a reinstall keeps.
+ */
+function dshWatchItems(schema: TranscriptSchema | null, refreshSchema = false, managedWatch?: WatchTarget): LibraryItem[] {
   const file = dshWatchConfigPath();
   const sessions = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'sessions');
   const items: LibraryItem[] = [];
@@ -53,12 +61,14 @@ function dshWatchItems(schema: TranscriptSchema | null): LibraryItem[] {
     items.push({
       kind: 'setting', id: 'setting:schema', group: LIBRARY_GROUPS.settings, place: 'member', file, format: 'json',
       // Kept on uninstall, as the pre-Library uninstall kept it: a user-managed watch may name the dsh schema.
-      keyPath: ['schemas', 'dsh'], value: schema as unknown as LibraryValue, whenUnrecorded: 'leave', onlyWhenAbsent: true, keepOnRemove: true,
+      keyPath: ['schemas', 'dsh'], value: schema as unknown as LibraryValue, keepOnRemove: true,
+      ...(refreshSchema ? { whenUnrecorded: 'adopt' as const } : { whenUnrecorded: 'leave' as const, onlyWhenAbsent: true }),
     });
   }
   items.push({
     kind: 'setting', id: 'setting:watch', group: LIBRARY_GROUPS.settings, place: 'json-array-entry', file, arrayKeyPath: ['watches'],
-    entry: { name: WATCH_NAME, path: sessions, schema: 'dsh', startAtEnd: true, managedBy: 'claude-mem' },
+    // claude-mem's own watch keeps every setting it has; only its home follows DSH_HOME.
+    entry: (managedWatch ? { ...managedWatch, path: sessions } : { name: WATCH_NAME, path: sessions, schema: 'dsh', startAtEnd: true, managedBy: 'claude-mem' }) as unknown as LibraryValue,
     isPreLibraryEntry: (watch) => (watch as { name?: unknown; managedBy?: unknown } | null)?.name === WATCH_NAME && (watch as { managedBy?: unknown }).managedBy === 'claude-mem',
   });
   return items;
@@ -73,13 +83,56 @@ function dshJsonStyles(): Record<string, JsonFileStyle> {
   };
 }
 
+/**
+ * A managed watch an install from before the Library record wrote has its
+ * home moved where it is: the Library would otherwise take it out and append
+ * a new one, losing its place among the user's watches. Only while the record
+ * holds nothing in the file; a recorded watch is replaced in place by the
+ * engine (and moving it here first would read as the user's edit).
+ */
+function preLibraryManagedWatchHomeMigration(): LibraryMigration[] {
+  const file = dshWatchConfigPath();
+  const record = readLibraryRecords(defaultLibraryContext().libraryDirectory).dsh;
+  if (record && recordedItemsOf(record).some((item) => item.path === file)) return [];
+  const sessions = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'sessions');
+  return [{
+    file,
+    format: 'json',
+    compute(document): LibraryConfigEdit[] {
+      const watches = (document as { watches?: unknown } | null)?.watches;
+      if (!Array.isArray(watches)) return [];
+      const index = watches.findIndex((watch) => (watch as { name?: unknown } | null)?.name === WATCH_NAME
+        && (watch as { schema?: unknown }).schema === 'dsh' && (watch as { managedBy?: unknown }).managedBy === 'claude-mem');
+      if (index === -1 || (watches[index] as { path?: unknown }).path === sessions) return [];
+      // A migration edits by key path only (no array element), so the list is set whole with that one path changed.
+      const moved = watches.map((watch, at) => (at === index ? { ...(watch as Record<string, LibraryValue>), path: sessions } : watch));
+      return [{ op: 'set', keyPath: ['watches'], value: moved as unknown as LibraryValue }];
+    },
+  }];
+}
+
 export function installDshTranscriptWatch(packageDir: string): void {
   const config = readWatchConfig();
   const schema = readJsonFileWithBom<TranscriptSchema>(join(packageDir, 'transcript-schema.json'));
-  // An existing DSH watch is already authoritative; do not add a second writer.
-  if (config.watches.some(watch => watch.schema === 'dsh')) return;
-  if (config.watches.some(watch => watch.name === WATCH_NAME)) throw new Error('A different watch already uses the name dsh.');
-  applyLibraryForInstaller({ agentId: 'dsh', items: dshWatchItems(schema), ownedGroups: [LIBRARY_GROUPS.settings], jsonStyles: dshJsonStyles() });
+  const managedWatch = config.watches.find(watch => watch.name === WATCH_NAME && watch.schema === 'dsh'
+    && (watch as typeof watch & { managedBy?: string }).managedBy === 'claude-mem');
+  const otherDshWatch = config.watches.some(watch => watch.schema === 'dsh' && watch !== managedWatch);
+  // Reinstallation follows the selected host home (DSH_HOME) only for our own
+  // watch: the Library replaces it with one at the current sessions path.
+  // User-managed watches remain authoritative; never add a second writer.
+  if (!managedWatch && otherDshWatch) return;
+  if (!managedWatch && config.watches.some(watch => watch.name === WATCH_NAME)) throw new Error('A different watch already uses the name dsh.');
+  // With a user's dsh watch beside ours the schema is theirs too: it is not refreshed (nor written).
+  const items = managedWatch && otherDshWatch
+    ? dshWatchItems(null, false, managedWatch)
+    : dshWatchItems(schema, Boolean(managedWatch), managedWatch);
+  applyLibraryForInstaller({
+    agentId: 'dsh',
+    items,
+    ownedGroups: [LIBRARY_GROUPS.settings],
+    jsonStyles: dshJsonStyles(),
+    migrations: managedWatch ? preLibraryManagedWatchHomeMigration() : [],
+  });
 }
 export function uninstallDshTranscriptWatch(): void {
   if (!existsSync(dshWatchConfigPath())) return;

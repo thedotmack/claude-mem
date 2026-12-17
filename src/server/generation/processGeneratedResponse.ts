@@ -20,7 +20,7 @@ import {
   type PostgresPool,
   type PostgresPoolClient,
 } from '../../storage/postgres/pool.js';
-import { stripTags } from '../../utils/tag-stripping.js';
+import { stripMemoryTagsFromJsonStrings, stripTags } from '../../utils/tag-stripping.js';
 import { PostgresObservationEmbeddingsRepository } from '../../storage/postgres/observation-embeddings.js';
 import { embedObservationRows } from '../services/ObservationEmbeddingService.js';
 
@@ -98,7 +98,7 @@ export async function processGeneratedResponse(
   const skipped = parsed.summary?.skipped === true;
   const privateContentDetected = skipped || observationsToWrite.length === 0;
 
-  const outcome = await persistGeneratedObservations(
+  return persistGeneratedObservations(
     input,
     observationsToWrite.map(observation => ({
       kind: observation.type ?? 'observation',
@@ -115,22 +115,6 @@ export async function processGeneratedResponse(
     })),
     privateContentDetected,
   );
-
-  // Cost/usage metering — AFTER the transaction commits, so a metering insert
-  // failure can NEVER roll back the observation + job writes (Greptile #3078: a
-  // failed insert aborts the tx, and the catch can't un-abort it). Opt-in;
-  // best-effort (logged); awaited so callers observe usage consistently.
-  if (outcome.kind === 'completed' && process.env.CLAUDE_MEM_USAGE_METERING === '1') {
-    try {
-      await recordUsageMetering(input, outcome.observations.length);
-    } catch (usageError) {
-      logger.warn('SYSTEM', 'usage metering record failed (post-commit)', {
-        jobId: input.job.id,
-        error: usageError instanceof Error ? usageError.message : String(usageError),
-      });
-    }
-  }
-  return outcome;
 }
 
 export interface MarkGenerationFailedInput {
@@ -149,9 +133,12 @@ export interface MarkGenerationFailedInput {
  * provider returned an error or invalid XML. Retryable failures move the
  * job back to `queued` so reconciliation can re-enqueue; non-retryable
  * failures move to `failed`.
+ *
+ * Resolves to the status the job was moved to, or null when the row was left
+ * alone (already completed or cancelled, or the attempt no longer owns it).
  */
-export async function markGenerationFailed(input: MarkGenerationFailedInput): Promise<void> {
-  await withPostgresTransaction(input.pool, async (client) => {
+export async function markGenerationFailed(input: MarkGenerationFailedInput): Promise<'queued' | 'failed' | null> {
+  return await withPostgresTransaction(input.pool, async (client) => {
     const jobsRepo = new PostgresObservationGenerationJobRepository(client);
     const eventsLogRepo = new PostgresObservationGenerationJobEventsRepository(client);
 
@@ -162,10 +149,10 @@ export async function markGenerationFailed(input: MarkGenerationFailedInput): Pr
       forUpdate: true,
     });
     if (!fresh || fresh.status === 'completed' || fresh.status === 'cancelled') {
-      return;
+      return null;
     }
     if (input.expectedAttempt && !ownsProcessingAttempt(fresh, input.expectedAttempt)) {
-      return;
+      return null;
     }
 
     const canRetry = input.retryable && fresh.attempts < fresh.maxAttempts;
@@ -193,6 +180,7 @@ export async function markGenerationFailed(input: MarkGenerationFailedInput): Pr
         workerId: input.workerId ?? null,
       },
     });
+    return target;
   });
 }
 
@@ -298,6 +286,13 @@ async function persistGeneratedObservations(
 ): Promise<ProcessGeneratedResponseOutcome> {
   const { job } = input;
 
+  // Metadata feeds both the viewer and embedding parts, independently of the
+  // rendered content. Apply the same memory-tag boundary before either use.
+  rendered = rendered.map(observation => ({
+    ...observation,
+    metadata: stripMemoryTagsFromJsonStrings(observation.metadata),
+  }));
+
   // Vectors for search by meaning, computed before the transaction opens so
   // the model never holds it, and written beside each row inside it. Null when
   // unavailable: the rows are written anyway and the backfill at the next
@@ -313,7 +308,8 @@ async function persistGeneratedObservations(
     })),
   );
 
-  return withPostgresTransaction(input.pool, async (client) => {
+  let completedNow = false;
+  const outcome = await withPostgresTransaction<ProcessGeneratedResponseOutcome>(input.pool, async (client) => {
     const obsRepo = new PostgresObservationRepository(client);
     const embeddingsRepo = new PostgresObservationEmbeddingsRepository(client);
     const sourcesRepo = new PostgresObservationSourcesRepository(client);
@@ -522,6 +518,7 @@ async function persistGeneratedObservations(
       });
     }
 
+    completedNow = true;
     return {
       kind: 'completed' as const,
       jobId: fresh.id,
@@ -529,6 +526,26 @@ async function persistGeneratedObservations(
       privateContentDetected,
     };
   });
+
+  // Both event and summary jobs consume provider tokens. Meter only the
+  // transaction that completed this attempt: a terminal replay also returns
+  // `completed`, but must not charge the same response again. Keep writes
+  // outside the transaction so a metering failure cannot undo saved memory.
+  // The monthly token cap reads the `tokens` rows written here, so a cap counts
+  // them even when general metering is off.
+  const meteringOn = process.env.CLAUDE_MEM_USAGE_METERING === '1';
+  const tokenCapSet = Number(process.env.CLAUDE_MEM_MONTHLY_TOKEN_CAP ?? '0') > 0;
+  if (completedNow && outcome.kind === 'completed' && (meteringOn || tokenCapSet)) {
+    try {
+      await recordUsageMetering(input, meteringOn ? outcome.observations.length : 0);
+    } catch (usageError) {
+      logger.warn('SYSTEM', 'usage metering record failed (post-commit)', {
+        jobId: input.job.id,
+        error: usageError instanceof Error ? usageError.message : String(usageError),
+      });
+    }
+  }
+  return outcome;
 }
 
 // Post-commit usage metering writes (tokens + observation counts). Extracted

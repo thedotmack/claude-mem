@@ -10,7 +10,7 @@
 
 import { dirname, join } from 'path';
 import type { AgentEnvironment } from '../agents/types.js';
-import { buildWorkerHookCommand, isWorkerHookCommandFor, type HookCommandStyle } from './hook-commands.js';
+import { buildWorkerHookCommand, type HookCommandStyle } from './hook-commands.js';
 import { encodeMcpServerEntry, type McpEntryFormat } from './mcp-servers.js';
 import type {
   ConfigMemberItem,
@@ -107,6 +107,23 @@ export function windsurfRulesPath(workspaceRoot: string): string {
   return join(workspaceRoot, '.windsurf', 'rules', 'claude-mem-context.md');
 }
 
+/**
+ * A Windsurf hook claude-mem wrote: only the complete command its installer
+ * writes (`"<bun>" "<worker-service.cjs>" hook windsurf session-init|file-edit|observation`,
+ * `& ` first on Windows). A user's audit script, echo or shell wrapper can
+ * also mention both worker-service and windsurf; taking that entry out would
+ * delete the user's automation. Install, `library sync` and `library remove`
+ * all recognize an install from before the Library by this alone.
+ */
+export function isClaudeMemWindsurfHook(hook: unknown): boolean {
+  const command = (hook as { command?: unknown } | null)?.command;
+  if (typeof command !== 'string') return false;
+  const match = /^(?:&\s+)?"([^"]+)"\s+"([^"]+)"\s+hook windsurf (?:session-init|file-edit|observation)$/.exec(command.trim());
+  if (!match) return false;
+  const runtime = match[1].split(/[\\/]/).pop()!;
+  return /^bun(?:\.exe)?$/i.test(runtime) && /(?:^|[\\/])worker-service\.cjs$/.test(match[2]);
+}
+
 /** Windsurf and Cursor write their hooks.json with no final newline. */
 const NO_FINAL_NEWLINE: JsonFileStyle = { finalNewline: false };
 
@@ -122,7 +139,7 @@ export function windsurfHookItems(environment: LibraryInstallEnvironment): { ite
     // Windsurf defaults to the active workspace; hook payloads other than
     // post_run_command omit cwd, so the adapter inherits that directory.
     entry: { command: buildWorkerHookCommand({ bunPath: environment.bunPath, workerServicePath: environment.workerServicePath!, args: row.args, style: 'shell-quoted', platform: environment.platform }), show_output: false },
-    isPreLibraryEntry: (entry) => isWorkerHookCommandFor((entry as { command?: unknown } | null)?.command, 'windsurf'),
+    isPreLibraryEntry: isClaudeMemWindsurfHook,
   }));
   return { items, jsonStyles: { [file]: NO_FINAL_NEWLINE } };
 }
@@ -151,7 +168,11 @@ export function rulesFileItem(path: string, contents: string | null, workspaceRo
 
 export const CURSOR_HOOK_TABLE: readonly HookTableRow[] = [
   { event: 'beforeSubmitPrompt', args: 'hook cursor session-init' },
-  { event: 'beforeSubmitPrompt', args: 'hook cursor context' },
+  // The timeline once, when the conversation starts (#7104), not on every
+  // prompt. An install that recorded this row under beforeSubmitPrompt has its
+  // old entry taken out by the owned hooks group: the item id names the event.
+  // A record-less one loses it as a stale pre-Library beforeSubmitPrompt entry.
+  { event: 'sessionStart', args: 'hook cursor context' },
   { event: 'afterMCPExecution', args: 'hook cursor observation' },
   { event: 'afterShellExecution', args: 'hook cursor observation' },
   { event: 'afterFileEdit', args: 'hook cursor file-edit' },
@@ -445,7 +466,19 @@ export const LIBRARY_AGENT_TARGETS: readonly LibraryAgentTarget[] = [
   { id: 'roo-code', name: 'Roo Code', wireAgentIds: ['roo-code'], mcpEntryFormat: 'claude' },
   { id: 'warp', name: 'Warp', wireAgentIds: [], mcpEntryFormat: 'claude' },
   { id: 'goose', name: 'Goose', wireAgentIds: ['goose'], mcpEntryFormat: 'goose' },
+  { id: 'junie', name: 'JetBrains Junie', wireAgentIds: [], mcpEntryFormat: 'claude' },
+  { id: 'zed', name: 'Zed', wireAgentIds: ['zed'], mcpEntryFormat: 'claude' },
+  { id: 'amp', name: 'Amp', wireAgentIds: [], mcpEntryFormat: 'claude' },
 ];
+
+/**
+ * Install ids that write under another agent's Library record: Copilot in VS
+ * Code reads Copilot CLI's mcp-config.json, so its entry is recorded as
+ * copilot-cli's (McpIntegrations.ts) and its status and remove are copilot-cli's.
+ */
+export const LIBRARY_AGENT_ALIASES: Readonly<Record<string, string>> = {
+  'copilot-vscode': 'copilot-cli',
+};
 
 export function findLibraryAgentTarget(agentId: string): LibraryAgentTarget | undefined {
   return LIBRARY_AGENT_TARGETS.find((target) => target.id === agentId);

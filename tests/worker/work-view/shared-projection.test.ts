@@ -15,12 +15,13 @@ import { createHumanCopyInput, humanCopyFingerprint } from '../../../src/service
 import { HumanCopyWorker } from '../../../src/services/work-view/human-copy-worker.mjs';
 import { WorkStateSource } from '../../../src/services/work-view/data-source.mjs';
 import { sharedReviewDescriptor } from '../../../src/services/work-view/shared-reviews.mjs';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const cleanup: Array<() => void> = [];
-afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
+afterEach(async () => { while (cleanup.length) await cleanup.pop()!(); });
 const NOW = Date.now();
 function store(path = ':memory:') {
   const db = new Database(path);
@@ -72,7 +73,7 @@ test('canonical shared records preserve grouping, progress, attribution and safe
   const keys = records.sessions.map(conversationKey).filter(Boolean);
   const anchor = conversationKey(records.sessions.find((row: any) => row.id === sessionA));
   const groupId = groupIdFor(anchor);
-  const ledger = { groups: { groups: { [groupId]: { title: 'Release cards', anchor, projectRoot: 'repo' } }, conversations: Object.fromEntries(keys.map((key: string) => [key, groupId])), ignored: {} }, progress: { [groupId]: { groupId, state: 'in-progress', percent: 60, summary: 'The cards are taking shape.' } }, story: null, refresh: null, agentWrittenPromptIds: new Set() };
+  const ledger = { groups: { groups: { [groupId]: { title: 'Release cards', anchor, projectRoot: 'repo' } }, conversations: Object.fromEntries(keys.map((key: string) => [key, groupId])), ignored: {} }, progress: { [groupId]: { groupId, state: 'in-progress', percent: 60, summary: 'The cards are taking shape.', ownerMove: { what: 'Reply to the agent about the card spacing.', since: '2026-10-20T00:00:00.000Z' } } }, story: null, refresh: null, agentWrittenPromptIds: new Set() };
   const view = decorateSharedView(buildAgentView(state(a.db, 'a'), records, { ledger, now: NOW }), { records });
   expect(view.coverage.linkedWork).toBe(1);
   const updates = buildSharedProjectionUpdates(a.db, { ledger, records, view, deviceId: 'a' });
@@ -88,6 +89,8 @@ test('canonical shared records preserve grouping, progress, attribution and safe
   const replica = decorateSharedView(buildAgentView(state(b.db, 'b'), merged.records, { ledger: merged.ledger, now: NOW }), merged);
   expect(replica.humanRequests).toHaveLength(1);
   expect(replica.humanRequests[0].progress.percent).toBe(60);
+  // What the owner has to do travels with the review, so the other device shows the same move.
+  expect(replica.humanRequests[0].progress.ownerMove).toEqual({ what: 'Reply to the agent about the card spacing.', since: '2026-10-20T00:00:00.000Z' });
   expect(replica.coverage.linkedWork).toBe(1);
   expect(replica.coverage.unattributedWork).toBe(0);
   expect(replica.humanRequests[0].title).toBe('Release cards');
@@ -119,6 +122,92 @@ test('canonical shared records preserve grouping, progress, attribution and safe
   cleanup.push(() => worker.close());
   expect(worker.observe(finalView).humanRequests[0].humanCopy).toMatchObject({ state: 'current', title: 'Release cards' });
   expect(worker.status().queued).toBe(0);
+});
+
+test('setup transcript openings stay local when groups and session provenance are published', () => {
+  const a = store();
+  const secret = 'Plan the historic work in my private transcript';
+  a.importTranscriptUserPrompt({ platformSource: 'codex', contentSessionId: 'private-history',
+    project: 'repo', nativePromptId: 'turn-1', promptText: secret, createdAtEpoch: NOW,
+    hookMatchWindowMs: 30_000, claimedHookRowIds: new Set() });
+  expect(a.db.query('SELECT user_prompt FROM sdk_sessions').get()).toEqual({ user_prompt: null });
+  // An upgraded installation already has this duplicate on the session.
+  a.db.query('UPDATE sdk_sessions SET user_prompt = ?').run(secret);
+  const session = a.db.query('SELECT * FROM sdk_sessions').get() as any;
+  const prompt = a.db.query('SELECT * FROM user_prompts').get() as any;
+  const liveId = a.saveUserPrompt(session.content_session_id, 2, 'Ship the live follow-up', session.id);
+  const key = conversationKey(session);
+  const records = { sessions: [session], prompts: [prompt, a.db.query('SELECT * FROM user_prompts WHERE id=?').get(liveId)] };
+  const id = groupIdFor(key);
+  const project = (anchorAsk: any, title = 'Derived plan') => buildSharedProjectionUpdates(a.db, {
+    deviceId: 'self', records, view: {}, ledger: { groups: { groups: { [id]: {
+      title, anchor: key, anchorAsk } }, conversations: { [key]: id } } },
+  });
+  for (const [source, sourceId] of [['session-initial-request', session.id], ['user-prompt', prompt.id]]) {
+    const updates = project({ source, sourceId, text: secret });
+    expect(JSON.stringify(updates)).not.toContain(secret);
+    expect(updates.find(update => update.kind === 'group')!.value.group.title).toBe('Derived plan');
+    expect(updates.find(update => update.kind === 'provenance')!.value.session.user_prompt).toBeNull();
+  }
+  expect(JSON.stringify(project({ text: secret }))).not.toContain(secret);
+  const copiedTitle = project({ source: 'user-prompt', sourceId: prompt.id, text: secret }, secret);
+  expect(copiedTitle.find(update => update.kind === 'group')!.value.group.title).toBe('Untitled request');
+  a.db.query('DELETE FROM user_prompts WHERE id = ?').run(prompt.id);
+  expect(JSON.stringify(project({ source: 'user-prompt', sourceId: prompt.id, text: secret }))).not.toContain(secret);
+  expect(JSON.stringify(project({ source: 'session-initial-request', sourceId: session.id, text: secret }))).not.toContain(secret);
+  const updates = project({ source: 'user-prompt', sourceId: liveId, text: 'Ship the live follow-up' });
+  expect(updates.find(update => update.kind === 'group')!.value.group.anchorAsk.text).toBe('Ship the live follow-up');
+  a.db.query('UPDATE sdk_sessions SET user_prompt = ?').run('Ship the live follow-up');
+  session.user_prompt = 'Ship the live follow-up';
+  const live = project({ source: 'session-initial-request', sourceId: session.id, text: session.user_prompt });
+  expect(live.find(update => update.kind === 'provenance')!.value.session.user_prompt).toBe(session.user_prompt);
+});
+
+test('shared reviews verify the published session disclosure without hashing its private opening', () => {
+  const a = store();
+  const privateOpening = 'Prepare the privately imported release plan';
+  const liveOpening = '<instructions>Local setup</instructions>\nReview ' + 'the public release '.repeat(80).trimEnd();
+  const sessionId = a.createSDKSession('review-disclosure', '/home/alex/project', privateOpening, undefined, 'claude');
+  const promptId = a.saveUserPrompt('review-disclosure', 1, liveOpening, sessionId);
+  a.db.prepare('UPDATE sdk_sessions SET custom_title = ? WHERE id = ?').run('Release '.repeat(20), sessionId);
+  const publish = () => {
+    const updates = buildSharedProjectionUpdates(a.db, { deviceId: 'a', records: {
+      sessions: a.db.query('SELECT * FROM sdk_sessions').all(),
+      prompts: a.db.query('SELECT * FROM user_prompts').all(),
+    } });
+    publishSharedRecords(a.db, { deviceId: 'a', project: 'repo', updates, validateValue: isSharedProjectionValue });
+    return updates.find(update => update.kind === 'provenance')!.value.session;
+  };
+  const original = { source: 'user-prompt', sourceId: promptId, text: 'Review the public release' };
+  const descriptor = (ask = original) => sharedReviewDescriptor(a.db, {
+    explicitRequestId: 'release', original: ask, sourceContentHashes: [{ kind: 'session', id: sessionId }],
+  }, { deviceId: 'a', sharedState: readSharedRecords(a.db, { deviceId: 'a', validateValue: isSharedProjectionValue }) });
+
+  expect(descriptor().complete).toBe(false);
+  expect(publish()).toMatchObject({ user_prompt: null, project: null, custom_title: 'Release '.repeat(15) });
+  const projection = applySharedProjection(a.db, readSharedRecords(a.db, { deviceId: 'a', validateValue: isSharedProjectionValue }), {
+    deviceId: 'a', records: { sessions: a.db.query('SELECT * FROM sdk_sessions').all() },
+  });
+  expect(projection.records.sessions[0]).toMatchObject({ user_prompt: privateOpening, sharedOpeningPrompt: null });
+  const republished = buildSharedProjectionUpdates(a.db, { deviceId: 'a', records: { ...projection.records,
+    prompts: a.db.query('SELECT * FROM user_prompts').all() } });
+  expect(JSON.stringify(republished)).not.toContain('sharedOpeningPrompt');
+  expect(JSON.stringify(republished)).not.toContain(privateOpening);
+  const redacted = descriptor();
+  expect(redacted.complete).toBe(true);
+  expect(descriptor({ source: 'session-initial-request', sourceId: sessionId, text: privateOpening }).complete).toBe(false);
+  a.db.prepare('UPDATE sdk_sessions SET user_prompt = ? WHERE id = ?').run(liveOpening, sessionId);
+  expect(descriptor()).toEqual(redacted);
+  const disclosed = publish();
+  expect(disclosed.user_prompt).toHaveLength(1200);
+  expect(disclosed.user_prompt.startsWith('Review the public release')).toBe(true);
+  const checked = descriptor();
+  expect(checked.complete).toBe(true);
+  expect(checked.fingerprint).not.toBe(redacted.fingerprint);
+  a.db.prepare('UPDATE sdk_sessions SET user_prompt = ? WHERE id = ?').run('A different opening', sessionId);
+  expect(descriptor().complete).toBe(false);
+  a.db.prepare("UPDATE sdk_sessions SET user_prompt = ?, status = 'failed' WHERE id = ?").run(liveOpening, sessionId);
+  expect(descriptor().complete).toBe(false);
 });
 
 test('portable typed evidence drops local locations and resolves only the receiving origin', () => {
@@ -223,7 +312,7 @@ test('canonical writers cannot replace or delete another origin\'s refresh or pr
 
 test('incompatible independent group memberships surface the same conflict in opposite canonical arrival orders', () => {
   const dir = mkdtempSync(join(tmpdir(), 'shared-membership-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(dir));
   const first = store(), second = store(), left = store(join(dir, 'memory.db')), right = store();
   const common = JSON.stringify(['conversation', 'claude', 'shared']);
   const anchorA = JSON.stringify(['conversation', 'claude', 'anchor-a']);
@@ -259,7 +348,7 @@ test('incompatible independent group memberships surface the same conflict in op
 test('malformed nested shared values cannot replace valid state or carry private process and file fields', () => {
   const key = 'g_0123456789ab';
   const base = { groupId: key, state: 'in-progress', percent: 60 };
-  for (const invalid of [{ ...base, readings: {} }, { ...base, milestones: [null] }, { ...base, preferences: [{ preference: 'Keep it small', quotes: 'wrong' }] }, { ...base, outcome: { changes: 'wrong' } }]) {
+  for (const invalid of [{ ...base, readings: {} }, { ...base, milestones: [null] }, { ...base, preferences: [{ preference: 'Keep it small', quotes: 'wrong' }] }, { ...base, outcome: { changes: 'wrong' } }, { ...base, ownerMove: 'Reply.' }, { ...base, ownerMove: { what: ' ' } }, { ...base, ownerMove: { what: 'Reply.', since: 'last week' } }, { ...base, ownerMove: { what: 'x'.repeat(201), since: null } }]) {
     expect(isSharedProjectionValue('progress', key, invalid)).toBe(false);
   }
   expect(isSharedProjectionValue('story', 'current', { narrative: 'Good story', preferences: [{ preference: 'Keep it small', quotes: {} }] })).toBe(false);
@@ -271,7 +360,7 @@ test('malformed nested shared values cannot replace valid state or carry private
 
 test('the actual read-only data source consumes complete shared state without local ledger files', () => {
   const dir = mkdtempSync(join(tmpdir(), 'shared-work-source-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(dir));
   const path = join(dir, 'memory.db');
   const owner = store(path);
   const key = JSON.stringify(['conversation', 'claude', 'stable-conversation']);
@@ -292,7 +381,7 @@ test('the actual read-only data source consumes complete shared state without lo
 
 test('cached reads avoid shared reference lookups and fresh reads resolve later canonical prompts', () => {
   const dir = mkdtempSync(join(tmpdir(), 'shared-reference-cache-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(dir));
   const owner = store(), receiver = store(join(dir, 'memory.db'));
   const sessionId = owner.createSDKSession('late-prompt', 'repo', 'Build late evidence', undefined, 'claude');
   owner.saveUserPrompt('late-prompt', 1, 'Build late evidence', sessionId);
@@ -383,7 +472,7 @@ test('stable prompt exclusions survive receiving row numbers and never expose re
 
 test('rules-only reads use shared story suggestions without requiring local story files', () => {
   const dir = mkdtempSync(join(tmpdir(), 'shared-rules-source-'));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  cleanup.push(() => removeTempDir(dir));
   const path = join(dir, 'memory.db');
   const owner = store(path);
   publishSharedRecords(owner.db, { deviceId: 'a', project: 'repo', validateValue: isSharedProjectionValue, updates: [{ kind: 'story', key: 'current', value: { narrative: 'What the owner wants.', preferences: [{ preference: 'Keep the copied results consistent.', kind: 'directive', supportCount: 1, quotes: [] }] } }] });

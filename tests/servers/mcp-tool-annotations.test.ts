@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
 
 // Plan mode runs an MCP tool without a prompt only when the tool declares
 // readOnlyHint, and treats a missing annotation as false (#3483). The File Read
@@ -12,7 +13,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const MCP_SERVER_PATH = join(import.meta.dir, '..', '..', 'plugin', 'scripts', 'mcp-server.cjs');
 
 const READ_ONLY_TOOL_NAMES = [
-  'dumb_search',
+  'dumb_search', 'get_review_stack', 'get_transcript_segment',
   'important_workflow', 'search', 'timeline', 'get_observations', 'get_tool_uses', 'work_state_read',
   'team_brief', 'team_search',
   'session_start_context', 'observation_search', 'observation_context', 'observation_generation_status',
@@ -44,6 +45,10 @@ describe('mcp-search tool annotations (#3483)', () => {
   afterAll(async () => {
     await client?.close();
     rmSync(dataDirectory, { recursive: true, force: true });
+  });
+
+  it('advertises MCP-safe tool names within the qualified-name budget', () => {
+    expectSafeMcpToolNames(tools);
   });
 
   it('marks the tools the File Read Gate routes to as read-only', () => {

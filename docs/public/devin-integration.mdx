@@ -1,6 +1,6 @@
 ---
 title: Devin Integration
-description: Persistent memory for Devin CLI and Devin Desktop — hook-based observation recording, session-start context injection, and session summaries
+description: Persistent memory for Devin CLI, Devin Desktop, Devin cloud sessions and Devin Bots — hook-based observation recording, session-start context injection, and session summaries
 icon: terminal
 ---
 
@@ -32,6 +32,118 @@ npx claude-mem devin uninstall
 ```
 
 Start a new Devin session afterwards and run `/hooks` to confirm the claude-mem hooks loaded, and `/mcp` or `devin mcp list` to see the `claude-mem` server.
+
+## Devin cloud sessions and Devin Bots
+
+### Quick setup (organization-wide)
+
+<Note>
+This command is a preview. It is built against Devin's published API schema and has not yet been verified against a live Devin organization. The manual setup below is the verified path.
+</Note>
+
+```bash
+npx claude-mem@latest devin connect
+```
+
+Enter your organization-scoped Devin API key (Settings → Service users) and, if this organization has not connected Claude-Mem before, a shared Claude-Mem key from [cmem.ai/pro/key](https://cmem.ai/pro/key). Confirm the organization once. The installer uploads the official plugin, preserves your existing environment settings, creates the encrypted organization secret, and starts a Devin snapshot build. Existing Cloud Sync secrets are reused, never overwritten. The command shows the actual build status and asks you to start a new session to verify memory.
+
+<Warning>
+Use a dedicated shared Claude-Mem account for organization-wide memory. Every session and Bot in the Devin organization may access that shared account's memories. Do not connect a personal memory account unless that is explicitly intended. A Cloud Sync entitlement alone does not prove access to hosted observer inference; the shared account must also have usable observer credentials (or an existing `CLAUDE_MEM_PRO_MEMORY_KEY` organization secret). Organization administrator permissions for plugins, secrets and snapshots are required. The Devin plugin upload API is currently beta.
+</Warning>
+
+Use `npx claude-mem devin connect --dry-run` to preview the changes without writing anything. The command recognizes and upgrades the exact manual setup below, but refuses to overwrite unknown custom Claude-Mem setup scripts. Other blueprint fields are preserved. In non-interactive environments supply `DEVIN_API_KEY` and, if necessary, `CLAUDE_MEM_CLOUD_SYNC_TOKEN` using a secret manager, then run with `--yes`. The key is never a command-line argument. If the key is not organization-scoped, also pass `--org <org-id>`.
+
+The following manual instructions remain available for organizations that cannot use the beta upload API.
+
+Cloud sessions run on a fresh VM each time, and a Devin Bot runs its conversation and every child session it starts as cloud sessions. Three organization-wide pieces give all of them claude-mem, with no Claude Code or Devin CLI on the VM:
+
+| Piece | What it does |
+| --- | --- |
+| Organization plugin `plugin/` | Devin hooks, the `claude-mem` MCP server and the claude-mem skills in every session |
+| Organization blueprint | Installs the claude-mem runtime (Bun, worker, MCP server) on every VM |
+| CMEM Pro org secrets | Run the observer and sync memory through your cmem.ai account, so every session shares one memory |
+
+After submitting a build, run `npx claude-mem devin connect --status <build-id>` with the same organization API key to check the snapshot without changing the organization. A successful snapshot confirms the environment built. Verify capture and recall from a fresh session before relying on shared memory.
+
+### 1. Install the plugin for the organization
+
+In Devin, open **Customize → Plugins → Add plugin → From repository** at the organization scope and add the `plugin` folder of this repository:
+
+```text
+https://github.com/thedotmack/claude-mem/tree/main/plugin
+```
+
+`plugin/.devin-plugin/plugin.json` makes Devin load the folder as a Devin plugin: hooks from `plugin/hooks.json`, MCP from `plugin/devin.mcp.json` only, and every skill in `plugin/skills`. Organization plugins reach every session in the organization, including each Devin Bot and the child sessions it starts.
+
+### 2. Add the organization blueprint
+
+In the organization-wide blueprint (**Settings → Environment**), install the runtime in `initialize` and write CMEM Pro settings in `maintenance`:
+
+```yaml
+initialize: |
+  source ~/.nvm/nvm.sh
+  nvm install 22
+  nvm alias default 22
+  # --ide claude-code only selects where the runtime files go; Claude Code is not installed.
+  CI=1 npx -y claude-mem@latest install --ide claude-code --provider claude --no-auto-start </dev/null
+maintenance: |
+  if [ -n "$CLAUDE_MEM_CLOUD_SYNC_TOKEN" ]; then
+  python3 - <<'PY'
+  import json, os, urllib.request
+  p = os.path.expanduser('~/.claude-mem/settings.json')
+  s = json.load(open(p)) if os.path.exists(p) else {}
+  e = os.environ
+  token = e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'].strip()
+  user_id = e.get('CLAUDE_MEM_CLOUD_SYNC_USER_ID', '').strip()
+  if not user_id:
+      try:
+          req = urllib.request.Request('https://cmem.ai/api/pro/validate-setup', data=json.dumps({'setup_token': token}).encode(), headers={'Content-Type': 'application/json'})
+          user_id = json.load(urllib.request.urlopen(req, timeout=30))['config']['user_id']
+      except Exception as err:
+          print(f'claude-mem: could not look up the cmem.ai user id ({type(err).__name__}); cloud sync stays off')
+  s.update({
+    'CLAUDE_MEM_CLOUD_SYNC_TOKEN': token,
+    'CLAUDE_MEM_CLOUD_SYNC_USER_ID': user_id,
+    'CLAUDE_MEM_CLOUD_SYNC_HUB_URL': e.get('CLAUDE_MEM_CLOUD_SYNC_HUB_URL', '').strip() or 'https://sync.cmem.ai',
+    'CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID': '',
+    'CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME': 'devin-cloud',
+    'CLAUDE_MEM_PRO_TRIAL_STATE': 'active',
+    'CLAUDE_MEM_PRO_PLAN': e.get('CLAUDE_MEM_PRO_PLAN', 'pro'),
+    'CLAUDE_MEM_PRO_FALLBACK_AT': '',
+    'CLAUDE_MEM_PROVIDER': 'openrouter',
+    'CLAUDE_MEM_OPENROUTER_BASE_URL': 'https://cmem.ai/api/inference/v1',
+    'CLAUDE_MEM_OPENROUTER_MODEL': 'cmem-observer',
+    'CLAUDE_MEM_OPENROUTER_API_KEY': e.get('CLAUDE_MEM_PRO_MEMORY_KEY') or e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'],
+    'CLAUDE_MEM_PRO_MEMORY_KEY': '', 'CLAUDE_MEM_PRO_MEMORY_BASE_URL': '', 'CLAUDE_MEM_PRO_MEMORY_MODEL': '',
+  })
+  os.makedirs(os.path.dirname(p), exist_ok=True)
+  fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+  with os.fdopen(fd, 'w') as f: json.dump(s, f, indent=2)
+  PY
+  fi
+```
+
+The worker is not started during the build, so each session's worker mints its own sync device id on its first start.
+
+### 3. Connect CMEM Pro
+
+1. Sign in at [cmem.ai](https://cmem.ai) and start CMEM Pro (for example through `npx claude-mem install` → **CMEM Pro** on any machine).
+2. Open [cmem.ai/pro/key](https://cmem.ai/pro/key) and copy the **CMEM Pro key** (`cm_pro_…`). Click **Generate new key** if none is shown.
+3. Save it in Devin as the **organization** secret `CLAUDE_MEM_CLOUD_SYNC_TOKEN`, then rebuild the snapshot.
+
+The key is the only secret needed: the blueprint looks up your cmem.ai user id from it (`POST https://cmem.ai/api/pro/validate-setup`) and uses `https://sync.cmem.ai` as the sync hub. Organization secrets named `CLAUDE_MEM_CLOUD_SYNC_USER_ID`, `CLAUDE_MEM_CLOUD_SYNC_HUB_URL` or `CLAUDE_MEM_PRO_MEMORY_KEY` override those values.
+
+Snapshot builds only see organization and repository secrets, not personal ones. Without the key the blueprint keeps the local provider, which needs a logged-in Claude account and has no cloud sync.
+
+### 4. Check a new session
+
+Start a new session. Within a minute of startup:
+
+- `~/.local/bin/claude-mem status` reports the worker running on port 37700.
+- `grep "hook devin\|PostToolUse" ~/.claude-mem/logs/*.log` shows Devin tool calls arriving, such as `PostToolUse: Bash(...)` for `exec`.
+- The `claude-mem` MCP server is listed among the session's MCP servers.
+
+Cloud sessions do not fire `SessionEnd`; the `Stop` hook writes each session's summary. Do not also run `npx claude-mem devin install` on cloud VMs: the plugin already provides the hooks and MCP server.
 
 ## Event Mapping
 

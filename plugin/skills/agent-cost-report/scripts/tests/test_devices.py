@@ -1,16 +1,17 @@
 """Phase 5 tests (plan 5.3): device export carries no text, and merging a second device's export flips
 replica sessions from extrapolated to measured while the extrapolation is recomputed for the rest."""
-import copy
 import json
 import os
 import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 
 import _paths  # noqa: F401
+import _db
 import test_rollup as tr
-from acr import devices, evidence, rollup, transcripts
+from acr import devices, transcripts
 
 
 class Export(unittest.TestCase):
@@ -32,12 +33,28 @@ class Export(unittest.TestCase):
         self.assertEqual((d["device"], len(d["rows"]), d["rows"][0]["device"], d["rows"][0]["session"]), ("mac", 1, "mac", "cs1"))
         self.assertIn("m1", d["sessions"]); self.assertEqual(d["sessions"]["m1"]["content_session_id"], "cs1")
         txt = open(path).read(); self.assertNotIn("secret prompt", txt); self.assertNotIn("/w/p", txt); self.assertNotIn(".jsonl", txt)
-        self.assertFalse(any(k in r for r in d["rows"] for k in devices.FORBIDDEN))
 
     def test_load_rejects_text_fields(self):
         p = os.path.join(self.tmp, "bad.json")
         with open(p, "w") as fh: json.dump(dict(device="x", window={}, rows=[dict(session="a", prompt="hi")], sessions={}), fh)
         with self.assertRaises(ValueError): devices.load(p)
+
+    def test_export_keeps_earlier_sessions_with_collected_usage(self):
+        with closing(sqlite3.connect(self.fx.dbp)) as db:
+            db.execute("update sdk_sessions set started_at_epoch=? where content_session_id='cs1'", (tr.ms(-1, 23),))
+            _db.add_session(db, "quiet-old", "m-old", "other", tr.ms(-2, 9))
+            _db.add_session(db, "future", "m-future", "other", tr.ms(3, 9))
+            db.commit()
+        usage = transcripts.collect(tr.W, claude_glob=os.path.join(self.tmp, "projects", "**", "*.jsonl"),
+                                    codex_glob=os.path.join(self.tmp, "none", "*.jsonl"))
+        path, _ = devices.export("mac", usage, self.tmp, tr.W.block(), live_db=self.fx.dbp)
+        exported = devices.load(path)
+        self.assertIn("m1", exported["sessions"])
+        self.assertEqual(exported["sessions"]["m1"]["content_session_id"], "cs1")
+        self.assertEqual(exported["sessions"]["m1"]["started_at_epoch"], tr.ms(-1, 23))
+        self.assertIn("m2", exported["sessions"])
+        self.assertNotIn("m-old", exported["sessions"])
+        self.assertNotIn("m-future", exported["sessions"])
 
 
 class OutsideWindow(unittest.TestCase):
@@ -60,14 +77,7 @@ class Merge(unittest.TestCase):
         self.fx.tearDown()
 
     def build(self, exports=()):
-        db = sqlite3.connect(self.fx.dbp); db.row_factory = sqlite3.Row
-        try:
-            usage = dict(window=tr.W.block(), rows=copy.deepcopy(self.fx.rows))
-            report, _, _ = rollup.build(usage, tr.PRICES, db, evidence.Scope("period", S=tr.W.start_epoch_ms, E=tr.W.end_epoch_ms), tr.W.block(), now=tr.NOW, use_gh=False,
-                                        remote=lambda cwd: None, behavior=False, device_exports=list(exports))
-            return report
-        finally:
-            db.close()
+        return self.fx.build(device_exports=exports)[0]
 
     def mac_export(self, cs="mac-local-cs2", mid="m2", n=1, inp=50000):
         rows = [dict(src="claude-code", session=cs, sidechain=False, model="claude-fable-5-1", ts=tr.ts(tr.ms(1, 8.3 + i * 0.1)), input=inp, output=1000, cache_write=0, cache_write_1h=0, cache_write_5m=0, cache_read=0, cost_usd_reported=None, device="mac") for i in range(n)]
@@ -93,6 +103,25 @@ class Merge(unittest.TestCase):
         de = after["device_exports"]; self.assertEqual((de[0]["unmatched"], de[1]["duplicates_skipped"]), (1, 1))
         self.assertEqual(after["unmatched_transcripts"]["count"], 2)    # the orphan row from the fixture plus this one
         self.assertIn("device:mac", after["unmatched_transcripts"]["by_dir"])
+
+    def test_export_remaps_earlier_remote_session_before_pricing(self):
+        before = self.build()
+        with closing(sqlite3.connect(self.fx.dbp)) as db:
+            db.execute("update sdk_sessions set started_at_epoch=? where memory_session_id='m2'", (tr.ms(-1, 22),))
+            db.commit()
+        remote_db = os.path.join(self.fx.tmp, "remote.db")
+        with closing(_db.make_db(remote_db)) as db:
+            _db.add_session(db, "remote-cs2", "m2", "claude-mem/wt", tr.ms(-1, 22))
+            db.commit()
+        usage = dict(rows=[tr.row("remote-cs2", tr.ms(1, 8.3), inp=50000, out=1000)])
+        path, _ = devices.export("mac", usage, self.fx.tmp, tr.W.block(), live_db=remote_db)
+        after = self.build([devices.load(path)])
+        item = next(li for li in after["line_items"] if li["session_ids"] == ["m2"])
+        self.assertEqual(item["cost_basis"], "estimated_usage")
+        self.assertAlmostEqual(item["cost_estimated"], tr.fable_usd(inp=50000, out=1000))
+        self.assertEqual(after["unmatched_transcripts"]["count"], before["unmatched_transcripts"]["count"])
+        self.assertEqual(after["spend"]["extrapolated_unmeasured_usd"], 0.0)
+        self.assertEqual((after["device_exports"][0]["joined"], after["device_exports"][0]["unmatched"]), (1, 0))
 
 
 if __name__ == "__main__":

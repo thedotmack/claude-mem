@@ -21,6 +21,7 @@ import { defaultAutoUpdateState, type AutoUpdateState } from '../../../src/servi
 import { LATEST_SCHEMA_VERSION } from '../../../src/services/sqlite/connection.js';
 import { scrubProperties } from '../../../src/services/telemetry/scrub.js';
 import { commandInvocation } from '../../../src/shared/spawn.js';
+import { SUPPORTED_NODE_ENGINE_RANGE } from '../../../src/shared/node-engine.js';
 import { isPidAlive } from '../../../src/supervisor/process-registry.js';
 import { logger } from '../../../src/utils/logger.js';
 
@@ -130,6 +131,7 @@ function writePluginFolder(directory: string, version: string, dependencies: Dep
   if (dependencies === 'installed') {
     mkdirSync(path.join(directory, 'node_modules', PLUGIN_DEPENDENCY), { recursive: true });
     writeFileSync(path.join(directory, 'node_modules', PLUGIN_DEPENDENCY, 'package.json'), JSON.stringify({ name: PLUGIN_DEPENDENCY, version: '1.9.0' }));
+    writeFileSync(path.join(directory, 'node_modules', PLUGIN_DEPENDENCY, 'index.js'), 'module.exports = {};\n');
   }
 }
 
@@ -479,6 +481,35 @@ describe('applyAutoUpdate', () => {
     expect(harness.stored().lastAttemptOutcome!.message).toContain('Nothing of 15.13.0 was written, so it is tried again at the next due check.');
     expect(state.versionsThatFailedToApply).toEqual([]);
     expectFailureTelemetry(harness, 'installer-exit', 'not-needed');
+  });
+
+  it('maps the CLI runtime refusal (exit 78) to installer-node-unsupported, with nothing restored', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: { [TARGET]: () => ({ kind: 'exited', exitCode: 78, signal: null }) },
+    });
+    const result = await applyAutoUpdate(attempt, harness.deps);
+    expect(result).toMatchObject({ kind: 'finished', recorded: 'recorded', restoreResult: 'not-needed' });
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({
+      result: 'failed',
+      failureStage: 'installer-node-unsupported',
+      message: expect.stringContaining('exit 78'),
+    });
+    expect(harness.stored().lastAttemptOutcome!.message).toContain(SUPPORTED_NODE_ENGINE_RANGE);
+    expect(harness.stored().lastAttemptOutcome!.message).toContain('Nothing switched');
+    expect(harness.stored().versionsThatFailedToApply).toEqual([]);
+    expect(harness.installerRuns).toEqual([TARGET]);
+    expect(harness.isOrphaned(TARGET)).toBe(false);
+    expectFailureTelemetry(harness, 'installer-node-unsupported', 'not-needed');
+  });
+
+  it('leaves a signal-terminated installer at installer-exit', async () => {
+    silenceLogger();
+    const harness = buildApplyHarness({
+      installers: { [TARGET]: () => ({ kind: 'exited', exitCode: null, signal: 'SIGTERM' }) },
+    });
+    await applyAutoUpdate(attempt, harness.deps);
+    expect(harness.stored().lastAttemptOutcome).toMatchObject({ failureStage: 'installer-exit' });
   });
 
   it('nothing switched on an install with no marketplace copy (the cache alone): still nothing switched, not a restore', async () => {

@@ -1,6 +1,6 @@
 ---
 name: mem-search
-description: Smart search (default). Search claude-mem's persistent cross-session memory database in three steps: search, timeline, then selected get_observations. Use when user asks "did we already solve this?", "how did we do X last time?", or needs work from previous sessions.
+description: Smart search (default). Search claude-mem's persistent cross-session memory database in three steps — search, timeline, then selected get_observations. Use when user asks "did we already solve this?", "how did we do X last time?", or needs work from previous sessions.
 ---
 
 # Smart Search (Default)
@@ -34,7 +34,7 @@ Use when users ask about PREVIOUS sessions (not current conversation):
 
 ## Layered Workflow (ALWAYS Follow)
 
-**NEVER fetch full details without filtering first. 10x token savings.**
+**NEVER fetch full details without filtering first: an index row is ~50-100 tokens, about a tenth of a ~500-1,000-token record, so filtering decides how many records you fetch, not how large each one is.**
 
 ### Step 1: Search - Get Index with IDs
 
@@ -136,6 +136,29 @@ timeline / get_observations pointed you at specific tool calls.
 tool name, session ids, and the observation each was folded into. Payloads over
 64 KB were truncated on write and carry a `…[truncated: N bytes]` marker.
 
+### Exceptional Follow-up: The Conversation Behind a Memory
+
+When the answer depends on what was actually *said* (the user's exact words, a
+correction, what the assistant promised), use the `get_transcript_segment` MCP
+tool with an observation ID you already have:
+
+```
+get_transcript_segment(observation_id=11131, query="rollback")
+```
+
+**Do not start here.** Use it only after search / timeline / get_observations
+pointed you at the observation.
+
+**Parameters:**
+
+- `observation_id` (number, required) - Observation whose turn to fetch
+- `query` (string, optional) - Keep only the parts of that turn that mention these words
+- `project` (string, optional) - Project name filter
+
+**Returns:** The user's prompt and the assistant's last reply for that turn.
+Only turns recorded on this device, while "Keep conversation transcripts" is
+on, have one; anything else says that no conversation was kept.
+
 ## Examples
 
 **Find recent bug fixes:**
@@ -177,7 +200,7 @@ get_tool_uses(ids=["toolu_01ABC..."])    # only if the summary omitted the detai
 - **Full observation:** ~500-1000 tokens each
 - **Raw tool body:** up to 64 KB each — the layer you skip 95% of the time
 - **Batch fetch:** 1 HTTP request vs N individual requests
-- **10x token savings** by filtering before fetching
+- **An index row is about a tenth the size of a full record**: ~50-100 tokens vs ~500-1,000. Filtering decides how many records you fetch, not their size (a size ratio, not a measured saving).
 
 ## Knowledge Agents
 

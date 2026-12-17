@@ -2,12 +2,165 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
+/* Geist Mono for monospace words (`font-terminal`: Focus areas' numbers, the bar's shortcut, My Rules' file preview). The
+   browser fetches the face only when text is drawn in it. */
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
+
+/*
+ * Hover and press looks for controls that can act. Disabled controls keep pointer events so the not-allowed cursor
+ * shows (G16), so their hover and press looks must be skipped here instead. Hover stays inside (hover: hover), as
+ * Tailwind's own hover does, so a tap on a phone does not leave a stuck hover look. The condition sits in :where(),
+ * so these weigh what one class weighs: they still follow a primitive's base classes, and a caller's own `hover:` or
+ * `active:` class (two classes' weight) wins over them, as it would over the primitive's plain classes.
+ */
+@custom-variant hover-enabled {
+  @media (hover: hover) {
+    &:where(:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"])) {
+      @slot;
+    }
+  }
+}
+@custom-variant active-enabled (&:where(:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"])));
+
+/*
+ * The bar and the page heading (design pass Phase 3), Codex's sizes (design.css): the bar is 72px tall in a 1380px row
+ * from 768px up and 57px on a phone; the phone's bottom bar is 63px; pages sit in a 1296px column. A page's h1 is
+ * clamp(38px, 3.55vw, 53px) at weight 575, 34px on a phone; a place in the bar is 15px at weight 550 (14px below
+ * 1024px); the name beside the brain mark 22px at 660 (20px below 1024px). Under the bottom bar's places Codex keeps
+ * at least 5px (`padding-bottom: max(5px, env(safe-area-inset-bottom))`), and a phone page ends 24px above the bar
+ * (its page padding, 24px). cn() knows each `--text-*` here (lib/utils.ts CUSTOM_FONT_SIZES).
+ */
+@theme {
+    --spacing-top-bar: 4.5rem;
+    --spacing-top-bar-phone: 3.5625rem;
+    --spacing-bottom-bar: 3.9375rem;
+    --spacing-bottom-bar-floor: 5px;
+    --spacing-bottom-bar-gap: 1.5rem;
+    --container-bar-content: 86.25rem;
+    --container-page: 81rem;
+    --text-page-title: clamp(2.375rem, 3.55vw, 3.3125rem);
+    --text-page-title--line-height: 1.13;
+    --text-page-title--letter-spacing: -0.052em;
+    --text-page-title--font-weight: 575;
+    --text-page-title-phone: 2.125rem;
+    --text-page-title-phone--line-height: 1.13;
+    --text-page-title-phone--letter-spacing: -0.048em;
+    --text-page-title-phone--font-weight: 575;
+    --text-place: 0.9375rem;
+    --text-place--font-weight: 550;
+    --text-place-narrow: 0.875rem;
+    --text-place-narrow--font-weight: 550;
+    --text-brand: 1.375rem;
+    --text-brand--letter-spacing: -0.058em;
+    --text-brand--font-weight: 660;
+    --text-brand-phone: 1.25rem;
+    --text-brand-phone--letter-spacing: -0.058em;
+    --text-brand-phone--font-weight: 660;
+    /*
+     * Requests (Phase 5), Find work, Workspace and Machine and sync (design pass Phase 4) sit in Codex's narrower column (`.compact`: 1064px
+     * with its 56px sides, as --container-page is 1296px with them). A section's heading is 26px (22px on a phone), a panel's 28px (24px), both at weight 575;
+     * a row's title 17px at 565 (design.css `.sectionline h2`, `h2`, `.rowtitle`).
+     */
+    --container-compact: 66.5rem;
+    /* Build story (design pass Phase 7) is a reading page: Codex's `.reading`, 900px with its 56px sides. */
+    --container-reading: 56.25rem;
+    --text-section-title: 1.625rem;
+    --text-section-title--line-height: 1.13;
+    --text-section-title--letter-spacing: -0.043em;
+    --text-section-title--font-weight: 575;
+    --text-section-title-phone: 1.375rem;
+    --text-section-title-phone--line-height: 1.13;
+    --text-section-title-phone--letter-spacing: -0.043em;
+    --text-section-title-phone--font-weight: 575;
+    --text-panel-title: 1.75rem;
+    --text-panel-title--line-height: 1.13;
+    --text-panel-title--letter-spacing: -0.043em;
+    --text-panel-title--font-weight: 575;
+    --text-panel-title-phone: 1.5rem;
+    --text-panel-title-phone--line-height: 1.13;
+    --text-panel-title-phone--letter-spacing: -0.043em;
+    --text-panel-title-phone--font-weight: 575;
+    --text-row-title: 1.0625rem;
+    --text-row-title--line-height: 1.35;
+    --text-row-title--letter-spacing: -0.016em;
+    --text-row-title--font-weight: 565;
+    /* Two panels side by side, the second at least 240px (design.css `.split`): Workspace and Machine and sync (`grid-cols-panels`). */
+    --grid-template-columns-panels: minmax(0, 1.35fr) minmax(15rem, 0.65fr);
+    /*
+     * A request's page (design pass Phase 9; design.css `.detailgrid`, `.routecard`): the lead box beside the request's
+     * details, 1.8 to 0.86 with the details at least 245px (`grid-cols-request`); on a phone a door is one row, its mark,
+     * its name and its count at the right (`grid-cols-door-row`).
+     */
+    --grid-template-columns-request: minmax(0, 1.8fr) minmax(15.3125rem, 0.86fr);
+    --grid-template-columns-door-row: auto minmax(0, 1fr) auto;
+    /*
+     * The home page (design pass Phase 6; design.css `.home-grid`, `.leadcard`, `.also h2`, `.feature-body h3`, `.eyedate`,
+     * `.cardend`): the lead card beside its lists, 1.82 to 1 with the lists at least 260px from 1024px and 1.5 to 1 below
+     * (`grid-cols-home`, `grid-cols-home-narrow`); the lead request's name clamp(31px, 3vw, 47px) at 575 and 31px on a
+     * phone, set tighter, at most 19 characters wide, and its sentence 54 (`max-w-lead-title`, `max-w-lead-text`); a list's
+     * heading beside it 21px; a focus area card's name 20px (17px on a phone); the date and a card's count 13px.
+     */
+    --grid-template-columns-home: minmax(0, 1.82fr) minmax(16.25rem, 1fr);
+    --grid-template-columns-home-narrow: minmax(0, 1.5fr) minmax(0, 1fr);
+    --container-lead-title: 19ch;
+    --container-lead-text: 54ch;
+    --text-lead-title: clamp(1.9375rem, 3vw, 2.9375rem);
+    --text-lead-title--line-height: 1.13;
+    --text-lead-title--letter-spacing: -0.055em;
+    --text-lead-title--font-weight: 575;
+    --text-lead-title-phone: 1.9375rem;
+    --text-lead-title-phone--line-height: 1.08;
+    --text-lead-title-phone--letter-spacing: -0.045em;
+    --text-lead-title-phone--font-weight: 575;
+    --text-aside-title: 1.3125rem;
+    --text-aside-title--line-height: 1.13;
+    --text-aside-title--letter-spacing: -0.043em;
+    --text-aside-title--font-weight: 575;
+    --text-card-title: 1.25rem;
+    --text-card-title--line-height: 1.13;
+    --text-card-title--letter-spacing: -0.034em;
+    --text-card-title--font-weight: 575;
+    --text-card-title-phone: 1.0625rem;
+    --text-card-title-phone--line-height: 1.13;
+    --text-card-title-phone--letter-spacing: -0.034em;
+    --text-card-title-phone--font-weight: 575;
+    --text-caption: 0.8125rem;
+    --text-caption--line-height: 1.45;
+    /* Focus areas (design pass Phase 7; design.css `.area-index h3`): an area card's name 19px at 575, 17px on a phone. */
+    --text-index-title: 1.1875rem;
+    --text-index-title--line-height: 1.13;
+    --text-index-title--font-weight: 575;
+    --text-index-title-phone: 1.0625rem;
+    --text-index-title-phone--line-height: 1.13;
+    --text-index-title-phone--font-weight: 575;
+    /*
+     * My Rules' Suggestions (design pass Phase 10; design.css `.large-quote`): the suggestion's statement 24px (20px on a
+     * phone) at 575, set at 1.4 and a little tighter, at most 40 characters wide.
+     */
+    --text-statement: 1.5rem;
+    --text-statement--line-height: 1.4;
+    --text-statement--letter-spacing: -0.03em;
+    --text-statement--font-weight: 575;
+    --text-statement-phone: 1.25rem;
+    --text-statement-phone--line-height: 1.4;
+    --text-statement-phone--letter-spacing: -0.03em;
+    --text-statement-phone--font-weight: 575;
+    --container-statement: 40ch;
+    /*
+     * My Rules' "Preview rules file": the file's lines scroll in a box at most half the window tall, so at 390x844 the
+     * facts, Copy path, Copy, Load and the preview all fit in the dialog (60svh, the old right-rail card's, ran past that
+     * window once Copy path and Load moved into the dialog with it, as Phase 10's phone check found).
+     */
+    --spacing-rules-file-preview: 50svh;
+}
 
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
+    /* `font-terminal`: Geist Mono for monospace words (Focus areas' numbers, the bar's shortcut), the system mono after it. */
+    --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
     --color-working: var(--working);
     --color-working-foreground: var(--working-foreground);
     --color-working-border: var(--working-border);
@@ -26,6 +179,7 @@
     --color-goal: var(--goal);
     --color-goal-foreground: var(--goal-foreground);
     --color-goal-border: var(--goal-border);
+    --color-goal-heading: var(--goal-heading);
     --color-agent-claude: var(--agent-claude);
     --color-agent-claude-foreground: var(--agent-claude-foreground);
     --color-agent-claude-border: var(--agent-claude-border);
@@ -56,6 +210,7 @@
     --color-chart-1: var(--chart-1);
     --color-ring: var(--ring);
     --color-input: var(--input);
+    --color-control-edge: var(--control-edge);
     --color-border: var(--border);
     --color-destructive: var(--destructive);
     --color-accent-foreground: var(--accent-foreground);
@@ -69,6 +224,13 @@
     --color-primary-bright: var(--primary-bright);
     --color-primary-deep: var(--primary-deep);
     --color-accent-border: var(--accent-border);
+    --color-place-active: var(--place-active);
+    --color-place-active-foreground: var(--place-active-foreground);
+    --color-brand-mark: var(--brand-mark);
+    /* A sub focus card with work moving (design pass Phase 8; design.css `.subcard.highlight`): Codex's --greenbg, which is
+       the active place's fill, at 37% over the card, in both themes. Its edge is the goal family's (Codex's --leadline). */
+    --color-sub-card-highlight: color-mix(in srgb, var(--place-active) 37%, var(--card));
+    --color-overlay-dim: var(--overlay-dim);
     --shadow-panel: var(--panel-shadow);
     --shadow-control: var(--control-shadow);
     --shadow-primary: var(--primary-shadow);
@@ -90,176 +252,214 @@
 }
 
 /*
- * Warm paper canvas in the claude-mem brand: brand orange #FD6500 for primary actions,
- * warm neutrals everywhere else. Elevation is reserved for panels and primary actions.
+ * One visual language (My Work design pass, Phase 3; Codex D21): Codex's ink-and-paper palette with one green action
+ * colour, copied from its design.css (codex-astra/.review/design.css lines 3-4) into these token names. The orange brain
+ * mark keeps its own colour (--brand-mark). Mapping: --bg to --background; --paper to --card and --popover;
+ * --alt to --muted, --secondary and --accent; --ink to --foreground; --muted to --muted-foreground; --line to --border;
+ * --button and --onbutton to --primary and --primary-foreground; --focus to --ring; --green and --greenbg to the active
+ * place (--place-active) and to working; --amber and --amberbg to attention (your move); --purple to done-not-checked;
+ * --blue to shipped; --lead to goals; --brand to Claude's agent mark. Codex has no value for a few tokens the primitives
+ * need; those are written from its palette and named in their comments.
+ *
+ * Contrast (tests/ui/my-work/token-contrast.test.ts is the judge, plan rule 7 and G12): text ≥4.5:1; control
+ * edges, the focus ring and state marks ≥3:1 on every surface they sit on, in both themes.
+ * - --control-edge is the edge of inputs, selects, outline buttons, chips, switches when off, toggles, the progress
+ *   track and dialog panels (G12). Codex draws its controls with --line, which is decorative (1.4:1), so the
+ *   edge is its palette's grey-green, darkened in light and lightened in dark until it clears 3:1 everywhere.
+ *   --border stays for decorative lines.
  */
 :root {
-    --background: #f7f1e9;
-    --foreground: #1f1a17;
-    --card: #fffdf9;
-    --card-foreground: #1f1a17;
-    --popover: #fffdf9;
-    --popover-foreground: #1f1a17;
-    --primary: #fd6500;
-    --primary-bright: #ff7b1a;
-    --primary-deep: #e55800;
-    --primary-foreground: #ffffff;
-    --secondary: #f3ece3;
-    --secondary-foreground: #3b3029;
-    --muted: #f3ece3;
-    --muted-foreground: #776a5e;
-    --accent: #fdebdd;
-    --accent-foreground: #b04800;
-    --accent-border: #f6cdac;
-    --destructive: #c2413d;
-    --border: #ebe2d6;
-    --input: #e1d6c8;
-    --ring: #fd8a3d;
-    --chart-1: #fd6500;
-    --chart-2: #4db8d4;
-    --chart-3: #7eb663;
-    --chart-4: #ffb366;
-    --chart-5: #5ba3c7;
+    --background: #f6f5f0;
+    --foreground: #202923;
+    --card: #fffef9;
+    --card-foreground: #202923;
+    --popover: #fffef9;
+    --popover-foreground: #202923;
+    /* Codex's button is one flat colour; its hover is the same colour at 94% brightness (--primary-deep). */
+    --primary: #203e30;
+    --primary-bright: #203e30;
+    --primary-deep: #1e3a2d;
+    --primary-foreground: #fbfff8;
+    --secondary: #eeeee7;
+    --secondary-foreground: #202923;
+    --muted: #eeeee7;
+    --muted-foreground: #536057;
+    /* The hover fill, and the link and hover text: Codex's green (its text buttons and link hovers). */
+    --accent: #eeeee7;
+    --accent-foreground: #1b664e;
+    --accent-border: #b7cbb9;
+    --destructive: #a33733;
+    --border: #cfd2c8;
+    /* A field's fill and a highlighted menu row: Codex's --soft. */
+    --input: #dfe2d8;
+    /* ≥3.29:1 on every light surface and field fill (see above). */
+    --control-edge: #7a857c;
+    --ring: #22684f;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
     --radius: 0.625rem;
-    --sidebar: #fbf7f1;
-    --sidebar-foreground: #1f1a17;
-    --sidebar-primary: #fd6500;
-    --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #fdebdd;
-    --sidebar-accent-foreground: #b04800;
-    --sidebar-border: #ebe2d6;
-    --sidebar-ring: #fd8a3d;
+    --sidebar: #fffef9;
+    --sidebar-foreground: #202923;
+    --sidebar-primary: #203e30;
+    --sidebar-primary-foreground: #fbfff8;
+    --sidebar-accent: #e1eee4;
+    --sidebar-accent-foreground: #1b664e;
+    --sidebar-border: #cfd2c8;
+    --sidebar-ring: #22684f;
+    /* The bar's active place: Codex's green on its green tint. */
+    --place-active: #e1eee4;
+    --place-active-foreground: #1b664e;
 
-    /* Soft semantic surfaces keep state and ownership readable; subtle shadows add texture. */
-    --surface: #f8f3ec;
-    --surface-warm: #fff7ee;
-    --surface-cool: #f5f1eb;
-    --working: #eaf4f9;
-    --working-foreground: #2b6c8f;
-    --working-border: #c7e0ed;
-    --review: #fdf3e0;
-    --review-foreground: #925e0e;
-    --review-border: #efd6a6;
-    --attention: #fdecea;
-    --attention-foreground: #b43e3a;
-    --attention-border: #f2c7c3;
-    --idle: #f3eee8;
-    --idle-foreground: #6f6358;
-    --idle-border: #e1d8cd;
-    --shipped: #eef6e8;
-    --shipped-foreground: #477a30;
-    --shipped-border: #cce2bc;
-    --goal: #e3f3ee;
-    --goal-foreground: #1d7562;
-    --goal-border: #b6dccf;
-    --agent-claude: #fdeee2;
-    --agent-claude-foreground: #b2500f;
-    --agent-claude-border: #f4d1b6;
-    --agent-codex: #eef0f1;
-    --agent-codex-foreground: #465663;
-    --agent-codex-border: #d4dbe0;
-    --agent-gemini: #eaf0fb;
-    --agent-gemini-foreground: #3b5ea6;
-    --agent-gemini-border: #cad7ef;
-    --terminal: #f7f2eb;
-    --terminal-foreground: #54483e;
-    --terminal-border: #e2d7c9;
+    /* Surfaces: the hover and inset fill is Codex's --alt; the warm and cool ones are its paper and page. */
+    --surface: #eeeee7;
+    --surface-warm: #fffef9;
+    --surface-cool: #f6f5f0;
+    --working: #e1eee4;
+    --working-foreground: #1b664e;
+    --working-border: #b7cbb9;
+    --review: #eee5f1;
+    --review-foreground: #654a73;
+    --review-border: #d8c9de;
+    --attention: #f7ecd6;
+    --attention-foreground: #784b09;
+    --attention-border: #e6d2a8;
+    --idle: #eeeee7;
+    --idle-foreground: #536057;
+    --idle-border: #cfd2c8;
+    --shipped: #deeaf0;
+    --shipped-foreground: #285d72;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    /* The home page's lead card is this goal family (Codex's --lead, --leadsub, --leadline); its request's name is Codex's --onlead. */
+    --goal-heading: #173e2c;
+    --agent-claude: #f8e8df;
+    --agent-claude-foreground: #b44627;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #536057;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
 
-    /* Elevation: hairline plus a soft diffuse lift, warm-tinted, never a hard drop. */
-    --panel-shadow: 0 1px 2px rgb(74 46 20 / 0.04), 0 14px 36px -18px rgb(96 58 22 / 0.16);
-    --popover-shadow: 0 2px 6px rgb(74 46 20 / 0.06), 0 18px 44px -16px rgb(96 58 22 / 0.22);
-    --control-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9), 0 1px 2px rgb(74 46 20 / 0.06);
-    --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3), inset 0 -1px 0 rgb(120 40 0 / 0.18), 0 1px 2px rgb(150 60 0 / 0.22), 0 6px 14px -6px rgb(253 101 0 / 0.45);
-    --tile-shadow: inset 0 1px 0 rgb(255 255 255 / 0.85), 0 1px 1.5px rgb(74 46 20 / 0.1);
-
-    /* Canvas: warm paper with a faint peach haze and a barely-there grain. */
-    --haze-a: rgb(255 196 150 / 0.42);
-    --haze-b: rgb(255 179 102 / 0.24);
-    --haze-c: rgb(253 101 0 / 0.07);
-    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .22 0 0 0 0 .1 0 0 0 .035 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    /* Elevation: Codex's one soft shadow on panels and controls; popovers and the image viewer lift further. */
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    /*
+     * The image viewer floats highest and dims the page more than Dialog does (0.4 light, 0.6 dark): nobody
+     * reads the page behind an image they opened, so the image gets the attention (owner, 2026-11-18).
+     */
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    /* What Dialog dims the page with: the same darkest green-black, lighter, so the page stays readable. */
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    /* The brain mark's own orange beside the product name, the same in both themes and in Memory (viewer-template.html
+       --color-brand-mark); the mark fills with currentColor (src/ui/brand-mark.ts). */
+    --brand-mark: #d86441;
 }
 
 .dark {
-    --background: #0f0c0a;
-    --foreground: #f4ece2;
-    --card: #201b17;
-    --card-foreground: #f4ece2;
-    --popover: #27211c;
-    --popover-foreground: #f4ece2;
-    --primary: #fd6500;
-    --primary-bright: #ff7b1a;
-    --primary-deep: #e55800;
-    --primary-foreground: #ffffff;
-    --secondary: #29231e;
-    --secondary-foreground: #e6dbcd;
-    --muted: #29231e;
-    --muted-foreground: #ae9f8e;
-    --accent: #3a2415;
-    --accent-foreground: #ffb27a;
-    --accent-border: #5f3719;
-    --destructive: #f08a86;
-    --border: #3a312a;
-    --input: #483d34;
-    --ring: #ff8a3d;
-    --chart-1: #ff7b1a;
-    --chart-2: #4db8d4;
-    --chart-3: #7eb663;
-    --chart-4: #ffb366;
-    --chart-5: #5ba3c7;
-    --sidebar: #15110f;
-    --sidebar-foreground: #f4ece2;
-    --sidebar-primary: #ff7b1a;
-    --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: #3a2415;
-    --sidebar-accent-foreground: #ffb27a;
-    --sidebar-border: #3a312a;
-    --sidebar-ring: #ff8a3d;
+    --background: #171b18;
+    --foreground: #f4f3e9;
+    --card: #202520;
+    --card-foreground: #f4f3e9;
+    --popover: #202520;
+    --popover-foreground: #f4f3e9;
+    --primary: #c3e4c7;
+    --primary-bright: #c3e4c7;
+    --primary-deep: #b7d6bb;
+    --primary-foreground: #173426;
+    --secondary: #262d26;
+    --secondary-foreground: #f4f3e9;
+    --muted: #262d26;
+    --muted-foreground: #b4bcb1;
+    --accent: #262d26;
+    --accent-foreground: #a1d6b5;
+    --accent-border: #415e49;
+    /* The old #f08a86, lighter: on its own 18% tint over Codex's --alt it was 4.27:1; this is ≥4.69:1. */
+    --destructive: #f39a96;
+    --border: #434b42;
+    --input: #343d35;
+    /* ≥3.65:1 on every dark surface and field fill (see above). */
+    --control-edge: #7e897f;
+    --ring: #b2e0bb;
+    --chart-1: #a1d6b5;
+    --chart-2: #afd3dd;
+    --chart-3: #d9bedf;
+    --chart-4: #efd096;
+    --chart-5: #f1a183;
+    --sidebar: #202520;
+    --sidebar-foreground: #f4f3e9;
+    --sidebar-primary: #c3e4c7;
+    --sidebar-primary-foreground: #173426;
+    --sidebar-accent: #2a3d30;
+    --sidebar-accent-foreground: #a1d6b5;
+    --sidebar-border: #434b42;
+    --sidebar-ring: #b2e0bb;
+    --place-active: #2a3d30;
+    --place-active-foreground: #a1d6b5;
 
-    /* Soft semantic surfaces keep state and ownership readable; subtle shadows add texture. */
-    --surface: #29231e;
-    --surface-warm: #231b15;
-    --surface-cool: #1b1815;
-    --working: #142632;
-    --working-foreground: #8cc6e3;
-    --working-border: #26475a;
-    --review: #2d2214;
-    --review-foreground: #f2c27a;
-    --review-border: #574124;
-    --attention: #341a1a;
-    --attention-foreground: #f4a19c;
-    --attention-border: #5f2d2b;
-    --idle: #24201c;
-    --idle-foreground: #b4a798;
-    --idle-border: #3c352f;
-    --shipped: #1a2816;
-    --shipped-foreground: #a9d590;
-    --shipped-border: #33502a;
-    --goal: #112822;
-    --goal-foreground: #86d3bf;
-    --goal-border: #22503f;
-    --agent-claude: #34210f;
-    --agent-claude-foreground: #ffb27a;
-    --agent-claude-border: #5f3a1c;
-    --agent-codex: #22262a;
-    --agent-codex-foreground: #b8c3cc;
-    --agent-codex-border: #3a434b;
-    --agent-gemini: #182238;
-    --agent-gemini-foreground: #a9c0f0;
-    --agent-gemini-border: #2f4470;
-    --terminal: #181411;
-    --terminal-foreground: #cdbfae;
-    --terminal-border: #362d26;
+    --surface: #262d26;
+    --surface-warm: #202520;
+    --surface-cool: #171b18;
+    --working: #2a3d30;
+    --working-foreground: #a1d6b5;
+    --working-border: #415e49;
+    --review: #382e3c;
+    --review-foreground: #d9bedf;
+    --review-border: #5a4a61;
+    --attention: #382f22;
+    --attention-foreground: #efd096;
+    --attention-border: #5c4b31;
+    --idle: #262d26;
+    --idle-foreground: #b4bcb1;
+    --idle-border: #434b42;
+    --shipped: #29383e;
+    --shipped-foreground: #afd3dd;
+    --shipped-border: #41575f;
+    --goal: #263c30;
+    --goal-foreground: #c1d6c4;
+    --goal-border: #415e49;
+    --goal-heading: #f1f5e9;
+    --agent-claude: #382b24;
+    --agent-claude-foreground: #f1a183;
+    --agent-claude-border: #5c4234;
+    --agent-codex: #262d26;
+    --agent-codex-foreground: #b4bcb1;
+    --agent-codex-border: #434b42;
+    --agent-gemini: #29383e;
+    --agent-gemini-foreground: #afd3dd;
+    --agent-gemini-border: #41575f;
+    --terminal: #1b1f1c;
+    --terminal-foreground: #b4bcb1;
+    --terminal-border: #343d35;
 
-    --panel-shadow: inset 0 1px 0 rgb(255 240 225 / 0.035), 0 1px 2px rgb(0 0 0 / 0.3), 0 16px 40px -18px rgb(0 0 0 / 0.7);
-    --popover-shadow: inset 0 1px 0 rgb(255 240 225 / 0.04), 0 18px 44px -14px rgb(0 0 0 / 0.75);
-    --control-shadow: inset 0 1px 0 rgb(255 240 225 / 0.05), 0 1px 2px rgb(0 0 0 / 0.35);
-    --primary-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25), inset 0 -1px 0 rgb(80 25 0 / 0.3), 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 16px -6px rgb(253 101 0 / 0.4);
-    --tile-shadow: inset 0 1px 0 rgb(255 240 225 / 0.06), 0 1px 1.5px rgb(0 0 0 / 0.4);
-
-    --haze-a: rgb(253 101 0 / 0.09);
-    --haze-b: rgb(255 179 102 / 0.05);
-    --haze-c: rgb(253 101 0 / 0.04);
-    --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 .9 0 0 0 0 .8 0 0 0 .025 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    /*
+     * Codex draws no shadow in dark; popovers and the image viewer keep a lift so they read above the page. "No shadow"
+     * is a transparent one, not `none`: Tailwind lists the shadow after the focus ring in one box-shadow, and a `none`
+     * in that list makes the whole value invalid, which drew no focus ring on a primary button.
+     */
+    --panel-shadow: 0 0 #0000;
+    --popover-shadow: 0 18px 44px -14px rgb(0 0 0 / 0.75);
+    --control-shadow: 0 0 #0000;
+    --primary-shadow: 0 0 #0000;
+    --tile-shadow: 0 0 #0000;
+    --image-viewer-shadow: 0 4px 12px rgb(0 0 0 / 0.5), 0 32px 80px -24px rgb(0 0 0 / 0.9);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.75);
+    /* Stronger in dark, where the page is already dark. */
+    --overlay-dim: rgb(17 22 18 / 0.6);
+    --brand-mark: #d86441;
 }
 
 @layer base {
@@ -267,29 +467,38 @@
     @apply border-border outline-ring/50;
     }
   html {
-    /* Generous 17px base on desktop, like the fly.io dashboard; 16px on phones. Rem sizes scale with it. */
+    /* 16px at every width (Codex design.css line 6: body 16px/1.54). Rem sizes are 16px. */
     font-size: 100%;
-    @media (width >= 48rem) { font-size: 106.25%; }
     color-scheme: light;
     @apply font-sans;
     }
   html.dark {
     color-scheme: dark;
     }
+  /*
+   * A focused control never sits under the sticky bar or the phone's bottom bar (F focus-not-obscured; WCAG 2.4.11):
+   * scrolling something into view (focus, a board the page opens at) keeps this much room, Codex's numbers: 82px under
+   * the 72px bar, 65px under the phone's 57px bar, and 82px above the 63px bottom bar plus the safe area. Only while
+   * the My Work shell is on the page: the install funnel keeps its own layout.
+   */
+  html:has([data-slot="work-shell"]) {
+    scroll-padding-top: 65px;
+    scroll-padding-bottom: calc(82px + env(safe-area-inset-bottom));
+    @media (width >= 48rem) {
+      scroll-padding-top: 82px;
+      scroll-padding-bottom: 0;
+    }
+    }
   body {
     @apply bg-background text-foreground antialiased;
-    background-image:
-      var(--grain),
-      radial-gradient(1100px 620px at -5% -10%, var(--haze-a), transparent 62%),
-      radial-gradient(900px 560px at 105% 0%, var(--haze-b), transparent 60%),
-      radial-gradient(1200px 720px at 60% 115%, var(--haze-c), transparent 62%);
-    background-attachment: fixed;
+    line-height: 1.54;
     }
 }
 
 /* Small caps section label, as in the fly.io sidebar (BUILD, MONITOR). */
 @utility section-label {
-  font-size: 0.7rem;
+  /* 12px at the 16px root: the review's Keep line "card text ≥12px". */
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -297,44 +506,70 @@
 }
 
 /*
- * Done areas (pages/past-focus.tsx): the Aceternity GlareCard is a 320px dark-foil portrait. Here it is a 240px
- * landscape card on the app's card surface, so three fit beside the timeline. Its face wrapper soft-light blends
- * with the page and washes the text out, so the face keeps normal blending. Reduced motion: no tilt.
+ * Touch size (plan rule 6; UI UX Pro Max touch-target-size, WCAG 2.5.5 and Apple's 44pt): on a coarse pointer or a
+ * phone-width screen every control is at least 44×44px. The primitive owns this rule: interactive primitives carry
+ * the class, pages never add their own 44px classes. A min-height, so a page's h-8 cannot shrink a control on touch.
+ * 48rem is the md breakpoint pages already switch on.
  */
-.done-area-glare { width: 240px; }
-.done-area-glare > div { --radius: 18px !important; width: 100%; aspect-ratio: 240 / 150; }
-.done-area-glare > div > div { border-color: var(--shipped-border); }
-.done-area-glare .done-area-face { background: var(--card); color: var(--foreground); }
-.done-area-glare div:has(> .done-area-face) { mix-blend-mode: normal; }
-@media (prefers-reduced-motion: reduce) {
-  .done-area-glare > div > div { transform: none; }
+@utility touch-target-size {
+  @media (pointer: coarse), (width < 48rem) {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
-/* A kept suggestion's sparkles (pages/suggested-areas.tsx): a band behind the confirmation, fading out at its edges. */
-.kept-sparkles { position: absolute; inset: -12px -16px; pointer-events: none; mask-image: radial-gradient(ellipse 60% 70% at 30% 50%, #000 30%, transparent 100%); }
+/*
+ * A control that looks smaller than 44px still takes presses across 44×44px (UI UX Pro Max touch-target-size; the
+ * review's "sm keeps its look with a 44px hit area"): an invisible box centred on it. The host must be positioned
+ * and must not clip its overflow. Not for stacked rows, where the boxes would overlap the neighbours.
+ */
+@utility expanded-hit-area {
+  &::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 100%;
+    min-width: 44px;
+    min-height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Numbers that change in place (counts, percents, durations, times) keep their width (plan rule 9, number-tabular). */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The number beside a progress bar, table numbers and times: the app's system mono stack, tabular (D b14, b20, b22). */
+@utility mono-number {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
 
 /*
  * SplitFlapText (components/split-flap.tsx): one tile per character, a hairline across its middle where the flap
- * splits; the fold on each flap is a Web Animation in the component. Colors come from the tile's state classes.
+ * splits; the fold on each flap is a Web Animation in the component. Colors come from the tile's state classes. The
+ * tiles ride inside a row's status pill (components/request-rows.tsx ListStatus), so each is one character wide, a
+ * little under the pill's own size, with no frame and no gap: the longest label, "Done, not checked", stays as wide as
+ * its words (c-split-flap F; framed 12.5px tiles were twice that and covered what sat beside them while they riffled).
  */
 .split-flap-tile {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
-  min-width: 1.05em; height: 1.7em; padding: 0 0.14em; border-radius: 3px; border: 1px solid currentColor;
-  border-color: color-mix(in oklab, currentColor 22%, transparent);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; font-weight: 600; line-height: 1;
+  min-width: 1ch; height: 1.3em; border-radius: 1px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; font-weight: 600; line-height: 1;
   perspective: 120px; overflow: hidden;
 }
 .split-flap-tile::after {
   content: ''; position: absolute; inset-inline: 0; top: 50%; height: 1px;
   background: color-mix(in oklab, currentColor 18%, transparent);
 }
-.split-flap-gap { min-width: 0.4em; border-color: transparent; background: transparent !important; }
-.split-flap-gap::after { display: none; }
 
 /*
- * Live motion on My Work (components/live-motion.tsx). A card whose record just changed glows once in the accent
- * color, so the eye lands on it. A working request's progress bar carries a slow light sweep: work is moving.
- * Both stop under reduced motion (the rule below).
+ * Live motion on My Work. A glow in the accent color that plays when a record just
+ * changed; it stops under reduced motion (the rule below). My Work's own cards show the still mark below instead (rule 8:
+ * two moving things per view at most); the class stays for other layouts (PR #6054's rows use it). The progress bar's light sweep is gone: every working bar ran it, past rule 8's two moving things per view.
  */
 @keyframes just-updated-glow {
   0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 55%, transparent); }
@@ -342,16 +577,18 @@
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 .just-updated { animation: just-updated-glow 1.6s ease-out 2; }
-@keyframes progress-sweep {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(340%); }
-}
-.progress-sweep [data-slot=progress-indicator] { position: relative; overflow: hidden; transition: transform 900ms cubic-bezier(0.22, 1, 0.36, 1); }
-.progress-sweep [data-slot=progress-indicator]::after {
-  content: ''; position: absolute; inset-block: 0; left: 0; width: 30%;
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, white 55%, transparent), transparent);
-  animation: progress-sweep 2.4s ease-in-out infinite;
-}
+/*
+ * A Team row whose record just changed (components/request-rows.tsx RequestRow), for the store's
+ * FRESHLY_UPDATED_FOR_MS: a still mark, never the glow, so one live model that changes
+ * several rows moves only the newest change's riffle (rule 8: two moving things per view). A
+ * 3px bar in the accent text colour (5.57:1 on the light card, high on the dark one: ≥3:1 for a state mark, rule 7) at
+ * the row's start, over a faint accent tint; a table row draws its bar on its first cell. The tint is drawn as an image,
+ * which no row's or card's colour fade (transition-colors) animates, so the mark comes and goes at once, also when the
+ * next live change moves it to other rows and when it ends: as a colour, every row losing it faded out, one moving thing
+ * each (Phase 6 verify V2).
+ */
+.just-updated-mark { background-image: linear-gradient(color-mix(in oklab, var(--accent) 45%, transparent), color-mix(in oklab, var(--accent) 45%, transparent)); }
+.just-updated-mark:not(tr), tr.just-updated-mark > :first-child { box-shadow: inset 3px 0 0 var(--accent-foreground); }
 
 /* Reduced motion everywhere: spinners stop, pulses and slides are instant, the text simply swaps (decision 5). */
 @media (prefers-reduced-motion: reduce) {
@@ -376,7 +613,7 @@
      --accent → --ring (focus)    --accent-soft → --accent (soft tint)
      --font-mono → system mono    --font-sans → inherit
    The backdrop is a fixed dark scrim: Pro mixed --ink-1, which turns light
-   in dark themes. Its z-index (80) sits above the request drawer (z-50). */
+   in dark themes. Its z-index (80) sits above dialogs (z-50). */
 .obs-media-count {
   display: inline-flex;
   align-items: center;
@@ -391,18 +628,24 @@
   flex: none;
 }
 .obs-media { display: flex; flex-direction: column; gap: 6px; max-width: 700px; }
+/* 16.0.0 (c-obs-media): the count reads at 13px (11px before); "N not read by the agent" is a neutral chip with its
+   eye mark and the ≥3:1 control edge, since colour is kept for state (it was an orange tint). */
 .obs-media-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--muted-foreground);
 }
 .obs-media-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 1px 8px;
   border-radius: 999px;
-  background: var(--accent);
+  border: 1px solid var(--control-edge);
   color: var(--foreground);
   font-weight: 500;
 }
@@ -420,7 +663,8 @@
   overflow: hidden;
   cursor: pointer;
   font-family: inherit;
-  font-size: 10.5px;
+  /* 12px: the tile's words ("+4 more", "Processing…") were 10.5px. */
+  font-size: 12px;
   font-weight: 600;
 }
 .obs-media-thumb:focus-visible,
@@ -432,15 +676,18 @@
 .obs-media-thumb[data-state="failed"],
 .obs-media-thumb[data-state="unavailable"] { border-style: dashed; }
 .obs-media-state { display: flex; align-items: center; justify-content: center; height: 100%; padding: 4px; text-align: center; }
+/* The corner mark of an image the agent has not read: a hollow ring (the strip's "{count} not read by the agent" tag counts them; each image's name says it), the text
+   colour on a card-coloured disc, so it shows on any picture. */
 .obs-media-dot {
   position: absolute;
   top: 5px;
   right: 5px;
-  width: 7px;
-  height: 7px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--muted-foreground) 70%, var(--card));
-  box-shadow: 0 0 0 2px var(--card);
+  border: 2px solid var(--foreground);
+  background: var(--card);
+  box-shadow: 0 0 0 1.5px var(--card);
 }
 .obs-media-gallerybackdrop {
   position: fixed;
@@ -450,7 +697,9 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgb(20 16 12 / 0.55);
+  background: var(--image-viewer-backdrop);
+  /* Unlike Dialog, which keeps the page readable, the image viewer blurs it: only the image matters here. */
+  backdrop-filter: blur(8px);
 }
 .obs-media-gallery {
   display: flex;
@@ -463,18 +712,20 @@
   background: var(--card);
   color: var(--foreground);
   border: 1px solid var(--border);
+  box-shadow: var(--image-viewer-shadow);
   overflow: auto;
 }
 .obs-media-galleryhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .obs-media-galleryhead h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .obs-media-galleryhead h2 span { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; color: var(--muted-foreground); }
+/* Close, Previous and Next take 44×44px (c-obs-media M; they were 32×32, under the touch target). */
 .obs-media-galleryclose,
 .obs-media-gallerynav {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 44px;
+  height: 44px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--card);
@@ -521,6 +772,10 @@
 .obs-media-gallerydetails dt { color: color-mix(in srgb, var(--muted-foreground) 70%, var(--card)); flex: none; }
 .obs-media-gallerydetails dd { margin: 0; color: var(--foreground); overflow-wrap: anywhere; }
 .obs-media-galleryhint { margin: 0; font-size: 11px; color: color-mix(in srgb, var(--muted-foreground) 70%, var(--card)); }
+/* The viewer's first line: whether the agent has read the image, with its size at the right in monospace. */
+.obs-media-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
+.obs-media-lead svg { flex: none; color: var(--muted-foreground); }
+.obs-media-size { margin-left: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.75px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
 @media (max-width: 640px) {
   .obs-media-gallerybackdrop { padding: 16px; align-items: stretch; }
   .obs-media-gallery { max-height: none; height: 100%; }
@@ -530,3 +785,377 @@
   .obs-media-gallerynav.is-next { right: 8px; }
   .obs-media-galleryhint { display: none; }
 }
+
+/* Hide the page and every portaled dialog while a restored tab verifies its signed-in account. */
+:root[data-work-session-checking] body > :not([data-work-session-status]) {
+  display: none !important;
+}
+
+/*
+ * Readable palettes (the theme presets Memory and My Work share): each sets the app's colour tokens, so the green cast
+ * does not survive under a warm or neutral choice. Each belongs to one theme (PALETTE_THEMES in
+ * src/ui/theme-appearance.ts) and applies only under it, so Tailwind's dark: variants and the palette never mix: picking
+ * a palette also picks its theme, and switching the theme afterwards shows that theme's own palette. Faces and reading
+ * sizes follow the same shared appearance.
+ */
+
+html:not(.dark)[data-palette="warm-cream"] {
+    --background: #f5f2eb;
+    --foreground: #202020;
+    --card: #fffdf8;
+    --card-foreground: #202020;
+    --popover: #fffdf8;
+    --popover-foreground: #202020;
+    --primary: #4a3828;
+    --primary-bright: #4a3828;
+    --primary-deep: #3d2e21;
+    --primary-foreground: #fbf8f1;
+    --secondary: #ece7dc;
+    --secondary-foreground: #202020;
+    --muted: #ece7dc;
+    --muted-foreground: #5c554b;
+    --accent: #ece7dc;
+    --accent-foreground: #8a4b2f;
+    --accent-border: #d6cec0;
+    --destructive: #a33733;
+    --border: #e3dccf;
+    --input: #fffdf8;
+    --control-edge: #8a8174;
+    --ring: #8a4b2f;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #fffdf8;
+    --sidebar-foreground: #202020;
+    --sidebar-primary: #4a3828;
+    --sidebar-primary-foreground: #fbf8f1;
+    --sidebar-accent: #ece7dc;
+    --sidebar-accent-foreground: #8a4b2f;
+    --sidebar-border: #d6cec0;
+    --sidebar-ring: #8a4b2f;
+    --place-active: #e2ebdf;
+    --place-active-foreground: #3f6b44;
+    --surface: #ece7dc;
+    --surface-warm: #fffdf8;
+    --surface-cool: #ece7dc;
+    --working: #e2ebdf;
+    --working-foreground: #8a4b2f;
+    --working-border: #d6cec0;
+    --review: #eee4e9;
+    --review-foreground: #76516b;
+    --review-border: #d8c9de;
+    --attention: #f5e8d2;
+    --attention-foreground: #7b511a;
+    --attention-border: #e6d2a8;
+    --idle: #ece7dc;
+    --idle-foreground: #5c554b;
+    --idle-border: #d6cec0;
+    --shipped: #e0e9ed;
+    --shipped-foreground: #3d6477;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    --goal-heading: #173e2c;
+    --agent-claude: #f5e4d9;
+    --agent-claude-foreground: #a6472b;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #5c554b;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    --brand-mark: #d86441;
+}
+
+html:not(.dark)[data-palette="neutral-light"] {
+    --background: #fafafa;
+    --foreground: #242424;
+    --card: #ffffff;
+    --card-foreground: #242424;
+    --popover: #ffffff;
+    --popover-foreground: #242424;
+    --primary: #242424;
+    --primary-bright: #242424;
+    --primary-deep: #333333;
+    --primary-foreground: #fafafa;
+    --secondary: #f0f0f0;
+    --secondary-foreground: #242424;
+    --muted: #f0f0f0;
+    --muted-foreground: #525252;
+    --accent: #f0f0f0;
+    --accent-foreground: #1f5d8a;
+    --accent-border: #d4d4d4;
+    --destructive: #a33733;
+    --border: #e5e5e5;
+    --input: #ffffff;
+    --control-edge: #7a7a7a;
+    --ring: #1f5d8a;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #ffffff;
+    --sidebar-foreground: #242424;
+    --sidebar-primary: #242424;
+    --sidebar-primary-foreground: #fafafa;
+    --sidebar-accent: #f0f0f0;
+    --sidebar-accent-foreground: #1f5d8a;
+    --sidebar-border: #d4d4d4;
+    --sidebar-ring: #1f5d8a;
+    --place-active: #e3eee5;
+    --place-active-foreground: #2f6b3a;
+    --surface: #f0f0f0;
+    --surface-warm: #ffffff;
+    --surface-cool: #f0f0f0;
+    --working: #e3eee5;
+    --working-foreground: #1f5d8a;
+    --working-border: #d4d4d4;
+    --review: #eee6f0;
+    --review-foreground: #654a73;
+    --review-border: #d8c9de;
+    --attention: #f7ecd6;
+    --attention-foreground: #784b09;
+    --attention-border: #e6d2a8;
+    --idle: #f0f0f0;
+    --idle-foreground: #525252;
+    --idle-border: #d4d4d4;
+    --shipped: #e1ebf0;
+    --shipped-foreground: #285d72;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    --goal-heading: #173e2c;
+    --agent-claude: #f7e8e1;
+    --agent-claude-foreground: #a94b2d;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #525252;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    --brand-mark: #d86441;
+}
+
+html:not(.dark)[data-palette="warm-tint"] {
+    --background: #edd1b0;
+    --foreground: #202020;
+    --card: #f8e4cc;
+    --card-foreground: #202020;
+    --popover: #f8e4cc;
+    --popover-foreground: #202020;
+    --primary: #4a2f1c;
+    --primary-bright: #4a2f1c;
+    --primary-deep: #3b2516;
+    --primary-foreground: #fff8ee;
+    --secondary: #e4c39c;
+    --secondary-foreground: #202020;
+    --muted: #e4c39c;
+    --muted-foreground: #4a3a2b;
+    --accent: #e4c39c;
+    --accent-foreground: #6f3b16;
+    --accent-border: #c9a77d;
+    --destructive: #8f2f2b;
+    --border: #d8bb95;
+    --input: #f8e4cc;
+    --control-edge: #8a6b46;
+    --ring: #6f4324;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #f8e4cc;
+    --sidebar-foreground: #202020;
+    --sidebar-primary: #4a2f1c;
+    --sidebar-primary-foreground: #fff8ee;
+    --sidebar-accent: #e4c39c;
+    --sidebar-accent-foreground: #6f3b16;
+    --sidebar-border: #c9a77d;
+    --sidebar-ring: #6f4324;
+    --place-active: #e2e7d4;
+    --place-active-foreground: #2f5b34;
+    --surface: #e4c39c;
+    --surface-warm: #f8e4cc;
+    --surface-cool: #e4c39c;
+    --working: #e2e7d4;
+    --working-foreground: #6f3b16;
+    --working-border: #c9a77d;
+    --review: #eadde0;
+    --review-foreground: #6b455f;
+    --review-border: #d8c9de;
+    --attention: #f1dfbf;
+    --attention-foreground: #714511;
+    --attention-border: #e6d2a8;
+    --idle: #e4c39c;
+    --idle-foreground: #4a3a2b;
+    --idle-border: #c9a77d;
+    --shipped: #dfe6e5;
+    --shipped-foreground: #355a6b;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    --goal-heading: #173e2c;
+    --agent-claude: #f0d9c8;
+    --agent-claude-foreground: #8f3c21;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #4a3a2b;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    --brand-mark: #b9502f;
+}
+
+html.dark[data-palette="neutral-dark"] {
+    --background: #22252a;
+    --foreground: #e0e0e0;
+    --card: #282c32;
+    --card-foreground: #e0e0e0;
+    --popover: #282c32;
+    --popover-foreground: #e0e0e0;
+    --primary: #e0e0e0;
+    --primary-bright: #e0e0e0;
+    --primary-deep: #d0d0d0;
+    --primary-foreground: #22252a;
+    --secondary: #2d3138;
+    --secondary-foreground: #e0e0e0;
+    --muted: #2d3138;
+    --muted-foreground: #b8c0c9;
+    --accent: #2d3138;
+    --accent-foreground: #9cc7f0;
+    --accent-border: #444a52;
+    --destructive: #f39a96;
+    --border: #343a41;
+    --input: #282c32;
+    --control-edge: #818a94;
+    --ring: #a9c7e8;
+    --chart-1: #a1d6b5;
+    --chart-2: #afd3dd;
+    --chart-3: #d9bedf;
+    --chart-4: #efd096;
+    --chart-5: #f1a183;
+    --sidebar: #282c32;
+    --sidebar-foreground: #e0e0e0;
+    --sidebar-primary: #e0e0e0;
+    --sidebar-primary-foreground: #22252a;
+    --sidebar-accent: #2d3138;
+    --sidebar-accent-foreground: #9cc7f0;
+    --sidebar-border: #444a52;
+    --sidebar-ring: #a9c7e8;
+    --place-active: #2b3a31;
+    --place-active-foreground: #98d6a6;
+    --surface: #2d3138;
+    --surface-warm: #282c32;
+    --surface-cool: #2d3138;
+    --working: #2b3a31;
+    --working-foreground: #9cc7f0;
+    --working-border: #444a52;
+    --review: #36303d;
+    --review-foreground: #d3bfe0;
+    --review-border: #5a4a61;
+    --attention: #373328;
+    --attention-foreground: #e5cf9f;
+    --attention-border: #5c4b31;
+    --idle: #2d3138;
+    --idle-foreground: #b8c0c9;
+    --idle-border: #444a52;
+    --shipped: #293740;
+    --shipped-foreground: #a9cbe3;
+    --shipped-border: #41575f;
+    --goal: #263c30;
+    --goal-foreground: #c1d6c4;
+    --goal-border: #415e49;
+    --goal-heading: #f1f5e9;
+    --agent-claude: #372d28;
+    --agent-claude-foreground: #eaa88d;
+    --agent-claude-border: #5c4234;
+    --agent-codex: #262d26;
+    --agent-codex-foreground: #b8c0c9;
+    --agent-codex-border: #434b42;
+    --agent-gemini: #29383e;
+    --agent-gemini-foreground: #afd3dd;
+    --agent-gemini-border: #41575f;
+    --terminal: #1b1f1c;
+    --terminal-foreground: #b4bcb1;
+    --terminal-border: #343d35;
+    --panel-shadow: 0 0 #0000;
+    --popover-shadow: 0 18px 44px -14px rgb(0 0 0 / 0.75);
+    --control-shadow: 0 0 #0000;
+    --primary-shadow: 0 0 #0000;
+    --tile-shadow: 0 0 #0000;
+    --image-viewer-shadow: 0 4px 12px rgb(0 0 0 / 0.5), 0 32px 80px -24px rgb(0 0 0 / 0.9);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.75);
+    --overlay-dim: rgb(17 22 18 / 0.6);
+    --brand-mark: #d86441;
+}
+
+html[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --font-heading: var(--font-sans); }
+html[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; --font-heading: var(--font-sans); }
+html[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; --font-heading: var(--font-sans); }
+
+html:lang(ja) {
+  --japanese-font-fallbacks: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", "Meiryo";
+  --font-sans: 'Geist Variable', var(--japanese-font-fallbacks), sans-serif;
+  font-family: var(--font-sans);
+}
+html:lang(ja)[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', var(--japanese-font-fallbacks), sans-serif; }
+html:lang(ja)[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'MS Mincho', serif; }
+html:lang(ja)[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, var(--japanese-font-fallbacks), monospace; }
+
+body:lang(ja) { line-break: strict; }
+:is(h1, h2, h3, .text-lead-title-phone, .text-card-title-phone, .card-title, [data-slot="card-title"]):lang(ja) {
+  word-break: auto-phrase;
+}
+
+/* Reading sizes scale the root font size, so every rem-based Tailwind size follows; not zoom, which moves the
+   coordinates Radix's popovers and menus are placed by. */
+html[data-reading="compact"] { --theme-scale: 0.94; --theme-line-height: 1.45; }
+html[data-reading="default"] { --theme-scale: 1; --theme-line-height: 1.54; }
+html[data-reading="comfortable"] { --theme-scale: 1.08; --theme-line-height: 1.65; }
+html[data-reading] { font-size: calc(100% * var(--theme-scale, 1)); }
+html[data-reading] body { line-height: var(--theme-line-height, 1.54); }

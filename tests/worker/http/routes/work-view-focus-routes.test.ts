@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
 import express from 'express';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Server } from 'node:http';
 import { WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
-import { focusAreaRowFields, placementRowFields } from '../../../../src/services/work-view/my-focus.mjs';
+import { focusChangeVersion } from '../../../../src/shared/focus-change-version.js';
+import { toWorkModel } from '../../../../src/ui/my-work/src/live/to-work-model.ts';
+import { focusAreaRowFields, placementRowFields, subFocusRowFields } from '../../../../src/services/work-view/my-focus.mjs';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SyncApply, type SyncOp } from '../../../../src/services/sync/SyncApply.js';
 
@@ -91,6 +94,68 @@ const ownerRows = () => (source.prepare("SELECT project, fields FROM work_state_
   .map(row => ({ project: row.project, fields: JSON.parse(row.fields) }));
 
 describe('My Focus routes', () => {
+  it('accepts a matching Undo version and ignores unrelated focus activity', async () => {
+    const undo = { action: 'rename', focusAreaId: 'fa_viewer', name: 'Viewer' };
+    const saved = await (await saveFocus({ ...undo, name: 'Saved name' })).json();
+    const shown = toWorkModel(saved, Date.now());
+    const expectedVersion = focusChangeVersion(undo, shown.focusAreas, shown.requests);
+    await saveFocus({ action: 'done', focusAreaId: 'fa_community' });
+    const response = await saveFocus({ ...undo, expectedVersion });
+    expect(response.status).toBe(200);
+    const view = await response.json();
+    expect(areaById(view, 'fa_viewer').name).toBe('Viewer');
+    expect(areaById(view, 'fa_community').status).toBe('done');
+  });
+
+  it.each([
+    { name: 'area', saved: { action: 'rename', focusAreaId: 'fa_viewer', name: 'Saved name' },
+      undo: { action: 'rename', focusAreaId: 'fa_viewer', name: 'Viewer' },
+      newer: { action: 'rename', focusAreaId: 'fa_viewer', name: 'Newer decision' },
+      kept: (view: any) => areaById(view, 'fa_viewer').name === 'Newer decision' },
+    { name: 'request placement', saved: { action: 'move-request', requestId: REQUEST_ID, focusAreaId: 'fa_endless' },
+      undo: { action: 'move-request', requestId: REQUEST_ID, focusAreaId: 'other' },
+      newer: { action: 'move-request', requestId: REQUEST_ID, focusAreaId: 'fa_community' },
+      kept: (view: any) => request(view).focusAreaId === 'fa_community' },
+    { name: 'order', saved: { action: 'reorder', focusAreaIds: ['fa_community', 'fa_viewer', 'fa_endless'] },
+      undo: { action: 'reorder', focusAreaIds: ['fa_viewer', 'fa_endless', 'fa_community'] },
+      newer: { action: 'reorder', focusAreaIds: ['fa_endless', 'fa_community', 'fa_viewer'] },
+      kept: (view: any) => view.focusAreas.filter((area: any) => area.status === 'kept').map((area: any) => area.focusAreaId).join(',') === 'fa_endless,fa_community,fa_viewer' },
+  ])('checks an Undo $name version after the preceding write finishes', async ({ saved, undo, newer, kept }) => {
+    for (const id of ['fa_viewer', 'fa_endless', 'fa_community']) await saveFocus({ action: 'keep', focusAreaId: id });
+    const receipt = await (await saveFocus(saved)).json();
+    const shown = toWorkModel(receipt, Date.now());
+    const expectedVersion = focusChangeVersion(undo, shown.focusAreas, shown.requests);
+    const reader = (routes as any).sourceReader;
+    const realRead = reader.read.bind(reader);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let reading!: () => void;
+    const started = new Promise<void>(resolve => { reading = resolve; });
+    reader.read = (...args: [number, string]) => {
+      reader.read = realRead;
+      reading();
+      return realRead(...args).then(async (view: unknown) => { await gate; return view; });
+    };
+    const before = ownerRows().length;
+    const changing = saveFocus(newer);
+    try {
+      await started;
+      const fence = (routes as any).ownerReadFence;
+      const undoing = saveFocus({ ...undo, expectedVersion });
+      // The Undo must reach the edit queue while the preceding write is still held.
+      while ((routes as any).ownerReadFence === fence) await Bun.sleep(1);
+      release();
+      expect((await changing).status).toBe(200);
+      const refused = await undoing;
+      expect(refused.status).toBe(409);
+      const answer = await refused.json();
+      expect(answer.error).toMatch(/changed since your edit/);
+      expect(kept(answer.snapshot)).toBe(true);
+      expect(kept(await snapshot())).toBe(true);
+      expect(ownerRows().length - before).toBe(newer.action === 'reorder' ? 3 : 1);
+    } finally { release(); await changing; }
+  });
+
   it('a read already running before an edit never answers that edit', async () => {
     const reader = (routes as any).sourceReader;
     const realRead = reader.read.bind(reader);
@@ -257,19 +322,112 @@ describe('My Focus routes', () => {
     expect((await saveFocus({ action: 'move-request', requestId: REQUEST_ID, focusAreaId: 'fa_viewer' })).status).toBe(409);
   });
 
-  it('shows rows that arrived through sync from another device, in their write order', async () => {
-    const now = Date.now();
-    // The laptop kept and renamed the area and filed the request; SyncApply wrote these rows with their origin.
-    insertRow(focusAreaRowFields({
-      focusAreaId: 'fa_endless', name: 'Endless', goal: null, status: 'kept', priorityRank: 2, ownerRank: null,
-      source: 'seed', mergedInto: null, evidence: null, decidedBy: 'owner',
-    }), { at: now + 1000, device: 'laptop', project: 'laptop-home' });
-    insertRow(placementRowFields({ anchorConversationKey: CONVERSATION, focusAreaId: 'fa_endless', placedBy: 'owner' }), { at: now + 1000, device: 'laptop', project: 'laptop-home' });
-    // An older system row that only arrived now does not undo the laptop's decision.
-    insertRow(suggestedArea('fa_endless', 'Endless Mode (suggested again)', 2), { at: now - 1000, device: 'desktop', project: 'desktop-home' });
-    const view = await snapshot();
-    expect(areaById(view, 'fa_endless')).toMatchObject({ name: 'Endless', status: 'kept' });
-    expect(request(view).focusAreaId).toBe('fa_endless');
+  describe('sub focuses', () => {
+    const subFocus = (subFocusId: string, focusAreaId: string, name: string) => subFocusRowFields({ subFocusId, focusAreaId, name, decidedBy: 'system', mergedInto: null });
+    const subFocusesOf = (view: any, focusAreaId: string) => areaById(view, focusAreaId).subFocuses;
+    async function viewerWithSubFocuses() {
+      await saveFocus({ action: 'keep', focusAreaId: 'fa_viewer' });
+      await saveFocus({ action: 'keep', focusAreaId: 'fa_endless' });
+      await saveFocus({ action: 'move-request', requestId: REQUEST_ID, focusAreaId: 'fa_viewer' });
+      insertRow(subFocus('sf_layout', 'fa_viewer', 'Layout'));
+      insertRow(subFocus('sf_speed', 'fa_viewer', 'Speed'));
+      insertRow(subFocus('sf_endless', 'fa_endless', 'Endless sessions'));
+    }
+
+    it('moves a request into a sub focus, renames and merges sub focuses as owner rows, and reads each back', async () => {
+      await viewerWithSubFocuses();
+      let response = await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: 'sf_layout' });
+      expect(response.status).toBe(200);
+      let view = await response.json();
+      expect(request(view)).toMatchObject({ focusAreaId: 'fa_viewer', subFocusId: 'sf_layout' });
+      expect(subFocusesOf(view, 'fa_viewer')).toEqual([{ subFocusId: 'sf_layout', name: 'Layout', decidedBy: 'system' }, { subFocusId: 'sf_speed', name: 'Speed', decidedBy: 'system' }]);
+      expect(ownerRows().at(-1)!.fields).toEqual({ task: `Sub focus placement: ${CONVERSATION}`, anchor_conversation_key: CONVERSATION, sub_focus_id: 'sf_layout', focus_area_id: 'fa_viewer', placed_by: 'owner' });
+
+      view = await (await saveFocus({ action: 'rename-sub-focus', subFocusId: 'sf_layout', name: 'Layout and navigation' })).json();
+      expect(subFocusesOf(view, 'fa_viewer')[0]).toEqual({ subFocusId: 'sf_layout', name: 'Layout and navigation', decidedBy: 'owner' });
+      expect(ownerRows().at(-1)).toEqual({ project: 'home', fields: { task: 'Sub focus: sf_layout', sub_focus_id: 'sf_layout', focus_area_id: 'fa_viewer', name: 'Layout and navigation', decided_by: 'owner', merged_into: null } });
+      // A later refresh's row for it is ignored: the owner's name stands.
+      insertRow(subFocus('sf_layout', 'fa_viewer', 'Renamed by a refresh'), { at: Date.now() + 60_000 });
+
+      view = await (await saveFocus({ action: 'merge-sub-focus', subFocusId: 'sf_layout', intoSubFocusId: 'sf_speed' })).json();
+      expect(subFocusesOf(view, 'fa_viewer')).toEqual([{ subFocusId: 'sf_speed', name: 'Speed', decidedBy: 'system' }]);
+      expect(request(view).subFocusId).toBe('sf_speed');
+      expect(ownerRows().at(-1)!.fields).toMatchObject({ task: 'Sub focus: sf_layout', name: 'Layout and navigation', merged_into: 'sf_speed', decided_by: 'owner' });
+      // My Work's model reads the same: the request's sub focus and the area's sub focuses.
+      const model = toWorkModel(view, Date.now());
+      expect(model.requests.find(item => item.id === REQUEST_ID)!.subFocusId).toBe('sf_speed');
+      expect(model.focusAreas.find(area => area.id === 'fa_viewer')!.subFocuses).toEqual([{ id: 'sf_speed', name: 'Speed', decidedBy: 'system' }]);
+
+      // Into none of the area's sub focuses: the request stays in its area, with no sub focus.
+      view = await (await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: null })).json();
+      expect(request(view).focusAreaId).toBe('fa_viewer');
+      expect('subFocusId' in request(view)).toBe(false);
+      expect(ownerRows().at(-1)!.fields).toMatchObject({ task: `Sub focus placement: ${CONVERSATION}`, sub_focus_id: null, placed_by: 'owner' });
+    });
+
+    it('checks an Undo version of a sub focus edit, the same from the worker\'s snapshot and My Work\'s model', async () => {
+      await viewerWithSubFocuses();
+      await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: 'sf_layout' });
+      const receipt = await (await saveFocus({ action: 'rename-sub-focus', subFocusId: 'sf_layout', name: 'Saved name' })).json();
+      const shown = toWorkModel(receipt, Date.now());
+      const rename = { action: 'rename-sub-focus', subFocusId: 'sf_layout', name: 'Layout' };
+      const move = { action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: null };
+      const renameVersion = focusChangeVersion(rename, shown.focusAreas, shown.requests);
+      const moveVersion = focusChangeVersion(move, shown.focusAreas, shown.requests);
+      expect([renameVersion, moveVersion]).toEqual([JSON.stringify(['sf_layout', 'Saved name', 'fa_viewer']), JSON.stringify([REQUEST_ID, 'fa_viewer', 'sf_layout'])]);
+      expect([focusChangeVersion(rename, receipt.focusAreas, receipt.humanRequests), focusChangeVersion(move, receipt.focusAreas, receipt.humanRequests)]).toEqual([renameVersion, moveVersion]);
+      // A newer move: the move's Undo is refused, the rename's still matches.
+      await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: 'sf_speed' });
+      expect((await saveFocus({ ...move, expectedVersion: moveVersion })).status).toBe(409);
+      expect((await saveFocus({ ...rename, expectedVersion: renameVersion })).status).toBe(200);
+      expect((await saveFocus({ ...rename, name: 'Again', expectedVersion: renameVersion })).status).toBe(409);
+    });
+
+    it('refuses an unknown action and sub focus edits that do not fit, writing nothing', async () => {
+      await viewerWithSubFocuses();
+      const before = ownerRows().length;
+      for (const body of [{ action: 'split-sub-focus', subFocusId: 'sf_layout' }, { action: 'rename-sub-focus', subFocusId: 'sf_layout', name: 'x'.repeat(81) },
+        { action: 'rename-sub-focus', subFocusId: '', name: 'Empty id' }]) {
+        expect((await saveFocus(body)).status).toBe(400);
+      }
+      expect((await saveFocus({ action: 'rename-sub-focus', subFocusId: 'sf_layout' })).status).toBe(400);
+      expect((await saveFocus({ action: 'merge-sub-focus', subFocusId: 'sf_layout' })).status).toBe(400);
+      expect((await saveFocus({ action: 'merge-sub-focus', subFocusId: 'sf_layout', intoSubFocusId: 'sf_layout' })).status).toBe(400);
+      expect((await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID })).status).toBe(400);
+      expect((await saveFocus({ action: 'rename-sub-focus', subFocusId: 'sf_missing', name: 'Missing' })).status).toBe(404);
+      expect((await saveFocus({ action: 'move-to-sub-focus', requestId: 'missing', subFocusId: 'sf_layout' })).status).toBe(404);
+      // A sub focus never takes a request, or another sub focus, out of its own area.
+      expect((await saveFocus({ action: 'merge-sub-focus', subFocusId: 'sf_layout', intoSubFocusId: 'sf_endless' })).status).toBe(409);
+      expect((await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: 'sf_endless' })).status).toBe(409);
+      expect(ownerRows()).toHaveLength(before);
+      // A request in Other has no sub focuses to move into.
+      await saveFocus({ action: 'move-request', requestId: REQUEST_ID, focusAreaId: 'other' });
+      const inOther = await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: null });
+      expect(inOther.status).toBe(409);
+      expect((await inOther.json()).error).toBe('Put this request in a focus area before choosing its sub focus.');
+    });
+
+    it('the focus step writes a sub focus answer as the system through the router route; the owner\'s placement still wins', async () => {
+      await viewerWithSubFocuses();
+      const route = (body: unknown) => fetch(`${origin}/api/work-view/focus/router`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body) });
+      const answer = (subFocusChange: Record<string, unknown>) => ({ placements: [], proposals: [], subFocus: { focusAreaId: 'fa_viewer', newSubFocuses: [], placements: [], passHash: '0123456789abcdef', ...subFocusChange } });
+      let response = await route(answer({ placements: [{ anchorConversationKey: CONVERSATION, subFocusId: 'sf_speed' }] }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ placed: 0, focusAreaIds: [] });
+      expect(request(await (await saveFocus({ action: 'rename-sub-focus', subFocusId: 'sf_speed', name: 'Speed' })).json()).subFocusId).toBe('sf_speed');
+      await saveFocus({ action: 'move-to-sub-focus', requestId: REQUEST_ID, subFocusId: 'sf_layout' });
+      await route(answer({ placements: [{ anchorConversationKey: CONVERSATION, subFocusId: 'sf_speed' }] }));
+      expect(request(await (await saveFocus({ action: 'rename-sub-focus', subFocusId: 'sf_speed', name: 'Speed again' })).json()).subFocusId).toBe('sf_layout');
+      // Refused before any write: a new sub focus of one request, a sub focus of another area, a malformed body.
+      const rows = (source.prepare("SELECT COUNT(*) AS count FROM work_state_entries WHERE list_name = 'my-focus'").get() as { count: number }).count;
+      expect((await route(answer({ newSubFocuses: [{ name: 'Alone', anchorConversationKeys: [CONVERSATION] }] }))).status).toBe(400);
+      const crossed = await route(answer({ placements: [{ anchorConversationKey: CONVERSATION, subFocusId: 'sf_endless' }] }));
+      expect(crossed.status).toBe(400);
+      expect(JSON.stringify(await crossed.json())).toContain('sf_endless, which is not a sub focus of fa_viewer');
+      expect((await route(answer({ passHash: 'not-a-hash' }))).status).toBe(400);
+      expect((await route(answer({ placements: [{ anchorConversationKey: CONVERSATION, subFocusId: 'sf_speed', placedBy: 'owner' }] }))).status).toBe(400);
+      expect((source.prepare("SELECT COUNT(*) AS count FROM work_state_entries WHERE list_name = 'my-focus'").get() as { count: number }).count).toBe(rows);
+    });
   });
 
   describe('owner-goals suggestions', () => {
@@ -588,5 +746,91 @@ describe('My Focus seed route', () => {
     expect(request(view).focusAreaId).toBe(created);
     // Nothing the seed route wrote is an owner row.
     expect(ownerRows().filter(row => row.fields.decided_by === 'owner' || row.fields.placed_by === 'owner')).toEqual([]);
+  });
+});
+
+
+describe('checked owner-goals save keys', () => {
+  const mined = (name: string, rank: number) => ({ name, goal: 'Keep this work reliable.', rank, matches: null, evidence: 'From checked owner prompts.' });
+  // An independent client encodes the documented tuple, including UTF-8 strings, before POSTing.
+  const keyFor = (areas: any[], nonce = '0'.repeat(24)) => nonce + ':' + createHash('sha256')
+    .update(JSON.stringify(areas.map(area => [area.name.trim(), area.goal.trim(), area.rank, area.matches?.trim() ?? null, area.evidence.trim()]))).digest('hex');
+  const post = (areas: any[], save_key: string) => fetch(origin + '/api/work-view/focus/owner-goals', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ areas, save_key }),
+  });
+  const count = () => (source.prepare("SELECT COUNT(*) AS count FROM work_state_entries WHERE list_name = 'my-focus'").get() as { count: number }).count;
+
+  for (const failAfter of [1, 2]) {
+    it('recovers after appending ' + failAfter + ' of two focus areas and losing the response', async () => {
+      const areas = [mined('Releases', 1), mined('Reliability', 2)], key = keyFor(areas);
+      const append = (routes as any).appendWorkStateEntry;
+      let writes = 0;
+      (routes as any).appendWorkStateEntry = (entry: unknown) => {
+        append(entry);
+        if (++writes === failAfter) throw new Error('simulated interrupted append');
+      };
+      expect((await post(areas, key)).status).toBe(500);
+      (routes as any).appendWorkStateEntry = append;
+      const partial = (await snapshot()).focusAreas.filter((area: any) => area.source === 'owner-goals');
+      expect(partial).toHaveLength(failAfter);
+      const response = await post(areas, key);
+      expect(response.status).toBe(200);
+      const ids = (await response.json()).focusAreaIds;
+      expect(new Set(ids).size).toBe(2);
+      for (const area of partial) expect(ids).toContain(area.focusAreaId);
+      expect((await snapshot()).focusAreas.filter((area: any) => area.source === 'owner-goals')).toHaveLength(2);
+      const after = count();
+      expect((await (await post(areas, key)).json()).focusAreaIds).toEqual(ids);
+      expect(count()).toBe(after);
+    });
+  }
+
+  it('rejects the same complete key with different content before writing, including reordered payloads', async () => {
+    const areas = [mined('İstanbul "quoted" \\ 🚀', 1), { ...mined('Releases', 2), goal: 'Keep releases\nsafe.' }];
+    const key = keyFor(areas);
+    expect((await post(areas, key)).status).toBe(200);
+    const after = count();
+    expect((await post([{ ...areas[0], goal: 'Different content.' }, areas[1]], key)).status).toBe(400);
+    expect((await post([...areas].reverse(), key)).status).toBe(400);
+    expect((await post(areas, 'invalid')).status).toBe(400);
+    expect(count()).toBe(after);
+    // Object property order is not part of the commitment, but tuple values are.
+    const reordered = areas.map(area => ({ evidence: area.evidence, matches: area.matches, rank: area.rank, goal: area.goal, name: area.name }));
+    expect((await post(reordered, key)).status).toBe(200);
+    expect(count()).toBe(after);
+  });
+
+  it('keeps owner renames, dismissal and merges when the original save is retried', async () => {
+    const areas = [mined('Releases', 1), mined('Reliability', 2)], key = keyFor(areas);
+    const ids = (await (await post(areas, key)).json()).focusAreaIds;
+    await saveFocus({ action: 'rename', focusAreaId: ids[0], name: 'Owner release area' });
+    await saveFocus({ action: 'dismiss', focusAreaId: ids[0] });
+    await saveFocus({ action: 'merge', focusAreaId: ids[1], intoFocusAreaId: 'fa_viewer' });
+    const after = count();
+    expect((await (await post(areas, key)).json()).focusAreaIds).toEqual(ids);
+    const view = await snapshot();
+    expect(areaById(view, ids[0])).toMatchObject({ name: 'Owner release area', status: 'dismissed', decidedBy: 'owner' });
+    expect(areaById(view, ids[1])).toMatchObject({ mergedInto: 'fa_viewer', decidedBy: 'owner' });
+    expect(count()).toBe(after);
+  });
+
+  it('refuses an already withdrawn generated id instead of resurrecting it', async () => {
+    const areas = [mined('Releases', 1)], key = keyFor(areas);
+    const [id] = (await (await post(areas, key)).json()).focusAreaIds;
+    const area = areaById(await snapshot(), id);
+    insertRow(focusAreaRowFields({ ...area, status: 'dismissed', decidedBy: 'system' }), { at: Date.now() + 60_000 });
+    const after = count();
+    expect((await post(areas, key)).status).toBe(400);
+    expect(count()).toBe(after);
+    expect(areaById(await snapshot(), id)).toMatchObject({ status: 'dismissed', decidedBy: 'system' });
+  });
+
+  it('does not share derived ids between different worker device scopes', async () => {
+    const areas = [mined('Releases', 1)], key = keyFor(areas);
+    (routes as any).getLocalDeviceId = () => 'device-a';
+    const first = (await (await post(areas, key)).json()).focusAreaIds;
+    (routes as any).getLocalDeviceId = () => 'device-b';
+    const second = (await (await post(areas, key)).json()).focusAreaIds;
+    expect(second).not.toEqual(first);
   });
 });

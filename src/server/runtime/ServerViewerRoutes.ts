@@ -29,7 +29,11 @@ import type { RouteHandler } from '../../services/server/Server.js';
 import type { PostgresPool } from '../../storage/postgres/pool.js';
 import { requirePostgresServerAuth } from '../middleware/postgres-auth.js';
 import { getPackageRoot } from '../../shared/paths.js';
+import { listingOffsetCapMessage, capListingPage } from '../../shared/listing-offset-cap.js';
+import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
+import { MAX_STORED_PROMPT_CHARS } from '../../services/sqlite/prompt-storage.js';
 import { logger } from '../../utils/logger.js';
+import { ServerProcessingStatusEvents } from './ServerProcessingStatusEvents.js';
 
 const VIEWER_HTML_CANDIDATE_PATHS: readonly string[] = (() => {
   const packageRoot = getPackageRoot();
@@ -67,8 +71,6 @@ if (resolvedViewerHtmlPath) {
 const FEED_PAGE_SIZE = 50;
 const SESSION_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 100;
-// Deep pagination stops here, matching the /v1 jobs listing's offset cap.
-const MAX_FEED_OFFSET = 10_000;
 // Reverse proxies end an upstream response that stays silent past their read
 // timeout; nginx's proxy_read_timeout defaults to 60 s. A comment every 15 s
 // keeps the stream open through that with three missed keepalives to spare.
@@ -80,9 +82,22 @@ export const STREAM_KEEPALIVE_MS = 15_000;
 const OBSERVATION_PROJECT_LABEL =
   "COALESCE(NULLIF(o.metadata->>'project', ''), NULLIF(s.metadata->>'project', ''), p.name)";
 const SESSION_PROJECT_LABEL = "COALESCE(NULLIF(s.metadata->>'project', ''), p.name)";
-// Rows without a session (manual memories, imports) have no adapter; the
-// viewer's default source is 'claude'.
 const PLATFORM_SOURCE = "COALESCE(NULLIF(s.platform_source, ''), 'claude')";
+// Rows without a session have no adapter of their own. Canonical event ingest
+// accepts events without a session, and their generated memories still carry
+// the captured platform through observation_sources. Direct memory writes keep
+// the platform they were given in metadata. A linked session stays
+// authoritative; unlabelled rows keep the viewer's default 'claude'.
+const OBSERVATION_PLATFORM_SOURCE = `COALESCE(NULLIF(s.platform_source, ''), (
+  SELECT e.platform_source
+    FROM observation_sources source
+    JOIN agent_events e ON e.id = source.agent_event_id
+   WHERE o.server_session_id IS NULL AND source.observation_id = o.id
+     AND e.project_id = o.project_id AND e.team_id = o.team_id
+     AND NULLIF(e.platform_source, '') IS NOT NULL
+   ORDER BY source.created_at, source.id
+   LIMIT 1
+), CASE WHEN o.server_session_id IS NULL THEN NULLIF(o.metadata->>'platformSource', '') END, 'claude')`;
 
 export interface ServerViewerRoutesOptions {
   /** Without a pool only the static viewer is mounted. */
@@ -152,6 +167,7 @@ export class ServerViewerRoutes implements RouteHandler {
       requiredScopes: ['memories:read'],
     });
 
+    const processingEvents = new ServerProcessingStatusEvents(pool);
     app.get('/stream', read, this.handle(async (req, res) => {
       const scope = this.scopeOf(req, res);
       if (!scope) return;
@@ -163,8 +179,10 @@ export class ServerViewerRoutes implements RouteHandler {
       // the socket.
       let closed = false;
       let keepalive: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | undefined;
       const onClose = () => {
         closed = true;
+        unsubscribe?.();
         if (keepalive) clearInterval(keepalive);
         keepalive = null;
         res.off('close', onClose);
@@ -175,24 +193,67 @@ export class ServerViewerRoutes implements RouteHandler {
       res.on('error', onClose);
       res.socket?.on('close', onClose);
 
-      const [catalog, status] = await Promise.all([
-        fetchProjectCatalog(pool, scope),
-        fetchProcessingStatus(pool, scope),
-      ]);
-      if (closed) return;
-
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      res.flushHeaders();
       const send = (event: unknown) => res.write(`data: ${JSON.stringify(event)}\n\n`);
-      send({ type: 'initial_load', ...catalog, timestamp: Date.now() });
-      send({ type: 'processing_status', ...status });
+      let initialized = false;
+      let refreshing = false;
+      let dirty = false;
+      let lastDepth: number | undefined;
+      const sendStatus = (status: { isProcessing: boolean; queueDepth: number }) => {
+        if (closed || status.queueDepth === lastDepth) return;
+        lastDepth = status.queueDepth;
+        send({ type: 'processing_status', ...status });
+      };
+      const disconnect = () => {
+        onClose();
+        res.destroy();
+      };
+      const refresh = async () => {
+        if (closed || refreshing || !initialized) return;
+        refreshing = true;
+        try {
+          while (dirty && !closed) {
+            dirty = false;
+            sendStatus(await fetchProcessingStatus(pool, scope));
+          }
+        } catch {
+          // A new connection establishes a new subscription and snapshot.
+          disconnect();
+        } finally {
+          refreshing = false;
+        }
+      };
+      const subscription = processingEvents.subscribe({
+        scope,
+        changed: () => { dirty = true; void refresh(); },
+        disconnected: disconnect,
+      });
+      unsubscribe = subscription.unsubscribe;
+      try {
+        // LISTEN must be committed before the snapshot; an event received
+        // during the opening queries marks the snapshot for another read.
+        await subscription.ready;
+        if (closed) return;
+        const [catalog, status] = await Promise.all([
+          fetchProjectCatalog(pool, scope),
+          fetchProcessingStatus(pool, scope),
+        ]);
+        if (closed) return;
 
-      // The server runtime has no in-process event bus, so this stream
-      // carries no change events after the two opening ones; see the
-      // "Viewer" section of docs/server.md. Keep it open so the viewer does
-      // not reconnect in a loop.
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders();
+        send({ type: 'initial_load', ...catalog, timestamp: Date.now() });
+        sendStatus(status);
+        initialized = true;
+        void refresh();
+      } catch (error) {
+        onClose();
+        if (!res.destroyed) throw error;
+        return;
+      }
+
+      // Transport keepalive only: never reads the database.
       keepalive = setInterval(() => res.write(': keepalive\n\n'), STREAM_KEEPALIVE_MS);
     }));
 
@@ -259,6 +320,7 @@ export class ServerViewerRoutes implements RouteHandler {
       });
     };
     app.get('/api/logs', read, logUnavailable);
+    app.get('/api/logs/events', read, logUnavailable);
     app.post('/api/logs/clear', read, logUnavailable);
   }
 
@@ -299,7 +361,7 @@ export interface Page {
 }
 
 /** Reads `limit`/`offset`, or answers 400 and returns null when `limit` is outside 1..MAX_PAGE_SIZE
- * or `offset` exceeds MAX_FEED_OFFSET. Exported for unit tests. */
+ * or `offset` exceeds MAX_LISTING_OFFSET. Exported for unit tests. */
 export function parsePage(req: Request, res: Response, defaultLimit: number): Page | null {
   const limit = req.query.limit === undefined ? defaultLimit : parseNonNegativeInt(req.query.limit);
   if (limit === null || limit < 1 || limit > MAX_PAGE_SIZE) {
@@ -307,14 +369,11 @@ export function parsePage(req: Request, res: Response, defaultLimit: number): Pa
     return null;
   }
   const offset = parseNonNegativeInt(req.query.offset) ?? 0;
-  // Same bound the /v1 jobs listing enforces (JOB_LIST_MAX_OFFSET): OFFSET is
-  // parameterized, so a runaway value is not injection — it is one request
-  // driving an arbitrarily deep Postgres skip-scan.
-  if (offset > MAX_FEED_OFFSET) {
-    res.status(400).json({
-      error: 'BadRequest',
-      message: `offset must be at most ${MAX_FEED_OFFSET}; narrow the listing with filters to reach older rows`,
-    });
+  // The shared listing bound: one request must not drive an arbitrarily deep
+  // Postgres skip-scan.
+  const listingCap = listingOffsetCapMessage(offset);
+  if (listingCap !== null) {
+    res.status(400).json({ error: 'BadRequest', message: listingCap });
     return null;
   }
   return { limit, offset };
@@ -336,25 +395,9 @@ function toPage<Row, Item>(rows: Row[], limit: number, map: (row: Row) => Item):
   return { items: rows.slice(0, limit).map(map), hasMore: rows.length > limit };
 }
 
-interface FeedPage<Item> {
-  items: Item[];
-  hasMore: boolean;
-  offsetCapReached?: true;
-  maxOffset?: number;
-}
-
-/**
- * toPage, but a full page whose next offset would pass MAX_FEED_OFFSET says
- * so (`offsetCapReached`) instead of `hasMore`: parsePage rejects that next
- * request, so a viewer that kept paging would end on an error it cannot
- * retry. Exported for unit tests.
- */
-export function toFeedPage<Row, Item>(rows: Row[], page: Page, map: (row: Row) => Item): FeedPage<Item> {
-  const result = toPage(rows, page.limit, map);
-  if (result.hasMore && page.offset + page.limit > MAX_FEED_OFFSET) {
-    return { items: result.items, hasMore: false, offsetCapReached: true, maxOffset: MAX_FEED_OFFSET };
-  }
-  return result;
+/** toPage with the shared offset cap applied (capListingPage). Exported for unit tests. */
+export function toFeedPage<Row, Item>(rows: Row[], page: Page, map: (row: Row) => Item) {
+  return capListingPage(toPage(rows, page.limit, map), page.offset, page.limit);
 }
 
 function scopeClause(scope: ViewerScope, params: SqlParams, alias: string): string {
@@ -372,7 +415,7 @@ async function fetchProjectCatalog(
   const sessionScope = scopeClause(scope, params, 's');
   const result = await pool.query<{ platform_source: string; project: string; last_seen: Date }>(
     `SELECT platform_source, project, max(last_seen) AS last_seen FROM (
-       SELECT ${PLATFORM_SOURCE} AS platform_source, ${OBSERVATION_PROJECT_LABEL} AS project, max(o.created_at) AS last_seen
+       SELECT ${OBSERVATION_PLATFORM_SOURCE} AS platform_source, ${OBSERVATION_PROJECT_LABEL} AS project, max(o.created_at) AS last_seen
          FROM observations o
          JOIN projects p ON p.id = o.project_id
          LEFT JOIN server_sessions s ON s.id = o.server_session_id
@@ -394,7 +437,7 @@ async function fetchProjectCatalog(
   // Most recently active first, which is the order the viewer's project
   // picker shows.
   const projects: string[] = [];
-  const projectsBySource: Record<string, string[]> = {};
+  const projectsBySource: Record<string, string[]> = Object.create(null);
   for (const row of result.rows) {
     if (!projects.includes(row.project)) projects.push(row.project);
     (projectsBySource[row.platform_source] ??= []).push(row.project);
@@ -442,7 +485,7 @@ async function queryFeed(
   const project = queryString(req, 'project');
   if (project) where += ` AND ${OBSERVATION_PROJECT_LABEL} = ${params.add(project)}`;
   const platformSource = queryString(req, 'platformSource');
-  if (platformSource) where += ` AND ${PLATFORM_SOURCE} = ${params.add(platformSource)}`;
+  if (platformSource) where += ` AND ${OBSERVATION_PLATFORM_SOURCE} = ${params.add(platformSource)}`;
   const contentSessionId = queryString(req, 'contentSessionId');
   if (contentSessionId) {
     const id = params.add(contentSessionId);
@@ -451,7 +494,7 @@ async function queryFeed(
 
   const result = await pool.query<FeedRow>(
     `SELECT o.id, o.server_session_id, s.content_session_id,
-            ${OBSERVATION_PROJECT_LABEL} AS project, ${PLATFORM_SOURCE} AS platform_source,
+            ${OBSERVATION_PROJECT_LABEL} AS project, ${OBSERVATION_PLATFORM_SOURCE} AS platform_source,
             o.kind, o.content, o.metadata, o.created_at
        FROM observations o
        JOIN projects p ON p.id = o.project_id
@@ -470,6 +513,8 @@ interface SessionRow {
   project: string;
   platform_source: string;
   custom_title: string | null;
+  /** The opening prompt session-init stored, up to MAX_STORED_PROMPT_CHARS, for sessionFirstPrompt (which strips and cuts it). */
+  first_prompt: string | null;
   created_at: Date;
   item_count: string;
 }
@@ -490,8 +535,13 @@ async function querySessions(
   const result = await pool.query<SessionRow>(
     `SELECT s.id, s.content_session_id,
             ${SESSION_PROJECT_LABEL} AS project, ${PLATFORM_SOURCE} AS platform_source,
-            -- session-init stores the opening prompt; it stands in for a title.
-            COALESCE(NULLIF(s.metadata->>'title', ''), LEFT(NULLIF(s.metadata->>'prompt', ''), 120)) AS custom_title,
+            NULLIF(s.metadata->>'title', '') AS custom_title,
+            -- session-init stores the opening prompt. Served apart from the title, so the viewer labels it as the
+            -- session's first prompt. The metadata is the client's and the Postgres write sets no length, so the read
+            -- stops at MAX_STORED_PROMPT_CHARS, the SQLite store's own cap on a stored prompt (reused, not a new limit):
+            -- the most sessionFirstPrompt strips of memory tags (a block the cut leaves open is dropped) before it cuts
+            -- the prompt to a row's 120 characters, so a 100-row page never pulls whole prompts.
+            LEFT(s.metadata->>'prompt', ${params.add(MAX_STORED_PROMPT_CHARS)}) AS first_prompt,
             s.created_at,
             (SELECT count(*) FROM observations o WHERE o.server_session_id = s.id) AS item_count
        FROM server_sessions s
@@ -546,6 +596,8 @@ function toViewerObservation(row: FeedRow) {
 
 function toViewerSummary(row: FeedRow) {
   const meta = metadataOf(row);
+  const hasStructuredContent = ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes']
+    .some(field => stringOrNull(meta[field]) !== null);
   return {
     id: row.id,
     session_id: row.server_session_id ?? '',
@@ -557,7 +609,9 @@ function toViewerSummary(row: FeedRow) {
     learned: stringOrNull(meta.learned) ?? undefined,
     completed: stringOrNull(meta.completed) ?? undefined,
     next_steps: stringOrNull(meta.next_steps) ?? undefined,
-    notes: stringOrNull(meta.notes),
+    // Salvaged observation-shaped replies keep their body in content and have
+    // no summary fields. Expose that body instead of rendering an empty card.
+    notes: stringOrNull(meta.notes) ?? (hasStructuredContent ? null : stringOrNull(row.content)),
     created_at_epoch: new Date(row.created_at).getTime(),
   };
 }
@@ -568,6 +622,10 @@ function toViewerSession(row: SessionRow) {
     project: row.project,
     platform_source: row.platform_source,
     custom_title: row.custom_title,
+    // This read has no summary title. Said as none (null), never left out: a row without the field reads as an older
+    // worker's to the viewer, which then names it by its project (src/ui/viewer/utils/sessions.ts sessionName).
+    summary_title: null,
+    first_prompt: sessionFirstPrompt(row.first_prompt),
     started_at_epoch: new Date(row.created_at).getTime(),
     item_count: Number(row.item_count),
   };

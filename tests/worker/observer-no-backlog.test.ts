@@ -32,6 +32,26 @@ describe('live observer has no replay debt', () => {
     expect(completion.finalizeSession).not.toHaveBeenCalled();
   });
 
+  it('a model-refusal stop (auth:host_model_not_served) discards work and is never resumed by the sweep', async () => {
+    const manager = new SessionManager({ getSessionById: (id: number) => ({ content_session_id: `${id}`, project: 'test' }) } as any);
+    const completion = { finalizeSession: mock(async () => {}) };
+    const session = manager.initializeSession(61, 'prompt', 1);
+    for (let event = 0; event < 5; event++) manager.getMessageBuffer().enqueue(61, observation(`${event}`));
+    await handleGeneratorExit(session, 'auth:host_model_not_served', {
+      sessionManager: manager, completionHandler: completion as any,
+    });
+    expect(session.pausedReason).toBe('auth');
+    expect(manager.getMessageBuffer().getPendingCount(61)).toBe(0);
+    // Work captured after the stop waits for its own hook; the timer sweep never
+    // resumes an auth pause, however long it has been.
+    manager.getMessageBuffer().enqueue(61, observation('after-stop'));
+    expect(manager.getMessageBuffer().getPendingCount(61)).toBe(1);
+    const now = Date.now();
+    spyOn(Date, 'now').mockReturnValue(now + 3 * 24 * 60 * 60_000);
+    expect(manager.getResumableSessionIds()).not.toContain(61);
+    expect(completion.finalizeSession).not.toHaveBeenCalled();
+  });
+
   it('keeps dedup when quota or auth discards work, so a hook replay is not paid for again', async () => {
     const manager = new SessionManager({ getSessionById: (id: number) => ({ content_session_id: `${id}`, project: 'test' }) } as any);
     const completion = { finalizeSession: mock(async () => {}) };

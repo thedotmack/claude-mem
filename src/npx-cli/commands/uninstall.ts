@@ -1,6 +1,6 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'fs';
 import { homedir } from 'os';
 import { join, posix } from 'path';
 import {
@@ -13,6 +13,14 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
+import { logger } from '../../utils/logger.js';
+import {
+  clearClaudeAutoMemoryOverride,
+  forgetClaudeAutoMemoryOwnership,
+  ownsClaudeAutoMemoryOverride,
+} from '../utils/claude-auto-memory.js';
+import { writeTextFileAtomic } from '../../shared/atomic-json.js';
+import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, resolveDataDir } from '../../shared/paths.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
@@ -95,15 +103,94 @@ function removeFromInstalledPlugins(): void {
   }
 }
 
-function stripLegacyClaudeMemAlias(): void {
-  const home = homedir();
-  const candidateFiles = [
+const LEGACY_ALIAS_LINE_REGEX = /^\s*alias\s+claude-mem\s*=/;
+
+function legacyAliasCandidateFiles(home: string): string[] {
+  return [
     join(home, '.bashrc'),
     join(home, '.zshrc'),
     join(home, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1'),
   ];
+}
 
-  const aliasLineRegex = /^\s*alias\s+claude-mem\s*=/;
+/**
+ * The shell rc files still carrying a pre-12.4.7 `alias claude-mem=` line
+ * (#6228). The alias beats PATH, so it shadows the on-PATH launcher and runs
+ * the marketplace clone's CLI — and, through `start`, its worker — no matter
+ * what is installed. Read-only: `doctor` reports these files, while
+ * `install`/`update` strip them through stripLegacyClaudeMemAlias below.
+ * A definition that spans multiple lines is reported too: doctor's warning
+ * is the prompt to remove that one by hand, because the strip leaves such
+ * files untouched (see aliasDefinitionSpansMultipleLines).
+ * `spansMultipleLines` marks those files, so doctor can tell the user to
+ * remove that alias by hand instead of pointing at `install`.
+ * Unreadable files are skipped; the strip path reports its own read errors.
+ */
+export interface LegacyClaudeMemAliasFile {
+  filePath: string;
+  spansMultipleLines: boolean;
+}
+
+export function findLegacyClaudeMemAlias(home: string = homedir()): LegacyClaudeMemAliasFile[] {
+  const found: LegacyClaudeMemAliasFile[] = [];
+  for (const filePath of legacyAliasCandidateFiles(home)) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const lines = readFileSync(filePath, 'utf-8').split('\n');
+      const aliasIndexes = legacyAliasLineIndexes(lines);
+      if (aliasIndexes.length === 0) continue;
+      found.push({
+        filePath,
+        spansMultipleLines: aliasIndexes.some((index) => aliasDefinitionSpansMultipleLines(lines, index)),
+      });
+    } catch {
+      continue;
+    }
+  }
+  return found;
+}
+
+function legacyAliasLineIndexes(lines: string[]): number[] {
+  return lines.flatMap((line, index) => (LEGACY_ALIAS_LINE_REGEX.test(line) ? [index] : []));
+}
+
+/**
+ * Whether the alias definition starting at `lines[start]` spans more than
+ * that one physical line: a quote opened in the value that does not close
+ * on the same line, or a trailing line-continuation backslash. Deleting
+ * only the opening line of such a definition would leave its remaining
+ * lines and closing quote behind and break the user's next shell, so the
+ * strip below leaves any file carrying one untouched instead.
+ */
+function aliasDefinitionSpansMultipleLines(lines: string[], start: number): boolean {
+  const line = lines[start];
+  const valueStart = line.indexOf('=');
+  const value = valueStart >= 0 ? line.slice(valueStart + 1) : line;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escaped = false;
+  for (const ch of value) {
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && !inSingleQuote) {
+      escaped = true;
+      continue;
+    }
+    if (ch === "'" && !inDoubleQuote) inSingleQuote = !inSingleQuote;
+    else if (ch === '"' && !inSingleQuote) inDoubleQuote = !inDoubleQuote;
+  }
+  if (inSingleQuote || inDoubleQuote) return true;
+  let trailingBackslashes = 0;
+  for (let i = line.length - 1; i >= 0 && line[i] === '\\'; i--) trailingBackslashes++;
+  return trailingBackslashes % 2 === 1;
+}
+
+export function stripLegacyClaudeMemAlias(home: string = homedir()): void {
+  const candidateFiles = legacyAliasCandidateFiles(home);
+
+  const aliasLineRegex = LEGACY_ALIAS_LINE_REGEX;
 
   for (const filePath of candidateFiles) {
     if (!existsSync(filePath)) continue;
@@ -111,22 +198,54 @@ function stripLegacyClaudeMemAlias(): void {
     try {
       content = readFileSync(filePath, 'utf-8');
     } catch (error: unknown) {
-      console.warn(`[uninstall] Could not read ${filePath}:`, error instanceof Error ? error.message : String(error));
+      console.warn(`[claude-mem] Could not read ${filePath}:`, error instanceof Error ? error.message : String(error));
       continue;
     }
     const lines = content.split('\n');
+    const aliasIndexes = legacyAliasLineIndexes(lines);
+    if (aliasIndexes.length === 0) continue;
+    if (aliasIndexes.some((index) => aliasDefinitionSpansMultipleLines(lines, index))) {
+      console.warn(`[claude-mem] Legacy claude-mem alias in ${filePath} spans multiple lines; leaving the file untouched — remove the alias manually, then open a new shell.`);
+      continue;
+    }
     const filtered = lines.filter((line) => !aliasLineRegex.test(line));
-    if (filtered.length === lines.length) continue; 
     try {
-      writeFileSync(filePath, filtered.join('\n'));
+      // The user's own shell rc: a crash mid-write must leave the previous
+      // contents, never a truncated file, so write through the shared helper.
+      writeTextFileAtomic(filePath, filtered.join('\n'));
       console.error(`Removed legacy claude-mem alias from ${filePath}`);
     } catch (error: unknown) {
-      console.warn(`[uninstall] Could not rewrite ${filePath}:`, error instanceof Error ? error.message : String(error));
+      console.warn(`[claude-mem] Could not rewrite ${filePath}:`, error instanceof Error ? error.message : String(error));
     }
   }
 }
 
-export function removeFromClaudeSettings(): void {
+/**
+ * The install/update form of stripLegacyClaudeMemAlias: with
+ * CLAUDE_MEM_SKIP_SHELL_RC set it rewrites no shell file and reports each file
+ * still carrying the alias, so the person can remove the line themselves.
+ */
+export function stripLegacyClaudeMemAliasUnlessSkipped(options: {
+  warn: (message: string) => void;
+  home?: string;
+  environmentVariables?: NodeJS.ProcessEnv;
+}): void {
+  const home = options.home ?? homedir();
+  if (!isShellRcSkipRequested(options.environmentVariables ?? process.env)) {
+    stripLegacyClaudeMemAlias(home);
+    return;
+  }
+  for (const aliasFile of findLegacyClaudeMemAlias(home)) {
+    options.warn(`${SKIP_SHELL_RC_ENV_VAR} is set, so the legacy claude-mem alias in ${aliasFile.filePath} was left in place. Remove the alias line yourself, then open a new shell.`);
+  }
+}
+
+/**
+ * Removes claude-mem's entries from ~/.claude/settings.json. Returns a notice
+ * for the uninstall output when a CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 was left in
+ * place because claude-mem has no record of setting it, otherwise undefined.
+ */
+export function removeFromClaudeSettings(): string | undefined {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
   let dirty = false;
 
@@ -136,34 +255,29 @@ export function removeFromClaudeSettings(): void {
   }
 
   // Symmetric counterpart to disableClaudeAutoMemory() in install.ts. The
-  // installer sets env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1" to suppress
-  // Claude Code's built-in auto-memory; on uninstall we restore the host
-  // CLI's default behavior by removing that key. The value-equality guard
-  // (=== '1') ensures we only strip the specific token the installer wrote
-  // — if a user had pre-set this key to something else (e.g. '0' to force
-  // auto-memory on), or to '1' themselves before installing claude-mem,
-  // their intent is preserved. The installer's own no-op-when-already-'1'
-  // path means the worst case is leaving behind a value claude-mem would
-  // have written anyway. Any other env entries the user added themselves
-  // (ANTHROPIC_AUTH_TOKEN, AWS_REGION, etc.) are preserved. If the env
-  // block becomes empty as a result, the block itself is dropped to keep
-  // settings.json tidy.
-  if (settings.env && typeof settings.env === 'object' && !Array.isArray(settings.env)) {
-    if (
-      Object.prototype.hasOwnProperty.call(settings.env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY') &&
-      settings.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1'
-    ) {
-      delete settings.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;
-      dirty = true;
-      if (Object.keys(settings.env).length === 0) {
-        delete settings.env;
-      }
-    }
-  }
+  // installer records in ~/.claude-mem/settings.json when it wrote
+  // env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1" itself. Only then is the key
+  // removed, restoring the host CLI's default. A "1" the user set before
+  // installing has no record and stays, as does any other value. Other env
+  // entries (ANTHROPIC_AUTH_TOKEN, AWS_REGION, etc.) are preserved, and an
+  // env block left empty is dropped to keep settings.json tidy.
+  const ownsAutoMemoryOverride = ownsClaudeAutoMemoryOverride();
+  if (ownsAutoMemoryOverride && clearClaudeAutoMemoryOverride(settings)) dirty = true;
 
   if (dirty) {
     writeJsonFileAtomic(claudeSettingsPath(), settings);
   }
+  if (ownsAutoMemoryOverride) {
+    forgetClaudeAutoMemoryOwnership();
+    return undefined;
+  }
+  // Installs made before the ownership record existed wrote this key with no
+  // record, so an unowned "1" may still be ours. Leave it, but say so: a silent
+  // leftover would keep Claude Code's auto-memory off after uninstall.
+  if (settings.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') return undefined;
+  const notice = `Left CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in ${claudeSettingsPath()}: claude-mem has no record of setting it. Delete it to turn Claude Code auto-memory back on.`;
+  logger.warn('SETTINGS', 'Uninstall left an unowned CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in place', { path: claudeSettingsPath() });
+  return notice;
 }
 
 /** Exported for tests; `home` is injectable so tests never touch the real home directory. */
@@ -278,6 +392,22 @@ export function preservedDataDirectoryHint(
   }
   // `--` because a relative CLAUDE_MEM_DATA_DIR such as `-memory` would otherwise be read as options.
   return { location: dataDirectory, removeCommand: `rm -rf -- '${dataDirectory.replaceAll("'", "'\\''")}'`, shell: 'sh' };
+}
+
+/**
+ * `install --ide cursor` adds claude-mem's hooks to ~/.cursor/hooks.json and
+ * its server to ~/.cursor/mcp.json. uninstallCursorHooks() also removes hooks
+ * and scripts by the legacy script names alone, which the user's own hooks can
+ * share, so it runs only when one of claude-mem's entries is there. Exported
+ * for tests.
+ */
+export async function removeCursorIntegration(): Promise<number> {
+  const { hasCursorIntegration, uninstallCursorHooks } = await import('../../services/integrations/CursorHooksInstaller.js');
+  if (!hasCursorIntegration('user')) {
+    console.log('  Cursor hooks + MCP not installed; nothing to remove.');
+    return 0;
+  }
+  return uninstallCursorHooks('user');
 }
 
 export async function runUninstallCommand(): Promise<void> {
@@ -411,8 +541,10 @@ export async function runUninstallCommand(): Promise<void> {
     {
       title: 'Removing from Claude settings',
       task: async () => {
-        removeFromClaudeSettings();
-        return `Claude settings updated ${styleText('green', 'OK')}`;
+        const autoMemoryNotice = removeFromClaudeSettings();
+        return autoMemoryNotice
+          ? `Claude settings updated. ${autoMemoryNotice} ${styleText('yellow', 'WARN')}`
+          : `Claude settings updated ${styleText('green', 'OK')}`;
       },
     },
     {
@@ -467,6 +599,7 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallPiExtension } = await import('../../services/integrations/PiInstaller.js');
       return uninstallPiExtension();
     }},
+    { label: 'Cursor hooks + MCP', libraryAgent: 'cursor', fn: removeCursorIntegration },
     { label: 'Windsurf hooks', libraryAgent: 'windsurf', fn: async () => {
       const { uninstallWindsurfHooks } = await import('../../services/integrations/WindsurfHooksInstaller.js');
       return uninstallWindsurfHooks();
@@ -478,6 +611,22 @@ export async function runUninstallCommand(): Promise<void> {
     { label: 'Copilot CLI MCP server', libraryAgent: 'copilot-cli', fn: async () => {
       const { uninstallCopilotCliMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallCopilotCliMcpIntegration();
+    }},
+    { label: 'Junie MCP server', libraryAgent: 'junie', fn: async () => {
+      const { uninstallJunieMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallJunieMcpIntegration();
+    }},
+    { label: 'Warp MCP server', libraryAgent: 'warp', fn: async () => {
+      const { uninstallWarpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallWarpMcpIntegration();
+    }},
+    { label: 'Zed MCP server', libraryAgent: 'zed', fn: async () => {
+      const { uninstallZedMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallZedMcpIntegration();
+    }},
+    { label: 'Amp MCP server', libraryAgent: 'amp', fn: async () => {
+      const { uninstallAmpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallAmpMcpIntegration();
     }},
     { label: 'OpenCode plugin', libraryAgent: 'opencode', fn: async () => {
       const { uninstallOpenCodePlugin } = await import('../../services/integrations/OpenCodeInstaller.js');
@@ -495,6 +644,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallAntigravityCliHooks } = await import('../../services/integrations/AntigravityCliHooksInstaller.js');
       return uninstallAntigravityCliHooks();
     }},
+    { label: 'Gemini CLI hooks', fn: async () => {
+      const { uninstallGeminiHooks } = await import('../../services/integrations/GeminiHooksInstaller.js');
+      return uninstallGeminiHooks();
+    }},
     { label: 'Kimi Code hooks + MCP', libraryAgent: 'kimi', fn: async () => {
       const { uninstallKimiHooks } = await import('../../services/integrations/KimiHooksInstaller.js');
       return uninstallKimiHooks();
@@ -503,7 +656,27 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallDevinHooks } = await import('../../services/integrations/DevinHooksInstaller.js');
       return uninstallDevinHooks();
     }},
-    { label: 'OMP hooks', libraryAgent: 'omp', fn: async () => {
+    { label: 'ZCode hooks + MCP', fn: async () => {
+      const { uninstallZCode } = await import('../../services/integrations/ZCodeHooksInstaller.js');
+      return uninstallZCode();
+    }},
+    { label: 'Kiro hooks + MCP', fn: async () => {
+      const { uninstallKiroHooks } = await import('../../services/integrations/KiroHooksInstaller.js');
+      return uninstallKiroHooks();
+    }},
+    { label: 'MiniMax Code hooks + MCP', fn: async () => {
+      const { uninstallMCode } = await import('../../services/integrations/MCodeHooksInstaller.js');
+      return uninstallMCode();
+    }},
+    { label: 'Muse Code hooks + MCP', fn: async () => {
+      const { uninstallMuseCode } = await import('../../services/integrations/MuseCodeHooksInstaller.js');
+      return uninstallMuseCode();
+    }},
+    { label: 'AtomCode hooks + MCP', fn: async () => {
+      const { uninstallAtomCode } = await import('../../services/integrations/AtomCodeHooksInstaller.js');
+      return uninstallAtomCode();
+    }},
+    { label: 'OMP hooks + MCP', libraryAgent: 'omp', fn: async () => {
       const { uninstallOmpHooks } = await import('../../services/integrations/OmpHooksInstaller.js');
       return uninstallOmpHooks();
     }},

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ACT_R_DECAY, ageDays, isoDay, parseReinforcementDates } from './strength.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 
 /**
  * Strength-weighted selection for SessionStart context injection (opt-in).
@@ -48,12 +49,16 @@ function recencyWeight(epochMs: number, today: Date): number {
 }
 
 export function blendedScore(item: Rankable, today: Date, alpha: number): number {
-  const created = recencyWeight(item.created_at_epoch, today);
+  // A legacy seconds row must score like its own instant: raw, its creation
+  // term decays to ~0 and its creation day parses as 1970, so the seed day is
+  // never excluded from the reinforcement sum.
+  const createdAtMs = epochMs(item.created_at_epoch);
+  const created = recencyWeight(createdAtMs, today);
 
   // created_at_epoch already supplies the creation term. Identify its seed
   // by date: FIFO history trimming eventually removes it from the first slot.
   const dates = parseReinforcementDates(item.reinforcement_dates);
-  const creationDay = isoDay(new Date(item.created_at_epoch));
+  const creationDay = isoDay(new Date(createdAtMs));
   let reinforcementSum = 0;
   for (const day of dates) {
     if (day !== creationDay) reinforcementSum += Math.pow(ageDays(day, today), -ACT_R_DECAY);
@@ -98,9 +103,11 @@ export function rankByStrength<T extends Rankable>(
   scored.sort(
     (a, b) =>
       b.score - a.score ||
-      b.item.created_at_epoch - a.item.created_at_epoch ||
+      epochMs(b.item.created_at_epoch) - epochMs(a.item.created_at_epoch) ||
       a.i - b.i,
   );
   const kept = [...head, ...scored.slice(0, count - head.length).map(s => s.item)];
-  return kept.sort((a, b) => b.created_at_epoch - a.created_at_epoch);
+  // Mixed units sort by their own instants: a legacy seconds row written in
+  // 2025 sits above a milliseconds row written in 2023, not below it raw.
+  return kept.sort((a, b) => epochMs(b.created_at_epoch) - epochMs(a.created_at_epoch));
 }

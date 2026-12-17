@@ -46,8 +46,8 @@ async function push(gateway: StartedWireGateway, body: unknown, headers: Record<
   return { status: response.status, json: await response.json() };
 }
 
-function spooled(kind?: HookSpoolEntry['kind']): HookSpoolEntry[] {
-  const entries = spool.entries();
+async function spooled(kind?: HookSpoolEntry['kind']): Promise<HookSpoolEntry[]> {
+  const entries = await spool.entries();
   return kind ? entries.filter(entry => entry.kind === kind) : entries;
 }
 
@@ -153,7 +153,7 @@ describe('push endpoint validation (all or nothing)', () => {
       expect(answer.json.error.index).toBe(2);
       expect(answer.json.error.param).toBe('lastAssistantMessage');
       expect(answer.json.error.message).toContain('event 2');
-      expect(spooled()).toEqual([]);
+      expect((await spooled())).toEqual([]);
     } finally {
       await gateway.stop();
     }
@@ -166,7 +166,7 @@ describe('push endpoint validation (all or nothing)', () => {
       const tooBig = await push(gateway, `[${' '.repeat(32 * 1024 * 1024)}]`);
       expect(tooBig.status).toBe(413);
       expect(tooBig.json.error.message).toContain('5000 events');
-      expect(spooled()).toEqual([]);
+      expect((await spooled())).toEqual([]);
     } finally {
       await gateway.stop();
     }
@@ -190,14 +190,14 @@ describe('push endpoint spooling and dedupe', () => {
         ],
       });
       expect(nudges).toBe(4);
-      const [observed] = spooled('observation');
+      const [observed] = (await spooled('observation'));
       expect(String(observed.payload.toolResponse)).not.toContain('sk-ant-api03');
       expect(String(observed.payload.toolResponse)).toContain('[REDACTED');
       // No toolUseId was sent: one derived from the event id, so the worker keeps one row.
       expect((observed.payload as { toolUseId?: string }).toolUseId).toMatch(/^push-[0-9a-f]{32}$/);
-      const [init] = spooled('session_init');
+      const [init] = (await spooled('session_init'));
       expect((init.payload as { nativePromptId?: string }).nativePromptId).toMatch(/^push-[0-9a-f]{32}$/);
-      expect(spooled()).toHaveLength(4);
+      expect((await spooled())).toHaveLength(4);
     } finally {
       await gateway.stop();
     }
@@ -213,7 +213,7 @@ describe('push endpoint spooling and dedupe', () => {
         { index: 0, eventId: 'ev-obs-1', status: 'skipped' },
         { index: 1, eventId: 'ev-obs-1', status: 'skipped' },
       ] });
-      expect(spooled('observation')).toHaveLength(1);
+      expect((await spooled('observation'))).toHaveLength(1);
       const sameIdOtherSession = await push(gateway, { ...observation, contentSessionId: 'push-session-2' });
       expect(sameIdOtherSession.json.accepted).toBe(1);
     } finally {
@@ -253,7 +253,7 @@ describe('push endpoint spooling and dedupe', () => {
         { index: 0, eventId: 'ev-new-twice', status: 'accepted' },
         { index: 1, eventId: 'ev-new-twice', status: 'skipped' },
       ] });
-      expect(spooled('observation')).toHaveLength(1);
+      expect((await spooled('observation'))).toHaveLength(1);
       expect(readFileSync(ledgerFilePath, 'utf8').trim().split('\n')).toHaveLength(1);
     } finally {
       await gateway.stop();
@@ -273,7 +273,7 @@ describe('push endpoint spooling and dedupe', () => {
     } finally {
       await gateway.stop();
     }
-    expect(spooled().map(entry => entry.kind).sort()).toEqual(['observation', 'session_end', 'session_init', 'summarize']);
+    expect((await spooled()).map(entry => entry.kind).sort()).toEqual(['observation', 'session_end', 'session_init', 'summarize']);
   });
 
   it('takes a gzip body', async () => {
@@ -282,7 +282,7 @@ describe('push endpoint spooling and dedupe', () => {
       const answer = await push(gateway, gzipSync(Buffer.from(JSON.stringify(sessionEnd))), { 'content-encoding': 'gzip' });
       expect(answer.status).toBe(200);
       expect(answer.json.accepted).toBe(1);
-      expect(spooled('session_end')).toHaveLength(1);
+      expect((await spooled('session_end'))).toHaveLength(1);
     } finally {
       await gateway.stop();
     }

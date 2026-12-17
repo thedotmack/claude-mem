@@ -274,7 +274,10 @@
         "checked": false,
         "checkedAtEpoch": null,
         "available": true
-      }
+      },
+      "anchorConversationKey": "[\"conversation\",\"claude\",\"68addede-aaba-4f7f-8625-152d91c54841\"]",
+      "focusAreaId": "fa_garden_planner",
+      "subFocusId": "sf_seed_list"
     },
     {
       "id": "[\"conversation\",\"codex\",\"360ea093-16c6-40b7-827e-59df783de600\"]",
@@ -467,7 +470,10 @@
         "checked": false,
         "checkedAtEpoch": null,
         "available": true
-      }
+      },
+      "anchorConversationKey": "[\"conversation\",\"codex\",\"360ea093-16c6-40b7-827e-59df783de600\"]",
+      "focusAreaId": "fa_garden_planner",
+      "subFocusId": "sf_seed_list"
     },
     {
       "id": "[\"conversation\",\"claude\",\"a781d4fd-5e98-4dc4-8c2c-591df98a31b0\"]",
@@ -674,7 +680,10 @@
         "checked": false,
         "checkedAtEpoch": null,
         "available": true
-      }
+      },
+      "anchorConversationKey": "[\"conversation\",\"claude\",\"a781d4fd-5e98-4dc4-8c2c-591df98a31b0\"]",
+      "focusAreaId": "fa_garden_planner",
+      "subFocusId": "sf_watering"
     },
     {
       "id": "[\"conversation\",\"codex\",\"3d88e8e9-c274-4442-82d1-28a0efdba7ae\"]",
@@ -773,7 +782,10 @@
         "checked": false,
         "checkedAtEpoch": null,
         "available": true
-      }
+      },
+      "anchorConversationKey": "[\"conversation\",\"codex\",\"3d88e8e9-c274-4442-82d1-28a0efdba7ae\"]",
+      "focusAreaId": "fa_garden_planner",
+      "subFocusId": "sf_watering"
     },
     {
       "id": "[\"conversation\",\"claude\",\"610dc554-b017-4580-897b-d001a498ff4f\"]",
@@ -886,7 +898,9 @@
         "checked": false,
         "checkedAtEpoch": null,
         "available": true
-      }
+      },
+      "anchorConversationKey": "[\"conversation\",\"claude\",\"610dc554-b017-4580-897b-d001a498ff4f\"]",
+      "focusAreaId": "fa_garden_planner"
     }
   ],
   "unlinkedWork": [
@@ -904,6 +918,35 @@
       "kind": "work-state",
       "title": "Placeholder title 63",
       "status": "done"
+    }
+  ],
+  "focusAreas": [
+    {
+      "focusAreaId": "fa_garden_planner",
+      "name": "Garden planner",
+      "goal": "Ship the garden planner and keep its reminders right.",
+      "about": null,
+      "status": "kept",
+      "priorityRank": 1,
+      "ownerRank": 1,
+      "source": "owner-goals",
+      "mergedInto": null,
+      "evidence": null,
+      "decidedBy": "owner",
+      "savedAt": "2025-10-09T08:53:20.000Z",
+      "doneAt": null,
+      "subFocuses": [
+        {
+          "subFocusId": "sf_seed_list",
+          "name": "Seed list",
+          "decidedBy": "system"
+        },
+        {
+          "subFocusId": "sf_watering",
+          "name": "Watering reminders",
+          "decidedBy": "system"
+        }
+      ]
     }
   ]
 }

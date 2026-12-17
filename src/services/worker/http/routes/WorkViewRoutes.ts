@@ -1,13 +1,16 @@
+import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-reviews.js';
 import type express from 'express';
 import type { Request, Response, NextFunction } from 'express';
-import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { z } from 'zod';
 import { Database } from 'bun:sqlite';
 import { CLAUDE_CONFIG_DIR, DATA_DIR, DB_PATH, getPackageRoot, MY_RULES_FILE_PATH, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { currentContextGeneration, onContextInvalidation } from '../../../../shared/context-invalidation.js';
+import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
+import { isConversationKey } from '../../../work-view/request-projection.mjs';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../../../utils/logger.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
@@ -17,10 +20,12 @@ import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
-import { isInsideDeliverablesDir } from '../../../../shared/deliverables.js';
-import { contentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
-import { MY_RULES_LIST, renderRulesFile, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
-import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
+import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
+import { filePatterns } from '../../../work-view/rule-files.mjs';
+import { sameRuleScope, mergeRuleRows, MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
+import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
+import { ensureRulesAndToolsFile } from '../../../context/RulesAndToolsFile.js';
+import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, SUB_FOCUS_MIN_REQUESTS, subFocusPlacementRowFields, subFocusRowFields, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../../work-view/work-state-limits.mjs';
 import { AGENT_LIFECYCLE_LIST, agentStopFields } from '../../../work-view/agent-lifecycle.mjs';
 import { getProjectContext } from '../../../../utils/project-name.js';
@@ -28,55 +33,47 @@ import { chatCompletionsHumanCopyProvider, HumanCopyWorker } from '../../../work
 import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
-import { AutoRefreshWorker, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
+import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
+import { readNeedsOffThread, readRefreshOffThread, type RefreshReadRequest } from '../../../work-view/refresh-needs-reader.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
 import { FocusSharePublisher } from '../../../work-view/focus-share-publisher.js';
 import { cmemProOrigin } from '../../../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl } from '../../../../shared/openrouter-base-url.js';
+import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/focus-change-version.js';
+import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reasons.js';
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
-import { configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
+import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
+import { labelOpenWorkState } from '../../../work-view/work-state-labels.mjs';
+import { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
+export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 import { configuredFocusJudge } from '../../../work-view/focus-judge.mjs';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { captureEvent } from '../../../telemetry/telemetry.js';
+import { ownMemorySynced } from '../../../sync/own-memory-synced.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { validateBody } from '../middleware/validateBody.js';
 import type { SetupScan, SetupScanState } from '../../../prompt-import/setup-scan.js';
 import { readHistoryCounts, type HistoryImport } from '../../../setup/history-import.js';
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
-import { hasActiveSetupSession, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
-
-// A request is ready for a human check once its explicit lifecycle reports it complete, shipped, or waiting for review.
-// Statuses are compared lowercased with `_` and spaces read as `-`, matching the viewer's status normalization.
-const READY_FOR_CHECK_LIFECYCLE_STATUSES = [
-  'done', 'completed', 'complete', 'shipped', 'delivered',
-  'needs-review', 'review', 'in-review', 'awaiting-review', 'ready-for-review',
-];
-type RecordedLifecycle = { explicit?: boolean; complete?: boolean | null; status?: string | null; atEpoch?: number | null } | null | undefined;
-
-/** Mirrors the viewer's reviewIsNewerThanLifecycle (src/ui/my-work/src/live/to-work-model.ts). */
-function reviewIsNewerThanLifecycle(review: { checkedAt?: string | null }, lifecycle: RecordedLifecycle): boolean {
-  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true;
-  const reviewedAt = Date.parse(review.checkedAt ?? '');
-  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch;
-}
+import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
+import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
+import { historyImportRunning, SETUP_BRANCHES, SETUP_CHECKOUT_FAILURES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
+import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
+import {
+  CONTINUABLE_PLATFORMS, CONVERSATION_CONTINUATION_UNAVAILABLE, CONVERSATION_SEND_SCOPE_PATTERN, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
+  type ConversationOpenedInApp,
+} from '../../../../shared/conversation-continuation.js';
+import type { ConversationContinuationRunner } from '../../../work-view/conversation-continuation-runner.js';
+import { WORK_VIEW_USAGE_VIEWS } from '../../../../shared/work-view-pages.js';
+import { WORK_VIEW_FOCUS_ACTIONS } from '../../../../shared/work-view-focus-actions.js';
 
 /** True while a process with this pid exists (signal 0 checks without signalling). */
 function processIsAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
-/** Ready for a person's check: the explicit lifecycle says so, or a memory review newer than it reached 100%.
- * The viewer offers "Mark checked" on exactly these requests. */
-export function isReportedReadyForCheck(request: { lifecycle?: RecordedLifecycle; progress?: { percent?: number; checkedAt?: string | null } | null }): boolean {
-  const { lifecycle, progress } = request;
-  if (progress?.percent === 100 && reviewIsNewerThanLifecycle(progress, lifecycle)) return true;
-  if (!lifecycle?.explicit) return false;
-  const status = String(lifecycle.status ?? '').trim().toLowerCase().replace(/[_ ]/g, '-');
-  return lifecycle.complete === true || READY_FOR_CHECK_LIFECYCLE_STATUSES.includes(status);
 }
 
 /** Recorded files plus the text kinds an agent attaches as a deliverable, served so a browser shows them rather than downloads them. */
@@ -116,18 +113,26 @@ export function requireWorkViewOrigin(req: Request, res: Response, next: NextFun
 }
 
 // Reads that return share links or comments: the viewer's own page only. Worker CORS lets other local pages read
-// responses, and a cross-origin fetch carries its Origin.
-function requireWorkViewReadOrigin(req: Request, res: Response, next: NextFunction): void {
-  if (req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)) {
-    res.status(403).json({ error: 'Sharing is available only from the local work viewer.' });
-    return;
-  }
-  next();
+// responses, and a cross-origin fetch carries its Origin. `refusal` words the 403 for what the route serves.
+function workViewReadOrigin(refusal: string) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (req.get('sec-fetch-site') === 'cross-site' || isForeignLoopbackBrowserWrite(req)) {
+      res.status(403).json({ error: refusal });
+      return;
+    }
+    next();
+  };
 }
+export const requireWorkViewReadOrigin = workViewReadOrigin('Sharing is available only from the local work viewer.');
+const requireSetupPageReadOrigin = workViewReadOrigin('The device code is available only from the local setup page.');
 
 const ruleBody = z.object({
-  action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion']),
+  action: z.enum(['approve', 'edit', 'turn-off', 'turn-on', 'dismiss', 'add', 'replace', 'restore-suggestion', 'merge']),
   ruleId: z.string().min(1).max(80).optional(),
+  // At most 20 rules a merge: each is one more row written in this one request (the page's MAX_RULES_PER_MERGE).
+  sourceVersions: z.array(z.string().length(64)).min(2).max(20).optional(),
+  sourceRuleIds: z.array(z.string().min(1).max(80)).min(2).max(20).optional(),
+  intoRuleId: z.string().min(1).max(80).optional(),
   rule: z.object({
     scopeTier: z.enum(['everywhere', 'project', 'situation']),
     scopeName: z.string().max(80),
@@ -140,21 +145,28 @@ const ruleBody = z.object({
 // 80 and 300 characters leave room for the evidence inside one 2000-character work-state row.
 // A request id is a JSON key, bounded like reviewBody's.
 const focusAreaIdField = z.string().min(1).max(80);
+// A sub focus id is a generated token like an area id, so it takes the area id's bound.
+const subFocusIdField = focusAreaIdField;
 const focusBody = z.object({
-  action: z.enum(['keep', 'rename', 'edit-goal', 'merge', 'dismiss', 'done', 'reorder', 'move-request', 'restore-suggestion']),
+  action: z.enum(WORK_VIEW_FOCUS_ACTIONS),
   focusAreaId: focusAreaIdField.optional(),
+  /** rename-sub-focus and merge-sub-focus: the sub focus changed. move-to-sub-focus: the one to move into; null for none. */
+  subFocusId: subFocusIdField.nullable().optional(),
+  intoSubFocusId: subFocusIdField.optional(),
   name: z.string().trim().min(1).max(80).optional(),
   goal: z.string().trim().min(1).max(300).optional(),
   intoFocusAreaId: focusAreaIdField.optional(),
   /** reorder: every area in the owner's order, first = highest priority. */
   focusAreaIds: z.array(focusAreaIdField).min(1).optional(),
   requestId: z.string().min(1).max(2000).optional(),
+  expectedVersion: z.string().min(1).optional(),
 }).strict();
 
 // The focus areas owner-goals mined from the owner's prompts (save_goals.py). Same name and goal bounds as
 // focusBody. The evidence is one line pointing at the owner-goals item that holds the quotes; 300 characters
 // keeps the whole area inside one 2000-character work-state row. No count cap: the owner has as many areas as they have.
 const ownerGoalsFocusBody = z.object({
+  save_key: z.string().regex(/^[a-f0-9]{24}:[a-f0-9]{64}$/).optional(),
   areas: z.array(z.object({
     name: z.string().trim().min(1).max(80),
     goal: z.string().trim().min(1).max(300),
@@ -183,6 +195,16 @@ const routerFocusBody = z.object({
     requests: z.array(z.object({ anchorConversationKey: anchorField, basis: basisField }).strict()).min(1),
   }).strict()),
   otherPassHash: basisField.nullable().optional(),
+  // One sub focus answer for one kept area (request-groups.mjs validateSubFocusAnswer). A name is bounded like an area's;
+  // a new sub focus holds SUB_FOCUS_MIN_REQUESTS or more, since a group of one is not a group. The pass hash is 16 hex, and so
+  // is a failed pass's (the refresh's record of an area whose pass failed on that set of requests).
+  subFocus: z.object({
+    focusAreaId: focusAreaIdField,
+    newSubFocuses: z.array(z.object({ name: z.string().trim().min(1).max(80), anchorConversationKeys: z.array(anchorField).min(SUB_FOCUS_MIN_REQUESTS) }).strict()),
+    placements: z.array(z.object({ anchorConversationKey: anchorField, subFocusId: subFocusIdField.nullable() }).strict()),
+    passHash: basisField.nullable(),
+    failedPassHash: basisField.nullable().optional(),
+  }).strict().nullable().optional(),
 }).strict();
 
 // The one-time seed (scripts/seed-focus-areas.mjs): suggested `source: seed` areas and router placements, or the undo of
@@ -218,6 +240,29 @@ const markAgentFinishedBody = z.object({
   agentGroupId: z.string().min(1).max(2000),
 }).strict();
 
+// Continuing a conversation from My Work. The platforms and the session id pattern are the shared module's.
+const conversationRef = z.object({
+  platform: z.enum(CONTINUABLE_PLATFORMS),
+  conversationSessionId: z.string().regex(CONVERSATION_SESSION_UUID_PATTERN),
+}).strict();
+// No .max() on the message: its bound is the worker's 5 MB JSON body limit (express.json in createMiddleware,
+// middleware.ts), which is under Claude Code's own 10 MB stdin cap (headless docs, "Pipe data through Claude").
+const continueConversationBody = conversationRef.extend({
+  ownerMessage: z.string().trim().min(1),
+  // Older pages have no click id. A new page always sends both parts together.
+  send: z.object({ scope: z.string().regex(CONVERSATION_SEND_SCOPE_PATTERN), id: z.string().uuid() }).strict().optional(),
+}).strict();
+// An open in its app and its stop name the click they belong to: the id the page made for it (OPEN_IN_APP_CLICK_ID_PATTERN).
+const openInAppClickBody = conversationRef.extend({ openInAppClickId: z.string().regex(OPEN_IN_APP_CLICK_ID_PATTERN) }).strict();
+// The read's query. Only a tool this cannot continue is refused here. Any other id is answered with its target, whose
+// sentence says why it can't be continued, such as an id that is not a UUID. No .max() on the id: it is only matched
+// against the UUID pattern before any lookup, and the URL carrying it is bounded by the HTTP server's header limit.
+// Not strict, because in local API token mode a read may carry the token as ?token= (createLocalApiTokenGuard).
+const conversationContinuationQuery = z.object({
+  platform: z.enum(CONTINUABLE_PLATFORMS),
+  conversationSessionId: z.string().min(1),
+});
+
 // Shared focus pages. cmem.ai checks the page's shape (src/lib/focus-share/snapshot.ts there); here it only has to be an object.
 const focusShareAreaBody = z.object({ focusAreaId: focusAreaIdField }).strict();
 const focusShareCommentBody = z.object({ focusAreaId: focusAreaIdField, body: z.string().trim().min(1).max(4000) }).strict();
@@ -231,19 +276,19 @@ const suggestionBody = z.object({
 
 // The viewer's page ids (src/ui/my-work/src/live/usage.ts `UsageView`: setup plus App.tsx `View`): a closed list, so a
 // usage report can carry nothing else. A focus area is My Work filtered to that area, so it counts as `work`, never by name.
-const WORK_VIEW_PAGES = ['setup', 'work', 'rules', 'suggested', 'past-focus'] as const;
+// `view_hosted_plans` is the "See plans and pricing" click on Work View's hosted offer, with the Cloud Sync plan setup
+// kept, if any (the same closed values the setup funnel's action carries). It comes after setup, when the installer's
+// setup session (and so the setup event route) is gone, so it is counted here.
 const usageBody = z.discriminatedUnion('event', [
-  z.object({ event: z.literal('opened'), view: z.enum(WORK_VIEW_PAGES) }).strict(),
-  z.object({ event: z.literal('switched'), view: z.enum(WORK_VIEW_PAGES), previousView: z.enum(WORK_VIEW_PAGES) }).strict(),
+  z.object({ event: z.literal('opened'), view: z.enum(WORK_VIEW_USAGE_VIEWS) }).strict(),
+  z.object({ event: z.literal('switched'), view: z.enum(WORK_VIEW_USAGE_VIEWS), previousView: z.enum(WORK_VIEW_USAGE_VIEWS) }).strict(),
+  z.object({ event: z.literal('view_hosted_plans'), cloudSyncOffer: z.enum(SETUP_CLOUD_SYNC_OFFERS).optional() }).strict(),
 ]);
-
-/** A path as the owner reads it: `~/...` under the home folder, else absolute. */
-const homeRelative = (path: string) => path === homedir() || path.startsWith(`${homedir()}/`) ? `~${path.slice(homedir().length)}` : path;
 
 /** The line that makes Claude Code load the approved rules with the owner's user-level instructions.
  * It names the rules file the worker actually writes, so a custom data folder is still the one loaded. */
 export function myRulesImportLine(rulesFilePath: string): string {
-  return `@${homeRelative(rulesFilePath)}`;
+  return claudeCodeImportLine(rulesFilePath);
 }
 
 interface WorkStateWrite { project: string; listName: string; fields: Record<string, string | number | boolean | null> }
@@ -254,12 +299,14 @@ interface WorkViewOptions {
   answerSharedSuggestion?: (conversationKey: string, action: 'join' | 'not-this', expectedHash: string | null) => unknown;
   persistSharedCopy?: (requestId: string, entry: { fingerprint: string; copy: unknown; generatedAt: number }) => void;
   saveSharedLedgerFile?: (name: string, value: unknown) => void;
+  wakeSharedLedger?: (committed: boolean, rulesChanged: boolean) => void;
   getSharedStatus?: () => Record<string, unknown>;
   getSyncStatus?: () => ViewerSyncStatus;
   updateViewerActivity?: (viewerId: string, visible: boolean, sequence: number) => boolean;
   databasePath?: string;
   reviewPath?: string;
   pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
   getLocalDeviceId?: () => string;
   humanCopy?: HumanCopyWorker | null;
   /** Runs owner-goals and request-progress when something is due. Omitted: on for the default ledger only. */
@@ -278,10 +325,12 @@ interface WorkViewOptions {
   setupScan?: SetupScan | null;
   /** The install funnel's per-machine state file (choice, installer stage, completion). */
   setupStatePath?: string;
+  /** Starts the installed setup executor when a person opens deferred onboarding. */
+  resumeSetup?: (retry?: boolean) => Promise<void>;
   setupTelemetry?: ReturnType<typeof createSetupTelemetry>;
   /** Read for `alreadyPro`; defaults to ~/.claude-mem/settings.json. */
   settingsPath?: string;
-  /** Finish Setup's history upload to CMEM Pro. Without it POST /api/setup/import answers 503. */
+  /** Finish Setup's history upload to CMEM Pro. Without it POST /api/setup/import and /api/setup/import/stop answer 503. */
   historyImport?: HistoryImport | null;
   /** Setup extraction only. Ongoing automatic refresh continues to use the local agent runner. */
   hostedIntent?: Pick<HostedIntent, 'run' | 'state'> | null;
@@ -289,6 +338,11 @@ interface WorkViewOptions {
   focusShares?: Pick<FocusShares, 'connected' | 'list' | 'publish' | 'stop' | 'comments' | 'comment'> | null;
   /** How often shared focus pages are republished from this worker; 0 stops the timer (tests). */
   focusSharePublishEveryMs?: number;
+  /**
+   * Sends the owner's message from My Work to a Claude Code or Codex conversation as one turn. Without it the
+   * conversation routes answer 503. Its onChange should be publishConversationContinuation, as the worker's is.
+   */
+  conversationContinuationRunner?: ConversationContinuationRunner;
 }
 
 /** One overall request on the Reveal, read from the request-group ledger so new installs (prompts only) have work too. */
@@ -298,23 +352,98 @@ const SETUP_WORK_SHOWN = 5;
 const setupScanBody = z.object({ improveProduct: z.boolean().optional() }).strict();
 const setupScanConsentBody = z.object({ upload: z.boolean(), agents: z.array(z.enum(['claude-code', 'codex', 'gemini-cli', 'antigravity-cli', 'opencode'])).optional(), improveProduct: z.boolean().optional() }).strict();
 const setupScanPreferencesBody = z.object({ improveProduct: z.boolean() }).strict();
-// On The Go is always CMEM Pro: standalone Cloud Sync on your own tokens has no price yet (gap G1).
+// Request-size and abuse caps on loopback writes, set about twice what the installer offers today (measured
+// 2026-11-11: 19 agents in ide-detection.ts, 30 bundled skills, the longest id 17 characters). The email cap is RFC 5321's 254-character path
+// limit; the legacy signup note's is SETUP_INSTALL_NOTE_MAX_CHARACTERS (setup-install.ts), the
+// same 2,000 characters as the installer's error reports below.
+const setupInstallId = z.string().min(1).max(80);
+const setupInstallSelectionBody = z.object({
+  agents: z.array(setupInstallId).min(1).max(40),
+  skills: z.array(setupInstallId).max(200),
+  installClaudeCode: z.boolean(),
+  disableAutoMemory: z.boolean(),
+  telemetryEnabled: z.boolean(),
+  email: z.union([z.literal(''), z.email().max(254)]).optional(),
+  note: z.string().max(SETUP_INSTALL_NOTE_MAX_CHARACTERS).optional(),
+  emailProvided: z.boolean().optional(),
+  claudeModel: z.string().trim().min(1).max(200).optional(),
+  dshProfile: z.string().trim().min(1).max(SETUP_DSH_PROFILE_MAX_CHARACTERS).optional(),
+}).strict();
+const setupInstallCatalogBody = z.object({
+  agents: z.array(z.object({ id: setupInstallId, label: z.string().max(200), hint: z.string().max(1000), detected: z.boolean() }).strict()).min(1).max(40),
+  skills: z.array(z.object({ id: setupInstallId, label: z.string().max(200), description: z.string().max(2000), required: z.boolean().optional() }).strict()).max(200),
+  defaults: setupInstallSelectionBody,
+  reinstall: z.boolean(),
+  telemetryLocked: z.boolean().optional(),
+  skillsLocked: z.boolean().optional(),
+  emailEnabled: z.boolean().optional(),
+  signupSaved: z.boolean().optional(),
+}).strict();
+const setupInstallReportBody = z.object({
+  status: z.enum(SETUP_INSTALL_STATUSES),
+  catalog: setupInstallCatalogBody.optional(),
+  error: z.string().max(2000).nullable().optional(),
+}).strict();
+/**
+ * Localhost pages can read the worker's setup state (GET /api/setup/state and the `setup-state` event frame), and
+ * the signup email and note are data no such page may read (SettingsRoutes keeps them out of /api/settings too).
+ * Only the installer reads them, from the state file.
+ */
+function redactSetupInstall(install: SetupStateFile['install']): SetupStateFile['install'] {
+  if (!install?.selection) return install;
+  const { email, note: _note, ...selection } = install.selection;
+  return { ...install, selection: email ? { ...selection, emailProvided: true } : selection };
+}
+
+/**
+ * The device code is no page's to read either: typed into someone else's signed-in browser, it would connect this
+ * device to their account. The served state says only that one waits; the setup page reads it from the origin-guarded
+ * GET /api/setup/checkout/device-code.
+ */
+function redactSetupCheckout(checkout: SetupCheckout | null): SetupCheckoutServed | null {
+  if (!checkout) return null;
+  const { deviceCode, ...served } = checkout;
+  return deviceCode && checkout.state === 'waiting' ? { ...served, deviceCodeWaiting: true } : served;
+}
+
+// Cloud Sync can use the existing provider. An explicit offer never changes a local or legacy hosted choice.
 const setupChoiceBody = z.object({
-  branch: z.enum(['home', 'go']),
-  memoryBilling: z.enum(['hosted', 'existing']),
-}).strict().refine(choice => choice.branch === 'home' || choice.memoryBilling === 'hosted', {
-  message: 'On The Go uses CMEM Pro (memoryBilling "hosted").',
+  branch: z.enum(SETUP_BRANCHES),
+  memoryBilling: z.enum(SETUP_MEMORY_BILLINGS),
+  cloudSyncOffer: z.enum(SETUP_CLOUD_SYNC_OFFERS).optional(),
+  shareWorkView: z.literal(true).optional(),
+  openCheckout: z.literal(true).optional(),
+}).strict().refine(choice => !choice.cloudSyncOffer || (choice.branch === 'go' && choice.memoryBilling === 'existing'), {
+  message: 'A Cloud Sync offer requires On The Go with your existing memory provider.',
+}).refine(choice => !choice.shareWorkView || !!choice.cloudSyncOffer, {
+  message: 'Work View sharing requires an explicit standalone Cloud Sync offer.',
+}).refine(choice => !choice.openCheckout || !!choice.cloudSyncOffer, {
+  message: 'Select a Cloud Sync offer to open its checkout.',
 });
 const setupInstallerBody = z.object({
-  stage: z.enum(['waiting-for-choice', 'home-ready', 'go-kept-existing-pro', 'go-awaiting-checkout', 'failed']),
+  stage: z.enum(SETUP_INSTALLER_STAGES),
   error: z.string().max(2000).nullable().optional(),
   /** The installer mirrors the pairing checkout it is running (funnel Phase 8). */
   checkout: z.enum(['waiting', 'paid', 'failed']).optional(),
-}).strict();
+  /** The pairing's code, sent with `waiting` so the setup page can show it; paid and failed clear it. */
+  deviceCode: z.object({
+    userCode: z.string().regex(SETUP_DEVICE_CODE_PATTERN),
+    // The installer sends Date#toISOString(); nothing else is a time this field takes.
+    expiresAt: z.string().max(40).refine(value => !Number.isNaN(Date.parse(value)) && new Date(value).toISOString() === value).nullable(),
+  }).strict().optional(),
+  /** Why a failed checkout failed, for setup telemetry. */
+  checkoutFailure: z.enum(SETUP_CHECKOUT_FAILURES).optional(),
+}).strict().refine(body => !body.deviceCode || body.checkout === 'waiting', {
+  message: 'A device code is reported only while checkout waits.',
+}).refine(body => !body.checkoutFailure || body.checkout === 'failed', {
+  message: 'A checkout failure is reported only with a failed checkout.',
+});
 const setupCheckoutBody = z.object({}).strict();
+const setupResumeBody = z.object({ retry: z.boolean().optional() }).strict();
 const setupCompleteBody = z.object({
   /** Finish Setup's picked tools; the installer sets up the local ones it has not installed. */
-  tools: z.array(z.string().min(1).max(40)).max(20).optional(),
+  // Abuse cap: Finish Setup lists the selected agents (19 offered today) plus 3 cloud readers, so 40 leaves room.
+  tools: z.array(z.string().min(1).max(40)).max(40).optional(),
   // Checked separately so a bad analytics payload cannot block real setup.
   telemetry: z.unknown().optional(),
 }).strict();
@@ -397,20 +526,39 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
     database.exec('PRAGMA busy_timeout = 1500');
     return database;
   };
-  // Setup's only extraction is hosted. Once setup is complete, ongoing refresh keeps its existing local path.
-  const setupRunning = () => setupActive() || (readSetupState(setupPath).status !== 'complete' && hasActiveSetupSession(setupPath));
+  // Scheduled and manual refresh wait while the setup scan uses the worker.
+  const setupRunning = () => {
+    const state = readSetupState(setupPath);
+    return setupActive() || hasPendingInstallSetup(state) || (state.status !== 'complete' && hasActiveSetupSession(setupPath));
+  };
   return new AutoRefreshWorker({
     dir: ledgerDir,
     openDatabase,
+    // readNeeds off the HTTP event loop (#7003): on a multi-GiB database the scheduled check's refreshNeeds walk
+    // blocks the worker for minutes, /api/health times out, and the wedged-worker reclaim restarts the worker
+    // into the same walk. A reader that cannot start falls back to the synchronous read inside the worker.
+    readNeedsOffThread: () => readNeedsOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId() }),
     setupRunning,
     checkMs: refreshIntervalMs(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_REFRESH_INTERVAL_MIN),
     enabled: () => !setupRunning()
       && SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH !== 'false',
     runJob: async ({ needs, reason }) => {
       // The judges are read from settings per run, so a provider change applies to the next refresh.
-      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, localDeviceId, saveFocus,
-        judge: configuredJudge(settingsPath), focusJudge: configuredFocusJudge(settingsPath) });
-      return { ...(await runAgentTask(task)), steps: task.steps };
+      const setup = reason === 'setup-scan';
+      // The job's reads between agent questions run off the event loop too (#7003): the same walks, minutes on a large database.
+      const readOffThread = (request: RefreshReadRequest) => readRefreshOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId(), request });
+      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, readOffThread, localDeviceId, saveFocus,
+        judge: setup ? null : configuredJudge(settingsPath), focusJudge: setup ? null : configuredFocusJudge(settingsPath) });
+      return { ...(await runAgentTask(task)), steps: task.steps, groupsLeftWithoutReview: task.groupsLeftWithoutReview };
+    },
+    // The decision model (Jev, or Drex when selected) labels open work-state items on every check; read from
+    // settings each time, like the judges.
+    labelWorkState: async () => {
+      const client = configuredDecisionClient(settingsPath);
+      if (!client) return null;
+      const database = openDatabase();
+      try { return await labelOpenWorkState({ dir: ledgerDir, database, client, localDeviceId: localDeviceId() }); }
+      finally { database.close(); }
     },
     log: (level, message, data) => (level === 'info' ? logger.info : logger.warn).call(logger, 'WORKER', message, data),
     localDeviceId,
@@ -432,6 +580,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private readonly prepareSharedOwnerAction: WorkViewOptions['prepareSharedOwnerAction'];
   private readonly answerSharedSuggestion: WorkViewOptions['answerSharedSuggestion'];
   private saveSharedLedgerFile: WorkViewOptions['saveSharedLedgerFile'];
+  private readonly wakeSharedLedger: WorkViewOptions['wakeSharedLedger'];
   private readonly getSharedStatus: WorkViewOptions['getSharedStatus'];
   private readonly getSyncStatus: (() => ViewerSyncStatus) | undefined;
   private readonly updateViewerActivity: WorkViewOptions['updateViewerActivity'];
@@ -452,9 +601,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private lastSnapshotSource: { source: WorkViewSnapshot['source']; at: number } | null = null;
   private signature = '';
+  private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
+  private heartbeatIntervalMs: number;
   private getLocalDeviceId: () => string;
   private humanCopy: HumanCopyWorker | null;
   private autoRefresh: AutoRefreshWorker | null;
@@ -464,6 +616,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private claudeInstructionsPath: string;
   private setupScan: SetupScan | null;
   private setupStatePath: string;
+  private setupReadExhausted = false;
   private setupTelemetry: ReturnType<typeof createSetupTelemetry> | null = null;
   private settingsPath: string;
   private unsubscribeSetupScan: (() => void) | null = null;
@@ -475,6 +628,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private hostedIntent: Pick<HostedIntent, 'run' | 'state'> | null;
   private focusShares: NonNullable<WorkViewOptions['focusShares']> | null;
   private focusSharePublisher: FocusSharePublisher | null;
+  private resumeSetup: (retry?: boolean) => Promise<void>;
+  private readonly conversationContinuationRunner: ConversationContinuationRunner | null;
 
   constructor(options: WorkViewOptions = {}) {
     super();
@@ -482,10 +637,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.prepareSharedOwnerAction = options.prepareSharedOwnerAction;
     this.answerSharedSuggestion = options.answerSharedSuggestion;
     this.saveSharedLedgerFile = options.saveSharedLedgerFile;
+    this.wakeSharedLedger = options.wakeSharedLedger;
     this.getSharedStatus = options.getSharedStatus;
     this.getSyncStatus = options.getSyncStatus;
     this.updateViewerActivity = options.updateViewerActivity;
+    this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
@@ -515,6 +673,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.claudeInstructionsPath = options.claudeInstructionsPath ?? join(CLAUDE_CONFIG_DIR, 'CLAUDE.md');
     this.setupScan = options.setupScan ?? null;
     this.setupStatePath = options.setupStatePath ?? setupStatePath();
+    this.resumeSetup = options.resumeSetup ?? createSetupInstallerResumer(this.setupStatePath, {
+      onStateChange: () => this.broadcast('setup-state', this.setupStateView()),
+    });
     this.setupTelemetry = options.setupTelemetry ?? null;
     this.settingsPath = options.settingsPath ?? USER_SETTINGS_PATH;
     this.historyImport = options.historyImport ?? null;
@@ -548,6 +709,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), everyMs: options.focusSharePublishEveryMs })
       : null;
     this.focusSharePublisher?.start();
+    if (this.autoRefresh) this.setupScan?.setLocalExtractor(async () => {
+      const result = await this.autoRefresh!.runNow({ reason: 'setup-scan' });
+      if (result === 'ok' || result === 'idle') return true;
+      if (result === 'waiting-for-agent' || result === 'failed') return false;
+      throw new Error('Another refresh is running. Try again when it finishes.');
+    });
     if (this.hostedIntent) this.setupScan?.setExtractor((prompts, improveProduct) => this.hostedIntent!.run(prompts, improveProduct));
     this.unsubscribeHistoryImport = this.historyImport?.subscribe(state => this.broadcast('setup-import', state)) ?? null;
     // Hosted extraction is awaited inside the scan, so failures stay in the scan screen's error slot.
@@ -564,6 +731,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
         if (!this.ownerEditActive) this.publish();
       }
       if (!reason.startsWith('SyncApply.')) return;
+      // A remote commit can complete an earlier page of reserved rows. Announce it after SQLite commits.
+      if (!changes || changes.kinds.includes('mutation') ||
+        (changes.kinds.includes('work_state') && (!changes.workStateLists || changes.workStateLists.some(isSharedWorkList)))) {
+        this.publishReviewStackChanged();
+      }
       // Older senders have no details, so keep their conservative rebuild. Known
       // observation/prompt pages cannot change MY-RULES.md.
       if (!changes || changes.kinds.includes('mutation')
@@ -571,6 +743,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.scheduleRulesFileRebuild();
       }
     });
+    // A MY-RULES.md written by an older version lacks the RULES-AND-TOOLS.md import; bring it up to date
+    // once. Never creates the file: only someone who loaded My Rules in Claude Code has one. A file that
+    // already has the import costs no read of the saved rules.
+    if (this.rulesFileLacksRulesAndToolsImport()) this.scheduleRulesFileRebuild();
   }
 
   private stopRulesSync: () => void;
@@ -583,7 +759,20 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // Waiting for the upload answer is not active: a closed tab never answers, and that must not hold local work
     // paused. The installer's session below still covers a setup in progress; reopening the page rejoins the question.
     if (!['idle', 'done', 'failed', 'awaiting-consent'].includes(scanPhase)) return true;
-    return readSetupState(statePath).status !== 'complete' && hasActiveSetupSession(statePath);
+    try {
+      const state = readSetupState(statePath);
+      const active = hasPendingInstallSetup(state) || (state.status !== 'complete' && hasActiveSetupSession(statePath));
+      this.setupReadExhausted = false;
+      return active;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EMFILE' && code !== 'ENFILE') throw error;
+      // The machine is out of file descriptors, not the setup files. Unknown setup keeps local paid work paused.
+      // A failed open holds no descriptor, so every tick reads again; the warning is logged once per episode.
+      if (!this.setupReadExhausted) logger.warn('WORKER', 'Could not read setup state: no file descriptors are free. Local work stays paused until a read succeeds.', { code });
+      this.setupReadExhausted = true;
+      return true;
+    }
   }
 
   private scheduleRulesFileRebuild(): void {
@@ -608,7 +797,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     return this.inOwnerEditOrder(async () => {
       const view = await this.sourceReader.readRules(this.getLocalDeviceId());
       if (!view.source.connected) return false;
-      const markdown = renderRulesFile((view.rules ?? []) as SavedRule[]).markdown;
+      const markdown = this.renderRulesMarkdown((view.rules ?? []) as SavedRule[]);
       let current: string | null = null;
       try { current = readFileSync(this.rulesFilePath, 'utf8'); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -666,6 +855,15 @@ export class WorkViewRoutes extends BaseRouteHandler {
         this.saveSharedLedgerFile(req.body.file, req.body.value);
         res.json({ saved: true });
       })));
+    // No content or file paths cross this boundary: it only wakes the existing
+    // reconciler after a separate local writer's SQLite transaction.
+    app.post('/api/work-view/shared-ledger/wake', workViewLoopbackOnly, requireWorkViewOrigin,
+      validateBody(z.object({ committed: z.boolean(), rulesChanged: z.boolean() }).strict()),
+      this.wrapHandler((req, res) => {
+        if (!this.wakeSharedLedger) { res.status(503).json({ error: 'Shared work persistence is unavailable.' }); return; }
+        this.wakeSharedLedger(req.body.committed, req.body.rulesChanged);
+        res.status(204).end();
+      }));
     app.post('/api/work-view/activity', workViewLoopbackOnly, requireWorkViewOrigin,
       validateBody(z.object({ viewerId: z.string().min(1).max(128), visible: z.boolean(), sequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict()),
       this.wrapHandler((req, res) => {
@@ -685,7 +883,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }));
     app.get('/api/work-view/overview', workViewLoopbackOnly, this.wrapHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
-      res.json(workViewOverview(await this.bootstrapSnapshot()));
+      res.json(workViewOverview(await this.readWorkSnapshot()));
     }));
     app.get('/api/work-view/requests/:id', workViewLoopbackOnly, this.wrapHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -739,6 +937,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      // A token-bearing navigation downloads the original. Its scripts must never see the viewer credential.
+      if (req.query.token) res.attachment(basename(path));
       res.type(FILE_CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(path, { dotfiles: 'allow' });
     }));
@@ -753,13 +953,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
       const deliverable = this.source.deliverable(id);
-      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !isInsideDeliverablesDir(deliverable.path)) {
+      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !safeReviewBucketPath(deliverable.path)) {
         this.notFound(res, 'Deliverable not found.');
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      if (req.query.token) res.attachment(basename(deliverable.path));
       res.type(DELIVERABLE_CONTENT_TYPES[extname(deliverable.path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(deliverable.path, { dotfiles: 'allow' });
     }));
@@ -779,6 +980,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
     app.post('/api/work-view/suggestions', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(suggestionBody), this.wrapHandler(this.ownerEdit(this.answerSuggestion)));
     app.post('/api/work-view/rules/load-in-claude-code', workViewLoopbackOnly, requireWorkViewOrigin, this.wrapHandler(this.ownerEdit(this.loadRulesInClaudeCode)));
     app.post('/api/work-view/refresh', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(z.object({}).strict()), this.wrapHandler(this.startManualRefresh));
+    // Continuing a conversation from My Work. These read, start and stop a real turn in the owner's own conversation,
+    // and on the owner's computer that turn can run with full tool access (their own permission mode). So each keeps
+    // every work-view guard: this computer only and through no proxy, the viewer's own page, and JSON for the writes.
+    // None is in OPEN_ROUTES (shared/local-api-token.ts), so local API token mode (#5141) covers them as well.
+    app.get('/api/work-view/conversations/continuation', workViewLoopbackOnly, requireWorkViewReadOrigin, this.wrapHandler(this.readConversationContinuation));
+    app.post('/api/work-view/conversations/continue', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(continueConversationBody), this.wrapHandler(this.continueConversation));
+    app.post('/api/work-view/conversations/stop', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(conversationRef), this.wrapHandler(this.stopConversationContinuation));
+    // Opens the owner's conversation in its tool's app on this computer's screen. It starts no turn, and keeps the same guards.
+    app.post('/api/work-view/conversations/open-in-app', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(openInAppClickBody), this.wrapHandler(this.openConversationInApp));
+    app.post('/api/work-view/conversations/open-in-app/stop', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(openInAppClickBody), this.wrapHandler(this.stopOpeningConversationInApp));
     app.post('/api/work-view/usage', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(usageBody), this.wrapHandler(this.recordUsage));
     // Shared focus pages: this worker signs the cmem.ai calls, so the sync credential never reaches the page.
     app.get('/api/work-view/focus/shares', workViewLoopbackOnly, requireWorkViewReadOrigin, this.wrapHandler(this.listFocusShares));
@@ -795,6 +1006,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
       res.setHeader('Cache-Control', 'no-store');
       res.status(202).json(this.setupScan.start(req.body.improveProduct));
+    }));
+    // The page's Continue at 98%: ends the wait for the owner's own AI at once; the refresh keeps running.
+    app.post('/api/setup/scan/continue', workViewLoopbackOnly, requireWorkViewOrigin, this.wrapHandler(async (_req, res) => {
+      if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await this.setupScan.continueNow());
     }));
     app.post('/api/setup/scan/consent', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupScanConsentBody), this.wrapHandler(async (req, res) => {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
@@ -816,23 +1033,47 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.json(this.setupStateView());
     }));
     app.post('/api/setup/choice', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupChoiceBody), this.wrapHandler(this.saveSetupChoice));
+    app.post('/api/setup/install', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupInstallSelectionBody), this.wrapHandler(this.configureSetupInstall));
+    app.post('/api/setup/install/installer', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupInstallReportBody), this.wrapHandler(this.reportSetupInstall));
+    app.post('/api/setup/resume', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupResumeBody), this.wrapHandler(async (req, res) => {
+      const state = readSetupState(this.setupStatePath);
+      if (state.status !== 'pending' || !state.install) { res.status(409).json({ error: 'There is no pending installation to resume.' }); return; }
+      try { await this.resumeSetup(req.body.retry); } catch (error) {
+        res.status(503).json({ error: error instanceof Error ? error.message : String(error) }); return;
+      }
+      res.status(202).json(this.setupStateView());
+    }));
     app.post('/api/setup/installer', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupInstallerBody), this.wrapHandler(this.saveInstallerStage));
     app.post('/api/setup/checkout', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupCheckoutBody), this.wrapHandler(this.requestCheckout));
+    // The code shown beside "Waiting for this device to connect…": the setup page's own origin only (redactSetupCheckout).
+    app.get('/api/setup/checkout/device-code', workViewLoopbackOnly, requireSetupPageReadOrigin, this.wrapHandler((_req, res) => {
+      const checkout = readSetupState(this.setupStatePath).checkout;
+      res.setHeader('Cache-Control', 'no-store');
+      if (checkout?.state !== 'waiting' || !checkout.deviceCode) { res.status(404).json({ error: 'No device code is waiting.' }); return; }
+      res.json(checkout.deviceCode);
+    }));
     app.post('/api/setup/import', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupImportBody), this.wrapHandler(this.startHistoryImport));
+    // Finish Setup's "Stop import": the same guards. It only ends a run; the person's own POST above starts one again.
+    app.post('/api/setup/import/stop', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupImportBody), this.wrapHandler(this.stopHistoryImport));
     app.post('/api/setup/complete', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupCompleteBody), this.wrapHandler(this.completeSetup));
   }
 
   private setupStateView(state: SetupStateFile = readSetupState(this.setupStatePath)): SetupStateView {
     const settings = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true }) as unknown as Record<string, unknown>;
     const historyImport = this.historyImport?.state() ?? null;
-    return { ...state, alreadyPro: hasProConfiguration(settings), history: this.historyCounts(), historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true }) };
+    const { history, memorySynced } = this.localMemoryFacts();
+    return { ...state, install: redactSetupInstall(state.install), checkout: redactSetupCheckout(state.checkout), alreadyPro: hasProConfiguration(settings), hostedObserver: hasHostedObserver(settings), history, memorySynced, historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }) };
   }
 
   /**
    * Long work this worker is doing now that a restart would kill (SetupStateView.backgroundWorkRunning): the
    * extraction run and the history import. GET /api/setup/state reports it, and the installer waits for it before
    * any restart (browser-setup.ts waitForBackgroundWorkToFinish); the auto-updater counts it as busy
-   * (worker-service.ts runningBackgroundJobNames). Reads refresh.json; throws when that file cannot be read.
+   * (worker-service.ts runningBackgroundJobNames). Reads refresh.json.
+   *
+   * failOnUnreadableRefresh: what a refresh.json that cannot be read means. The auto-updater throws, so its quiet
+   * check counts the unknown run as busy. The setup state view reads it as no run: a throw there failed every setup
+   * state request, the installer's and My Work's, until the file was replaced. The next scheduled check replaces it.
    *
    * countScanWaitingForUploadAnswer: whether a setup scan held at the "upload your prompts?" question
    * ('awaiting-consent') counts as the extraction run. The installer's view counts it, as it always has. The
@@ -840,16 +1081,17 @@ export class WorkViewRoutes extends BaseRouteHandler {
    * answers), and a restart drops it anyway, so counting it would read busy until the worker restarts.
    * setupIsActive leaves that phase out for the same reason.
    */
-  backgroundWorkRunning({ countScanWaitingForUploadAnswer }: { countScanWaitingForUploadAnswer: boolean }): NonNullable<SetupStateView['backgroundWorkRunning']> {
+  backgroundWorkRunning({ countScanWaitingForUploadAnswer, failOnUnreadableRefresh }: { countScanWaitingForUploadAnswer: boolean; failOnUnreadableRefresh: boolean }): NonNullable<SetupStateView['backgroundWorkRunning']> {
     const backgroundWorkRunning: NonNullable<SetupStateView['backgroundWorkRunning']> = [];
-    const refresh = this.autoRefresh?.status() ?? null;
+    const refresh = failOnUnreadableRefresh ? this.autoRefresh?.status() ?? null : this.readableRefreshStatus();
     // A 'running' record whose process is gone was cut off; only a live run counts.
     // The setup scan counts too: when it finishes it starts the extraction run.
     const scanPhase = this.setupScan?.state().phase ?? 'idle';
     const scanning = !['idle', 'done', 'failed'].includes(scanPhase)
       && (countScanWaitingForUploadAnswer || scanPhase !== 'awaiting-consent');
     if (scanning || (refresh?.state === 'running' && processIsAlive(Number((refresh as { pid?: number }).pid)))) backgroundWorkRunning.push('extraction');
-    if (this.historyImport?.state().state === 'running') backgroundWorkRunning.push('history-import');
+    const importState = this.historyImport?.state().state;
+    if (importState && historyImportRunning(importState)) backgroundWorkRunning.push('history-import');
     return backgroundWorkRunning;
   }
 
@@ -864,11 +1106,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     return this.humanCopy?.status().generating ?? 0;
   }
 
-  /** This machine's own observations, for the import offer. A missing database is a new install: nothing to import. */
-  private historyCounts(): { projects: number; sessions: number; observations: number } | null {
-    if (!existsSync(this.databasePath)) return { projects: 0, sessions: 0, observations: 0 };
+  /** This machine's own observations (Finish Setup's import offer) and whether the sync hub has ever acknowledged one of
+   * its memories (Work View's hosted offer, ownMemorySynced), from one read-only open of the database. A missing
+   * database is a new install: nothing to import, nothing synced. */
+  private localMemoryFacts(): { history: { projects: number; sessions: number; observations: number } | null; memorySynced: boolean } {
+    if (!existsSync(this.databasePath)) return { history: { projects: 0, sessions: 0, observations: 0 }, memorySynced: false };
     const database = new Database(this.databasePath, { readonly: true, create: false });
-    try { return readHistoryCounts(database); }
+    try { return { history: readHistoryCounts(database), memorySynced: ownMemorySynced(database) }; }
     finally { database.close(); }
   }
 
@@ -886,6 +1130,19 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
   };
 
+  /**
+   * Finish Setup's "Stop import" (HistoryImport.stop): the upload ends at once and no request to cmem.ai starts after
+   * this answers. 200 with the stopped run (what was sent, and the batch whose answer never came); 409 with a sentence
+   * when no upload is running. What already reached cmem.ai stays there; nothing is deleted on either side.
+   */
+  private stopHistoryImport = (_req: Request, res: Response): void => {
+    if (!this.historyImport) { res.status(503).json({ error: 'Bringing your memory is unavailable on this worker.' }); return; }
+    const stopped = this.historyImport.stop();
+    if (!stopped) { res.status(409).json({ error: 'No import is running, so there is nothing to stop.' }); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(stopped);
+  };
+
   private saveSetupState(state: SetupStateFile, res: Response): void {
     writeSetupState(state, this.setupStatePath);
     const view = this.setupStateView(state);
@@ -894,29 +1151,102 @@ export class WorkViewRoutes extends BaseRouteHandler {
     res.json(view);
   }
 
+  /** Only choices from this installer's catalog can become filesystem actions. */
+  private configureSetupInstall = async (req: Request, res: Response): Promise<void> => {
+    const selection = req.body as z.infer<typeof setupInstallSelectionBody>;
+    const state = readSetupState(this.setupStatePath);
+    const install = state.install;
+    if (state.status === 'complete' || !install || (install.status !== 'waiting' && install.status !== 'failed')) {
+      res.status(409).json({ error: 'The installer is not waiting for installation choices.' }); return;
+    }
+    const unique = (values: string[]) => new Set(values).size === values.length;
+    if (!unique(selection.agents) || !unique(selection.skills)
+      || selection.agents.some(id => !install.catalog.agents.some(agent => agent.id === id))
+      || selection.skills.some(id => !install.catalog.skills.some(skill => skill.id === id))
+      || install.catalog.skills.some(skill => skill.required && !selection.skills.includes(skill.id))) {
+      res.status(400).json({ error: 'Choose agents and skills offered by this installer, including required skills.' }); return;
+    }
+    if (install.catalog.telemetryLocked && selection.telemetryEnabled !== install.catalog.defaults.telemetryEnabled) {
+      res.status(400).json({ error: 'Usage sharing is controlled by your existing preference.' }); return;
+    }
+    if (install.catalog.skillsLocked && (selection.skills.length !== install.catalog.defaults.skills.length
+      || selection.skills.some(id => !install.catalog.defaults.skills.includes(id)))) {
+      res.status(400).json({ error: 'Skill selection is controlled by your environment.' }); return;
+    }
+    if (install.catalog.emailEnabled === false && (selection.email || selection.note)) {
+      res.status(400).json({ error: 'Email signup is unavailable for this installation.' }); return;
+    }
+    // Served views drop the email, so a retry that still wants the stored signup says so instead of resending it.
+    const { emailProvided, ...chosen } = selection;
+    const keepStoredEmail = emailProvided === true && !chosen.email && install.status === 'failed' && !!install.selection?.email;
+    const stored = keepStoredEmail ? { ...chosen, email: install.selection!.email, note: chosen.note ?? install.selection!.note } : chosen;
+    writeSetupState({ ...state, install: { ...install, selection: stored, status: 'installing', error: null } }, this.setupStatePath);
+    try { await this.resumeSetup(true); } catch (error) {
+      res.status(503).json({ error: error instanceof Error ? error.message : String(error) }); return;
+    }
+    this.saveSetupState(readSetupState(this.setupStatePath), res);
+  };
+
+  private reportSetupInstall = (req: Request, res: Response): void => {
+    const { status, catalog, error } = req.body as z.infer<typeof setupInstallReportBody>;
+    const state = readSetupState(this.setupStatePath);
+    if (state.status === 'complete') { res.status(409).json({ error: 'Setup is already complete.' }); return; }
+    if (status === 'waiting') {
+      if (!catalog) { res.status(400).json({ error: 'Installation choices require a catalog.' }); return; }
+      this.saveSetupState({ ...state, install: { status, catalog, selection: null, error: null } }, res);
+      return;
+    }
+    if (!state.install?.selection || state.install.status !== 'installing' || status === 'installing') {
+      res.status(409).json({ error: 'Choose installation options before reporting the result.' }); return;
+    }
+    // The signup has been applied once the install is ready; a failed run keeps it on disk for the explicit retry.
+    const { email: _email, note: _note, ...withoutSignup } = state.install.selection;
+    const selection = status === 'ready' ? withoutSignup : state.install.selection;
+    this.saveSetupState({ ...state, install: { ...state.install, selection, status, error: error ?? null } }, res);
+  };
+
   /** The choice can change until the installer acts on it; after that the installer holds the result. */
   private saveSetupChoice = (req: Request, res: Response): void => {
-    const { branch, memoryBilling } = req.body as z.infer<typeof setupChoiceBody>;
+    const { branch, memoryBilling, cloudSyncOffer, shareWorkView, openCheckout } = req.body as z.infer<typeof setupChoiceBody>;
+    const offer = setupCloudSyncOffer({ branch, memoryBilling, cloudSyncOffer });
     const state = readSetupState(this.setupStatePath);
     if (state.status === 'complete') { res.status(409).json({ error: 'Setup is already complete.', state: this.setupStateView(state) }); return; }
+    if (state.install && state.install.status !== 'ready') { res.status(409).json({ error: 'Finish installing your agents before choosing memory storage.' }); return; }
     const applied = state.installer && state.installer.stage !== 'waiting-for-choice' && state.installer.stage !== 'failed';
-    if (applied && (state.choice?.branch !== branch || state.choice?.memoryBilling !== memoryBilling)) {
+    // The first checkout request belongs to the plan saved in this same write. A repeat
+    // or a second browser tab cannot replace that plan while the terminal sets up pairing.
+    const sameChoice = state.choice?.branch === branch && state.choice.memoryBilling === memoryBilling
+      && setupCloudSyncOffer(state.choice) === offer && state.choice.shareWorkView === shareWorkView;
+    const locked = applied || (!!state.checkout && state.installer?.stage !== 'failed');
+    if (locked && !sameChoice) {
       res.status(409).json({ error: 'The installer already applied the earlier choice.', state: this.setupStateView(state) });
       return;
     }
-    if (applied) { res.setHeader('Cache-Control', 'no-store'); res.json(this.setupStateView(state)); return; }
-    this.saveSetupState({ ...state, choice: { branch, memoryBilling, chosenAt: new Date().toISOString() } }, res);
+    const now = new Date().toISOString();
+    // Older installers can have an applied choice with no checkout request yet.
+    let checkout = sameChoice ? state.checkout : null;
+    if (openCheckout && !checkout && !this.setupStateView(state).alreadyPro) {
+      checkout = { state: 'requested', requests: 1, error: null, updatedAt: now };
+    }
+    if (locked && checkout === state.checkout) { res.setHeader('Cache-Control', 'no-store'); res.json(this.setupStateView(state)); return; }
+    const choice = locked ? state.choice : {
+      branch, memoryBilling, chosenAt: now,
+      ...(shareWorkView ? { shareWorkView } : {}),
+      ...(offer ? { cloudSyncOffer: offer } : {}),
+    };
+    this.saveSetupState({ ...state, choice, checkout }, res);
   };
 
   private saveInstallerStage = (req: Request, res: Response): void => {
-    const { stage, error, checkout } = req.body as z.infer<typeof setupInstallerBody>;
+    const { stage, error, checkout, deviceCode, checkoutFailure } = req.body as z.infer<typeof setupInstallerBody>;
     const state = readSetupState(this.setupStatePath);
     const now = new Date().toISOString();
     // A new installer run starts a fresh hand-off: a choice or checkout left by an earlier, interrupted run is not applied.
     const fresh = stage === 'waiting-for-choice';
     const choice = fresh ? null : state.choice;
     const checkoutState = fresh ? null : checkout
-      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now }
+      // Each report replaces the code: only a waiting checkout carries one (the body check), so paid and failed clear it.
+      ? { state: checkout, requests: state.checkout?.requests ?? 0, error: checkout === 'failed' ? error ?? null : null, updatedAt: now, ...(deviceCode ? { deviceCode } : {}), ...(checkoutFailure ? { failure: checkoutFailure } : {}) }
       : state.checkout;
     this.saveSetupState({ ...state, choice, checkout: checkoutState, installer: { stage, error: checkout ? state.installer?.error ?? null : error ?? null, updatedAt: now } }, res);
   };
@@ -937,9 +1267,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const { tools } = req.body as z.infer<typeof setupCompleteBody>;
     const state = readSetupState(this.setupStatePath);
     if (state.status === 'complete') { res.setHeader('Cache-Control', 'no-store'); res.json(this.setupStateView(state)); return; }
+    if (state.install && state.install.status !== 'ready') { res.status(409).json({ error: 'Finish installing your agents before completing setup.' }); return; }
     if (!state.choice) { res.status(409).json({ error: 'Choose where to keep your memory before finishing setup.', state: this.setupStateView(state) }); return; }
-    if (state.installer?.stage === 'go-awaiting-checkout' && state.checkout?.state !== 'paid') {
-      res.status(409).json({ error: 'Finish checkout before finishing setup.', state: this.setupStateView(state) });
+    const providerReady = state.choice.branch === 'home'
+      ? state.installer?.stage === 'home-ready'
+      : state.installer?.stage === 'go-kept-existing-pro'
+        || (state.installer?.stage === 'go-awaiting-checkout' && state.checkout?.state === 'paid');
+    if (!providerReady) {
+      res.status(409).json({ error: 'Finish setting up your memory provider before finishing setup.', state: this.setupStateView(state) });
       return;
     }
     const captureCompletion = this.setupTelemetry?.prepareCompletion(req.body.telemetry);
@@ -979,7 +1314,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Only simultaneous read-only bootstrap callers share this work. Owner edits
    * and every committed context change fence it off; write responses always use
    * their own fresh ordered read. No completed snapshot is cached here. */
-  private bootstrapSnapshot(): Promise<WorkViewSnapshot> {
+  readWorkSnapshot(): Promise<WorkViewSnapshot> {
     // File-writing agents and the copy worker can finish outside an HTTP edit.
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
@@ -1009,8 +1344,24 @@ export class WorkViewRoutes extends BaseRouteHandler {
       if (sharedEnabled) {
         request.review = shared ?? { checked: false, checkedAtEpoch: null, actor: null, available: false, mode: 'shared' };
       } else {
-        const override = this.reviews.readOverride(request.id, request.contentFingerprint, shared?.hash ?? null);
-        const legacy = this.reviews.read(request.id, legacyFingerprint);
+        let override = this.reviews.readOverride(request.id, request.contentFingerprint, shared?.hash ?? null);
+        let legacy = this.reviews.read(request.id, legacyFingerprint);
+        if (request.sourceProductHash && (!legacy.checked || !override)) {
+          const prior = priorContentFingerprint(request);
+          const priorReview = this.reviews.read(request.id, prior);
+          const priorOverride = this.reviews.readOverride(request.id, prior, shared?.hash ?? null);
+          const productsAt = request.sourceProductRecordedAtEpoch;
+          // Products can arrive after the old check but before the first
+          // upgraded read. Unknown or equal timestamps cannot prove order.
+          const productsPredateChecks = [priorReview, priorOverride].every(review => !review?.checked ||
+            (typeof productsAt === 'number' && Number.isFinite(productsAt) &&
+              typeof review.checkedAtEpoch === 'number' && productsAt < review.checkedAtEpoch));
+          if ((priorReview.checked || priorOverride) && productsPredateChecks) {
+            this.reviews.adoptFingerprint(request.id, prior, legacyFingerprint);
+            legacy = this.reviews.read(request.id, legacyFingerprint);
+            override = this.reviews.readOverride(request.id, request.contentFingerprint, shared?.hash ?? null);
+          }
+        }
         const accepted = override ?? (shared?.matches || shared?.conflict ? shared : legacy);
         request.review = { ...accepted, mode: 'local', legacy: !override && accepted === legacy && legacy.checked };
       }
@@ -1027,18 +1378,26 @@ export class WorkViewRoutes extends BaseRouteHandler {
     return this.getSyncStatus ? { ...result, sync: this.getSyncStatus() } : result;
   }
 
+  /** refresh.json, or null when its bytes are not JSON, so a view shows no run; the next scheduled check replaces the file. */
+  private readableRefreshStatus() {
+    try { return this.autoRefresh?.status() ?? null; }
+    catch (error) { if (error instanceof SyntaxError) return null; throw error; }
+  }
+
   /**
    * The funnel's view of setup: the scan and the extraction run (the automatic refresh's status). `step` is what is
    * being extracted now, read from what has landed: goals first, then work (request groups), then rules (the story).
    */
   private setupView(snapshot: WorkViewSnapshot) {
+    const scan = this.setupScan?.state() ?? null;
     const hosted = this.hostedIntent?.state();
-    if (hosted && hosted.state !== 'idle') return { scan: this.setupScan?.state() ?? null, work: this.setupWork(), extraction: hosted };
-    const refresh = this.autoRefresh?.status() ?? null;
+    const ranHosted = scan && (scan.uploadedAgents !== null || (scan.done && scan.agents.every(agent => !agent.prompts)));
+    if (ranHosted && hosted && hosted.state !== 'idle') return { scan, work: this.setupWork(), extraction: hosted };
+    const refresh = this.readableRefreshStatus();
     const view = snapshot as unknown as { goals?: unknown; story?: { groups?: number; story?: unknown } | null };
     const step = refresh?.state !== 'running' ? null : !view.goals ? 'goals' : !view.story?.groups ? 'work' : 'rules';
     return {
-      scan: this.setupScan?.state() ?? null,
+      scan,
       work: this.setupWork(),
       extraction: refresh ? {
         state: refresh.state, reason: refresh.reason ?? null, step, agent: refresh.agent ?? null,
@@ -1062,6 +1421,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (groupIds.length) {
       const conversationsOf = new Map<string, Array<[string, string]>>();
       for (const [key, groupId] of Object.entries(ledger.groups.conversations as Record<string, string>)) {
+        // A key that is not a conversation key names no conversation, the way an
+        // anchor that is not one names no agent below. The groups file is read
+        // as JSON with no shape check, and a shared member arrives from another
+        // device, so one such key must not throw the whole snapshot away.
+        if (!isConversationKey(key)) continue;
         const [, platform, contentSessionId] = JSON.parse(key) as [string, string, string];
         if (!conversationsOf.has(groupId)) conversationsOf.set(groupId, []);
         conversationsOf.get(groupId)!.push([platform, contentSessionId]);
@@ -1093,31 +1457,70 @@ export class WorkViewRoutes extends BaseRouteHandler {
     try { instructions = readFileSync(this.claudeInstructionsPath, 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     return {
-      path: homeRelative(this.rulesFilePath),
-      instructionsPath: homeRelative(this.claudeInstructionsPath),
+      path: homeRelativePath(this.rulesFilePath),
+      instructionsPath: homeRelativePath(this.claudeInstructionsPath),
       approvedCount: renderRulesFile(rules).approvedCount,
-      loadedInClaudeCode: instructions.split('\n').some(line => line.trim() === myRulesImportLine(this.rulesFilePath)),
+      // Any spelling Claude Code loads counts (`@~/…` or an absolute `/` path), not only the one this worker writes.
+      loadedInClaudeCode: hasImportLine(instructions, this.rulesFilePath),
     };
+  }
+
+  /** RULES-AND-TOOLS.md sits beside MY-RULES.md; MY-RULES.md imports it so Claude Code loads both through one line. */
+  private get rulesAndToolsPath(): string {
+    return join(dirname(this.rulesFilePath), RULES_AND_TOOLS_FILENAME);
+  }
+
+  private rulesFileLacksRulesAndToolsImport(): boolean {
+    let markdown: string;
+    try { markdown = readFileSync(this.rulesFilePath, 'utf8'); }
+    catch (error) {
+      // An unreadable file must not stop the worker from starting; the next rule change rewrites it.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logger.warn('HTTP', 'Could not read MY-RULES.md to check its Rules + Tools import', { error: error instanceof Error ? error.message : String(error) });
+      }
+      return false;
+    }
+    const importLine = claudeCodeImportLine(this.rulesAndToolsPath);
+    return !markdown.split('\n').some(line => line.trim() === importLine);
+  }
+
+  private renderRulesMarkdown(rules: SavedRule[]): string {
+    return renderRulesFile(rules, Date.now(), { importLine: claudeCodeImportLine(this.rulesAndToolsPath) }).markdown;
   }
 
   /** Rewrites MY-RULES.md through a temp file beside it, so a reader never sees half a file. */
   private writeRulesFile(rules: SavedRule[]): void {
     mkdirSync(dirname(this.rulesFilePath), { recursive: true });
-    const temp = join(dirname(this.rulesFilePath), `.MY-RULES.md.${process.pid}.tmp`);
-    writeFileSync(temp, renderRulesFile(rules).markdown, { mode: 0o644 });
-    renameSync(temp, this.rulesFilePath);
+    // The import must never point at a missing file: Claude Code skips it without a word. SessionStart
+    // keeps its text current (mode, runtime, settings), so only a missing file is written here.
+    if (!existsSync(this.rulesAndToolsPath)) ensureRulesAndToolsFile(true, this.rulesAndToolsPath);
+    const temp = join(dirname(this.rulesFilePath), `.MY-RULES.md.${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp, this.renderRulesMarkdown(rules), { mode: 0o644, flag: 'wx' });
+      renameSync(temp, this.rulesFilePath);
+    } catch (error) {
+      // A failed write or rename (Windows EPERM/EBUSY while the target is held)
+      // would otherwise leave this randomly named temp behind on every attempt.
+      try { unlinkSync(temp); } catch { /* the temp may not exist */ }
+      throw error;
+    }
   }
 
   private saveRule = async (req: Request, res: Response): Promise<void> => {
-    const { action, ruleId, rule } = req.body as z.infer<typeof ruleBody>;
+    const { action, ruleId, sourceRuleIds, sourceVersions, intoRuleId, rule } = req.body as z.infer<typeof ruleBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving rules is unavailable on this worker.' }); return; }
     const snapshot = await this.ownerStateSnapshot();
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before changing rules.' }); return; }
     const rules = (snapshot.rules ?? []) as SavedRule[];
     const current = ruleId ? rules.find(entry => entry.ruleId === ruleId) : undefined;
-    if (action !== 'add' && !current) { this.notFound(res, 'That rule is not in your rules.'); return; }
-    if (['edit', 'add', 'replace'].includes(action) && !rule) { this.badRequest(res, 'Write the rule before saving it.'); return; }
+    if (action !== 'add' && action !== 'merge' && !current) { this.notFound(res, 'That rule is not in your rules.'); return; }
+    if (['edit', 'add', 'replace', 'merge'].includes(action) && !rule) { this.badRequest(res, 'Write the rule before saving it.'); return; }
     if (rule && rule.scopeTier !== 'everywhere' && !rule.scopeName.trim()) { this.badRequest(res, 'Name the project or situation this rule is for.'); return; }
+    const patterns = rule && filePatterns(rule.when);
+    if (patterns && (rule?.scopeTier !== 'project' || !patterns.length)) {
+      this.badRequest(res, 'File rules need a project and relative paths, for example files: src/ui/**, tests/*.ts');
+      return;
+    }
     const written = rule ? {
       scopeTier: rule.scopeTier, scopeName: rule.scopeTier === 'everywhere' ? 'Everywhere' : rule.scopeName.trim(),
       when: rule.when.trim(), then: rule.then.trim(),
@@ -1130,7 +1533,29 @@ export class WorkViewRoutes extends BaseRouteHandler {
     });
     const rows: Record<string, string | number | boolean | null>[] = [];
     if (action === 'add') rows.push(ruleRowFields(ownRule()));
-    else if (action === 'replace') {
+    else if (action === 'merge') {
+      const uniqueIds = [...new Set(sourceRuleIds ?? [])];
+      if (uniqueIds.length < 2) { this.badRequest(res, 'Select at least two distinct rules to merge.'); return; }
+      const sources = uniqueIds.map(id => rules.find(entry => entry.ruleId === id)).filter((entry): entry is SavedRule => Boolean(entry));
+      // Owner edits are serialized. Compare every selected version on the fresh
+      // snapshot before appending any replacement or survivor row.
+      if (sources.length !== sourceRuleIds?.length || sources.length !== sourceVersions?.length ||
+          sources.some((source, i) => source.mergeVersion !== sourceVersions[i])) {
+        res.status(409).json({ error: 'The source rules changed. Close this window and select them again.', snapshot });
+        return;
+      }
+      if (intoRuleId && !uniqueIds.includes(intoRuleId)) { this.badRequest(res, 'Target rule must be one of the merged rules.'); return; }
+      if (sources.some(source => !['on', 'off', 'suggested'].includes(source.status) || !sameRuleScope(source, sources[0]))) {
+        this.badRequest(res, 'Select current rules with the same scope and trigger.');
+        return;
+      }
+      const merged = mergeRuleRows(sources, written as { scopeTier: 'everywhere' | 'project' | 'situation'; scopeName: string; when: string; then: string }, {
+        now,
+        intoRuleId: intoRuleId ?? null,
+        newRuleId: `own_${randomBytes(6).toString('hex')}`,
+      });
+      rows.push(...merged.rows);
+    } else if (action === 'replace') {
       const replacement = ownRule();
       rows.push(ruleRowFields(replacement), ruleRowFields({ ...current!, status: 'replaced', replacedBy: replacement.ruleId, replacedAt: now }));
     } else if (action === 'approve') rows.push(ruleRowFields({ ...current!, ...written, setBy: current!.setBy === 'learned' ? 'approved' : current!.setBy, status: 'on' }));
@@ -1140,9 +1565,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
       rows.push(ruleRowFields({ ...current!, status: action === 'turn-on' ? 'on' : 'off' }));
     } else if (action === 'dismiss') rows.push(ruleRowFields({ ...current!, status: 'dismissed' }));
     else {
-      // Back to the learned suggestion: clearing every saved field lets the story's version show again.
+      // Back to the learned suggestion, with its own words: only its evidence is cleared, for the story's to show again.
       if (!current!.ruleId.startsWith('pref_')) { res.status(409).json({ error: 'Only a learned rule can go back to being a suggestion.', snapshot }); return; }
-      rows.push({ task: `Rule: ${current!.ruleId}`, rule_id: current!.ruleId, scope_tier: null, scope_name: null, when: null, then: null, set_by: null, status: null, source: null, replaced_by: null, replaced_at: null, quotes: null, times_seen: null, latest_at: null });
+      rows.push(restoredSuggestionRowFields(current!));
     }
     const project = this.homeProject ?? getProjectContext(homedir()).primary;
     for (const fields of rows) this.appendWorkStateEntry({ project, listName: MY_RULES_LIST, fields });
@@ -1157,12 +1582,16 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   /** The owner's focus decisions, saved as my-focus rows. Owner rows are never overridden by a refresh. */
   private saveFocus = async (req: Request, res: Response): Promise<void> => {
-    const { action, focusAreaId, name, goal, intoFocusAreaId, focusAreaIds, requestId } = req.body as z.infer<typeof focusBody>;
+    const { action, focusAreaId, subFocusId, intoSubFocusId, name, goal, intoFocusAreaId, focusAreaIds, requestId, expectedVersion } = req.body as z.infer<typeof focusBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving focus areas is unavailable on this worker.' }); return; }
     // Moving a request looks the request up, and a request can be minutes old: that check reads fresh.
-    const snapshot = await (action === 'move-request' ? this.snapshot() : this.ownerStateSnapshot());
+    const snapshot = await (action === 'move-request' || action === 'move-to-sub-focus' ? this.snapshot() : this.ownerStateSnapshot());
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before changing focus areas.' }); return; }
     const areas = (snapshot.focusAreas ?? []) as FocusArea[];
+    // ownerEdit serializes this fresh read, version check and every row below with other owner writes.
+    if (expectedVersion !== undefined && expectedVersion !== focusChangeVersion(req.body, areas, snapshot.humanRequests)) {
+      res.status(409).json({ error: FOCUS_CHANGED_MESSAGE, snapshot }); return;
+    }
     const areaById = new Map(areas.map(area => [area.focusAreaId, area]));
     const ownRow = (area: FocusArea, change: Partial<FocusArea>) => focusAreaRowFields({ ...area, ...change, decidedBy: 'owner' });
     const rows: Record<string, string | number | boolean | null>[] = [];
@@ -1190,6 +1619,36 @@ export class WorkViewRoutes extends BaseRouteHandler {
         if (target.status === 'dismissed' || target.mergedInto) { res.status(409).json({ error: 'Move it to an area that is still in your focus.', snapshot }); return; }
       }
       rows.push(placementRowFields({ anchorConversationKey: request.anchorConversationKey, focusAreaId, placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+    } else if (action === 'rename-sub-focus' || action === 'merge-sub-focus') {
+      // A live sub focus of a live area: a merged one forwards to its target, and an area that is gone shows none.
+      const area = areas.find(entry => entry.status !== 'dismissed' && !entry.mergedInto && entry.subFocuses.some(subFocus => subFocus.subFocusId === subFocusId));
+      const subFocus = area?.subFocuses.find(entry => entry.subFocusId === subFocusId);
+      if (!area || !subFocus) { this.notFound(res, 'That sub focus is not in your focus areas.'); return; }
+      const ownSubFocusRow = (change: { name?: string; mergedInto?: string | null }) => subFocusRowFields({
+        subFocusId: subFocus.subFocusId, focusAreaId: area.focusAreaId, name: subFocus.name, mergedInto: null, ...change, decidedBy: 'owner',
+      });
+      if (action === 'rename-sub-focus') {
+        if (!name) { this.badRequest(res, 'Write the new name before saving it.'); return; }
+        rows.push(ownSubFocusRow({ name }));
+      } else {
+        if (!intoSubFocusId) { this.badRequest(res, 'Choose the sub focus to merge it into.'); return; }
+        if (intoSubFocusId === subFocus.subFocusId) { this.badRequest(res, 'A sub focus cannot be merged into itself.'); return; }
+        // Only into a live sub focus of the same area: a request's sub focus never takes it out of its area.
+        if (!area.subFocuses.some(entry => entry.subFocusId === intoSubFocusId)) { res.status(409).json({ error: 'Merge it into a sub focus of the same focus area.', snapshot }); return; }
+        rows.push(ownSubFocusRow({ mergedInto: intoSubFocusId }));
+      }
+    } else if (action === 'move-to-sub-focus') {
+      if (!requestId || subFocusId === undefined) { this.badRequest(res, 'Choose the request and the sub focus to move it to.'); return; }
+      const request = snapshot.humanRequests.find(item => item.id === requestId);
+      if (!request) { this.notFound(res, 'That request is not in your work.'); return; }
+      if (!request.anchorConversationKey) { res.status(409).json({ error: 'This request has no conversation to file it under.', snapshot }); return; }
+      // The request's own area as served (merges followed); Other and a request not sorted yet have no sub focuses.
+      const area = request.focusAreaId ? areaById.get(request.focusAreaId) : undefined;
+      if (!area) { res.status(409).json({ error: 'Put this request in a focus area before choosing its sub focus.', snapshot }); return; }
+      if (subFocusId !== null && !area.subFocuses.some(entry => entry.subFocusId === subFocusId)) {
+        res.status(409).json({ error: 'Move it to a sub focus of the area it is in.', snapshot }); return;
+      }
+      rows.push(subFocusPlacementRowFields({ anchorConversationKey: request.anchorConversationKey, subFocusId, focusAreaId: area.focusAreaId, placedBy: 'owner' }));
     } else {
       const area = focusAreaId ? areaById.get(focusAreaId) : undefined;
       if (!area) { this.notFound(res, 'That focus area is not in your focus areas.'); return; }
@@ -1231,12 +1690,15 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   /** Owner-goals' mined focus areas, as my-focus suggestions. Answers each mined area's id, in order. */
   private suggestOwnerGoalsAreas = async (req: Request, res: Response): Promise<void> => {
-    const { areas } = req.body as z.infer<typeof ownerGoalsFocusBody>;
+    const { areas, save_key } = req.body as z.infer<typeof ownerGoalsFocusBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving focus areas is unavailable on this worker.' }); return; }
     const snapshot = await this.ownerStateSnapshot();
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before saving focus areas.' }); return; }
     let planned: ReturnType<typeof ownerGoalsAreaRows>;
-    try { planned = ownerGoalsAreaRows(areas, (snapshot.focusAreas ?? []) as FocusArea[]); }
+    try {
+      const scope = JSON.stringify([this.homeProject ?? getProjectContext(homedir()).primary, this.getLocalDeviceId()]);
+      planned = ownerGoalsAreaRows(areas, (snapshot.focusAreas ?? []) as FocusArea[], undefined, save_key ? { key: save_key, scope } : undefined);
+    }
     catch (error) { this.badRequest(res, error instanceof Error ? error.message : String(error)); return; }
     const project = this.homeProject ?? getProjectContext(homedir()).primary;
     for (const fields of planned.rows) this.appendWorkStateEntry({ project, listName: MY_FOCUS_LIST, fields });
@@ -1319,8 +1781,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
    * finished before the SubagentStop hook existed). Saved like a hook stop, with
    * its own source, so a later tool call from the agent still reopens it.
    */
-  /** Counts the viewer opening on a page, or switching page, through the worker's own consent-gated, whitelist-scrubbed
-   * telemetry (telemetry.ts), so the page loads no analytics SDK. The report names the page only — never what it showed. */
+  /** Counts the viewer opening on a page, switching page, or opening the hosted offer's plans, through the worker's own
+   * consent-gated, whitelist-scrubbed telemetry (telemetry.ts), so the page loads no analytics SDK. The report names the
+   * page (or the plan setup kept) only — never what it showed. */
   private viewerHostname(req: Request): string {
     const host = (req.hostname || '').trim().toLowerCase();
     return /^[a-z0-9.-]{1,253}$/.test(host) ? host : 'unknown';
@@ -1330,7 +1793,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const report = req.body as z.infer<typeof usageBody>;
     const where = { viewer_host: 'local', hostname: this.viewerHostname(req) };
     if (report.event === 'opened') captureEvent('work_view_opened', { view: report.view, ...where });
-    else captureEvent('work_view_switched', { view: report.view, previous_view: report.previousView, ...where });
+    else if (report.event === 'switched') captureEvent('work_view_switched', { view: report.view, previous_view: report.previousView, ...where });
+    else captureEvent('work_view_hosted_plans_viewed', { ...(report.cloudSyncOffer ? { cloud_sync_offer: report.cloudSyncOffer } : {}), ...where });
     res.status(204).end();
   };
 
@@ -1451,8 +1915,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   /** Starts an on-demand refresh and answers before the run ends, which can take many minutes. */
   private startManualRefresh = async (_req: Request, res: Response): Promise<void> => {
-    if (!this.autoRefresh) { res.status(503).json({ error: 'Refresh is unavailable on this worker.' }); return; }
-    const started = this.autoRefresh.runNow({ reason: 'manual' });
+    if (!this.autoRefresh) { res.status(503).json({ error: REFRESH_START_REFUSAL.unavailable }); return; }
+    const started = this.autoRefresh.runNow({ reason: OWNER_REFRESH_REASON });
     // runNow decides before its first await: busy now means a run started, and any other answer is already settled.
     if (this.autoRefresh.busy) {
       void started.catch(error => logger.warn('HTTP', 'Manual work-view refresh failed', { error: error instanceof Error ? error.message : String(error) }));
@@ -1460,9 +1924,94 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     const state = await started;
-    if (state === 'setup-running') { res.status(409).json({ error: 'Refresh is unavailable until setup finishes.' }); return; }
-    if (state === 'closed') { res.status(503).json({ error: 'This worker is shutting down.' }); return; }
+    if (state === 'setup-running') { res.status(409).json({ error: REFRESH_START_REFUSAL.setupRunning }); return; }
+    if (state === 'closed') { res.status(503).json({ error: REFRESH_START_REFUSAL.shuttingDown }); return; }
     res.status(state === 'running' ? 202 : 200).json({ state });
+  };
+
+  /** Whether a conversation can be continued from here and where its turn would run, and what was sent to it from here. */
+  private readConversationContinuation = (req: Request, res: Response): void => {
+    const query = conversationContinuationQuery.safeParse(req.query);
+    if (!query.success) {
+      this.badRequest(res, `Name the conversation with platform (${CONTINUABLE_PLATFORMS.join(' or ')}) and conversationSessionId.`);
+      return;
+    }
+    const runner = this.conversationContinuationRunner;
+    if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
+    const { platform, conversationSessionId } = query.data;
+    res.setHeader('Cache-Control', 'no-store');
+    const target = runner.target(platform, conversationSessionId);
+    res.json({
+      target, exchanges: runner.exchanges(platform, conversationSessionId),
+      ...(target.canContinue && { sendScope: runner.sendScope(platform, conversationSessionId) }),
+    });
+  };
+
+  /**
+   * Sends the owner's message to the conversation as one turn, and answers 202 with the running exchange without waiting
+   * for the turn. Every open window hears that it started and that it ended through a conversation-continuation notice,
+   * and reads how through the guarded read. A refusal starts nothing.
+   */
+  private continueConversation = async (req: Request, res: Response): Promise<void> => {
+    const runner = this.conversationContinuationRunner;
+    if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
+    const { platform, conversationSessionId, ownerMessage, send } = req.body as z.infer<typeof continueConversationBody>;
+    const started = await runner.start(platform, conversationSessionId, ownerMessage, send);
+    if ('refusalText' in started) { res.status(409).json({ error: started.refusalText }); return; }
+    // The runner reports an exchange only when it ends, so its start is pushed here, for every other open window. The
+    // pushed state is the runner's current one, so a turn that has ended already is never pushed as running after it.
+    const { exchangeId } = started.exchange;
+    const exchange = runner.exchanges(platform, conversationSessionId).find(candidate => candidate.exchangeId === exchangeId);
+    // The runner keeps every exchange it starts for the worker's life. Without it there is no current state to push, and
+    // the copy start answered with could be pushed as running after the turn ended, so this is a broken invariant.
+    if (!exchange) throw new Error(`The conversation runner does not hold exchange ${exchangeId}, which it has just started.`);
+    if (!started.replayed) this.publishConversationContinuation(exchange);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(started.replayed ? 200 : 202).json({ exchange });
+  };
+
+  /** Asks the running turn to end. Its exchange stays running until the CLI has exited, and its end is pushed then. */
+  private stopConversationContinuation = (req: Request, res: Response): void => {
+    const runner = this.conversationContinuationRunner;
+    if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
+    const { platform, conversationSessionId } = req.body as z.infer<typeof conversationRef>;
+    const stopped = runner.stop(platform, conversationSessionId);
+    if ('refusalText' in stopped) { res.status(409).json({ error: stopped.refusalText }); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ exchange: stopped.exchange });
+  };
+
+  /**
+   * Opens the conversation in its tool's own app: Claude Code's `claude --desktop --resume <session uuid>`. It starts no
+   * turn. Answers once the command has exited, with no deadline: 200 with what it printed when the app opened it, else
+   * 409 with the sentence saying why, which holds everything the command printed when it ran. While one open of a
+   * conversation runs, another is refused (409), and the stop route below ends it when it names this open's click.
+   */
+  private openConversationInApp = async (req: Request, res: Response): Promise<void> => {
+    const runner = this.conversationContinuationRunner;
+    if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
+    const { platform, conversationSessionId, openInAppClickId } = req.body as z.infer<typeof openInAppClickBody>;
+    const opened = await runner.openInApp(platform, conversationSessionId, openInAppClickId);
+    if ('refusalText' in opened) { res.status(409).json({ error: opened.refusalText }); return; }
+    const answer: ConversationOpenedInApp = { printedText: opened.printedText };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(answer);
+  };
+
+  /**
+   * Stops the command opening a conversation in its app for the click the body names. The page asks for it as it is
+   * unloaded while its open still runs (a reload, a closed tab): the worker cannot see that page's request go away
+   * (stopOpeningInApp says why). 200 once the stop is sent, which the open's own answer then reports; 409 with a sentence
+   * when no open of that click is running, or when the stop could not be sent.
+   */
+  private stopOpeningConversationInApp = (req: Request, res: Response): void => {
+    const runner = this.conversationContinuationRunner;
+    if (!runner) { res.status(503).json({ error: CONVERSATION_CONTINUATION_UNAVAILABLE }); return; }
+    const { platform, conversationSessionId, openInAppClickId } = req.body as z.infer<typeof openInAppClickBody>;
+    const stopping = runner.stopOpeningInApp(platform, conversationSessionId, openInAppClickId);
+    if ('refusalText' in stopping) { res.status(409).json({ error: stopping.refusalText }); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({});
   };
 
   /** Adds the MY-RULES.md import to the user-level CLAUDE.md once. Never touches a project's CLAUDE.md or AGENTS.md. */
@@ -1556,7 +2105,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     socket?.on('close', cleanup);
     res.on('error', () => { cleanup(); res.destroy(); });
     let initial: WorkViewSnapshot;
-    try { initial = await (overview ? this.bootstrapSnapshot() : this.snapshot(0, 'event-initial')); }
+    try { initial = await (overview ? this.readWorkSnapshot() : this.snapshot(0, 'event-initial')); }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.
       logger.warn('HTTP', 'Could not read work view for a new event stream', { error: error instanceof Error ? error.message : String(error) });
@@ -1565,6 +2114,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
       return;
     }
     if (!this.clients.has(res) || res.destroyed || res.writableEnded) return;
+    this.lastSnapshotSource = { source: initial.source, at: Date.now() };
     this.send(res, overview ? 'work-view-overview' : 'work-view', overview ? workViewOverview(initial) : initial);
     const scan: SetupScanState | undefined = this.setupScan?.state();
     if (scan && scan.phase !== 'idle') this.send(res, 'setup-scan', scan);
@@ -1583,10 +2133,21 @@ export class WorkViewRoutes extends BaseRouteHandler {
         .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
     }, this.pollIntervalMs);
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
+      const cached = this.lastSnapshotSource;
+      // The poll refreshes this every tick. Two missed ticks mean it has stalled and the source may be gone, so read
+      // again: a heartbeat must never call a source connected on an old read.
+      const maxSourceAgeMs = this.pollIntervalMs * 2;
+      if (cached && Date.now() - cached.at <= maxSourceAgeMs) {
+        const payload = { at: new Date().toISOString(), source: cached.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
+        return;
+      }
       void this.backgroundSnapshot().then(snapshot => {
-        for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
+        this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
+        const payload = { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+        for (const client of this.clients) this.send(client, 'heartbeat', payload);
       }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
-    }, 15000);
+    }, this.heartbeatIntervalMs);
     this.poll?.unref(); this.heartbeat?.unref();
   };
 
@@ -1608,6 +2169,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // gets a fresh snapshot first, before any publish.
     if (this.closed || !this.clients.size) return;
     if (!snapshot) { this.publishFreshRead(); return; }
+    this.lastSnapshotSource = { source: snapshot.source, at: Date.now() };
     // rulesFile changes without a new revision when the rules are loaded in Claude Code; other tabs must still see it.
     const signature = JSON.stringify([snapshot.revision, snapshot.source.connected, snapshot.source.error, snapshot.setup, snapshot.rulesFile]);
     if (signature !== this.signature) {
@@ -1616,6 +2178,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     // Mapped time labels age once a minute even while the underlying activity
     // snapshot is cached; this does not renew its source data freshness.
+    // A new deliverable or owner move changes the swipe deck without a stack write.
+    if (snapshot.revision !== this.reviewStackWorkRevision) {
+      this.reviewStackWorkRevision = snapshot.revision;
+      this.publishReviewStackChanged();
+    }
     const overviewSignature = `${signature}:${Math.floor(Date.now() / 60_000)}`;
     if (this.overviewClients.size && overviewSignature !== this.overviewSignature) {
       this.overviewSignature = overviewSignature;
@@ -1645,6 +2212,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (this.poll) clearInterval(this.poll);
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.poll = null; this.heartbeat = null;
+    this.lastSnapshotSource = null;
   }
 
   getClientCount(): number { return this.clients.size; }
@@ -1653,8 +2221,26 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.broadcast('sync_status', { sync });
   }
 
+  publishReviewStackChanged(): void {
+    // The shared event stream carries no cards, IDs or decisions. Readers use the guarded private route.
+    this.broadcast('review-stack-changed', {});
+  }
+
+  /**
+   * Tells every open window that an exchange sent from My Work started (the continue route) or ended (the runner's
+   * onChange), by its id, its conversation and its state only. The event stream checks no origin and the worker's CORS
+   * lets any localhost page read it, so the message, the reply, the failure text and the folder stay behind the guarded
+   * read, which the page asks when the notice arrives.
+   */
+  publishConversationContinuation({ exchangeId, platform, conversationSessionId, state }: ConversationContinuation): void {
+    const notice: ConversationContinuationNotice = { exchangeId, platform, conversationSessionId, state };
+    this.broadcast('conversation-continuation', notice);
+  }
+
   close(): void {
     this.closed = true;
+    // Stops every turn and open started from My Work, and refuses new ones (ConversationContinuationRunner.close).
+    this.conversationContinuationRunner?.close();
     this.unsubscribeSetupScan?.();
     this.unsubscribeHistoryImport?.();
     this.stopRulesSync();

@@ -187,8 +187,14 @@ describe('installer output and wire body', () => {
       'Your memory so far (last 28 days): 1,234 observations across 2 active days, 4.2M memory tokens.',
     ]);
     expect(formatTokenCount(950)).toBe('950');
+    expect(formatTokenCount(9_999)).toBe('9,999');
     expect(formatTokenCount(12_345)).toBe('12K');
     expect(formatTokenCount(2_000_000_000)).toBe('2B');
+    // The rounded value picks the unit: these used to read "1000K" and "1000M".
+    expect(formatTokenCount(949_999)).toBe('950K');
+    expect(formatTokenCount(999_999)).toBe('1M');
+    expect(formatTokenCount(999_999_999)).toBe('1B');
+    expect(formatTokenCount(1_000_000)).toBe('1M');
   });
 
   it('adds install_state and usage_summary only when known', () => {

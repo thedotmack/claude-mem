@@ -1,5 +1,9 @@
 import type { SessionCatalogEntry, StreamEvent } from '../types';
+import { interpolate } from '../../i18n';
 import { API_ENDPOINTS } from '../constants/api';
+import { hasEveryWord } from './search';
+import { DELETE_REQUEST_TIMEOUT_MS, describeDeleteStopped, sendDelete } from './feed-deletion';
+import { parseViewRoute as parseMemoryRoute, type ViewRoute } from './memory-route';
 
 /**
  * A session is identified by (platform_source, content_session_id): the same
@@ -22,6 +26,82 @@ export function sameSession(a: SessionRef | null | undefined, b: SessionRef | nu
 
 export function catalogEntryRef(entry: SessionCatalogEntry): SessionRef {
   return { platformSource: entry.platform_source, contentSessionId: entry.content_session_id };
+}
+
+type Translate = (english: string) => string;
+
+/**
+ * Where a session's name comes from, in the order sessionName (the one writer) tries them. The one list: the words for
+ * each are SESSION_NAME_SOURCE_WORDS, and the tests take the list from here.
+ * - `custom-title`: a title set on purpose (dsh-plugin's customTitle, a synced set_title, the server runtime's title).
+ * - `summary`: the request of the session's newest summary.
+ * - `first-prompt`: the session's first prompt as recorded (`first_prompt`). The app does not record who typed it (an
+ *   agent's instructions can open a session), so its words say "First prompt", never whose.
+ * - `project`: an older worker's row that says nothing about summaries keeps its 15.x name, the project (G19).
+ * - `record`: none of those, so the session goes by its own record, "Session {short id}". A missing summary is never a name.
+ */
+export const SESSION_NAME_SOURCES = ['custom-title', 'summary', 'first-prompt', 'project', 'record'] as const;
+export type SessionNameSource = (typeof SESSION_NAME_SOURCES)[number];
+
+/**
+ * What each source is called, under a Sessions row's title and over a session page's heading, so a reader can tell a
+ * summary from a first prompt from a bare record. Literal t() keys, so tests/viewer/viewer-catalogs.test.ts checks each.
+ */
+export const SESSION_NAME_SOURCE_WORDS: Record<SessionNameSource, (t: Translate) => string> = {
+  'custom-title': t => t('Custom title'),
+  summary: t => t('Saved summary'),
+  'first-prompt': t => t('First prompt'),
+  project: t => t('Project name'),
+  record: t => t('From a record'),
+};
+
+/** A session's name and where it came from. For `record` the title is the short id; sessionNameText words it. */
+export interface SessionName {
+  title: string;
+  source: SessionNameSource;
+}
+
+/**
+ * What a session is called: the one rule for the list and the session page. In order: its custom title, the newest
+ * summary's request (from the catalog, or `loadedSummary` from the rows the session page has loaded), its first
+ * prompt, then the session's own record. An older worker sends no `summary_title` at all; then a row with none of the
+ * first three keeps its 15.x name, the project, instead of reading as a bare record (G19).
+ */
+export function sessionName(
+  contentSessionId: string,
+  entry: Pick<SessionCatalogEntry, 'summary_title' | 'custom_title' | 'first_prompt' | 'project'> | null | undefined,
+  loadedSummary?: string | null,
+): SessionName {
+  const custom = entry?.custom_title?.trim();
+  if (custom) return { title: custom, source: 'custom-title' };
+  const summary = entry?.summary_title?.trim() || loadedSummary?.trim();
+  if (summary) return { title: summary, source: 'summary' };
+  const prompt = entry?.first_prompt?.trim();
+  if (prompt) return { title: prompt, source: 'first-prompt' };
+  if (entry && entry.summary_title === undefined && entry.project) return { title: entry.project, source: 'project' };
+  return { title: shortSessionId(contentSessionId), source: 'record' };
+}
+
+/** The words a name shows: its title, or "Session {id}" with the short id for a session named by its record. */
+export function sessionNameText(name: SessionName, t: Translate): string {
+  return name.source === 'record' ? interpolate(t('Session {id}'), { id: name.title }) : name.title;
+}
+
+/**
+ * The short id chip on a session row. Eight characters tell sessions apart (the first block of a UUID, as
+ * git's short ids do); the full id stays in the chip's title, its accessible name and on the session page.
+ */
+export const SHORT_SESSION_ID_LENGTH = 8;
+
+export function shortSessionId(contentSessionId: string): string {
+  return contentSessionId.length > SHORT_SESSION_ID_LENGTH ? contentSessionId.slice(0, SHORT_SESSION_ID_LENGTH) : contentSessionId;
+}
+
+/** True when every word of the query is in the session's title, first prompt, project, tool or id, in any case (hasEveryWord). */
+export function matchesSessionSearch(entry: SessionCatalogEntry, query: string): boolean {
+  const text = [entry.summary_title, entry.custom_title, entry.first_prompt, entry.project, entry.platform_source, entry.content_session_id]
+    .filter(Boolean).join('\n');
+  return hasEveryWord(text, query);
 }
 
 /** Any feed row: observations and prompts carry content_session_id, summaries carry session_id. */
@@ -51,45 +131,27 @@ export function sessionRefOf(row: SessionScopedRow): SessionRef | null {
   return { platformSource: row.platform_source || 'claude', contentSessionId };
 }
 
-export type ViewRoute =
-  | { view: 'timeline' }
-  | { view: 'sessions' }
-  | { view: 'session'; session: SessionRef }
-  | { view: 'wire' };
-
-const SESSIONS_HASH = '#/sessions';
 const WIRE_HASH = '#/wire';
 
-/** The Wire page: the wire gateway's agents, consent, live calls and savings. */
+/**
+ * The viewer's pages: Memory's (utils/memory-route.ts, the one definition of their addresses) and the Wire page, the
+ * wire gateway's agents, consent, live calls and savings at `#/wire`. Only `#/wire` itself opens it; anything else
+ * reads as Memory's route.
+ */
+export type AppRoute = ViewRoute | { view: 'wire' };
+
+/** The Wire page's address. */
 export function wireHash(): string {
   return WIRE_HASH;
 }
 
-export function sessionsHash(): string {
-  return SESSIONS_HASH;
-}
-
-export function sessionHash(ref: SessionRef): string {
-  return `${SESSIONS_HASH}/${encodeURIComponent(ref.platformSource)}/${encodeURIComponent(ref.contentSessionId)}`;
-}
-
-/** `#/sessions` is the list, `#/sessions/<platform>/<id>` one session, `#/wire` the Wire page; anything else is the timeline. */
-export function parseViewRoute(hash: string): ViewRoute {
+export function parseAppRoute(hash: string): AppRoute {
   if (hash === WIRE_HASH) return { view: 'wire' };
-  if (hash === SESSIONS_HASH) return { view: 'sessions' };
-  if (!hash.startsWith(`${SESSIONS_HASH}/`)) return { view: 'timeline' };
-  const parts = hash.slice(SESSIONS_HASH.length + 1).split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return { view: 'sessions' };
-  try {
-    return {
-      view: 'session',
-      session: { platformSource: decodeURIComponent(parts[0]), contentSessionId: decodeURIComponent(parts[1]) },
-    };
-  } catch {
-    // A hand-edited hash with broken percent-encoding: fall back to the list.
-    return { view: 'sessions' };
-  }
+  return parseMemoryRoute(hash);
 }
+
+/** The name the Wire page's route tests import; it reads every address parseAppRoute does. */
+export const parseViewRoute = parseAppRoute;
 
 /** User-facing reason for a refused session delete, by the worker's status code. */
 export function describeSessionDeleteFailure(status: number): string {
@@ -105,18 +167,22 @@ export function describeSessionDeleteFailure(status: number): string {
   return `Not deleted: the worker answered HTTP ${status}.`;
 }
 
+/** The reader pressed Cancel or Escape while a session delete was on its way. Its outcome is unknown. */
+export const SESSION_DELETE_STOPPED = describeDeleteStopped('session');
+
 /**
- * Delete a session and everything captured in it through the worker's
- * sync-safe endpoint. Rejects with a user-facing message.
+ * Delete a session and everything captured in it through the worker's sync-safe endpoint, by the same request path
+ * as a card's delete (sendDelete), so it rejects with the same kinds of user-facing message. The wait is the card
+ * delete's (DELETE_REQUEST_TIMEOUT_MS): the worker removes a session's rows and records their tombstones in one SQLite
+ * transaction and only queues the cloud delete (DataRoutes.handleDeleteSession), so it answers at once.
  */
-export async function deleteSession(ref: SessionRef, fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function deleteSession(
+  ref: SessionRef,
+  fetchImpl: typeof fetch = fetch,
+  { signal, timeoutMs = DELETE_REQUEST_TIMEOUT_MS }: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<void> {
   const url = `${API_ENDPOINTS.SESSIONS}/${encodeURIComponent(ref.platformSource)}/${encodeURIComponent(ref.contentSessionId)}`;
-  const response = await fetchImpl(url, { method: 'DELETE' }).catch(() => {
-    throw new Error('Not deleted: the claude-mem worker could not be reached.');
-  });
-  if (!response.ok) {
-    throw new Error(describeSessionDeleteFailure(response.status));
-  }
+  await sendDelete(url, { fetchImpl, signal, timeoutMs, subject: 'session', describeRefusal: describeSessionDeleteFailure });
 }
 
 /** The session a `session_deleted` SSE event names, or null when the event is malformed. */
@@ -142,6 +208,8 @@ export interface CatalogJournal {
   added: SessionCatalogEntry[];
   /** Sessions whose item count changed live during the request. */
   touched: Set<string>;
+  /** The newest summary title each session got live during the request (a page read before it has the older one). */
+  retitled: Map<string, string>;
   /** Sessions with a live item deletion during the request. */
   decreased: Set<string>;
   /** Sessions deleted and then recreated while this page was in flight. */
@@ -151,7 +219,7 @@ export interface CatalogJournal {
 }
 
 export function emptyCatalogJournal(): CatalogJournal {
-  return { added: [], touched: new Set(), decreased: new Set(), recreated: new Set(), removed: new Set() };
+  return { added: [], touched: new Set(), retitled: new Map(), decreased: new Set(), recreated: new Set(), removed: new Set() };
 }
 
 /**
@@ -175,12 +243,16 @@ export function mergeCatalogPage(
     // Keep the recreated row provisional until the hook confirms it.
     if (live && journal.recreated.has(key)) return live;
     // A page may already include the live rows: use the larger count rather
-    // than adding a delta twice. Keep authoritative page metadata (titles).
+    // than adding a delta twice. Keep the page's other metadata (the custom
+    // title), but a summary that arrived live during the request is newer than
+    // a page whose query may have run before it was stored: its title wins.
     // Counts have no revision: keep a deletion provisional until the hook
     // confirms it with a request started after that deletion.
-    return live && (journal.decreased.has(key) || live.item_count > entry.item_count)
+    const counted = live && (journal.decreased.has(key) || live.item_count > entry.item_count)
       ? { ...entry, item_count: live.item_count }
       : entry;
+    const liveTitle = journal.retitled.get(key);
+    return liveTitle !== undefined && liveTitle !== counted.summary_title ? { ...counted, summary_title: liveTitle } : counted;
   };
   let combined: SessionCatalogEntry[];
   if (mode === 'replace') {

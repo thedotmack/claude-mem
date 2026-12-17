@@ -3,8 +3,23 @@ import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 import { ModeManager } from '../domain/ModeManager.js';
 import { logger } from '../../utils/logger.js';
 import { formatTime } from '../../shared/timeline-formatting.js';
+import { epochMs } from '../../shared/epoch-ms.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 const CHARS_PER_TOKEN_ESTIMATE = 4;
+
+export const singleLineTitle = (value: string): string => value.replace(/[\r\n\u2028\u2029]+/g, ' ');
+
+/**
+ * Branch-scoped memory: ` [branch name]` after a row's title when the memory
+ * was learned on a branch, '' otherwise. Kept on one line and safe inside a
+ * Markdown table cell.
+ */
+export const branchTag = (branch: unknown): string => {
+  if (typeof branch !== 'string' || !branch.trim()) return '';
+  const clean = retainTextHeadTail(singleLineTitle(branch.trim()).replace(/\|/g, '\\|'), 100, 0).head;
+  return ` [branch ${clean}]`;
+};
 
 export class FormattingService {
   formatSearchTips(): string {
@@ -30,33 +45,34 @@ Tips:
 
   formatObservationIndex(obs: ObservationSearchResult, _index: number): string {
     const id = `#${obs.id}`;
-    const time = formatTime(obs.created_at_epoch);
+    const time = formatTime(epochMs(obs.created_at_epoch));
     const icon = ModeManager.getInstance().getTypeIcon(obs.type);
-    const title = obs.title || 'Untitled';
+    const title = singleLineTitle(obs.title || 'Untitled');
     const readTokens = this.estimateReadTokens(obs);
     const workEmoji = ModeManager.getInstance().getWorkEmoji(obs.type);
     const workTokens = obs.discovery_tokens || 0;
     const workDisplay = workTokens > 0 ? `${workEmoji} ${workTokens}` : '-';
 
-    return `| ${id} | ${time} | ${icon} | ${title} | ~${readTokens} | ${workDisplay} |`;
+    return `| ${id} | ${time} | ${icon} | ${title}${branchTag(obs.branch)} | ~${readTokens} | ${workDisplay} |`;
   }
 
   formatSessionIndex(session: SessionSummarySearchResult, _index: number): string {
     const id = `#S${session.id}`;
-    const time = formatTime(session.created_at_epoch);
+    const time = formatTime(epochMs(session.created_at_epoch));
     const icon = '🎯';
-    const title = session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`;
+    const title = singleLineTitle(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
-    return `| ${id} | ${time} | ${icon} | ${title} | - | - |`;
+    return `| ${id} | ${time} | ${icon} | ${title}${branchTag(session.branch)} | - | - |`;
   }
 
   formatUserPromptIndex(prompt: UserPromptSearchResult, _index: number): string {
     const id = `#P${prompt.id}`;
-    const time = formatTime(prompt.created_at_epoch);
+    const time = formatTime(epochMs(prompt.created_at_epoch));
     const icon = '💬';
-    const title = prompt.prompt_text.length > 60
-      ? prompt.prompt_text.substring(0, 57) + '...'
-      : prompt.prompt_text;
+    const text = singleLineTitle(prompt.prompt_text);
+    const title = text.length > 60
+      ? retainTextHeadTail(text, 57, 0).head + '...'
+      : text;
 
     return `| ${id} | ${time} | ${icon} | ${title} | - | - |`;
   }
@@ -73,40 +89,41 @@ Tips:
 
   formatObservationSearchRow(obs: ObservationSearchResult, lastTime: string): { row: string; time: string } {
     const id = `#${obs.id}`;
-    const time = formatTime(obs.created_at_epoch);
+    const time = formatTime(epochMs(obs.created_at_epoch));
     const icon = ModeManager.getInstance().getTypeIcon(obs.type);
-    const title = obs.title || 'Untitled';
+    const title = singleLineTitle(obs.title || 'Untitled');
     const readTokens = this.estimateReadTokens(obs);
 
     const timeDisplay = time === lastTime ? '″' : time;
 
     return {
-      row: `| ${id} | ${timeDisplay} | ${icon} | ${title} | ~${readTokens} |`,
+      row: `| ${id} | ${timeDisplay} | ${icon} | ${title}${branchTag(obs.branch)} | ~${readTokens} |`,
       time
     };
   }
 
   formatSessionSearchRow(session: SessionSummarySearchResult, lastTime: string): { row: string; time: string } {
     const id = `#S${session.id}`;
-    const time = formatTime(session.created_at_epoch);
+    const time = formatTime(epochMs(session.created_at_epoch));
     const icon = '🎯';
-    const title = session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`;
+    const title = singleLineTitle(session.request || `Session ${session.memory_session_id?.substring(0, 8) || 'unknown'}`);
 
     const timeDisplay = time === lastTime ? '″' : time;
 
     return {
-      row: `| ${id} | ${timeDisplay} | ${icon} | ${title} | - |`,
+      row: `| ${id} | ${timeDisplay} | ${icon} | ${title}${branchTag(session.branch)} | - |`,
       time
     };
   }
 
   formatUserPromptSearchRow(prompt: UserPromptSearchResult, lastTime: string): { row: string; time: string } {
     const id = `#P${prompt.id}`;
-    const time = formatTime(prompt.created_at_epoch);
+    const time = formatTime(epochMs(prompt.created_at_epoch));
     const icon = '💬';
-    const title = prompt.prompt_text.length > 60
-      ? prompt.prompt_text.substring(0, 57) + '...'
-      : prompt.prompt_text;
+    const text = singleLineTitle(prompt.prompt_text);
+    const title = text.length > 60
+      ? retainTextHeadTail(text, 57, 0).head + '...'
+      : text;
 
     const timeDisplay = time === lastTime ? '″' : time;
 

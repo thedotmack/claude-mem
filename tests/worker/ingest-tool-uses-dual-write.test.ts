@@ -1,8 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, win32 } from 'node:path';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { setIngestContext, ingestObservation } from '../../src/services/worker/http/shared.js';
 import { logger } from '../../src/utils/logger.js';
+import { startCaptureWorker } from '../helpers/deleted-session-capture-fixture.js';
 
 /**
  * Phase 2 contract: one ingest choke point writes BOTH the durable `tool_uses`
@@ -101,18 +106,8 @@ describe('ingestObservation dual-write to tool_uses', () => {
     expect(row.or_session_id).toBe('job:content-session-1');
   });
 
-  it('does not back up or re-observe claude-mem\'s own disclosure tools (no recursion)', async () => {
-    await ingestObservation(payload({
-      toolName: 'mcp__claude-mem__get_tool_uses',
-      toolUseId: 'toolu_recursive',
-    }));
-
-    expect(queued).toHaveLength(0);
-    expect(store!.queryToolUses({})).toHaveLength(0);
-  });
-
   it('does not back up or re-observe new progressive tools under normalized MCP names', async () => {
-    for (const toolName of ['mem_search', 'mcp__mcp_search__mem_search', 'mcp__mcp-search__mem_search', 'mcp__claude_mem_remote__get_summaries']) {
+    for (const toolName of ['mcp__claude-mem__get_tool_uses', 'mem_search', 'mcp__mcp_search__mem_search', 'mcp__mcp-search__mem_search', 'mcp__claude_mem_remote__get_summaries']) {
       const result = await ingestObservation(payload({ toolName }));
       expect(result).toEqual({ ok: true, status: 'skipped', reason: 'memory_retrieval' });
     }
@@ -193,5 +188,60 @@ describe('ingestObservation dual-write to tool_uses', () => {
     expect(result).toEqual({ ok: true, status: 'skipped', reason: 'session_deleted' });
     expect(store!.queryToolUses({ contentSessionId: 'content-session-1' })).toHaveLength(0);
     expect(queued).toHaveLength(0);
+  });
+});
+
+describe('file path filtering through the observation endpoint', () => {
+  let worker: Awaited<ReturnType<typeof startCaptureWorker>>;
+  let cwd: string;
+  const contentSessionId = 'read-source-in-a-checkout';
+
+  beforeEach(async () => {
+    cwd = mkdtempSync(join(tmpdir(), 'capture-path-'));
+    execFileSync('git', ['init', '--quiet', cwd]);
+    worker = await startCaptureWorker();
+    await worker.post('init', { contentSessionId, project: 'capture-path', cwd, prompt: 'Read the session implementation' });
+  });
+
+  afterEach(async () => {
+    await worker.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  function read(filePath: string, toolUseId: string) {
+    return worker.post('observations', {
+      contentSessionId, cwd, platformSource: 'claude',
+      tool_name: 'Read', tool_use_id: toolUseId, tool_input: { file_path: filePath },
+      tool_response: 'export const sessionVersion = 1;', enqueuedAtEpochMs: Date.now(),
+    });
+  }
+
+  it('captures a source file whose name contains session-memory', async () => {
+    const filePath = join(cwd, 'session-memory.ts');
+    const siblingDir = join(cwd, 'session-memory-tests');
+    mkdirSync(siblingDir);
+    const testPath = join(siblingDir, 'index.ts');
+    const source = 'export const sessionVersion = 1;';
+    writeFileSync(filePath, source);
+    writeFileSync(testPath, source);
+
+    expect(await read(filePath, 'toolu_session_source')).toEqual({ status: 'queued' });
+    expect(await read(testPath, 'toolu_session_tests')).toEqual({ status: 'queued' });
+    expect(worker.queuedToolUseIds).toEqual(['toolu_session_source', 'toolu_session_tests']);
+    expect(worker.generatorStarts).toContain('observation');
+    const rows = worker.store.queryToolUses({ contentSessionId, orderBy: 'date_asc' });
+    expect(rows.map(row => ({ id: row.tool_use_id, prompt: row.prompt_number, input: JSON.parse(row.tool_input!) }))).toEqual([
+      { id: 'toolu_session_source', prompt: 1, input: { file_path: filePath } },
+      { id: 'toolu_session_tests', prompt: 1, input: { file_path: testPath } },
+    ]);
+  });
+
+  it('still captures ordinary reads and skips real session-memory directory reads', async () => {
+    expect(await read(join(cwd, 'index.ts'), 'toolu_index')).toEqual({ status: 'queued' });
+    for (const metadataPath of ['session-memory/summary.md', win32.join('C:\\Users\\dev', 'session-memory', 'summary.md')]) {
+      expect(await read(metadataPath, 'toolu_metadata')).toEqual({ status: 'skipped', reason: 'session_memory_meta' });
+    }
+    expect(worker.queuedToolUseIds).toEqual(['toolu_index']);
+    expect(worker.toolUseIds(contentSessionId)).toEqual(['toolu_index']);
   });
 });

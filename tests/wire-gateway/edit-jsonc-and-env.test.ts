@@ -83,6 +83,17 @@ describe('JSONC editor: byte-exact set → delete round trips', () => {
     expect(patchJsonc('{\n  // keep me\n  "a": 1, // trailing\n  "b": 2\n}\n', { delete: ['b'] })).toBe('{\n  // keep me\n  "a": 1 // trailing\n}\n');
   });
 
+  // A last member's trailing comma is blanked for the scanner; the delete must
+  // still take it, or an only member leaves `{,}` (the bug main fixed for Zed in #6111).
+  it('deletes a last member together with its own trailing comma', () => {
+    const member = '"claude-mem": {\n      "args": ["/x/mcp-server.cjs"]\n    }';
+    expect(patchJsonc(`{\n  "s": {\n    ${member},\n  },\n}\n`, { delete: ['s.claude-mem'] })).toBe('{\n  "s": {},\n}\n');
+    expect(patchJsonc(`\uFEFF{\n  "s": {\n    "other": {},\n    ${member},\n  },\n}\n`, { delete: ['s.claude-mem'] }))
+      .toBe('\uFEFF{\n  "s": {\n    "other": {},\n  },\n}\n');
+    expect(patchJsonc(`{\n  "s": {\n    "other": {},\n    ${member}, // ours\n  },\n}\n`, { delete: ['s.claude-mem'] }))
+      .toBe('{\n  "s": {\n    "other": {}, // ours\n  },\n}\n');
+  });
+
   it('round-trips a key inserted before a comment on the opening brace line', () => {
     expectSetThenDeleteGivesBackOriginal('{ // top\n  "a": 1\n}\n', 'k', true);
   });

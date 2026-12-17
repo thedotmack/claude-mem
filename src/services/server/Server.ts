@@ -3,16 +3,17 @@ import express, { Request, Response, Application } from 'express';
 import http from 'http';
 import * as fs from 'fs';
 import path from 'path';
+import type { MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { ALLOWED_OPERATIONS, ALLOWED_TOPICS } from './allowed-constants.js';
 import { logger } from '../../utils/logger.js';
 import {
   createCorsMiddleware,
   createForeignPageDeleteGuard,
   createMiddleware,
-  createRemoteReadOnlyGuard,
+  createLocalApiTokenGuard,
   createWorkerHostGuard,
   requireLocalhost,
-  type RemoteReadOnlyOptions,
+  type LocalApiTokenOptions,
   type WorkerOriginPolicy,
 } from '../worker/http/middleware.js';
 import { errorHandler, notFoundHandler } from './ErrorHandler.js';
@@ -21,12 +22,13 @@ import { isPidAlive } from '../../supervisor/process-registry.js';
 import { ENV_PREFIXES, ENV_EXACT_MATCHES } from '../../supervisor/env-sanitizer.js';
 import { flushResponseThen } from './flushResponseThen.js';
 import { getUptimeSeconds } from '../../shared/uptime.js';
-import { snapshotDependencyHealth, type DependencyHealthSnapshot } from '../../shared/dependency-health.js';
+import { dependencyStatusLabels, snapshotDependencyHealth, type DependencyHealthSnapshot, type DependencyStatus } from '../../shared/dependency-health.js';
 import { globalRateLimitStore } from '../worker/RateLimitStore.js';
-import type { ObservationQueueHealth } from '../../server/queue/queue-health-types.js';
-import type { ChromaCrashState } from '../sync/ChromaMcpManager.js';
+import type { ObservationQueueHealth, ObservationQueueHealthLaneSnapshot } from '../../server/queue/queue-health-types.js';
 import { clearWindowsListenSocketInherit } from '../../shared/windows-listen-socket.js';
 import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from './init-phase.js';
+import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
+import { MEMORY_SEARCH_CAPABILITY } from '../../ui/memory-search-contract.js';
 
 /**
  * Keep-alive comment cadence on GET /api/ready. Clients treat 5 s of silence
@@ -35,7 +37,7 @@ import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from 
  */
 const READY_STREAM_PING_INTERVAL_MS = 2000;
 
-const INSTRUCTIONS_BASE_DIR: string = path.resolve(__dirname, '../skills/mem-search');
+const INSTRUCTIONS_BASE_DIR: string = path.resolve(__dirname, '../skills', RUNTIME_SKILLS.memSearch);
 const INSTRUCTIONS_OPERATIONS_DIR: string = path.join(INSTRUCTIONS_BASE_DIR, 'operations');
 const INSTRUCTIONS_SKILL_PATH: string = path.join(INSTRUCTIONS_BASE_DIR, 'SKILL.md');
 
@@ -131,9 +133,10 @@ export interface ServerOptions {
   onRestart: () => Promise<void>;
   workerPath: string;
   runtime?: string;
+  memorySearch?: true;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
-  getChromaCrashState?: () => ChromaCrashState | undefined;
+  getMeaningSearchStatus?: () => Promise<MeaningSearchStatus> | undefined;
   preBodyParserRoutes?: RouteHandler[];
   getQueueHealth?: () => ObservationQueueHealth | null | Promise<ObservationQueueHealth | null>;
   // #2572 — when true, install a minimal set of hardening response headers
@@ -141,14 +144,13 @@ export interface ServerOptions {
   // the in-plugin worker runtime is unchanged; the server runtime sets it.
   securityHeaders?: boolean;
   /**
-   * Observation TV remote broadcast. When present, a guard runs BEFORE every
-   * other middleware and route: loopback requests are untouched, and non-loopback
-   * requests may reach only /tv, /tv.html, /stream and GET /api/observations, and
-   * only with the shared secret. Absent (the default, and the server runtime's
-   * choice — it has its own API-key auth) ⇒ nothing is mounted and behavior is
-   * unchanged.
+   * Local API token mode (#5141). When present, a guard runs before everything else
+   * and refuses every request without the token, loopback too, except the exact
+   * routes in shared/local-api-token.ts. A browser page opened with `?token=` keeps
+   * working: see createLocalApiTokenGuard. Absent (the default, and the server
+   * runtime's choice) ⇒ nothing is mounted and behavior is unchanged.
    */
-  remoteReadOnly?: RemoteReadOnlyOptions;
+  localApiToken?: LocalApiTokenOptions;
   /**
    * Worker only: trusted browser origins and Host names (plan-23 step 4). When
    * present, a DNS-rebinding Host check runs before CORS, and CORS also admits
@@ -177,6 +179,66 @@ export function applySecurityHeaders(res: Response): void {
   res.removeHeader('X-Powered-By');
 }
 
+/**
+ * `/api/health` is unauthenticated on purpose: clients probe it before they
+ * know the worker is up, the installer and the port logic identify the worker
+ * by it, and it is the one route the local API token exempts
+ * (shared/local-api-token.ts). So it publishes the state a probe reads, not
+ * the deployment's internals. #6195 drew the same line for `/v1/info`; here
+ * the internals are the provider auth method (whether authentication is
+ * configured at all), the queue backend's address and key namespace, error
+ * text, and the absolute paths of the worker and each dependency's resolved
+ * executable.
+ * Those stay on the loopback-only `/api/admin/doctor`.
+ */
+/**
+ * The queue answer a probe reads: the engine, Redis's up/down status (the
+ * probe answers 503 when Redis is down, so a prober needs to see that Redis is
+ * the cause) and the per-lane counts. Never the backend's host, port, mode or
+ * key prefix, and never error text, which can quote the address: a Redis
+ * error and a lane's `unavailableReason` both stay on the doctor route.
+ */
+function probeQueueHealth(
+  queue: ObservationQueueHealth | null,
+): {
+  engine: 'bullmq';
+  redis: { status: ObservationQueueHealth['redis']['status'] };
+  lanes?: Array<Omit<ObservationQueueHealthLaneSnapshot, 'unavailableReason'>>;
+} | null {
+  if (!queue) return null;
+  return {
+    engine: queue.engine,
+    redis: { status: queue.redis.status },
+    ...(queue.lanes
+      ? { lanes: queue.lanes.map(({ unavailableReason: _unavailableReason, ...lane }) => lane) }
+      : {}),
+  };
+}
+
+/**
+ * The dependency rows a probe reads. `message` is the fixed public label for
+ * the status (the words `claude-mem status` prints), not the recorded error:
+ * that text can quote a path, such as a CLAUDE_CODE_PATH that points at a
+ * missing file. The recorded message, the resolved executable and its
+ * fingerprint stay on `/api/admin/doctor`, where `claude-mem doctor` reads them.
+ * `remediation` is one of the fixed remedies in dependency-health.ts.
+ */
+function probeDependencies(
+  snapshot: DependencyHealthSnapshot,
+): { degraded: boolean; statuses: Array<Omit<DependencyStatus, 'executablePath' | 'executableFingerprint'>> } {
+  return {
+    degraded: snapshot.degraded,
+    statuses: snapshot.statuses.map(status => ({
+      dependency: status.dependency,
+      kind: status.kind,
+      message: dependencyStatusLabels(status.dependency, status.kind)?.statusCommandHint
+        ?? `${status.dependency}: ${status.kind}`,
+      ...(status.remediation !== undefined ? { remediation: status.remediation } : {}),
+      recordedAtMs: status.recordedAtMs,
+    })),
+  };
+}
+
 export class Server {
   readonly app: Application;
   private server: http.Server | null = null;
@@ -203,6 +265,10 @@ export class Server {
    * worker that still answers from one whose every request hangs.
    */
   private lastResponseFinishedAt: number | null = null;
+  // Set once finalizeRoutes() has mounted the terminal 404 and error handlers.
+  // A route registered after them could never be reached, so registering one
+  // then is an error, not a silent 404.
+  private routesFinalizedFlag = false;
   private readonly options: ServerOptions;
   private readonly startTime: number = Date.now();
 
@@ -214,7 +280,7 @@ export class Server {
     // the express.static mount (setupMiddleware), /api/admin/* (setupCoreRoutes)
     // and every route registered later all mount after this point. Anything
     // mounted afterwards leaves earlier routes uncovered.
-    this.setupRemoteReadOnlyGuard();
+    this.setupLocalApiTokenGuard();
     this.setupSecurityHeaders();
     this.setupCors();
     this.setupPreBodyParserRoutes();
@@ -299,14 +365,11 @@ export class Server {
   async close(): Promise<void> {
     if (!this.server) return;
 
-    this.server.closeAllConnections();
-
-    if (process.platform === 'win32') {
-      await new Promise(r => setTimeout(r, 500));
-    }
-
     await new Promise<void>((resolve, reject) => {
+      // Stop accepting connections before the sweep, so a reconnecting stream
+      // cannot arrive afterward and keep close() waiting indefinitely.
       this.server!.close(err => err ? reject(err) : resolve());
+      this.server!.closeAllConnections();
     });
 
     if (process.platform === 'win32') {
@@ -318,10 +381,22 @@ export class Server {
   }
 
   registerRoutes(handler: RouteHandler): void {
+    if (this.routesFinalizedFlag) {
+      throw new Error(`Cannot register ${handler.constructor?.name ?? 'routes'} after finalizeRoutes(): the terminal 404 handler would answer every request first`);
+    }
     handler.setupRoutes(this.app);
   }
 
+  get routesFinalized(): boolean {
+    return this.routesFinalizedFlag;
+  }
+
+  /** Mount the terminal 404 and error handlers. Call once, after the last route. */
   finalizeRoutes(): void {
+    if (this.routesFinalizedFlag) {
+      throw new Error('finalizeRoutes() was already called');
+    }
+    this.routesFinalizedFlag = true;
     this.app.use(notFoundHandler);
 
     this.app.use(errorHandler);
@@ -329,10 +404,10 @@ export class Server {
 
   private setupMiddleware(): void {
     // Idle-exit request tracking, ahead of the body parsers and every route
-    // registered from here on. The remote read-only guard, security headers,
+    // registered from here on. The local API token guard, security headers,
     // host/CORS guards and the /api/auth routes mount before it (position
-    // zero belongs to the read-only guard), so a request that only they
-    // answer is not counted; none of those stays open.
+    // zero belongs to the token guard), so a request that only they answer
+    // is not counted; none of those stays open.
     this.app.use((_req: Request, res: Response, next: () => void) => {
       this.trackRequestActivity(res);
       next();
@@ -341,11 +416,11 @@ export class Server {
     middlewares.forEach(mw => this.app.use(mw));
   }
 
-  private setupRemoteReadOnlyGuard(): void {
-    if (!this.options.remoteReadOnly) {
+  private setupLocalApiTokenGuard(): void {
+    if (!this.options.localApiToken) {
       return;
     }
-    this.app.use(createRemoteReadOnlyGuard(this.options.remoteReadOnly));
+    this.app.use(createLocalApiTokenGuard(this.options.localApiToken));
   }
 
   private setupSecurityHeaders(): void {
@@ -378,6 +453,13 @@ export class Server {
    * response after `ready` or `failed`. A client that reads silence or a close
    * without a terminal phase must treat the worker as wedged, never as ready.
    */
+  private currentInitPhase(): InitPhaseState {
+    const source = this.options.initPhaseSource;
+    return source
+      ? source.getInitPhase()
+      : { phase: this.options.getInitializationComplete() ? 'ready' : 'starting' };
+  }
+
   private handleReadyStream(req: Request, res: Response): void {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -385,9 +467,7 @@ export class Server {
     res.flushHeaders();
 
     const source = this.options.initPhaseSource;
-    const readPhase = (): InitPhaseState => source
-      ? source.getInitPhase()
-      : { phase: this.options.getInitializationComplete() ? 'ready' : 'starting' };
+    const readPhase = (): InitPhaseState => this.currentInitPhase();
 
     let finished = false;
     let lastSentPhase: string | null = null;
@@ -395,12 +475,28 @@ export class Server {
     let pingTimer: ReturnType<typeof setInterval> | null = null;
 
     const socket = req.socket;
-    const cleanup = () => {
+    const stopUpdates = () => {
       finished = true;
       if (pingTimer !== null) { clearInterval(pingTimer); pingTimer = null; }
       if (unsubscribe !== null) { unsubscribe(); unsubscribe = null; }
+    };
+    const cleanup = () => {
+      stopUpdates();
       res.off('close', cleanup);
+      res.off('error', onError);
       socket.off('close', cleanup);
+    };
+    const onError = () => {
+      stopUpdates();
+      // Retain the error listener until close: already queued failed writes
+      // must not become unhandled errors while the transport is closing.
+      if (!res.destroyed) res.destroy();
+    };
+    const write = (frame: string): boolean => {
+      if (finished) return false;
+      if (res.destroyed || res.writableEnded) { stopUpdates(); return false; }
+      try { res.write(frame); return true; }
+      catch { onError(); return false; }
     };
 
     const send = (state: InitPhaseState) => {
@@ -412,10 +508,12 @@ export class Server {
         version: BUILT_IN_VERSION,
         pid: process.pid,
       };
-      res.write(`event: phase\ndata: ${JSON.stringify(payload)}\n\n`);
+      // A subscriber's failed transport cannot throw through the phase
+      // tracker and turn an otherwise healthy worker boot into a failure.
+      if (!write(`event: phase\ndata: ${JSON.stringify(payload)}\n\n`)) return;
       if (TERMINAL_INIT_PHASES.includes(state.phase)) {
-        cleanup();
-        res.end();
+        stopUpdates();
+        try { res.end(); } catch { onError(); }
       }
     };
 
@@ -423,6 +521,7 @@ export class Server {
     // (only the socket closes), so listen to both. req 'close' is avoided: on
     // Node it can fire as soon as a GET body is consumed.
     res.on('close', cleanup);
+    res.on('error', onError);
     socket.on('close', cleanup);
     if (source) unsubscribe = source.subscribeInitPhase(send);
     send(readPhase());
@@ -430,7 +529,7 @@ export class Server {
 
     pingTimer = setInterval(() => {
       if (finished) return;
-      res.write(': ping\n\n');
+      if (!write(': ping\n\n')) return;
       // Without a transition source, the ping tick is the only time the
       // derived phase can be re-read.
       if (!source) send(readPhase());
@@ -446,22 +545,26 @@ export class Server {
       const dependencyHealth = this.options.getDependencyHealth
         ? this.options.getDependencyHealth()
         : snapshotDependencyHealth();
+      const probeQueue = probeQueueHealth(queueHealth);
       res.status(queueDegraded ? 503 : 200).json({
         status: queueDegraded ? 'degraded' : 'ok',
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
+        ...(this.options.memorySearch ? { capabilities: MEMORY_SEARCH_CAPABILITY } : {}),
         version: BUILT_IN_VERSION,
-        workerPath: this.options.workerPath,
         uptime: getUptimeSeconds(this.startTime),
         managed: process.env.CLAUDE_MEM_MANAGED === 'true',
         hasIpc: typeof process.send === 'function',
         platform: process.platform,
         pid: process.pid,
         initialized: this.options.getInitializationComplete(),
+        initPhase: this.currentInitPhase(),
         mcpReady: this.options.getMcpReady(),
-        ai: this.options.getAiStatus(),
-        dependencies: dependencyHealth,
+        // The provider's name is probe state; the auth method says whether
+        // authentication is configured at all, so it stays off this route.
+        ai: { provider: this.options.getAiStatus().provider },
+        dependencies: probeDependencies(dependencyHealth),
         rateLimits: globalRateLimitStore.getMostRecentByWindow(),
-        ...(queueHealth ? { queue: queueHealth } : {}),
+        ...(probeQueue ? { queue: probeQueue } : {}),
       });
     });
 
@@ -550,7 +653,7 @@ export class Server {
       }
     });
 
-    this.app.get('/api/admin/doctor', requireLocalhost, (_req: Request, res: Response) => {
+    this.app.get('/api/admin/doctor', requireLocalhost, async (_req: Request, res: Response) => {
       const supervisor = getSupervisor();
       const registry = supervisor.getRegistry();
       const allRecords = registry.getAll();
@@ -573,7 +676,10 @@ export class Server {
       const hours = Math.floor(uptimeSeconds / 3600);
       const minutes = Math.floor((uptimeSeconds % 3600) / 60);
       const formattedUptime = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-      const chromaCrashState = this.options.getChromaCrashState?.();
+      const meaningSearch = await this.options.getMeaningSearchStatus?.();
+      const queueHealth = this.options.getQueueHealth
+        ? await this.options.getQueueHealth()
+        : null;
 
       res.json({
         supervisor: {
@@ -588,9 +694,12 @@ export class Server {
           dependencies: this.options.getDependencyHealth
             ? this.options.getDependencyHealth()
             : snapshotDependencyHealth(),
-          ...(chromaCrashState
-            ? { chroma: chromaCrashState }
-            : {}),
+          // The detail /api/health deliberately leaves off its unauthenticated
+          // answer. This route is loopback-only, so `worker status` can read it
+          // here without publishing it to every peer on the network.
+          ...(this.options.workerPath ? { workerPath: this.options.workerPath } : {}),
+          ...(queueHealth ? { queue: queueHealth } : {}),
+          ...(meaningSearch ? { meaningSearch } : {}),
         },
       });
     });

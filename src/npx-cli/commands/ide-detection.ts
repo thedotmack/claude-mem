@@ -5,10 +5,12 @@ import { dirname, join } from 'path';
 import { IS_WINDOWS } from '../utils/paths.js';
 import { t3CodeSettingsPath } from '../../services/integrations/T3CodeInstaller.js';
 import { kimiCodeHome } from '../../shared/kimi-paths.js';
+import { mcodeDataDir } from '../../services/integrations/MCodeHooksInstaller.js';
 import { getOpenCodeConfigDirectory } from '../../services/integrations/OpenCodeInstaller.js';
 import { hermesHome } from '../../services/integrations/HermesInstaller.js';
 import { devinConfigPath } from '../../services/integrations/DevinHooksInstaller.js';
-import { getGooseConfigPath } from '../../services/integrations/McpIntegrations.js';
+import { hasAgentsAndTranscripts, wellKnownGrokBotAgentDataDirs } from '../../services/integrations/GrokBotInstaller.js';
+import { getAmpSettingsPath, getGooseConfigPath, getZedSettingsPath } from '../../services/integrations/McpIntegrations.js';
 import { lookupWindowsCommandCandidates } from '../../shared/spawn.js';
 
 export interface IDEInfo {
@@ -55,6 +57,7 @@ function hasVscodeExtension(extensionNameFragment: string): boolean {
 
 export function detectInstalledIDEs(): IDEInfo[] {
   const home = homedir();
+  const grokBotAgentData = process.env.GROK_BOT_AGENT_DATA?.trim();
 
   return [
     {
@@ -106,6 +109,38 @@ export function detectInstalledIDEs(): IDEInfo[] {
       hint: 'hooks integration',
     },
     {
+      id: 'zcode',
+      label: 'ZCode',
+      detected: existsSync(join(home, '.zcode')),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'kiro',
+      label: 'Kiro',
+      detected: existsSync(join(home, '.kiro')),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'mcode',
+      label: 'MiniMax Code',
+      detected: existsSync(mcodeDataDir()) || isCommandInPath('mcode'),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'muse-code',
+      label: 'Muse Code',
+      detected: existsSync(join(home, '.config', 'muse')),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'atomcode',
+      label: 'AtomCode',
+      detected:
+        existsSync(process.env.ATOMCODE_HOME?.trim() || join(home, '.atomcode')) ||
+        isCommandInPath('atomcode'),
+      hint: 'hooks + MCP integration',
+    },
+    {
       id: 'cursor',
       label: 'Cursor',
       detected: existsSync(join(home, '.cursor')),
@@ -114,7 +149,10 @@ export function detectInstalledIDEs(): IDEInfo[] {
     {
       id: 'grok-bot',
       label: 'Grok Bot',
-      detected: existsSync(join(home, '.cursor')),
+      // Where discoverGrokBotAgentDataRoot() finds agent data, not the current folder or Cursor's ~/.cursor.
+      detected: grokBotAgentData
+        ? existsSync(grokBotAgentData)
+        : wellKnownGrokBotAgentDataDirs().some(hasAgentsAndTranscripts),
       hint: 'transcript watch + MCP integration',
     },
     {
@@ -124,10 +162,24 @@ export function detectInstalledIDEs(): IDEInfo[] {
       hint: 'MCP-based integration',
     },
     {
+      id: 'copilot-vscode',
+      label: 'Copilot in VS Code',
+      // Both entries share ~/.copilot, so only offer VS Code as detected when the CLI is not.
+      detected: !isCommandInPath('copilot') && existsSync(process.env.COPILOT_HOME || join(home, '.copilot')),
+      hint: 'MCP-based integration',
+    },
+    {
       id: 'antigravity',
       label: 'Antigravity',
-      detected: existsSync(join(home, '.gemini', 'antigravity')) || isCommandInPath('agy'),
+      detected: ['antigravity', 'antigravity-cli', 'antigravity-ide'].some(dir => existsSync(join(home, '.gemini', dir)))
+        || isCommandInPath('agy'),
       hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'junie',
+      label: 'JetBrains Junie',
+      detected: isCommandInPath('junie') || existsSync(join(home, '.junie', 'mcp', 'mcp.json')),
+      hint: 'MCP-based integration',
     },
     {
       id: 'omp',
@@ -163,13 +215,27 @@ export function detectInstalledIDEs(): IDEInfo[] {
     {
       id: 'roo-code',
       label: 'Roo Code',
-      detected: hasVscodeExtension('roo-code'),
+      detected: hasVscodeExtension('rooveterinaryinc.roo-cline'),
       hint: 'MCP-based integration',
     },
     {
       id: 'warp',
       label: 'Warp',
       detected: existsSync(join(home, '.warp')) || isCommandInPath('warp'),
+      hint: 'MCP-based integration',
+    },
+    {
+      id: 'zed',
+      label: 'Zed',
+      detected:
+        existsSync(dirname(getZedSettingsPath())) || isCommandInPath('zed'),
+      hint: 'MCP-based integration',
+    },
+    {
+      id: 'amp',
+      label: 'Amp',
+      detected:
+        existsSync(dirname(getAmpSettingsPath())) || isCommandInPath('amp'),
       hint: 'MCP-based integration',
     },
   ];

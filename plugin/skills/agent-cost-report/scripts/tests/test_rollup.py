@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 
 import _paths
 import _db
@@ -47,6 +48,8 @@ class Fixture(unittest.TestCase):
     S2: remote replica (no transcript), completed. S3: trivial. S4: abandoned local with a recovery prompt."""
 
     def setUp(self):
+        self._prev_owner = os.environ.get("ACR_OWNER_NAME")
+        os.environ["ACR_OWNER_NAME"] = "Alex"       # in-process reviews below use the configured owner
         self.tmp = tempfile.mkdtemp(prefix="acr-rollup-"); self.dbp = os.path.join(self.tmp, "claude-mem.db")
         db = _db.make_db(self.dbp)
         _db.add_session(db, "cs1", "m1", "claude-mem", ms(0, 9), completed_ms=ms(0, 10), user_prompt="implement the rollup")
@@ -68,14 +71,16 @@ class Fixture(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+        if self._prev_owner is None: os.environ.pop("ACR_OWNER_NAME", None)
+        else: os.environ["ACR_OWNER_NAME"] = self._prev_owner
 
-    def build(self, rows=None, scope=None, prices=None, behavior=False):   # Phase 2 tests exercise the draft waste split; Phase 2B has its own tests
+    def build(self, rows=None, scope=None, prices=None, behavior=False, device_exports=()):   # Phase 2 tests exercise the draft waste split; Phase 2B has its own tests
         import sqlite3
         db = sqlite3.connect(self.dbp); db.row_factory = sqlite3.Row
         try:
             usage = dict(window=W.block(), rows=copy.deepcopy(rows if rows is not None else self.rows))
             return rollup.build(usage, prices or PRICES, db, scope or evidence.Scope("period", S=W.start_epoch_ms, E=W.end_epoch_ms), W.block(),
-                                now=NOW, use_gh=False, remote=lambda cwd: None, behavior=behavior)
+                                now=NOW, use_gh=False, remote=lambda cwd: None, behavior=behavior, device_exports=list(device_exports))
         finally:
             db.close()
 
@@ -87,6 +92,32 @@ class Rollup(Fixture):
         self.assertEqual(e1["observer_tokens_raw"], 3 * 5000 + 7000)
         self.assertEqual(e1["observer_tokens"], 5000 + 7000)
         self.assertAlmostEqual(r["spend"]["observer_note_taker_est_usd"], round((12000 + 20000 + 1000) * 0.1 / 1e6, 2))
+
+    def test_observer_dedup_counts_a_turn_stored_as_first_row_total_once(self):
+        # #6566: storeObservations now puts the turn's tokens on its first inserted row and 0 on the others,
+        # all at the turn's one timestamp, and the turn's summary keeps the whole turn.
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "cs5", "m5", "claude-mem", ms(2, 9), completed_ms=ms(2, 10))
+            for tokens in (4096, 0, 0): _db.add_obs(db, "m5", "claude-mem", "discovery", "split turn", tokens, ms(2, 9.5))
+            _db.add_summary(db, "m5", "claude-mem", "split turn", "done", ms(2, 9.5), tokens=4096)
+            db.commit()
+        _, ev, _ = self.build()
+        e5 = next(x for x in ev if x["memory_session_id"] == "m5")
+        self.assertEqual(e5["observer_tokens_raw"], 4096)
+        self.assertEqual(e5["observer_tokens"], 4096)
+
+    def test_unpriced_observer_tokens_include_missing_model(self):
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_obs(db, "m1", "claude-mem", "discovery", "missing model", 100, ms(0, 9.3), model=None)
+            _db.add_obs(db, "m1", "claude-mem", "discovery", "unknown model", 250, ms(0, 9.4), model="test/unknown")
+            db.commit()
+
+        report, _, _ = self.build()
+        expected = {"<none>": 100, "test/unknown": 250}
+        self.assertEqual(report["observer"]["unpriced_tokens"], expected)
+        self.assertEqual({u["model"]: u["tokens"] for u in report["unpriced_models"] if u["role"] == "observer"}, expected)
 
     def test_observer_never_changes_agent_estimate_or_by_day(self):
         base, _, _ = self.build()
@@ -161,6 +192,38 @@ class Rollup(Fixture):
         self.assertEqual(r["unmatched_transcripts"]["count"], 1); self.assertEqual(r["unmatched_transcripts"]["sessions"][0]["session"], "orphan")
         self.assertAlmostEqual(r["unmatched_transcripts"]["usd"], round(fable_usd(100, 10), 2))
         self.assertEqual(r["totals"]["tokens"]["input"], 1000 + 1000 + CS4["inp"] + 100)
+
+    def _add_session_started_before_window(self, with_evidence=True):
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "cs5", "m5", "long", ms(-3, 9), status="active", user_prompt="keep the long refactor going")
+            _db.add_obs(db, "m5", "long", "discovery", "read before the window", 900, ms(-3, 9.5))
+            if with_evidence:
+                _db.add_obs(db, "m5", "long", "change", "refactor step landed", 400, ms(1, 15.2))
+                _db.add_prompt(db, "cs5", 7, "next refactor step", ms(1, 15))
+            db.commit()
+
+    def test_session_started_before_window_keeps_its_line_item(self):
+        self._add_session_started_before_window()
+        r, _, _ = self.build(rows=self.rows + [row("cs5", ms(1, 15.1), file="/t/l.jsonl")])
+        li = {x["session_ids"][0]: x for x in r["line_items"]}
+        self.assertIn("m5", li)
+        self.assertFalse(li["m5"].get("orphan")); self.assertTrue(li["m5"]["has_transcript"])
+        self.assertEqual(li["m5"]["agent_calls"], 1); self.assertAlmostEqual(li["m5"]["cost_estimated"], round(fable_usd(), 2))
+        self.assertEqual(li["m5"]["observations"], 1)                      # only the in-window observation is evidence
+        self.assertEqual(li["m5"]["date_pt"], "2026-09-19")                # the first day it worked in the window
+        self.assertNotIn("cs5", {s["session"] for s in r["unmatched_transcripts"]["sessions"]})
+
+    def test_session_started_before_window_found_by_transcript_alone(self):
+        self._add_session_started_before_window(with_evidence=False)
+        r, _, _ = self.build(rows=self.rows + [row("cs5", ms(2, 10), file="/t/l.jsonl")])
+        li = {x["session_ids"][0]: x for x in r["line_items"]}
+        self.assertTrue(li["m5"]["has_transcript"]); self.assertEqual(li["m5"]["date_pt"], "2026-09-20")
+
+    def test_session_idle_in_window_stays_out(self):
+        self._add_session_started_before_window(with_evidence=False)
+        r, _, _ = self.build()
+        self.assertNotIn("m5", {x["session_ids"][0] for x in r["line_items"]})
 
     def test_devices_labeled_never_uuid(self):
         r, ev, review = self.build()
@@ -238,7 +301,7 @@ class Cli(Fixture):
         json.dump(dict(window=W.block(), collector={}, rows=self.rows), open(os.path.join(out, "usage.json"), "w"))
         pf = os.path.join(self.tmp, "prices.json"); json.dump(PRICES, open(pf, "w"))
         r = subprocess.run([sys.executable, _paths.ACR_PY, "rollup", "--start", "2026-09-18", "--end", "2026-09-21", "--out", out, "--prices", pf,
-                            "--db", self.dbp, "--no-gh"], capture_output=True, text=True)
+                            "--db", self.dbp, "--no-gh"], capture_output=True, text=True, env=dict(os.environ, HOME=self.tmp, USERPROFILE=self.tmp))
         self.assertEqual(r.returncode, 0, r.stderr)
         for f in ("report.json", "line-items.csv", "evidence.json", "labels.review.json", "snapshot.db"):
             self.assertTrue(os.path.exists(os.path.join(out, f)), f)
@@ -247,12 +310,13 @@ class Cli(Fixture):
         rv = json.load(open(os.path.join(out, "labels.review.json")))
         rv["items"][0].update(category="Feature", reviewed_by="Alex")
         rf = os.path.join(self.tmp, "reviewed.json"); json.dump(rv, open(rf, "w"))
-        r = subprocess.run([sys.executable, _paths.ACR_PY, "review", "--apply", rf, "--out", out], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, _paths.ACR_PY, "review", "--apply", rf, "--out", out, "--owner-name", "Alex"],
+                           capture_output=True, text=True, env=dict(os.environ, ACR_OWNER_NAME=""))
         self.assertEqual(r.returncode, 0, r.stderr)
         rep = json.load(open(os.path.join(out, "report.json")))
         self.assertEqual(rep["labels"], dict(reviewed=1, total=5)); self.assertEqual(rep["line_items"][0]["label_source"], "human")
         rv["items"][1].update(category="Feature", failure_type="Made-up type", reviewed_by="Alex"); json.dump(rv, open(rf, "w"))
-        r = subprocess.run([sys.executable, _paths.ACR_PY, "review", "--apply", rf, "--out", out], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, _paths.ACR_PY, "review", "--apply", rf, "--out", out, "--owner-name", "Alex"], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0); self.assertIn("unknown failure type", r.stderr)
 
     def test_rollup_rejects_session_with_period(self):

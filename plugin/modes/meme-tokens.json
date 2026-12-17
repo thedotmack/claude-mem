@@ -99,7 +99,7 @@
     "xml_title_placeholder": "[Token Symbol + Key Metric Change, e.g. 'MEMEMAN Hits 58 U/m STRONG With +82% 3m Gain']",
     "xml_subtitle_placeholder": "[One sentence with timing and context (max 24 words)]",
     "xml_fact_placeholder": "[Token symbol + specific metric: U/m value, signal tier, gain %, buy pressure $, pool size $]",
-    "xml_narrative_placeholder": "[**narrative**: What happened, how fast, what the metrics say about the move, and what it means for the algorithm's detection quality]",
+    "xml_narrative_placeholder": "[What happened, how fast, what the metrics say about the move, and what it means for the algorithm's detection quality]",
     "xml_concept_placeholder": "[early-detection | lifecycle | false-signal | whale-activity | repeat-pumper | dead-cat-bounce | sustained-momentum]",
     "xml_file_placeholder": "",
 

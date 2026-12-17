@@ -34,3 +34,33 @@ test('a language batch with more than 1 MiB of captures keeps every symbol', asy
   rmSync(dir, { recursive: true, force: true });
  }
 }, 120000);
+
+// The source-byte budget does not bound argv: even these small modules put
+// the snapshot paths beyond Windows' command-line limit. Querying a paths
+// file must retain every module, including when smart_search reads the batch.
+test('a batch of many small files retains its symbols and search results', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'cm-many-query-files-'));
+ const count = 1000;
+ try {
+  const files = Array.from({ length: count }, (_, index) => {
+   const relativePath = `module-${index}.js`;
+   const content = `export function manyFilesMarker${index}() { return ${index}; }\n`;
+   const absolutePath = join(dir, relativePath);
+   writeFileSync(absolutePath, content);
+   return { relativePath, absolutePath, content };
+  });
+  const parsed = parseFilesBatch(files);
+  expect(files.map(file => parsed.get(file.relativePath)?.symbols.map(symbol => symbol.name)))
+   .toEqual(files.map((_, index) => [`manyFilesMarker${index}`]));
+  const result = await searchCodebase(dir, `manyFilesMarker${count - 1}`);
+  expect(result.totalFilesScanned).toBe(count);
+  expect(result.totalSymbolsFound).toBe(count);
+  expect(result.matchingSymbols).toContainEqual(expect.objectContaining({
+   filePath: files[count - 1].relativePath,
+   symbolName: `manyFilesMarker${count - 1}`,
+  }));
+ } finally {
+  _resetGrammarLibOptOut();
+  rmSync(dir, { recursive: true, force: true });
+ }
+}, 120000);

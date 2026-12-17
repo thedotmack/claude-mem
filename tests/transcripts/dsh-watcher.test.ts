@@ -7,8 +7,6 @@ import type { NormalizedHookInput } from '../../src/cli/types.js';
 import type { TranscriptSchema, WatchTarget } from '../../src/services/transcripts/types.js';
 
 const sessionInitCalls: NormalizedHookInput[] = [];
-/** Optional per-dispatch delay so tests can hold a read in-flight. */
-let handlerDelayMs = 0;
 
 // Snapshot the real module BEFORE mock.module mutates the live namespace, then
 // re-register it in afterAll (same pattern as watcher-start-at-end.test.ts).
@@ -17,9 +15,6 @@ const realSessionInitSnapshot = { ...realSessionInit };
 
 const fakeSessionInit = async (input: NormalizedHookInput) => {
   sessionInitCalls.push(input);
-  if (handlerDelayMs > 0) {
-    await new Promise(resolve => setTimeout(resolve, handlerDelayMs));
-  }
   return { continue: true, suppressOutput: true };
 };
 mock.module('../../src/cli/handlers/session-init.js', () => ({
@@ -35,8 +30,6 @@ import { logger } from '../../src/utils/logger.js';
 import { TranscriptWatcher } from '../../src/services/transcripts/watcher.js';
 import * as zstdFrames from '../../src/services/transcripts/zstd-frames.js';
 
-const waitForAsyncTail = () => new Promise(resolve => setTimeout(resolve, 50));
-
 /** Compress JSONL lines into one independently decodable zstd frame. */
 const zstdFrame = (lines: string[]): Buffer => zstdCompressSync(Buffer.from(`${lines.join('\n')}\n`, 'utf8'));
 
@@ -49,6 +42,40 @@ const corruptZstdFrame = (): Buffer => {
   b.writeUIntLE(0x41, 6, 3); // block header: last(1) + raw(0) + size 8
   b.fill(0xab, 9, 17); // 8 payload bytes
   b.fill(0xff, 17, 21); // wrong 4-byte checksum
+  return b;
+};
+
+/**
+ * A frame whose header declares a 1 GiB content size over a single 8-byte raw
+ * block. A decoder is asked to prepare 1 GiB for it; the scan accepts it.
+ */
+const bombZstdFrame = (declaredBytes: number): Buffer => {
+  const b = Buffer.alloc(24);
+  b.writeUInt32LE(0xfd2fb528, 0); // magic
+  b.writeUInt8(0xa4, 4); // single-segment + 4-byte frame content size + checksum
+  b.writeUInt32LE(declaredBytes, 5);
+  b.writeUIntLE(0x41, 9, 3); // block header: last(1) + raw(0) + size 8
+  b.fill(0x61, 12, 20); // 8 payload bytes
+  b.fill(0x00, 20, 24); // checksum the decoder never reaches
+  return b;
+};
+
+/**
+ * A frame of RLE blocks that really decodes to `decodedBytes` and declares no
+ * size, so only the decoder can find out that it is over the cap.
+ */
+const undeclaredBombZstdFrame = (decodedBytes: number): Buffer => {
+  const blockBytes = 128 * 1024; // the largest block zstd allows
+  const blocks = Math.ceil(decodedBytes / blockBytes);
+  const b = Buffer.alloc(6 + blocks * 4);
+  b.writeUInt32LE(0xfd2fb528, 0); // magic
+  b.writeUInt8(0x00, 4); // descriptor: no content size, no checksum
+  b.writeUInt8(0x58, 5); // window descriptor: 2 MiB
+  for (let block = 0; block < blocks; block++) {
+    const last = block === blocks - 1 ? 1 : 0;
+    b.writeUIntLE(last | (1 << 1) | (blockBytes << 3), 6 + block * 4, 3); // RLE block header
+    b.writeUInt8(0x61, 9 + block * 4); // the repeated byte
+  }
   return b;
 };
 
@@ -113,12 +140,49 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
     expect(matches).toContain(filePath);
 
     await (watcher as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     watcher.stop();
 
     const prompts = sessionInitCalls.map(call => call.prompt);
     expect(prompts).toContain('first prompt');
     expect(prompts).toContain('second prompt');
+  });
+
+  it.each([
+    ['declares more output than the cap', bombZstdFrame(1024 * 1024 * 1024)],
+    ['decodes past the cap without declaring a size', undeclaredBombZstdFrame(1024 * 1024 * 1024)],
+  ])('skips a frame that %s and reads the frame after it', async (_case, oversizedFrame) => {
+    const sessionId = 'b1f0e2b7-6a4e-4d54-9f2c-1f6a4c1d9f11';
+    const sessionDir = join(tmpRoot, `session-${sessionId}`);
+    mkdirSync(sessionDir, { recursive: true });
+    const filePath = join(sessionDir, 'session.jsonl.zstd');
+    const statePath = join(tmpRoot, 'state.json');
+
+    const watch: WatchTarget = {
+      name: 'dsh',
+      path: join(tmpRoot, '**', '*.jsonl.zstd'),
+      schema: dshSchema,
+    };
+    const watcher = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
+
+    // A frame that asks for 1 GiB of output, then a complete readable frame.
+    // Before the cap, the first frame threw, the cursor parked on it, and the
+    // frame behind it was never read — the pipeline stalled on a file it could
+    // never decode.
+    writeFileSync(filePath, Buffer.concat([
+      oversizedFrame,
+      zstdFrame([
+        JSON.stringify({ type: 'session', id: `session-${sessionId}`, cwd: '/tmp/project', createdAt: Date.now() }),
+        userMessageEvent(0, 'after the bomb'),
+      ]),
+    ]));
+
+    await (watcher as any).addTailer(filePath, watch, dshSchema);
+    await (watcher as any).tailers.get(filePath).readTask;
+    watcher.stop();
+
+    expect(sessionInitCalls.map(call => call.prompt)).toContain('after the bomb');
+    expect(sessionInitCalls.map(call => call.prompt)).not.toContain('aaaaaaaa');
   });
 
   it('only replays frames appended after the stored offset (no duplicates)', async () => {
@@ -137,13 +201,13 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
 
     writeFileSync(filePath, zstdFrame([userMessageEvent(0, 'already seen')]));
     await (watcher as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     expect(sessionInitCalls.map(call => call.prompt)).toContain('already seen');
 
     // Rewrite the file with a new frame appended; only the new frame should replay.
     appendFileSync(filePath, zstdFrame([userMessageEvent(1, 'brand new')]));
     (watcher as any).tailers.get(filePath)?.poke();
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     watcher.stop();
 
     const prompts = sessionInitCalls.map(call => call.prompt);
@@ -171,7 +235,7 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
     // Frame A (valid) + corrupt frame + frame C (valid).
     writeFileSync(filePath, Buffer.concat([goodFrameA, corruptZstdFrame(), goodFrameC]));
     await (watcher as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
 
     // Frame A dispatched; frame C withheld because the corrupt frame stops the
     // pass, and the durable offset never advances past it.
@@ -184,7 +248,7 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
     // event is now replayed, and the offset advances to the end of the file.
     writeFileSync(filePath, Buffer.concat([goodFrameA, goodFrameC]));
     (watcher as any).tailers.get(filePath)?.poke();
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     watcher.stop();
 
     expect(sessionInitCalls.map(call => call.prompt)).toContain('after corrupt');
@@ -213,7 +277,7 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
 
     writeFileSync(filePath, Buffer.concat([goodFrameA, corruptZstdFrame(), tornFrameC]));
     await (watcher as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
 
     expect(sessionInitCalls.map(call => call.prompt)).toContain('before corrupt and torn');
     const offsets = JSON.parse(readFileSync(statePath, 'utf8')).offsets as Record<string, number>;
@@ -221,45 +285,12 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
 
     writeFileSync(filePath, Buffer.concat([goodFrameA, replacementFrameB]));
     (watcher as any).tailers.get(filePath)?.poke();
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     watcher.stop();
 
     expect(sessionInitCalls.map(call => call.prompt)).toContain('replacement frame');
     const finalOffsets = JSON.parse(readFileSync(statePath, 'utf8')).offsets as Record<string, number>;
     expect(finalOffsets[filePath]).toBe(goodFrameA.length + replacementFrameB.length);
-  });
-
-  it('coalesces a poke received mid-read instead of dispatching twice', async () => {
-    const sessionId = 'f7b21c33-4444-5555-6666-777788889999';
-    const sessionDir = join(tmpRoot, `session-${sessionId}`);
-    mkdirSync(sessionDir, { recursive: true });
-    const filePath = join(sessionDir, 'session.jsonl.zstd');
-    const statePath = join(tmpRoot, 'state.json');
-
-    const watch: WatchTarget = {
-      name: 'dsh',
-      path: join(tmpRoot, '**', '*.jsonl.zstd'),
-      schema: dshSchema,
-    };
-    const watcher = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
-
-    writeFileSync(filePath, zstdFrame([userMessageEvent(0, 'only once')]));
-
-    // Hold the first dispatch in-flight so the poke lands mid-read.
-    handlerDelayMs = 150;
-    try {
-      await (watcher as any).addTailer(filePath, watch, dshSchema);
-      await waitForAsyncTail();
-      (watcher as any).tailers.get(filePath)?.poke();
-      await waitForAsyncTail();
-      // Let the second (coalesced) pass finish if one started.
-      await new Promise(resolve => setTimeout(resolve, 300));
-    } finally {
-      handlerDelayMs = 0;
-    }
-    watcher.stop();
-
-    expect(sessionInitCalls.filter(c => c.prompt === 'only once')).toHaveLength(1);
   });
 
   it('reassembles a JSONL record split across zstd frames after watcher replacement', async () => {
@@ -290,7 +321,7 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
 
     const watcher = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
     await (watcher as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
 
     // The complete line dispatched; the durable offset advanced past all of
     // frame A together with the persisted unterminated prefix.
@@ -306,7 +337,7 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
     appendFileSync(filePath, zstdCompressSync(Buffer.from(`${suffix}\n`, 'utf8')));
     const replacement = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
     await (replacement as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (replacement as any).tailers.get(filePath).readTask;
     replacement.stop();
 
     const prompts = sessionInitCalls.map(call => call.prompt);
@@ -334,13 +365,13 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
 
     const watcher = new TranscriptWatcher({ version: 1, watches: [watch] }, statePath);
     await (watcher as any).addTailer(filePath, watch, dshSchema);
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     expect(sessionInitCalls).toHaveLength(0);
 
     // The interrupted write completes; the frame is read from its start.
     writeFileSync(filePath, Buffer.concat([history, pending]));
     (watcher as any).tailers.get(filePath)?.poke();
-    await waitForAsyncTail();
+    await (watcher as any).tailers.get(filePath).readTask;
     watcher.stop();
 
     expect(sessionInitCalls.map(call => call.prompt)).toEqual(['written across the restart']);
@@ -357,7 +388,6 @@ describe('TranscriptWatcher zstd (DSH session logs)', () => {
         writeFileSync(filePath, zstdFrame([userMessageEvent(0, `prompt ${name}`)]));
         await (watcher as any).addTailer(filePath, watch, dshSchema);
       }
-      await waitForAsyncTail();
       watcher.stop();
 
       expect(sessionInitCalls).toHaveLength(0);

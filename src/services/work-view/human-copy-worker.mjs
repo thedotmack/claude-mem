@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, appendFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { createHumanCopyInput, humanCopyFingerprint, validateHumanCopy, HUMAN_COPY_INSTRUCTIONS } from './human-copy.mjs';
-import { endpointRejectsReasoningField, isUnknownReasoningParameter, rememberEndpointRejectsReasoningField } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, endpointRejectsTemperature, isDirectMiniMaxM4, isTemperatureRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature } from '../worker/reasoning-budget.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 
 function fitText(value, limit) {
@@ -43,6 +43,7 @@ function safeFailureReason(error) {
   if (message === 'Invalid summary JSON.') return 'Invalid summary JSON';
   if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return 'Request timed out';
   if (error?.name === 'SyntaxError') return 'Invalid JSON response';
+  if (error?.isOutputRejection && error instanceof TypeError && message) return message.endsWith('.') ? message.slice(0, -1) : message;
   return 'Summary request failed';
 }
 
@@ -65,16 +66,24 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
   return async input => {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url);
-    let response = await send(withReasoning);
-    // Strict schemas (vLLM) 400 on the unknown `reasoning` field: remember the URL and resend once without it,
-    // as the observer does (OpenAICompatProvider). Any other refusal stands.
-    if (withReasoning && (response.status === 400 || response.status === 422)) {
+    const reasoning = openAICompatReasoningBody(undefined, undefined, isDirectMiniMaxM4(url, model));
+    let withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url, reasoning);
+    let withTemperature = !endpointRejectsTemperature(url, model);
+    let response = await send(withReasoning, withTemperature);
+    // Two schema refusals are resent once each without the field, as the observer does (OpenAICompatProvider):
+    // a fixed-temperature model (claude-haiku-5-5) that rejects `temperature`, remembered per URL and model, and a
+    // strict schema (vLLM) that rejects the unknown `reasoning` field, remembered per URL. Any other refusal stands.
+    // Each resend clears its own flag and is only taken while the flag is set, so at most two resends happen.
+    while (response.status === 400 || response.status === 422) {
       const text = await response.clone().text().catch(() => '');
-      if (isUnknownReasoningParameter(text)) {
-        rememberEndpointRejectsReasoningField(url);
-        response = await send(false);
-      }
+      if (withTemperature && isTemperatureRejection(text)) {
+        rememberEndpointRejectsTemperature(url, model);
+        withTemperature = false;
+      } else if (withReasoning && isUnknownReasoningParameter(text)) {
+        rememberEndpointRejectsReasoningField(url, reasoning);
+        withReasoning = false;
+      } else break;
+      response = await send(withReasoning, withTemperature);
     }
     if (!response.ok) {
       const error = new Error(`Summary request returned ${response.status}.`);
@@ -89,14 +98,14 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
     return { output, usage: data.usage ?? null, model: data.model ?? model, responseId: data.id ?? null,
       error: !content.trim() ? `No answer text (finish: ${data.choices?.[0]?.finish_reason || 'unknown'}).` : output === null ? 'Invalid summary JSON.' : null };
 
-    function send(includeReasoning) {
+    function send(includeReasoning, includeTemperature) {
       return fetchImpl(url, {
         method: 'POST', signal: AbortSignal.timeout(90000),
         headers,
         body: JSON.stringify({
           ...(fallbackModels.length ? { models: [model, ...fallbackModels] } : { model }),
-          stream: false, temperature: 0.15, max_tokens: 5000,
-          ...(includeReasoning ? { reasoning: { enabled: false } } : {}),
+          stream: false, ...(includeTemperature ? { temperature: 0.15 } : {}), max_tokens: 5000,
+          ...(includeReasoning ? reasoning : {}),
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: `${HUMAN_COPY_INSTRUCTIONS}\n${SUMMARY_STYLE}` },
@@ -112,6 +121,11 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
 // inside My Work's 6-hour staleness threshold (STALE_AFTER_MS, status-normalization.ts), so wording recovers after a
 // top-up or a rate window passes, before the card would read as stale.
 const MAX_RETRY_MS = 60 * 60 * 1000;
+// How many times one unchanged request version is sent after the model's answer is rejected (empty, not JSON, or
+// failing validateHumanCopy) before it waits for new input or settings. #6037 measured 47,264 failures in 104,869
+// calls (about 45%) on a small local model. Three tries leave about 9% (0.45^3) of valid inputs unworded until the
+// input changes, and cap a rejected input version at 3 calls instead of one every retryMs, forever.
+export const MAX_OUTPUT_REJECTION_ATTEMPTS = 3;
 
 export class HumanCopyWorker {
   constructor({ provider, cachePath = null, persistSharedCopy = null,
@@ -170,7 +184,15 @@ export class HumanCopyWorker {
   pauseWhile(shouldPause) { this.shouldPause = shouldPause; }
 
   observe(view) {
-    if (this.closed || this.shouldPause()) return view;
+    if (this.closed) return view;
+    // A successful full projection is authoritative about which requests still
+    // exist. Removing their pending entry also fences any late provider result
+    // at the existing fingerprint checks. A failed/stale read proves no removal.
+    if (view.source?.connected === true && !view.source.stale) {
+      const current = new Set((view.humanRequests ?? []).map(request => request.id));
+      for (const id of this.pending.keys()) if (!current.has(id)) this.pending.delete(id);
+    }
+    if (this.shouldPause()) return view;
     this.refreshProviderConfigKey();
     const now = this.now();
     const configured = providerIsAvailable(this.provider);
@@ -254,7 +276,13 @@ export class HumanCopyWorker {
         await appendFile(join(dirname(this.cachePath), 'human-copy-usage.jsonl'), `${JSON.stringify({ at: this.now(), requestId: job.id, fingerprint: job.fingerprint, model: result.model ?? null, usage: result.usage ?? null })}\n`, { mode: 0o600 });
       }
       if (result.error) throw new Error(result.error);
-      const copy = validateHumanCopy(fitGeneratedCopy(redactJsonStrings(result.output ?? result)), job.input);
+      let copy;
+      try {
+        copy = validateHumanCopy(fitGeneratedCopy(redactJsonStrings(result.output ?? result)), job.input);
+      } catch (validationError) {
+        validationError.isOutputRejection = true;
+        throw validationError;
+      }
       // A response for an old snapshot never overwrites the newer request.
       if (this.closed || this.refreshProviderConfigKey() !== configKeyAtStart || this.pending.get(job.id)?.fingerprint !== job.fingerprint) return;
       const entry = { fingerprint: job.fingerprint, copy, generatedAt: this.now(), model: result.model ?? null, usage: result.usage ?? null };
@@ -272,12 +300,19 @@ export class HumanCopyWorker {
       const reason = safeFailureReason(error);
       const status = httpStatus(error);
       const previous = this.failures.get(job.id);
-      const attempt = previous?.fingerprint === job.fingerprint ? previous.attempt + 1 : 1;
-      const waitForChange = status !== null && isPermanentClientError(status);
-      const retryAfterMs = RETRYABLE_CLIENT_STATUSES.includes(status)
-        ? Math.min(this.retryMs * 2 ** Math.min(attempt - 1, 20), this.maxRetryMs)
+      const sameFingerprint = previous?.fingerprint === job.fingerprint;
+      const attempt = sameFingerprint ? previous.attempt + 1 : 1;
+      // The model answered, but the answer can't be used: it failed validation, wasn't JSON, or was empty (a small
+      // local model that ran out of tokens). The same input gets the same answer, so these are capped. A body that
+      // isn't JSON at all ('Invalid JSON response') is a transport or proxy problem and keeps the flat retry.
+      const isOutputRejection = Boolean(error?.isOutputRejection) || reason === 'Invalid summary JSON' || reason === 'No answer text';
+      const outputRejectionAttempts = (sameFingerprint ? (previous.outputRejectionAttempts ?? 0) : 0) + (isOutputRejection ? 1 : 0);
+      const waitForChange = (status !== null && isPermanentClientError(status))
+        || (isOutputRejection && outputRejectionAttempts >= MAX_OUTPUT_REJECTION_ATTEMPTS);
+      const retryAfterMs = RETRYABLE_CLIENT_STATUSES.includes(status) || isOutputRejection
+        ? Math.min(this.retryMs * 2 ** Math.min((isOutputRejection ? outputRejectionAttempts : attempt) - 1, 20), this.maxRetryMs)
         : this.retryMs;
-      const failure = { fingerprint: job.fingerprint, at, reason, attempt, waitForChange, retryAfterMs };
+      const failure = { fingerprint: job.fingerprint, at, reason, attempt, outputRejectionAttempts, waitForChange, retryAfterMs };
       this.failures.set(job.id, failure); this.revision++;
       this.warnFailure(reason, waitForChange, retryAfterMs);
       await this.recordFailure(job, failure);

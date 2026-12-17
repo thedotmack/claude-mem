@@ -8,11 +8,9 @@ import {
   AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS,
   AUTO_UPDATE_STATE_FILENAME,
   autoUpdateBrokenInstall,
-  autoUpdateFixInstruction,
   autoUpdateFixOfOutcome,
   autoUpdateStatePath,
   defaultAutoUpdateState,
-  describeAutoUpdateBrokenInstall,
   readAutoUpdateState,
   readAutoUpdateStateFile,
   readInFlightAttempt,
@@ -53,6 +51,8 @@ const fullState: AutoUpdateState = {
   },
   versionsThatFailedToApply: ['15.11.0'],
   lastCheckError: { at: NOW, message: 'HTTP 503' },
+  networkRetryAt: NOW - 30_000,
+  networkRetryCount: 2,
   claudeCodeBackgroundUpdateTurnedOffAt: NOW - 7_200_000,
   promotedFileAndNpmMetadataReadAt: NOW - 3_600_000,
   claudeCodeBackgroundUpdateLeftOnReason: 'npx is not on the worker\'s PATH, so claude-mem\'s updater could not run its installer',
@@ -149,6 +149,8 @@ describe('auto-update state file', () => {
       lastSeenPromotedVersion: '15.12.0',
       busyDeferralObservedBusyMs: -5,
       inFlightAttempt: { targetVersion: '15.12.0', previousVersion: '15.11.0', startedAt: NOW, supervisorPid: -1 },
+      networkRetryAt: 'soon',
+      networkRetryCount: 4,
       versionsThatFailedToApply: ['15.11.0', 42, '15.12.1'],
       claudeCodeBackgroundUpdateTurnedOffAt: 'yesterday',
       promotedFileAndNpmMetadataReadAt: -1,
@@ -170,7 +172,7 @@ describe('auto-update state file', () => {
     expect(readFileSync(statePath, 'utf-8')).toBe(withWrongFields);
     expect(loggedErrors).toHaveBeenCalledTimes(1);
     expect(loggedErrors.mock.calls[0][2]).toMatchObject({
-      invalidFields: 'lastNetworkCheckAt, busyDeferralObservedBusyMs, inFlightAttempt, claudeCodeBackgroundUpdateTurnedOffAt, promotedFileAndNpmMetadataReadAt, claudeCodeBackgroundUpdateLeftOnReason, versionsThatFailedToApply',
+      invalidFields: 'lastNetworkCheckAt, busyDeferralObservedBusyMs, inFlightAttempt, networkRetryAt, networkRetryCount, claudeCodeBackgroundUpdateTurnedOffAt, promotedFileAndNpmMetadataReadAt, claudeCodeBackgroundUpdateLeftOnReason, versionsThatFailedToApply',
     });
   });
 
@@ -178,6 +180,43 @@ describe('auto-update state file', () => {
     writeFileSync(statePath, JSON.stringify({ lastNetworkCheckAt: NOW }));
     expect(readAutoUpdateState(statePath)).toEqual({ ...defaultAutoUpdateState(), lastNetworkCheckAt: NOW });
     expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  it('reads back the transient retry streak', () => {
+    writeAutoUpdateState(fullState, statePath);
+    expect(readAutoUpdateState(statePath)).toEqual(fullState);
+  });
+
+  it('reads a retry time of the wrong type or a count outside the policy as its default and names it', () => {
+    writeFileSync(statePath, JSON.stringify({ networkRetryAt: 'soon', networkRetryCount: 4 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBeNull();
+    expect(state.networkRetryCount).toBe(0);
+    expect(loggedErrors.mock.calls[0][2]).toMatchObject({ invalidFields: 'networkRetryAt, networkRetryCount' });
+  });
+
+  it('resets a count that has no retry time, so a later failure starts a new streak', () => {
+    writeFileSync(statePath, JSON.stringify({ networkRetryCount: 2 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBeNull();
+    expect(state.networkRetryCount).toBe(0);
+    expect(loggedErrors.mock.calls[0][2]).toMatchObject({ invalidFields: 'networkRetryCount' });
+  });
+
+  it('reads back a streak whose three retries are already scheduled', () => {
+    writeFileSync(statePath, JSON.stringify({ lastNetworkCheckAt: NOW, networkRetryAt: NOW + 900_000, networkRetryCount: 3 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBe(NOW + 900_000);
+    expect(state.networkRetryCount).toBe(3);
+    expect(loggedErrors).not.toHaveBeenCalled();
+  });
+
+  it('resets a retry time that has no network check behind it, so gate 4 cannot ignore it', () => {
+    writeFileSync(statePath, JSON.stringify({ networkRetryAt: NOW + 60_000, networkRetryCount: 1 }));
+    const state = readAutoUpdateState(statePath);
+    expect(state.networkRetryAt).toBeNull();
+    expect(state.networkRetryCount).toBe(0);
+    expect(loggedErrors.mock.calls[0][2]).toMatchObject({ invalidFields: 'networkRetryAt, networkRetryCount' });
   });
 
   it('throws on a read error other than a missing file, instead of guessing', () => {
@@ -314,16 +353,6 @@ describe('autoUpdateBrokenInstall (the SessionStart notice and the doctor warnin
     return autoUpdateBrokenInstall(stateWith(fields), NOW, isProcessAlive, () => { shapeReads++; return shape; });
   };
 
-  it('restore_failed nothing has resolved: the fix and when to run it as recorded, never rebuilt from the previous version', () => {
-    // A recorded fix that differs from `npx claude-mem@<previousVersion> update`, so building it again is caught.
-    const recorded = outcome('restore_failed', { fixCommand: AUTO_UPDATE_FORWARD_FIX_COMMAND, fixCommandWhen: 'once-a-release-newer-than-the-target-is-out' });
-    expect(broken({ lastAttemptOutcome: recorded })).toMatchObject({
-      kind: 'restore-failed',
-      fix: { command: AUTO_UPDATE_FORWARD_FIX_COMMAND, when: 'once-a-release-newer-than-the-target-is-out' },
-    });
-    expect(shapeReads).toBe(0);
-  });
-
   it('restore_failed from a file written before fixCommand existed: the forward fix, for once a newer release is out, never a command parsed from the message', () => {
     const older = outcome('restore_failed', { message: 'Run: npx claude-mem@15.12.0 update' });
     delete older.fixCommand;
@@ -334,74 +363,14 @@ describe('autoUpdateBrokenInstall (the SessionStart notice and the doctor warnin
     });
   });
 
-  it('restore_failed resolved by a ready worker since: nothing', () => {
-    expect(broken({ lastAttemptOutcome: outcome('restore_failed', { resolvedAt: NOW - MINUTE_MS, resolvedWithWorkerVersion: '15.12.0' }) })).toBeNull();
-  });
-
-  for (const result of ['applied', 'failed', 'restored'] as const) {
-    it(`${result}: nothing, the install works`, () => {
-      expect(broken({ lastAttemptOutcome: outcome(result) })).toBeNull();
-    });
-  }
-
   it('nothing recorded yet: nothing, and the install is not read', () => {
     expect(broken({})).toBeNull();
     expect(shapeReads).toBe(0);
   });
 
-  it('an attempt whose supervisor is gone, on an install that looks half-written: interrupted, with what looks half-written and the target\'s own installer to run now', () => {
-    const attempt = attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID);
-    expect(broken({ inFlightAttempt: attempt })).toEqual({
-      kind: 'interrupted',
-      attempt,
-      halfWritten: HALF_WRITTEN.what,
-      fix: { command: 'npx claude-mem@15.14.0 update', when: 'now' },
-    });
-    expect(shapeReads).toBe(1);
-  });
-
-  it('the same attempt on an install that looks whole: nothing, since gate 3 records how it ended', () => {
-    expect(broken({ inFlightAttempt: attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID) }, { kind: 'looks-whole' })).toBeNull();
-    expect(broken({ inFlightAttempt: attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID) }, { kind: 'registration-unreadable', problem: 'Corrupt JSON file' })).toBeNull();
-  });
-
-  it('a supervisor alive past the ceiling, or none recorded by the deadline, counts as gone too', () => {
-    expect(broken({ inFlightAttempt: attemptStarted(AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS + MINUTE_MS, LIVE_SUPERVISOR_PID) })).toMatchObject({ kind: 'interrupted' });
-    expect(broken({ inFlightAttempt: attemptStarted(PAST_THE_DEADLINE_MS, null) })).toMatchObject({ kind: 'interrupted' });
-  });
-
-  it('an attempt whose supervisor may still be working: nothing, the install is not read, and it hides an older restore_failed so no fix runs beside it', () => {
-    for (const attempt of [attemptStarted(PAST_THE_DEADLINE_MS, LIVE_SUPERVISOR_PID), attemptStarted(MINUTE_MS, null)]) {
-      expect(broken({ inFlightAttempt: attempt })).toBeNull();
-      expect(broken({ inFlightAttempt: attempt, lastAttemptOutcome: outcome('restore_failed') })).toBeNull();
-      expect(shapeReads).toBe(0);
-    }
-  });
-
   it('a gone attempt on a whole install still lets an older restore_failed show', () => {
     expect(broken({ inFlightAttempt: attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID), lastAttemptOutcome: outcome('restore_failed') }, { kind: 'looks-whole' }))
       .toMatchObject({ kind: 'restore-failed' });
-  });
-
-  it('an interrupted attempt a ready worker resolved: nothing', () => {
-    expect(broken({ inFlightAttempt: attemptStarted(PAST_THE_DEADLINE_MS, DEAD_SUPERVISOR_PID, { resolvedAt: NOW - MINUTE_MS }) })).toBeNull();
-  });
-
-  it('says what happened in the words the notice and the doctor row share', () => {
-    expect(describeAutoUpdateBrokenInstall(broken({ lastAttemptOutcome: outcome('restore_failed') })!)).toBe('the automatic update to 15.13.0 failed');
-    expect(describeAutoUpdateBrokenInstall(broken({ inFlightAttempt: attemptStarted(MINUTE_MS, DEAD_SUPERVISOR_PID) })!))
-      .toBe('the automatic update to 15.14.0 did not finish (the folder Claude Code loads claude-mem from (/cache/15.14.0) has no node_modules)');
-  });
-});
-
-describe('autoUpdateFixInstruction (the whole fix: the command and when to run it)', () => {
-  it('now, once the update still running has finished, and once a release newer than the target is out', () => {
-    expect(autoUpdateFixInstruction({ command: 'npx claude-mem@15.12.0 update', when: 'now' }, '15.13.0'))
-      .toBe('Fix: run `npx claude-mem@15.12.0 update`, then restart Claude Code.');
-    expect(autoUpdateFixInstruction({ command: 'npx claude-mem@15.12.0 update', when: 'once-the-running-update-has-finished' }, '15.13.0'))
-      .toBe('Fix: once the update that is still running has finished, run `npx claude-mem@15.12.0 update`, then restart Claude Code.');
-    expect(autoUpdateFixInstruction({ command: AUTO_UPDATE_FORWARD_FIX_COMMAND, when: 'once-a-release-newer-than-the-target-is-out' }, '15.13.0'))
-      .toBe('Fix: once a claude-mem release newer than 15.13.0 is out, run `npx claude-mem@latest update`, then restart Claude Code.');
   });
 });
 

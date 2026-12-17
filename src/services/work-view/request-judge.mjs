@@ -6,20 +6,23 @@
 // to the same work-state list, or recorded the same request_id, as a member of one open request.
 // `jev` is Typesafe's Jev, reached through the CMEM Pro decisions gateway with the key and base
 // URL the worker already has, or on a bring-your-own-key install through OpenRouter's Decisions
-// API; any other provider has no Jev judge and the conversation is handled as before. Jev gets one
+// API; any other provider has no Jev judge and the conversation is handled as before. `drex` is
+// Nace's Drex, chosen with CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER=drex and a Drex key: it takes the
+// same questions on its own endpoint, whatever the observer provider. The judge gets one
 // choice question over the root's open requests plus "none", then one calibrated yes/no check on
 // the pick, and the check's score decides: join, a suggestion for the owner, or a request of its
 // own. State is never trimmed to fit a limit: a question that would be too large is refused and
 // the conversation falls back to the grouping agent.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { isCmemGatewayUrl, isKeyAllowedForEndpoint } from '../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { applyDecisions, groupIdFor, groupingInput, LEDGER_DIR, readCandidates, readLedger, writeJsonAtomic } from './request-groups.mjs';
-import { humanRequestTitle, requestText } from './request-projection.mjs';
+import { applyDecisions, groupIdFor, groupingInput, LEDGER_DIR, placeholderTitleFromAsk, readCandidates, readHashOf, readLedger, writeJsonAtomic } from './request-groups.mjs';
 
 const DAY_MS = 86400000;
 const iso = (epoch) => new Date(epoch).toISOString();
@@ -33,6 +36,16 @@ export const JOIN_THRESHOLD = 0.8;
  * the same measurement held 24 links and 21 non-links, a coin flip no code should settle. Below it,
  * 123 of 146 pairs were different work (84%), so the conversation starts its own request. */
 export const SUGGEST_THRESHOLD = 0.5;
+/** Drex's join line. Its check scores sit higher than Jev's, so at 0.8 it joins more often than Jev. Measured
+ * 2026-12-09 with this judge end to end (pick, then check), both models on the same items: 240 claude-mem PRs
+ * against the issues open when each started, one in three with the closed issue left out; and 64 of the owner's
+ * prompts against his hand-sorted asks (tests/fixtures/owner-goals), half with the true ask left out. At 0.93
+ * Drex's joins were right 90.3% and 88.9% of the time and found 93% and 75% of the links; Jev at 0.8 gave 88.8%
+ * and 90.0% and found 94% and 56%. Drex at 0.8 gave 87.4% and 86.2%. */
+export const DREX_JOIN_THRESHOLD = 0.93;
+/** Drex's suggestion line, the same as Jev's: in the same measurement none of its 6 picks below 0.5 was the right
+ * request, and 5 of the 15 between 0.5 and the join line were. */
+export const DREX_SUGGEST_THRESHOLD = 0.5;
 /** Open requests sent to one choice question: the Jev decisions gateway contract (claude-mem-pro,
  * docs/jev-decisions-gateway.md) takes up to 19 candidate requests plus `none`. The 19 most recently
  * active go, and the evidence says how many were left out; nothing is dropped silently. */
@@ -48,6 +61,19 @@ const DECISION_TIMEOUT_MS = 60_000;
  * and ignores a client model; a bring-your-own-key install names it itself. */
 export const JEV_MODEL = 'typesafe/jev-1.14';
 export const OPENROUTER_DECISIONS_URL = 'https://openrouter.ai/api/alpha/decisions';
+/** Drex (Nace, console.nace.ai) takes the same `{ model, state, questions }` body on `/systemone` and answers
+ * the same `choice` and `noul` shapes. `drex-latest` follows Nace's current release; a pinned id holds one. */
+export const DREX_BASE_URL = 'https://console.nace.ai/v1';
+export const DREX_MODEL = 'drex-latest';
+/** The name Drex records these calls under (`X-Nace-Client` and `User-Agent`): this package's own name and
+ * version, so its traffic is told apart from any other caller's. */
+export const DREX_CLIENT_NAME = 'claude-mem';
+/** This package's version: the build defines it from package.json; an unbuilt run reads package.json itself. */
+export function packageVersion() {
+  if (typeof __DEFAULT_PACKAGE_VERSION__ !== 'undefined') return __DEFAULT_PACKAGE_VERSION__;
+  try { return JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')).version || '0.0.0-dev'; }
+  catch { return '0.0.0-dev'; }
+}
 /** The per-conversation context Jev was measured with (the research client's context.mjs): the worktree
  * and start, the first three prompts at 250 characters, and the first eight titles the agent recorded at
  * 120. This is the measured prompt shape the thresholds hold for, not a fit to a limit. */
@@ -58,9 +84,10 @@ const PICK_INSTRUCTIONS = '`conversation` was started after each of `requests`. 
 const CHECK_INSTRUCTIONS = '`conversation` was started after `request`. It continues `request`: the same overall piece of work (same feature, page, skill, release or investigation), or another run of the same recurring routine. A person tracking their requests would want both on one card.';
 const CHECK_CRITERIA = { true: 'Same work', false: 'Different work' };
 
-export function bandFor(confidence) {
+/** The band of a check score, on the judge's own lines (Jev's JOIN_THRESHOLD and SUGGEST_THRESHOLD by default). */
+export function bandFor(confidence, { join = JOIN_THRESHOLD, suggest = SUGGEST_THRESHOLD } = {}) {
   if (!Number.isFinite(confidence)) throw new TypeError(`A judge's confidence must be a number, got ${confidence}.`);
-  return confidence >= JOIN_THRESHOLD ? 'join' : confidence >= SUGGEST_THRESHOLD ? 'suggest' : 'new';
+  return confidence >= join ? 'join' : confidence >= suggest ? 'suggest' : 'new';
 }
 
 const clean = (text) => String(text ?? '').split('# Attached files')[0].replace(/\s+/g, ' ').trim();
@@ -68,11 +95,13 @@ const clean = (text) => String(text ?? '').split('# Attached files')[0].replace(
 /** Reads one conversation's context as Jev was measured with it, cached per key for the run. `project`
  * and `startedAt` come from the caller's candidate (readCandidates) so the worktree is the derived one. */
 export function contextReader(database) {
-  const sessions = database.prepare('SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id');
+  // Prepared on first use: a run with nothing to route touches no table here (the statement needs the schema read).
+  let sessions = null;
   const cache = new Map();
   return (conversationKey, { project = null, startedAt = null } = {}) => {
     if (cache.has(conversationKey)) return cache.get(conversationKey);
     const [, platform, sessionId] = JSON.parse(conversationKey);
+    sessions ??= database.prepare('SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id');
     const rows = sessions.all(platform, sessionId);
     const ids = rows.map((row) => row.id);
     const memories = [...new Set(rows.map((row) => row.memory_session_id).filter(Boolean))];
@@ -104,19 +133,22 @@ export const rulesJudge = {
   },
 };
 
-/** The answer Jev gave to question `id`, checked to be of the asked type. */
-export function answerOf(result, id, type) {
+/** The answer the decision model (`label`: Jev or Drex) gave to question `id`, checked to be of the asked type. */
+export function answerOf(result, id, type, label = 'Jev') {
   const answer = result?.answers?.[id];
-  if (!answer || answer.type !== type) throw new Error(`Jev answered without a ${type} answer for "${id}".`);
+  if (!answer || answer.type !== type) throw new Error(`${label} answered without a ${type} answer for "${id}".`);
   return answer;
 }
 
-/** Jev: one choice over the open requests plus "none", then the calibrated check on the pick. */
-export function jevJudge(client) {
+/** The decision model's judge (Jev or Drex, from its client): one choice over the open requests plus "none",
+ * then the calibrated check on the pick. */
+export function decisionJudge(client) {
+  const name = client.name ?? 'jev', label = client.label ?? 'Jev';
   return {
-    name: 'jev',
+    name,
+    thresholds: client.thresholds ?? { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD },
     async judge(conversation, openRequests) {
-      if (!openRequests.length) return { requestId: null, confidence: 1, evidence: 'Judge jev: no open request in this project root to continue.' };
+      if (!openRequests.length) return { requestId: null, confidence: 1, evidence: `Judge ${name}: no open request in this project root to continue.` };
       const candidates = openRequests.slice(0, MAX_CANDIDATE_REQUESTS);
       const considered = candidates.length === openRequests.length
         ? `${openRequests.length} open request${openRequests.length === 1 ? '' : 's'}`
@@ -125,58 +157,82 @@ export function jevJudge(client) {
         { conversation: conversation.context, requests: Object.fromEntries(candidates.map((request) => [request.groupId, request.context])) },
         { pick: { type: 'choice', instructions: PICK_INSTRUCTIONS, criteria: { ...Object.fromEntries(candidates.map((request) => [request.groupId, `\`requests.${request.groupId}\`: ${request.title}`])), none: 'None of these: a separate ask of its own' } } },
       );
-      const pick = answerOf(picked, 'pick', 'choice');
+      const pick = answerOf(picked, 'pick', 'choice', label);
       const model = typeof picked.model === 'string' && picked.model ? picked.model : client.model;
       const probability = (choice) => {
         const value = pick.probabilities?.[choice];
-        if (!Number.isFinite(value)) throw new Error(`Jev gave no probability for "${choice}".`);
+        if (!Number.isFinite(value)) throw new Error(`${label} gave no probability for "${choice}".`);
         return value;
       };
-      if (pick.choice === 'none') return { requestId: null, confidence: probability('none'), evidence: `Judge jev (${model}): none of ${considered} is continued (p ${probability('none').toFixed(2)}).` };
+      if (pick.choice === 'none') return { requestId: null, confidence: probability('none'), evidence: `Judge ${name} (${model}): none of ${considered} is continued (p ${probability('none').toFixed(2)}).` };
       const request = candidates.find((candidate) => candidate.groupId === pick.choice);
-      if (!request) throw new Error(`Jev picked "${pick.choice}", which was not offered.`);
+      if (!request) throw new Error(`${label} picked "${pick.choice}", which was not offered.`);
       const checked = await client.decide({ request: request.context, conversation: conversation.context }, { same: { type: 'noul', instructions: CHECK_INSTRUCTIONS, criteria: CHECK_CRITERIA } });
-      const score = answerOf(checked, 'same', 'noul').noul;
-      if (!Number.isFinite(score)) throw new Error('Jev\'s check gave no score.');
-      return { requestId: request.groupId, confidence: score, evidence: `Judge jev (${model}): picked "${request.title}" over ${considered} (p ${probability(pick.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
+      const score = answerOf(checked, 'same', 'noul', label).noul;
+      if (!Number.isFinite(score)) throw new Error(`${label}'s check gave no score.`);
+      return { requestId: request.groupId, confidence: score, evidence: `Judge ${name} (${model}): picked "${request.title}" over ${considered} (p ${probability(pick.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
     },
   };
 }
+export const jevJudge = decisionJudge;
 
-/** One send per question, no retry: the gateway meters nothing on a failure, and a refused or failed
- * call means the conversation goes to the grouping agent instead. */
-export function jevClient({ url, apiKey, model = null, fetchImpl = fetch }) {
-  if (typeof url !== 'string' || !url || typeof apiKey !== 'string' || !apiKey) throw new TypeError('A Jev client needs a url and an apiKey.');
+/** One decision endpoint: `{ model, state, questions }` in, `{ answers }` out. One send per question, no retry:
+ * neither endpoint meters a failure, and a refused or failed call means the conversation goes to the grouping
+ * agent instead. `label` starts every error message (Jev or Drex), which work-state-labels.mjs reads. */
+function decisionClient({ name, label, url, apiKey, model, sendModel, thresholds, headers = {}, fetchImpl = fetch }) {
   return {
-    name: 'jev', url, model: model ?? JEV_MODEL,
-    async decide(state, questions) {
-      const body = JSON.stringify(model ? { model, state, questions } : { state, questions });
+    name, label, url, model, thresholds,
+    /** `signal` (optional) cancels the call early, for a caller with a shorter budget than DECISION_TIMEOUT_MS. */
+    async decide(state, questions, { signal } = {}) {
+      const body = JSON.stringify(sendModel ? { model, state, questions } : { state, questions });
       const bytes = Buffer.byteLength(body, 'utf8');
-      if (bytes > MAX_DECISION_BODY_BYTES) throw new Error(`Jev request is ${bytes} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
-      let response;
+      if (bytes > MAX_DECISION_BODY_BYTES) throw new Error(`${label} request is ${bytes} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
+      let response, text;
       try {
-        response = await fetchImpl(url, { method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
-      } catch (error) { throw new Error(`Jev request failed: ${error instanceof Error ? error.message : String(error)}`); }
-      const text = await response.text();
+        response = await fetchImpl(url, { method: 'POST', headers: { ...headers, Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body,
+          signal: signal ? AbortSignal.any([AbortSignal.timeout(DECISION_TIMEOUT_MS), signal]) : AbortSignal.timeout(DECISION_TIMEOUT_MS) });
+        // Headers do not complete the request. A broken or timed-out body is
+        // a transport failure too, not a permanently invalid work-state item.
+        text = await response.text();
+      } catch (error) { throw new Error(`${label} request failed: ${error instanceof Error ? error.message : String(error)}`); }
       let parsed = null;
       try { parsed = JSON.parse(text); } catch { /* A non-JSON body is reported below with its status. */ }
       if (!response.ok) {
         const failure = parsed?.error && typeof parsed.error === 'object' ? parsed.error : {};
-        throw new Error(`Jev answered ${response.status}${failure.code ? ` ${failure.code}` : ''}: ${failure.message ?? text.slice(0, 200) ?? 'no body'}${failure.request_id ? ` (request ${failure.request_id})` : ''}`);
+        throw new Error(`${label} answered ${response.status}${failure.code ? ` ${failure.code}` : ''}: ${failure.message ?? text.slice(0, 200) ?? 'no body'}${failure.request_id ? ` (request ${failure.request_id})` : ''}`);
       }
-      if (!parsed?.answers || typeof parsed.answers !== 'object') throw new Error('Jev answered without answers.');
+      if (!parsed?.answers || typeof parsed.answers !== 'object') throw new Error(`${label} answered without answers.`);
       return parsed;
     },
   };
 }
 
+/** Jev through the CMEM Pro gateway (which pins the model and ignores a client's) or OpenRouter's Decisions API. */
+export function jevClient({ url, apiKey, model = null, fetchImpl = fetch }) {
+  if (typeof url !== 'string' || !url || typeof apiKey !== 'string' || !apiKey) throw new TypeError('A Jev client needs a url and an apiKey.');
+  return decisionClient({ name: 'jev', label: 'Jev', url, apiKey, model: model ?? JEV_MODEL, sendModel: Boolean(model),
+    thresholds: { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD }, fetchImpl });
+}
+
+/** The `X-Nace-Client` and `User-Agent` value every Drex call carries: `claude-mem/<version>`. */
+export const drexClientHeader = (version = packageVersion()) => `${DREX_CLIENT_NAME}/${version}`;
+
+/** Drex on `<baseUrl>/systemone` with the user's Drex key. Every call names claude-mem and its version. */
+export function drexClient({ apiKey, baseUrl = DREX_BASE_URL, model = DREX_MODEL, fetchImpl = fetch, version = packageVersion() }) {
+  if (typeof apiKey !== 'string' || !apiKey) throw new TypeError('A Drex client needs an apiKey.');
+  const url = `${String(baseUrl || DREX_BASE_URL).replace(/\/+$/, '')}/systemone`;
+  const client = drexClientHeader(version);
+  return decisionClient({ name: 'drex', label: 'Drex', url, apiKey, model: model || DREX_MODEL, sendModel: true,
+    thresholds: { join: DREX_JOIN_THRESHOLD, suggest: DREX_SUGGEST_THRESHOLD }, headers: { 'X-Nace-Client': client, 'User-Agent': client }, fetchImpl });
+}
+
 /** The Jev client this install can use, from the worker's own provider settings: the CMEM Pro gateway
  * (`<base>/decisions` with the cm_pro_ key) or openrouter.ai (the Decisions API with the user's key),
  * with the gateway/key lock every provider applies. Any other provider or endpoint: null, no judge. */
-export function jevClientFromSettings(settings, { credential = (name) => getCredential(name), fetchImpl } = {}) {
+export function jevClientFromSettings(settings, { credential = (name) => getCredential(name), fetchImpl, persistedBaseUrl, env } = {}) {
   if (settings?.CLAUDE_MEM_PROVIDER !== 'openrouter') return null;
   const apiKey = String(settings.CLAUDE_MEM_OPENROUTER_API_KEY ?? '').trim() || credential('OPENROUTER_API_KEY') || '';
-  const base = String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? '').trim();
+  const base = resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl ?? '', settings.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
   if (isCmemGatewayUrl(base)) {
     // The gateway key is account-delivered: never a pool key, as the provider's own config holds.
     const url = `${base.replace(/\/+$/, '')}/decisions`;
@@ -190,39 +246,64 @@ export function jevClientFromSettings(settings, { credential = (name) => getCred
   return key ? jevClient({ url: OPENROUTER_DECISIONS_URL, apiKey: key, model: JEV_MODEL, fetchImpl }) : null;
 }
 
-export function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
-  return client ? jevJudge(client) : null;
+/** The Drex client from settings (CLAUDE_MEM_DREX_API_KEY, from settings.json or the worker environment); no key,
+ * no client. It does not depend on the observer provider. */
+export function drexClientFromSettings(settings, { fetchImpl } = {}) {
+  const apiKey = String(settings?.CLAUDE_MEM_DREX_API_KEY ?? '').trim();
+  if (!apiKey) return null;
+  const model = String(settings?.CLAUDE_MEM_DREX_MODEL ?? '').trim() || DREX_MODEL;
+  const baseUrl = String(settings?.CLAUDE_MEM_DREX_BASE_URL ?? '').trim() || DREX_BASE_URL;
+  return drexClient({ apiKey, baseUrl, model, ...(fetchImpl ? { fetchImpl } : {}) });
 }
 
-/** One judge's verdict on one conversation against the open requests of its project root, banded:
- * `join` (the code link, or a check at JOIN_THRESHOLD or above), `suggest` (between the thresholds)
- * or `new` (below SUGGEST_THRESHOLD, or no request picked). Null when the judge cannot place it. */
+/** The decision client My Work's judges and labels use. CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER `drex` selects
+ * Drex; empty (the default) keeps Jev on a CMEM Pro or OpenRouter install, as before. Null: no decision model. */
+export function decisionClientFromSettings(settings, options = {}) {
+  const provider = String(settings?.CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER ?? '').trim().toLowerCase();
+  if (provider === 'drex') return drexClientFromSettings(settings, options);
+  return jevClientFromSettings(settings, options);
+}
+
+/** The settings file's decision client (see decisionClientFromSettings), read the way the worker reads it. */
+export function configuredDecisionClient(settingsPath = USER_SETTINGS_PATH) {
+  return decisionClientFromSettings(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
+  );
+}
+
+export function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
+  const client = configuredDecisionClient(settingsPath);
+  return client ? decisionJudge(client) : null;
+}
+
+/** One judge's verdict on one conversation against the open requests of its project root, banded on the
+ * judge's own lines (JOIN_THRESHOLD and SUGGEST_THRESHOLD for Jev, DREX_JOIN_THRESHOLD and DREX_SUGGEST_THRESHOLD
+ * for Drex): `join` (the code link, or a check at the join line or above), `suggest` (between the lines) or `new`
+ * (below the suggestion line, or no request picked). Null when the judge cannot place it. */
 export async function judgeConversation(conversation, openRequests, judge) {
   const pick = await judge.judge(conversation, openRequests);
   if (!pick) return null;
   if (pick.requestId != null && !openRequests.some((request) => request.groupId === pick.requestId)) throw new Error(`Judge ${judge.name} picked ${pick.requestId}, which is not an open request.`);
-  const band = pick.requestId == null ? 'new' : bandFor(pick.confidence);
+  const band = pick.requestId == null ? 'new' : bandFor(pick.confidence, judge.thresholds);
   return {
     requestId: band === 'new' ? null : pick.requestId, confidence: pick.confidence, evidence: pick.evidence, judge: judge.name, band,
     ...(band === 'new' && pick.requestId != null ? { rejected: pick.requestId } : {}),
   };
 }
 
-/** The title a request of one conversation starts with: the goal from its opening ask, as the card shows it. */
-function ownTitle(openingAsk) {
-  return humanRequestTitle(openingAsk) || requestText(openingAsk, 120) || 'Untitled request';
-}
-
 /** Route every undecided conversation of the window, earliest first, one project root at a time:
  * `rules` first, then `judge` (Jev) when the install has one. A join writes the conversation into the
  * request through the same decisions `apply` takes, with a `judge` link whose evidence names the judge
  * and its score, and records the request's root; a suggestion makes the conversation its own request
- * and keeps the pick in the ledger's `suggestions` for the owner; `new` makes it its own request. A
- * conversation no judge can place (no code link and no Jev, a refused or failed call) stays undecided
- * for the grouping agent. With `apply` the ledger is written after every decision; otherwise this is
- * the plan, decided as if each earlier decision had been written. */
-export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false }) {
+ * and keeps the pick in the ledger's `suggestions` for the owner; `new` makes it its own request. A request
+ * started here is titled with the placeholder copied from its opening ask until the refresh's naming step
+ * writes its title (request-groups.mjs placeholderTitleFromAsk). A conversation no judge can place (no
+ * code link and no Jev, a refused or failed call) stays undecided for the grouping agent. With `apply` the
+ * ledger is written after every decision; otherwise this is the plan, decided as if each earlier decision
+ * had been written. `readGroupingInput` reads each root's grouping input elsewhere (the refresh job's reader thread,
+ * #7003): that walk scans the window's conversations, minutes on a multi-GiB database. Absent: read here. */
+export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false, readGroupingInput = null }) {
   const judges = [rulesJudge, ...(judge ? [judge] : [])];
   const ledger = readLedger(dir);
   const sinceEpoch = now - days * DAY_MS;
@@ -230,9 +311,13 @@ export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null,
   const skip = new Set();
   const routed = [], unplaced = [];
   let working = ledger.groups;
-  const persist = () => { if (apply) writeJsonAtomic(join(dir, 'request-groups.json'), working); };
+  // The hash of the request-groups.json `working` was read from: a shared write refuses it once another writer replaced that file.
+  let readHash = readHashOf(ledger, 'request-groups.json');
+  const persist = () => { if (apply) writeJsonAtomic(join(dir, 'request-groups.json'), working, { readHash }); };
   for (;;) {
-    const input = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
+    const input = readGroupingInput
+      ? await readGroupingInput({ ledger: { groups: working, progress: ledger.progress, agentWrittenPromptIds: ledger.agentWrittenPromptIds }, sinceEpoch, skip: [...skip] })
+      : groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
     if (!input.conversations.length) break;
     const { root } = input;
     // The open requests' anchors, read once per root for their worktree and start.
@@ -263,9 +348,14 @@ export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null,
       }
       // Applied runs re-read the ledger before each write: the owner may have answered a suggestion (or
       // another run decided this conversation) while the judge was awaited, and that answer must survive.
-      // Between this read and persist() nothing is awaited, so no other write can land in between.
+      // Nothing is awaited between this read and persist(), but another process (the worker, a CLI) can still
+      // write the file in between. With shared state on, persist() passes this read's hash and the shared write
+      // refuses the decision when the file changed since; running the judge again re-reads and decides again.
+      // With shared state off there is no such check: a write landing in that window is overwritten.
       if (apply) {
-        working = readLedger(dir).groups;
+        const current = readLedger(dir);
+        working = current.groups;
+        readHash = readHashOf(current, 'request-groups.json');
         if (working.conversations[key] || working.ignored?.[key]) { skip.add(key); continue; }
       }
       // The request picked, as the ledger holds it now: an owner Join meanwhile may have moved it into another
@@ -282,7 +372,7 @@ export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null,
         skip.add(key);
         continue;
       }
-      const title = ownTitle(conversation.openingAsk);
+      const title = placeholderTitleFromAsk(conversation.openingAsk);
       const decisions = target
         ? { groups: [{ title: target.title, conversations: [target.anchor, key], links: [{ kind: 'judge', conversations: [target.anchor, key], evidence: verdict.evidence }], ...(typeof root === 'string' && root ? { projectRoot: root } : {}) }] }
         : { groups: [{ title, conversations: [key] }] };
@@ -345,7 +435,7 @@ export function decideSuggestion({ dir, database, conversationKey, action, now =
     if (groups.conversations[conversationKey]) next = structuredClone(groups);
     else {
       const [candidate] = readCandidates(database, { conversationKeys: [conversationKey], excludedPromptIds: ledger.agentWrittenPromptIds });
-      next = applyDecisions(groups, { groups: [{ title: ownTitle(candidate?.firstAsk ?? ''), conversations: [conversationKey] }] }, { database, now, excludedPromptIds: ledger.agentWrittenPromptIds, enrichGroupIds: resolution?.groupKeys ?? null });
+      next = applyDecisions(groups, { groups: [{ title: placeholderTitleFromAsk(candidate?.firstAsk ?? ''), conversations: [conversationKey] }] }, { database, now, excludedPromptIds: ledger.agentWrittenPromptIds, enrichGroupIds: resolution?.groupKeys ?? null });
     }
     next.suggestions = { ...(next.suggestions ?? {}), [conversationKey]: { ...suggestion, status: 'declined', resolvedAt: iso(now), evidence: `Owner declined: not part of "${request?.title ?? suggestion.requestId}". ${suggestion.evidence}` } };
     next.updatedAt = iso(now);

@@ -59,6 +59,12 @@ export async function uploadRemoteHookSpool(): Promise<void> {
           try { rejection = await response.json(); } catch {}
           if (response.status === 413 || (response.status === 400 && rejection !== null
             && typeof rejection === 'object' && (rejection as Record<string, unknown>).code === 'INVALID_SPOOL_ENTRY')) {
+            // Workers predating pathless deliverable capture reject the new kind with this code.
+            // Acknowledge this optional item locally without holding up existing hook events.
+            if (entry.kind === 'remote_deliverables' && response.status === 400) {
+              logger.warn('HOOK', 'Remote worker declined deliverable metadata; update the remote worker to receive review cards');
+              return true;
+            }
             logger.error('HOOK', 'Remote worker rejected a capture event; preserving it in corrupt/ and continuing', { status: response.status });
             return 'rejected';
           }
@@ -202,7 +208,7 @@ export function nudgeWorkerToDrainHookSpool(): Promise<void> {
   return nudge;
 }
 
-/** Resolves once every nudge this process started has been delivered or timed out (≤ 250 ms). */
+/** Wait for the live handoffs and any metadata nudges started by this hook. */
 export async function settleHookSpoolNudges(): Promise<void> {
   await settleLiveObserverEvents();
   if (!pendingNudge && !remoteUploadRequested && selectRuntime() === 'worker') {
@@ -219,13 +225,13 @@ export async function settleHookSpoolNudges(): Promise<void> {
 /**
  * Compatibility entry point for hook capture. Inference inputs take a single
  * live handoff; only non-inference metadata goes to disk. hookCommand settles
- * the handoff within 250 ms. Neither path starts a worker or waits for readiness.
+ * the handoff within the hook budget. Neither path starts a worker or waits for readiness.
  */
-export function spoolHookEvent<K extends HookSpoolKind>(kind: K, payload: HookSpoolPayloadByKind[K]): string {
+export function spoolHookEvent<K extends HookSpoolKind>(kind: K, payload: HookSpoolPayloadByKind[K], deadlineAt?: number): string {
   if (isLiveObserverEvent(kind)) {
     return sendLiveObserverEvent({ kind, payload: {
       ...payload, platformSource: normalizePlatformSource(payload.platformSource),
-    }, enqueuedAtEpochMs: Date.now() } as import('../shared/hook-spool.js').HookSpoolEntry);
+    }, enqueuedAtEpochMs: Date.now() } as import('../shared/hook-spool.js').HookSpoolEntry, deadlineAt);
   }
   const entryPath = new HookSpool().enqueue(kind as DurableHookSpoolKind, payload as HookSpoolPayloadByKind[DurableHookSpoolKind]);
   logger.debug('HOOK', 'Hook event spooled for the worker', { kind, entryPath });

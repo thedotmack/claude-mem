@@ -11,18 +11,14 @@ description: "Install Claude-Mem plugin for persistent memory across sessions"
 
 ### When an AI agent installs for a user
 
-1. On the user's computer, run `npx claude-mem install --runtime worker` in an interactive terminal. Enable PTY if your shell tool offers it. Leave `--provider` and `--no-auto-start` unset so first-time setup can open in the browser.
-2. Before the browser opens, the installer asks in the terminal:
-   - **Overwrite existing installation?**, only when claude-mem is already installed.
-   - **Which agents to set up.** Pass `--ide <id>` (for example `--ide claude-code`) to skip this question.
-   - **Disable Claude Code auto-memory?**, only when Claude Code is one of the agents. Passing `--disable-auto-memory` answers "disable" and skips it; there is no flag for "leave enabled", so ask the user.
+1. If the user is available, run `npx claude-mem install --setup browser --runtime worker` on their computer. This opens browser setup even when the agent's terminal has no TTY. Leave `--provider` and `--no-auto-start` unset.
+2. An interactive terminal asks for an optional work email and, if the user enters one, an optional message. The user can press Enter to skip either prompt. A terminal without a TTY skips both. Keep the terminal running while it prepares the local runtime. When it prints **Continue setup in your browser**, open the printed URL in the user's browser if the page hasn't opened automatically. If you can't open their browser, give them that exact URL to open on the same computer.
+3. Hand control of the browser to the user. They choose agents, integrations and skills, set their preferences, choose local memory or the 30-day Cloud Sync trial, and complete any sign-in themselves. The first monthly trial includes private Work View and requires no card. Cloud Sync shares saved prompts, memories and summaries with that account. Work View shares groups, progress, reviews and published links after you approve the device.
+4. Wait for the installer to report the outcome before confirming setup. A failed integration must be reported as a partial installation.
 
-   Relay each question to the user and type the answer they give.
-3. Keep that terminal running. When it prints **Continue setup in your browser**, open the printed URL in the user's browser if the page hasn't opened automatically. If you can't open their browser, give them that exact URL to open on the same computer.
-4. At the end, the installer may ask in the terminal whether to share anonymized usage data. Relay that question too. It is skipped when `CI` or `DO_NOT_TRACK` is set, or when the user already answered it.
-5. Hand control to the user. They choose how to use memory and complete any sign-in themselves. Wait for the installer to report the outcome before confirming setup.
+If the user is away, run `npx claude-mem install --setup defer` to prepare the runtime and leave their choices pending. The next time they open My Work, it brings them to the GUI; existing agent integrations also show the onboarding link at session start. A plain non-TTY install without `--provider` or `--ide` also defers setup. Do not answer the user's agent, integration, skill, or account choices for them.
 
-If you only have a remote sandbox or can't allocate a local PTY, give the user the same command to run in their own terminal.
+If you only have a remote sandbox, give the user the browser command to run on their own computer; a browser in the sandbox cannot configure their local agents.
 
 ### Option 1: Grok Bot
 
@@ -42,25 +38,30 @@ Install and configure Claude-Mem with a single command:
 npx claude-mem install
 ```
 
-The interactive installer runs in three stages — runtime first, sign in second, then pick your memory provider. Before the first stage, an interactive terminal install asks once, optionally, for your email and a note on how we can help; press Enter to skip it. If you answer, the email and note (with the claude-mem version and OS) are sent to `https://cmem.ai/api/waitlist` and saved in `~/.claude-mem/settings.json` so you aren't asked again. Non-TTY (agent-run) installs, installs with `CI` set, and `CLAUDE_MEM_ONLINE_OPTIN=false` never ask.
+The standard interactive install starts in the terminal and opens the web GUI for configuration, including when you rerun the installer on a machine that has already completed setup. `--ide <id>` and `--disable-auto-memory` preset their corresponding GUI choices. `--runtime worker` also keeps browser setup.
 
-1. **Choose agents and install runtime.** Pre-selects detected agents, including OpenCode, OMP, Cursor, and Codex CLI. Offers to install Claude Code only when you select it and it isn't found. If the host download or installation fails, returns to agent selection so you can retry or choose another agent. Then checks Bun and uv, copies plugin files into the marketplace directory, registers the plugin, installs dependencies, and puts the `claude-mem` hook launcher on your PATH (see [How hooks reach claude-mem](#how-hooks-reach-claude-mem)).
-2. **Sign in.** Skipped for `--provider claude` (memory runs on your own Anthropic plan). An interactive terminal install with no `--provider` signs in only if you pick CMEM Pro in stage 3; `--provider codex`, `gemini` or `openrouter` still signs in first. Sign-in never asks for an email: it starts an OAuth pairing (`POST https://cmem.ai/api/installer/oauth/start`), prints a device code `XXXX-XXXX`, opens `authorization_url` in your browser, and polls until you are authenticated. No card required.
-3. **Choose your memory provider.** **CMEM Pro is pre-selected.** Picking it opens a checkout/trial URL, polls until the account is `ready`, writes `~/.claude-mem/settings.json`, and restarts the worker. Other choices: personal OpenRouter, Gemini, Anthropic plan, or `--provider host` (local loopback observer).
+1. **Start in the terminal.** Enter your work email to get product updates, or press Enter to skip. If you enter an address, you can leave a message about what you're working on or where you need help. The installer then checks Bun, copies plugin files, installs dependencies, and puts the `claude-mem` hook launcher on your PATH (see [How hooks reach claude-mem](#how-hooks-reach-claude-mem)). Keep the terminal running while you use the GUI.
+2. **Choose agents, integrations and skills.** The GUI offers the supported agents and pre-selects detected ones. Choose which integrations to configure and which bundled skills to enable. Claude Code's native auto-memory stays enabled unless you explicitly choose to disable it. Installing a claude-mem integration does not install its host application; installing a missing Claude Code host requires a separate opt-in.
+3. **Choose how to use memory.** Setup organizes recent work with your available signed-in agent. With a long history this can take several minutes: setup waits up to three, then moves on by itself while the work continues in the background. If its inference is unavailable, you can choose which conversations to send to cmem.ai for organization or continue with new work. Then choose local memory or On The Go. Local memory uses your existing Anthropic plan without a claude-mem login. On The Go connects Cloud Sync to your current memory provider. You can start your first 30-day monthly trial without a card. Add a card later to continue at $12/month. The $99 annual option is paid at signup. Existing Cloud Sync and Pro accounts can connect their device with their current plan.
+4. **Finish setup.** Review connection instructions and optional history import, then finish in the GUI. Cloud Sync users can open their [private Work View](https://cmem.ai/work) and follow their work across connected agents. The installer reports the result in the terminal.
+
+Sharing an email in the terminal sends it and your optional message, with the claude-mem version and OS, to `https://cmem.ai/api/waitlist` and saves the preference in `~/.claude-mem/settings.json`. A saved signup skips both questions on later installs. `CLAUDE_MEM_ONLINE_OPTIN=false` and `CI` suppress the offer. You can choose whether to share anonymized usage data in the GUI. Usage sharing respects `DO_NOT_TRACK`, `CI`, and a previously saved decision.
+
+For scripted or advanced installs, explicit provider flags, `--no-auto-start`, and the server runtime retain their command-line flow. An unattended install with an explicit `--ide` also keeps its configured automation behavior. Use `--provider claude` for your Anthropic plan, `--provider codex`, `--provider gemini`, or `--provider openrouter` for those providers, and `--provider host` for a local host observer. Personal API-key providers require a configured key on unattended runs.
 
 Headless or already signed in? See [CMEM Pro (manual / headless)](/cmem-pro-headless) for the exact settings the installer writes.
 
 ### Memory Provider Options
 
-- **CMEM Pro / claude-mem observer (pre-selected)** — memory runs off-plan through `https://cmem.ai/api/inference/v1` with model `cmem-observer`. **30 Day Free Trial**, then subscribe or fall back. Fallback is **event-driven**: `CLAUDE_MEM_PRO_FALLBACK_AT` is set when the gateway stops serving the account (a spent allowance, an inactive subscription, or a refused key), not on the trial end date, and memory then uses your Anthropic plan. See [CMEM Pro (manual / headless)](/cmem-pro-headless).
+- **CMEM Pro / claude-mem observer** — memory runs off-plan through `https://cmem.ai/api/inference/v1` with model `cmem-observer`. Fallback is **event-driven**: `CLAUDE_MEM_PRO_FALLBACK_AT` is set when the gateway stops serving the account (a spent allowance, an inactive subscription, or a refused key), not on the trial end date, and memory then uses your Anthropic plan. See [CMEM Pro (manual / headless)](/cmem-pro-headless).
 - **Your OpenRouter key** — memory runs off-plan on your OpenRouter credit. Empty base URL (or `https://openrouter.ai/api/v1`). **Never** send a personal `sk-or-` key to the cmem.ai inference gateway.
 - **Gemini API key** — memory runs off-plan on your Gemini key.
-- **Anthropic plan** (`--provider claude`) — memory shares your Claude plan usage. Skips the sign-in step. Local installs send cmem.ai only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup. Prompts for the Claude model used to compress observations (Haiku / Sonnet / Opus).
+- **Anthropic plan** (`--provider claude`) — memory shares your Claude plan usage. Skips the sign-in step. Local installs send cmem.ai your email and optional note (with the claude-mem version and OS) only if you share them, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup. The explicit command-line provider flow offers the Claude model used to compress observations (Haiku / Sonnet / Opus).
 - **Host observer (opt-in)** — `--provider host` uses the already-logged-in agent over a local loopback. No API key. See [Grok Bot Integration](/grok-bot).
 
 ### Skipping the Sign-In
 
-Interactive `--provider claude` skips the sign-in step. Unattended runs (no TTY) without `--provider` default to the Anthropic plan on a fresh install and reuse the configured provider otherwise. After an unattended install that skipped sign-in, the CLI offers an optional sign-in link; it is best-effort, never blocks or changes the exit status, and is skipped when `CI` is set. Local installs send cmem.ai only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup. You can finish a CMEM Pro pairing anytime by re-running `npx claude-mem install`, or by writing settings by hand ([manual / headless](/cmem-pro-headless)).
+Choose local memory in the GUI, or use `--provider claude`, to skip claude-mem sign-in. A plain unattended install defers the choices to onboarding instead of choosing an account for you. An explicit scripted install can retain its configured provider; fresh scripted installs with an explicit `--ide` and no provider use the Anthropic plan. Local installs send cmem.ai your email and optional note (with the claude-mem version and OS) only if you share them, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup. You can finish a CMEM Pro pairing anytime by re-running `npx claude-mem install`, or by writing settings by hand ([manual / headless](/cmem-pro-headless)).
 
 ### Option 3: Plugin Marketplace
 
@@ -114,11 +115,82 @@ npx claude-mem library status <agent>
 npx claude-mem library remove <agent>
 ```
 
+## Use Claude-Mem with Codex
+
+After installing the Codex integration, launch the terminal with
+`npx claude-mem codex`. The launcher shows the Claude-Mem banner before
+handing your terminal to Codex. Use `npx claude-mem codex desktop .` to open
+the current workspace in Codex Desktop. Both commands use the installed Codex
+client and its existing account and settings.
+
+In a local Desktop chat, choose the Claude-Mem plugin’s **Verify Claude-Mem
+capture and fresh-session recall** prompt or invoke the `codex-setup`
+skill. It walks through a disposable edit, checks the local worker's capture
+receipt, then gives you a prompt for a separate fresh chat to verify automatic
+recall. Capture can finish before the worker writes the detailed summary.
+The skill provides a readiness check for the fresh chat. The plugin ships
+the receipt checker, so this flow needs no npm
+download. If Codex asks you to approve local worker access, the checker reads
+only the capture evidence for the current checkout. If Codex asks you to
+review the Claude-Mem hooks, do that in Codex
+and start a new chat after approval. The check can read scoped Codex capture records from older workers that expose them. Pending work counts require the current worker.
+
+For release verification on macOS or Linux, run
+`python3 scripts/smoke-codex-experience.py` after building the checkout.
+Pass `--codex /path/to/codex` to check the runtime bundled with Desktop.
+
+## Verify a harness connection
+
+In the checkout you want to test, start a new agent session. Ask it to perform
+a harmless file action involving a distinctive test fact. Use a fact you are
+comfortable storing in project memory. Then check the worker from that checkout:
+
+```bash
+npx claude-mem connection codex
+```
+
+After the Codex capture turn ends, check the exact file and detail from the same checkout:
+
+```bash
+npx claude-mem connection codex --session "<capture session ID>" \
+  --file "<test filename>" --fact "<exact test detail>" --startup --wait 30
+```
+
+The indicator reports whether the worker is waiting for capture, waiting for
+startup context, or ready. When ready, open a fresh Codex chat to verify
+automatic recall. Omit `--wait` for one read. A wait that expires returns exit
+code 2. Add `--json` to read `recallReadiness` in scripts.
+
+Use the capture source for your harness: `codex`, `cursor`, `devin`,
+`opencode`, `hermes`, `grok-build`, or `grok-bot`. The command shows
+local evidence for the latest matching session started in the last 15 minutes.
+It lists the stored prompt, tool event, and observer-generated note separately.
+A pending observer count is a snapshot of live work. A missing note can also
+mean the observer found nothing to keep.
+
+Use `--since <epoch-ms>` to anchor the check to the start of your test,
+`--session <content-session-id>` for a particular turn's session, or
+`--project <name>` when the harness uses a different saved project key.
+`--json` prints the same receipt for scripted checks. The command reads the
+local worker. Hosted workers and MCP-only connections require verification in
+their own execution environment.
+
+For automatic recall, remove the test fact from the checkout, open a new
+session in the same harness, and ask what changed without giving the answer.
+Confirm the model did not use memory tools or read the file. Then allow memory
+tools and check exact-detail recall separately. A saved observation and a
+correct startup summary can coexist with a missing detail in startup context.
+
+For hooks that can return context on prompt submission, including Codex and
+Devin, see [semantic context settings](/configuration). The opt-in
+`CLAUDE_MEM_SEMANTIC_INJECT` setting adds a bounded set of relevant notes.
+Use explicit observation retrieval when those notes still omit the requested
+detail.
+
 ## System Requirements
 
-- **Node.js**: 20.0.0 or higher
-- **Bun** ≥ 1.0 (auto-installed by `npx claude-mem install` if missing)
-- **uv** (auto-installed if missing — provides Python for Chroma's embedding service)
+- **Node.js**: 20.19 or later in the 20.x line, or 22.12 or later
+- **Bun** ≥ 1.2.16 (the hook launcher is compiled with Bun and that step needs it; `npx claude-mem install` installs Bun if it is missing). On macOS 27 the signed launcher needs 1.4.1 or newer.
 - **Claude Code** 2.1.139 or later (the first release with exec-form hook `args`), or another supported host (Cursor, Grok Bot, Windsurf, OpenCode, Codex CLI, Antigravity CLI, OpenClaw)
 - **SQLite 3**: bundled via `bun:sqlite`
 
@@ -151,7 +223,7 @@ npm run worker:status
 
 #### 1. Automatic Dependency Installation
 
-Dependencies are installed automatically by `npx claude-mem install` and `npx claude-mem repair`. Heavy lifting (Bun + uv install, `bun install` inside the plugin cache, compiling the hook launcher) happens behind a visible installer spinner. Works cross-platform on Windows, macOS, and Linux.
+Dependencies are installed automatically by `npx claude-mem install` and `npx claude-mem repair`. Heavy lifting (Bun installation, `bun install` inside the plugin cache, compiling the hook launcher) happens behind a visible installer spinner. Works cross-platform on Windows, macOS, and Linux.
 
 The plugin also ships a Setup hook (`version-check.js`) that runs `bun install` in the plugin root when its declared dependencies are missing and records the `.install-version` marker once they are complete. Claude Code fires Setup only for `claude --init`, `claude --init-only` and `claude -p --maintenance`, never on plugin install, update or a normal session start, so for a marketplace install whose dependencies are missing, run `npx claude-mem install` (or `claude --init-only`). The Setup hook always exits 0.
 
@@ -170,7 +242,7 @@ Data is stored in `~/.claude-mem/`:
 - Database: `~/.claude-mem/claude-mem.db`
 - PID file: `~/.claude-mem/.worker.pid`
 - Port file: `~/.claude-mem/.worker.port`
-- Logs: `~/.claude-mem/logs/worker-YYYY-MM-DD.log`
+- Logs: `~/.claude-mem/logs/claude-mem-YYYY-MM-DD.log`
 - Settings: `~/.claude-mem/settings.json`
 
 Override with environment variable:
@@ -202,6 +274,8 @@ See [CMEM Pro (manual / headless)](/cmem-pro-headless).
 ## Upgrading
 
 claude-mem updates itself: once a day it checks the release its owner promotes and installs it while you are away (see [Auto-update](/auto-update)). To update by hand, run `npx claude-mem update`. The on-PATH launcher is version-stable: it carries no claude-mem logic, so an update does not need a new one. When an update does need a newer launcher, the startup SessionStart self-heal compiles it, and that first session may miss memory context while it does. `npx claude-mem update` refreshes the plugin, its dependencies and the launcher in one step. If an update leaves dependencies missing, run `npx claude-mem@latest install`.
+
+`update` (also available as `upgrade`) keeps your configured provider, model, runtime, account, and preferences. It refreshes the saved agent selection without reopening the setup wizard or repeating optional email, telemetry, and auto-memory questions. Older installations without a saved agent selection refresh the shared plugin and keep existing agent configuration. If a provider choice or API key is missing, an interactive update asks only for that setup; an unattended update with missing provider credentials reports what needs fixing. Run `npx claude-mem install` when you want to change your setup.
 
 See [CHANGELOG](https://github.com/thedotmack/claude-mem/blob/main/docs/CHANGELOG.md) for complete version history.
 

@@ -1,4 +1,6 @@
 import path from 'path';
+import { marketplaceDirectory } from '../../shared/claude-code-plugin-paths.js';
+import { syncCodexReviewShortcut } from './codex-review-shortcut.js';
 import { homedir } from 'os';
 import {
   execFileSync,
@@ -17,8 +19,13 @@ import { CONTEXT_BLOCK_CLOSE, CONTEXT_BLOCK_OPEN, LIBRARY_GROUPS } from '../wire
 import { applyLibraryForInstaller, hasLibraryRecord, removeLibraryForInstaller } from '../wire-gateway/library/library-runtime.js';
 import { stripLegacyContextBlock } from '../wire-gateway/library/text-block.js';
 import type { ConfigMemberItem, LibraryMigration } from '../wire-gateway/library/types.js';
-import { paths } from '../../shared/paths.js';
+import { expandHome, paths } from '../../shared/paths.js';
+import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
 import { buildSpawnSyncInvocation, lookupWindowsCommandCandidates, type SpawnSyncInvocation } from '../../shared/spawn.js';
+import { currentLauncherHostEnvironment, resolveLauncherBinaryPath } from '../../launcher/install-launcher.js';
+import { findTomlAssignmentInTable, readTomlBooleanInTable, stripTomlComment, tomlStructuralLines } from '../../shared/codex-toml.js';
+import { patchTomlDocument } from '../wire-gateway/edit/toml-editor.js';
+import { registerCodexUserHooks, removeCodexUserHooks, type CodexUserHooksResult } from './codex-user-hooks.js';
 
 const CODEX_DIR = path.resolve(process.env.CODEX_HOME || path.join(homedir(), '.codex'));
 const CODEX_AGENTS_MD_PATH = path.join(CODEX_DIR, 'AGENTS.md');
@@ -33,11 +40,23 @@ const REQUIRED_MARKETPLACE_FILES = [
   path.join('plugin', '.codex-plugin', 'plugin.json'),
   path.join('plugin', '.mcp.json'),
   path.join('plugin', 'hooks', 'codex-hooks.json'),
-  path.join('plugin', 'skills', 'mem-search', 'SKILL.md'),
+  path.join('plugin', 'skills', RUNTIME_SKILLS.memSearch, 'SKILL.md'),
 ];
+export { readTomlBooleanInTable };
+
+export function hasDeprecatedCodexHooksFlag(configPath = CODEX_CONFIG_PATH): boolean {
+  try {
+    const lines = tomlStructuralLines(readFileSync(configPath, 'utf8').split(/\r?\n/));
+    return findTomlAssignmentInTable(lines, '[features]', 'codex_hooks') !== null;
+  } catch {
+    return false;
+  }
+}
+
 const WINDOWS_CODEX_EXTENSIONS = new Set(['.cmd', '.exe', '.bat', '.com']);
 const MACOS_CODEX_BUNDLE_PATHS = [
   '/Applications/ChatGPT.app/Contents/Resources/codex',
+  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
   '/Applications/Codex.app/Contents/Resources/codex',
 ];
 
@@ -167,11 +186,13 @@ export function resolveCodexSpawnInvocation(
   platform: NodeJS.Platform = process.platform,
   windowsLookup: () => string | null = lookupCodexOnWindows,
   macOSLookup: () => string | null = lookupCodexOnMacOS,
+  timeout?: number,
 ): SpawnSyncInvocation {
   const resolvedCommand = resolveCodexCommand(platform, windowsLookup, macOSLookup);
   return buildSpawnSyncInvocation(resolvedCommand, args, {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout,
   }, platform);
 }
 
@@ -183,8 +204,8 @@ export function resolveCodexSpawnInvocation(
  * PATHEXT, so resolve the shim first. Native executables run directly; .cmd
  * and .bat shims use an explicit cmd.exe wrapper without the shell option.
  */
-export function codexSpawn(args: string[]): SpawnSyncReturns<string> {
-  const invocation = resolveCodexSpawnInvocation(args);
+export function codexSpawn(args: string[], timeout?: number): SpawnSyncReturns<string> {
+  const invocation = resolveCodexSpawnInvocation(args, undefined, undefined, undefined, timeout);
   return spawnSync(invocation.command, invocation.args, invocation.options);
 }
 
@@ -229,55 +250,23 @@ function registerCodexMarketplace(marketplaceRoot: string, run = runCodex): void
   run(['plugin', 'marketplace', 'add', marketplaceRoot]);
 }
 
-/** A header's trailing comment is not part of its name; quoted hashes are. */
-function stripTomlComment(line: string): string {
-  let quote: '"' | "'" | null = null;
-  for (let index = 0; index < line.length; index++) {
-    const character = line[index];
-    if (quote !== null) {
-      if (quote === '"' && character === '\\') index++;
-      else if (character === quote) quote = null;
-    } else if (character === '"' || character === "'") {
-      quote = character;
-    } else if (character === '#') {
-      return line.slice(0, index);
-    }
-  }
-  return line;
+/**
+ * One boolean in config.toml text, set through the Library's TOML editor (the
+ * one writeCodexPluginConfig's items go through): a dotted key keeps its
+ * spelling, and the rest of the line (a trailing comment, a CRLF) stays.
+ * `keys` are literal; dots and backslashes in them are escaped here.
+ */
+function setTomlBoolean(content: string, keys: string[], enabled: boolean): string {
+  const keyPath = keys.map((key) => key.replace(/[\\.]/g, (character) => `\\${character}`)).join('.');
+  return new TextDecoder().decode(patchTomlDocument(new TextEncoder().encode(content), { set: [{ keyPath, value: enabled }] }));
 }
 
-/** Preserve line indices while excluding multiline string contents from table/key recognition. */
-function tomlStructuralLines(lines: string[]): string[] {
-  let multiline: '"""' | "'''" | null = null;
-  return lines.map((line) => {
-    const structural = multiline === null ? stripTomlComment(line) : '';
-    let quote: '"' | "'" | null = null;
-    for (let index = 0; index < line.length; index++) {
-      if (multiline !== null) {
-        if (multiline === '"""' && line[index] === '\\') {
-          index++;
-        } else if (line.startsWith(multiline, index)) {
-          // TOML permits one or two quote characters immediately before the closing delimiter.
-          const character = multiline[0];
-          let count = 3;
-          while (count < 5 && line[index + count] === character) count++;
-          index += count - 1;
-          multiline = null;
-        }
-      } else if (quote !== null) {
-        if (quote === '"' && line[index] === '\\') index++;
-        else if (line[index] === quote) quote = null;
-      } else if (line[index] === '#') {
-        break;
-      } else if (line.startsWith('"""', index) || line.startsWith("'''", index)) {
-        multiline = line.slice(index, index + 3) as '"""' | "'''";
-        index += 2;
-      } else if (line[index] === '"' || line[index] === "'") {
-        quote = line[index] as '"' | "'";
-      }
-    }
-    return structural;
-  });
+export function setTomlPluginEnabled(content: string, pluginId: string, enabled: boolean): string {
+  return setTomlBoolean(content, ['plugins', pluginId, 'enabled'], enabled);
+}
+
+export function setTomlFeatureEnabled(content: string, featureName: string, enabled: boolean): string {
+  return setTomlBoolean(content, ['features', featureName], enabled);
 }
 
 function normalizeTomlHeader(line: string): string | null {
@@ -530,14 +519,6 @@ function isCodexTranscriptWatch(watch: Record<string, unknown>): boolean {
   return watch.name === 'codex' || watch.schema === 'codex';
 }
 
-function expandHome(inputPath: string): string {
-  if (inputPath === '~') return homedir();
-  if (inputPath.startsWith('~/') || inputPath.startsWith('~\\')) {
-    return path.join(homedir(), inputPath.slice(2));
-  }
-  return inputPath;
-}
-
 function isLegacyCodexAgentsContext(context: Record<string, unknown>): boolean {
   if (context.mode !== 'agents') return false;
 
@@ -590,6 +571,25 @@ export function stripLegacyTranscriptWatchContexts(configPath = CODEX_TRANSCRIPT
 
 const cleanupLegacyCodexTranscriptAgentsContext = disableCodexTranscriptAgentsContext;
 
+/**
+ * Register claude-mem's hooks in the home's own hooks.json, not in the plugin
+ * bundle: Codex re-approves a bundled hook after every plugin update, and a
+ * user-level hook only when its declaration changes (see codex-user-hooks.ts).
+ * `dryRun` checks that the existing file can be merged without writing it.
+ */
+function registerCodexHooksForHome(
+  marketplaceRoot: string,
+  codexHome: string,
+  options: { dryRun?: boolean; launcherPath?: string } = {},
+): CodexUserHooksResult {
+  return registerCodexUserHooks({
+    codexHome,
+    hookDefinitionsPath: path.join(marketplaceRoot, 'plugin', 'hooks', 'codex-hooks.json'),
+    launcherPath: options.launcherPath ?? resolveLauncherBinaryPath(currentLauncherHostEnvironment()),
+    dryRun: options.dryRun,
+  });
+}
+
 export async function installCodexCli(marketplaceRootOverride?: string): Promise<number> {
   console.log('\nInstalling Claude-Mem for Codex CLI (native hooks)...\n');
 
@@ -615,29 +615,48 @@ export function installCodexPluginForHome(options: {
   spawn: CodexSpawn;
   /** Whose Library record the settings go in (default: T3 Code, the only caller). */
   agentId?: string;
+  /** Defaults to the on-PATH claude-mem launcher. */
+  launcherPath?: string;
 }): void {
   const root = assertCodexMarketplaceRoot(options.marketplaceRoot);
   assertCodexMarketplaceSupported(options.spawn);
+  // Refuse an unreadable hooks.json before changing anything in this home.
+  registerCodexHooksForHome(root, options.homePath, { dryRun: true, launcherPath: options.launcherPath });
   const run = (args: string[]) => runCodex(args, options.spawn);
   registerCodexMarketplace(root, run);
+  // The refreshed plugin copy bundles no hooks, so adding it first means the
+  // user-level hooks written next are the only registration.
   run(['plugin', 'add', CODEX_PLUGIN_ID]);
   writeCodexPluginConfig(true, path.join(options.homePath, 'config.toml'), options.agentId ?? 't3code');
+  registerCodexHooksForHome(root, options.homePath, { launcherPath: options.launcherPath });
 }
 
 export function disableCodexPluginForHome(homePath: string, agentId = 't3code'): void {
   writeCodexPluginConfig(false, path.join(homePath, 'config.toml'), agentId);
+  removeCodexUserHooks(homePath);
 }
 
 function performCodexInstall(marketplaceRootOverride?: string): number {
   assertCodexMarketplaceSupported();
   const marketplaceRoot = resolvePluginMarketplaceRoot(marketplaceRootOverride);
 
+  // Refuse an unreadable hooks.json before changing anything in Codex's home.
+  registerCodexHooksForHome(marketplaceRoot, CODEX_DIR, { dryRun: true });
+
   console.log(`  Registering Codex plugin marketplace: ${marketplaceRoot}`);
   repairStaleMarketplaceRegistration();
   registerCodexMarketplace(marketplaceRoot);
   enableCodexPluginConfig();
+  // The refreshed plugin copy bundles no hooks, so adding it first means the
+  // user-level hooks written next are the only registration.
   runCodex(['plugin', 'add', CODEX_PLUGIN_ID]);
   console.log('  Installed Codex plugin cache.');
+  const hooks = registerCodexHooksForHome(marketplaceRoot, CODEX_DIR);
+  console.log(`  Registered ${hooks.hookCount} claude-mem hooks in ${hooks.hooksPath}${hooks.changed ? '' : ' (already registered)'}`);
+  const launcherPath = resolveLauncherBinaryPath(currentLauncherHostEnvironment());
+  if (!existsSync(launcherPath)) {
+    console.warn(`  The claude-mem launcher is not at ${launcherPath} yet. Codex hooks run through it; run: npx claude-mem@latest install`);
+  }
   if (!cleanupLegacyCodexAgentsMdContext()) {
     console.warn(`  Native Codex hooks registered, but failed to remove legacy AGENTS.md context from ${CODEX_AGENTS_MD_PATH}.`);
   }
@@ -656,6 +675,10 @@ Inspect the plugin and marketplace state with:
     return 1;
   }
 
+  if (marketplaceRoot === path.resolve(marketplaceDirectory()) && syncCodexReviewShortcut(CODEX_DIR)) {
+    console.log('  Year in Review: $2026 (fallback: $claude-mem:2026)');
+  }
+
   console.log(`
 Installation complete!
 
@@ -664,8 +687,12 @@ Plugin source:     ${marketplaceRoot}
 
 Next steps:
   1. Open Codex CLI in your project
-  2. Review and trust the seven claude-mem hooks when Codex prompts you
+  2. Review and trust the ${hooks.hookCount} claude-mem hooks when Codex prompts you, or with /hooks
   3. Restart sessions opened before trusting the hooks
+
+The hooks live in ${hooks.hooksPath}, so this approval stays valid
+across claude-mem updates. Codex asks again only when a hook's own
+definition changes or another tool's hook is removed ahead of it.
 
 For a fresh setup, the supported entry point is:
   npx claude-mem@latest install
@@ -674,25 +701,44 @@ For a fresh setup, the supported entry point is:
 }
 
 /**
+ * Bound on `codex plugin list` during install verification. The scoped listing
+ * measured about 0.7 s on codex-cli 0.170.0, but the command can also contact
+ * remote marketplaces, and an unbounded call there could hang setup forever.
+ * Ten seconds leaves over 10x headroom on that measurement; a timeout only
+ * makes the state unknown, which warns and continues (see below).
+ */
+const CODEX_PLUGIN_LIST_TIMEOUT_MS = 10_000;
+
+/**
  * Surface a failed install instead of reporting success into a void: a plugin
  * that Codex cannot list will silently never inject context.
  *
  * Returns false only when Codex positively reported the plugin as absent. An
  * unusable `plugin list` (spawn error, non-zero exit) means the state is
- * unknown, not broken; the install steps themselves succeeded, so that warns
+ * unknown, not broken (as are a timeout and output that is not the JSON
+ * listing); the install steps themselves succeeded, so that warns
  * and continues rather than failing a good install on an unrelated CLI hiccup.
  */
-export function verifyCodexPluginLoaded(spawn: CodexSpawn = codexSpawn): boolean {
-  const result = spawn(['plugin', 'list']);
-  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS)): boolean {
+  const args = ['plugin', 'list', '--marketplace', MARKETPLACE_NAME, '--json'];
+  const result = spawn(args);
+  let installed: unknown;
+  if (!result.error && result.status === 0) {
+    try {
+      installed = JSON.parse(result.stdout ?? '').installed;
+    } catch {
+      // Older or unavailable Codex builds may not return a structured listing.
+    }
+  }
 
-  if (result.error || result.status !== 0) {
-    console.warn('  Could not verify the Codex plugin list. Check with: codex plugin list');
-    if (output) console.warn(`  ${output.split('\n')[0]}`);
+  if (!Array.isArray(installed)) {
+    console.warn(`  Could not verify the Codex plugin list. Check with: codex ${args.join(' ')}`);
+    const detail = result.error?.message || result.stderr?.trim();
+    if (detail) console.warn(`  ${detail.split('\n')[0]}`);
     return true;
   }
 
-  if (!output.includes(CODEX_PLUGIN_ID)) {
+  if (!installed.some(plugin => plugin?.pluginId === CODEX_PLUGIN_ID && plugin.installed === true)) {
     console.error(`  Codex did not list ${CODEX_PLUGIN_ID} after install.`);
     return false;
   }
@@ -705,12 +751,22 @@ export function uninstallCodexCli(): number {
   console.log('\nUninstalling Claude-Mem Codex CLI integration...\n');
 
   let failed = false;
+  syncCodexReviewShortcut(CODEX_DIR, true);
 
   try {
     disableCodexPluginConfig();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`\nCodex plugin config update failed: ${message}`);
+    failed = true;
+  }
+
+  try {
+    const removed = removeCodexUserHooks(CODEX_DIR);
+    console.log(`  Removed claude-mem hooks from ${removed.hooksPath}${removed.changed ? '' : ' (none registered)'}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`\nCodex hooks removal failed: ${message}`);
     failed = true;
   }
 

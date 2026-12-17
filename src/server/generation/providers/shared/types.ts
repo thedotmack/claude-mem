@@ -27,7 +27,10 @@ export interface ServerGenerationResult {
   readonly modelId?: string;
 }
 
+export const SERVER_GENERATION_PROVIDERS = ['claude', 'gemini', 'openrouter', 'openai-compatible'] as const;
+export type ServerGenerationProviderLabel = (typeof SERVER_GENERATION_PROVIDERS)[number];
+
 export interface ServerGenerationProvider {
-  readonly providerLabel: 'claude' | 'gemini' | 'openrouter';
+  readonly providerLabel: ServerGenerationProviderLabel;
   generate(context: ServerGenerationContext, signal?: AbortSignal): Promise<ServerGenerationResult>;
 }

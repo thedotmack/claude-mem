@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ToggleSwitch, saveStatusClass } from './ContextSettingsModal';
 import { useWireGateway, type WireLoad } from '../hooks/useWireGateway';
+import { formatShortTime } from '../utils/formatters';
 import {
   WIRE_AGENT_STATE_BADGES,
   WIRE_CONTEXT_PART_KINDS,
@@ -215,7 +216,7 @@ export function LiveCalls({ calls, trace, recordingOn, loadCallBodies }: {
               </span>
             </div>
             <div className="wire-muted">
-              {new Date(call.time).toLocaleTimeString()} · {call.method} {call.path}
+              {formatShortTime(Date.parse(call.time), { seconds: true })} · {call.method} {call.path}
               {call.durationMs !== undefined && ` · ${(call.durationMs / 1000).toFixed(1)}s`}
               {callTokens(call) && ` · ${callTokens(call)}`}
             </div>

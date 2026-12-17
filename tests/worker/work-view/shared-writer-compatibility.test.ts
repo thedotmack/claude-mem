@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -9,10 +10,10 @@ import { sharedRecordKey } from '../../../src/services/work-view/shared-records.
 import { resolvePythonCommand } from '../../../src/services/work-view/python.js';
 
 const disposals: Array<() => void> = [];
-afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
+afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'shared-writer-compat-'));
-  disposals.push(() => rmSync(directory, { recursive: true, force: true }));
+  disposals.push(() => removeTempDir(directory));
   const ledger = join(directory, 'work-view'); mkdirSync(ledger);
   const store = new SessionStore(join(directory, 'claude-mem.db'));
   disposals.push(() => store.close());
@@ -65,9 +66,12 @@ test('Python keeps an accepted shared write after ambiguous timeout and never fa
   expect(result.stderr).toContain('timed out');
   expect(storyRecord(f)?.value).toMatchObject({ narrative: 'Original story', preferences: [{ source: 'owner-goals', preference: 'Keep tests fast.' }] });
   expect(JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).preferences).toEqual([]);
-  expect(f.store.getWorkStateEntries(['home'])).toHaveLength(1);
+  // This rules-only fixture has no task rows; its sole work-state entry would be the source watermark.
+  // An accepted write without an acknowledgement must not mark the whole map as saved.
+  expect(f.store.getWorkStateEntries(['home'])).toHaveLength(0);
   f.adapter.reconcile({ captureActivity: false });
   expect(JSON.parse(readFileSync(join(f.ledger, 'story.json'), 'utf8')).preferences).toHaveLength(1);
+  expect(f.store.getWorkStateEntries(['home'])).toHaveLength(0);
 }, 10_000);
 
 test('Python uses the legacy file path only when an old worker does not advertise shared persistence', async () => {
@@ -81,8 +85,11 @@ test('Python uses the legacy file path only when an old worker does not advertis
 }, 10_000);
 
 test('the offline CLI persists directly to the local database without requiring an HTTP worker', async () => {
-  const f = fixture(); let httpCalls = 0;
-  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch() { httpCalls++; return new Response('offline', { status: 503 }); } });
+  const f = fixture(); const httpCalls: unknown[] = [];
+  const server = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) {
+    httpCalls.push({ method: request.method, path: new URL(request.url).pathname, body: await request.json() });
+    return new Response('offline', { status: 503 });
+  } });
   disposals.push(() => server.stop(true));
   const input = join(f.directory, 'story-input.json');
   writeFileSync(input, JSON.stringify({ narrative: 'Saved without the worker', preferences: [] }));
@@ -92,7 +99,9 @@ test('the offline CLI persists directly to the local database without requiring 
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   expect(exitCode, stderr).toBe(0);
   expect(JSON.parse(stdout)).toMatchObject({ recorded: 'story' });
-  expect(httpCalls).toBe(0);
+  // A best-effort wake is now expected, but the rejected notification must
+  // never make the local durable write depend on an HTTP acknowledgement.
+  expect(httpCalls).toEqual([{ method: 'POST', path: '/api/work-view/shared-ledger/wake', body: { committed: true, rulesChanged: true } }]);
   const settings = JSON.parse(readFileSync(join(f.directory, 'settings.json'), 'utf8'));
   const deviceId = settings.env?.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID;
   expect(deviceId).toBeTruthy();

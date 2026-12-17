@@ -2,7 +2,7 @@ import type { Request } from '../../data'
 import type { VMedia } from './media'
 
 /**
- * Every image the drawer's records link, newest record first, each once: one turn links the same images to every
+ * Every image a request's records link (its Deliverables page shows them), newest record first, each once: one turn links the same images to every
  * observation it stored. This is the set request.media.count counts (request-projection.mjs requestMediaSummary).
  */
 export function requestImages(request: Pick<Request, 'granular'>): VMedia | undefined {

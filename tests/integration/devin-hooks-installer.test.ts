@@ -146,6 +146,26 @@ describe('installDevinHooks', () => {
     }
   });
 
+  test('refuses a hook event that is not a list instead of spreading it into the config', () => {
+    const configPath = scratchConfigPath();
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    const original = JSON.stringify({ model: 'swe-1', hooks: { PostToolUse: 'audit --log', SessionStart: { matcher: '' } } }, null, 2);
+    writeFileSync(configPath, original);
+    expect(installDevinHooks(configPath)).toBe(1);
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+    expect(readdirSync(path.dirname(configPath)).some((name) => name.startsWith('config.json.bak-'))).toBe(false);
+
+    // Uninstall only removes our entries and never spreads, so it stays tolerant.
+    expect(uninstallDevinHooks(configPath)).toBe(0);
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+
+    // Events we do not write keep a non-array value, as in the sibling installers.
+    const untouched = JSON.stringify({ hooks: { PreToolUse: 'audit --log' } }, null, 2);
+    writeFileSync(configPath, untouched);
+    expect(installDevinHooks(configPath)).toBe(0);
+    expect(readConfig(configPath).hooks.PreToolUse).toBe('audit --log');
+  });
+
   test('status reports installed state; uninstall removes only claude-mem hooks', () => {
     const configPath = scratchConfigPath();
     mkdirSync(path.dirname(configPath), { recursive: true });

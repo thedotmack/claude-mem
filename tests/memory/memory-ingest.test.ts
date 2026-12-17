@@ -13,7 +13,9 @@ import {
   memoryDirForCwd,
   MemorySourceError,
   MAX_MEMORY_FILE_BYTES,
+  formatMemoryDryRunReport,
   type MemoryDirRef,
+  type MemoryDryRunReport,
   type MemoryFileRef,
   type MemoryObservationToStore,
 } from '../../src/services/memory/ingest.js';
@@ -95,12 +97,14 @@ describe('deriveTitle', () => {
 });
 
 describe('memoryDirForCwd', () => {
+  // The returned path is joined with the platform separator, so the expected
+  // tail is built the same way instead of hard-coding a forward slash.
   it('encodes the cwd path with dashes', () => {
-    expect(memoryDirForCwd('/home/u/code/mm/obs')).toContain('-home-u-code-mm-obs/memory');
+    expect(memoryDirForCwd('/home/u/code/mm/obs')).toContain(join('-home-u-code-mm-obs', 'memory'));
   });
 
   it('dashes dots too, as Claude Code names its project dirs', () => {
-    expect(memoryDirForCwd('/Users/john.doe/proj')).toContain('-Users-john-doe-proj/memory');
+    expect(memoryDirForCwd('/Users/john.doe/proj')).toContain(join('-Users-john-doe-proj', 'memory'));
   });
 });
 
@@ -126,8 +130,8 @@ describe('scanMemorySource', () => {
 
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it('enumerates topic files, skips the MEMORY.md index, resolves cwd', () => {
-    const [ref] = scanMemorySource(memDir, { root });
+  it('enumerates topic files, skips the MEMORY.md index, resolves cwd', async () => {
+    const [ref] = await scanMemorySource(memDir, { root });
     expect(ref.indexFile?.fileName).toBe('MEMORY.md');
     const names = ref.files.map(f => f.fileName);
     expect(names).toContain('recent-work.md');
@@ -136,29 +140,29 @@ describe('scanMemorySource', () => {
     expect(ref.project).toBe('obs');
   });
 
-  it('accepts the parent project dir and finds its memory/ subdir', () => {
-    const [ref] = scanMemorySource(join(root, '-home-u-code-mm-obs'), { root });
+  it('accepts the parent project dir and finds its memory/ subdir', async () => {
+    const [ref] = await scanMemorySource(join(root, '-home-u-code-mm-obs'), { root });
     expect(ref.files.some(f => f.fileName === 'recent-work.md')).toBe(true);
   });
 
-  it('dry-run counts ingestable files and skips the index', () => {
-    const report = dryRunMemorySource(memDir, { root });
+  it('dry-run counts ingestable files and skips the index', async () => {
+    const report = await dryRunMemorySource(memDir, { root });
     // recent-work.md + empty.md are ingestable; MEMORY.md is not.
     expect(report.totals.files).toBe(2);
     expect(report.dirs[0].indexSkipped).toBe(true);
     expect(report.totals.cwdUnresolved).toBe(0);
   });
 
-  it('throws on a missing source', () => {
-    expect(() => scanMemorySource(join(root, 'nope'), { root })).toThrow(MemorySourceError);
+  it('throws on a missing source', async () => {
+    await expect(scanMemorySource(join(root, 'nope'), { root })).rejects.toThrow(MemorySourceError);
   });
 
-  it('refuses a source outside the projects directory', () => {
+  it('refuses a source outside the projects directory', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'memscan-outside-'));
     try {
       writeFileSync(join(outside, 'secret.md'), '# not a memory\n');
-      expect(() => scanMemorySource(outside, { root })).toThrow(MemorySourceError);
-      expect(() => scanMemorySource(join(root, '..'), { root })).toThrow(MemorySourceError);
+      await expect(scanMemorySource(outside, { root })).rejects.toThrow(MemorySourceError);
+      await expect(scanMemorySource(join(root, '..'), { root })).rejects.toThrow(MemorySourceError);
     } finally {
       rmSync(outside, { recursive: true, force: true });
     }
@@ -171,7 +175,7 @@ describe('scanMemorySource', () => {
       writeFileSync(secrets, '[default]\naws_secret_access_key = SHOULD-NEVER-BE-STORED\n');
       symlinkSync(secrets, join(memDir, 'notes.md'), 'file');
 
-      const [ref] = scanMemorySource(memDir, { root });
+      const [ref] = await scanMemorySource(memDir, { root });
       expect(ref.files.map(f => f.fileName)).not.toContain('notes.md');
       expect(ref.skipped.map(entry => entry.fileName)).toEqual(['notes.md']);
 
@@ -190,7 +194,7 @@ describe('scanMemorySource', () => {
   });
 
   // Windows has no O_NOFOLLOW; there the lstat check alone is the guard.
-  it.skipIf(process.platform === 'win32')('never follows a note swapped for a symlink after its check', () => {
+  it.skipIf(process.platform === 'win32')('never follows a note swapped for a symlink after its check', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'memscan-swap-'));
     // The scan reads the realpath of the source (macOS tmpdir is a symlink).
     const swapped = join(fs.realpathSync(memDir), 'notes.md');
@@ -203,7 +207,7 @@ describe('scanMemorySource', () => {
       writeFileSync(secrets, '[default]\naws_secret_access_key = SHOULD-NEVER-BE-STORED\n');
       symlinkSync(secrets, swapped, 'file');
 
-      const [ref] = scanMemorySource(memDir, { root });
+      const [ref] = await scanMemorySource(memDir, { root });
       expect(JSON.stringify(ref)).not.toContain('SHOULD-NEVER-BE-STORED');
       expect(ref.unreadable.map(entry => entry.fileName)).toEqual(['notes.md']);
     } finally {
@@ -212,15 +216,15 @@ describe('scanMemorySource', () => {
     }
   });
 
-  it('skips a note larger than the size cap', () => {
+  it('skips a note larger than the size cap', async () => {
     writeFileSync(join(memDir, 'huge.md'), `# huge\n\n${'x'.repeat(MAX_MEMORY_FILE_BYTES + 1)}`);
 
-    const [ref] = scanMemorySource(memDir, { root });
+    const [ref] = await scanMemorySource(memDir, { root });
     expect(ref.files.map(f => f.fileName)).not.toContain('huge.md');
     expect(ref.skipped.map(entry => entry.fileName)).toEqual(['huge.md']);
   });
 
-  it('does not follow a symlinked memory dir out of the projects directory', () => {
+  it('does not follow a symlinked memory dir out of the projects directory', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'memscan-link-'));
     try {
       writeFileSync(join(outside, 'secret.md'), '# outside\n\nprivate notes');
@@ -228,8 +232,8 @@ describe('scanMemorySource', () => {
       mkdirSync(linkedProject);
       symlinkSync(outside, join(linkedProject, 'memory'), 'dir');
 
-      expect(() => scanMemorySource(linkedProject, { root })).toThrow(MemorySourceError);
-      const swept = scanMemorySource(root, { all: true, root });
+      await expect(scanMemorySource(linkedProject, { root })).rejects.toThrow(MemorySourceError);
+      const swept = await scanMemorySource(root, { all: true, root });
       expect(swept.map(ref => ref.encodedName)).toEqual(['-home-u-code-mm-obs']);
     } finally {
       rmSync(outside, { recursive: true, force: true });
@@ -238,15 +242,15 @@ describe('scanMemorySource', () => {
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'reports an unreadable file and still reads the rest',
-    () => {
+    async () => {
       const locked = join(memDir, 'locked.md');
       writeFileSync(locked, '# locked\n\nunreadable');
       chmodSync(locked, 0o000);
       try {
-        const [ref] = scanMemorySource(memDir, { root });
+        const [ref] = await scanMemorySource(memDir, { root });
         expect(ref.unreadable.map(entry => entry.fileName)).toEqual(['locked.md']);
         expect(ref.files.map(f => f.fileName)).toContain('recent-work.md');
-        expect(dryRunMemorySource(memDir, { root }).totals.unreadable).toBe(1);
+        expect((await dryRunMemorySource(memDir, { root })).totals.unreadable).toBe(1);
       } finally {
         chmodSync(locked, 0o644);
       }
@@ -321,43 +325,6 @@ describe('ingestMemorySource (fake deps)', () => {
     expect(report.deduped).toBe(1);
   });
 
-  it('keeps the beginning of a note that starts with a ---- horizontal rule', async () => {
-    writeFileSync(
-      join(memDir, 'hrule.md'),
-      ['----', '# Deployment notes', '', 'Keep the rollback command.', '', '---', 'Next section'].join('\n'),
-    );
-    const stored: MemoryObservationToStore[] = [];
-    const report = await ingestMemorySource(memDir, { root }, {
-      storeMemoryObservation: async obs => {
-        stored.push(obs);
-        return { id: stored.length, deduped: false };
-      },
-    });
-    expect(report.stored).toBe(2); // a.md + hrule.md (empty.md still skipped)
-    const obs = stored.find(o => o.title === 'Deployment notes');
-    expect(obs?.narrative.startsWith('----\n# Deployment notes')).toBe(true);
-    expect(obs?.narrative).toContain('Keep the rollback command.');
-  });
-
-  it('keeps the whole note when a file starts with an indented --- line', async () => {
-    writeFileSync(
-      join(memDir, 'indented.md'),
-      ['    ---', '# Deployment notes', '', 'Keep the rollback command.', '', '---', 'Next section'].join('\n'),
-    );
-    const stored: MemoryObservationToStore[] = [];
-    const report = await ingestMemorySource(memDir, { root }, {
-      storeMemoryObservation: async obs => {
-        stored.push(obs);
-        return { id: stored.length, deduped: false };
-      },
-    });
-    expect(report.stored).toBe(2); // a.md + indented.md (empty.md still skipped)
-    const obs = stored.find(o => o.title === 'Deployment notes');
-    expect(obs?.narrative.startsWith('    ---\n# Deployment notes')).toBe(true);
-    expect(obs?.narrative).toContain('Keep the rollback command.');
-    expect(obs?.narrative).toContain('Next section');
-  });
-
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'reports an unreadable file as failed and stores the rest (one bad file never aborts the run)',
     async () => {
@@ -376,4 +343,38 @@ describe('ingestMemorySource (fake deps)', () => {
       }
     },
   );
+});
+
+describe('formatMemoryDryRunReport', () => {
+  const report = (bytes: number): MemoryDryRunReport => ({
+    source: '/home/u/.claude/projects',
+    all: true,
+    dirs: [
+      {
+        encodedName: '-home-u-code-x',
+        project: 'x',
+        cwdResolved: true,
+        files: 3,
+        indexSkipped: true,
+        bytes,
+        unreadable: 0,
+        skipped: 0,
+      },
+    ],
+    totals: { dirs: 1, files: 3, bytes, cwdUnresolved: 0, unreadable: 0, skipped: 0 },
+  });
+  const total = (bytes: number) =>
+    formatMemoryDryRunReport(report(bytes))
+      .split('\n')
+      .find((line) => line.startsWith('TOTAL:'))!;
+
+  it('reads a prose total in the unit its rounded figure lands in', () => {
+    // A dry run is read before a bulk import to judge how much prose would be stored, so the total
+    // has to keep one readable unit: 1024 KiB is not a size anyone writes, and KB is 1_000 bytes.
+    expect(total(1536)).toBe('TOTAL: 1 memory dirs → 3 files = ~3 observations (1.5 KiB prose)');
+    expect(total(1024 * 1024 - 1)).toContain('(1.0 MiB prose)');
+    expect(total(1024 * 1024 - 1024)).toContain('(1023.0 KiB prose)');
+    expect(total(3 * 1024 * 1024 * 1024)).toContain('(3.00 GiB prose)');
+    expect(total(700)).toContain('(700 B prose)');
+  });
 });

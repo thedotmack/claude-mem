@@ -29,6 +29,10 @@ export const ENV_PROXY_VARS = new Set([
   // (#5400). The lowercase spelling matches the http_proxy family.
   'NODE_USE_ENV_PROXY',
   'node_use_env_proxy',
+  // The observer reaches the provider through the same TLS-intercepting proxy
+  // as Claude Code, but does not load the user's settings, so it also needs
+  // the CA bundle that makes that proxy's certificate trusted.
+  'NODE_EXTRA_CA_CERTS',
 ]);
 
 export const ENV_PRESERVE = new Set([

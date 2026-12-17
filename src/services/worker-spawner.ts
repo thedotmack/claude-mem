@@ -24,7 +24,7 @@ import {
 import { UNBINDABLE_PORT_REMEDIATION } from '../shared/connection-errors.js';
 import { acquireSpawnLock, releaseSpawnLock } from '../shared/worker-spawn-gate.js';
 import { isPidAlive } from '../supervisor/process-registry.js';
-import { reclaimGhostListeningPort } from '../shared/port-reclaim.js';
+import { reclaimUnresponsiveWorkerPort } from '../shared/port-reclaim.js';
 import { isWorkerAutostartDisabled } from '../shared/worker-autostart.js';
 import { InvalidWorkerUrlError, normalizeWorkerBaseUrl } from '../shared/worker-url.js';
 
@@ -117,13 +117,13 @@ const BOOT_FAILURE_DIAGNOSTIC_TEXT: Record<WorkerBootFailureCategory, { headline
  * A worker we spawned is dead and not serving after boot (#3557). This covers
  * both a worker that never bound the port and one that bound, then crashed —
  * this path cannot tell them apart, so the diagnosis stays neutral rather than
- * claiming "never bound". Drop the durable markers so the next session start
- * can tell the user, and emit the telemetry event that closes the measurement
- * hole — every other boot dies silently today. Best-effort: capture must never
- * break because a marker or an event could not be written.
+ * claiming "never bound". Append the diagnostic to logs/runner-errors.log and
+ * emit the telemetry event that closes the measurement hole — every other boot
+ * dies silently today. Best-effort: capture must never break because the log
+ * line or the event could not be written.
  *
  * `bootFailure` is probeWorkerBootFailure's reproduction of the crash, when it
- * got one; it goes into the local marker only (telemetry stays a closed enum).
+ * got one; it goes into the local log only (telemetry stays a closed enum).
  */
 async function recordWorkerBootFailure(
   port: number,
@@ -145,10 +145,8 @@ async function recordWorkerBootFailure(
     const logsDir = path.join(dataDir, 'logs');
     mkdirSync(logsDir, { recursive: true });
     appendFileSync(path.join(logsDir, 'runner-errors.log'), diagnostic + '\n\n');
-    mkdirSync(dataDir, { recursive: true });
-    writeFileSync(path.join(dataDir, 'CAPTURE_BROKEN'), diagnostic + '\n');
   } catch (error) {
-    logger.warn('SYSTEM', 'Failed to persist worker boot-failure marker', {},
+    logger.warn('SYSTEM', 'Failed to persist worker boot-failure diagnostic', {},
       error instanceof Error ? error : new Error(String(error)));
   }
 
@@ -291,22 +289,15 @@ export async function ensureWorkerStarted(
       logger.info('SYSTEM', 'Worker is now healthy');
       return ready ? 'ready' : 'warming';
     }
-    // The port is bound but nothing answers health. Two cases the reclaim
-    // handles: (1) a wedged worker WE own that stopped answering /health but
-    // still holds the port (#4127), and (2) a dead worker whose chroma sidecar
-    // chain holds the inherited listening socket — a ghost listener under a
-    // dead PID (plan-15 #3603). Without a reclaim the launcher returns 'dead'
-    // forever and the port stays blocked until a human intervenes. A live
-    // FOREIGN owner (a process our PID file does not claim) keeps the old
-    // 'dead' behavior.
-    const reclaim = await reclaimGhostListeningPort(port);
+    // Reclaim a wedged worker that still owns the port (#4127).
+    const reclaim = await reclaimUnresponsiveWorkerPort(port);
     if (reclaim.reclaimed) {
-      logger.info('SYSTEM', 'Reclaimed the worker port (wedged or dead-owner ghost listener) — proceeding to spawn', {
+      logger.info('SYSTEM', 'Reclaimed the worker port — proceeding to spawn', {
         port,
         killedPids: reclaim.killedPids,
       });
       // The cooldown marker may have been written by the very spawn attempts
-      // this ghost blocked; the reason for those failures is now gone, so a
+      // the wedged worker blocked; the reason for those failures is now gone, so a
       // time-based cooldown would only delay the recovery that just became
       // possible (the plan-15 "cooldowns keyed to evidence, not time" rule).
       clearWorkerSpawnAttempted();

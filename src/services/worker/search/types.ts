@@ -1,46 +1,40 @@
 
+import { DEFAULT_SEARCH_RECENCY_WINDOW_MS } from '../../../shared/search-settings.js';
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange } from '../../sqlite/types.js';
+import type { DocKind } from '../../vector/doc-kind.js';
 
 export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange };
 
+// The settings parsers live in src/shared so the viewer's settings schema can use them without importing worker code.
+export { parseSearchMaxDistance, parseSearchRecencyWindowMs } from '../../../shared/search-settings.js';
+
 export const SEARCH_CONSTANTS = {
-  RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
+  RECENCY_WINDOW_MS: DEFAULT_SEARCH_RECENCY_WINDOW_MS,
   DEFAULT_LIMIT: 20,
-  CHROMA_BATCH_SIZE: 100
+  // Semantic rows of each kind that vote in a relevance search, and the pool a
+  // date-ordered search sorts: as many as the keyword leg votes with. A deeper
+  // relevance page reads to its end; a deeper date page doubles the pool.
+  SEMANTIC_LEG_CANDIDATES: 100,
+  // Keyword (FTS5) rows a relevance search fuses with the semantic ones, at
+  // least: the server's HYBRID_LEG_CANDIDATES. A deeper page reads to its end.
+  KEYWORD_LEG_CANDIDATES: 100
 } as const;
 
-/**
- * Parse CLAUDE_MEM_SEARCH_RECENCY_DAYS into the implicit recency window, in
- * milliseconds, that date-less semantic searches apply (the 90-day default).
- * Absent or empty keeps the default; `0` disables the window so every
- * semantic match stays eligible; a positive integer sets the window in days.
- * settings.json is hand-editable JSON and SettingsDefaultsManager leaves JSON
- * numbers untouched, so the value can also arrive as a real number: numeric
- * days parse exactly like their string spelling. A present but malformed
- * value — including an explicit null or any other non-string type — returns
- * null: the caller warns and keeps the default. An explicit `dateRange` on a
- * request always wins over this.
- */
-export function parseSearchRecencyWindowMs(raw: unknown): number | null {
-  if (raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
-  if (typeof raw === 'number') {
-    const milliseconds = raw * 86_400_000;
-    if (!Number.isInteger(raw) || raw < 0 || !Number.isSafeInteger(milliseconds)) return null;
-    return milliseconds;
-  }
-  if (typeof raw !== 'string') return null;
-  if (raw.trim() === '0') return 0;
-  const days = Number(raw.trim());
-  const milliseconds = days * 86_400_000;
-  if (!Number.isInteger(days) || days < 0 || !Number.isSafeInteger(milliseconds)) return null;
-  return milliseconds;
+export function acceptsSemanticDistance(distance: unknown, maxDistance: number): boolean {
+  return maxDistance === Infinity
+    || (typeof distance === 'number' && Number.isFinite(distance) && distance <= maxDistance);
 }
-
-export type ChromaDocType = 'observation' | 'session_summary' | 'user_prompt';
 
 export const SEARCH_CATEGORIES = ['observations', 'sessions', 'prompts'] as const;
 
 export type SearchCategory = typeof SEARCH_CATEGORIES[number];
+
+export const SEARCH_CATEGORY_KIND: Record<SearchCategory, DocKind> = {
+  observations: 'observation', sessions: 'summary', prompts: 'prompt',
+};
+
+export const SEARCH_FALLBACK_REASONS = ['none', 'vector_off', 'vector_unavailable', 'vector_timeout', 'vector_zero_results'] as const;
+export type SearchFallbackReason = typeof SEARCH_FALLBACK_REASONS[number];
 
 export type SearchSelection = SearchCategory | SearchCategory[] | 'all';
 
@@ -49,33 +43,6 @@ export function isCategoryRequested(
   category: SearchCategory
 ): boolean {
   return !searchType || searchType === 'all' || (Array.isArray(searchType) ? searchType.includes(category) : searchType === category);
-}
-
-/** Scope the candidate budget to the selected document categories. */
-export function buildCategoryWhereFilter(searchType: SearchSelection | undefined): Record<string, unknown> | undefined {
-  if (!searchType || searchType === 'all') return undefined;
-  const docTypes: Record<SearchCategory, ChromaDocType> = {
-    observations: 'observation', sessions: 'session_summary', prompts: 'user_prompt'
-  };
-  const selected = Array.isArray(searchType) ? [...new Set(searchType)] : [searchType];
-  return { doc_type: selected.length === 1 ? docTypes[selected[0]] : { $in: selected.map(category => docTypes[category]) } };
-}
-
-export interface ChromaMetadata {
-  sqlite_id: number;
-  doc_type: ChromaDocType;
-  memory_session_id: string;
-  project: string;
-  platform_source?: string;
-  created_at_epoch: number;
-  type?: string;
-  title?: string;
-  subtitle?: string;
-  concepts?: string;
-  files_read?: string;
-  files_modified?: string;
-  field_type?: string;
-  prompt_number?: number;
 }
 
 export type SearchResult = ObservationSearchResult | SessionSummarySearchResult | UserPromptSearchResult;
@@ -93,14 +60,14 @@ export interface ExtendedSearchOptions extends SearchOptions {
   files?: string | string[];
   format?: 'text' | 'json';
   /**
-   * Skip the implicit 90-day window Chroma results get when no dateRange is given. Corpus
+   * Skip the implicit 90-day window semantic results get when no dateRange is given. Corpus
    * builds set it: a corpus is defined by its stored filter, so a date-less corpus must not
    * lose everything older than 90 days each time it is rebuilt.
    */
   ignoreDefaultRecencyWindow?: boolean;
 }
 
-export type SearchStrategyHint = 'chroma' | 'sqlite' | 'hybrid' | 'auto';
+export type SearchStrategyHint = 'vector' | 'sqlite' | 'hybrid' | 'auto';
 
 export interface StrategySearchOptions extends ExtendedSearchOptions {
   query?: string;
@@ -109,10 +76,14 @@ export interface StrategySearchOptions extends ExtendedSearchOptions {
 
 export interface StrategySearchResult {
   results: SearchResults;
-  usedChroma: boolean;
+  usedVector: boolean;
   strategy: SearchStrategyHint;
-  /** The bounded semantic prefix was insufficient; keyword hits may fill its remaining slots. */
-  semanticBudgetReached?: boolean;
+  /** Search by meaning could not answer, or found nothing, and keyword matches answered instead. */
+  keywordFallback?: boolean;
+  /** Relevance candidates beyond the fixed voting prefix, appended after keyword matches. */
+  semanticContinuation?: SearchResults;
+  /** The index does not hold every record yet; keyword hits may fill a page's remaining slots. */
+  semanticIncomplete?: boolean;
 }
 
 export interface CombinedResult {

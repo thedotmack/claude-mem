@@ -25,6 +25,7 @@ export function directHttpToolEnvironment(workerUrlOf: (apiPath: string) => stri
         url: workerUrlOf(apiPath),
         method: init.method ?? (init.jsonBody === undefined ? 'GET' : 'POST'),
         jsonBody: init.jsonBody,
+        ...(init.headers ? { headers: init.headers } : {}),
         timeoutMs: getWorkerApiRequestTimeoutMs(),
         maximumResponseBytes: MCP_WORKER_RESPONSE_MAX_BYTES,
       });

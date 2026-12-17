@@ -8,9 +8,10 @@ import { SQLITE_BUSY_TIMEOUT_MS, openReaderDatabase } from '../sqlite/connection
 import { projectReadKeys } from '../sqlite/project-read-keys.js';
 import { getWorkStateEntries, scopeWorkStateEntries } from '../sqlite/work-state.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
-import { countObservationsByProjects } from './ObservationCompiler.js';
+import { hasContextMemory } from './ObservationCompiler.js';
 import { generateContextWithStats } from './ContextBuilder.js';
 import type { ContextReadReply, ContextReadRequest } from './ContextReadProtocol.js';
+import { oneAtATime } from './one-at-a-time.js';
 
 if (!parentPort) throw new Error('Context reader requires a worker thread');
 const port = parentPort;
@@ -54,7 +55,7 @@ async function execute(request: ContextReadRequest): Promise<unknown> {
   switch (request.method) {
     case 'render':
       if (resolveRuntimeContext().runtime !== 'worker') throw new Error('Context render reader only supports local SQLite');
-      ModeManager.getInstance().useModeSnapshot(request.input.mode);
+      ModeManager.getInstance().useModeSnapshot(request.input.mode, request.input.globalMode);
       return generateContextWithStats(request.input.context, request.input.forHuman, { config: request.input.config });
     case 'readKeys':
       return readDatabase(db => projectReadKeys(db, request.input.projects));
@@ -64,7 +65,8 @@ async function execute(request: ContextReadRequest): Promise<unknown> {
         request.input.projects,
       ));
     case 'hasObservations':
-      return readDatabase(db => countObservationsByProjects({ db }, request.input.projects, request.input.platformSource) > 0);
+      // The protocol name also identifies the read in timeout telemetry.
+      return readDatabase(db => hasContextMemory({ db }, request.input.projects, request.input.platformSource));
     case 'projectsForCwd':
       return getProjectContext(request.input.cwd).allProjects;
     case 'searchObservations':
@@ -76,9 +78,20 @@ async function execute(request: ContextReadRequest): Promise<unknown> {
   }
 }
 
+/**
+ * Renders run one at a time: each sets the thread's mode snapshot, then awaits
+ * inside generateContextWithStats, so a second render started meanwhile would
+ * swap the mode under the first one's icons and legend.
+ */
+const nextRender = oneAtATime();
+
+function run(request: ContextReadRequest): Promise<unknown> {
+  return request.method === 'render' ? nextRender(() => execute(request)) : execute(request);
+}
+
 port.on('message', async (request: ContextReadRequest) => {
   try {
-    const result = await execute(request);
+    const result = await run(request);
     port.postMessage({ id: request.id, ok: true, result } satisfies ContextReadReply);
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));

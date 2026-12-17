@@ -3,10 +3,54 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/work-view/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover: iOS reports env(safe-area-inset-*) only with it; the bottom bar and the page padding use them. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>My Work · claude-mem</title>
-    <script type="module" crossorigin src="/work-view/assets/index-CW2m4fed.js"></script>
-    <link rel="stylesheet" crossorigin href="/work-view/assets/index-CrDYjzs5.css">
+    <!-- Decision G8: vite.config.ts puts the pre-paint theme script (src/lib/theme-pre-paint.ts) here, in dev and in the build. -->
+    <script>(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version, appearanceKey, presets, fonts, readings, defaultAppearance) {
+  var params = new URLSearchParams(location.search)
+  var choice = params.get('theme')
+  if (choices.indexOf(choice) < 0) {
+    choice = followsSystem
+    try {
+      var shared = localStorage.getItem(themeKey)
+      if (choices.indexOf(shared) >= 0) choice = shared
+      else {
+        var saved = JSON.parse(localStorage.getItem(preferencesKey) || 'null')
+        if (saved && saved.version >= oldest && saved.version <= version && saved.state && choices.indexOf(saved.state.theme) >= 0) choice = saved.state.theme
+      }
+    } catch (error) {
+      console.warn('[my-work] The saved theme could not be read, so the page follows the system theme:', error)
+    }
+  }
+  var resolved = choice === followsSystem ? (matchMedia('(prefers-color-scheme: dark)').matches ? dark : null) : choice
+  if (resolved === dark) document.documentElement.classList.add('dark')
+  var root = document.documentElement
+  var look = defaultAppearance
+  try {
+    var stored = JSON.parse(localStorage.getItem(appearanceKey) || 'null')
+    if (stored) look = {
+      preset: presets.indexOf(stored.preset) >= 0 ? stored.preset : defaultAppearance.preset,
+      font: fonts.indexOf(stored.font) >= 0 ? stored.font : defaultAppearance.font,
+      reading: readings.indexOf(stored.reading) >= 0 ? stored.reading : defaultAppearance.reading
+    }
+  } catch (error) {
+    console.warn('[my-work] The saved reading appearance could not be read, so the default is used:', error)
+  }
+  root.setAttribute('data-palette', look.preset)
+  root.setAttribute('data-font', look.font)
+  root.setAttribute('data-reading', look.reading)
+})(["system","light","dark"], "system", "dark", "claude-mem-theme", "claude-mem:my-work:preferences", 1, 2, "claude-mem-theme-appearance", ["default","warm-cream","neutral-light","warm-tint","neutral-dark"], ["default","sans","serif","mono"], ["compact","default","comfortable"], {"preset":"default","font":"default","reading":"default"})</script>
+    <script type="module" crossorigin src="/work-view/assets/index-CXSn7izE.js"></script>
+    <link rel="modulepreload" crossorigin href="/work-view/assets/parse-sse-frame-CdZBRsOU.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/served-from-ZkdIy-Rj.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/local-source-B18lgmvg.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/brand-TLqgOf5M.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/focus-overview-BW2YpkdG.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/spinner-CQwy3yI4.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/data-goals-DbLNp_S4.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/req-CHMAA_-8.js">
+    <link rel="stylesheet" crossorigin href="/work-view/assets/index-CLD-v7D7.css">
   </head>
   <body>
     <div id="root"></div>

@@ -15,6 +15,7 @@ import * as spoolHookEventModule from '../src/cli/spool-hook-event.js';
 import { installFakeStdin, installOpenFakeStdin, restoreStdin } from './fake-stdin.js';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { resetHookSettingsCacheForTesting } from '../src/shared/hook-settings.js';
+import { normalizePlatformSource } from '../src/shared/platform-source.js';
 
 const realStdoutWrite = process.stdout.write;
 
@@ -290,163 +291,95 @@ describe("hook claude <event> is Claude Code (#2835)", () => {
   });
 });
 
+describe('Grok Build hooks are recorded as grok-build (#6419)', () => {
+  const originalGrokHookEvent = process.env.GROK_HOOK_EVENT;
+  afterEach(() => {
+    if (originalGrokHookEvent === undefined) delete process.env.GROK_HOOK_EVENT;
+    else process.env.GROK_HOOK_EVENT = originalGrokHookEvent;
+  });
+
+  // Grok Build runs the Claude Code plugin's `hook claude-code <event>` commands with a camelCase payload.
+  const runGrokPayloadThroughClaudeCodeHook = async () => {
+    const seen: Array<{ platform: unknown; platformSource: string; sessionId: unknown; filePath: unknown }> = [];
+    const executeSpy = spyOn(getEventHandler('file-context'), 'execute').mockImplementation(async (input) => {
+      seen.push({
+        platform: input.platform,
+        platformSource: normalizePlatformSource(input.platform),
+        sessionId: input.sessionId,
+        filePath: (input.toolInput as Record<string, unknown> | undefined)?.file_path,
+      });
+      return { continue: true, suppressOutput: true };
+    });
+    captureStdout();
+    installFakeStdin(JSON.stringify({
+      sessionId: 'grok-session',
+      cwd: process.cwd(),
+      hookEventName: 'PreToolUse',
+      toolName: 'read_file',
+      toolInput: { target_file: '/repo/src/index.ts' },
+    }));
+    try {
+      const exitCode = await hookCommand('claude-code', 'file-context', { skipExit: true });
+      expect(exitCode).toBe(HOOK_EXIT_CODES.SUCCESS);
+    } finally {
+      executeSpy.mockRestore();
+    }
+    return seen;
+  };
+
+  it('stores a hook that runs with GROK_HOOK_EVENT under grok-build, still read by the claude-code adapter', async () => {
+    process.env.GROK_HOOK_EVENT = 'PreToolUse';
+
+    expect(await runGrokPayloadThroughClaudeCodeHook()).toEqual([
+      { platform: 'grok-build', platformSource: 'grok-build', sessionId: 'grok-session', filePath: '/repo/src/index.ts' },
+    ]);
+  });
+
+  it('keeps the same hook under claude without GROK_HOOK_EVENT', async () => {
+    delete process.env.GROK_HOOK_EVENT;
+
+    expect(await runGrokPayloadThroughClaudeCodeHook()).toEqual([
+      { platform: 'claude-code', platformSource: 'claude', sessionId: 'grok-session', filePath: '/repo/src/index.ts' },
+    ]);
+  });
+});
+
 describe('isWorkerUnavailableError', () => {
-  describe('transport failures → true (graceful)', () => {
-    it('should classify ECONNREFUSED as worker unavailable', () => {
-      const error = new Error('connect ECONNREFUSED 127.0.0.1:37777');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify ECONNRESET as worker unavailable', () => {
-      const error = new Error('socket hang up ECONNRESET');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify EPIPE as worker unavailable', () => {
-      const error = new Error('write EPIPE');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify ETIMEDOUT as worker unavailable', () => {
-      const error = new Error('connect ETIMEDOUT 127.0.0.1:37777');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "fetch failed" as worker unavailable', () => {
-      const error = new TypeError('fetch failed');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "Unable to connect" as worker unavailable', () => {
-      const error = new Error('Unable to connect to server');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify ENOTFOUND as worker unavailable', () => {
-      const error = new Error('getaddrinfo ENOTFOUND localhost');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "socket hang up" as worker unavailable', () => {
-      const error = new Error('socket hang up');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify Bun "socket connection was closed unexpectedly" as worker unavailable (#3871)', () => {
-      const error = new Error('The socket connection was closed unexpectedly');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "connection closed" as worker unavailable (#3871)', () => {
-      const error = new Error('connection closed');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify ECONNABORTED as worker unavailable', () => {
-      const error = new Error('ECONNABORTED');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-  });
-
-  describe('timeout errors → true (graceful)', () => {
-    it('should classify "timed out" as worker unavailable', () => {
-      const error = new Error('Request timed out after 3000ms');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "timeout" as worker unavailable', () => {
-      const error = new Error('Connection timeout');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-  });
-
-  describe('HTTP 5xx server errors → true (graceful)', () => {
-    it('should classify 500 status as worker unavailable', () => {
-      const error = new Error('Context generation failed: 500');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify 502 status as worker unavailable', () => {
-      const error = new Error('Observation storage failed: 502');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify 503 status as worker unavailable', () => {
-      const error = new Error('Request failed: 503');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "status: 500" format as worker unavailable', () => {
-      const error = new Error('HTTP error status: 500');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-  });
-
-  describe('HTTP 429 rate limit → true (graceful)', () => {
-    it('should classify 429 as worker unavailable (rate limit is transient)', () => {
-      const error = new Error('Request failed: 429');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-
-    it('should classify "status: 429" format as worker unavailable', () => {
-      const error = new Error('HTTP error status: 429');
-      expect(isWorkerUnavailableError(error)).toBe(true);
-    });
-  });
-
-  describe('HTTP 4xx client errors → false (blocking)', () => {
-    it('should NOT classify 400 Bad Request as worker unavailable', () => {
-      const error = new Error('Request failed: 400');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-
-    it('should NOT classify 404 Not Found as worker unavailable', () => {
-      const error = new Error('Observation storage failed: 404');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-
-    it('should NOT classify 422 Validation Error as worker unavailable', () => {
-      const error = new Error('Request failed: 422');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-
-    it('should NOT classify "status: 400" format as worker unavailable', () => {
-      const error = new Error('HTTP error status: 400');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-  });
-
-  describe('programming errors → false (blocking)', () => {
-    it('should NOT classify TypeError as worker unavailable', () => {
-      const error = new TypeError('Cannot read properties of undefined');
-      expect(isWorkerUnavailableError(new TypeError('Cannot read properties of undefined'))).toBe(false);
-    });
-
-    it('should NOT classify ReferenceError as worker unavailable', () => {
-      const error = new ReferenceError('foo is not defined');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-
-    it('should NOT classify SyntaxError as worker unavailable', () => {
-      const error = new SyntaxError('Unexpected token');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-  });
-
-  describe('unknown errors → false (blocking, conservative)', () => {
-    it('should NOT classify generic Error as worker unavailable', () => {
-      const error = new Error('Something unexpected happened');
-      expect(isWorkerUnavailableError(error)).toBe(false);
-    });
-
-    it('should handle string errors', () => {
-      expect(isWorkerUnavailableError('ECONNREFUSED')).toBe(true);
-      expect(isWorkerUnavailableError('random error')).toBe(false);
-    });
-
-    it('should handle null/undefined errors', () => {
-      expect(isWorkerUnavailableError(null)).toBe(false);
-      expect(isWorkerUnavailableError(undefined)).toBe(false);
-    });
+  it.each([
+    [new Error('connect ECONNREFUSED 127.0.0.1:37777'), true],
+    [new Error('socket hang up ECONNRESET'), true],
+    [new Error('write EPIPE'), true],
+    [new Error('connect ETIMEDOUT 127.0.0.1:37777'), true],
+    [new TypeError('fetch failed'), true],
+    [new Error('Unable to connect to server'), true],
+    [new Error('getaddrinfo ENOTFOUND localhost'), true],
+    [new Error('socket hang up'), true],
+    [new Error('The socket connection was closed unexpectedly'), true],
+    [new Error('connection closed'), true],
+    [new Error('ECONNABORTED'), true],
+    [new Error('Request timed out after 3000ms'), true],
+    [new Error('Connection timeout'), true],
+    [new Error('Context generation failed: 500'), true],
+    [new Error('Observation storage failed: 502'), true],
+    [new Error('Request failed: 503'), true],
+    [new Error('HTTP error status: 500'), true],
+    [new Error('Request failed: 429'), true],
+    [new Error('HTTP error status: 429'), true],
+    [new Error('Request failed: 400'), false],
+    [new Error('Observation storage failed: 404'), false],
+    [new Error('Request failed: 422'), false],
+    [new Error('HTTP error status: 400'), false],
+    [new TypeError('Cannot read properties of undefined'), false],
+    [new ReferenceError('foo is not defined'), false],
+    [new SyntaxError('Unexpected token'), false],
+    [new Error('Something unexpected happened'), false],
+    ['ECONNREFUSED', true],
+    ['random error', false],
+    [null, false],
+    [undefined, false],
+  ].map(([error, expected]) => [
+    error instanceof Error ? `${error.name}: ${error.message}` : String(error), error, expected,
+  ] as const))('classifies %s as unavailable=%p', (_label, error, expected) => {
+    expect(isWorkerUnavailableError(error)).toBe(expected);
   });
 });

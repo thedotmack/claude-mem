@@ -1,39 +1,50 @@
 // The install funnel's state, shared by the worker (which the setup page talks to) and the installer (which waits
 // on it). One file per machine: the funnel shows until `status` is `complete`, for new installs and upgrades alike.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isCmemGatewayUrl } from './cmem-gateway.js';
 import { resolveDataDir } from './paths.js';
 import { randomUUID } from 'node:crypto';
-import { isSetupId, type SetupTelemetryContext } from './setup-funnel.js';
+import type { SetupInstallState } from './setup-install.js';
+import {
+  isSetupId, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
+  type SetupStatus, type SetupTelemetryContext,
+} from './setup-funnel.js';
 
-export type SetupBranch = 'home' | 'go';
-/** Who generates memories: CMEM Pro (hosted) or the person's own token plan. */
-export type SetupMemoryBilling = 'hosted' | 'existing';
+// The states themselves are defined in setup-funnel.ts, which the setup page can also load.
+export type { SetupBranch, SetupCheckoutState, SetupInstallerStage, SetupMemoryBilling, SetupStatus };
 
-/**
- * What the installer has done with the browser's choice. Phase 8 (checkout) picks up from `go-awaiting-checkout`:
- * the installer holds the started pairing in memory and waits for the checkout request.
- */
-export type SetupInstallerStage =
-  | 'waiting-for-choice'
-  | 'home-ready'
-  | 'go-kept-existing-pro'
-  | 'go-awaiting-checkout'
-  | 'failed';
-
-export interface SetupChoice { branch: SetupBranch; memoryBilling: SetupMemoryBilling; chosenAt: string }
+export interface SetupChoice {
+  branch: SetupBranch;
+  memoryBilling: SetupMemoryBilling;
+  cloudSyncOffer?: SetupCloudSyncOffer;
+  /** The owner chose the standalone offer that includes sharing the Work View board. */
+  shareWorkView?: true;
+  chosenAt: string;
+}
 export interface SetupInstallerReport { stage: SetupInstallerStage; error: string | null; updatedAt: string }
-
 /**
- * On The Go checkout (funnel Phase 8). The page asks (`requested`, counted so a second ask reopens the checkout);
- * the installer runs the existing pairing checkout and reports `waiting`, then `paid` or `failed`.
+ * The pairing's device code while its checkout waits: cmem.ai asks for it once the person has started the trial or
+ * checkout. `expiresAt` (ISO) is when the installer stops waiting on that pairing, or null when cmem.ai gave no expiry.
  */
-export type SetupCheckoutState = 'requested' | 'waiting' | 'paid' | 'failed';
-export interface SetupCheckout { state: SetupCheckoutState; requests: number; error: string | null; updatedAt: string }
+export interface SetupDeviceCode { userCode: string; expiresAt: string | null }
+export interface SetupCheckout {
+  state: SetupCheckoutState; requests: number; error: string | null; updatedAt: string;
+  /** Only while `waiting`, from the installer that holds the pairing. Never in GET /api/setup/state (SetupCheckoutServed). */
+  deviceCode?: SetupDeviceCode;
+  /** Only while `failed`: the closed reason setup telemetry counts. `error` is what the person reads. */
+  failure?: SetupCheckoutFailure;
+}
+/**
+ * The checkout as GET /api/setup/state and its `setup-state` event frame serve it. Any localhost page can read those,
+ * so the code itself stays behind the origin-guarded GET /api/setup/checkout/device-code; this only says one waits.
+ */
+export type SetupCheckoutServed = Omit<SetupCheckout, 'deviceCode'> & { deviceCodeWaiting?: true };
 
 export interface SetupStateFile {
-  status: 'pending' | 'complete';
+  status: SetupStatus;
+  /** Present when the installer offers agent and integration configuration in the browser. */
+  install?: SetupInstallState | null;
   choice: SetupChoice | null;
   installer: SetupInstallerReport | null;
   checkout: SetupCheckout | null;
@@ -43,11 +54,23 @@ export interface SetupStateFile {
 }
 
 /** What GET /api/setup/state answers: the file plus what the page needs to pre-select. */
-export interface SetupStateView extends SetupStateFile {
+export interface SetupStateView extends Omit<SetupStateFile, 'checkout'> {
+  checkout: SetupCheckoutServed | null;
   /** This machine already has a CMEM Pro configuration: On The Go is pre-selected and checkout is skipped. */
   alreadyPro: boolean;
+  /**
+   * The observer already writes memories on cmem.ai (hasHostedObserver), the hosted half of `alreadyPro`. Work View's
+   * hosted offer leaves these people out. Older workers do not send it.
+   */
+  hostedObserver?: boolean;
   /** This machine's own observation history (Finish Setup's import offer); null when the worker cannot read it. */
   history?: { projects: number; sessions: number; observations: number } | null;
+  /**
+   * The sync hub has acknowledged at least one observation or summary written on this computer, after the launch
+   * baseline (ownMemorySynced). Read from the database, so it survives worker restarts; Work View's hosted offer waits
+   * on it. Older workers do not send it.
+   */
+  memorySynced?: boolean;
   /** The running or last history import (worker memory only). */
   historyImport?: unknown;
   /** Long work this worker is doing now that a restart would kill: the extraction run (the automatic refresh) and the
@@ -117,6 +140,7 @@ export function readSetupState(path: string = setupStatePath()): SetupStateFile 
   }
   return {
     status: parsed.status,
+    ...(parsed.install ? { install: parsed.install } : {}),
     choice: parsed.choice ?? null,
     installer: parsed.installer ?? null,
     checkout: parsed.checkout ?? null,
@@ -132,18 +156,30 @@ export function writeSetupState(state: SetupStateFile, path: string = setupState
 
 function writeJsonAtomically(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temp, path);
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(temp, path);
+  } catch (error) {
+    // A failed write or rename (Windows EPERM/EBUSY while the target is held)
+    // would otherwise leave this randomly named temp behind on every attempt.
+    try { unlinkSync(temp); } catch { /* the temp may not exist */ }
+    throw error;
+  }
 }
 
 const filled = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
 
-/** CMEM Pro observer on the cmem.ai gateway, or a configured cloud sync connection. */
-export function hasProConfiguration(settings: Record<string, unknown>): boolean {
-  const proObserver = settings.CLAUDE_MEM_PROVIDER === 'openrouter'
+/** The observer writes memories on the cmem.ai gateway (CMEM Pro's hosted memory writing), not on the person's own provider. */
+export function hasHostedObserver(settings: Record<string, unknown>): boolean {
+  return settings.CLAUDE_MEM_PROVIDER === 'openrouter'
     && filled(settings.CLAUDE_MEM_OPENROUTER_API_KEY)
     && isCmemGatewayUrl(String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? ''));
+}
+
+/** CMEM Pro observer on the cmem.ai gateway, or a configured cloud sync connection. */
+export function hasProConfiguration(settings: Record<string, unknown>): boolean {
+  const proObserver = hasHostedObserver(settings);
   const cloudSync = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
     .every((key) => filled(settings[key]));
   return proObserver || cloudSync;

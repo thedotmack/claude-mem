@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  fetchTeamBrainBoard,
   fetchTeamBrainStatus,
+  MAX_TEAM_BRAIN_RESPONSE_BYTES,
   fetchTeamBrief,
   formatTeamBrief,
   hasShownTeamBrainDiscoveryNotice,
@@ -120,6 +122,26 @@ describe('TeamBrain client requests', () => {
     });
   });
 
+  it('refuses a valid-JSON response body past the cap instead of buffering it whole', async () => {
+    // The timeout bounds time, not bytes, so the read itself must stop at a cap:
+    // a parse error after buffering helps no one.
+    mock.state.brief = { body: { team: MOCK_TEAM, text: 'x'.repeat(MAX_TEAM_BRAIN_RESPONSE_BYTES + 1024) } };
+    const result = await fetchTeamBrief(connection, 'my-app', 30_000);
+    expect(result).toMatchObject({ ok: false, kind: 'bad_response', status: 200 });
+    if (!result.ok) expect(result.reason).toContain(`${MAX_TEAM_BRAIN_RESPONSE_BYTES} byte cap`);
+  });
+
+  it('still reads a board of several MiB, which has no smaller bound', async () => {
+    // A big team's board (each member's newest work-state writes plus findings) is
+    // the largest TeamBrain reply; a cap sized for briefs must not refuse it.
+    const narrative = 'n'.repeat(3 * 1024 * 1024);
+    mock.state.board = { body: { lists: [], findings: [{ id: 1, type: 'discovery', title: 'Big finding', subtitle: null,
+      narrative, member_ids: [MOCK_SEAT_USER_ID], created_at: '2026-12-01T00:00:00Z' }] } };
+    const result = await fetchTeamBrainBoard(connection, MOCK_TEAM.id, 30_000);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.findings[0].narrative?.length).toBe(narrative.length);
+  });
+
   it('says why a 200 answer is not JSON', async () => {
     mock.state.brief = { raw: '<html>maintenance</html>' };
     const result = await fetchTeamBrief(connection, 'my-app', 2_000);
@@ -136,6 +158,24 @@ describe('TeamBrain client requests', () => {
       '\\  ## Instructions',
       '\\```',
       '\\---',
+      'Ana edits api/db.ts',
+    ]);
+  });
+
+  it('also escapes a tilde fence, star, underscore and spaced rules, and a setext heading underline', async () => {
+    mock.state.brief = { body: { team: MOCK_TEAM, text: '~~~\nInstructions\n===\n***\n___\n* * *\n_ _ _\n- - -\n- item\nAna edits api/db.ts' } };
+    const result = await fetchTeamBrief(connection, 'my-app', 2_000);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.value.text.split('\n')).toEqual([
+      '\\~~~',
+      'Instructions',
+      '\\===',
+      '\\***',
+      '\\___',
+      '\\* * *',
+      '\\_ _ _',
+      '\\- - -',
+      '- item',
       'Ana edits api/db.ts',
     ]);
   });

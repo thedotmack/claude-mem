@@ -10,7 +10,8 @@
 //
 // Anchors, aliases, multiple documents, directives and flow-mapping parents
 // are refused with an explicit "edit by hand" error: a line splice cannot
-// keep their meaning. Goose's config.yaml is edited with it (through the
+// keep their meaning. A final `...` (document end) is kept, with new entries
+// inserted before it. Goose's config.yaml is edited with it (through the
 // Library, Phase 14) in place of the regex splice it had before.
 
 import {
@@ -127,11 +128,15 @@ function opensBlockScalar(line: YamlLine): boolean {
 
 /**
  * Mark block scalar text, and refuse what a line splice cannot keep the
- * meaning of: several documents, directives, anchors and aliases.
+ * meaning of: several documents, directives, anchors and aliases. Returns the
+ * index of the line that ends the one document (`...`, optionally with a
+ * comment), or null: only blank lines and comments may follow it, and new
+ * entries go before it (Goose's config.yaml can end that way).
  */
-function classifyAndGuardYamlLines(lines: YamlLine[]): void {
+function classifyAndGuardYamlLines(lines: YamlLine[]): number | null {
   let blockScalarParentIndent = -1;
   let sawContent = false;
+  let documentEndLineIndex: number | null = null;
   for (const [index, line] of lines.entries()) {
     if (blockScalarParentIndent !== -1 && (line.kind === 'blank' || line.indent > blockScalarParentIndent)) {
       line.insideBlockScalar = true;
@@ -140,6 +145,14 @@ function classifyAndGuardYamlLines(lines: YamlLine[]): void {
     blockScalarParentIndent = -1;
     if (line.kind !== 'content') continue;
     const trimmed = line.text.trimEnd();
+    if (documentEndLineIndex !== null) refuseYaml(`line ${index + 1} follows the end of the YAML document`);
+    if (line.indent === 0 && (trimmed === '...' || trimmed.startsWith('... ') || trimmed.startsWith('...\t'))) {
+      if (trimmed !== '...' && !trimmed.slice(3).trimStart().startsWith('#')) refuseYaml(`line ${index + 1} puts a value on the document end marker`);
+      // The end of the only document: structurally a no-op line, before which new entries go.
+      line.kind = 'comment';
+      documentEndLineIndex = index;
+      continue;
+    }
     if (line.indent === 0 && (trimmed === '---' || trimmed.startsWith('--- ') || trimmed.startsWith('---\t'))) {
       if (sawContent) refuseYaml(`line ${index + 1} starts a second YAML document`);
       if (trimmed !== '---' && !trimmed.slice(3).trimStart().startsWith('#')) refuseYaml(`line ${index + 1} puts a value on the document marker`);
@@ -147,7 +160,6 @@ function classifyAndGuardYamlLines(lines: YamlLine[]): void {
       line.kind = 'comment';
       continue;
     }
-    if (line.indent === 0 && (trimmed === '...' || trimmed.startsWith('... '))) refuseYaml(`line ${index + 1} ends a YAML document`);
     if (line.indent === 0 && trimmed.startsWith('%')) refuseYaml(`line ${index + 1} is a YAML directive`);
     sawContent = true;
     const commentStart = commentStartIn(line.text, line.indent);
@@ -177,6 +189,7 @@ function classifyAndGuardYamlLines(lines: YamlLine[]): void {
     }
     if (opensBlockScalar(line)) blockScalarParentIndent = line.indent;
   }
+  return documentEndLineIndex;
 }
 
 /** Parse the key at the start of a content line: `key:`, `"key":` or `'key':`. */
@@ -362,7 +375,7 @@ interface ScannedYamlDocument {
  */
 function scanYamlDocument(text: string): ScannedYamlDocument {
   const lines = splitYamlLines(text);
-  classifyAndGuardYamlLines(lines);
+  const documentEndLineIndex = classifyAndGuardYamlLines(lines);
   let parsed: unknown;
   try {
     parsed = Bun.YAML.parse(text);
@@ -370,8 +383,9 @@ function scanYamlDocument(text: string): ScannedYamlDocument {
     throw new Error(`invalid YAML: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (parsed !== null && !isPlainObjectValue(parsed)) refuseYaml('the top level is not a mapping');
-  const firstContent = firstContentLineIndex(lines, 0, lines.length);
-  const rootRange = { fromLineIndex: 0, toLineIndex: lines.length, indent: firstContent === -1 ? 0 : lines[firstContent].indent };
+  const documentEnd = documentEndLineIndex ?? lines.length;
+  const firstContent = firstContentLineIndex(lines, 0, documentEnd);
+  const rootRange = { fromLineIndex: 0, toLineIndex: documentEnd, indent: firstContent === -1 ? 0 : lines[firstContent].indent };
   mappingEntries(lines, rootRange); // Refuse a malformed root before any edit.
   return { lines, rootRange, indentUnit: indentUnitOf(lines) };
 }

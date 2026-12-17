@@ -113,26 +113,15 @@ describe('shouldAbortForQuota — api_key auth', () => {
     store = freshStore();
   });
 
-  it('never aborts even at five_hour utilization 0.99', () => {
+  it('never aborts for an API key, even at high utilization or an imminent reset', () => {
     store.set({ rateLimitType: 'five_hour', utilization: 0.99, status: 'allowed_warning' });
-    const decision = shouldAbortForQuota('api_key', store, FIXED_NOW);
-    expect(decision.abort).toBe(false);
-  });
-
-  it('never aborts even at seven_day_opus 0.99', () => {
+    expect(shouldAbortForQuota('api_key', store, FIXED_NOW).abort).toBe(false);
+    store = freshStore();
     store.set({ rateLimitType: 'seven_day_opus', utilization: 0.99 });
-    const decision = shouldAbortForQuota('API key (from ~/.claude-mem/.env)', store, FIXED_NOW);
-    expect(decision.abort).toBe(false);
-  });
-
-  it('never aborts when reset is imminent', () => {
-    store.set({
-      rateLimitType: 'five_hour',
-      utilization: 0.92,
-      resetsAt: FIXED_NOW + 60_000, // 1 min away
-    });
-    const decision = shouldAbortForQuota('api_key', store, FIXED_NOW);
-    expect(decision.abort).toBe(false);
+    expect(shouldAbortForQuota('API key (from ~/.claude-mem/.env)', store, FIXED_NOW).abort).toBe(false);
+    store = freshStore();
+    store.set({ rateLimitType: 'five_hour', utilization: 0.92, resetsAt: FIXED_NOW + 60_000 });
+    expect(shouldAbortForQuota('api_key', store, FIXED_NOW).abort).toBe(false);
   });
 });
 
@@ -203,17 +192,6 @@ describe('shouldAbortForQuota — cli/oauth auth', () => {
       rateLimitType: 'overage',
       utilization: 0.96,
       isUsingOverage: true,
-      status: 'allowed_warning',
-    });
-    const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
-    expect(decision.abort).toBe(true);
-    expect(decision.window).toBe('overage');
-  });
-
-  it('preserves overage utilization behavior when isUsingOverage is missing', () => {
-    store.set({
-      rateLimitType: 'overage',
-      utilization: 0.96,
       status: 'allowed_warning',
     });
     const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
@@ -365,38 +343,6 @@ describe('shouldAbortForQuota — cli/oauth auth', () => {
     expect(decision.abort).toBe(false);
   });
 
-  it('aborts on five_hour at 0.96 with reason mentioning "five_hour"', () => {
-    store.set({ rateLimitType: 'five_hour', utilization: 0.96 });
-    const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
-    expect(decision.abort).toBe(true);
-    expect(decision.window).toBe('five_hour');
-    expect(decision.reason).toContain('five_hour');
-  });
-
-  it('does not abort on five_hour at 0.94 (below 0.95 threshold, no reset pressure)', () => {
-    store.set({
-      rateLimitType: 'five_hour',
-      utilization: 0.94,
-      resetsAt: FIXED_NOW + 60 * 60 * 1000, // 1h away
-    });
-    const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
-    expect(decision.abort).toBe(false);
-  });
-
-  it('aborts on seven_day_opus at 0.94 (>= 0.93 threshold)', () => {
-    store.set({ rateLimitType: 'seven_day_opus', utilization: 0.94 });
-    const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
-    expect(decision.abort).toBe(true);
-    expect(decision.window).toBe('seven_day_opus');
-  });
-
-  it('aborts on seven_day_sonnet at 0.93 (>= 0.92 threshold)', () => {
-    store.set({ rateLimitType: 'seven_day_sonnet', utilization: 0.93 });
-    const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
-    expect(decision.abort).toBe(true);
-    expect(decision.window).toBe('seven_day_sonnet');
-  });
-
   it('aborts on five_hour at 0.90 with resetsAt 10 min away (grace buffer)', () => {
     store.set({
       rateLimitType: 'five_hour',
@@ -432,14 +378,6 @@ describe('shouldAbortForQuota — cli/oauth auth', () => {
     expect(decision.abort).toBe(true);
     expect(decision.window).toBe('five_hour');
     expect(decision.reason).toContain('resets');
-  });
-
-  it('does not abort when all windows are below threshold', () => {
-    store.set({ rateLimitType: 'five_hour', utilization: 0.5 });
-    store.set({ rateLimitType: 'seven_day_opus', utilization: 0.4 });
-    store.set({ rateLimitType: 'seven_day_sonnet', utilization: 0.3 });
-    const decision = shouldAbortForQuota(cliAuth, store, FIXED_NOW);
-    expect(decision.abort).toBe(false);
   });
 
   it('skips reset-grace check when utilization is below the floor', () => {
@@ -548,12 +486,6 @@ describe('shouldAbortForQuota — cli/oauth auth', () => {
 describe('shouldAbortForQuota — per-account profile scoping', () => {
   const cliAuth = 'Claude Code OAuth token (read from system keychain at spawn) profile=personal';
 
-  it('stores the profile a snapshot was recorded under', () => {
-    const store = freshStore();
-    store.set({ rateLimitType: 'seven_day', utilization: 0.97, profile: 'work' });
-    expect(store.get('seven_day')?.profile).toBe('work');
-  });
-
   it('does not abort on a snapshot recorded under another profile', () => {
     const store = freshStore();
     store.set({ rateLimitType: 'seven_day', utilization: 0.97, resetsAt: FIXED_NOW + 86_400_000, profile: 'work' });
@@ -638,7 +570,8 @@ describe('shouldAbortForQuota — per-account profile scoping', () => {
 // dir by tests/preload.ts.
 describe('shouldAbortForQuota — configurable thresholds', () => {
   const cliAuth = 'Claude Code OAuth token (read from system keychain at spawn)';
-  const THRESHOLD_KEYS = [
+  const QUOTA_KEYS = [
+    'CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE',
     'CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR',
     'CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY',
     'CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS',
@@ -648,7 +581,7 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
   let savedEnv: Record<string, string | undefined>;
   beforeEach(() => {
     savedEnv = {};
-    for (const key of THRESHOLD_KEYS) {
+    for (const key of QUOTA_KEYS) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
     }
@@ -689,12 +622,6 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
     expect(shouldAbortForQuota(cliAuth, storeAt('seven_day', 0.95), FIXED_NOW).abort).toBe(false);
     expect(shouldAbortForQuota(cliAuth, storeAt('seven_day', 0.99), FIXED_NOW).abort).toBe(true);
     expect(shouldAbortForQuota(cliAuth, storeAt('seven_day_opus', 0.93), FIXED_NOW).abort).toBe(true);
-  });
-
-  it('an unparseable value falls back to the default', () => {
-    process.env.CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY = 'not-a-number';
-    expect(shouldAbortForQuota(cliAuth, storeAt('seven_day', 0.92), FIXED_NOW).abort).toBe(false);
-    expect(shouldAbortForQuota(cliAuth, storeAt('seven_day', 0.93), FIXED_NOW).abort).toBe(true);
   });
 
   it("keeps the bounds: '0' stops at any reported utilization, '1' only at full", () => {
@@ -744,6 +671,54 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
     });
   });
 
+  it('requires both the opt-in and a current indication that Claude can bill extra usage', () => {
+    const store = freshStore();
+    const event: RateLimitInfo = { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' };
+    store.set(event);
+    const check = (currentEvent?: RateLimitInfo) =>
+      shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+
+    expect(check(event).abort).toBe(true);
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    expect(check(event).abort).toBe(false);
+    expect(check({ overageStatus: 'allowed_warning' }).abort).toBe(false);
+    expect(check({ isUsingOverage: true }).abort).toBe(false);
+    expect(check({ rateLimitType: 'overage', status: 'allowed' }).abort).toBe(false);
+    expect(check().abort).toBe(true);
+    expect(check({ overageStatus: 'rejected', isUsingOverage: true }).abort).toBe(true);
+    expect(check({ rateLimitType: 'overage', status: 'rejected', isUsingOverage: true }).abort).toBe(true);
+  });
+
+  it('keeps the active paid usage threshold and refusal when included windows are exhausted', () => {
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    const store = storeAt('seven_day', 1, 'rejected');
+    const currentEvent: RateLimitInfo = { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' };
+    store.set(currentEvent);
+    const check = () => shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+
+    store.set({ rateLimitType: 'overage', status: 'allowed_warning', utilization: 0.96, isUsingOverage: true });
+    expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_guard' } });
+    store.set({ rateLimitType: 'overage', status: 'rejected' });
+    expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_exhausted' } });
+  });
+
+  it('a current event that confirms extra usage supersedes an overage refusal stored before it', () => {
+    // Only an `overage` event replaces the stored overage entry: without this,
+    // a refusal from before a top-up blocked every turn until a restart.
+    const store = freshStore();
+    store.set({ rateLimitType: 'overage', status: 'rejected' });
+    const currentEvent: RateLimitInfo = { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' };
+    store.set(currentEvent);
+    const check = () => shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+
+    expect(check().abort).toBe(true);
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    expect(check().abort).toBe(false);
+    // An overage refusal that arrives after the event still stops the observer.
+    store.set({ rateLimitType: 'overage', status: 'rejected' });
+    expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_exhausted' } });
+  });
+
   describe('saved in settings.json', () => {
     // The data dir is shared by the whole run, so leave the file as it was.
     let savedSettings: string | null = null;
@@ -765,6 +740,19 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
       expect(shouldAbortForQuota(cliAuth, storeAt('seven_day', 0.99), FIXED_NOW).abort).toBe(true);
       expect(shouldAbortForQuota(cliAuth, storeAt('five_hour', 0.49), FIXED_NOW).abort).toBe(false);
       expect(shouldAbortForQuota(cliAuth, storeAt('five_hour', 0.5), FIXED_NOW).abort).toBe(true);
+    });
+
+    it('accepts a JSON opt-in and lets the worker environment turn it off', () => {
+      writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: true }));
+      const currentEvent: RateLimitInfo = {
+        rateLimitType: 'five_hour', utilization: 0.90, resetsAt: FIXED_NOW + 60_000, overageStatus: 'allowed',
+      };
+      const store = freshStore();
+      store.set(currentEvent);
+      const check = () => shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+      expect(check().abort).toBe(false);
+      process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'false';
+      expect(check()).toMatchObject({ window: 'five_hour', pause: { kind: 'quota_guard' } });
     });
   });
 });

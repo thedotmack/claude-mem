@@ -14,6 +14,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { paths } from './paths.js';
 import { describeDuration, scrubErrorMessage } from './observer-health.js';
@@ -42,7 +43,7 @@ export const SYNC_AUTH_MESSAGES: Record<SyncAuthCode, string> = {
     + 'Reconnect at https://cmem.ai (Connect), then restart claude-mem. Your local memories are safe.',
   subscription_inactive:
     'Cloud sync is paused: your CMEM Pro trial or subscription is not active. '
-    + 'Renew at https://cmem.ai/pro and sync resumes on its own within the hour. Your local memories are safe.',
+    + 'Renew at https://cmem.ai/account and sync resumes on its own within the hour. Your local memories are safe.',
 };
 
 /**
@@ -136,9 +137,16 @@ export function writeSyncHealth(state: SyncHealthState, filePath: string = defau
   try {
     const dir = join(filePath, '..');
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: 'utf-8', mode: 0o600 });
-    renameSync(tmp, filePath);
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
+      renameSync(tmp, filePath);
+    } catch (error) {
+      // A failed write or rename (Windows EPERM/EBUSY while the target is held)
+      // would otherwise leave this randomly named temp behind on every attempt.
+      try { unlinkSync(tmp); } catch { /* the temp may not exist */ }
+      throw error;
+    }
     // The sync banner rides inside the SessionStart block.
     emitContextInvalidation('all', 'sync-health');
   } catch (error) {

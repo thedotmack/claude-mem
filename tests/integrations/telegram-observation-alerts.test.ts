@@ -45,45 +45,42 @@ describe('Telegram observation alerts', () => {
     global.fetch = originalFetch;
   });
 
-  it('does not send when the observation-alert setting is unset', async () => {
-    const configured = settings();
-    delete (configured as Partial<SettingsDefaults>).CLAUDE_MEM_TELEGRAM_OBSERVATION_ALERTS_ENABLED;
-    const fetchMock = mock((_url: string | URL | Request, _init?: RequestInit) => (
-      Promise.resolve(new Response('', { status: 200 }))
-    )) as unknown as typeof fetch;
-    global.fetch = fetchMock;
-    spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(configured);
-
-    await notifyMatchingObservation();
-
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('does not send when observation alerts are false', async () => {
-    const fetchMock = mock((_url: string | URL | Request, _init?: RequestInit) => (
-      Promise.resolve(new Response('', { status: 200 }))
-    )) as unknown as typeof fetch;
-    global.fetch = fetchMock;
-    spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings({
-      CLAUDE_MEM_TELEGRAM_OBSERVATION_ALERTS_ENABLED: 'false',
-    }));
-
-    await notifyMatchingObservation();
-
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('sends once when observation alerts are true and an observation matches', async () => {
-    const fetchMock = mock((_url: string | URL | Request, _init?: RequestInit) => (
-      Promise.resolve(new Response('', { status: 200 }))
-    )) as unknown as typeof fetch;
-    global.fetch = fetchMock;
+  it('finishes a rate-limited alert before sending the next stored observation', async () => {
+    const bodies: string[] = [];
+    global.fetch = (async (_url, init) => {
+      bodies.push(String(init?.body));
+      return bodies.length === 1
+        ? Response.json({ ok: false, parameters: { retry_after: 0 } }, { status: 429 })
+        : new Response(null, { status: 200 });
+    }) as typeof fetch;
     spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings({
       CLAUDE_MEM_TELEGRAM_OBSERVATION_ALERTS_ENABLED: 'true',
     }));
 
-    await notifyMatchingObservation();
+    await notifyTelegram({
+      observations: [matchingObservation(), matchingObservation()],
+      observationIds: [42, 43], project: 'project-a', memorySessionId: 'memory-a',
+    });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(bodies).toHaveLength(3);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(JSON.parse(bodies[1]).text).toContain('obs \\#42');
+    expect(JSON.parse(bodies[2]).text).toContain('obs \\#43');
   });
+
+  it.each([[undefined, 0], ['false', 0], ['true', 1]] as const)(
+    'with observation alerts set to %s, sends %i time(s)', async (enabled, expectedCalls) => {
+      const configured = settings();
+      if (enabled === undefined) delete (configured as Partial<SettingsDefaults>).CLAUDE_MEM_TELEGRAM_OBSERVATION_ALERTS_ENABLED;
+      else configured.CLAUDE_MEM_TELEGRAM_OBSERVATION_ALERTS_ENABLED = enabled;
+      const fetchMock = mock((_url: string | URL | Request, _init?: RequestInit) => (
+        Promise.resolve(new Response('', { status: 200 }))
+      )) as unknown as typeof fetch;
+      global.fetch = fetchMock;
+      spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(configured);
+
+      await notifyMatchingObservation();
+
+      expect(fetchMock).toHaveBeenCalledTimes(expectedCalls);
+    });
 });

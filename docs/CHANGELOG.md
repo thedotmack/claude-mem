@@ -4,6 +4,1955 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.13.0] - 2026-12-16
+
+## Choose which connected apps go into TeamBrain folders, plus 5 fixes
+
+- **TeamBrain: choose which connected apps are part of the folders you share** (#7328 by @Screddyice). Joining a TeamBrain now opens a **TeamBrain sharing** page in the local viewer that lists your folders and the apps (MCP connections) on your account. You pick which of each the team gets. Every app starts left out: in a shared folder, claude-mem saves nothing a left-out app returns, not even to personal memory. The first time a new app is used in a shared folder, you get one line with a link to the page. `teambrain share` asks the same questions in the terminal and takes `--apps <a,b>|none`; `teambrain status` shows the choice and `teambrain leave` clears it. Members who already share see no change until they save the page or choose apps in the terminal.
+
+## Fixes
+
+- **Windows: `npx claude-mem start` and `hook` work when Bun came from npm** (#7352 by @Aashutosh-Mahajan, refs #3604). npm installs Bun as a `bun.cmd` shim, and Node refuses to start a `.cmd` file directly, so every command that launched Bun died with `spawn EINVAL`. Those launches now go through `cmd.exe` for `.cmd` shims. `bun.exe` and macOS/Linux are unchanged.
+- **The search model download logs each file and keeps a verified file whose download never ends** (#7347 by @LuckVd, fixes #7343 reported by @chris-yyau). A file that arrived complete but never signalled its end is kept when it matches its pinned SHA-256, instead of failing on every retry. The worker logs one `Downloading search model file` line per file, so a stuck download shows in the log.
+
+## Security and safety
+
+- **Plain-http inference: only real private IP addresses count as private** (#7358 by @thedotmack, follows #7313 by @DeryFerd). The plain-http refusal added in 17.12.0 treated names that only start like a private range, such as `192.168.attacker.com` or `10.example.com`, as private, so an API key could still go over plain http to a public host. The 10/8, 172.16/12, 192.168/16, 169.254/16 and 100.64/10 ranges now match only dotted-quad IPv4 addresses. `.local`, single-label names like `ollama`, and the `.internal`, `.lan` and `.home.arpa` suffixes keep working, so LAN, Tailscale and Docker setups over http are unaffected. 17.11.0 allowed plain http to any host, so 17.12.0 was not a regression.
+- **The file tools turn off when the workspace is your home directory** (#7307 by @DeryFerd). `smart_outline`, `smart_unfold` and `smart_search` already refused the filesystem root; with the workspace set to `~`, they could read `~/.ssh` and every other file you own. They now refuse it, including through a link to home. Search, timeline and work state are unaffected.
+- **The file tools check missing files and dangling links before the workspace check** (#7308 by @DeryFerd). A path to a file that does not exist yet, under an in-workspace link that points outside, or a dangling link to an outside path, is now refused.
+
+## Tests
+
+All by @LeviReisJs, for the Windows test run:
+
+- **The server-mode context test expects the home-shortened rules pointer** (#7357).
+- **The Windsurf hook tests run the installed hooks in PowerShell on Windows** (#7356).
+- **Four SQLite suites retry temp-directory removal on Windows** (#7359).
+
+Thanks to everyone who contributed: @Screddyice, @Aashutosh-Mahajan, @LuckVd, @chris-yyau, @DeryFerd and @LeviReisJs.
+
+## [17.12.0] - 2026-12-16
+
+## Search by meaning starts again, plus 24 community fixes and features
+
+- **Search by meaning works on Bun 1.3.x again** (#7348 by @LuckVd, fixes #7342 reported by @chris-yyau). Since v17.5.0 the search runtime shipped a lockfile that only Bun 1.4 can read. On Bun 1.3.x the runtime never installed, and search quietly stayed keyword-only. The lockfile now ships in the format every supported Bun reads. If your Bun is still too old for a future lockfile, the installer now says `Run bun upgrade, then retry` instead of a bare exit code.
+- **The search model download no longer hangs after the last byte** (#7345 by @xixi-box, fixes #7343 reported by @chris-yyau). A download could receive every byte and still never finish, so the embedding host was restarted every 5 minutes and nothing was ever indexed. A download that goes 120 seconds without progress now fails and is retried, instead of hanging.
+
+## New
+
+- **Drex can pick the memories added to each prompt** (#7327 by @chichengmessi). Opt in with `CLAUDE_MEM_SEMANTIC_INJECT_RETRIEVAL=drex`. Drex scores your session summaries, keeps the 5 most likely sessions, and picks from their observations together with search's top 20. Any Drex failure falls back to the normal search result.
+- **The worker feeds page past 10,000 rows** (#7315 by @DeryFerd). The observations, summaries and prompts feeds take a `?cursor=` and return the next cursor, so a paging loop reaches every row.
+
+## Fixes
+
+- **Summaries stop coming back as observations at high reasoning effort** (#7325 by @LuckVd, fixes #7321 reported by @Gekkeloetje). On the OpenAI-compatible and OpenRouter providers, summary turns now cap reasoning effort at low. In replays this raised summaries from 17% to 80% and used about half the output tokens.
+- **Dropped live observer events are now logged as a warning** (#7323 by @LuckVd, fixes #7320 reported by @Gekkeloetje). When the live buffer is full, you see which limit filled, at most once a minute per limit.
+- **Chinese, Japanese and Korean keyword search matches the same way on the worker and the server** (#7334 by @liaopinghua).
+- **Emoji no longer break search and timeline results** (#7329 by @HEOJUNFO). A long prompt cut in the middle of an emoji returned half a character, which the API refused.
+- **Concept keywords used as a type are filed as discoveries** (#7319 by @elephino), so those notes load at session start again.
+- **MCP tools on the server runtime only advertise arguments the server accepts** (#7336 by @mbkkong).
+- **iMessage notices new messages right away on macOS** (#7330 by @Screddyice).
+- **Windows: the Codex model check finds its model list under `USERPROFILE`** (#7298 by @armanberkcan), so a model your login does not offer is caught before `codex exec` refuses it.
+- **Windows: a drive root written as `C:/` gets the same project name as `C:\`** (#6687 by @adityajai119).
+- **Corpus agent calls respect `CLAUDE_MEM_MAX_CONCURRENT_AGENTS`** (#7312 by @DeryFerd). Extra calls get a clear 429 that names the setting.
+
+## Security and safety
+
+All by @DeryFerd:
+
+- **Plain-http inference endpoints on public hosts are refused** (#7313). Local, LAN, Tailscale and Docker hosts keep working over http.
+- **The credentials `.env` is written atomically with owner-only permissions** (#7305).
+- **Server: rate limits and quotas fail closed when their storage is down** (#7303), so an outage cannot turn into uncapped spend.
+- **Server: API keys with no scopes no longer pass routes with an empty scope list** (#7310).
+- **Server: sign-in sessions are signed with a persistent secret** (#7309) instead of a public default.
+- **The settings secret mask is derived from the settings schema** (#7316), so a new secret cannot be left out of it.
+- **Sync conflict-repair and TeamBrain replies have size caps** (#7302, #7306).
+- **CI workflows run with read-only tokens and a hash-pinned Bun installer** (#7318).
+
+## Docs
+
+- **Platform integration docs use the `haiku` alias** (#7317 by @DeryFerd).
+- **Contributor docs for the changelog and the community sweep are corrected** (#7340, #7341 by @MicroMilo, fixing #7337, #7338 and #7339).
+
+Thanks to everyone who contributed: @LuckVd, @xixi-box, @chris-yyau, @Gekkeloetje, @DeryFerd, @chichengmessi, @liaopinghua, @HEOJUNFO, @elephino, @mbkkong, @Screddyice, @armanberkcan, @adityajai119 and @MicroMilo.
+
+## [17.11.0] - 2026-12-15
+
+## Two fixes for workers that would not start, plus 19 community fixes
+
+- **Windows: the worker starts again after an upgrade** (#7277 by @xixi-box, fixes #7276). After a worker stopped, `netstat` could keep listing the dead worker as the owner of port 37777. The launcher then reported the port as still in use, repeated the "Reclaiming a legacy Chroma listener" warnings on every try, and never started a worker. A port held only by a dead process now counts as free.
+  - **Same issue, second path** (#7284 by @LuckVd): the wedged-worker reclaim gets the same rule, and orphaned Chroma process trees are now swept on Windows too.
+- **Codex provider: the default `codex` is found under a minimal PATH** (#7288 by @LuckVd, fixes #7281). On macOS and Linux, a worker started from a GUI app or `launchd` often has a PATH without `~/.local/bin` or `/opt/homebrew/bin`, so launching `codex` failed with `ENOENT` even though it was installed. When PATH has no `codex`, the worker now checks the usual install locations. `doctor` checks the same places.
+
+## Also in this release
+
+- **OpenCode: subagents can skip memory** (#7294 by @maxmad64bis). New opt-in setting `CLAUDE_MEM_SKIP_SUBAGENT_CONTEXT` (off by default) keeps startup memory and recall out of spawned subagent sessions. OpenCode now also honors `CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS`.
+- **OpenCode: recall attaches to the user turn** (#7292 by @maxmad64bis), so the system prompt stays the same between prompts and the model's prompt cache keeps working.
+- **`/2026` recap plays on its own** (#7251 by @ajsai47). An 18-second private recap autoplays and ends on your card, with one-click sharing and an optional Cloud Sync link.
+- **Semantic recall respects `<private>` and source scope** (#7264 by @LI-VIOLIENT). `<private>` text is stripped before recall searches, `save_memory` records which host saved a note, and disabling the plugin in one host no longer disables it in others.
+- **Codex: summaries from nested rollouts, wider read recall, safer PostCompact** (#7263 by @LI-VIOLIENT). Also better Codex Desktop detection in `doctor`.
+- **Antigravity: correct turn boundaries and packaging** (#7262 by @LI-VIOLIENT).
+- **Search stops on time** (#7289 by @wzxsdf). The search deadline now covers index warm-up and scoring, and falls back to keyword matches when it runs out.
+- **`npm run worker:tail` follows the log past UTC midnight** (#7290 by @wzxsdf).
+- **Sessions no longer stay "active" forever** (#7271 by @VIOLETee0). Sessions that end without a generator, or that a worker shutdown drops, are now finalized.
+- **`GET /api/stats` no longer returns the database file path** (#7269 by @DeryFerd), which exposed your username and home folder layout.
+- **A Claude Code hook payload with no session id is skipped with a clear log line** (#7270 by @DeryFerd) instead of failing with a 400 from the worker.
+- **Backfilled telemetry counts read tokens correctly** (#7274 by @FazeelUsmani). It used a column live capture never fills, so it counted zero.
+- **`npx claude-mem` ingest finds notes in a named Claude Code project folder** (#7287 by @xinxuxin, fixes #7286).
+- **Project mode files: stop folders reached through a link are respected** (#7279 by @shuhuNB515), which matters on macOS where `$TMPDIR` is a link.
+- **GBrain import cuts long fields on whole characters** (#7278 by @shuhuNB515), so an emoji at the cut no longer makes the provider reject the request.
+- **Memory instructions are scoped to the runtime and shorter** (#7293 by @maxmad64bis).
+- **New test: the real Claude CLI starts the observer with no tools** (#7280 by @dinesh1301).
+- **Provider guide: UberLLM is now MartLLM** (#7291 by @nhocqn).
+
+Thanks to everyone who contributed: @xixi-box, @LuckVd, @maxmad64bis, @ajsai47, @LI-VIOLIENT, @wzxsdf, @VIOLETee0, @DeryFerd, @FazeelUsmani, @xinxuxin, @shuhuNB515, @dinesh1301 and @nhocqn.
+
+## [17.10.0] - 2026-12-15
+
+## Search your GBrain with mem-search
+
+- **New `gbrain` mode and `claude-mem gbrain import`** (#7273). The command reads the pages in your [GBrain](https://github.com/garrytan/gbrain) brain and sends each new or changed page to the local worker as one observation. The observer reads them in the new `gbrain` mode, which records people, companies, projects, meetings, decisions, ideas and facts and cites each page's slug. The notes land in a `gbrain` project, so mem-search finds them next to your coding memory.
+  - **Preview first:** without `--apply` it only counts new, changed and unchanged pages and sends nothing. `--apply` sends at most 50 pages unless you pass `--limit N` or `--all`, because each page is one observer call.
+  - **Only what changed:** a state file per destination project remembers each page's revision, so a rerun sends only new or changed pages. Overlapping runs keep each other's progress.
+  - **No loop with GBrain export:** pages that claude-mem's own export wrote to GBrain are never read back.
+  - **Filters:** `--project`, `--type` and `--slug-prefix`. Pages are sent in sessions of 20 with no summary calls, and the import waits while the worker's queue is busy.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, money troubles or home address.
+- **Known limit:** if your AI provider is out of quota or signed out while an import runs, the worker can drop pages it already accepted, and the import still counts them as done. Delete that project's state file under `~/.claude-mem/gbrain-import/` to send them again.
+
+## [17.9.0] - 2026-12-15
+
+## Group chats get their own mode
+
+- **iMessage group chats are recorded in a new `group-chat` mode** (#7248). The iMessage observer used to take notes on a group chat in the coding mode, looking for bug fixes and features. It now records what matters in a conversation: decisions, commitments, requests, plans, ideas, updates and shared links.
+  - **Private details stay out:** the mode tells the observer never to record anyone's health, family matters, relationships, money troubles, where someone lives, or anything said in confidence.
+  - **A project mode still wins:** a mode set in the project's `.claude-mem.json` is used instead.
+  - **Startup context and a restarted observer keep the chat notes,** so iMessage sessions see their own decisions and commitments.
+- **Context filters only narrow the modes they are written for** (#7248). A type or concept filter written for coding notes, such as `bugfix,decision,discovery`, no longer hides group-chat notes when both kinds are shown together.
+- **A failed session-mode save is tried again** (#7260). If the worker couldn't save which sessions run in a project or GStack mode, the next mode set saves it again instead of waiting for the next real change.
+
+## [17.8.0] - 2026-12-15
+
+## A mode for each project, and GStack mode
+
+- **Each project can record in its own mode** (#7247, brings back #1468 and closes #2037). Put a `.claude-mem.json` file in a repo, such as `{"mode": "code--chill"}`, and sessions in that repo are observed in that mode. Two projects with different modes can run at the same time.
+  - **Pick one with `/set-mode`:** it lists the installed modes and writes the file for you. `install-mode.mjs --project <dir>` installs a mode for one project only.
+  - **Falls back safely:** a missing or broken file means the project uses your global mode, the same as before.
+  - **Startup context follows the project's mode,** including when the worker runs on another computer.
+- **GStack sessions are recorded as GStack work.** When a session runs the GStack preamble, claude-mem switches that session to the new `code--gstack` mode, which keeps code notes and adds GStack's strategy notes. It never overrides a mode the project picked.
+  - **New bundled modes:** `code--gstack`, `gstack` and `gstack--chill`.
+- **A worker restart keeps each session's mode** (#7258). The worker saves which sessions run in a project mode or GStack mode, so a session keeps its mode after a restart.
+- **New endpoint:** `GET /api/modes` lists the installed modes and where each came from.
+- **Known limits:** the viewer's mode chips and the status line still show the global mode.
+
+## [17.7.0] - 2026-12-15
+
+## Memory that follows your git branch
+
+- **Each checkout now sees only its own branch's memories** (#7249, brings back #1246 and #2038). When you work on two branches of the same repo, what claude-mem learned on one no longer shows up in startup context or search on the other until it is merged.
+  - **What gets left out:** only memories learned on commits that sit on another live local branch and are not in your current branch's history. Merged work, work on deleted branches, and anything learned outside git stay visible everywhere.
+  - **Shows everything when it can't tell:** detached HEAD, a shallow clone, an unreadable checkout, or a git error or timeout all fall back to showing every memory.
+  - **Covers startup context, search, timelines and observation search.** The viewer still lists every branch's memories, and each row now shows the branch it was learned on, including rows that arrive live.
+  - **Older memories stay visible.** Only memories saved from this version on carry a branch, so nothing you already have disappears.
+  - **It's on by default.** To turn it off, switch off **Branch-scoped memory** under **Settings → What the next session receives**, or set `CLAUDE_MEM_BRANCH_SCOPED_MEMORY=false`.
+
+## [17.6.0] - 2026-12-14
+
+## See the conversation behind a memory
+
+- **Search can show the words that led to a memory** (#7250, brings back #1661 and closes #2025). claude-mem now keeps each turn's user and assistant words on your machine, in its own database. When a memory isn't enough, ask for the conversation behind it with the new `get_transcript_segment` tool, or with `POST /api/transcript/segment` on the worker.
+  - **Full or focused:** ask for the whole turn, or only the parts that match what you're looking for. Separate passages are marked with `[…]` so they never read as one quote.
+  - **Stays on your machine:** the words are kept only locally. Private turns and excluded projects are never kept, and deleting a session, prompt or summary deletes its words too.
+  - **It's on by default.** To stop keeping the words, turn off **Keep conversation transcripts** under **Settings → Budget and capture filters**, or set `CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED=false`.
+  - **Long turns are capped** at 200,000 characters per speaker per turn.
+
+## TITANS: notes about the conversation itself
+
+- **claude-mem notices moments in the conversation, not just in the code** (#7250). After each turn, one small extra observer call looks for corrections, promises, frustration, insights, links to earlier moments, strong feelings, and claims stated without support. What it finds is saved as memories you can search and filter like any other.
+  - **It costs one extra observer call per turn** on the model you use for summaries, and it never retries a failed call. At most two run at once, and a turn is never checked twice.
+  - **It's on by default.** To turn it off, turn off **Conversation signals** under **Settings → Budget and capture filters**, or set `CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED=false`.
+
+## Other changes
+
+- **Choose which agent refreshes My Work** (#7245). Settings now shows the My Work refresh agent, so you can use Codex without Claude Code. If one agent can't run, the other may be used and count against its quota.
+- **Windsurf events with no session id are skipped** (#7246, thanks @DeryFerd). Before, they failed later at the worker with a log line nobody could act on.
+
+## [17.5.0] - 2026-12-14
+
+## Critical fix
+
+- **claude-mem starts again on macOS 12** (#7219, thanks @xinxuxin; reported by @yo2dw1 in [discussion #7125](https://github.com/thedotmack/claude-mem/discussions/7125)). From v17.2.2 to v17.4.1, one database update used SQL that the SQLite built into macOS 12 (3.37) doesn't understand. Setup ended with an HTTP 503 and the worker logged `near ">>": syntax error`.
+  - **Who is affected:** Macs on macOS 12 Monterey. Newer macOS versions, Windows and Linux were not affected.
+  - **What to do:** run `npx claude-mem@latest install`. The update that failed runs again by itself.
+
+## Search by meaning, in any language
+
+- **Search finds memories by what they mean, without Python, uv or Chroma** (#6828, thanks @ojungo69). A question in Chinese or Japanese can find a note written in English. The old search ran a separate Python program next to the worker. The new one uses a small multilingual model on your machine and keeps its index in claude-mem's own database.
+  - **The first search starts it.** claude-mem then downloads about 200 MB (the model and what runs it) and indexes your saved memories in the background, newest first. After that, search works without a network. Your memories are not sent anywhere for this.
+  - **A large history can take hours to index.** Until it finishes, search uses keywords plus whatever is indexed so far, and says so. Progress is in **Settings → Search → Search by meaning**.
+  - **It uses memory only while it works.** The model runs in its own process, which exits after five minutes without use.
+  - **To stay on keyword search,** turn off **Search by meaning** in the same place. If you had turned Chroma off, it stays off.
+  - **If you used a remote Chroma server:** that is no longer supported. You move to keyword search and see a warning. Set `CLAUDE_MEM_SEARCH_BY_MEANING=true` to use the new local index.
+  - **If you had set `CLAUDE_MEM_SEARCH_MAX_DISTANCE`:** it is reset once, with a warning, because the new index measures distance differently.
+  - **The old index stays on disk** until you remove it with `npx claude-mem cleanup --chroma`. `npx claude-mem doctor` shows its size. If you go back to an older version without removing it, text you edited in the meantime stays out of date in the old index.
+  - Anonymous telemetry, if you have it on, now reports whether the local index answered a search instead of whether Chroma did. It never includes your search text.
+
+## Also new
+
+- **OMP (Oh My Pi) can search your memory.** `npx claude-mem install --ide omp` now adds the claude-mem search tools as well as capture. `/clear` fetches fresh memory, and memory lookups are no longer saved as new work (#7182, thanks @ojungo69).
+- **TeamBrain briefs for one team.** An app on your computer can ask the worker for one team's brief. The worker first checks that both are using the same account. This does nothing until cmem.ai supports it (#7166, thanks @ajsai47).
+
+## Fixes
+
+**Search and reading code**
+- Memories imported with older timestamps in seconds now sort and filter by their real date (#7168, thanks @Afloat16).
+- `smart_unfold` no longer includes a line starting with `@` that belongs to other code, such as `@@mutex = Mutex.new` in Ruby or `@media` in CSS (#7180, thanks @xinxuxin).
+
+**Saving memories**
+- With a reasoning effort set on an OpenAI-compatible endpoint, thinking gets its own token budget and no longer uses up the answer's. Short rewrites skip it (#7172, thanks @LI-VIOLIENT).
+- On Antigravity CLI 1.5, claude-mem sees what each tool returned, including failed shell commands, and records the model (#7171, thanks @LI-VIOLIENT).
+- When an import rejects a session, its prompts are no longer saved without one or attached to a different session (#7183, thanks @shuhuNB515).
+- A malformed `Retry-After` no longer causes an immediate retry (#7165), and media uploads follow a `Retry-After` date or a wait longer than a day, up to 24 hours (#7164). Thanks @sarankumar1325 for both.
+- Retries to Hindsight no longer start the same job twice when the answer gets lost (#7169, thanks @Afloat16).
+- The terminal preview no longer cuts an emoji in half (#7175, thanks @DeryFerd).
+
+**Sync, My Work and the viewer**
+- Two renames of the same session made while offline now reach your other devices in the right order (#7207).
+- Saves to the shared work files made by another tool are far less likely to be overwritten, and My Work notices them sooner (#7193, #7194, #7195).
+- The viewer's status and log pages, and `worker:logs --follow`, update when something changes instead of checking on a timer (#7196, #7199, #7209).
+
+## For contributors
+
+- The worker's large packages are built into their own file, so a worker change is a small diff (#7185, thanks @ojungo69).
+- `npm run build-and-sync` installs with `--ignore-scripts`, like every other install path (#7173, thanks @DeryFerd).
+- The error-handling detector reports empty catch blocks again, and its command matches what it prints (#7235). The community sweep checks the right changelog (#7232). Thanks @nanami7777777 for both fixes and @MicroMilo for both reports (#7228, #7230).
+- A test that changed settings for the files after it now cleans up (#7178, thanks @shuhuNB515), and a flaky My Work test is fixed (#7191).
+- @wzxsdf also made filtered Chroma searches faster (#7176). The new search replaces that code, so the change is not in this version. Thank you for the work and the measurements.
+
+Thanks to every contributor in this release: @xinxuxin, @ojungo69, @ajsai47, @Afloat16, @LI-VIOLIENT, @shuhuNB515, @sarankumar1325, @DeryFerd, @nanami7777777 and @wzxsdf, and to @yo2dw1 and @MicroMilo for the reports.
+
+## [17.4.1] - 2026-12-13
+
+## Critical fixes
+
+- **Memory works again for OpenRouter users on the default model** (#7184, thanks @LuckVd, co-authored by @xixi-box; reported by @xinxuxin in #7179). OpenRouter stopped serving `cohere/north-mini-code:free`, the model claude-mem used there by default. Every request failed with a 404, so nothing new was saved. The default is now `meta/muse-ember-1.1:free`, which is free and served by two providers.
+  - **Who is affected:** people who chose OpenRouter with their own key and kept the default model. If you picked another model, nothing changes for you. The cmem.ai gateway and custom endpoints are not touched.
+  - **What to do:** update. A saved copy of the old default is switched to the new one the first time claude-mem loads your settings. Can't update yet? Set `CLAUDE_MEM_OPENROUTER_MODEL` to `meta/muse-ember-1.1:free`.
+  - Work from while the model was down is not processed later.
+- **An interrupted dependency install is tried again** (#7190, thanks @ajsai47). After a plugin update, claude-mem installs its missing packages when a session starts. If that install failed or was cut off, it was never tried again for that version, and memory stayed off until you ran the installer again. It now tries again, at most once every five minutes. Two sessions no longer install at the same time, and a package that is only partly installed counts as missing.
+- **A stuck `git` no longer freezes the worker, and a frozen worker can be recovered when its PID file is gone** (#7187, thanks @ajsai47).
+  - Looking up a project's name asks `git`, and that had no time limit. It now stops after 5 seconds and uses the folder name for the next 30 seconds.
+  - A running worker puts its PID file back if something deletes it. If the worker is frozen and the file is missing, claude-mem can now prove the process is its own before replacing it. If it can't prove that, it leaves the process alone and tells you to run `npx claude-mem doctor`.
+  - This recovery needs a worker started by 17.4.1 or later. A worker from an older version that is already stuck still has to be stopped by hand.
+  - Anonymous telemetry, if you have it on, now includes which of six fixed reasons stopped the worker from being reached. It never includes a port, command, process ID or error message.
+
+## Also in this release
+
+- My Work catches up by itself after a missed update, a failed background sync or a busy database, instead of waiting for the next periodic check (#7163, #7170, #7177, #7186). It also notices sooner when an older tool changes the shared work files (#7188).
+- My Work on cmem.ai keeps saying it is catching up while a board is still being rebuilt, instead of showing an unknown status (#7189).
+- When the checkout step of browser setup fails, anonymous setup telemetry now records which of eight fixed reasons caused it, such as an expired code or cmem.ai not answering. The message on screen is never sent, consent works as before, and the setup page looks the same (#7192).
+- Searching tool history finds rarer Japanese Hiragana and Katakana characters (#7162, thanks @mertkayacs).
+- `claude-mem backup run` shows `1.0 GiB` instead of `1024.0 MiB` for a backup just under 1 GiB (#7161, thanks @mertkayacs).
+
+Thanks to every contributor in this release: @LuckVd, @xixi-box, @ajsai47 and @mertkayacs, and to @xinxuxin for the report.
+
+## [17.4.0] - 2026-12-12
+
+### Added
+
+- Codex guided capture check, terminal launcher, and startup recall improvements (#7108).
+- My Work: show local conversation and folder evidence on rule quotes, and let owners choose which similar rules to merge (#7128, #7130).
+- Opt-in context note after compaction describing what the thread was asked to do (#7147).
+- Opt-in project/file-scoped saved rules for agents; Pi and OMP refresh matching rules as files change (#7131, #7132).
+- Opt-in preview of large Bash results that retains visible failures (#7148).
+
+### Fixed
+
+- Keep suggested preferences tied to owner evidence and scope (#7129).
+- Work View shows build-story reviews in consistent order (#7158).
+- Hosted Work View uses coherent publication cursors to show actual catch-up lag without requiring a device-download lane (#7159). Local replica checks and freshness expiry remain unchanged. This is a presentation correction, not a projection performance fix.
+- Search recognizes Hangul jamo and extended Myanmar tool evidence (#7151).
+- Codex discards live observer inputs when ChatGPT login is missing (#7155).
+- Share the live paid-send budget across Claude SDK exits and fallback (#7153).
+- Worker and CLI imports reject children of failed sessions (#7157).
+
+## [17.3.8] - 2026-12-12
+
+## Critical fixes
+
+- **Security: opening a project in Codex can no longer run a server file that came with the project** (#7137, thanks @DeryFerd; #7149). claude-mem's search server is started by a small launcher. Codex does not tell that launcher where claude-mem is installed, so it looked in the open project's folder before the installed copy. A project containing a file with the right name could have its own code run when Codex started. The launcher now only uses installed copies, and stops with `claude-mem: mcp server not found` if there are none.
+  - **Who is affected:** people who use claude-mem with Codex, on any version up to and including 17.3.7. Claude Code tells the launcher where the plugin is installed, so it was not affected in normal use.
+  - **What to do:** run `npx claude-mem@latest install --ide codex-cli`, then restart Codex. Until you have updated, don't open projects you don't trust in Codex.
+  - **What changes for contributors:** running Codex inside a claude-mem checkout now uses the installed server, not the checkout's.
+- **My Work reads reuse one background thread instead of starting a new one each time** (#7140, thanks @xixi-box, co-authored by @LuckVd). Memory from each finished thread stayed in the worker. On macOS with Bun 1.3.14, 200 reads grew the worker process from 48 to 259 MB before this change; it now stays flat at about 50 MB. Each waiting read also gets its own deadline.
+  - **Windows is not measured yet.** The memory growth reported on Windows in #7121 (@nandonakis, with figures from @maxmlnfschr) and #7143 (@raka08) may have other causes, so both issues stay open. Numbers from 17.3.8 on Windows are very welcome there.
+
+## Also in this release
+
+### New
+
+- `npx claude-mem connection <harness>` shows what the latest session in this project really saved: the prompt, the tool event and the note. Made for Codex, Cursor, Devin, OpenCode, Hermes and Grok Build. Grok Bot is accepted too, but live capture there is not confirmed yet. New status checks: `grok bot-status`, `hermes status` and `devin connect --status <build-id>` (#7104, thanks @ajsai47).
+- Cursor chats get the project timeline exactly once, at the start of the chat, with no setup (#7104, thanks @ajsai47).
+- Local tools can search a team's shared TeamBrain memories through the worker and open one by its ID (#7119, thanks @ajsai47).
+
+### Fixes
+
+- Pi's memory tools wait long enough for the worker's keyword fallback on large databases, instead of failing after 5 seconds (#7122, thanks @jimweller).
+- A prompt, tool event or summary is sent once when the worker's reply is lost, instead of being sent again by older Bun versions. Covers Pi, OMP, OpenCode and DSH (#7127, thanks @LI-VIOLIENT).
+- Turning off automatic refresh in My Work takes effect even while a check is already running (#7145, thanks @liuyinchu).
+- Duplicate detection orders old records stored in seconds by their real time, so a repeated memory is counted on the right original (#7126, thanks @shuhuNB515).
+- The star count in the viewer reads `1.0M` instead of `1000.0k` just below a million (#7124, thanks @sarankumar1325).
+- The OpenClaw installer script in this repository writes `gemini-flash-latest`, the Gemini model the worker accepts, instead of a retired one that made the worker log a warning and fall back (#7118, thanks @NotAFlightRisk). The copy served from install.cmem.ai is updated separately and does not have this change yet.
+
+### Hardening
+
+- One compressed session-log frame can no longer expand without limit in memory. A frame past the limit is skipped, and the ones after it are still read (#7136, thanks @DeryFerd).
+- Cloud sync reads replies from the server under a size limit and asks for smaller pages when one is too big (#7139, thanks @DeryFerd).
+- The viewer never adds the local API token to a link that points to another site. No existing link did; this closes the gap (#7138, thanks @DeryFerd).
+
+### Docs and licensing
+
+- The request-progress script ships with Zod's MIT licence notice (#7134, thanks @LuckVd; reported by @lesgyn in #7133).
+- The cloud sync docs explain what happens to existing history when you connect two computers (#7123).
+
+Thanks to every contributor in this release: @DeryFerd, @xixi-box, @LuckVd, @ajsai47, @jimweller, @LI-VIOLIENT, @liuyinchu, @shuhuNB515, @sarankumar1325 and @NotAFlightRisk, and to @nandonakis, @maxmlnfschr, @raka08 and @lesgyn for the reports.
+
+## [17.3.7] - 2026-12-11
+
+## Critical fix
+
+- **My Work refresh no longer hangs forever when gemini-cli is installed with an expired Google sign-in** (#7112, thanks @ryrenz; #7117, thanks @LuckVd, co-authored by qac; reported by @voxxit in #7111). The refresh checked every installed agent before it started, including Gemini, even when it was only allowed to run on Claude Code. With an expired Google sign-in, gemini-cli 0.60.0 stopped at its `[Y/n]` re-authentication prompt and never exited, so the refresh stayed `running` and each worker restart left another stuck `gemini` process behind. Now:
+  - A refresh checks only the agents it may use, so a refresh pinned to Claude Code (`CLAUDE_MEM_PROVIDER=claude` or `CLAUDE_MEM_WORK_VIEW_AGENT=claude-code`) never starts gemini-cli.
+  - The Gemini account check runs with `NO_BROWSER=true`, so an expired sign-in makes gemini-cli exit with an authentication error instead of waiting at the prompt. The check reports "Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again", never opens a browser login, and logs when it starts and how it ended.
+
+## Also in this release
+
+### Fixes
+
+- The timeline and `CLAUDE.md` folder headings keep `facts` and `files` values that were stored as a plain string (a single file path or a CJK fact) instead of dropping them, so such an observation is no longer filed under `General` (#7080, thanks @rtmalikian, who also reported it in #7079).
+- The project merge-map lookup keeps only distinct names before its `UNION`, so it no longer sorts every merged row of the database. This finishes the SQLite temp-file fix from 17.3.6 (#7092, thanks @LuckVd, co-authored by qac; reported by @chris-yyau in #7090).
+- The worker's MCP loopback self-check now closes the MCP server process it started when the check times out, instead of leaving it running for the life of the worker (#7114, thanks @DeryFerd).
+- On fish, the installer now writes the `~/.local/bin` PATH line as one quoted word, so a home folder with a space or a `$` or `(` in its name is added to PATH correctly and nothing in the name runs at shell start (#7113, thanks @DeryFerd).
+
+### Security and tests
+
+- Every GitHub Actions step in the CI, Windows and release-bundle workflows is pinned to a commit instead of a movable tag, and a test keeps new steps pinned (#7116, thanks @DeryFerd).
+- One test suite pins the worker's guard rules: the local API token policy, Host and origin checks, the listing offset cap and `<private>` tag stripping (#7115, thanks @DeryFerd).
+
+Thanks to every contributor in this release: @ryrenz, @LuckVd, qac, @rtmalikian and @DeryFerd, and to @voxxit and @chris-yyau for the reports.
+
+## [17.3.6] - 2026-12-11
+
+## Critical fixes
+
+- **Observer capture no longer fails with "Not logged in" before each OAuth refresh when `CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR` is set** (#7099, thanks @xixi-box, co-authored by @LuckVd and qac; reported by @victor-ferreira-fai-ufscar in #7098). With that setting, the observer and Work View run with a transcript-only Claude config folder that holds no login. In the 15 minutes before the stored OAuth login expired, claude-mem stopped passing the login to the observer and left the refresh to the Claude CLI, which could not reach the login from that folder. Every observation and summary in that window failed with `Not logged in` until an interactive Claude Code session refreshed the login. Now claude-mem only leaves the refresh to the CLI when the CLI can actually reach the stored login; otherwise it keeps passing the still-valid login. Default and explicit credential profiles behave as before.
+- **The worker no longer writes hundreds of GB a day of SQLite temp files on large databases** (#7091, thanks @shu-chen-dot-ca; reported by @chris-yyau in #7090). The lookup that finds every spelling of a project's name sorted every observation, summary and session row of the project on each call, which spilled to `etilqs_*` temp files once a project was large (the report measured about 230 GB a day; a reproduction measured about 31 MB per observation batch). Each part of that lookup now keeps only distinct names before sorting, so it sorts a few rows. Results are unchanged.
+
+## Also in this release
+
+### Fixes
+
+- SessionStart context and the Grok Bot newest-memory feed now pick the newest memories correctly on databases that store some dates in seconds and others in milliseconds. Before, a newer memory stored in seconds could be dropped in favour of an older one stored in milliseconds. Stored records are unchanged (#7085, thanks @Afloat16).
+- A slow Chroma search no longer restarts chroma-mcp when the delay is only other reads queued ahead of it; it restarts only when chroma-mcp has answered nothing since the read was sent. The time a search waits on Chroma before falling back to keyword search is now the `CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS` setting (default 20000, from 5000 to 25000 milliseconds) (#7083, thanks @joeblackwaslike).
+- Telegram: a flood-control refusal (HTTP 429 with a retry delay) is retried up to twice within the original 15-second send deadline, so a short refusal no longer drops an observation alert or a session wrap-up. Network errors and other failures are still never repeated (#7089, thanks @Afloat16).
+- Hindsight: a temporary failure while creating a missing bank now uses the observation's normal retry budget instead of dropping the observation (#7088, thanks @Afloat16).
+- Titles and other fields that some local observer models wrap in their own label (`[**title**: X]` or `**title**: X`) are now unwrapped when parsed, and older stored titles are shown without the label in injected context and the viewer (#7075, thanks @maxmad64bis).
+- Sizes now use binary unit names and step up instead of showing `1024`: `claude-mem backup` (#7101), captured-file cards in My Work (#7102), and the `claude-mem memory --dry-run` report, which now goes up to MiB and GiB (#7103) (thanks @shuhuNB515).
+
+### Features
+
+- `claude-mem doctor` shows a `Chroma index lag` warning row when rows are still waiting to be added to the Chroma index, naming how many rows are behind, across how many projects, and which project lags most (#7078, thanks @maxmad64bis).
+
+### Tests
+
+- Context timeout route cache fixtures are isolated (#7087, thanks @Afloat16), and the Windows Cowork port parity test uses a folder whose hash moves the port (#7105, thanks @shuhuNB515).
+
+Thanks to every contributor in this release: @xixi-box, @LuckVd, qac, @shu-chen-dot-ca, @Afloat16, @joeblackwaslike, @maxmad64bis and @shuhuNB515, and to @victor-ferreira-fai-ufscar and @chris-yyau for the reports.
+
+## [17.3.5] - 2026-12-11
+
+## Critical fix
+
+- **Windows: a launcher that was already in place before Smart App Control blocked it now switches the hooks to Node too** (#7068, thanks @LuckVd; reported by @sahajanandp9-code in #7060 and @naveaalfredo-cell in #5451). This finishes the Smart App Control fix from 17.3.4 (#7063). In 17.3.4, if `claude-mem.exe` had been placed before Smart App Control (or a WDAC / App Control policy) started refusing it, claude-mem treated the blocked file as someone else's program and left it alone. Every hook kept running into the block, and Windows Security kept showing a notice for each one (#5451 counted 152 in one hour). Now session start recognises the blocked file as ours (it carries the claude-mem launcher bundle), removes it, switches the installed Claude Code hooks to run the same launcher through Node (which is signed), and asks you to restart Claude Code. **Restart Claude Code once** when it asks. After that, hooks run through Node and `npx claude-mem doctor` shows the Hook launcher row as `ok`. You can keep Smart App Control on.
+  - A blocked file that does not carry the claude-mem launcher bundle is still left alone.
+  - Expired and revoked image certificates (`0xC0000605`, `0xC0000606`) now count as a block too, alongside `0xC0000428`.
+  - If you set `CLAUDE_MEM_LAUNCHER` to `node` as a workaround on 17.3.4, you can leave it set; hooks keep running through Node.
+  - **Not yet tested on a real machine with Smart App Control enforcing.** The tests simulate the block, including on the Windows CI runner. If you are on Windows 11 with Smart App Control, please tell us on #7060 whether the switch to Node works after updating. See [Windows Smart App Control](https://docs.claude-mem.ai/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+
+## Also in this release
+
+### Fixes
+
+- With `CLAUDE_MEM_REDACT_ENABLED=true`, notes saved through `save_memory` and the Markdown note bridge are now redacted before they are stored, so cloud sync, Chroma, Notion and the other exports only see the cleaned copy. A note too large to scan is refused instead of stored unscanned. With redaction off (the default), notes are stored exactly as before (#7072, thanks @maxmad64bis).
+- OpenCode's native memory search now waits as long as the MCP search tool does, so a slow search falls back to keyword results instead of wrongly saying the worker is offline (#7070, thanks @ajsai47).
+- After a restart, the Chroma backfill now starts with the projects that have the least left to index and keeps three projects going at once, so small projects become searchable by meaning without waiting behind the biggest one. The startup log lists each project's remaining count (#7071, thanks @maxmad64bis).
+- Shared Work state now updates as soon as a prompt, observation, summary or work-state change is saved, or a synced change arrives, even with no Work view open. The periodic sweep stays as a backup (#7069).
+
+### Features
+
+- OpenCode: claude-mem's MCP server is now registered in the form your OpenCode version reads (`mcp.servers` on OpenCode 2, `mcp` on OpenCode 1). A hand-written or custom entry is kept and reported instead of overwritten, duplicate definitions (including in `opencode.jsonc`) are named with their file path, uninstall removes our entry in either form, and a server you disabled stays disabled (#7073, thanks @maxmad64bis).
+
+Thanks to every contributor in this release.
+
+## [17.3.4] - 2026-12-10
+
+## Critical fix
+
+- **Hooks fall back to Node when Windows 11 Smart App Control blocks the new launcher** (#7063, thanks @xixi-box; reported by @sahajanandp9-code in #7060). claude-mem compiles its hook launcher on your machine, so it is not signed, and Smart App Control (or a WDAC policy) refused to start it. Every claude-mem hook failed, and each session start compiled the launcher again and hit the same block. Now, when the session-start check is blocked while placing a newly compiled launcher, it records the refusal in `~/.claude-mem/launcher-node-fallback.json`, switches the installed Claude Code hooks to run the same launcher through Node (which is signed), and asks you to restart Claude Code. **Restart once after updating** when it asks; the first session may show the block notice one more time. After that, hooks run through Node, the unsigned launcher is not compiled or started again, and `npx claude-mem doctor` shows the Hook launcher row as `ok`. You can keep Smart App Control on.
+  - The new `CLAUDE_MEM_LAUNCHER` setting (`auto`, `node` or `compiled`, in `~/.claude-mem/settings.json` or the environment) lets you choose yourself; `compiled` goes back to the compiled launcher and clears the recorded refusal. See [Windows Smart App Control](https://docs.claude-mem.ai/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+  - **Not every Smart App Control install is covered yet.** The switch runs when the launcher is blocked at placement. If `claude-mem.exe` was already placed before Smart App Control started blocking it, this release treats the blocked file as someone else's program and does not switch to Node. A follow-up for launchers placed before the block is in progress (#7068). Until then, set `CLAUDE_MEM_LAUNCHER` to `node` in `~/.claude-mem/settings.json`: the next session start switches the hooks to Node, and you restart once when it asks.
+  - **Not yet tested on a real Smart App Control machine.** The tests simulate the block on macOS and Linux. If you are on Windows 11 with Smart App Control, please tell us on #7060 whether the switch to Node works after updating.
+
+## Also in this release
+
+### Fixes
+
+- A Claude quota or auth pause is now tied to the credential that hit it. Switching between a subscription and an `ANTHROPIC_API_KEY`, rotating the key, or changing `ANTHROPIC_BASE_URL` in `~/.claude-mem/.env` lets capture resume on the next event instead of waiting out the old pause. Work dropped during the pause stays dropped (#7062, thanks @xixi-box; reported by @ahmed-hassan19 in #7059, who also reviewed it).
+- A page on another localhost port can no longer read the worker's settings, live event stream, log or Chroma status, or trigger the deep Chroma probe. The viewer, hooks, CLI, MCP and `curl` keep working (#7052, #7053, @DeryFerd).
+- A provider reply that is not streamed is refused past 32 MiB as an output failure, so the worker no longer buffers it whole; the send is not retried or replayed (#7055, @DeryFerd).
+- New installs create the `logs` folder owner-only, like the data folder. An existing `logs` folder keeps its current mode (#7057, @DeryFerd).
+
+### Features
+
+- Opt-in Hindsight export: with `CLAUDE_MEM_HINDSIGHT_ENABLED=true`, each new observation is also saved to a Hindsight bank, so pi with Epimetheus can recall work captured in Claude Code. Off by default, and it never slows capture (#7065, @LuckVd; #5938).
+
+Thanks to every contributor in this release.
+
+## [17.3.3] - 2026-12-10
+
+## Critical fixes
+
+- **Long relevance-search prompts no longer freeze the worker** (#7021, thanks @Afloat16; reported by @GitBakko in #7019). After Chroma answered, relevance fusion still ran its SQLite keyword query on the worker's main thread, so a long prompt could stall `/api/health` and every session's hooks. Fusion keyword reads, and the empty-category top-up, now go through the existing read-only context worker, with its queue bound and timeout.
+- **My Work auto-refresh no longer blocks the worker on large databases** (#7012, thanks @LuckVd, and #7050; reported by @godslive in #7003). On a multi-GiB database the "what is due" check and the refresh run itself walked the database on the worker's event loop for minutes, so health checks timed out, hooks reclaimed the worker as wedged and it rebooted into the same read. Both now read in a separate read-only thread with a 20-minute deadline. A Refresh now that lands during a scheduled check no longer starts a second run, and a scheduled refresh cut off by a restart counts as a failed run instead of starting again on every boot.
+- **Scheduled My Work refreshes stop after 3 failed runs in a row** (#6993, thanks @xixi-box; reported by @gianzortea in #6992). Failed background runs used to retry forever, every 10 minutes up to every 4 hours, and could use up a Claude subscription's session limit while you were away. After 3 failures in a row scheduled refresh pauses; a timer, restart or quota reset does not resume it. Pressing Refresh tries once, and a success clears the pause.
+- **The Claude observer gets its instructions as the system prompt** (#7042, thanks @xixi-box; reported by @fizzpopmedia-bvd in #7041). Since 17.3.0, Claude Haiku refused many end-of-session summary batches because the summary request arrived as a user turn next to the observed session's text, which it read as an injected instruction. The observer's framing is now the Claude SDK system prompt, and the observed assistant message is wrapped and marked as data.
+- **Windows Codex copy-mode login stays in sync after a token refresh** (#7051, thanks @LuckVd, and #7046, thanks @xixi-box; reported by @ea2399 in #7044). On Windows without Developer Mode, the observer keeps a copy of `~/.codex/auth.json`. Codex refresh tokens work only once, so whichever side refreshed first left the other with a spent token, and either the observer or your own Codex sessions failed until a new `codex login`. The two files are now reconciled around every turn, newer wins, written atomically, and a refresh is published back before the observer's private home is removed.
+
+## Also in this release
+
+### Fixes
+
+- Custom worker ports are kept on a fresh install, and the Codex plugin check during setup is scoped to the Claude-Mem marketplace and capped at 10 seconds (#7043, @ajsai47).
+- Code Mode REPL `edit()` calls are no longer blocked by the File Read Gate, and the gate's deny message leads with the reason (#7048, @xixi-box).
+- An MCP server whose workspace is the filesystem root refuses it with a message that says how to give it a project (#7009, @wzxsdf).
+- Windows: the session-start self-heal repairs a lost user Path (#7036, @LuckVd), and a trailing backslash in a cmd.exe argument is quoted correctly (#7028, @DeryFerd).
+- The worker logs its boot phase every minute while background init is stuck (#7037, @LuckVd).
+- Cursor: recalled memories stay out of observation capture (#6983), and newly saved Cursor prompts are found by meaning (#6980) (@xinxuxin).
+- Private tags are stripped from the two remaining tool-input log lines (#7001, @shuhuNB515).
+- Auto-update retries a failed read after wake at 1, 5 and 15 minutes (#7027, @maxmad64bis) and bounds the release-switch answer before parsing it (#7030, @DeryFerd).
+- Smart read refuses a tree-sitter asset download past the size cap (#7029, @DeryFerd) and keeps batch source paths out of command arguments (#7024, @Afloat16).
+- `MY-RULES.md` no longer names a fixed port in its header (#7039, @ZedingZhang).
+- Markdown memory import keeps polling past the first 500 files (#7014, @ZedingZhang).
+- Notion export stops queued exports after append permission failures (#7018, @Afloat16).
+- My Work falls back when a gateway rejects `response_schema` (#6995, @xixi-box).
+- SessionStart shows saved summaries for a project with no observations (#6984), and the Claude Code banner counts only timeline entries (#6978) (@xinxuxin).
+- Viewer: sessions (#6982) and prompts (#6977) from merged projects show up (@xinxuxin); the legacy prompt retry window works across epoch units (#7016, @ZedingZhang).
+- Sizes step up a unit when rounding reaches it, in the viewer, doctor and My Work (#7010, #7008, @shuhuNB515).
+- Text is cut on whole characters in OpenCode guidance (#6990), My Work `cleanText` (#6988) and stored tool errors (#7002) (@shuhuNB515).
+- Export: session lookups split at the worker request limit (#7007, @Afloat16), and memory archives honor observation type selectors (#6985, @xinxuxin).
+- Search and timeline show legacy seconds rows at their real time (#6991, @HEOJUNFO).
+- Cloud Sync uploads observations with legacy fact and concept values (#6976), and OpenCode v1 prompts are saved without expanded file contents (#6979) (@xinxuxin).
+
+### Features
+
+- `claude-mem messages enable|disable|status` turns the in-session Claude-Mem messages on or off and shows their state (#7040, @LuckVd).
+- Opt-in per-session observer account: with `CLAUDE_MEM_OBSERVER_ACCOUNT=session`, each session's observations bill to that session's own Claude account, with one quota pause per account (#6997, @xixi-box).
+- Drex as an optional decision model for My Work, beside Jev; off by default (#6989, @chichengmessi).
+- Export selected memories to an agrasandhany vault (#7047, @LuckVd).
+- Amp MCP recall client (#7011, @xixi-box).
+
+### Performance
+
+- Search streams prompt ranking through a bounded result window (#7020); JSONL import parses exports without buffering the whole file (#7026); shared sync manifests are sized without reserializing (#6999) (@Afloat16).
+- My Work hashes each shared record head once per read (#6998), bounds branch lookups when linking commits to pushes (#7006), derives missing group roots from loaded sessions (#7005) and lets SQLite count activity (#7017) (@Afloat16).
+
+### Docs, tests and CI
+
+- The README leads What You Get with My Work and its screens (#7000).
+- The release workflows pin the actions they run (#7031, @DeryFerd).
+- New regression tests for the due-work check's event loop (#7004) and the semantic context keyword leg (#7023) (@xixi-box), an invalid corpus name (#7033) and the SQLite runtime's project scope on /v1 (#7032) (@DeryFerd).
+
+Thanks to every contributor in this release.
+
+## [17.3.2] - 2026-12-09
+
+## Critical fixes
+
+- **Shared My Work refreshes work again for multi-device Cloud Sync users** (#6953, thanks @xixi-box; reported by @ljishen in #6952). When two synced devices wrote different display copy or build story for the same record, the shared ledger marked it as a conflict that nothing could resolve, and then refused every later refresh that touched it, so `save_goals` failed on every device. Copy and story are machine-written, so these heads now resolve automatically and refreshes go through.
+- **Pi and DSH capture again when the data directory is set in `settings.json`** (#6942, thanks @xinxuxin). With `CLAUDE_MEM_DATA_DIR` set in `~/.claude-mem/settings.json`, the Pi and DSH helper read the local API token from the old directory, so a token-protected worker answered 401 and capture stopped. The helper, the request-progress CLI and the `save_goals` and agent-cost-report scripts now find the data directory the same way the worker does.
+- **A full-history export can no longer overwrite your archive with an empty one** (#6951, thanks @Afloat16). When the running worker was older than the CLI, a full-history export accepted the worker's unsupported-format reply, wrote an empty archive over the existing file and reported success. Every export now checks the reply and stops with "update the worker" before touching the file.
+
+## Also in this release
+
+### Fixes
+
+- The v79 database upgrade keeps the observation ID counter, so a memory saved after deleting your newest memories and upgrading no longer reuses a deleted memory's ID (#6975, @xinxuxin).
+- Agents now carry out the worker restart a claude-mem outage notice asks for, once per outage, and see the worker-unreachable notice too (#6946).
+- Search: page filter-only and Chroma-off mixed-kind text results as one list (#6906) and return one page of prompts when paging relevance search with an offset (#6937) (@xinxuxin); keep relevance pages stable across candidate windows (#6948, @Afloat16).
+- My Work: retain completed GitHub connector pull requests (#6969), include published products in request activity (#6970), recognize Git global options before product commands (#6971), exclude failed publisher calls from work products (#6972), load request owners for captured deliverables (#6973) and keep goal quote order across year boundaries (#6949) (@Afloat16).
+- Capture keeps tool uses on session-memory source files (#6938); imported worktree prompts stay in their project (#6941); `observer gaps` on the CLI rejects the same arguments as its HTTP route (#6939) (@xinxuxin).
+- OpenCode history import tells v1 from v2 (#6974, @GGGODLIN).
+- Chroma rebuilds stale watermarks when the fact mode changes without an existing collection (#6956, @liuyinchu).
+- Observer recovery context keeps UTF-8 characters whole (#6945, @Afloat16); legacy observer spool entries that are discarded are reported above DEBUG (#6954, @lumpen-mya).
+- Cursor `mcp.json` and the project registry are written atomically (#6958); Codex `config.toml` rewrites keep the rest of the line (#6960); a rule's evidence quote is cut on whole characters (#6965); the protocol payload cap is named in the units it counts (#6964) (@shuhuNB515).
+
+### Features
+
+- `claude-mem work-state recover --from opencode`: an explicit, dry-run-first workflow that restores lost `work_state_write` calls from an OpenCode database, with no inference or network calls (#6887, @maxmad64bis).
+- The Cursor plugin manifest includes the Claude-Mem Cloud OAuth connector (#6940).
+
+### Performance
+
+- Coverage scans no longer load response bodies (#6943), request projections index agent ownership (#6968), and matching image variant encodes are reused (#6944) (@Afloat16).
+
+### Docs and CI
+
+- Hermes One recall verification (#6966, @priy-anshugupta); the hook development guide matches the shared CLI (#6967, @wzxsdf).
+- The postinstall allowlist guard runs in every artifact build workflow (#6955, @DeryFerd).
+
+Thanks to every contributor in this release.
+
+## [17.3.1] - 2026-12-08
+
+## Critical fixes
+
+- **The observer works behind a TLS-intercepting proxy** (#6928, thanks @nanami7777777; reported in #6927). The observer copied the proxy variables from Claude Code settings but dropped `NODE_EXTRA_CA_CERTS`, so every observer request through a corporate proxy failed certificate verification and nothing was saved. The CA bundle now travels with the other proxy settings (#6934 adds a test that locks this in).
+- **Installs still pinned to an old Sonnet model capture again** (#6936; reported by @DCSdevelop in #6927). `claude-sonnet-4-5` and then `claude-sonnet-4-6` were the shipped observer model before Haiku, and settings load wrote the default to disk, so long-time installs still carry them. The API now rejects both IDs, so every observer call failed with `model_unavailable`. A settings migration moves exactly those two shipped IDs to the `sonnet` alias, which keeps the install on the Sonnet tier. Gateway installs are left alone, as with the earlier Haiku migration.
+
+## Also in this release
+
+### Fixes
+
+- Smart search reports file paths from the workspace, so `smart_outline` and `smart_unfold` can open files from a search narrowed by `path` (#6905, @xinxuxin).
+- Smart read: keep preprocessor lines and private fields out of `smart_unfold` (#6900, @ryrenz); disambiguate overloaded C++ definition bodies (#6911) and Python property accessor bodies (#6910) (@Afloat16).
+- Search: rank file matches across pages before metadata pagination (#6916, @GGGODLIN); order shallow context across mixed epoch units (#6912, @Afloat16).
+- Hooks: strip private tags from the PostToolUse log (#6902, @nanami7777777); the hook spool drops a stale `session_end` for a session that never started (#6907, @goul4rt).
+- OpenAI-compatible profiles: mask profile settings on the settings GET and bind session keys to their destination (#6904, @maxmad64bis).
+- Observer gaps summary counts only matching rows (#6903, @xinxuxin); transcripts no longer latch the blank chunk fallback on skipped records (#6918, @GGGODLIN); a saved corpus is kept on duplicate create (#6925, @ZedingZhang).
+- The monthly Cloud Sync trial no longer depends on pairing (#6913).
+
+### Features
+
+- Explicit, budget-bounded observer coverage recovery command and loopback API (#6795, @maxmad64bis).
+- `CLAUDE_MEM_HOOKS_MODULE_DISABLED=true` turns off the Claude Code hooks module, for Team and Enterprise accounts that see "hook was skipped" lines (#6932, @abat-kek).
+- Inference.net (#6917, @atbe) and Atlara (#6929, @sachinkrgarg) presets for the OpenAI-compatible provider.
+
+### Docs and tests
+
+- Dify workflow for Claude-Mem handoffs (#6935, @priy-anshugupta); the private-tags promise is scoped to automatic capture (#6909, @Ethereal49).
+- CI guards every shipped source root against a direct `typescript` import (#6923) and scans every tsconfig for a removed `moduleResolution` (#6922) (@DeryFerd); Windows temp-file cleanup retries in the storage and project merge tests (#6930, #6931, @Lupin133).
+
+Thanks to every contributor in this release.
+
+## [17.3.0] - 2026-12-08
+
+## Critical fix
+
+- **Windows installer sign-in and checkout links open in the browser again** (#6914, thanks @ajsai47). Since 17.1.1 the NPX installer opened links on Windows with `explorer.exe <url>`, which opens a bare URL but silently does nothing for a URL with a query string. Every sign-in (`/login?next=...`) and checkout link has one, so Windows installer sign-ins fell from 48% completed to 14%. Windows now opens links with `rundll32 url.dll,FileProtocolHandler <url>`, which delivers the full URL, query string included. TeamBrain join and sync setup use the same opener. Only `http:` and `https:` URLs are opened, each passed as a single argument with no shell.
+
+## Also in this release
+
+### Features
+
+- Settings page organized by task, with plain descriptions, search and presets (#6822); observer token usage and estimated cost in settings (#6821); search all saved memory from the Memory page (#6827) (@ojungo69).
+- Observers can opt into paid Claude subscription usage (#6775, @stanislavromanov).
+- Observer multi-scope cooldowns, an opt-in OpenAI-compatible failover pool and read-only gap diagnostics (#6794); named OpenAI-compatible endpoint profiles (#6896); opt-in OpenRouter observation batching (#6810); all built-in providers in the server's custom provider helpers (#6889) (@maxmad64bis).
+- The worker drains live observer work before a restart and records anything lost (#6780); search exposes privacy-safe tool error qualification (#6897) (@maxmad64bis).
+
+### Fixes
+
+- OpenRouter: one temperature retry path, reasoning-tag stripping and batching tip (#6895); OpenCode names the arguments the host silently drops from claude-mem calls (#6779) (@maxmad64bis).
+- Haiku 5.5 observer calls no longer think when thinking is disabled (#6820, @ojungo69); direct MiniMax M4 requests use a supported effort (#6802, @octo-patch).
+- Search keeps chronological text order across files (#6891); Kiro keeps claude-mem's own memory tool results out of observations (#6894) (@xinxuxin).
+- Smart read retains wrapped function initializers (@Afloat16).
+- Tests: environment-sensitive tests are hermetic (#6817, @maxmad64bis).
+
+Thanks to every contributor in this release.
+
+## [17.2.6] - 2026-12-07
+
+## Critical fixes
+
+- **Observations are saved again on older databases** (#6837, thanks @nanami7777777; reported in #6836). Databases created before the observation types grew still had a `CHECK` that allowed only six types, so every `security_alert`, `security_note` and `sensitive` observation failed to insert. Migration v79 rebuilds the `observations` table without that constraint, copies every column and recreates its indexes and triggers.
+- **Hooks send the local API token when the data dir is set in settings** (#6846, thanks @nanami7777777; reported in #6845). If `CLAUDE_MEM_DATA_DIR` was set in `~/.claude-mem/settings.json` rather than the environment, hooks looked for the token in the wrong file and every worker request got 401. The token and remote-host opt-in are now read from the worker's own data-dir settings file, once per process.
+- **OpenAI-compatible models that reject `temperature` work** (#6833, thanks @nanami7777777; reported in #6832). Models such as fixed-temperature reasoning models, and Claude models behind LiteLLM, answer 400 to `temperature: 0.3`. claude-mem now recognizes that refusal (including LiteLLM's `does not support parameters: ['temperature']`), resends once without the field, and remembers it per endpoint and model for observations, Work View summaries and agent steps.
+- **SessionStart installs missing plugin dependencies** (#6777, thanks @xixi-box; reported in #6776). When a plugin version folder was missing its dependencies, the SessionStart self-heal now runs the Setup installer, at most once per version folder, guarded by an exclusive marker so a failing or hanging install blocks only one session start and two sessions never install at once.
+- **`backup-setup` skill no longer crashes skill loaders** (#6804, thanks @nanami7777777; reported in #6803). Its unquoted `argument-hint: [setup|restore|status]` was parsed as a YAML array, which crashed clients that expect a string. The hint is now quoted.
+
+## Also in this release
+
+### Fixes
+
+- Worker: strip Windows backslash project paths in pagination (#6883, @rtmalikian); prevent automatic downgrades during version recycle (#6785, @liuyinchu); give the detached auto-update hop its own exit budget (#6885, @maxmad64bis).
+- Search: rank prompt search by BM25 relevance (#6816, @shaojunying); reserve the prompt deadline for scoped keyword fallback (#6856, @POWDER-RANGER); scope `obs_type` to observations (#6873, @nanami7777777); scope `/api/search/observations` through project read keys (#6844, @xinxuxin); sort supplemented partial pages by date when no order is given (#6805, @Sinfinal); substring matching for CJK terms on Postgres BM25 (#6852, @nanami7777777); shallow recall keeps each record's creation time, including legacy Unix-second timestamps (#6886).
+- Smart read and search: unfold native declaration source ranges (#6843), match C++ scoped symbol queries (#6860), keep Ruby, Swift and Scala special method names (#6842) and C++ conversion operators (#6840) (@Afloat16).
+- Windows: quote cmd.exe arguments for the bun shim (#6824) and SDK observer spawns (#6825), resolve the Antigravity 8.3 short path safely (#6773) (@DeryFerd); compare real paths with on-disk casing in skills (#6808, @adembilge).
+- Security hardening: require `wss://` for remote realtime grants (#6823), run `sqlite3` via `execFile` in bug reports (#6826), refuse redirects from the media cloud API (#6798), bound the Codex answer-file read (#6797), pin the Claude workflow's third-party action (#6774) (@DeryFerd).
+- Sync: keep a push pending when the epoch changes in flight (#6853) and compare `pendingUpload` in My Work sync (#6851) (@nanami7777777).
+- Redaction: read custom patterns saved as a JSON array (#6781, @chuenchen309); compile custom patterns once and warn once per bad pattern (#6790, @ZedingZhang).
+- Imports and capture: canonicalize history-import workspace paths (#6806, @Sinfinal); scope Codex prompts to the current turn's workspace (#6857, @Afloat16); keep complete Markdown deliverable paths from Codex transcripts, including Windows drive paths (#6877, @Afloat16); resolve the memory ingest source from the repository root (#6872, @nanami7777777); stop recording failed Gemini replace and read_file calls as file evidence (#6847, @xinxuxin); qualify failed tool calls across Pi and DSH (#6782, @maxmad64bis).
+- Also: timeline report uses the active installation database (#6854, @POWDER-RANGER); order selected memories by normalized dates (#6859), cost-report snapshot and export fixes (#6831, #6830), Unicode single-character project globs (#6839) (@Afloat16); SessionStart lists the two oldest summaries oldest first (#6867, @xinxuxin); installers bake the runtime behind a PATH-only bun on POSIX (#6784, @firrae); iMessage observer quarantines a corrupt state file (#6799), OpenClaw escapes Markdown in notifications (#6801), `.env` quoting (#6772), SQLite `/v1/info` drops `authMode` (#6796), Cowork settings path HOME fallback (#6800) (@DeryFerd); MCP declares worker filters and rejects projectId-only recall (#6791, @GGGODLIN); hook stdin is parsed only when a chunk can complete the JSON (#6789, @ZedingZhang).
+
+### Features
+
+- Kiro hook capture integration (#6792, @rochafialvin).
+- Japanese localization for the viewer, settings, setup and My Work (#6809, @ojungo69).
+- OpenAI-compatible generation provider for the server (#6880), shared chat-completions helpers (#6879), unified OpenRouter base URL and doctor checks (#6878), OpenCode validation guidance (#6778) and work state across compaction (#6811) (@maxmad64bis).
+- RuAPI (#6875, @RuAPI-ai) and Nodecode (#6783, @ThomShark) presets for the OpenAI-compatible provider.
+- Tunable observation-fact granularity for Chroma indexing (#6819, @xixi-box).
+- One-command organization-wide Devin setup (#6813) and custom Bun installs in Devin cloud hooks (#6812).
+- Work View shows the $99 annual Cloud Sync trial upgrade (#6881); the website's trial code reaches cmem.ai at sign-in (#6829, @ajsai47).
+
+### Docs
+
+- OpenHands Agent Canvas recall guide (#6793, @GGGODLIN) and `get_observations` project note (#6884); Windows-compatible skill diagnostics (#6855, @POWDER-RANGER); real worker log file name and removed `/api/sessions/complete` route (#6866, #6865, @kevinWangSheng).
+
+Thanks to every contributor in this release.
+
+## [17.2.5] - 2026-12-07
+
+### Cloud Sync trial signup
+
+- Start the 30-day, card-free Cloud Sync trial independently of connecting a computer. If the device handoff fails, the installer offers a direct account signup link instead of losing the trial selection (#6869).
+- Keep the independent trial link available during browser setup, with a mobile-sized touch target. Respect telemetry consent when carrying optional setup attribution. Device approval, annual checkout and existing entitlements remain separate.
+
+## Onboarding
+
+- Restore the pre-November 29 onboarding screens and Cloud Sync checkout presentation, while keeping the new My Work viewer, existing card-free trial terms, and later setup recovery fixes.
+- Preserve browser URL validation and the Windows shell-injection fix.
+
+## [17.2.4] - 2026-12-04
+
+## Onboarding
+
+- Restore the pre-November 29 onboarding screens and Cloud Sync checkout presentation, while keeping the new My Work viewer, existing card-free trial terms, and later setup recovery fixes.
+- Preserve browser URL validation and the Windows shell-injection fix.
+
+## [17.2.3] - 2026-12-04
+
+## Critical fix
+
+- **My Work keeps updating once your request grouping passes 512 records** (#6753, thanks @ajsai47). `request-groups.json` becomes one shared record per group and per ignored conversation, and all of them were saved in one call that refuses more than 512 updates. Once a grouping grew past that, every review failed with `Shared My Work: too many updates`, nothing was saved, and My Work, focus areas and request titles stopped updating for good, because the grouping only grows. Records are now saved in batches of 512 inside the same transaction, so a refusal in any batch still rolls back everything. The 512 limit, conflict handling and per-record checks are unchanged.
+
+## Fixes
+
+- **`project merge`, `cleanup` and `adopt` reject unknown flags** (#6751, thanks @kevincommits). A typo such as `--dryrun` used to run the real action. Each command now exits 1 with `Unknown argument: <flag>` and its usage line before touching data.
+- **Server runtime honors `CLAUDE_MEM_SKIP_BASH_PATTERNS`** (#6750, thanks @kevincommits). With `CLAUDE_MEM_RUNTIME=server`, a command the pattern should keep out of memory still reached the server. The hook's server branch now applies the same matcher as worker ingest, including per-segment mode.
+- **Dedup keeps observations about opposite conditions apart** (#6747, thanks @Afloat16). With `CLAUDE_MEM_DEDUP_ENABLED=true`, titles such as `retries > 0` and `retries < 0` were merged into one row. Standalone comparison operators are now part of the title's identity.
+- **Setup leaves observer child sessions out of your token usage** (#6764, thanks @Afloat16). Transcripts from observer children under `observer-sessions/<id>` were counted as your usage and as evidence of your history window.
+- **Hybrid search tie-break handles legacy timestamps** (#6748, thanks @Afloat16). When two results tied on relevance, an older row stored in milliseconds could beat a newer legacy row stored in seconds.
+- **`searchSessions` no longer crashes on a `concepts` filter** (#6717, thanks @rtmalikian; reported in #6716). Direct callers hit `no such column: s.concepts`.
+- **History import finds a wrapped ZIP export when the archive has a root `.DS_Store`** (#6704, thanks @ZedingZhang; reported in #6703).
+
+## Docs
+
+- Folder-context docs drop the `--project` flag the regenerate script ignores (#6760), and three pages drop npm scripts that `package.json` does not define (#6756) (thanks @kevinWangSheng).
+
+## [17.2.2] - 2026-12-04
+
+## Fixes
+
+- **Refused cloud uploads no longer retry every pending screenshot with its full body** (#6755). When the server refuses an account (HTTP 402, 403, or 409), every pending observation-media upload pauses instead of being retried about once an hour. Images an older worker had already parked as failed are queued again so they can upload later if the account is paid up.
+- **Import** keeps the destination of renamed export projects (#6706).
+- **Uninstall** leaves a pre-set `CLAUDE_CODE_DISABLE_AUTO_MEMORY` in place (#6710, #6714).
+- **Launcher** forwards the complete hook JSON before stdin closes (#6736).
+- **Transcripts** strip a UTF-8 BOM before parsing JSONL records (#6743).
+- **Backup** includes committed WAL rows in the CWD remap snapshot (#6732).
+- **Skills** use the same default port as the Windows worker (#6726).
+- **Sync hub** refuses redirects when proxying in forward mode (#6741).
+- **OpenCode** refreshes installed plugins during unconfigured updates (#6722).
+- **Docker quickstart** starts `run.sh` in shell mode so a shell actually opens (#6712).
+- **CLAUDE.md / folder lists** reads folder-list settings that were saved as a JSON list (#6720).
+- **Weekly digest** keeps the saved timeline when a fetch fails (#6727).
+
+## [17.2.1] - 2026-12-03
+
+## Critical fixes
+
+- **Observers are no longer revoked by a login close to expiry** (#6697, thanks @KhadeerBasha1232; reported by @ChunkyTortoise in #6650). An observer received the stored Claude login as an environment token, which it cannot refresh. Claude Code refreshes the stored login in its last few minutes and revokes the old token, so an observer spawned shortly before expiry failed with `OAuth token revoked` and its batch was lost. A stored login that expires within 15 minutes is now left to the CLI, which reads and refreshes it itself.
+- **Linux: closing one session no longer kills the shared worker** (#6698, thanks @KhadeerBasha1232; reported by @luidpivetta in #6686). When Claude Code runs in a transient systemd user scope (for example T3 Code), stopping that scope at session end also stopped the worker it had spawned, and every other session lost it. The worker now starts in its own scope through `systemd-run --user --scope --collect`. Windows, macOS, containers, login sessions and cgroup v1 hosts launch exactly as before.
+
+## New, off by default
+
+- **Cap injected observations per session** (#6699, thanks @Boulea7; asked for by @maxmad64bis in #6630). Set `CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION` to a positive number so per-prompt context shows at most that many observations from any one session. The default `0` keeps today's output.
+
+## Fixes
+
+- **Backup restore recovers observations this device synced after the snapshot** (#6654, thanks @ZedingZhang; #6653). They were skipped by the same-device echo guard. A bounded catch-up now applies them with their original IDs.
+- **Imported observations stay eligible for Chroma backfill while their first write is queued** (#6734, thanks @ZedingZhang; #6733).
+- **Per-session OpenAI-compatible endpoints** (#6689, thanks @maxmad64bis): the summary model is translated through the endpoint's model map, a provider is stored only with the model it arrived with, an error that merely names a `deprecated` parameter is no longer read as a model retirement, and `modelMap` entries are validated.
+- **Telemetry opt-out applies on the next check** (#6735, thanks @mertkayacs). A running worker no longer keeps sending for up to 30 seconds after `claude-mem telemetry disable`.
+- **Setup at 98%** names the refresh step it is waiting on, and Continue ends the wait right away while the refresh keeps running (#6700, thanks @Zhong-fan).
+- **Setup** excludes shortened observer transcript directories (#6729, thanks @Afloat16).
+- **By-file search** honors an explicit `isFolder=false` (#6702, thanks @ZedingZhang; #6701).
+- **`CLAUDE_MEM_EXCLUDED_PROJECTS`** matches a pattern written with a trailing slash (#6694, thanks @kevincommits).
+- **Zed** JSONC edits keep inline comments on literal values and trailing members (#6693, thanks @kevincommits).
+- **Server job listings** reject an unknown `status` or `source_type` instead of dropping the filter, and `server jobs failed` rejects an invalid `--limit` (#6692, #6695, thanks @kevincommits).
+- **Cowork** strips a UTF-8 BOM before parsing `config.json` (#6742, thanks @DeryFerd).
+- **Docker (self-hosted server)**: the Postgres image builds with pg_textsearch 1.6 after 1.5 was removed upstream, and existing databases upgrade the extension in place (#6718).
+
+## Performance
+
+- Privacy tag stripping no longer allocates per character (#6728), and history-import excerpts no longer build grapheme arrays (#6713) (thanks @Afloat16).
+
+## Docs and tests
+
+- Configuration defaults corrected (#6707), Docker health check uses the composed port (#6745) and the Turkish version badge is synced (#6746) (thanks @DeryFerd); Codex migration from bundled hooks documented (#6688, thanks @Puipipi); Work View review-retry coverage (#6663, thanks @0xABCD01).
+
+## [17.2.0] - 2026-12-02
+
+### Automatic Review Stack
+
+- Open Review Stack in My Work to swipe through files your agent made, published deliverables and requests waiting for your decision. Claude-Mem adds cards from the work it has already recorded.
+- Open a captured file on the worker that saved it or follow a published link from either viewer. Codex sessions can contribute confirmed files. Agents connected to a remote worker send file cards with the filename and version while keeping the local file and its path on the source machine.
+- With Work View sharing enabled, review cards and your Seen, Saved and follow-up actions are available across devices. You can turn on image previews for captured files in Settings.
+- Decision cards show what the request needs from you. When newer activity clears that decision, it leaves the active queue. You can still find your earlier review actions in History.
+
+## [17.1.3] - 2026-12-01
+
+## Critical fix
+
+- **Images are captured again after install, repair and Setup** (#6667, thanks @Afloat16; #6685; reported by @vladasru-alt in #6657). Install and repair ran `bun install --omit=optional`, and that flag also dropped sharp's native platform packages (`@img/sharp-<os>-<cpu>` and libvips). sharp's JavaScript still resolved, so the install check passed, but every image observation was then skipped with `decoder_unavailable`. The server embedder now lives in its own `server-runtime` workspace, and install, repair and the Setup hook install only the `claude-mem-plugin` workspace, so sharp's platform packages are kept and the ~300 MB embedder still stays out for plugin-only users. Install now loads sharp during its critical-module check, so a missing decoder fails visibly. The Setup hook warns and names `npx claude-mem@latest repair` if the decoder can't load. If your images were being skipped, run `npx claude-mem@latest repair` once after updating.
+
+## New, off by default
+
+- **Semantic distance cutoff for search** (#6649, thanks @Afloat16; asked for by @abt16v in #6642). `CLAUDE_MEM_SEARCH_MAX_DISTANCE` drops semantic matches above that distance before fusion, so unrelated nearest neighbours stop reaching per-prompt context. Exact keyword matches are always kept.
+- **Choose which observation types and concepts per-prompt context injects** (#6651, thanks @Afloat16; asked for by @maxmad64bis in #6629). `CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES` and `CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS`. Empty keeps today's output.
+- **Synap preset for the OpenAI-compatible provider** (#6666, thanks @weare-linkrra).
+- **Route each OpenCode session to its provider's OpenAI-compatible endpoint** (#6659, thanks @maxmad64bis). OpenCode now sends the host provider beside the model, and `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` maps a provider id to a base URL and model map. Empty by default; only used when the session model opt-in is on. A 410 that says a model is retired is now treated as a model refusal.
+
+## Fixes
+
+- **Folder context refreshes without Chroma** (#6656, thanks @ZedingZhang). Folder `CLAUDE.md` refresh no longer fails with HTTP 500 when Chroma is down.
+- **`claude-mem restore` refuses extra arguments** before it stages anything (#6660, thanks @ZedingZhang).
+- **Transcript watcher memory stays bounded**: sessions that never reach `session_end` are evicted after 4096, oldest idle first (#6678, thanks @DeryFerd).
+- **Sync edge**: forward mode now enforces the same 8 MB push-body limit as hub mode (#6677, thanks @DeryFerd).
+- **A UTF-8 BOM in a settings or state file no longer breaks parsing** in the launcher (#6673, thanks @shuhuNB515), Cowork (#6679, thanks @DeryFerd) and the iMessage observer (#6680, thanks @DeryFerd).
+- **Hook installers** for Devin (#6668), Z Code (#6669) and Windsurf (#6670, #6671) refuse a hooks file they can't read and keep keys they don't own (thanks @shuhuNB515).
+- **Emoji-safe text**: the Windsurf rules file (#6674), the AGENTS.md context block (#6675) and the observer audit input (#6672) are cut on a code point boundary (thanks @shuhuNB515).
+- **OpenAI-compatible observer** logs provider prompt-cache usage (#6648, thanks @JasonOA888).
+- **JSONL parser** skips non-object lines instead of failing (#6643, thanks @wanghao-SunSky).
+- **My Work** review retry drops a bad level, a non-list review list or a move on a closed request instead of failing the refresh (#6647, thanks @seonwooj0810; reported by @raka08 in #6645).
+- **Auto-update** logs the detached updater hop before it starts the supervisor, to diagnose stalls (#6641, thanks @Golden007-prog).
+- **iMessage (macOS)** commands complete after exit and pipe EOF (#6652, thanks @Afloat16).
+- **Messages** chat list shows names, supports hiding and sorts newest first (#6633); usage telemetry covers Corpus, Messages and the remaining features (#6634).
+
+## Tests
+
+- Server auth HTTP boundary coverage (#6683, thanks @DeryFerd); each Bun test run is isolated from the real application data root (#6662, thanks @ZedingZhang).
+
+## [17.1.2] - 2026-11-30
+
+## Critical fixes
+
+- **macOS: the observer finds your Claude login again** (#6598, thanks @AlkaidSTART). The macOS keychain can hold two "Claude Code-credentials" items, one under your user name and one under `claude-code-user`, and only one of them may carry the live login. claude-mem read a single account, so the observer reported "Not logged in" and capture stopped. It now checks `$USER` first (as Claude Code does), falls back to the other account when the first one has no usable login, and treats `security` exit code 44 as "not found" on every macOS language.
+- **Hooks work right after a `/plugin` update** (#6597, thanks @AlkaidSTART). After updating through `/plugin` and `/reload-plugins`, every hook could fail with `Executable not found in $PATH: "claude-mem"` until Claude Code was restarted, because the launcher self-heal ran only on a fresh start. It now also runs on resume, `/clear` and `/compact`. When the launcher is already in place it does nothing.
+- **A backup restore can no longer lose a write made during the restore** (#6609, thanks @ZedingZhang). On macOS and Linux, a commit from another process between the safety copy and the database swap was lost. The restore now holds an exclusive SQLite lock from the checkpoint until the swap is done.
+- **A restore stops when its checkpoint helper fails unexpectedly** (#6611, thanks @ZedingZhang). An unexpected exit from the checkpoint helper was reported as a successful restore, which could reuse observation IDs. The restore is now refused, the live rows are kept and the staging files are removed. Busy, locked and damaged-database results still follow their existing paths.
+
+## Fixes
+
+- **Auto-update**:
+  - Open sessions no longer tell you to run `npx claude-mem restart` while an automatic update is restarting the worker (#6599, thanks @AlkaidSTART).
+  - When the update supervisor never starts, `doctor` shows the manual update command for the promoted version (#6632, thanks @Golden007-prog).
+  - A leftover `CAPTURE_BROKEN` marker is cleared once the worker passes its readiness check (#6639, thanks @zhangkom).
+- **Cloud Sync and setup**:
+  - A TeamBrain seat can run `claude-mem sync setup` and import its workspace prompts (#6621, thanks @Screddyice).
+  - Setup records the account's plan when it connects through Cloud Sync, so complimentary Pro and TeamBrain seat installs are no longer treated as free (#6620, thanks @Screddyice).
+  - Setup no longer sits at 98% for up to 20 minutes. It waits at most three minutes, then moves on while My Work keeps refreshing in the background (#6618, thanks @Screddyice).
+  - A 402 or 403 from cmem.ai during "Bring your existing memory" now shows the server's reason and a link to your account instead of "try again" (#6617, thanks @AlkaidSTART).
+- **Search finds exact matches again with Chroma on** (#6602, thanks @shaojunying). Relevance search ranked by Chroma alone, so an observation holding the exact identifier you searched for could fall off the page. Chroma and keyword results are now merged by reciprocal rank fusion, as the server runtime already does.
+- **Observer cost and output**:
+  - Field condensing on the Claude provider can be capped with `CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS` and `CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS` (both off by default). A capped reply falls back to head and tail trimming without a CLI retry (#6600, thanks @AlkaidSTART).
+  - Observer sessions have a fixed title, so Claude Code no longer makes an extra request to name each one (#6624, thanks @harpreetkbadhan).
+  - Small observer models no longer copy `**title**:`-style labels into stored titles, subtitles and narratives (#6638, thanks @SajjadPSavoji).
+  - A summary model the endpoint refused is reported instead of silently dropped (#6612, thanks @shuhuNB515).
+- **Privacy: a fully private turn's tool output no longer reaches the observer** (#6563, thanks @shuhuNB515). Such a turn saved no prompt row, so its tool uses were checked against the previous public prompt. Private turns now have their own marker, outside the prompts table.
+- **Token totals are no longer double counted** when one turn stores several observations; the turn's tokens are now split across them (#6567, thanks @vinirib).
+- **Worker port** (thanks @shuhuNB515 unless noted):
+  - An invalid `CLAUDE_MEM_WORKER_PORT` is refused with a clear error instead of producing `127.0.0.1:NaN` (#6557).
+  - The worker port can no longer be changed from the viewer, which used to start a second worker on the same database. Set it in `settings.json` (#6564).
+  - The OpenClaw installer (#6562), the sync recovery CLI (#6556, thanks @KhadeerBasha1232) and the Cowork links (#6527, thanks @zhangkom; #6575) use the configured port instead of 37777 or 37700.
+- **Queue**: a parked batch no longer takes live-buffer space, so later events in that session are not dropped (#6554, thanks @shuhuNB515).
+- **Backup** settings edited by hand keep the same limits the settings screen enforces (#6565, thanks @shuhuNB515).
+- **My Work**:
+  - A review answer with an empty "landed" entry, or a first review the retry left out, no longer fails the refresh (#6570, thanks @0xABCD01; #6596, thanks @AlkaidSTART).
+  - A story with more than 30 preferences keeps the strongest 30 on retry instead of failing (#6569, thanks @seonwooj0810).
+  - One unreadable conversation key no longer blanks the whole page (#6606, thanks @shuhuNB515).
+- **Dates**: a few hundred older rows stored in seconds no longer show as January 1970 in the viewer, the knowledge corpus and other readers (#6577, #6578, thanks @shuhuNB515).
+- **Faster worker start on large stores**: worktree adoption no longer re-reads every adopted document from Chroma at each start (#6466, thanks @JuanRdBO).
+- **Windows**: transcript watching finds existing tailers and avoids full rescans (#6574, thanks @Mengzeovo); `doctor` skips quoted npx PATH entries (#6636, thanks @Boulea7); smart-read checks that a tree-sitter binary exists (#6614, thanks @shuhuNB515).
+- **OpenCode**: the host model is read from every OpenCode config location with the usual precedence, and an unreadable file is named (#6523, thanks @maxmad64bis); invalid claude-mem tool calls get schema hints (#6547, thanks @maxmad64bis).
+- **Smaller fixes** (thanks @shuhuNB515): AGENTS.md is written through the shared atomic writer (#6555); a work-product title cut at 140 characters keeps a whole emoji (#6613); the installer prints `1M` instead of `1000K` (#6605); MiniMax Code install refuses a malformed `hooks.json` event instead of rewriting it (#6603), and its status reports a missing hook or MCP server (#6604).
+- **Agent cost report** leaves claude-mem's own observer sessions out of agent usage (#6584, thanks @vinirib).
+- **Server Beta**: retrying a job that a worker still holds no longer leaves it queued forever (#6607, thanks @HEOJUNFO).
+
+## Features
+
+- **MiniMax Code support** (#6525, thanks @SaladDay). `npx claude-mem mcode install` (or `install --ide mcode`) adds hooks and MCP recall to MiniMax Code.
+- **Choose or turn off the observer's implicit default model** (#6526, thanks @maxmad64bis) with `CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL`. Empty keeps today's behavior; `none` uses no implicit default.
+- **LLMTR preset** for the OpenAI-compatible provider (#6551, thanks @knowhycodata).
+- **Cloud Sync from your current workspace** (#6553). `claude-mem sync setup` reuses your worker and account and imports the last 30 days of prompts for the open project. Testers wanted.
+- **Import recent chats as dated observations** (#6552). `claude-mem import chats` previews local Claude Code and Codex sessions or a ChatGPT or Claude export, and with `--apply` uses your local Ollama model to save exact, dated excerpts. Testers wanted.
+
+## Docs and tests
+
+- Recovery docs point at the live processing endpoints (#6538, thanks @DeryFerd); the Cursor Gemini page uses the setting the worker reads (#6559, thanks @cvas22; #6573, thanks @shuhuNB515); `CLAUDE_MEM_WELCOME_HINT_ENABLED` is documented (#6589); README fixes and a Turkish README update (#6637, #6640, thanks @stickno).
+- Local test runs no longer open Chrome unless `CLAUDE_MEM_BROWSER_TESTS=1` (#6626); a slow-runner timeout for the iMessage Mac app test (#6522).
+
+## Contributors
+
+Thank you to @AlkaidSTART, @ZedingZhang, @Screddyice, @shuhuNB515, @zhangkom, @Golden007-prog, @shaojunying, @harpreetkbadhan, @SajjadPSavoji, @vinirib, @KhadeerBasha1232, @0xABCD01, @seonwooj0810, @JuanRdBO, @Mengzeovo, @Boulea7, @maxmad64bis, @HEOJUNFO, @SaladDay, @knowhycodata, @DeryFerd, @cvas22 and @stickno for the work in this release.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v17.1.1...v17.1.2
+
+## [17.1.1] - 2026-11-29
+
+## Critical fixes
+
+- **Pro, trial and TeamBrain seat accounts can finish setup on a Cloud Sync pairing** (#6531, thanks @Screddyice). On a computer with no Pro settings yet, setup offers only the Cloud Sync plans. When cmem.ai answered with a Pro account (paid, trial or complimentary) or a TeamBrain seat, the installer refused it with "The account did not return the selected Cloud Sync connection", so the checkout never finished. A complimentary Pro account hit this on every new machine. The installer now accepts that account's Cloud Sync connection and keeps your current memory provider. Hosted memory credentials are still never written or turned on by a Cloud Sync pairing.
+- **On Windows, the Pro checkout link opens whole** (#6536, thanks @DeryFerd). The installer opened links with `cmd /c start`, and `cmd.exe` cuts a URL at `&`, so the checkout page opened without its query string. Links now open through `explorer.exe` as one argument, and only `http:` and `https:` links are opened at all.
+
+## Fixes
+
+- **Authored instructions survive a failed context write** (#6540, thanks @Afloat16). The Aider, MCP and Antigravity installers rewrote instruction files in place, so a full disk mid-write could cut a file down to its first line. The file is now written to a temporary copy and swapped in only when complete. Symbolic links and file permissions are kept.
+- **Advisor and deliverable capture read the whole transcript window** (#6541, thanks @Afloat16). A short read left zero bytes at the end of the window, so later advisor results and confirmed file writes were dropped. The reader now keeps reading until the window is full or the file ends.
+- **Pi no longer sends the same summary twice after a failed handoff** (#6545, thanks @Afloat16). A refused or lost summary request left the turn eligible again, so a later compaction, shutdown or agent end sent it again once the worker came back. The turn is now marked as handed off before the request, as the observer lifecycle contract requires.
+- **iMessage** (thanks @Afloat16):
+  - A conversation whose summary handoff fails still gets its end-of-session record (#6543). No summary is retried.
+  - A withdrawn tapback is removed from the open observation window instead of reaching memory as a reaction (#6560).
+  - Messages keep their arrival order across Photon subscriptions, so a group rename is no longer overtaken by a later message (#6542).
+  - A chat-to-project mapping that failed to save is saved again on the next observation, so a renamed group no longer splits into a second project after a restart (#6561).
+  - Importing a full contact book no longer slows down with each entry, and name changes to existing contacts still apply once the 20,000-contact cap is reached (#6546).
+  - The Mac chat picker reads all chat members in one query instead of one query per chat (#6544).
+- **Claude Code's own notices stay out of standalone replies** (#6520, thanks @harpreetkbadhan). Messages Claude Code writes as the `<synthetic>` model, such as an API error, were treated as model text. They are no longer stored as condensed field text or sent as the Telegram wrap-up.
+- **JSON import and export use `CLAUDE_MEM_WORKER_URL`** (#6529, thanks @ZedingZhang). Both scripts built the address from host and port even when the worker URL pointed elsewhere, so an import could land in the wrong database. An invalid URL now stops the command before the first request.
+- **A failed keyword search no longer replaces a good export** (#6533, thanks @ZedingZhang). A read error during a keyword export produced exit code 0 and overwrote the existing archive with empty or partial results. The export now fails and leaves the old archive as it was. A search with zero matches still produces an empty archive.
+- **Server Beta: the SQLite API-key prefix lookup is capped at 8 keys, like Postgres** (#6535, thanks @DeryFerd), so a known prefix cannot trigger unbounded key-derivation work.
+- **Unreadable JSON columns are no longer copied into the log** (#6534, thanks @DeryFerd). A corrupt row logged its raw value, which can hold observation text and tool input, to `~/.claude-mem/claude-mem.log`. The warning now logs only the value's length.
+- **Agent cost report** (thanks @vinirib):
+  - Sessions that started before the report window but worked inside it are counted, with their observations, summaries and cost (#6580).
+  - Codex transcripts join their claude-mem session by the Codex session id, so their cost comes from the transcript instead of an estimate, and `--session <codex id>` finds them (#6582).
+- **Tests and CI**: a `npm run test:coverage` script on the fast lane (#6537, thanks @DeryFerd); the doctor, cleanup-v12_4_3 and hosted-intent suites pass on Windows (#6549, #6550, thanks @Lupin133).
+
+## Features
+
+- **Muse Code support** (#6585, thanks @rochafialvin). `npx claude-mem install --ide muse-code` adds hooks and MCP recall to Muse Code. It captures prompts, tool calls, subagent work and turn summaries, injects context at session start and after compaction, and adds a file's memory timeline before a read. Tested on Muse Code 1.4.25 on macOS.
+- **Grouped work-state writes** (#6548, thanks @maxmad64bis). With `CLAUDE_MEM_WORK_STATE_BATCH_ENABLED=true`, `work_state_write` takes an `items` array of up to 25 entries in one call. Every entry is checked before the first write. It is off by default, so nothing changes unless you set it.
+
+## Contributors
+
+Thank you to @Screddyice, @DeryFerd, @Afloat16, @harpreetkbadhan, @ZedingZhang, @vinirib, @Lupin133, @rochafialvin and @maxmad64bis for the work in this release.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v17.1.0...v17.1.1
+
+## [17.1.0] - 2026-11-29
+
+## My Work, redesigned
+
+My Work, Memory and setup now look and work like one app. (#6587, @thedotmack)
+
+- **One top bar everywhere:** My Work, Focus areas, Requests, Review Stack and My Rules, then Find work (Cmd K or Ctrl K), Memory and "…". On a phone the places sit in a bottom bar. Every page has its own address, so Back works.
+- **Home answers one question first:** how many requests are waiting on you. The first one leads with the thing to do.
+- **Requests** is its own page, with tabs for All, Needs you, Working, Idle and Shipped.
+- **Focus areas** has three tabs: Current, Suggested and Past focus. A big focus area opens into sub focus cards. You can rename or merge them, and move requests between them.
+- **A request is one page:** whose move it is, then Conversation, Records and Deliverables. The reply box appears only on the session you chose.
+- **My Rules** has three tabs: In use, Suggestions and Dismissed. A rule you reject is no longer proposed again in other words.
+- **Memory** uses the same bar and look. Its timeline has one row per record, sessions are named from their own evidence, and settings and logs are full pages. Memory and My Work share one theme choice.
+- **Setup** follows dark and light, and every price comes from one place.
+
+## What changes on upgrade
+
+- **Reviews now record when a request waits on you.** Older requests show as waiting on you only after their next review. Nothing re-reviews old requests on its own.
+- **One grouping question per focus area.** Each focus area with 4 or more requests gets one grouping question on the next refresh. It is asked again only when that area's requests change.
+
+## Fixes
+
+- **Vector search stops building a new Python environment on every dependency release** (#6474, thanks @chris-yyau). chroma-mcp is now launched with `uvx --exclude-newer` and a cutoff that ships with the release, so uv reuses one environment instead of building a new one (about 400 MB) each time any of its dependencies publishes. `CLAUDE_MEM_CHROMA_EXCLUDE_NEWER` sets your own cutoff, and an empty value turns it off for a package mirror that does not publish upload times. An exported `UV_EXCLUDE_NEWER` is used as it is.
+
+## New
+
+- **Keep the installer out of your shell rc files** (#6521, thanks @chck, who also asked for it in #6455). Set `CLAUDE_MEM_SKIP_SHELL_RC=1` (or `true`) and neither the installer nor the session-start launcher check edits `~/.zshrc`, `~/.bashrc` or fish config. You then keep `~/.local/bin` on `PATH` yourself. Any other value, including `0`, keeps today's behaviour.
+
+## Contributors
+
+Thank you to @chris-yyau and @chck for the work in this release.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v17.0.2...v17.1.0
+
+## [17.0.2] - 2026-11-26
+
+## Setup fixes
+
+- **Setup no longer ends in dead ends** (#6501, @thedotmack). A few setup paths could never finish, or finished without syncing:
+  - When cmem.ai refused a new install for a clear reason (rate limit or daily limit), the next run kept failing without asking again. That refusal is now cleared, so the next run asks again. Anything less certain keeps today's behaviour, so no second identity is made.
+  - After you approved Cloud Sync, a worker that was already running without sync settings only printed a warning, so nothing synced until some later restart. Setup now waits for background work to finish (up to 5 minutes) and restarts the worker once. A worker run by your own process manager (`CLAUDE_MEM_WORKER_AUTOSTART=false` or `CLAUDE_MEM_WORKER_URL`) is left alone, and you are told to restart it there.
+  - Right after checkout, setup showed the $30/month hosted plan before you had a single synced memory. That step is gone. My Work shows it as a banner you can dismiss, only after this computer's first memory syncs, and never to people who kept Pro or already have a hosted observer.
+  - The "sign in later" link at the end of install started a pairing nothing ever checked, so it never worked. It is removed.
+  - If you chose "This computer", My Work shows a Cloud Sync offer you can dismiss after three days.
+
+## Fixes
+
+- **Search finds prompts that hold every word you typed** (#6513, thanks @shaojunying). Prompt search matched the whole query as one exact string, so "auth bug" missed "fix the bug in the auth module". It now matches prompts that hold every term, like observation and summary search already did.
+- **A reply that mentions a session limit no longer pauses capture** (#6511, thanks @shaojunying). An observer reply such as "The application session limit is configurable." was read as a quota notice, so the worker paused capture and dropped that session's buffered work. Only a real limit notice at the start of the reply counts now.
+- **`save_memory` accepts a folder path as the project** (#6462, thanks @maxmad64bis). An absolute path passed as `project` is turned into the project name. The import refusal for an excluded project now names both causes, the folder and `--project`, and how to get past each.
+- **Restore refuses a file that isn't a claude-mem database** (#6460, thanks @ZedingZhang). A snapshot with no version stamp skipped the table check, so an unrelated SQLite file could replace your database. It now has to hold the worker tables, and your current database is left as it was.
+- **The launcher recognizes more ways of writing `~/.local/bin`** (#6472, thanks @JayPokale). `${HOME}/.local/bin`, `~/.local/bin` and a trailing slash on `PATH` now count, so install no longer adds a duplicate line to your shell profile.
+- **Server: `CLAUDE_MEM_MONTHLY_TOKEN_CAP` works without `CLAUDE_MEM_USAGE_METERING=1`** (#6514, thanks @kevincommits). With only the cap set, token usage was never recorded, so the cap was never reached. Setting the cap now records token usage.
+- **OpenCode Go and OpenCode Zen presets use the new `/inference` addresses** (#6463, thanks @maxmad64bis).
+- **Updating no longer aborts while the old worker is still shutting down** (#6453, thanks @maxmad64bis). The installer waited a flat 10 seconds for the old worker to exit, less than the worker's own shutdown can take, so a manual update aborted on any worker that hit its drain deadline. It now waits out the worker's full shutdown (25.5 seconds, 35.5 seconds on Windows) after one stop request.
+- **Test runs on macOS no longer end in exit 134** (#6479, @thedotmack). After every test passed, a run that had loaded the embedding model crashed on exit with "A C++ exception occurred". The test setup now releases that runtime before the process exits.
+- **My Work refresh no longer fails when the model skips a group** (#6515, @thedotmack). A group still unreviewed after the retry failed the whole refresh, so titles, focus and the story never ran. Now the refresh carries on, says how many groups were left without a review, and asks for them again next time.
+
+## New
+
+- **Skip Bash commands segment by segment** (#6504, thanks @zhangkom). Set `CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT=true` to skip a compound command only when every part of it matches `CLAUDE_MEM_SKIP_BASH_PATTERNS`. It is off by default. See the configuration docs for the trade-off.
+- **ZCode support** (#6487, thanks @rochafialvin). `npx claude-mem install --ide zcode` adds ZCode hooks and MCP recall, and status reports a disabled or incomplete setup.
+- **Per-prompt memory in OpenCode** (#6454, thanks @maxmad64bis). With `CLAUDE_MEM_SEMANTIC_INJECT=true`, OpenCode gets the observations that best match each prompt.
+- **OpenCode can use the session's own model for the observer** (#6493, thanks @maxmad64bis). Set `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION=true` and the OpenAI-compatible observer uses the model picked in that OpenCode session. It is off by default.
+- **Turn off the oversized-field condense call** (#6516, thanks @harpreetkbadhan). Set `CLAUDE_MEM_FIELD_CONDENSE_ENABLED=false` to skip the model call that shortens an oversized tool field; the field then goes straight to head and tail trimming. It is on by default, so nothing changes unless you set it.
+- **Rapid-MLX, Straitly and TeamoRouter presets** for the OpenAI-compatible provider (#6502, thanks @raullenchai; #6498, thanks @HashimSyedUBC; #6451, thanks @2867297362mjb-sketch). The TeamoRouter docs state what its privacy policy says it records.
+- **Docs:** a verified Kiro MCP recall guide (#6473, thanks @rochafialvin), a note on how `CLAUDE_MEM_DEDUP_ENABLED` affects `CLAUDE_MEM_REINFORCE_ALPHA` (#6461, thanks @maxmad64bis), and a note that `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS` also sizes the condense request (#6518, thanks @harpreetkbadhan).
+
+## Contributors
+
+Thank you to @shaojunying, @maxmad64bis, @ZedingZhang, @JayPokale, @kevincommits, @zhangkom, @rochafialvin, @raullenchai, @HashimSyedUBC, @harpreetkbadhan and @2867297362mjb-sketch for the work in this release.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v17.0.1...v17.0.2
+
+## [17.0.1] - 2026-11-26
+
+## Critical fixes
+
+- **The setup page shows your cmem.ai device code, and reopening after it expires gets a fresh one** (#6500, @thedotmack). After you pick Cloud Sync and start the free trial, cmem.ai asks for a device code. That code was only printed in the terminal, which most people never look at because setup runs in the browser. The checkout step now shows **Your device code** with a copy button, next to "Waiting for this device to connect…". If the code expired, **Reopen** sent you back to a dead link with the same expired code. It now starts a new pairing with a new code. The code is never put in a URL, log line or analytics event, and the page reads it from a route only this machine can reach.
+- **Windows: My Work reads no longer hang when a recent Bash command holds regex-shaped text** (#6471, thanks @zhangkom, closes #6470 reported by @ingermaa). Shell text such as `s.replace(/\r\n/g, ' ')` was taken for an absolute path. Resolving `/\r\n/g,` could produce a UNC network path, and project discovery stalled while Windows tried a network lookup. Text that starts with a slash and a backslash is now ignored on Windows. Drive paths and POSIX paths are read as before.
+- **Windows: OMP capture and Screenpipe saves reach the worker again** (#6481, thanks @AyhamJo7, refs #6477 reported by @Jumpstile). On Windows the OMP hook and the Screenpipe skill posted to port 37777 by default. The worker picks its default port from a hash of the data folder, so on a default Windows install nothing listened on 37777 and OMP sessions were not recorded, with no error shown. Both now work out the default port the same way the worker does. A port saved in `settings.json` is still used first, and macOS and Linux are unchanged. **OMP users on Windows: run `npx claude-mem install --ide omp` once after updating.** The OMP hook is a copied file, so an update alone does not replace it.
+
+## Fixes
+
+- **Claude provider: condensing an oversized field now follows `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS`** (#6508, thanks @0xABCD01, closes #6503 reported by @JonT6). The setting sized the condense request on the HTTP providers, but the Claude call never passed it. The request asked for the full 12,800 characters, and the extra output was billed and then clipped. At the default setting the Claude condense request now asks for 8,192 characters, the same as the HTTP providers. The Agent SDK has no per-request output cap, so on this path the setting sizes the request and is not a hard limit.
+- **My Work keeps a cut-off answer for diagnosis, and Focus can skip a request it cannot place** (#6441, thanks @0xABCD01, part of #6432 reported by @hello-sebastian). When an API answer ran out of tokens, its text was discarded and the error read as "raise the limit". The partial answer is now saved under `failed-answers/`, the step fails with that file's path first, and the error says a run-out almost always means the model's output degenerated, which a higher limit does not fix. The focus step now accepts an `ignored` list with a reason. An ignored request goes to Other, where you can move it.
+- **The SessionStart timeline lists one turn's observations oldest first** (#6495, thanks @HEOJUNFO). Turns ran oldest to newest, but the observations inside one turn ran newest to oldest, so the last row was not the newest entry. The newest entry is now last, as the timeline's own instructions say.
+- **`claude-mem server jobs retry` no longer reports `requeued` while a worker still holds the job** (#6494, thanks @HEOJUNFO). Cancelling a processing job and retrying it before the provider call returned left the job `queued` for good, and it never ran. The command now sets the job back to `failed` with `retry_republish_failed`, prints the reason and exits 1. Run it again after the provider call has returned and the job is requeued and runs.
+- **Server: `CLAUDE_MEM_MONTHLY_REQUEST_CAP` works without `CLAUDE_MEM_USAGE_METERING=1`** (#6489, thanks @kevincommits). With only the cap set, no requests were counted, so the cap was never reached and no request was answered with 402. Setting the cap now also counts requests. `CLAUDE_MEM_MONTHLY_TOKEN_CAP` still needs metering on.
+- **Server: `GET /v1/jobs` answers 400 for a `since` that is not a date** (#6484, thanks @kevincommits). A value such as `last-week` or `2026-13-45` dropped the filter and returned jobs from every date. It now answers 400 `INVALID_DATE`. A day that is not on the calendar, such as `2026-02-30`, also gets a 400, and epoch milliseconds are now accepted.
+- **OpenClaw: uninstalling gives the memory slot back to the plugin that had it** (#6445, thanks @DeryFerd). Installing took `plugins.slots.memory` from another memory plugin with no record of it, and uninstalling deleted the slot. Install now remembers the previous owner and uninstall restores it. When there was no previous owner, the slot is deleted as before.
+- **Install: the marketplace manifest and `package.json` are written atomically** (#6475, thanks @DeryFerd). A crash, a killed process or a full disk in the middle of a write could leave a truncated file. These were the last two plain writes in the install flow.
+- **My Work names the event type when it drops an unreadable stream frame** (#6476, thanks @DeryFerd). A frame that was not JSON was dropped without a trace, so a feed could stop updating with nothing to say why. The browser console now gets a warning that names the event type.
+- **Messages on Mac: someone leaving a group now reaches the transcript** (#6509, thanks @chuenchen309). The Mac source skipped the leave rows in chat.db. They now read "(Ben left the group)", the same as from the Photon source. Group photo and background changes are still skipped.
+
+## Contributors
+
+Thank you to everyone whose work is in this release: @zhangkom, @AyhamJo7, @0xABCD01, @HEOJUNFO, @kevincommits, @DeryFerd and @chuenchen309 for the fixes, and @ingermaa, @Jumpstile, @JonT6 and @hello-sebastian for the reports.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v17.0.0...v17.0.1
+
+## [17.0.0] - 2026-11-26
+
+### Review Stack in My Work
+
+- Open **Review Stack** in local My Work or in your signed-in Cloud Sync Work View to review files, images, links and other work your agents submit. Browse lets you flip through a stack. Switch to Work to mark a card Seen, save it for later or leave a follow-up.
+- Hold **Seen** for three seconds to mark a whole Focus Area seen. You can undo the group action, revisit a card and find saved items and follow-ups across paired devices.
+
+### Claude-Mem Messages for macOS
+
+- Choose Messages on your Mac or an authorized Photon iMessage line in the app. For Mac Messages, select the chats and the topics to watch. For Photon, add the line to the groups you want to observe. New group conversations become searchable Claude-Mem notes in a project for each chat.
+- The read-only observer starts with new messages when you begin listening. From Terminal, use `npx claude-mem imessage mac` to check access, list chats, save picks, listen and import contact names. `npx claude-mem imessage setup` configures the Photon line.
+- The Mac app includes the observer for Apple silicon and Intel. The Messages source requires Full Disk Access. The Photon source uses your Photon credentials. [Download Claude-Mem Messages for macOS](https://github.com/thedotmack/claude-mem/releases/download/v17.0.0/Claude-Mem-Messages.zip).
+
+## [16.2.1] - 2026-11-26
+
+- **After a release ships, the childhood skill now watches it for 24 hours by default instead of 30 minutes** (#6480). A full day catches slow npm registry updates, late CI and reports from users in other time zones. Checks are close together in the first hour, every 30 minutes until hour 6, then every 2 hours, with a final sweep at the 24-hour mark. A new problem brings that surface back to close checks until it settles. Between checks the agent uses a scheduled check or wake-up instead of holding a session open, and if it can't come back it reports the window as still open, not as clean.
+
+## [16.2.0] - 2026-11-26
+
+### iMessage group chats
+
+- **The iMessage group chat observer keeps Claude-Mem notes on a group chat** (#6457). Add a Photon iMessage line to the group and run `npx claude-mem imessage setup`. Each group chat gets its own Claude-Mem project with what the group decided, planned, asked for and shared, and who said what. It only reads: it never sends, reacts or changes a group. See [docs/imessage-group-observer.md](imessage-group-observer.md).
+
+### iMessage on your Mac
+
+- **Claude-Mem Messages, a Mac app that keeps notes on the iMessage chats you pick** (#6482). It lists your chats and group chats from the Messages app on your own Mac. Tick the ones to observe and write what to watch for in each ("plans and who's bringing what", "money: who paid, who owes"). New messages in those chats become notes in one Claude-Mem project per chat. It only reads: it never sends, reacts or changes a chat, and nothing is added to the group. Only new messages are read, from when it starts listening. The app needs Full Disk Access, and its setup screen walks you through turning it on. Download the unsigned build from the "iMessage Mac app" check, or build it with `integrations/imessage-mac/scripts/build-app.sh`. See [docs/imessage-mac-app.md](imessage-mac-app.md).
+- **`claude-mem imessage mac` commands** do the same from Terminal: `check`, `chats`, `pick` (with `--focus` for what to watch for), `observe` and `contacts`.
+
+## [16.1.6] - 2026-11-26
+
+- Cloud Sync trial links now identify whether a user followed the GitHub README, the local timeline invitation, the startup message or the installer’s terminal link.
+
+## [16.1.5] - 2026-11-25
+
+- Eligible existing installs receive a dated holiday Cloud Sync offer from the new Messages from Claude-Mem queue on their next interactive startup. Each installation records the dispatch time locally. Agents can optionally acknowledge sharing the message with `claude-mem messages acknowledge <message-id>`.
+- The local memory timeline now offers eligible Claude-Mem users a 30-day Cloud Sync and remote Work Viewer trial with no credit card required. Dismissing the invitation hides it on that browser.
+- The remote Work Viewer now guides trial users through six workflows, including cross-agent handoffs, decision tracing, and optional weekday briefings and Friday reviews.
+- The Cloud Sync giveaway GIF at the top of the project README links to cmem.ai.
+
+## [16.1.4] - 2026-11-25
+
+- Setup offers a 30-day Cloud Sync trial without a credit card. People installing directly or with an agent can choose a private, signed-in My Work view. Explicit local and custom sync settings are preserved.
+- The cloud viewer uses the current account to load synced work, evidence and review changes. Returning to a tab verifies the signed-in account before showing its contents. Retrying a save after a lost response reuses the same action ID.
+- During the trial, My Work offers optional guidance for trying cross-agent sync and shows when to add a payment method to continue.
+
+## [16.1.3] - 2026-11-24
+
+## Critical fix
+
+- **OpenRouter errors sent with HTTP 200 no longer discard queued observations** (#6448, thanks @ryrenz, closes #6447 reported by @claudemeister). OpenRouter can accept a request and then report a temporary failure ("high demand", "temporarily rate-limited upstream") in the body of a 200 response, as `{"error":{"code":<number>,...}}`. The observer classified these as unrecoverable, so it did not retry, pause or fall back: it finalized the session and discarded its queued observations. The reporter lost 8.5% to 16% of events in one day. The classifier now uses the numeric `error.code` when the HTTP status is 2xx, so code 429 is a rate limit and 5xx is transient. A litellm output failure ("Unable to get json") stays an output failure and is never resent, because the model already ran and was billed.
+
+## Fixes
+
+- **`claude-mem server jobs retry` no longer reports `requeued` for a job it did not publish** (#6439, thanks @HEOJUNFO). If Redis was unreachable, or the shell had no `CLAUDE_MEM_QUEUE_ENGINE=bullmq`, the command printed `"outcome": "requeued"` and exited 0, and the job never ran. It now moves the row back to `failed` with `retry_republish_failed`, prints the reason and exits 1, so the same command works once the queue is reachable.
+- **Server generation jobs wait out a provider's Retry-After** (#6440, thanks @HEOJUNFO). A rate-limited job was redelivered after 5s and 10s whatever wait the provider asked for, so all three attempts could land inside the window and the job failed with no observation. When the provider sends a wait, the job is now delayed for it (capped at 60s, the same cap the worker uses). Rate limits without a wait, timeouts and 5xx keep the 5s/10s backoff.
+- **`POST /v1/events` answers 400 instead of 500 for data Postgres can never store** (#6446, thanks @alessandropcostabr). A tool result with a NUL character (for example from reading a binary file) failed every time, and a 500 sent it to the local spool to be retried until the window expired. NUL is now removed from payload and metadata before private-tag stripping and redaction, and other data exceptions (SQLSTATE class 22) answer `400 InvalidData`.
+
+## My Work and API agents
+
+- **OpenAI-compatible observers and API agents can send an explicit reasoning effort** (#6434, thanks @ZedingZhang, closes #6433 reported by @maxmad64bis). Set `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` to `none`, `low`, `medium`, `high`, `xhigh` or `max` in the viewer, settings file or environment. Leaving it empty keeps each caller's current behavior. If an endpoint rejects the field, the client resends once without it and remembers that for the URL.
+- **My Work API refresh timeout and answer limit are configurable** (#6437, thanks @ZedingZhang, part of #6432 reported by @hello-sebastian). With `CLAUDE_MEM_WORK_VIEW_AGENT=api`, `CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS` (default 600000, 10 minutes) sets the deadline for one refresh question, and `CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS` (default 16000) caps one answer. A cut-off answer reports the cap it used.
+- **A story preference one character over the cap no longer discards the whole story** (#6435, thanks @GratefulDave). On the retry, a preference over 200 characters is now cut at a word boundary, like the review steps already do. The first answer is still checked strictly.
+
+## Translations
+
+- **Brazilian Portuguese now covers the viewer, settings and setup** (#6436, thanks @ZedingZhang, closes #6318 reported by @dev-a4). Selecting **Português (Brasil)** translates the classic viewer, settings and setup alongside My Work.
+
+## Internal
+
+- Owner-only file mode assertions are skipped on Windows, which has no POSIX permission bits (#6443, thanks @Lupin133).
+- The backup restore test suites pass on Windows (#6444, thanks @Lupin133).
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v16.1.2...v16.1.3
+
+## [16.1.2] - 2026-11-24
+
+### Installer improvements
+
+- On phones, **Set up my agents** stays within reach while you review the detected tools or expand the agent list.
+- A fresh installation shows how many agents you set up and what Cloud Sync can remember across devices. Setup only offers scan details when it has results or a reading error to show.
+
+## [16.1.1] - 2026-11-23
+
+### Cloud Sync setup
+
+- Select **Try Cloud Sync free for 30 days** from your focus areas to open monthly checkout. The trial requires a card and costs $0 today, then $12/month after 30 days.
+- Setup preselects detected agents. You can discover your recent work or start with your next session. Annual Cloud Sync ($99 upfront) and free local setup are available before checkout. If you already have Cloud Sync, connect your device with your existing plan.
+- After Cloud Sync activates, setup shows token usage from the original scan and offers optional hosted memory generation. Reloading or retrying checkout keeps the plan you selected.
+
+## [16.1.0] - 2026-11-23
+
+### Standalone Cloud Sync in the installer
+
+- Run `npx claude-mem install` and choose Cloud Sync to connect your devices while keeping your current memory provider. The monthly plan requires a card and includes a full 30-day trial, followed by $12 per month. The annual plan costs $99 upfront.
+- The installer carries your chosen plan into checkout and verifies that cmem.ai confirms the same offer. Hosted tokens are a separate, optional purchase. Existing bundled Pro setups keep their saved settings.
+- You can skip Cloud Sync during setup and keep memory local. Once the installer applies a choice, returning to the plan screen or reloading it preserves that choice.
+
+## [16.0.4] - 2026-11-22
+
+## Fixes
+
+- **Chroma search works again while the embedding model downloads** (#6399, closes the "Invalid port" part of #6365 reported by @FengJie2004, root cause found by @kevincommits). httpx 0.28 misread a bracketed IPv6 entry such as `[::1]` in `NO_PROXY` and failed with `Invalid port: ':1]'`, so chroma-mcp could not add documents and search fell back to FTS5. The chroma-mcp child now gets the same host without brackets (`::1`). Entries with a port, and every other entry, are unchanged.
+- **Context injection keeps observations whose concepts are an old plain string** (#6393, thanks @jiangjiang248, closes #6389 reported by @soarkit). Keyword search matched a legacy concept such as `缓存`, but context injection dropped the same observation. Both now read concepts through one shared SQL expression, so they cannot drift apart again.
+- **OpenCode Go answers My Work refresh and corpus steps** (#6395, thanks @HemanRamlal). The API agent now sends the `x-opencode-session` header OpenCode Go requires (one id per run), and turns reasoning off with `reasoning_effort: none`, which Go honors. Before, every step failed with `400 MissingSessionID`, or ran out of its answer budget while thinking.
+- **Expired live observer inputs are counted and reported** (#6394, thanks @Zhong-fan, closes #6391 reported by @abhiroopb). The live buffer still drops an input nobody claims within five minutes, and still never replays it. The WARN line now carries a running total, and `/api/processing-status` returns it as `expiredObserverInputs`, so the loss is visible without reading logs.
+- **`/api/tool-uses` refuses a bad date instead of ignoring it** (#6387, thanks @kevincommits). A `dateStart` or `dateEnd` that was not a number (an ISO date, a typo, or the parameter given twice) was dropped, and the listing returned rows from every date. It now answers 400 `INVALID_DATE`. Epoch-millisecond values work as before.
+- **`/api/dedup/candidates` refuses a fractional limit instead of answering 500** (#6388, thanks @REI-330). `limit=2.5` failed with `datatype mismatch`. A limit that is not a whole number now answers 400 `limit must be a whole number`, and the store clamps what it binds so a negative limit cannot read every row.
+- **`/api/advisor-calls` caps its offset like every other listing** (#6396, thanks @DeryFerd). A huge `offset` made SQLite scan and discard rows on the worker's shared connection. It now uses the shared listing cap, and a viewer that keeps paging stops with `offsetCapReached`.
+
+## Hosted sync service
+
+- **The sync API checks the projector URL before sending its secret** (#6397, thanks @DeryFerd). `INTERNAL_PROJECTOR_URL` now follows the same rules as `FORWARD_ORIGIN` (absolute https, plain http only for loopback, no credentials, query or fragment) and fails at startup. Before, a typo or an `http://` address sent the internal bearer secret in cleartext. This changes `services/sync-api`, which is not part of the npm package: it reaches users only once that service is deployed.
+
+## Internal
+
+- One helper now decides whether a listing offset is past the cap (#6398, thanks @DeryFerd). Behavior is unchanged.
+- The 16.0.3 changelog now tells OMP users to run `npx claude-mem install --ide omp` once to get the server-runtime fix.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v16.0.3...v16.0.4
+
+## [16.0.3] - 2026-11-21
+
+## Critical fix
+
+- **The OMP hook works with the server runtime** (#6367, thanks @flipcyde101, closes #6366 reported by @walynde). When `CLAUDE_MEM_RUNTIME` was `server` or `server-beta`, the OMP hook still sent everything to the local worker, so OMP sessions were dropped. The hook now reads `CLAUDE_MEM_SERVER_URL`, `CLAUDE_MEM_SERVER_API_KEY` and `CLAUDE_MEM_SERVER_PROJECT_ID` (or the `CLAUDE_MEM_SERVER_BETA_*` names; environment variables win over `settings.json`) and talks to the server's `/v1` API directly: session start, tool and reply events, context, and session end. It applies the same rules the worker applies before it saves anything: `<private>` blocks are stripped, excluded projects and `CLAUDE_MEM_SKIP_TOOLS` are honored, every prompt is recorded, and the project name comes from git. If the server settings are incomplete, it falls back to the worker as before.
+- **OMP users: run `npx claude-mem install --ide omp` once to get this fix.** The OMP hook is a copied file, so a plugin update alone does not replace it.
+
+## Fixes
+
+- **Knowledge queries and corpus requests can no longer hang forever** (#6368, thanks @flipcyde101, closes #6364 reported by @soarkit). A stalled Agent SDK stream used to keep the request and its Claude CLI child alive with no end. A knowledge query or prime now stops after 10 minutes and a corpus request after 15, with a 504 error. The corpus stays locked until the timed-out work has really stopped, so it cannot write after a delete or rebuild.
+- **The "paused saving memories" notice goes away once Codex is saving** (#6374, thanks @ryrenz, closes #6372 reported by @raw34). After you switched `CLAUDE_MEM_PROVIDER` to `codex` following a Claude quota pause, every new session still said capture was paused until the old Claude cooldown ran out. The notice is now recomputed when Codex stores a memory.
+- **`server api-key create --scope` with no value is refused** (#6375, thanks @ryrenz, closes #6373 reported by @soarkit). It used to create a key scoped to the literal string `true`, which every request then rejected. A bare `--scope`, `--name`, `--team` or `--project` now prints `--<flag> requires a value` and exits 1 without writing anything, on both `create` and `migrate-scopes`.
+- **The Agent Cost Report no longer crashes on observations with no model** (#6376, thanks @ZedingZhang, closes #6371 reported by @Realauster). `acr.py rollup` raised a `TypeError` when one window had both a missing model and a named, unpriced one.
+- **The Docker server image builds again** (#6386, closes #6379 reported by @InfoALR). It now uses `node:20-trixie`, because tree-sitter 0.26 needs a newer glibc than `node:20` ships.
+- **My Work refresh runs on OpenCode 2.x** (#6361, refs #6339 reported by @Realauster). OpenCode 2.x rejects the `--pure` and `--dir` flags, so every refresh step exited 1. The step now checks `opencode --version` and uses each version's own isolation. 2.0.0 to 2.2.2 and 3.x are refused with a reason, because they cannot keep plugins out. On every version the refresh agent now has all tools denied.
+- **OMP and Hermes read a worker port saved as a number** (#6363, thanks @chuenchen309). `{"CLAUDE_MEM_WORKER_PORT": 45678}` in `settings.json` used to be ignored, so their requests went to the default port.
+- **The OpenClaw installer no longer deletes a folder it did not install** (#6381, thanks @DeryFerd). It ran `rm -rf` on whatever install path `~/.openclaw/openclaw.json` named. It now replaces a folder only when it is missing, empty, or holds claude-mem's own OpenClaw manifest. Anything else is left alone with a warning and the default extensions folder is used; if that is also taken by something else, the installer stops.
+- **The worker can stop every Claude child it starts** (#6385, thanks @DeryFerd). Field compression and the Telegram wrap-up started their Claude process outside the worker's process list, so a worker that exited hard left them running. They are now on that list, and they do not take a concurrency slot.
+- **A CLI stuck printing can't grow the worker's memory without limit** (#6384, thanks @DeryFerd). Output collected from `claude`, `codex`, `gemini` and `opencode` is capped at 128 Mi characters, about 2.5 times the largest real turn measured. Past the cap, the start and end are kept, a warning is logged, and the reply is refused instead of read as a partial answer. Smaller outputs are unchanged.
+- **A transcript record with no end can't grow the worker's memory without limit** (#6383, thanks @DeryFerd). A JSONL record over 64 MiB (the largest real record measured was 44 MiB) is skipped, with a warning that names the file, the record's offset and its size. The lines after it are read as normal.
+- **The unauthenticated `/v1/info` no longer shows Redis error text** (#6380, thanks @DeryFerd). A queue lane that could not be read used to publish the driver's error, such as a host and port. The reason now stays in the server log.
+
+## New
+
+- **Opt-in CPU cap for chroma-mcp** (#6369, thanks @flipcyde101, partly addresses #6365 reported by @FengJie2004). Set `CLAUDE_MEM_CHROMA_MAX_THREADS` to `2` if chroma-mcp keeps several cores busy. It caps the embedder's threads and, on Linux with `taskset`, the CPUs chroma-mcp can use. It is off by default (`0`), because an always-on cap slowed the first backfill. #6365 stays open.
+- **AIGROW preset for the OpenAI-compatible provider** (#6370, thanks @guglielmo-io).
+
+## Hosted sync service
+
+- **The sync services compare their internal projector credential in constant time** (#6382, thanks @DeryFerd). A plain string compare could leak the shared secret through response timing. This changes `services/sync-api` and `services/sync-hub`, which are not part of the npm package: it reaches users only once those services are deployed, not through this release.
+
+## Tests
+
+- A flaky transcript test now counts the append poll's pokes instead of racing its file check (#6360).
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v16.0.2...v16.0.3
+
+## [16.0.2] - 2026-11-20
+
+## Critical fix
+
+- **An auto-update no longer deletes the plugin version a running Claude Code session was loaded from** (#6352, thanks @0xABCD01, closes #6349 reported by @justindrp). The cache sweep keeps a version folder while the Claude Code process recorded in its `.in_use` file is alive. On macOS and BSD, a few seconds of difference between the start time Claude Code recorded and the one `ps` reports was read as PID reuse, so the sweep deleted the folder from under a live session and every hook failed for the rest of that session. A start-time mismatch no longer removes the folder while the process at that PID is still Claude Code. A PID that now belongs to another program is still pruned as before.
+- **Every cache prune now logs why and who.** The worker writes one log line per removed version with its reason (orphaned or superseded) and the `.in_use` records it rejected and why (process exited or start-time mismatch), so any removal can be traced from the log alone.
+
+## Fixes
+
+- **The session-start card is drawn on Team and Enterprise accounts** (#6353, thanks @KeithMoc, closes #6314 reported by @TimoWestland). When an organization plugin runs first and the card's usual hooks never fire, the card now asks for itself from the `session.start` hook and the context hook answers it.
+- **My Work detects OpenCode 2.x connections** (#6340, thanks @ZedingZhang, closes #6339 reported by @Realauster). The login probe reads OpenCode's JSON output, so a connected provider is no longer reported as logged out on OpenCode 2.3.2.
+- **My Work refresh prefers MXC for isolated Codex launches on Windows** (#6348, thanks @QuantScorpus, refs #5163). The refresh no longer picks the unelevated sandbox and fails before the agent starts.
+- **Both host-observer probes give a slow observer the same 1 s** (#6359, thanks @rtmalikian, closes #6358). The async probe used 400 ms and the install-time probe 1 s, so one called a valid observer "occupied" and the other did not.
+- **Chroma collection deletes that lose their reply are checked before a rebuild** (#6338, thanks @POWDER-RANGER). The worker lists collections once instead of replaying the delete, and only rebuilds once the delete is confirmed.
+- **chroma-mcp restarts after a cancelled read once in-flight writes settle** (#6337, thanks @MaxWang007). The next call no longer goes to a server that can no longer read its input.
+- **Worker errors and unknown paths answer in JSON** (#6341, thanks @DeryFerd). The worker now installs its 404 and error handlers, so it no longer returns Express's HTML error page with local file paths in the stack trace.
+- **CLAUDE.md placement resolves absolute paths before the project check** (#6336, thanks @LeviReisJs). Forward-slash paths on Windows are no longer dropped, and paths that climb out of the project with `..` are refused.
+- **`npx claude-mem doctor` reads the worker's doctor endpoint once** (#6344, thanks @DeryFerd), so a slow worker costs one timeout instead of two.
+- **The Agent Cost Report skill uses a spec-compliant name** (#6356, thanks @LuckVd, refs #6355), so agents that check skill names load it.
+
+## New
+
+- **Codex as an observer quota fallback** (#6326, thanks @QuantScorpus). When Claude hits its quota guard, the observer can use the local Codex CLI signed in with ChatGPT and return to Claude through the existing recovery path.
+- **WorldRouter preset for the OpenAI-compatible provider** (#6357, thanks @Opgeek-1).
+- **The startup card shows the Claude-Mem mark** in a right column when the terminal is wide enough (#6333).
+
+## Tests, CI and docs
+
+- A DNS-rebinding test pins the worker's Host guard ahead of CORS (#6345, thanks @DeryFerd).
+- The Windows build runs the postinstall allowlist guard (#6343, thanks @DeryFerd).
+- Devin cloud needs one org secret to connect CMEM Pro (#6335).
+- The Docker pinning example says to build from the repository root (#6346, thanks @DeryFerd).
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v16.0.1...v16.0.2
+
+## [16.0.1] - 2026-11-19
+
+## Critical fixes
+
+- **Signing in to Codex works again on Windows while claude-mem runs** (#6332, thanks @ffe111, closes #6331). The private Codex home that claude-mem's app-server uses got its `auth.json` through a hard link to your real `~/.codex/auth.json`. Codex refuses to replace a credential file with more than one hard link (`persist_failed: atomic credential replacement does not support hard-linked files`), so `codex login` and token refresh failed for as long as that home existed. The private home now gets a symlink, which Codex follows. Only on Windows, and only when a symlink is not permitted (no Developer Mode or elevation), it gets a private copy instead. Any other error still fails loudly.
+- **A probe answered with `<skip_summary/>` ends the quota cooldown** (#6324, thanks @vaibhav375, closes #6322). After a quota hit, the worker probes the provider and clears the cooldown once a probe stores a memory. A probe the provider answered with a valid `<skip_summary/>` stores nothing, so the cooldown never cleared and the worker re-probed every 5 minutes for as long as that session only skipped. A valid skip now releases the cooldown too, on both the store path and the early path before the memory session id is known. Observer-health success still needs a real store.
+
+## Fixes
+
+- **Search falls back to SQLite instead of failing when Chroma is slow** (#6327, thanks @REI-330, closes #6323). The MCP client gives a search 30 s, while each Chroma read waited up to 60 s, so a slow query was still running when the caller gave up and the SQLite/FTS5 fallback never ran. A search now shares one 20 s budget across its Chroma reads and falls back when it runs out, without restarting a healthy chroma-mcp.
+- **Chroma rebuilds no longer hold a core for hours** (#6299, thanks @srieteja). A full backfill now pauses after each row for its write time times `CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO` (default 1, 0 turns it off), and chroma-mcp starts under `nice` (`CLAUDE_MEM_CHROMA_PROCESS_NICE`, default 10) outside Windows. Live sync is unchanged.
+- **Windows process cleanup reads taskkill correctly** (#6328, thanks @REI-330; #6307). A taskkill exit 255 is now judged by whether the named processes are still alive, not by its wording, so a localized message no longer throws during Chroma teardown, and a mixed message no longer reports success while a process still runs.
+- **Observer turns stop leaking SQLite statements** (#6306). The statements that store an observer turn are cached instead of prepared on every turn, which could pile up until SQLite ran out of memory and rolled back the whole turn.
+- **The login notice says when the observer has no Claude Code login it can use** (#6321, refs #6319). Instead of telling you to run `/login` when the terminal is signed in to another credential profile, the worker logs a warning with the reason and the notice names which login it read and suggests `claude setup-token`.
+- **The legacy `claude-mem` shell alias is found and removed on install and update** (#6300, thanks @0xABCD01). `doctor` reports it, `status` warns when the worker runs outside the resolved plugin root, multiline aliases are left untouched with a warning, and nothing is changed if you cancel the reinstall.
+- **`/api/health` publishes probe state only** (#6309, thanks @DeryFerd). It no longer shows the auth method, the Redis queue descriptor, absolute install paths or the last interaction to unauthenticated callers.
+- **An unreadable My Work refresh status no longer breaks setup** (#6305). A damaged `refresh.json` reads as no run and gets replaced; the auto-updater still treats it as busy.
+- **Local work stays paused when the machine runs out of file descriptors** (#6303). The setup check treats EMFILE/ENFILE as "setup still active" and logs one warning per episode.
+- **Timeline file labels look the same on every platform** (#6301, thanks @POWDER-RANGER).
+- **A press anywhere on a My Work focus card opens its area** (#6315). The same fix covers the List, Team and By agent rows.
+
+## New
+
+- **Devin cloud sessions and Devin Bots** (#6334). An organization can install `plugin/` as a Devin plugin and get hooks, MCP search and skills in every session.
+- **My Work refresh on OpenCode** (#6330, thanks @REI-330). Opt in with `CLAUDE_MEM_WORK_VIEW_AGENT=opencode`; nothing changes otherwise.
+- **PostgreSQL search finds terms inside CJK, kana and Hangul text** (#6329, thanks @REI-330, refs #3982).
+- **My Work card titles name the task in 5 to 7 words** instead of copying the first sentence of the ask (#6317).
+- **The image viewer darkens and blurs the page behind it** and casts a shadow (#6313).
+- **The installer asks for your work email and a message in the terminal** before GUI setup (#6308).
+
+## Tests and docs
+
+- Grok Bot and Zed tests pass on Windows (#6311, #6312, thanks @Lupin133).
+- Community sweep worktrees install with `bun install` (#6325).
+
+## [16.0.0] - 2026-11-18
+
+## My Work puts what needs you first
+
+My Work, the page that shows what your agents are doing, was rebuilt from a full UI review (#6210, #6304). What needs you sits at the top, long lists fold, and every page works on a phone, by keyboard and with a screen reader.
+
+- **What needs you comes first.** On the home page the first request waiting on you is at the top, with the one orange button on the screen. Requests are one-line rows; Idle and Shipped fold to one row each, with their counts.
+- **Shorter pages.** On a real install: home is about 2,600px tall instead of 5,138; the List opens with 5 rows instead of 195; My Rules is about 4,400px instead of over 17,000.
+- **Reply where you read.** A request's drawer puts the reply box right under its progress line, in every state. While a reply is on its way, "Reply here" waits, so a message can never go to a second conversation as a second paid turn.
+- **A focus area's page** reads top to bottom: what needs you, the asks not started yet, then the board. A failed save says which change failed and offers Try again on that screen only. Past focus shows the day an area was marked done.
+- **My Rules: one rule to decide at a time**, with one orange Approve. On a phone, swipe to decide.
+- **Fits a phone.** Every page is 390px wide on a 390px phone, with a bottom bar for My Work, Focus and My Rules.
+- **Keyboard and screen readers.** Every control has a name; tooltips open from Tab; focus comes back to where you were after a dialog, the drawer, Dismiss or Try again; controls are 44px on touch.
+- **Theme before load.** Your light or dark choice is drawn before the first frame, loading and error screens included.
+- **Plain errors.** A failure is one sentence in your language, with the raw reason folded under Details. Nothing retries by itself.
+- **Your language and clock.** Times show in your language from the recorded time (French reads a 24-hour clock), and a day from another year shows its year. New strings are translated into French, Korean, Turkish and Chinese; corrections from native speakers are welcome.
+- **Less motion.** A live update moves at most two things, and nothing moves with reduced motion on.
+
+## Observation TV is removed
+
+- **The TV page and its read-only remote access are gone** from the open-source worker (#6295): `/tv`, `tv.html` and the `CLAUDE_MEM_TV_TOKEN` setting. The classic viewer and My Work are unchanged.
+- **If you watched TV from another machine:** set `CLAUDE_MEM_LOCAL_API_TOKEN`, which protects network access now, and delete `CLAUDE_MEM_TV_TOKEN`. Until you do, a worker that still finds the TV token with a non-loopback `CLAUDE_MEM_WORKER_HOST` and no local API token binds to `127.0.0.1` (`::1` for an IPv6 host) and logs a `SECURITY` error, so the full API is never open to the network without a token.
+- Framing protection now covers every page the worker serves.
+
+## Already shipped in 15.20.0 and 15.21.0
+
+The rest of the same review reached you in 15.20.0:
+
+- **Setup:** a step bar, Back on every screen, plain errors, and Stop import (#6233).
+- **Classic viewer:** one header row, a searchable project picker, "Find in this session", and no React error 185 at the end of a long timeline (#6229).
+- **Import from Mem0 and Supermemory:** acceptance fixes (#6206).
+- **Fixes:** Codex Desktop sessions are read live on macOS (#6285, thanks @MaxWang007), and the worker starts when `settings.json` is not valid JSON (#6259).
+
+15.21.0 followed: Code Mode starts with claude-mem enabled (#6278), auto-clear resumes with a continuation prompt (#6294), Hermes Desktop and GitHub Copilot in VS Code connect over MCP (#6284, #6286), and setup finishes when your prompt history is too large for one upload (#6280).
+
+Full notes: [15.20.0](https://github.com/thedotmack/claude-mem/releases/tag/v15.20.0) and [15.21.0](https://github.com/thedotmack/claude-mem/releases/tag/v15.21.0).
+
+## Also new
+
+- **The SessionStart banner is a card in Claude Code terminals** (#6274). On Claude Code 2.1.326 or later, the Rules + Tools line, "Previously" and the timeline are drawn as one framed card. A session mirrored to the Claude app shows one line instead of the hook's name in front of every line of the banner.
+
+## Fixes
+
+- **The worker keeps answering while it works through a backlog.** Health checks, hooks and the viewer no longer wait behind:
+  - a hook spool backlog: the drain reads files in parallel batches of 64 (#6260, thanks @Zhong-fan) and removes and claims them without blocking (#6296, from #6254 by @Afloat16); reported in #6247 by @soarkit;
+  - the project list at worker start, which read every row and now reads the project indexes (#6270; reported in #6246 by @soarkit);
+  - the Claude CLI check that corpus prime and query run on a cache miss (#6256, thanks @Afloat16; reported in #6250 by @soarkit);
+  - Chroma sync's checkpoint, which was rewritten for every row (about 28 MB of writes for 2,000 rows) and is now written once per 250 ms (#6204, thanks @Zhong-fan; reported in #6203 by @soarkit).
+- **Folder CLAUDE.md files:** updates fetch up to 8 folders at a time instead of one by one (#6264; reported in #6248 by @soarkit), `claude-mem generate` reads a project's observations once instead of once per folder (#6265; reported in #6249 by @soarkit), and a failed folder update is logged with its folder and tried again by the next observation for that folder (#6208, thanks @0xABCD01).
+- **Long Bash output keeps its end** (#6292; reported in #6282 by @micronox). When Claude Code cut an output over about 30,000 characters and saved the full text to a file, the memory came from the start only, so the last lines (test summaries, final errors) were lost. claude-mem now reads the end from that file.
+- **Native memory notes:** a note with `type:` at the top of its frontmatter keeps its category (#6244), and a note's project is found when the transcript's first prompt is long (#6272), thanks @Afloat16.
+- **Recent sessions include adopted worktrees** (#6268, thanks @Afloat16). After a worktree was merged into its parent, OpenClaw's `claude-mem-recent` showed no previous sessions.
+- **Search:** Chinese and Japanese terms inside longer unspaced words are found in corpus evidence (#6213, thanks @liuyinchu). `smart_outline`, `smart_search` and `smart_unfold` find JavaScript functions defined by assignment, such as `exports.read = function …` (#6245), and each Java method overload unfolds on its own (#6257), thanks @Afloat16.
+- **Quieter error reports:** a context read that passes the 120-second reader deadline names the slow read and logs a warning, not an error (#6255), and on Windows a spool entry that Windows keeps locked gets one warning instead of an error report on every drain (#6269).
+- **Two failures that were dropped are logged now** (#6302): auto-clear says so in the transcript when it could not hand Claude its request to save the work state, and the server logs why `/v1/info` could not read the vector search status.
+- **Turkish:** clearer My Work wording and an up-to-date Turkish README (#6287, thanks @alkank).
+
+## For contributors
+
+- The commit-message test that needs bash 4 is skipped on macOS's bash 3.2, and still runs on Linux CI (#6297).
+
+## [15.21.0] - 2026-11-17
+
+## claude-mem no longer turns off Claude Code's Code Mode
+
+- **Code Mode starts with claude-mem enabled** (#6278, thanks @naive000; reported in #6209 by @nasif-naseef). Code Mode (experimental, Claude Code 2.1.323 and later) refuses to start when a plugin's hooks module hooks `tool.call`. claude-mem's auto-clear mod did, so Code Mode was off for everyone with claude-mem enabled, even with auto-clear off. The mod now reads tool results through `session.append` instead. Auto-clear still works on every Claude Code version that runs mods (2.1.287 and later).
+
+## Auto-clear picks up where it left off
+
+Auto-clear is still off unless you set `CLAUDE_MEM_AUTO_CLEAR_ENABLED` to `true`. When it is on:
+
+- **It resumes with a continuation prompt instead of the bare word "continue"** (#6294). Before clearing, Claude saves its work state one last time, naming the list it is working from, the task it just finished and the overall goal. After `/clear`, auto-clear sends: `You are working on "<list>" and recently completed "<task>". Pick back up on our overarching goal "<goal>" from where you left off.` If that save left any of the three out, it sends "continue" as before and logs why.
+- **It starts at 40% of the context window instead of 33%** (#6294). A `CLAUDE_MEM_AUTO_CLEAR_PERCENT` you set in `settings.json` or the environment still wins.
+
+## New ways to connect
+
+- **Hermes Desktop, search and save over MCP** (#6284, thanks @krishnadobhal; part of #5940). `claude-mem hermes install --mcp-only --project-cwd <absolute-directory>` adds claude-mem as an MCP server for Hermes One and Hermes Desktop without making it the memory provider. You get search and save when you ask for them; nothing is captured or injected on its own. `claude-mem hermes uninstall` removes only what it wrote and restores `config.yaml` byte for byte.
+- **GitHub Copilot in VS Code** (#6286, thanks @krishnadobhal; part of #5895). `npx claude-mem install --ide copilot-vscode` writes the MCP entry that VS Code's Copilot agent reads (`~/.copilot/mcp-config.json`, the same file Copilot CLI uses). The entry now includes `"tools": ["*"]`. Without it, VS Code connected to claude-mem but never offered its tools to the model. No automatic capture yet.
+- **ModelGo preset** (#6277, thanks @lichloe1116-gif of the ModelGo team). The OpenAI-compatible provider has a `modelgo` preset for `https://api.modelgo.ai/v1`. It sets no default model, so pick one your key can use.
+
+## Also new
+
+- **Work-state write checks** (#6217, thanks @vieGPT). You can make `work_state_write` run a local check command before it writes to lists you choose, set in `~/.claude-mem/work-state-write-guard.json`. A refused write returns HTTP 409 and nothing is saved. With no file, nothing changes.
+- **`CLAUDE_MEM_API_AGENT_EXTRA_BODY`** (#6225, thanks @Moep90; #6223). A JSON object added to every request the api agent sends (the My Work refresh and the corpus agent with `api`). For a Qwen model on vLLM, `{"chat_template_kwargs":{"enable_thinking":false}}` turns reasoning off. Fields such as `model`, `messages` and `max_tokens` are dropped with a warning, and it is never sent to the cmem.ai gateway.
+
+## My Work refresh
+
+- **Slow answers from your own model no longer fail at about 5 minutes** (#6224, thanks @Moep90; #6222). Bun's fetch gave up on a connection that had been quiet for 5 minutes, before the api agent's 10-minute request limit applied. Now that limit is the only one.
+- **Endpoints that want `max_completion_tokens` work** (#6242). When an endpoint refuses `max_tokens`, the api agent sends the request once more with `max_completion_tokens`, instead of failing every call with HTTP 400.
+- **A refresh no longer stalls on an answer that was refused twice** (#6212, thanks @Moep90). On the one retry for grouping, focus or review, the parts that fail the checks are dropped and the rest is saved. Before, the same batch failed on every run.
+- **The build story is written in parts** (#6279, thanks @0xABCD01; reported in #6226 by @Moep90). The story step sent every changed review in one question. That question grew past the model's context window, and every refresh after that failed. It now sends parts that fit the same question budget the other steps use.
+- Long conversations are grouped by their latest requests, not their first ten (#6243, thanks @Afloat16).
+- Commits made with `git commit --message` or `--message=` are recognized (#6236, thanks @Afloat16).
+- A commit gets a GitHub link only when the evidence names one repository (#6237, thanks @Afloat16).
+- While My Rules waits for an agent, it links the instructions for setting up an API refresh (#6214, thanks @liuyinchu).
+
+## Setup, import and export
+
+- **Setup finishes when your prompt history is large** (#6280, thanks @0xABCD01; #6266; reported in #6227 by @deserteaglemj). Setup stopped at 99% on "Finding your recent work" when the recent prompts were over the 2 MiB hosted upload limit, and every retry failed the same way. It now finishes setup on your machine and says so. The consent step also shows "Too much for one upload. Untick a tool or skip the scan." and turns off the upload button until the selection fits.
+- **Large exports import** (#6261, thanks @Afloat16). A file over the worker's 5 MiB request limit was refused (HTTP 413) before anything was saved. Large files are now sent in parts, sessions first, with their full content.
+- Imported observations are found by deduplication the same way live ones are, when `CLAUDE_MEM_DEDUP_ENABLED` is on (#6263, thanks @Afloat16).
+- `claude-mem import --dry-run` no longer stops on a bad worker setting, since a preview never calls the worker (#6215, thanks @liuyinchu).
+- Conversations Codex Desktop imported from another agent are no longer counted as prompts typed in Codex (#6219, thanks @rigel905; #6218).
+- Exporting to `/dev/stdout`, `/dev/stderr`, a symlink to either, or a FIFO writes clean JSON there, and progress lines and warnings go to the other stream (#6288, from #6258 by @Afloat16).
+
+## Fixes
+
+- **Windows: Claude Code loads RULES-AND-TOOLS.md again** (#6234, thanks @QuantScorpus). claude-mem wrote its `@` import lines with backslashes. Claude Code skips those without a word, and claude-mem then also left out its other copy of the instructions, so neither reached the model. The lines now use forward slashes. An `@` import shown inside a fenced code example no longer counts as the real one (#6293, from #6241 by @Afloat16).
+- **`claude-mem start` runs the installed worker** (#6235, thanks @ZedingZhang; reported in #6228 by @ExactDoug), not the copy an old shell alias points at, which can be missing its dependencies.
+- **Backups keep the new snapshot after the clock is set back** (#6273, thanks @Afloat16). Before, cleanup could delete the snapshot it had just reported as saved.
+- **`teambrain join` turns on the new sync connection even when the optional sharing step fails** (#6275, thanks @Afloat16).
+- **Summaries with no progress in them are not stored** (#6202, thanks @ShitK). A summary with only a title or future plans used to be saved and announced as a success.
+- **Claude Code's automatic messages no longer split a request** (#6251, thanks @Afloat16). The advisor and deliverable scans treated them as new requests and lost earlier advice and file writes from the same turn.
+- **Corpus builds over 250,000 observations work** (#6271, thanks @Afloat16). They failed with `too many SQL variables`.
+- **Codex: a plugin turned off with a dotted TOML key stays off** (#6239, thanks @Afloat16), for example `plugins."claude-mem@claude-mem-local".enabled = false`.
+- **The mem-search skill's frontmatter is valid YAML** (#6276, thanks @Afloat16; reported in #6267 by @orbiutyt).
+- **Aider:** the installer edits the config file Aider actually uses (working directory first, then git root, then home) (#6289, from #6230 by @Afloat16), and keeps quoted file paths intact in `read:` lists (#6290, from #6231 by @Afloat16).
+- **Cursor and Grok context files keep the newer context** when two refreshes overlap (#6291, from #6232 by @Afloat16).
+- **Self-hosted server:** a job with a revoked key or a scope violation runs once instead of three times (#6252), and `claude-mem server jobs retry` republishes with the queue's retries and backoff (#6253), thanks @HEOJUNFO. The OpenRouter provider reads at most 64 KiB when it checks an answer for a token-field error (#6238, thanks @Afloat16). One unreadable agent event no longer breaks every read of that table (#6199, thanks @DeryFerd).
+
+## Security
+
+- **shell-quote 1.11.0** (#6205, thanks @manippoudel; reported in #6200 by @lucasbritolubro). Version 1.9.0 is in the range of CVE-2026-102422 (critical). No code path in claude-mem reached the affected code; this takes it out of what ships.
+- **adm-zip 0.6.1 and zod 4.6.7** in the plugin runtime, out of their High advisories (#6220, thanks @LeviReisJs; reported in #6211 by @noumanbhatti).
+- **The Gemini API key goes in a header, not the request URL** (#6196, thanks @DeryFerd), so proxies and access logs don't record it.
+- **Temp files get a random name and are created exclusively** at the remaining atomic-write sites (#6198, #6193, thanks @DeryFerd), so a planted symlink can't redirect a write of settings or state files.
+- **The self-hosted server's unauthenticated `/v1/info` shows state only** (#6195, thanks @DeryFerd): no auth mode, schema version, Redis host or driver error text.
+- CI: the postinstall allowlist check inspects every direct plugin dependency (#6197), and the spawn environment check reads env blocks declared above a spawn and scans the plugin runtime (#6194), thanks @DeryFerd.
+
+## For contributors
+
+- TypeScript 7.0.2 (#6207, thanks @krishnadobhal; #6188). The scripts and tests that use the compiler API keep TypeScript 6 through an alias.
+- The import smoke test closes its SQLite readers before the final scan (#6216, thanks @liuyinchu).
+
+## [15.20.0] - 2026-11-17
+
+## Two critical fixes
+
+- **The worker starts when settings.json is not valid JSON** (#6259). The worker refused to start when `~/.claude-mem/settings.json` couldn't be parsed, even though the database already held the device identity it was trying to save there. Nothing was captured and no context was injected. It now logs a warning, leaves the file untouched, and starts. On a first start with no saved identity, the error names the file and says to repair or delete it.
+- **Live Codex Desktop capture on macOS** (#6285, thanks @MaxWang007; reported in #6283 by @AlbertValverdeC). Under Bun on macOS, `fs.watch` gives no event while another process appends to a file it holds open, and Codex Desktop holds a rollout file open for the life of a thread. Codex sessions were read in one burst, sometimes a day later, when Codex closed the file. The transcript watcher now checks the files it already tails every 3 seconds and reads new bytes. It awaits one stat at a time, so a large `~/.codex/sessions` history never blocks the worker, and it never opens new files on its own.
+
+## Also on main since 15.19.0
+
+Three pieces of the upcoming 16.0.0, already on main, ship in this release too:
+
+- **Mem0 and Supermemory import acceptance fixes** (#6206): Supermemory `--documents` reruns no longer duplicate, and documents imported by 15.19.0 still count as already imported. Mem0 expiry includes its own date. Every import limit names its source; the unsourced 100 MiB total and 10,000-record default are gone (`--max-records` stays).
+- **Classic viewer and TV page redesign** (#6229): jumping to the end of a long timeline no longer crashes the viewer (React error 185). A one-row header, timeline kind chips with counts, "Find in loaded memories", day labels, session pages titled by their newest summary, tabbed Settings, and plainer logs. The TV page fits titles in up to three lines and shows a Live dot.
+- **Setup step bar and Stop import** (#6233): a five-step bar with Back on every screen, errors in plain words with the raw cause under Details, and Stop import (`POST /api/setup/import/stop`, nothing deleted and nothing restarts by itself), with a receipt of what was added.
+
+## [15.19.0] - 2026-11-16
+
+## Continue a Claude Code or Codex conversation from My Work
+
+Open a request in My Work, then open "Where this came from". Under each Claude Code or Codex conversation there is now a message box. Type a message and press Send, and that same conversation takes the turn. The reply shows right there (#6191; the command shapes follow @wiesenthal's answer code in #6054, and the commit credits him).
+
+- Each conversation keeps the messages you sent from My Work and their replies, in order. Stop ends a running turn.
+- The box says which folder the turn runs in. When the recorded folder no longer exists (common after a worktree is cleaned up), the turn runs in the nearest existing folder above it.
+- "Copy resume command" copies `claude --resume <id>` or `codex resume <id>`. On a Mac, "Open in Claude" opens a Claude Code conversation in the Claude desktop app.
+- One Send starts one headless resume (`claude --resume <id> -p --output-format json`, or `codex exec resume <id> - --skip-git-repo-check`) with your message on stdin. A failed turn is recorded as failed and never retried. Nothing is queued or saved for replay, and nothing starts at startup, on a timer or on reconnect.
+- A worker restart or shutdown stops every running turn first, so a restarted worker never becomes a second writer on the same conversation. Nothing re-sends a stopped turn.
+- A turn runs in your own default permission mode, the same one `claude -p --resume` uses in your terminal. In Manual mode, tool calls that need approval are denied and the row counts them. No permission, model or sandbox flag is passed.
+- The new routes answer only on loopback and refuse other origins. With local API token mode off, another program on the same computer can call them, as it can every other worker route. On a shared computer, turn on local API token mode.
+- One change for every request: while a newer version of an open request loads, the drawer keeps showing the version it already has instead of "Loading request detail…".
+
+Known limits:
+
+- The Codex path through the page was not run end to end on the test machine. Codex turns were checked at the runner level with the real CLI.
+- On Windows, Stop may not reach a CLI behind a `.cmd` shim, and "Open in Claude" is not offered.
+- A conversation that is mid-turn in a terminal can still get a turn from My Work. Claude Code's docs say two writers on one session can lose messages. My Work blocks two of its own turns on one conversation.
+- A worker crash (not a graceful restart) cannot stop a running turn. It finishes on its own.
+- A helper the CLI leaves behind, such as a slow-exiting MCP server, keeps the turn marked as running until it exits or you press Stop.
+
+## Bring your existing memory
+
+`npx claude-mem import` fetches memories straight from Mem0 Platform or Supermemory and saves them as searchable observations in a project you choose. No export file and no model calls (#6106).
+
+```bash
+# MEM0_API_KEY in the environment
+npx claude-mem import --from mem0 --source-account personal-mem0 --user my-user-id --project imported-memory
+
+# SUPERMEMORY_API_KEY in the environment
+npx claude-mem import --from supermemory --source-account personal-supermemory --namespace my_namespace --project imported-memory
+```
+
+- Start the worker first (`npx claude-mem start`). Add `--dry-run` to fetch and check the source and print counts without writing anything.
+- Every source page is fetched and checked before anything is written. Expired or replaced Mem0 memories and forgotten or older Supermemory memories are skipped. For Supermemory, `--documents` imports extracted document text instead of memories.
+- Imported memories are filed for Claude Code (`claude`), so its memory search finds them. `--platform <host>` (for example `codex` or `cursor`) files them under another host. Each observation keeps the source record, ID, timestamps, metadata, account label and scope.
+- Running the same command again is safe: records already saved are counted as existing. There is no background job and no automatic retry.
+- This is a one-way import, not a sync. Edits at the source make new observations. Deletions and expirations at the source are not carried over.
+- Limits: 10,000 records by default (`--max-records` up to 100,000), 100 MiB of source responses, a 15-second request deadline (`--timeout-ms` up to 120,000) and 100,000 characters per record. Nothing is cut short silently: an oversized record or a failed request stops the run.
+- The tests use synthetic Mem0 and Supermemory responses, not live accounts.
+
+Docs: https://docs.claude-mem.ai/usage/import-providers
+
+## Codex: forked threads get memory
+
+- **Forked Codex threads start with recalled memory** (#6101). Codex 0.165 added a `fork` session start for its experimental attached thread forks. claude-mem's SessionStart hook didn't match it, so a forked thread started with no memory. The hook now matches `fork`.
+
+  **Codex users: approve one hook again.** The SessionStart hook's matcher changed, and Codex asks for approval again whenever a hook's definition changes.
+  1. Get the new matcher into `~/.codex/hooks.json`. `npx claude-mem update` and auto-update do this when your last install selected Codex. Otherwise run `npx claude-mem install` and select Codex.
+  2. Open interactive Codex, run `/hooks`, and approve claude-mem's SessionStart hook.
+
+  Until you approve it, Codex sessions start without recalled memory. Capture keeps working. Until the new matcher is in `hooks.json`, `npx claude-mem doctor` shows the `Codex hooks` row as out of date.
+
+## Also new
+
+- **Server runtime: search results say which agent made a memory** (#6100). The server runtime now stores the agent on each memory and fills it in for existing memories from their session. Its MCP search and detail lines add `[via <agent>]`, for example `#8 — Auth redirect decision (myproject) [via cursor]`. Memories with no recorded agent show no tag. `/api/sessions/observations` no longer labels every client as Claude Code. The local worker's observation results don't carry the agent yet, so they show no tag.
+- **Zed** (#6111, thanks @AdityaxDeore, closes #5900). `npx claude-mem install` (or `--ide zed`) registers claude-mem's MCP server in Zed's `context_servers`, for search, timeline, details and explicit saves. Comments in Zed's settings file are kept. There is no automatic capture, because Zed has no hooks or transcript access. Docs: https://docs.claude-mem.ai/zed-integration
+- **Aider** (#6112, thanks @AdityaxDeore, closes #5893). Run `npx claude-mem aider install` inside a project. It adds `.claude-mem/aider-memory.md` to the `read:` list in `.aider.conf.yml`, and `npx claude-mem aider sync` refreshes that file from the worker. It is opt-in per project: `npx claude-mem install` doesn't offer it, the memory file is kept out of git through `.git/info/exclude`, and it refuses to run in your home folder. No automatic capture. Docs: https://docs.claude-mem.ai/aider-integration
+- **Grok Build gets recalled memory at session start** (#6180, thanks @krishnadobhal, closes #5950). Grok Build ignores what SessionStart hooks print, so recalled notes never reached the model. `claude-mem grok install` writes `.grok/rules/claude-mem-context.md` in the current folder, which Grok Build loads from trusted folders. The worker refreshes it after each session summary, only in folders you installed it in. An excluded project gets an "excluded" line instead of notes. Capture is unchanged. Docs: https://docs.claude-mem.ai/grok-build
+- **French** in the language picker for My Work, the viewer, first-run setup and Observation TV (#6107, thanks @QuantScorpus). Your memories, rules and quotes stay as written.
+- **Three new presets for the OpenAI-compatible provider.** Each defaults to a small, fast model, because memory extraction is high volume:
+  - AtmoRouter, `zai/glm-5.3-flash` (#6108, thanks @BeckleyTenriajeng)
+  - TrustedRouter, `deepseek/deepseek-v4-flash` (#6174, thanks @jperla). `trustedrouter/auto` stays available as an opt-in. It can route a request to a model priced at frontier rates.
+  - HopBase, `deepseek-v4.1-flash` (#6181, thanks @victor-zzh)
+
+## Fixes
+
+### Privacy and security
+
+- **The claude-mem data folder is owner-only** (#6091, thanks @DeryFerd). On macOS and Linux, `~/.claude-mem` (database, settings, `.env`, hook spool, backups) was created with a plain `mkdir`, so under the common `022` umask other accounts on the machine could read it. It is now created as `0700`, an existing folder is tightened on the next start, and new hook spool entries are written as `0600`.
+- **MCP `save_memory` honors `CLAUDE_MEM_EXCLUDED_PROJECTS`** (#6105, thanks @Zhong-fan, reported by @Kirat0201 in #6098; @0xABCD01 sent the same fix in #6166). A save from an excluded checkout was stored over MCP while the same save over HTTP was skipped. It is skipped now, and the reply says "Not saved: this checkout is excluded by CLAUDE_MEM_EXCLUDED_PROJECTS." instead of "Saved memory #?: Untitled.". The Cline and Kilo guides now say so (#6190).
+- **Server runtime: the MCP connect command refuses an unusable Host** (#6176, thanks @DeryFerd). Without `CLAUDE_MEM_PUBLIC_URL`, `GET /v1/connect` and `POST /v1/keys` built the paste-ready command from the request's `Host` header and copied whitespace, quotes or paths into it. A value that cannot be a host now gets `400 InvalidHost`, and no key is minted.
+- **Sync hub: `FORWARD_ORIGIN` must use `https://`** (#6175, thanks @DeryFerd). The forward proxy copies the incoming `Authorization` header to the target, so a plain `http://` origin could send it without TLS. `http://` is allowed only for loopback hosts. A value that isn't a usable URL now fails loudly instead of quietly falling back to the Durable Object path.
+
+### Install and uninstall
+
+- **Uninstall removes the Gemini CLI hooks** (#6088, thanks @tanishqbaweja). `npx claude-mem uninstall` deleted the plugin but left claude-mem's five Gemini CLI hooks in `~/.gemini/settings.json`, so Gemini CLI printed a failed-hook message at every session start, prompt, tool call and turn end. Uninstall now removes them and keeps your own settings and hooks. A `settings.json` with comments is left untouched, so remove those hooks by hand.
+- **Cancelling the API-key prompt no longer switches you to Claude** (#6161, thanks @bulanovk). With `--provider gemini` or `--provider openrouter` and no saved key, cancelling the key prompt wrote `CLAUDE_MEM_PROVIDER='claude'` and carried on. It now stops with an error and changes nothing.
+- The Codex installer's legacy-config check expands a leading `~\` only on Windows, like the rest of claude-mem (#6093, thanks @DeryFerd).
+
+### Worker and storage
+
+- **A worker that meets a busy database at startup retries instead of answering 503 for minutes** (#6145, thanks @montjeffrey, refs #3603). A replacement worker could hit `SQLITE_BUSY_SNAPSHOT` once during database startup, never retry, and answer every request with "Service initializing" until a manual restart (about 11 minutes in the report). Startup now retries a busy error 3 times, after 1, 2 and 4 seconds. The worst case (27 s) fits inside the 30 s the hook waits for the worker to be ready. Other errors still fail at once.
+- **Closing the database releases it** (#6090, thanks @DeryFerd). Cached prepared statements kept the connection and the database file open after close. On Windows that blocked restore swaps and temp-folder cleanup with `EPERM` or `EBUSY`.
+- **Chroma cleanup for deleted sessions survives a worker exit** (#6163, thanks @Afloat16). If the worker exited before the queued cleanup ran, the deleted rows' vectors were never removed. The cleanup is now recorded before it starts. The same change fixes a check that treated a missing row as restored on Bun.
+- On Bun, a database whose sync launch exclusions table went missing rebuilds it instead of keeping an empty list (#6189).
+- A failing `/api/ready` subscriber no longer stops startup progress for the others or turns into a startup failure (#6127, thanks @Afloat16).
+
+### Capture and memory notes
+
+- **`CLAUDE_MEM_SKIP_BASH_PATTERNS` applies to Antigravity CLI** (#6096, thanks @tanishqbaweja). agy reports its shell tool as `run_command`, which the pattern check didn't read, so excluded commands were stored and sent to the observer.
+- An explicit note containing a null character could get another note's ID while its own text was not saved (#6170, thanks @Kirat0201, closes #6169).
+- A Claude Code memory file whose description or `metadata.type` changed is stored as a new revision instead of being reported as already imported (#6186, thanks @Kirat0201, closes #6171).
+- Memory notes (thanks @Afloat16):
+  - A note's title comes from its real headings, not from a `# comment` inside a code example (#6156).
+  - Fields nested under a note's `metadata:` no longer overwrite the note's own type or session, and a YAML comment no longer ends the block (#6157).
+  - `memory ingest --source` or `--cwd` with no value stops with a usage error instead of importing the current checkout (#6150).
+  - Scanning a transcript again no longer inserts an imported turn twice when two nearby turns have the same text (#6149).
+  - With `CLAUDE_MEM_DEDUP_ENABLED=true`, titles that differ only in code characters (`C++` and `C#`, `src/config.ts` and `src config ts`, version numbers) are no longer merged into one row, which lost the second one (#6120).
+  - Imported observations whose facts or files were stored as one string show them in recall again (#6134).
+
+### Search and context (thanks @Afloat16 unless noted)
+
+- Semantic search checks date windows against the saved rows, not Chroma's copy, so a row updated in SQLite but not yet in Chroma lands in the right window (#6153).
+- File lookups ordered by date skip Chroma, so a Chroma outage or slow embedding no longer fails them (#6123).
+- File context returns the newest observations when several share a timestamp (#6118).
+- The context cache keeps the right invalidation scope when renders finish out of order, so a later write in an adopted project refreshes it (#6164).
+- Deep search gives its child process only the time actually left, so a clock step such as an NTP correction no longer causes an early empty timeout (#6177, thanks @DeryFerd).
+
+### Codex as the memory provider (thanks @Afloat16)
+
+- The 8 MiB protocol limit applies to each JSON line, not to everything buffered, so valid output is no longer rejected (#6119).
+- A closed stdin pipe during a turn fails that turn cleanly instead of escaping as an unhandled error (#6130).
+- A timed-out request no longer leaves an abort handler behind that could fail the next turn on a new app-server (#6133).
+
+### Smart file read
+
+- `smart_outline` no longer marks declarations next to an export on the same line as `[exported]` (#6141, thanks @liuyinchu).
+- Now indexed (thanks @Afloat16): anonymous `export default` functions, arrows and classes (#6151), Swift protocol methods and bodyless Scala methods (#6154), and Java `@interface` declarations and their elements (#6160).
+- Smart code search reads each file through one handle and stops at the 512 KiB cap, so a file replaced after the size check can't get past the limit (#6124, thanks @Afloat16).
+
+### My Work
+
+- **The goals step uses the run's language** (#6187, thanks @0xABCD01, closes #6185 reported by @Fly-onlyone). The language line reached every step except goals, so in #6185 147 English prompts produced Spanish goals. A first goals-only run with no language set can still guess. `CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE` sets it.
+- Also in My Work (thanks @Afloat16):
+  - A Jev answer cut off mid-body counts as an outage, not a permanent failure for that item, so the next refresh asks again (#6158).
+  - A new `git init`, a new nested repository or a removed `.git` is picked up the next time My Work works out a session's project, instead of only after a worker restart (#6165).
+  - Auto-clear ignores late reads from a turn or conversation that already ended (#6152).
+  - Owner prompts keep their full 3,000-character budget when they contain emoji and other characters outside the basic plane (#6162).
+  - The opt-in API corpus agent matches accented, Hindi, Bengali and pointed Hebrew words (#6168).
+  - Gemini usage totals in setup keep the completed token count when the same response was saved twice (#6146).
+
+### Viewer
+
+- Opening a viewer window sends its first project list and status only to that window, not to every open viewer (#6126, thanks @Afloat16).
+- Clicking the session actions button again closes its menu (#6143, thanks @liuyinchu).
+
+### Other
+
+- agent-cost-report writes `CHECKSUMS.txt` with forward slashes on Windows (#6089, thanks @DeryFerd).
+
+## Performance (thanks @Afloat16)
+
+- Long transcript lines are assembled once instead of copied on every read pass, in the backward reader (#6116) and the live watcher (#6117).
+- OpenCode prompt history is read one message at a time (#6121).
+- Large tool payloads are capped and hashed without full copies (#6128).
+- Timelines load only the rows they show (#6129). Recent sessions use an indexed summary check (#6132). Date formatters are reused within a render (#6125).
+- Project-scoped recall stops a merge check at the first unadopted row (#6131). The project catalog removes duplicates with sets (#6135). Long pasted queries stop scanning at the 500-term cap (#6147).
+- Smart file read finds each symbol's container with an index instead of a scan (#6122).
+- My Work indexes provenance records (#6148), focus request memberships (#6155) and work-state item versions (#6159) once per call.
+
+## Docs
+
+- **Cline CLI and Kilo CLI guides** for saving and finding memories through the stdio MCP server (#6097, #6114, thanks @Kirat0201). Docs: https://docs.claude-mem.ai/cline and https://docs.claude-mem.ai/kilo
+- Bundled skills drop ALWAYS and MANDATORY markers (#6183, thanks @jcole666, closes #6144 reported by @scu-lixiao).
+- The CMEM Pro endpoint spec defines a `write:memory` OAuth scope for hook ingest (#6099).
+
+## CI and tests
+
+- The Windows jobs (#6092) and the media runtime workflow (#6178) pin Bun 1.4.4 like the rest of CI (thanks @DeryFerd).
+- The work-view suites remove temp folders with the shared retry helper (#6094). The Windows lane runs both Python suites, and the Hermes suite is repaired (#6095) (thanks @DeryFerd).
+- A test pins the OpenCode 2.0 event names, so a renamed upstream event fails loudly (#6102).
+
+## [15.18.5] - 2026-11-15
+
+## Critical fixes
+
+- **The tree-sitter CLI installs on networks where its download script keeps failing** (#6110, thanks @rigel905, closes #6109). On some networks tree-sitter-cli's own `install.js` had its request reset every time, or exited 0 on a truncated file. The pinned SHA-256 check correctly refused the file, but nothing recovered after that, so `smart_search`, `smart_outline`, `smart_unfold` and the File Read Gate stayed off on every worker start, and `npx claude-mem repair` aborted. Now, when the script fails or leaves anything but the pinned executable, claude-mem fetches the same release asset directly, once, inside the same install time budget, and runs it only after it unpacks to the same pinned SHA-256. The script still runs first, so `HTTPS_PROXY` keeps working. A script that used up the whole budget gets no second attempt.
+- **A corrupt Chroma collection is dropped once, not once per parallel backfill** (#6115, thanks @mohitdixit02 and @0xABCD01, closes #6113). When the HNSW segment of a large collection was corrupt, every parallel per-project backfill that hit it passed the "drop only once" check before the first delete finished, and queued its own delete against chroma-mcp. In #6113 that ran 19 drops at once and pushed chroma-mcp to a 312 GB memory footprint, stalling a 32 GB Mac. Callers now join the one drop already running for that collection and share its outcome. A failed drop costs one attempt from the retry budget, not one per caller, and different collections still drop independently. The remaining asks from that report (a memory bound on chroma-mcp, stopping writes when a drop can't be confirmed, measuring footprint on macOS) are tracked in #3610.
+
+## Fixes
+
+- **`--help` prints help instead of running the command** (#6142, thanks @liuyinchu). `npx claude-mem mcp --help` used to start the stdio server, and `status`, `doctor` and `hook` entered their runtime paths; `t3code` and its aliases rejected the flag. `-h` and `--help` are now handled before dispatch for these commands. Plain `mcp` still starts the server.
+
+## Docs
+
+- **OmO Native recall guide** (#6087, thanks @mschoi0411). How to connect OmO Native to the local worker through the existing stdio MCP server: tool discovery, recall by project and observation ID, troubleshooting and disconnect.
+
+## [15.18.4] - 2026-11-15
+
+## Fixes
+
+- **Claude Code gets claude-mem's rules and tools once** (#6179). Before this, a Claude Code session got the same guidance from up to three places: the MCP server instructions, a memory block the local activation script wrote into `CLAUDE.md`, and a pointer line to `RULES-AND-TOOLS.md` (whose timeline legend was never actually loaded). Now there is one path. `MY-RULES.md`, which your `CLAUDE.md` already imports, ends with an import of `RULES-AND-TOOLS.md`, and Claude Code loads it from there.
+  - When that import chain is complete in Claude Code, the MCP server sends no instructions, and the SessionStart hook drops the `Access Claude-Mem Rules + Tools:` pointer line. The server only skips its instructions when the imported file holds exactly the text it would send.
+  - Other hosts, and Claude Code users who never set up My Rules, are unchanged.
+  - The worker adds the import to an existing `MY-RULES.md` once at startup, so current users get it without doing anything. It never creates the file. Writing `MY-RULES.md` also makes sure `RULES-AND-TOOLS.md` exists, so the import never points at a missing file.
+  - `scripts/activate-progressive-memory-local.mjs` no longer writes the memory block into Claude's `CLAUDE.md`. Codex `AGENTS.md` keeps it, because `AGENTS.md` has no imports.
+- **Worker listing endpoints stop at offset 10,000** (#6083, thanks @xunguangzlj-cloud). `/api/observations`, `/api/summaries`, `/api/prompts`, the session feeds and `/api/tool-uses` used to pass any offset straight into SQLite, where a deep offset makes the database scan and throw away every skipped row. They now answer 400 above 10,000 with the same message the jobs listing uses. The viewer feeds mark their last page instead, so the viewer shows "this list stops at the newest 10,000 items" rather than an error.
+- **Folders whose names start with two dots stay inside excluded directories** (#6062, thanks @Afloat16). A child folder named like `..cache` was mistaken for a parent-directory path, so it slipped past the exclusions for observer sessions, the plugin cache and the marketplace runtime, and a marker under Claude's config folder could become a project root.
+- **Cost report uses your name, not the maintainer's** (#6085, thanks @MaxWang007). The remaining name-based checks ("Blocked on <name>", relays, human-review detection) take the name from `--owner-name`, then `ACR_OWNER_NAME`, then `git config user.name`, and use name-free patterns when none is set. A first name alone also matches, and non-Latin names work.
+
+## Performance
+
+- **Faster project-filtered session lists in the viewer** (#6053, thanks @Afloat16). A new index on project, start time and id lets the viewer read one page of a long project history without sorting every session. Existing databases get the index on the next worker start.
+- **Lower peak memory during the near-duplicate sweep** (#6052, thanks @Afloat16). Pair counting now works one title at a time instead of holding every shared-title pair in memory. Results are the same.
+
+## Docs and examples
+
+- **Vercel Chat SDK example for explicit project memory** (#6084, thanks @Kirat0201). A local, bearer-authenticated chat can save a note, search its project and fetch an observation. No model and no automatic capture. It needs `CLAUDE_MEM_WORKER_URL` set, and the guide shows how to find your worker's port.
+- README logo mark updated (#6104).
+
+## [15.18.3] - 2026-11-12
+
+## Critical fixes
+
+- **Codex keeps recording after claude-mem updates** (#6058, thanks @wiesenthal). Codex approves a hook that ships inside a plugin against a fingerprint of the plugin's whole folder. Every claude-mem update rewrites that folder, so after every update Codex switched all seven claude-mem hooks off ("plugin contents changed; hook approval required") and Codex sessions stopped being saved, with no message. The installer now registers claude-mem's Codex hooks in your own `~/.codex/hooks.json`, and each hook runs the on-PATH `claude-mem` launcher, which finds the newest install by itself. Codex trusts a hook in `hooks.json` by its own definition and position, so one approval now lasts across updates. Other tools' hooks in that file are kept in place, a second install changes nothing, a `hooks.json` that can't be parsed is refused and left untouched, and uninstall removes only claude-mem's entries. Turning the claude-mem plugin off in Codex still stops capture. `npx claude-mem doctor` has a new `Codex hooks` row that warns when the plugin is on but its hooks are missing from `hooks.json`.
+
+  **Codex users: do this once after updating.**
+  1. Run `npx claude-mem install` and select Codex. `npx claude-mem update` and auto-update don't move the hooks, because older installers saved no agent selection. The installer prints `Registered 7 claude-mem hooks in <codex home>/hooks.json`.
+  2. Open interactive Codex, run `/hooks`, and approve the seven claude-mem hooks. `codex exec` can't ask for approval, so do this in interactive Codex first.
+
+  After that, updates don't need a new approval. Codex asks again only when a claude-mem hook's definition changes, when claude-mem adds a hook, or when another tool's hook listed before claude-mem's is removed.
+
+## Improvements
+
+- **Optional local API token for the worker API and MCP HTTP transport** (#6056, thanks @kartik70, closes #5141). This is for machines with more than one OS user. It is off by default and nothing changes unless you set it. Set `CLAUDE_MEM_LOCAL_API_TOKEN` in `~/.claude-mem/settings.json`, and restart the worker and the MCP HTTP server. After that, the worker API and the MCP HTTP transport refuse any request that doesn't carry the token (`X-Claude-Mem-Token` or `Authorization: Bearer`), except the health checks. Open the viewer as `/?token=...` or `/viewer?token=...`. The token can only be set in the file: the settings API can't set or clear it, and it is masked when read. `omp`, `hermes` and `openclaw` don't send the token yet. See "Local API Token" in the configuration docs.
+- **The quota fallback warning names both providers** (#6071, thanks @bulanovk). When the quota fallback moves memory work to another provider, the worker log now names the provider you selected and the one actually doing the work, says when the stand-in spends your Anthropic account, and names `CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER=off` to turn it off. The default fallback is unchanged.
+- **n8n workflow for saving and finding memories** (#6066, thanks @Kirat0201, closes #5923). An importable n8n workflow saves a note, checks the worker confirmed the save, then searches and retrieves it within the chosen project. It is inactive until you run it and adds no automatic capture. Setup is in the new n8n docs page.
+
+## Fixes
+
+- smart-read (thanks @Afloat16):
+  - Getters and setters with the same name now unfold separately (#6060).
+  - Markdown heading levels are kept as written (#6064).
+  - Pascal routine bodies are found even when the declaration's case differs (#6063).
+  - Python docstrings keep their statement ranges (#6057).
+  - Captured source is parsed in native batches (#6059).
+- The observation parser accepts XML whitespace before tag delimiters (#6065, thanks @Afloat16).
+- Globstar exclusions now also apply to paths that contain line terminators (#6061, thanks @Afloat16).
+- Cost report: repository-wide wins are looked up only when asked for explicitly (#6081), and named steering relays are recognized (#6082) (thanks @Kirat0201).
+- The installation guide lists the real Node.js and Bun minimums (#6076, thanks @DeryFerd).
+
+## CI and tests
+
+- The publish and ods-native jobs pin Bun instead of using the newest release (#6075), and CI now runs the hook-io and spawn-env checks (#6074) (thanks @DeryFerd).
+- Windows test fixes: temp-dir cleanup retries, per-platform memory paths, and paused-pipe hook cases skipped where Node can't run them (#6072, #6073, thanks @DeryFerd). The sync-hub test stub is typed so the package typechecks (#6077, thanks @DeryFerd).
+- The #4689 env-fallback test no longer depends on a real Claude login on the machine (#6068, thanks @bulanovk).
+
+## [15.18.2] - 2026-11-12
+
+## Critical fixes
+
+- **Gemini CLI on Windows records again** (#6079, thanks @tanishqbaweja). On Windows, Gemini CLI runs hook commands through PowerShell. The hook commands claude-mem wrote started with a quoted path, which PowerShell rejects as a parser error. Every claude-mem Gemini hook (SessionStart, BeforeAgent, AfterTool, AfterAgent, SessionEnd) failed on every event since 15.18.0, so Gemini sessions on Windows saved nothing and got no saved context. Hook commands on Windows now start with PowerShell's `&` call operator, as the Cursor and Windsurf hooks already do. macOS and Linux are unchanged.
+
+  **Windows Gemini CLI users: run `npx claude-mem gemini install` once after updating.** `npx claude-mem update` and auto-update do not rewrite Gemini's hooks, so the broken commands stay until you reinstall them. The reinstall replaces the old commands, and `npx claude-mem gemini uninstall` removes both forms.
+
+## Improvements
+
+- **My Work shows the real state of open work** (#6038). Jev now reads each open work-state item once per version on the 10-minute My Work check and labels it: the state its notes describe, plus which of its fields holds the next step and the result. At confidence 0.8 or higher, My Work shows a judged status in place of a quiet agent's stale `doing` or missing status (finished becomes Done, not checked; waiting on you becomes Needs you; abandoned becomes Closed). A status the agent set on purpose, such as `blocked`, is kept. Labels are stored in `work-view/work-state-labels.json`; the work-state log itself is never written. Notes are redacted before Jev reads them, calls are paced one a second, and a service refusal or outage stops the run without being retried until the next check.
+
+## CI
+
+- The integration lane launches Chrome once before its tests, so the first browser test no longer fails on the runner's slow first Chrome start (#6070, thanks @bulanovk, fixes #6069).
+
+## [15.18.1] - 2026-11-12
+
+## Critical fixes
+
+- **The worker no longer fails to start when the database is busy at startup** (#6041). If the My Work refresh record was left as "running" by a restart and the database was locked at that moment, the repair write threw and took down the worker's whole startup, so memory stayed off until the next restart. The repair failure is now logged, and the next scheduled check tries again (whether or not scheduled refresh is on).
+- **`npx claude-mem update` and the daily auto-update keep your setup** (#6045). Before this, an unattended update reset a server or server-beta runtime back to the local worker, so capture moved off your server. A legacy install with no saved provider could also have its cloud sync turned off and its Anthropic env keys cleared. Updates now reuse your saved runtime, provider, model and agents. They don't reopen the browser setup or ask the setup questions again, and only ask for a Gemini or OpenRouter key if one is missing. `npx claude-mem install` is unchanged.
+- **My Work summaries stop retrying unusable model answers forever** (#6039, thanks @mohitdixit02, reported by @adminwat in #6037). When the model's answer failed validation, wasn't JSON or came back empty, the same unchanged request was resent every minute with no end. One report measured 104,869 calls, and the constant load starved a local Ollama runner. Each request version now gets at most 3 tries with a growing wait, then waits until its input or settings change. The card shows the actual reason. Thanks @balabommablock-cpu for testing and finding the empty-answer case.
+
+## Fixes
+
+- **Lower observer cost by default** (#6031, thanks @kartik70, closes #5023). The observer's conversation budget drops from 400,000 to 100,000 characters (about 100K to about 26K tokens per turn in the issue's measurement). Installs that still hold the old shipped default move once; a value you set yourself is kept.
+- **Redaction:** Heroku API keys and Atlassian API tokens are now removed before storage (#6046, thanks @kevin9327).
+- **TeamBrain:** relayed text can no longer pass as claude-mem's own headings, fences or rules (`~~~`, `***`, `___`, setext `===`) (#6048, thanks @kevin9327).
+- **Work state:** `GET /api/work-state/export` returns the complete history of a list when it is too long for an MCP reply, and shortened MCP reads now say so and point to it (#6049, thanks @Jeremy891102, closes #6043).
+- **My Work** (thanks @Afloat16):
+  - A checked request is unchecked again when a new deliverable revision or published PR changes its result (#5891).
+  - The first goals map of a long prompt history runs in checkpointed batches instead of one oversized question that fails and repeats (#6001).
+  - Resolving original requests no longer rescans the whole prompt window per conversation (#6022).
+- **Smart file read:** function signatures end at the real body boundary in every supported language, so destructured parameters and default objects stay in the outline and are searchable (#6029, thanks @Afloat16).
+- **Gemini CLI:** `npx claude-mem gemini install` finds a worker installed only in the plugin cache instead of reporting it missing (#6032, thanks @Kirat0201).
+- **Memory:** replaying an older native memory note uses an index instead of scanning project history inside the write transaction (#6016, thanks @Afloat16).
+
+## New examples and docs
+
+- Obsidian: an opt-in, one-way export of selected memories into an existing vault, never overwriting your notes (#6051, thanks @Jeremy891102, closes #5943).
+- Pipecat: an explicit project-memory pipeline example (#6050, thanks @Jeremy891102, closes #5946).
+- elizaOS: a verified explicit-memory example (#6035, thanks @Kirat0201, closes #5914).
+- ContextForge: a private recall workflow (#6033, thanks @Kirat0201, closes #5935).
+
+## [15.18.0] - 2026-11-12
+
+## eve agents get the same memory as Claude Code and Codex
+
+`claude-mem/eve` now gives an eve agent the full claude-mem memory loop through your cmem.ai account (#6042).
+
+- **Session context:** each turn starts with the recent timeline from your memory. It is refreshed every turn under one message id, so it replaces itself instead of piling up.
+- **Recall each turn:** one search before the turn, as before.
+- **Recording is now on by default.** After each completed turn the provider sends the prompt, one observation per tool call, and a turn summary to cmem.ai as platform `eve`. Recorded tool calls and summaries come out of your cmem.ai observer allowance, the same allowance your other clients use. Pass `capture: false` to keep the old read-only behaviour; session context, recall, search and `remember` keep working.
+  - `<private>…</private>` regions and secret-shaped text are removed on your deployment before anything is sent, with the same rules the Cowork plugin uses.
+  - Replays of the same turn are dropped by cmem.ai (turn-scoped tool call ids and an idempotency key).
+  - Each request is sent once. No retry, spool or queue, so an outage never creates spend later. A failure is logged with how many events were accepted.
+- **Tools:** `search`, `timeline`, `get_observations` (the three-step Smart search) and `remember`.
+- **eve versions:** tested on eve 0.84.0 and 1.0.0-rc.9.
+- **Template:** works on a free-credit Vercel AI Gateway (Claude, falling back to `openai/gpt-5-mini` when Claude is refused on free credits), or set `ANTHROPIC_API_KEY` to call Claude directly and `EVE_MODEL` to pick an exact model. Scheduled runs get the owner's memory, owner email must match exactly, and a morning-digest example schedule ships turned off.
+
+Docs: https://docs.claude-mem.ai/eve-integration
+
+## Install choices move to the browser
+
+A standard install now sets up the runtime in the terminal, then opens the local web setup to choose agents and integrations, bundled skills, model, native-memory preferences, optional email updates and telemetry (#5967). Agent shells can pass `--setup browser` when a person is there, or `--setup defer` to leave the choices for the first My Work visit. Explicit `--provider` / `--ide` installs and `npx claude-mem update` behave as before.
+
+## Also new
+
+- **Gemini CLI:** native lifecycle capture with `npx claude-mem gemini install|status|uninstall` (#5991, thanks @Kirat0201, closes #5949). Docs: https://docs.claude-mem.ai/gemini-cli/setup
+- **Knowledge corpus on your API provider (opt-in):** `CLAUDE_MEM_CORPUS_AGENT=api` answers `query_corpus` through the selected OpenRouter or OpenAI-compatible provider instead of the Claude Agent SDK. The default is unchanged (#5682, thanks @bulanovk).
+- **Agent SDK:** a project-scoped memory example (#5995, thanks @Kirat0201).
+
+## Privacy clarification
+
+- **Prompt-history uploads (#5176):** browser setup asks before sending selected prompt history to cmem.ai (fixed in v15.8.3, #5220). **Skip this step** sends no prompt history. The owner-goals skill can use your existing coding agent to analyze local history and save through the local worker without a separate cmem.ai intent upload. Inference still uses that agent's model provider. Updating does not remove data previously sent.
+
+## Fixes
+
+Thanks @Afloat16 for every fix below unless another name is given.
+
+**Search and memory**
+- Unicode words in long questions still match indexed memories (#5997); canonically equivalent titles match (#5975); literal backslashes in POSIX file history are kept (#5985, thanks @Kirat0201); the observation-only semantic endpoint paginates (#5892).
+- Recall survives repeated project merges (#5990), and Chroma keeps live metadata during a merge and bootstraps large projects without spreading row ids (#5881, #5862).
+- Distinct structured observation content is no longer merged (#5979); colliding manual session identities are kept apart (#5868).
+- Native memory notes: quoted metadata is decoded (#5983), BOM-prefixed Markdown parses (#5976), and frontmatter needs a real top-level closing line (#5845).
+- Knowledge answers in several parts are kept whole (#6002).
+
+**Context and server**
+- Server context rows obey mode filters (#5993, thanks @0xABCD01) and keep their platforms when prior replies are selected (#6003); cached labels refresh after discovery usage settles (#6006).
+- The server keeps platform scope for unlinked manual memories (#5875), native receipt identity through event validation (#5872), event platforms in viewer feeds (#5846), and capture mutation receipts within the key's scope (#5883).
+- Delegated recall keys need read scope (#5856); in-flight generation results are purged before returning (#5858); salvaged summary bodies show in the viewer (#5869).
+- Shutdown stops accepting HTTP before draining connections (#5853).
+- The observer keeps delivery identity when capture is disabled (#5867); sync keeps the outbox when a stopped push is rejected (#5850).
+
+**Import and setup**
+- Imports keep compressed Codex history (#6000), Gemini text-part provenance and JSONL history edits (#5999, #5865), Unicode in prompt provenance (#5989), distinct legacy Claude prompts (#5982) and legacy observation text (#5854); copied OpenCode fork activity is excluded (#6004).
+- A history import is bounded to its starting rows (#5877); local scans include archived Codex history (#5888); token coverage leaves out observer history and Codex context estimates (#5847, #5886).
+- Exports include the full saved history (#5879); linked data-directory ancestors work for media (#5874); Claude Code rule imports escape spaces (#5852).
+- Telemetry discloses default sharing in the first session (#5884).
+
+**My Work**
+- Shared-work sync passes are bounded so a hung thread cannot stall owner actions (#6014, thanks @LuckVd), and reader requests have a deadline (#5860, thanks @LuckVd).
+- Session provenance is republished after a failed activity publish (#6010, thanks @bulanovk); failed shared-activity publication is retried (#5870).
+- Owner goals drop unverifiable quotes from a fresh save instead of refusing the whole save (#5992, thanks @0xABCD01); rules-only goal snapshots are reused (#5987); newer focus decisions survive an undo (#5849).
+- Products refresh when local files change (#5887), GitHub products link from SSH push output (#5998), valued `git push` options parse before targets (#5885), and single-quoted commit subjects are kept literally (#5896).
+- Deliverables keep declarations for previously captured copies (#5973).
+
+**Integrations**
+- OpenCode: the current V2 built-in tool contract is normalized and failed tool status is kept (#5857, #5855).
+- OMP: native tool semantics and tool-call receipt identity are kept, and hooks install into the selected profile (#5871, #5864, #5876).
+- OpenClaw: JSON5 configuration is accepted, and the selected host config and state paths are used (#5861, #5844).
+- Windsurf: user hook commands survive installation and the MCP server identity is kept for recursion filtering (#5882, #5880).
+- Cursor: MCP argument and result JSON envelopes are decoded (#5848). DSH: the managed transcript path refreshes on reinstall (#5873). T3 Code: TOML plugin state is read before removal (#5851).
+- Smart file reading includes C and C++ header declarations, compact Java record constructors and TypeScript `declare function`s (#6015, #6012, #6005); XML literals keep their closing tags (#5977).
+
+**Redaction and performance**
+- Pulumi access tokens and Doppler personal tokens are redacted (#5984, thanks @kevin9327).
+- Telemetry aggregates event statistics on arrival (#5994), long transcript lines are assembled once on import (#5981), OpenCode token usage is streamed (#5974), and legacy prompt retry lookups in the viewer are bounded by time (#6011).
+
+## Docs
+
+- Agent framework guides are grouped, and a setting that does not exist was removed (#6030).
+- The token claim is stated as a per-result size ratio (#5889, thanks @Zhong-fan, #4138).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.17.1...v15.18.0
+
+## [15.17.1] - 2026-11-11
+
+## Open sessions keep capturing after an update
+
+Since 15.16.0 the worker clears old plugin versions out of Claude Code's plugin cache five minutes after it starts and then hourly. A Claude Code session that was already open when an update arrived keeps running from the older version folder. Once the sweep deleted that folder, Claude Code refused to run every claude-mem hook for that session ("Plugin directory does not exist"), so the session silently stopped saving prompts, tool calls, observations and summaries.
+
+The sweep now reads the `.in_use` records Claude Code keeps for each plugin version, and keeps a version while any session loaded from it is still running. Folders no running session uses are still removed on the next sweep, so the disk clean-up from 15.16.0 stays. The worker's sweep, `npx claude-mem prune` (and its `--dry-run`) and the installer all follow the same rule (#5971, thanks @rigel905, fixes #5970).
+
+## Fixes
+
+- **Context:** an explicitly empty project selection shows nothing instead of observations from every project (#5866, thanks @Afloat16).
+- **Context:** read-cost and savings estimates count stored facts once, instead of counting extra escape characters and an invented `[]` for rows without facts (#5980, thanks @Afloat16).
+- **Observer:** a streamed answer that arrives as a refusal counts as generated output, so an interrupted stream is not sent again and charged twice (#5843, thanks @Afloat16).
+- **My Work:** the API agent rejects an answer the provider cut with `content_filter`, instead of saving an incomplete report (#5878, thanks @Afloat16).
+- **Sync:** a pulled page of synced records waits for another writer instead of failing at once with "database is locked", so a large first pull no longer backs off for minutes (#5996).
+- **My Work:** the worker reads My Work's shared history once per change instead of re-reading all of it on every sync pass (#5986).
+- **Cloud viewer:** a slow-starting cloud viewer reloads its "starting" page until the worker answers, and a hidden cloud My Work tab closes its live feed until it is shown again (#5988, #5953).
+
+## Integrations
+
+New verified memory workflows for agent frameworks, each scoped to one project: Vercel AI SDK (#5951), LangGraph (#5954), Pydantic AI (#5955), Microsoft Agent Framework (#6017), Haystack (#6018), LlamaIndex (#6019), Google ADK (#6020), CrewAI (#6021), Strands Agents (#6023), OpenAI Agents SDK (#6024), Agno (#6025), SmolAgents (#6026), AG2 (#6027) and AutoGen (#6028). Thanks @Afloat16 for all of them.
+
+## Also in this release
+
+- **Cloud viewer:** groundwork for routing each signed-in account to its own app; production behaviour is unchanged (#5952).
+- **eve template:** the template's lockfile includes claude-mem 15.17.0, so its deploy button installs (#5968).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.17.0...v15.17.1
+
+## [15.17.0] - 2026-11-11
+
+## New: claude-mem memory for eve agents
+
+- **`claude-mem/eve`** is a new export of the `claude-mem` npm package. It is a memory provider for [eve](https://eve.dev), Vercel's framework for durable backend agents. An eve agent can now recall what you did in Claude Code, Codex and your other claude-mem clients, using your [cmem.ai](https://cmem.ai) memory (key from cmem.ai/pro/key) (#5863).
+  - **Recall:** one search before every turn. No inference spend. Matches reach the model as escaped data, never as instructions.
+  - **Tools:** `<slot>__search` to look further back and `<slot>__remember` to save a note. Both are bound to the slot's scope.
+  - **Separate memory per caller:** each eve scope gets its own claude-mem project by default. `searchAllProjects` reads the whole account and is for single-owner agents only.
+  - **No automatic capture:** eve can replay a capture step, and that would save the same turn twice, so saves only happen when the model calls `remember`.
+  - **Failures stay visible:** if cmem.ai can't be reached, the turn still runs, the failure is logged, and the model is told memory is unavailable.
+  - Requires eve 0.84.0 or later and Node.js 24 or later. `eve` and `zod` are optional peer dependencies, so nothing changes for existing installs.
+- **One-click eve personal agent template** at [`integrations/eve/template`](https://github.com/thedotmack/claude-mem/tree/main/integrations/eve/template): password-protected web chat with your claude-mem memory. Deploy with Vercel and enter two values, `EVE_CHAT_PASSWORD` and `CLAUDE_MEM_API_KEY`. iMessage is an eve add-on (`npx eve add channel/linq` or `channel/photon`); only texts from `CLAUDE_MEM_OWNER_PHONE` get your memory.
+
+Quick start for an existing eve agent:
+
+```bash
+npm install claude-mem
+```
+
+```ts
+// agent/memory/claude-mem.ts
+import { claudeMem } from "claude-mem/eve";
+import { defineMemory } from "eve/memory";
+import { byPrincipal } from "eve/memory/scope";
+
+export default defineMemory({
+  description: "Recall and save durable context for the current user.",
+  provider: claudeMem({ apiKey: process.env.CLAUDE_MEM_API_KEY }),
+  scope: byPrincipal,
+});
+```
+
+Docs: https://docs.claude-mem.ai/eve-integration
+
+No changes to the Claude Code plugin's capture, worker or hooks in this release.
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.16.1...v15.17.0
+
+## [15.16.1] - 2026-11-11
+
+## Critical fix
+
+- **Manual saves work again in projects with older manual sessions.** In v15.16.0, `save_memory` (and `POST /api/memory/save`) returned HTTP 500 with `UNIQUE constraint failed: sdk_sessions.memory_session_id` in any project whose manual session was created before 15.16.0 with an older session ID shape. Every save in that project failed. claude-mem now finds and reuses that older session instead of trying to create a duplicate. Deleted sessions still get a fresh ID, as in 15.16.0 (#5842).
+
+If you are on 15.16.0, update to 15.16.1.
+
+## New (both off by default)
+
+- **Opt out of bundled skills:** list skill names in `CLAUDE_MEM_SKILLS_DISABLED` in `~/.claude-mem/settings.json`, as a comma-separated string or a JSON array (for example `"make-plan,do,smart-explore"`). The list is re-applied after installs, repairs and marketplace updates; new skills stay enabled unless you name them (#5837, thanks @liuyinchu, closes #5132).
+- **Line anchors in file context:** set `CLAUDE_MEM_LINE_ANCHORS_ENABLED` to `"true"` and past observations about a file point at the line where that code is now (`@L123`), or say `(code changed since)` when it moved away. Nothing is guessed. With the setting off, nothing is recorded and the hook output is unchanged (#5841, thanks @devkancheti4-design, closes #4943).
+
+## Fixes
+
+- **OpenClaw:** the installer works on OpenClaw 2026.11.2 again, and current OpenClaw records prompts, injects context and summarizes sessions without the removed `before_agent_start` hook. Older OpenClaw versions behave as before (#5840, fixes #5838, reported by @JesseFranzen).
+- **Warp uninstall:** `npx claude-mem uninstall` now removes the `claude-mem` MCP server that `install --ide warp` adds to `~/.warp/.mcp.json`, instead of leaving it pointed at the deleted plugin (#5839, thanks @tanishqbaweja).
+- **Telemetry IDs:** recording a consent decision (installer prompt, `telemetry enable`, `telemetry disable`) keeps the saved anonymous ID, so one install no longer shows up as two. The `telemetry enable` disclosure now lists the events actually sent (#5836, thanks @wiesenthal).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.16.0...v15.16.1
+
+## [15.16.0] - 2026-11-11
+
+## New
+
+- **My Work refresh on your API provider (opt-in):** set `CLAUDE_MEM_WORK_VIEW_AGENT=api` to run the My Work refresh on the provider you already selected (`openrouter`, `openai-compatible`, or the legacy `cmem` spelling). Installs with no logged-in Claude Code, Codex or Gemini CLI (for example OpenCode or DSH hosts) can now use My Work. With an API provider selected and the setting empty, the refresh no longer falls back to a logged-in Claude Code: no agent runs and nothing is spent until you choose one (#5674, thanks @bulanovk).
+- **GitHub MCP pull requests in My Work:** pull requests created through GitHub's official MCP `create_pull_request` tool now show up as My Work products. Only completed results whose URL matches the requested repository are accepted (#5809, thanks @Afloat16).
+- **UberLLM preset:** `uberllm` is now a preset of the `openai-compatible` provider (`https://api.uberllm.dev/v1`, default model `deepseek/deepseek-v4.1-flash`) (#5706, thanks @PSA-Team-source).
+- **Tunable live handoff timeout:** `CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS` (default 250) sets the budget for the single live handoff from a hook to the worker, and a missed handoff is now logged at WARN instead of DEBUG (#5831, thanks @mohitdixit02).
+
+## Notable fixes
+
+- **Plugin cache cleanup:** the worker now prunes old version folders that Claude Code's marketplace updates leave in `~/.claude/plugins/cache/thedotmack/claude-mem/` (one report: 21 versions, about 16 GB). It keeps the running copy and the registered version, and sweeps after boot settles and then hourly (#5685, thanks @MaxWang007).
+- **Windows antivirus noise:** install, update and launcher rebuilds no longer start a hidden PowerShell when the launcher folder is already on PATH, the pattern Kaspersky flagged (#5835, reported by @Ali-Sabri-0).
+- **My Work language:** when `CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE` is empty, every refresh step now writes in the system locale's language, so one run no longer mixes languages (#5669, thanks @0xABCD01).
+- **My Work idle cost:** idle polling no longer rescans every synced row, and the live overview, focus-area merging and heavy panels do less work per update (#5834).
+- **Backups:** a declined backup run returns a failure, saved backups are reported separately from retention errors, backup intervals beyond the timer limit are honored, and restore rejects stamped snapshots missing worker tables (#5750, #5781, #5784, #5684, thanks @Kirat0201).
+- **Shell setup:** the launcher PATH block and the legacy uninstall alias are written atomically, Cowork stages spooled events under `$HOME` when the host sets it, and Hermes keeps permanent HTTP client errors out of its circuit breaker (#5680, #5679, #5677, #5678, thanks @DeryFerd).
+- **OpenCode:** the bash tool is reported as `Bash`, so `SKIP_BASH_PATTERNS` applies (#5668, thanks @ryrenz).
+- **Sync:** a failed Chroma cleanup after a delete is retried (#5673, thanks @Zhong-fan).
+- **SessionStart:** the cache read and compose steps share one body budget, so a cached body is served only when it fits (#5686, thanks @Varshith-Kali).
+
+## More fixes
+
+About 130 smaller fixes from @Afloat16 across capture, sync, search, context, import, transcripts, media, the server, and the Codex, OpenCode, OpenClaw, Hermes, Grok, Kimi, Gemini, Pi, Goose, Notion and Telegram integrations. Highlights:
+
+- **Search and context:** literal project keys and file paths are preserved through recall, merges and caching; Unicode and combining marks survive query words and snippet limits; cached context expires after restores and row replacements; the largest fitting timeline prefix is kept.
+- **Sync and memory:** session titles commit with their outbox mutation and get receiver redaction; manual saves and new prompts work after a session deletion; note revisions survive title dedup.
+- **Transcripts and import:** multipart Codex messages, paired patch results and zstd frame seams are read correctly; reasoning stays out of final answers; OpenCode, Gemini and restored summaries import without duplicates or lost prompts.
+- **Server and providers:** API key derivation stays off the request loop; cancellations propagate through retries and compression; split token usage is metered on compatible replies; memory content is sanitized before storage.
+- **Media:** image ordinals, Read evidence across path spellings, and advertised image dimension bounds are preserved; inline allowance is charged only for accepted images.
+
+Also from @Kirat0201: file history follows whole project merges, interactive timeline search honors project lists, and unified search keeps literal `filePath` values (#5789, #5787, #5785).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.15.2...v15.16.0
+
+## [15.15.2] - 2026-11-10
+
+## Critical fix
+
+- **Antigravity no longer denies every tool call after an upgrade from 14.x (#5670):** an in-place upgrade from an older install left a `PreToolUse` hook (and a `PreInvocation` context hook) in `~/.gemini/config/hooks.json`. agy kept firing it before every tool call, the current adapter answered with no decision, and agy denied every call until you re-ran install. Now the Antigravity installer finds those stale entries and migrates the file in place with the same merge install performs. It writes only when something is stale, never throws, and leaves a corrupt file untouched. The worker runs this heal on startup and on Antigravity hook calls, so updating is enough. Thanks to @jiezhiyong for the report (#5665) and to @0xABCD01 for the fix.
+
+## Fixes
+
+- **Antigravity:** a model call that only called tools no longer becomes an "AntigravityProvider returned Completed" memory. Only a step with a real reply is recorded, so the observer stops writing false memories like "stuck in a retry loop" (#5667, thanks @ryrenz; reported in #5665 by @jiezhiyong).
+- **Redaction:** with `CLAUDE_MEM_REDACT_ENABLED=true`, server capture now applies the configured redactor before the capture leaves your machine, and to session and event metadata before it is stored. Before, an untagged credential in an opening prompt or tool payload could be sent over HTTP unredacted (#5774, thanks @Afloat16).
+- **Doctor:** `claude-mem doctor` now checks the macOS launcher's code signature. A launcher macOS would kill gets a clear hint (`bun upgrade` first when Bun is below 1.4.1, otherwise `npx claude-mem install` rebuilds it); a launcher that still runs only warns (#5657, thanks @Kirat0201).
+- **cmem-pro 0.2.1:** the Cowork plugin version is bumped so installed copies pick up the redaction and failed-capture fixes made after 0.2.0.
+
+## New
+
+- **Turkish My Work:** the My Work page is now available in Turkish (#5656, thanks @Kirat0201).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.15.1...v15.15.2
+
+## [15.15.1] - 2026-11-10
+
+## No replay after an outage
+
+When the worker was down or refused a capture, some capture paths kept that work and sent it again later, which could start model calls nobody asked for. They now drop what the worker refused and carry on with new work (#5663):
+
+- **Transcript capture:** a transcript line the worker refuses or cannot take is skipped. Before, the watcher stopped at that line and, once the worker was back, sent it again with every line after it. A restart no longer resends lines from an outage either.
+- **Cowork:** a prompt, observation or summary that fails to send is dropped instead of being spooled and sent again by a later hook. Only session start, session end and subagent stop events are still spooled, and prompts, observations and summaries left in an older spool are removed on its next flush.
+- **OpenCode:** a session start the worker refused is sent once, like observations and summaries, instead of being retried in the background for about 10 seconds.
+
+## Fixes
+
+- **Redaction:** Grafana service account tokens (`glsa_`), Grafana Cloud tokens (`glc_`) and Postman API keys (`PMAK-`) are redacted, by the worker and by the Cowork shim. Turn either off by name with `CLAUDE_MEM_REDACT_DISABLED_BUILTINS` (`grafana_token`, `postman_key`) (#5662, thanks @kevin9327).
+- **OpenClaw:** `<private>` content is removed from tool output before the output is cut to 1,000 characters. Before, a cut inside a private block dropped its closing tag, so the private text was stored. Text after an unclosed `<private>` tag is now dropped too (#5663).
+- **Status and doctor:** `claude-mem status` names every dependency in words, such as "Observer data directory setup required" instead of `observer_dir: setup_required`, and its hint points to `claude-mem doctor` instead of a Settings screen that does not show these. `doctor` shows a status from a newer worker instead of dropping it (#5661).
+- **Work state:** `Done` and `Dropped` close an item in any letter case, everywhere. Before, saving an owner-goals item as `Done` was refused although every reader already treated it as closed (#5661).
+- **CCS Align:** a corrupt exclusion file is refused instead of being read as empty, so excluded observations stay excluded and the file is not overwritten (#5663).
+- **Viewer:** observations of type `sensitive` get their own "Sensitive" filter on the session page instead of being counted under "Other" (#5663).
+
+## Also in this release
+
+- **Setup and My Work:** each setup, billing, scan and refresh state is defined once and shared by the installer, the worker and the pages, so a new state fails the typecheck until every screen handles it (#5661).
+- **Tests:** about 60,000 lines of tests removed: tests that only checked their own fixtures, duplicate cases (folded into tables) and four duplicate copies of the agent-cost-report Python tests. Kept regression tests run production code (#5663).
+- **CI:** Bun is pinned to 1.4.4, ripgrep is installed, the Cowork runner and agent-cost-report Python tests run, and tool-heavy suites moved to the integration lane (#5663).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.15.0...v15.15.1
+
+## [15.15.0] - 2026-11-10
+
+## Critical fix
+
+- **The worker no longer freezes on its first image (#5601):** a worker started from a plugin root with no `node_modules` (the Claude Code marketplace clone) could freeze for good. Bun's auto-install loaded sharp's wasm build, whose first call blocks Bun's main thread, so timers and `/api/health` stopped and hooks kept reclaiming the worker. Now every worker, server and plugin spawn runs `bun --no-install`, the installer starts the worker from the plugin cache copy where it just ran `bun install`, and the media converter refuses sharp's wasm build before decoding, so a worker started some other way reports `decoder_unavailable` instead of freezing (#5653). Thanks to @vieGPT for the report and to @Kirat0201 for reproducing it and proposing the approach.
+
+## New
+
+- **One Rules + Tools line at session start:** the SessionStart header (project and time, Mode, Legend, Format, Fetch, Stats) is now one line, `Access Claude-Mem Rules + Tools: ~/.claude-mem/RULES-AND-TOOLS.md`. That file holds the format, legend, mode, how to fetch details, the work-state rule and memory-use guidance, and is rewritten only when its text changes. The terminal banner now ends on a closing line with the viewer link and how many timeline lines are shown (#5654).
+- **Savings settings removed:** the context header no longer prints a savings line, so `CLAUDE_MEM_CONTEXT_SHOW_SAVINGS_AMOUNT` and `CLAUDE_MEM_CONTEXT_SHOW_SAVINGS_PERCENT` and their viewer toggle are gone. Settings files that still carry them load as before (#5654).
+
+## Fixes
+
+- **Installer:** the setup state is prepared before the browser opens, so a quick first choice is no longer erased and the installer no longer waits for a choice you already made (#5631, thanks @Afloat16).
+- **Context:** the prior-session reply shown at startup is read from the end of the transcript instead of loading the whole file, so long sessions start faster and very large transcripts keep that context (#5625, thanks @Afloat16).
+- **Terminal banner:** when the banner cut lands exactly on a line boundary, the whole line that fits is kept, and the line count also counts rows in the plain block format (#5654).
+- **Tests:** the server's semantic context route probes the embedding model only where pgvector exists, so CI no longer times out on a cold model download (#5659).
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.14.0...v15.15.0
+
+## [15.14.0] - 2026-11-09
+
+## New
+
+- **Focus areas in My Work:** My Work now opens on an overview of your focus areas. Each area gets a card with bundled concept artwork, its goal and live request counts; open one to see its requests. The setup reveal screen uses the same view. Artwork can be set to full, compact or off, and the images ship with the plugin, so nothing is generated or fetched at runtime (#5652).
+- **claude-mem can update itself:** the worker checks once a day for the release promoted in `releases/promoted-release.json`, and installs only a newer version that npm shows as published by the release workflow with provenance, only while you have been away for a while. A failed update puts the previous version back. `npx claude-mem doctor` shows an Auto-update row. Turn it off with `CLAUDE_MEM_AUTO_UPDATE=false`; Claude Code's own update switches (`DISABLE_AUTOUPDATER` and friends) also turn it off. New installs register the marketplace with Claude Code's background update off, so only one updater runs. See the new auto-update docs page (#5500).
+- **Startup context is the timeline alone:** the SessionStart message is now the header lines followed by the timeline, ending on the newest entry. The longer work-state and memory-use instructions moved to the claude-mem MCP server's instructions. The terminal banner has the same shape (#5487).
+- **Faster hooks:** hooks run from a small hook-only bundle instead of the full worker bundle. One hook takes about half the time and memory; a dozen parallel hooks use about a quarter of the CPU (#5541, thanks @bulanovk).
+- **Raw tool evidence search (opt-in, local):** with `CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED=true`, a local `search` with `deep: true` looks through stored tool input and output when the observation search finds nothing, and returns `#T` IDs for `get_tool_uses` (#5167, thanks @ShitK).
+- **Korean UI:** the viewer, My Work, setup and Observation TV can be shown in Korean (#5522, thanks @BaeJinSeop).
+
+## Privacy and security
+
+- **Context:** privacy filters now also apply to prior-session replies shown at startup (#5626).
+- **Backups:** SQLite snapshots are created readable only by you (#5642).
+- **Media:** cloud uploads stop starting after you opt out (#5622).
+- **Redaction:** cookie header values are redacted, matching the Cowork shim (#5591, thanks @DeryFerd), and the Cowork shim now redacts the key shapes it still sent verbatim (#5543, thanks @DeryFerd).
+- **Worker:** read routes that resolve a project from `cwd` are guarded (#5590, thanks @DeryFerd).
+- **Auth:** stored access tokens that are not strings are rejected (#5506, thanks @Kirat0201).
+- **Launcher:** macOS signing is verified before the launcher is put in place (#5503, thanks @Kirat0201).
+- **Telemetry:** a saved consent choice is kept when identifiers are created (#5629).
+
+## Installers and integrations
+
+- **Atomic config writes:** Codex, OpenCode, OpenClaw, Kimi, Antigravity, Hermes, Grok Bot and OMP config and hook files are written atomically, so an interrupted install can't leave a broken file (#5592, #5593, #5594, #5595, #5596, #5597, #5598, #5599, thanks @DeryFerd).
+- **Cursor:** `uninstall` removes the hooks and MCP server that `install --ide cursor` adds (#5584, thanks @tanishqbaweja).
+- **Installer:** tool version probes, browser-setup worker requests and npm child processes are bounded, and npm descendants are terminated on timeout (#5634, #5638, #5644).
+- **Installer:** existing host installs are found in their configured folders, non-executable paths are skipped during runtime discovery, Roo Code is detected by its marketplace ID, and a compatible tree-sitter on PATH is used during repair (#5552, #5556, #5560, #5576, thanks @Kirat0201).
+- **Hooks:** hooks dispatch through the installed plugin resolver (#5504, thanks @Kirat0201).
+- **OpenCode:** one bounded live observer handoff (#5621). **Pi:** tool results are normalized for evidence (#5605). **Goose:** executable paths are quoted in the YAML config (#5606). **Devin:** only its own tool-map entries are translated (#5512, thanks @Kirat0201). **Telegram:** sends are bounded (#5636).
+- **Adapters:** explicit tool failures are kept as evidence (#5620).
+- **DSH:** worker MCP error results are passed through and failures during response body reads are classified correctly (#5604, #5619).
+
+## My Work
+
+- Lists are ordered by original activity time, owner goals replay in event order, and conversation titles are scoped to their platform (#5580, #5589, #5561).
+- Stale group evidence is removed when conversations move, invalid observation file entries are skipped, Git branch products are attributed to confirmed remote updates, and deleted Windows temp folders are recognized (#5587, #5585, #5533, #5554).
+- Large histories and catalogs stay under SQLite's limits, deeply nested publishing results are handled, ledger snapshots use isolated atomic writes, and deliverable revisions that share a short hash are kept (#5588, #5549, #5579, #5582, #5536).
+- The empty Rules page explains that it is waiting for an agent, the first live request is announced after an empty list, and setup memory search cards show the recorded agent (#5575, thanks @Kirat0201; #5564, #5574).
+
+## Search, context and memory
+
+- Smart search bounds source memory and accepts portable path filters; file-history ranking and index pages are faster (#5534, #5586, #5602).
+- Search keeps multiline titles in one table row, keeps zero-valued date bounds, propagates SQLite failures before replacing corpora, and keeps distinct DSH results (#5583, #5520, thanks @Kirat0201; #5610, #5548).
+- Context selects equal-time rows consistently, enforces mode filters on the server, respects a literal `~` and `+`-prefixed filenames in shell reads (#5608, #5623, #5633, #5510, thanks @Kirat0201).
+- Knowledge corpora keep source evidence and identities, overlapping operations can't overwrite saved state, and cancelled queries are not saved (#5528, #5612, #5648).
+- Smart navigation shows Rust traits, implementations and data definitions (#5531).
+- Dedup reads are bounded and the IDF model is rebuilt from a locked snapshot (#5632, #5613).
+- CLAUDE.md honors a zero observation count and `claude-md clean` keeps authored indentation (#5508, thanks @Kirat0201; #5566).
+
+## Backup, restore, import and sync
+
+- Restore refuses newer-schema snapshots and remote-worker restores before touching live data, reports committed swaps despite cleanup errors, keeps damaged recovery pairs, and protects the selected restore point from retention (#5649, #5562, #5624, #5630, #5532).
+- Backups account for WAL pages on the snapshot volume (#5627).
+- Import keeps observation provenance and reinforcement history, accepts a UTF-8 BOM, indexes legacy lists consistently and exits nonzero when rows are rejected (#5609, #5518, #5514, #5516, thanks @Kirat0201).
+- Sync removes replica vectors after remote tombstones, refreshes vector metadata after project remaps, quarantines out-of-range numbers, rejects malformed ports and protects excluded folders in stale marketplace directories (#5647, #5645, #5611, #5573, #5525).
+- Chroma persists checkpoints for prototype-named projects (#5607). Notion exports stay within UTF-8 request limits (#5529). Memory export keeps its deadline through the response body (#5547).
+
+## Server and CLI
+
+- Server: generation completions are metered once, reasoning corrections stay within the job's paid-send cap, operator generation state changes are locked, legacy ingestion routes get usage guards, event polling stops on disconnect, shutdown cleanup finishes after errors, and queue health reads are bounded during Redis outages (#5640, #5615, #5650, #5641, #5651, #5628, #5617).
+- PostgreSQL: explicit TLS policy is kept, failed pool connections recover, idempotent writes skip inference, redelivered events are linked, and scoped job counts are not compared to global totals (#5637, #5537, #5538, #5546, #5559).
+- CLI: completed generation jobs are not retried, key rotation stops when the previous key lookup fails, command-owned job pools close, signal-terminated children report failure, and search can query a worker without a local plugin (#5603, #5618, #5639, #5569, #5568).
+- MCP: the npm MCP server launches in the invoking checkout, an empty explicit port is rejected, server MCP clients don't see unavailable local operations, and setup prints the server MCP endpoint (#5553, #5571, #5551, #5563).
+- SQLite handles are closed when initialization fails; rejected worker run promises are observed; transient media cloud reads stay retryable (#5635, #5616, #5614).
+- Smaller fixes: legacy SQLite timestamps show the right year, Unicode survives prompt-history shortening, single-quoted skip reasons are accepted, the Pro trial pitch is skipped for accounts already on trial or Pro, log tails stream correctly, and folder context generation reports incomplete work (#5557, #5550, #5558, #5545, #5526, #5565, #5572).
+
+## Docs
+
+- Translated READMEs have fixed links and headings (#5527, thanks @vietmy1711), and two old release notes now describe cloud sync and telemetry correctly (#5577, thanks @Kirat0201).
+
+Thanks to @Afloat16 for the large majority of the fixes in this release.
+
+**Full changelog:** https://github.com/thedotmack/claude-mem/compare/v15.13.0...v15.14.0
+
 ## [15.13.0] - 2026-11-09
 
 ## Critical fix

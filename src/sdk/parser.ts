@@ -1,13 +1,15 @@
 
 import { logger } from '../utils/logger.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
+import type { ModeConfig } from '../services/domain/types.js';
+import { unwrapLeadingFieldLabel } from '../shared/semantic-context.js';
 
 // TODO(#2233): migrate to Anthropic tool-use API for deterministic JSON output. This text-XML path is the bridge.
 // Only strip fences when the entire payload is a single fenced block. Stripping
 // the first opening + last closing fence anywhere in the string can corrupt
 // content that contains internal fenced examples or surrounding prose
 // (CodeRabbit review on PR #2282).
-function stripCodeFences(text: string): string {
+export function stripCodeFences(text: string): string {
   const match = text.match(/^\s*```(?:xml)?\s*\n([\s\S]*?)\n```\s*$/i);
   return match ? match[1] : text;
 }
@@ -68,6 +70,17 @@ const OBSERVATION_SCHEMA_TAGS = new Set([
   'files_read', 'files_modified', 'file', 'attachments', 'attachment',
 ]);
 
+// XML 1.0 S allows only space, tab, CR and LF before a tag's closing `>`.
+// Share root patterns with the cut-off detector so a complete accepted reply
+// is not reported as unfinished. Attributes remain outside this text schema.
+const XML_TAG_SPACE = '[ \\t\\r\\n]*';
+function elementPattern(name: string): string {
+  return `<${name}${XML_TAG_SPACE}>([\\s\\S]*?)</${name}${XML_TAG_SPACE}>`;
+}
+export const OBSERVATION_OPEN_TAG = new RegExp(`<observation${XML_TAG_SPACE}>`, 'i');
+export const OBSERVATION_BLOCK = new RegExp(elementPattern('observation'), 'i');
+export const SUMMARY_BLOCK = new RegExp(elementPattern('summary'), 'i');
+
 /**
  * docs/media-contract-v1.md "Observation XML attachment refs": lowercase tags,
  * matched case-sensitively (unlike every other field here), first block only.
@@ -81,25 +94,131 @@ const MAX_PARSED_ATTACHMENTS = 16;
 const MAX_PARSED_ATTACHMENT_CHARS = 128;
 
 function extractAttachmentLabels(content: string): string[] | undefined {
-  const block = ATTACHMENTS_BLOCK.exec(content);
+  const block = ATTACHMENTS_BLOCK.exec(maskXmlLiteralMarkup(content));
   if (!block) return undefined;
+  const body = originalElementBody(content, block);
   const labels: string[] = [];
-  for (const element of block[1].matchAll(ATTACHMENT_ELEMENT)) {
+  for (const element of maskXmlLiteralMarkup(body).matchAll(ATTACHMENT_ELEMENT)) {
     if (labels.length >= MAX_PARSED_ATTACHMENTS) break;
-    labels.push(element[1].trim().slice(0, MAX_PARSED_ATTACHMENT_CHARS));
+    labels.push(originalElementBody(body, element).trim().slice(0, MAX_PARSED_ATTACHMENT_CHARS));
   }
   return labels.length > 0 ? labels : undefined;
 }
 
-export function parseAgentXml(raw: string, correlationId?: string | number): ParseResult {
+export const SKIP_SUMMARY_TAG = /<skip_summary(?:\s+reason\s*=\s*(?:"([^"]*)"|'([^']*)'))?\s*\/>/i;
+
+/**
+ * Hide markup inside CDATA sections and comments without changing offsets into
+ * the original text. An observer reply can quote XML examples in those regions;
+ * the tags they contain must not end a record or select its fields. Callers
+ * match structure on the masked view, then read field values from the original
+ * reply by offset, so each masked character is replaced one for one.
+ *
+ * Only terminated literals are masked. A bare `<!--` or `<![CDATA[` in prose
+ * (an observation about HTML, say) stays visible text, so it cannot hide every
+ * later closing tag and turn a valid reply into a parse failure that is resent.
+ * Comments cannot nest: a later opener starts a new candidate instead of
+ * pairing its terminator with a bare opener in an earlier observation.
+ */
+const XML_LITERAL_PATTERN = /<!\[CDATA\[[\s\S]*?\]\]>|<!--(?:(?!<!--)[\s\S])*?-->/g;
+/** Element start, end and self-closing tags; escaped `&lt;br/&gt;` is not a tag. */
+const XML_ELEMENT_TAG_PATTERN = /<\/?[A-Za-z_][\w-]*\b[^>]*>/g;
+
+export function maskXmlLiteralMarkup(text: string): string {
+  return text.replace(XML_LITERAL_PATTERN,
+    literal => literal.replace(/[<>]/g, ' '));
+}
+
+/**
+ * Whether the reply ends in an `<observation>` the parser cannot store. Every
+ * whole block the parser reads is removed first, using its own matches
+ * (parseAgentXml: observations, the summary, a skip_summary), so an
+ * `<observation>` written inside a block's content (CDATA, prose about the
+ * format) is not mistaken for an unfinished block. Any opening left has no
+ * close after it, so it begins the cut-off tail.
+ */
+export function hasUnfinishedObservationBlock(text: string): boolean {
+  const outsideWholeBlocks = maskXmlLiteralMarkup(text)
+    .replace(new RegExp(OBSERVATION_BLOCK.source, 'gi'), '')
+    .replace(new RegExp(SUMMARY_BLOCK.source, 'gi'), '')
+    .replace(new RegExp(SKIP_SUMMARY_TAG.source, 'gi'), '');
+  return OBSERVATION_OPEN_TAG.test(outsideWholeBlocks);
+}
+
+/** Recover an element's original body after matching its structure on masked text. */
+function originalElementBody(text: string, match: RegExpExecArray): string {
+  const start = match.index + match[0].indexOf('>') + 1;
+  return text.slice(start, start + match[1].length);
+}
+
+/**
+ * Read character data for storage eligibility without changing parsed values.
+ * Work on the original XML: after entity decoding, an escaped comment example
+ * is indistinguishable from an actual comment. CDATA is literal text (including
+ * any comment/entity examples inside it); only real comments are ignored.
+ * Match fields with the same literal masking and first-block rules as parsing.
+ */
+export function summaryFieldsHaveText(
+  raw: string,
+  fields: readonly (keyof Omit<ParsedSummary, 'skipped' | 'skip_reason'>)[],
+): boolean {
+  raw = stripCodeFences(raw);
+  const block = SUMMARY_BLOCK.exec(maskXmlLiteralMarkup(raw));
+  if (!block) return false;
+  const body = originalElementBody(raw, block);
+  const markup = maskXmlLiteralMarkup(body);
+  return fields.some(field => {
+    const match = new RegExp(elementPattern(field), 'i').exec(markup);
+    if (!match) return false;
+    const value = originalElementBody(body, match);
+    // Markup alone (`<br/>`, `<p></p>`) is not character data. Tags are removed
+    // only outside CDATA, so a literal `<![CDATA[<br/>]]>` example still counts.
+    const segmentHasText = (segment: string) =>
+      decodeXmlReferences(segment.replace(XML_ELEMENT_TAG_PATTERN, '')).trim().length > 0;
+    let cursor = 0;
+    for (const literal of value.matchAll(XML_LITERAL_PATTERN)) {
+      if (segmentHasText(value.slice(cursor, literal.index))) return true;
+      if (literal[0].startsWith('<![CDATA[') && literal[0].slice(9, -3).trim()) return true;
+      cursor = literal.index + literal[0].length;
+    }
+    return segmentHasText(value.slice(cursor));
+  });
+}
+
+export interface ParseAgentXmlOptions {
+  /**
+   * The observation types this reply may use, in place of the mode's.
+   * The conversation observer answers with its own types (conversation-observer.ts).
+   */
+  observationTypes?: readonly string[];
+  /**
+   * The session's mode (per-project or GStack); without it the worker's
+   * global mode decides which observation types are known.
+   */
+  mode?: ModeConfig;
+}
+
+export function parseAgentXml(
+  raw: string,
+  correlationId?: string | number,
+  optionsOrMode: ParseAgentXmlOptions | ModeConfig = {},
+): ParseResult {
+  // A ModeConfig alone is the session's mode (the earlier argument form).
+  const options: ParseAgentXmlOptions = 'observation_types' in optionsOrMode
+    ? { mode: optionsOrMode }
+    : optionsOrMode;
   if (typeof raw !== 'string' || !raw.trim()) {
     return { valid: false };
   }
 
   raw = stripCodeFences(raw);
 
-  const skipMatch = /<skip_summary(?:\s+reason="([^"]*)")?\s*\/>/i.exec(raw);
-  if (skipMatch) {
+  const markup = maskXmlLiteralMarkup(raw);
+  const firstRoot = /<(observation|summary)\b/i.exec(markup);
+  const skipMatch = SKIP_SUMMARY_TAG.exec(markup);
+  if (skipMatch && (!firstRoot || skipMatch.index < firstRoot.index)) {
+    const originalSkip = SKIP_SUMMARY_TAG.exec(raw.slice(skipMatch.index, skipMatch.index + skipMatch[0].length))!;
+    const reason = originalSkip[1] ?? originalSkip[2];
     return {
       valid: true,
       observations: [],
@@ -111,12 +230,11 @@ export function parseAgentXml(raw: string, correlationId?: string | number): Par
         next_steps: null,
         notes: null,
         skipped: true,
-        skip_reason: skipMatch[1] === undefined ? null : decodeXmlReferences(skipMatch[1]),
+        skip_reason: reason === undefined ? null : decodeXmlReferences(reason),
       },
     };
   }
 
-  const firstRoot = /<(observation|summary)\b/i.exec(raw);
   if (!firstRoot) {
     return { valid: false };
   }
@@ -124,7 +242,7 @@ export function parseAgentXml(raw: string, correlationId?: string | number): Par
   const rootName = firstRoot[1].toLowerCase();
   if (rootName === 'observation') {
     const schemaDrift = new Set<string>();
-    const observations = parseObservationBlocks(raw, correlationId, schemaDrift);
+    const observations = parseObservationBlocks(raw, correlationId, schemaDrift, options);
     if (observations.length === 0) {
       return { valid: false };
     }
@@ -147,33 +265,49 @@ function parseObservationBlocks(
   text: string,
   correlationId?: string | number,
   schemaDrift?: Set<string>,
+  options: ParseAgentXmlOptions = {},
 ): ParsedObservation[] {
   const observations: ParsedObservation[] = [];
 
-  const observationRegex = /<observation>([\s\S]*?)<\/observation>/gi;
+  const observationRegex = new RegExp(OBSERVATION_BLOCK.source, 'gi');
+  const markup = maskXmlLiteralMarkup(text);
 
   let match;
-  while ((match = observationRegex.exec(text)) !== null) {
-    const obsContent = match[1];
+  while ((match = observationRegex.exec(markup)) !== null) {
+    const obsContent = originalElementBody(text, match);
 
     const type = extractTypeField(obsContent);
-    const title = unwrapLabelWrappedTitle(extractField(obsContent, 'title'));
-    const subtitle = extractField(obsContent, 'subtitle');
-    const narrative = extractField(obsContent, 'narrative');
+    const title = unwrapEchoedFieldLabel(extractField(obsContent, 'title'), 'title', true);
+    const subtitle = unwrapEchoedFieldLabel(extractField(obsContent, 'subtitle'), 'subtitle', false);
+    const narrative = unwrapEchoedFieldLabel(extractField(obsContent, 'narrative'), 'narrative', false);
     const facts = extractArrayElements(obsContent, 'facts', 'fact');
     const concepts = extractArrayElements(obsContent, 'concepts', 'concept');
     const files_read = extractArrayElements(obsContent, 'files_read', 'file');
     const files_modified = extractArrayElements(obsContent, 'files_modified', 'file');
     const attachments = extractAttachmentLabels(obsContent);
 
-    const mode = ModeManager.getInstance().getActiveMode();
-    const validTypes = mode.observation_types.map(t => t.id);
+    const activeMode = options.observationTypes ? null : (options.mode ?? ModeManager.getInstance().getActiveMode());
+    const validTypes = options.observationTypes
+      ? [...options.observationTypes]
+      : activeMode!.observation_types.map(t => t.id);
     const fallbackType = validTypes[0];
     let finalType = fallbackType;
+    // #3606: a type that is one of the mode's concept keywords (`gotcha`,
+    // `pattern`) is a concept in the wrong field. Context injection only loads
+    // declared types, so file it as `discovery` and keep the keyword as a
+    // concept. Modes without a `discovery` type keep the emitted type as before.
+    let conceptFromType: string | null = null;
     if (type) {
       finalType = type;
       if (!validTypes.includes(type)) {
-        logger.error('PARSER', `Invalid observation type: ${type}, preserving emitted type`, { correlationId });
+        const conceptIds = activeMode?.observation_concepts?.map(c => c.id) ?? [];
+        if (conceptIds.includes(type) && validTypes.includes('discovery')) {
+          finalType = 'discovery';
+          conceptFromType = type;
+          logger.warn('PARSER', `Observation type "${type}" is a concept keyword; filed as "discovery" with concept "${type}"`, { correlationId });
+        } else {
+          logger.error('PARSER', `Invalid observation type: ${type}, preserving emitted type`, { correlationId });
+        }
       }
     } else {
       logger.error('PARSER', `Observation missing type field, defaulting to the first declared type: "${fallbackType}"`, { correlationId });
@@ -213,7 +347,7 @@ function parseObservationBlocks(
       const salvage = extractObservationFallback(salvageNarrative);
       finalTitle = salvage.title;
       finalNarrative = salvage.narrative;
-      for (const tag of obsContent.matchAll(/<\/?([A-Za-z_][\w-]*)\b[^>]*>/g)) {
+      for (const tag of maskXmlLiteralMarkup(obsContent).matchAll(/<\/?([A-Za-z_][\w-]*)\b[^>]*>/g)) {
         const name = tag[1].toLowerCase();
         if (!OBSERVATION_SCHEMA_TAGS.has(name)) schemaDrift?.add(name);
       }
@@ -223,6 +357,10 @@ function parseObservationBlocks(
         chars: salvageNarrative.length
       });
     }
+
+    // Added after the empty-observation check, so a type alone never makes an
+    // otherwise empty block look like it has content.
+    if (conceptFromType && !cleanedConcepts.includes(conceptFromType)) cleanedConcepts.push(conceptFromType);
 
     observations.push({
       type: finalType,
@@ -241,18 +379,17 @@ function parseObservationBlocks(
 }
 
 function parseSummaryBlock(text: string, correlationId?: string | number): ParsedSummary | null {
-  const summaryRegex = /<summary>([\s\S]*?)<\/summary>/i;
-  const summaryMatch = summaryRegex.exec(text);
+  const summaryMatch = SUMMARY_BLOCK.exec(maskXmlLiteralMarkup(text));
   if (!summaryMatch) return null;
 
-  const summaryContent = summaryMatch[1];
+  const summaryContent = originalElementBody(text, summaryMatch);
 
-  const request = extractField(summaryContent, 'request');
-  const investigated = extractField(summaryContent, 'investigated');
-  const learned = extractField(summaryContent, 'learned');
-  const completed = extractField(summaryContent, 'completed');
-  const next_steps = extractField(summaryContent, 'next_steps');
-  const notes = extractField(summaryContent, 'notes'); 
+  const request = unwrapEchoedFieldLabel(extractField(summaryContent, 'request'), 'request', false);
+  const investigated = unwrapEchoedFieldLabel(extractField(summaryContent, 'investigated'), 'investigated', false);
+  const learned = unwrapEchoedFieldLabel(extractField(summaryContent, 'learned'), 'learned', false);
+  const completed = unwrapEchoedFieldLabel(extractField(summaryContent, 'completed'), 'completed', false);
+  const next_steps = unwrapEchoedFieldLabel(extractField(summaryContent, 'next_steps'), 'next_steps', false);
+  const notes = unwrapEchoedFieldLabel(extractField(summaryContent, 'notes'), 'notes', false); 
 
   if (!request && !investigated && !learned && !completed && !next_steps && !notes) {
     logger.warn('PARSER', 'Summary block has no sub-tags — rejecting false positive', { correlationId });
@@ -269,24 +406,28 @@ function parseSummaryBlock(text: string, correlationId?: string | number): Parse
   };
 }
 
-// Some local observers echo the field label into the value, producing
-// `<title>[**title**: Example observation]</title>`. Only this complete,
-// unambiguous wrapper is unwrapped; partial forms and legitimately bracketed
-// titles are stored as-is (#3907).
-const LABEL_WRAPPED_TITLE = /^\[\*\*title\*\*:\s*([\s\S]+?)\s*\]$/;
-
-function unwrapLabelWrappedTitle(title: string | null): string | null {
-  if (title === null) return null;
-  const match = LABEL_WRAPPED_TITLE.exec(title);
-  if (!match) return title;
-  const inner = match[1].trim();
-  return inner === '' ? title : inner;
+// Some local observers echo the emitting field's label into the value:
+// `<title>[**title**: Example observation]</title>` (complete wrapper,
+// unwrapped since #3907, generalized from title to every scalar field and
+// array element following the #3947 precedent) or the partial form
+// `<title>**title**: Example observation</title>`. The partial form is
+// unwrapped only for `title`, whose own label at the head of its value is
+// the documented echo signature; partial echoes on other fields are stored
+// as-is and healed at render time. Legitimately bracketed titles and
+// wrappers naming another field are stored as-is. Known limitation: a
+// legitimate title that itself starts with its own field label is rewritten
+// by the unwrap. The recurring producer in the observer output path remains
+// the deferred root-cause item noted when #3907 closed. `type` is excluded:
+// extractTypeField already settles it by last-closed-tag + mode validation.
+// The shared helper returns '' for nullish input; parsed fields keep null.
+function unwrapEchoedFieldLabel(value: string | null, field: string, allowPartial: boolean): string | null {
+  return value === null ? null : unwrapLeadingFieldLabel(value, field, allowPartial);
 }
 
 // Decode only after extracting markup: an escaped tag is character data, not
 // another element. A single replacement pass keeps &amp;lt; as literal &lt;.
 const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-function decodeXmlReferences(value: string): string {
+export function decodeXmlReferences(value: string): string {
   return value.replace(/<!\[CDATA\[[\s\S]*?\]\]>|&(?:amp|lt|gt|quot|apos|#(?:x[0-9a-fA-F]+|[0-9]+));/g, reference => {
     if (reference.startsWith('<![CDATA[')) return reference;
     const name = reference.slice(1, -1);
@@ -305,11 +446,11 @@ function decodeXmlReferences(value: string): string {
 }
 
 function extractField(content: string, fieldName: string): string | null {
-  const regex = new RegExp(`<${fieldName}>([\\s\\S]*?)</${fieldName}>`, 'i');
-  const match = regex.exec(content);
+  const regex = new RegExp(elementPattern(fieldName), 'i');
+  const match = regex.exec(maskXmlLiteralMarkup(content));
   if (!match) return null;
 
-  const trimmed = decodeXmlReferences(match[1].trim());
+  const trimmed = decodeXmlReferences(originalElementBody(content, match).trim());
   return trimmed.trim() === '' ? null : trimmed;
 }
 
@@ -321,36 +462,38 @@ function extractField(content: string, fieldName: string): string | null {
  * it is dropped.
  */
 function extractTypeField(content: string): string | null {
-  const match = /<type>((?:(?!<type>)[\s\S])*?)<\/type>/i.exec(content);
+  const markup = maskXmlLiteralMarkup(content);
+  const match = /<type[ \t\r\n]*>((?:(?!<type[ \t\r\n]*>)[\s\S])*?)<\/type[ \t\r\n]*>/i.exec(markup);
   if (!match) {
     // No </type> at all: the model closed it with a stray tag
     // (`<type>gotcha</reasoning_effort>`). Accept one bare id, never prose.
-    const stray = /<type>\s*([A-Za-z][\w-]*)\s*<\/[A-Za-z_][\w-]*\s*>/i.exec(content);
+    const stray = /<type[ \t\r\n]*>\s*([A-Za-z][\w-]*)\s*<\/[A-Za-z_][\w-]*[ \t\r\n]*>/i.exec(markup);
     return stray ? stray[1] : null;
   }
 
-  const value = decodeXmlReferences(match[1].replace(/<\/?[A-Za-z_][\w-]*\b[^>]*>/g, '')).trim();
+  const value = decodeXmlReferences(originalElementBody(content, match).replace(XML_ELEMENT_TAG_PATTERN, '')).trim();
   return value === '' ? null : value;
 }
 
 function extractArrayElements(content: string, arrayName: string, elementName: string): string[] {
   const elements: string[] = [];
 
-  const arrayRegex = new RegExp(`<${arrayName}>([\\s\\S]*?)</${arrayName}>`, 'i');
-  const arrayMatch = arrayRegex.exec(content);
+  const arrayRegex = new RegExp(elementPattern(arrayName), 'i');
+  const arrayMatch = arrayRegex.exec(maskXmlLiteralMarkup(content));
 
   if (!arrayMatch) {
     return elements;
   }
 
-  const arrayContent = arrayMatch[1];
+  const arrayContent = originalElementBody(content, arrayMatch);
+  const arrayMarkup = maskXmlLiteralMarkup(arrayContent);
 
-  const elementRegex = new RegExp(`<${elementName}>([\\s\\S]*?)</${elementName}>`, 'gi');
+  const elementRegex = new RegExp(elementPattern(elementName), 'gi');
   let elementMatch;
-  while ((elementMatch = elementRegex.exec(arrayContent)) !== null) {
-    const trimmed = decodeXmlReferences(elementMatch[1].trim());
+  while ((elementMatch = elementRegex.exec(arrayMarkup)) !== null) {
+    const trimmed = decodeXmlReferences(originalElementBody(arrayContent, elementMatch).trim());
     if (trimmed.trim()) {
-      elements.push(trimmed);
+      elements.push(unwrapLeadingFieldLabel(trimmed, elementName, false));
     }
   }
 
@@ -364,7 +507,7 @@ function extractUnstructuredObservationText(content: string): string | null {
 
   const stripped = content
     .replace(
-      /<(type|title|subtitle|narrative|facts|concepts|files_read|files_modified|attachments)(?:\s*\/>|>[\s\S]*?<\/\1>)/gi,
+      /<(type|title|subtitle|narrative|facts|concepts|files_read|files_modified|attachments)(?:[ \t\r\n]*\/>|[ \t\r\n]*>[\s\S]*?<\/\1[ \t\r\n]*>)/gi,
       ' '
     )
     .replace(/<[^>]+>/g, ' ')

@@ -2,29 +2,17 @@ import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:te
 import type { Request, Response } from 'express';
 import { logger } from '../../../../src/utils/logger.js';
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
-import { getProcessRegistry, waitForSlot } from '../../../../src/supervisor/process-registry.js';
+import * as processRegistry from '../../../../src/supervisor/process-registry.js';
 import * as observerHealth from '../../../../src/shared/observer-health.js';
-import { guardSharedProcessRegistrySingleton } from '../../../supervisor/process-registry-singleton-guard.js';
-
-/**
- * #2756/(c) — GET /api/processing-status must additively expose
- * `parkedSessions` (sessions currently parked in waitForSlot) without
- * breaking the existing isProcessing/queueDepth shape. Drives the real
- * process-registry singleton (see the twin comment in
- * tests/supervisor/process-registry.test.ts for why mock.module is avoided
- * here) with a fake 'sdk' occupant + a real parked waiter, cleaned up in a
- * `finally`, plus the guard below for cross-file isolation against
- * tests/supervisor/process-registry.test.ts,
- * tests/worker/http/routes/session-routes-provider-switch.test.ts, and
- * tests/supervisor/wait-for-slot.test.ts, which all share this same
- * singleton in the same `bun test` process.
- */
+import * as observerLoss from '../../../../src/shared/observer-loss.js';
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
 // The observer health ledger lives under DATA_DIR, which is fixed when
 // src/shared/paths.ts loads, so an env redirect can't isolate it and other
 // test files leave a lastSuccessAt behind. Stub the read instead (#5374).
 let readHealthSpy: ReturnType<typeof spyOn>;
+let readLossSpy: ReturnType<typeof spyOn>;
+let parkedCountSpy: ReturnType<typeof spyOn>;
 
 /**
  * BaseRouteHandler.wrapHandler returns a fire-and-forget `(req, res): void`
@@ -51,17 +39,6 @@ function createMockReqRes(): {
   };
 }
 
-// Registered at true file top level, OUTSIDE the describe below (and
-// outside its own beforeEach/afterEach nested just inside it): bun runs
-// afterEach hooks inner-scope-first, outer-scope-last (LIFO) regardless of
-// source order, so this outer-scope guard is guaranteed to run its "after"
-// check only once anything nested one level in has already finished. (This
-// file's own sdk-registry cleanup is actually inline in a try/finally
-// inside the second test itself, not a hook, so it already completes before
-// any afterEach runs at all — the nesting below is defense-in-depth should
-// a future test here add registry cleanup via afterEach instead.)
-guardSharedProcessRegistrySingleton('data-routes-processing-status.test.ts');
-
 describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () => {
   beforeEach(() => {
     loggerSpies = [
@@ -72,20 +49,50 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       spyOn(logger, 'failure').mockImplementation(() => {}),
     ];
     readHealthSpy = spyOn(observerHealth, 'readObserverHealth').mockReturnValue(null);
+    readLossSpy = spyOn(observerLoss, 'readObserverLoss').mockReturnValue(null);
+    parkedCountSpy = spyOn(processRegistry, 'getParkedSlotWaiterCount').mockReturnValue(0);
   });
 
   afterEach(() => {
     loggerSpies.forEach(spy => spy.mockRestore());
     readHealthSpy.mockRestore();
+    readLossSpy.mockRestore();
+    parkedCountSpy.mockRestore();
   });
 
-  it('reports parkedSessions: 0 alongside the existing fields when nothing is parked', async () => {
+  it.each([
+    { label: 'idle', lastSuccessAt: null, isProcessing: false, queueDepth: 0, abandoned: [], parked: 0, expired: 0, evicted: 0 },
+    { label: 'successful store', lastSuccessAt: 1_793_895_791_087, isProcessing: false, queueDepth: 0, abandoned: [], parked: 0, expired: 0, evicted: 0 },
+    { label: 'abandoned sessions', lastSuccessAt: null, isProcessing: true, queueDepth: 666, abandoned: [{ sessionDbId: 7, pendingCount: 666 }], parked: 0, expired: 0, evicted: 0 },
+    { label: 'parked session', lastSuccessAt: null, isProcessing: true, queueDepth: 5, abandoned: [], parked: 1, expired: 0, evicted: 0 },
+    // Expired live inputs get no replay, so the running total is the only
+    // signal that a parallel-session burst outran the observer (#6391).
+    { label: 'expired live inputs', lastSuccessAt: null, isProcessing: true, queueDepth: 3, abandoned: [], parked: 0, expired: 12, evicted: 0 },
+    // Parked inputs are never resent; evicting them to keep the hard caps is
+    // counted so it stays visible.
+    { label: 'evicted parked inputs', lastSuccessAt: null, isProcessing: true, queueDepth: 3, abandoned: [], parked: 1, expired: 0, evicted: 4 },
+  ])('reports $label alongside the processing fields', async ({ lastSuccessAt, isProcessing, queueDepth, abandoned, parked, expired, evicted }) => {
+    if (lastSuccessAt !== null) {
+      readHealthSpy.mockReturnValue({
+        consecutiveFailures: 0,
+        failingSinceAt: null,
+        lastErrorAt: null,
+        lastErrorMessage: null,
+        lastErrorProvider: null,
+        lastSuccessAt,
+        quotaCooldown: null,
+      });
+    }
+    parkedCountSpy.mockReturnValue(parked);
     const mockSessionManager = {
-      isAnySessionProcessing: mock(() => Promise.resolve(false)),
-      getTotalActiveWork: mock(() => Promise.resolve(0)),
-      getAbandonedStallSessions: mock(() => []),
+      isAnySessionProcessing: mock(() => Promise.resolve(isProcessing)),
+      getTotalActiveWork: mock(() => Promise.resolve(queueDepth)),
+      getAbandonedStallSessions: mock(() => abandoned),
+      getExpiredObserverInputCount: mock(() => expired),
+      getEvictedParkedObserverInputCount: mock(() => evicted),
+      getSkippedFullBufferObserverInputCount: mock(() => 0),
+      getDiscardedObserverInputCount: mock(() => 0),
     };
-
     const routes = new DataRoutes(
       {} as any,
       {} as any,
@@ -94,119 +101,73 @@ describe('DataRoutes GET /api/processing-status — parkedSessions (#2756)', () 
       {} as any,
       Date.now(),
     );
-
     const { req, res, waitForJson } = createMockReqRes();
     (routes as any).handleGetProcessingStatus(req as Request, res as Response);
 
     expect(await waitForJson()).toEqual({
-      isProcessing: false, queueDepth: 0, parkedSessions: 0, lastSuccessfulStoreAt: null, abandonedStallSessions: [],
+      isProcessing,
+      queueDepth,
+      parkedSessions: parked,
+      lastSuccessfulStoreAt: lastSuccessAt,
+      abandonedStallSessions: abandoned,
+      expiredObserverInputs: expired,
+      evictedParkedObserverInputs: evicted,
+      skippedFullBufferObserverInputs: 0,
+      discardedObserverInputs: 0,
+      expiredObserverInputsTotal: 0,
+      evictedParkedObserverInputsTotal: 0,
+      skippedFullBufferObserverInputsTotal: 0,
+      discardedObserverInputsTotal: 0,
+      skippedHandoffObserverInputsTotal: 0,
+      lastInputLossAt: null,
+      lastInputLossKind: null,
     });
   });
 
-  it("exposes the observer's last successful store time from the health ledger (#5374)", async () => {
+  it('reports cumulative loss totals and per-worker counters', async () => {
     readHealthSpy.mockReturnValue({
       consecutiveFailures: 0,
       failingSinceAt: null,
       lastErrorAt: null,
       lastErrorMessage: null,
       lastErrorProvider: null,
-      lastSuccessAt: 1_793_895_791_087,
+      lastSuccessAt: null,
       quotaCooldown: null,
+    });
+    readLossSpy.mockReturnValue({
+      expiredObserverInputsTotal: 12,
+      evictedParkedObserverInputsTotal: 3,
+      skippedFullBufferObserverInputsTotal: 7,
+      discardedObserverInputsTotal: 4,
+      skippedHandoffObserverInputsTotal: 23,
+      lastInputLossAt: 1_793_895_791_087,
+      lastInputLossKind: 'discarded',
     });
     const mockSessionManager = {
       isAnySessionProcessing: mock(() => Promise.resolve(false)),
       getTotalActiveWork: mock(() => Promise.resolve(0)),
       getAbandonedStallSessions: mock(() => []),
+      getExpiredObserverInputCount: mock(() => 1),
+      getEvictedParkedObserverInputCount: mock(() => 2),
+      getSkippedFullBufferObserverInputCount: mock(() => 3),
+      getDiscardedObserverInputCount: mock(() => 4),
     };
-
-    const routes = new DataRoutes(
-      {} as any,
-      {} as any,
-      mockSessionManager as any,
-      {} as any,
-      {} as any,
-      Date.now(),
-    );
-
+    const routes = new DataRoutes({} as any, {} as any, mockSessionManager as any, {} as any, {} as any, Date.now());
     const { req, res, waitForJson } = createMockReqRes();
     (routes as any).handleGetProcessingStatus(req as Request, res as Response);
 
-    expect(await waitForJson()).toEqual({
-      isProcessing: false, queueDepth: 0, parkedSessions: 0, lastSuccessfulStoreAt: 1_793_895_791_087, abandonedStallSessions: [],
+    expect(await waitForJson()).toMatchObject({
+      expiredObserverInputs: 1,
+      evictedParkedObserverInputs: 2,
+      skippedFullBufferObserverInputs: 3,
+      discardedObserverInputs: 4,
+      expiredObserverInputsTotal: 12,
+      evictedParkedObserverInputsTotal: 3,
+      skippedFullBufferObserverInputsTotal: 7,
+      discardedObserverInputsTotal: 4,
+      skippedHandoffObserverInputsTotal: 23,
+      lastInputLossAt: 1_793_895_791_087,
+      lastInputLossKind: 'discarded',
     });
-  });
-
-  it('lists the sessions the stall pacer abandoned, with the messages they hold (#5405)', async () => {
-    const mockSessionManager = {
-      isAnySessionProcessing: mock(() => Promise.resolve(true)),
-      getTotalActiveWork: mock(() => Promise.resolve(666)),
-      getAbandonedStallSessions: mock(() => [{ sessionDbId: 7, pendingCount: 666 }]),
-    };
-
-    const routes = new DataRoutes(
-      {} as any,
-      {} as any,
-      mockSessionManager as any,
-      {} as any,
-      {} as any,
-      Date.now(),
-    );
-
-    const { req, res, waitForJson } = createMockReqRes();
-    (routes as any).handleGetProcessingStatus(req as Request, res as Response);
-
-    expect(await waitForJson()).toEqual({
-      isProcessing: true, queueDepth: 666, parkedSessions: 0, lastSuccessfulStoreAt: null,
-      abandonedStallSessions: [{ sessionDbId: 7, pendingCount: 666 }],
-    });
-  });
-
-  it('reports a positive parkedSessions count while a session is parked in waitForSlot, without touching isProcessing/queueDepth', async () => {
-    const registry = getProcessRegistry();
-    const occupantId = `sdk:processing-status-test:${Math.random().toString(36).slice(2)}`;
-    registry.register(occupantId, {
-      pid: process.pid,
-      type: 'sdk',
-      sessionId: 'processing-status-occupant',
-      startedAt: new Date().toISOString(),
-    });
-
-    const parkedPromise = waitForSlot(1, undefined, 'processing-status-parked-session');
-
-    try {
-      const mockSessionManager = {
-        isAnySessionProcessing: mock(() => Promise.resolve(true)),
-        getTotalActiveWork: mock(() => Promise.resolve(5)),
-        getAbandonedStallSessions: mock(() => []),
-      };
-
-      const routes = new DataRoutes(
-        {} as any,
-        {} as any,
-        mockSessionManager as any,
-        {} as any,
-        {} as any,
-        Date.now(),
-      );
-
-      const { req, res, waitForJson } = createMockReqRes();
-      (routes as any).handleGetProcessingStatus(req as Request, res as Response);
-
-      expect(await waitForJson()).toEqual({ isProcessing: true, queueDepth: 5, parkedSessions: 1, lastSuccessfulStoreAt: null, abandonedStallSessions: [] });
-    } finally {
-      // Free the slot so parkedPromise settles, then clean up the occupant —
-      // never leak a parked waiter or a fake 'sdk' entry into later test files.
-      registry.unregister(occupantId);
-      // waitForSlot now returns a SlotReservation (#3287, upstream since this
-      // fork's base) rather than resolving void — release it explicitly and
-      // promptly rather than relying solely on the guard below to catch a
-      // leak after the fact: the guard now also asserts reservedSlots back
-      // to zero (getReservedSlotCount()), so a forgotten release here would
-      // fail loudly in THIS file's own afterEach, but an unreleased
-      // reservation would still wrongly count toward getActiveSdkCount()
-      // for any test that ran in between.
-      const reservation = await parkedPromise;
-      reservation.release();
-    }
   });
 });

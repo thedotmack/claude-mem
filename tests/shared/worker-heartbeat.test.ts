@@ -6,7 +6,7 @@
 // while the loop turns between slow calls, and goes stale while it is held).
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -124,17 +124,17 @@ describe('worker heartbeat file', () => {
       const hold = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
       const sleep = ms => new Promise(r => setTimeout(r, ms));
       const ageMs = () => Date.now() - readWorkerHeartbeat(${JSON.stringify(path)}).beatAtMs;
-      startWorkerHeartbeat({ heartbeatPath: ${JSON.stringify(path)}, intervalMs: 100, readLastResponseAtMs: () => null });
-      await sleep(150);
-      // Slow but progressing: 300 ms sync holds with the loop turning between them.
+      startWorkerHeartbeat({ heartbeatPath: ${JSON.stringify(path)}, intervalMs: 35, readLastResponseAtMs: () => null });
+      await sleep(50);
+      // Slow but progressing: 100 ms sync holds with the loop turning between them.
       let slowMaxAge = 0;
       for (let i = 0; i < 8; i++) {
-        hold(300);
-        await sleep(120);
+        hold(100);
+        await sleep(40);
         slowMaxAge = Math.max(slowMaxAge, ageMs());
       }
-      // Dead: one 2 s hold; the timer cannot fire, so the beat ages.
-      hold(2000);
+      // Dead: one 700 ms hold; the timer cannot fire, so the beat ages.
+      hold(700);
       const heldAge = ageMs();
       console.log('AGES:' + JSON.stringify({ slowMaxAge, heldAge }));
       process.exit(0);
@@ -144,7 +144,42 @@ describe('worker heartbeat file', () => {
     const line = child.stdout.split('\n').find(l => l.startsWith('AGES:'));
     expect(line).toBeDefined();
     const { slowMaxAge, heldAge } = JSON.parse(line!.slice('AGES:'.length));
-    expect(slowMaxAge).toBeLessThan(1_000);
-    expect(heldAge).toBeGreaterThanOrEqual(1_900);
+    expect(slowMaxAge).toBeLessThan(350);
+    expect(heldAge).toBeGreaterThanOrEqual(650);
   }, 20_000);
+});
+
+it('round trips the worker identity but never publishes unrelated fields', async () => {
+  const path = join(dir, 'worker-heartbeat.json');
+  const owner = { pid: 123, port: 1234, startedAt: new Date().toISOString(), startToken: 'test', extra: 'ignore' };
+  const stop = startWorkerHeartbeat({ heartbeatPath: path, pid: owner.pid, owner, readLastResponseAtMs: () => null });
+  stop();
+  await waitFor(() => readWorkerHeartbeat(path) !== null);
+  const saved = readWorkerHeartbeat(path);
+  expect(saved).toMatchObject({ port: owner.port, startedAt: owner.startedAt, startToken: owner.startToken });
+  expect(saved).not.toHaveProperty('extra');
+});
+
+it('restores a missing owner file without replacing a successor or writing after shutdown', async () => {
+  const heartbeatPath = join(dir, 'worker-heartbeat.json');
+  const pidFilePath = join(dir, 'worker.pid');
+  const owner = { pid: process.pid, port: 4567, startedAt: new Date().toISOString(), startToken: 'test' };
+  let shuttingDown = false;
+  const stop = startWorkerHeartbeat({
+    heartbeatPath, owner, intervalMs: 20, readLastResponseAtMs: () => null,
+    pidFilePath, isShuttingDown: () => shuttingDown,
+  });
+  try {
+    await waitFor(() => existsSync(pidFilePath));
+    expect(JSON.parse(readFileSync(pidFilePath, 'utf8'))).toMatchObject(owner);
+    writeFileSync(pidFilePath, 'successor');
+    await Bun.sleep(80);
+    expect(readFileSync(pidFilePath, 'utf8')).toBe('successor');
+    shuttingDown = true;
+    rmSync(pidFilePath);
+    await Bun.sleep(80);
+    expect(existsSync(pidFilePath)).toBe(false);
+  } finally {
+    stop();
+  }
 });

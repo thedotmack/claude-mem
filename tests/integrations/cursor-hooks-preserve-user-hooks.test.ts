@@ -9,6 +9,7 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
   let tmp: string;
   let home: string;
   let hooksJsonPath: string;
+  let mcpJsonPath: string;
   let originalCwd: string;
   const saved: Record<string, string | undefined> = {};
 
@@ -21,9 +22,16 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     mkdirSync(path.join(home, '.cursor'), { recursive: true });
     mkdirSync(path.join(pluginRoot, 'scripts'), { recursive: true });
     writeFileSync(path.join(pluginRoot, 'scripts', 'worker-service.cjs'), '');
+    writeFileSync(path.join(pluginRoot, 'scripts', 'mcp-server.cjs'), '');
     hooksJsonPath = path.join(home, '.cursor', 'hooks.json');
-    for (const key of ['CLAUDE_PLUGIN_ROOT']) saved[key] = process.env[key];
+    mcpJsonPath = path.join(home, '.cursor', 'mcp.json');
+    for (const key of ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_WORKER_HOST', 'CLAUDE_MEM_WORKER_PORT']) {
+      saved[key] = process.env[key];
+    }
     process.env.CLAUDE_PLUGIN_ROOT = pluginRoot;
+    process.env.CLAUDE_MEM_DATA_DIR = path.join(tmp, 'worker');
+    process.env.CLAUDE_MEM_WORKER_HOST = '127.0.0.1';
+    process.env.CLAUDE_MEM_WORKER_PORT = '1';
     // Use the 'project' target (.cursor under cwd): never touches the real ~/.cursor.
     originalCwd = process.cwd();
     process.chdir(home);
@@ -62,7 +70,8 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     expect(config.hooks.stop.filter(isOurs)).toHaveLength(1);
     expect(config.hooks.stop).toContainEqual(userHook);
     expect(config.hooks.beforeShellExecution).toEqual([{ command: './guard.sh' }]);
-    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(2);
+    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(1);
+    expect(config.hooks.sessionStart.filter(isOurs)).toHaveLength(1);
   });
 
   it('install wires the postToolUse events that record reads, searches and failures', async () => {
@@ -118,6 +127,42 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     expect(readFileSync(hooksJsonPath, 'utf-8')).toBe('{ not json');
   });
 
+  // `npx claude-mem install --ide cursor` also registers claude-mem's MCP server
+  // in mcp.json, next to hooks.json.
+  const userMcpServers = { github: { command: 'gh-mcp' } };
+
+  it('uninstall removes the MCP server claude-mem added to mcp.json and keeps the user\'s', async () => {
+    writeFileSync(mcpJsonPath, JSON.stringify({ mcpServers: userMcpServers }));
+    const { installCursorHooks, configureCursorMcp, uninstallCursorHooks } = await installer();
+    expect(await installCursorHooks('project')).toBe(0);
+    expect(configureCursorMcp('project')).toBe(0);
+
+    expect(uninstallCursorHooks('project')).toBe(0);
+
+    expect(JSON.parse(readFileSync(mcpJsonPath, 'utf-8'))).toEqual({ mcpServers: userMcpServers });
+  });
+
+  it('uninstall leaves an mcp.json without claude-mem untouched', async () => {
+    const original = JSON.stringify({ mcpServers: userMcpServers });
+    writeFileSync(mcpJsonPath, original);
+    const { uninstallCursorHooks } = await installer();
+
+    expect(uninstallCursorHooks('project')).toBe(0);
+    expect(readFileSync(mcpJsonPath, 'utf-8')).toBe(original);
+  });
+
+  it('uninstall still removes the hooks when mcp.json is unparseable, and fails without touching it', async () => {
+    writeFileSync(mcpJsonPath, '{ not json');
+    const { installCursorHooks, uninstallCursorHooks } = await installer();
+    expect(await installCursorHooks('project')).toBe(0);
+
+    expect(uninstallCursorHooks('project')).toBe(1);
+
+    expect(readFileSync(mcpJsonPath, 'utf-8')).toBe('{ not json');
+    expect(existsSync(hooksJsonPath)).toBe(false);
+    expect(existsSync(path.join(home, '.cursor', 'rules', 'claude-mem-context.mdc'))).toBe(false);
+  });
+
   // Older installers pointed hooks.json at scripts copied into .cursor/hooks/.
   const legacyEntry = { command: './.cursor/hooks/session-init.sh' };
   const legacyPowerShellEntry = { command: 'powershell.exe -ExecutionPolicy Bypass -File "C:\\Users\\me\\.cursor\\hooks/session-summary.ps1"' };
@@ -135,7 +180,8 @@ describe('Cursor hooks.json install/uninstall preserves user hooks', () => {
     const config = read();
     expect(config.hooks.beforeSubmitPrompt).not.toContainEqual(legacyEntry);
     expect(config.hooks.beforeSubmitPrompt).toContainEqual(lookalikeUserHook);
-    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(2);
+    expect(config.hooks.beforeSubmitPrompt.filter(isOurs)).toHaveLength(1);
+    expect(config.hooks.sessionStart.filter(isOurs)).toHaveLength(1);
     expect(config.hooks.stop).not.toContainEqual(legacyPowerShellEntry);
     expect(config.hooks.stop.filter(isOurs)).toHaveLength(1);
   });

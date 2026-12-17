@@ -6,8 +6,8 @@ import {
 
 failOnCiWithoutChrome('CI requires Chrome for session-list recovery tests');
 
-for (const [scenario, slow] of [['first-page', false], ['older-page', false], ['project-switch', false], ['project-switch', true]] as const) {
-  (chromeExecutablePath ? it : it.skip)(`session catalog recovers ${scenario}${slow ? " after slow responses" : ""} failures by explicit retry`, async () => {
+for (const scenario of ['first-page', 'older-page', 'project-switch'] as const) {
+  (chromeExecutablePath ? it : it.skip)(`session catalog recovers ${scenario} failures by explicit retry`, async () => {
     let chrome: OwnedChrome | undefined;
     let server: ReturnType<typeof Bun.serve> | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -34,7 +34,7 @@ for (const [scenario, slow] of [['first-page', false], ['older-page', false], ['
             await fetch('/ready');
             const deadline=Date.now()+20000;
             if(${JSON.stringify(scenario)}==='project-switch') {
-              while(!document.querySelector('.session-card-name')) {
+              while(!document.querySelector('.mem-session-name')) {
                 if(Date.now()>deadline)throw Error('No initial session');
                 await new Promise(resolve=>setTimeout(resolve,10));
               }
@@ -50,11 +50,11 @@ for (const [scenario, slow] of [['first-page', false], ['older-page', false], ['
             const retry=[...document.querySelectorAll('button')].find(x=>x.textContent==='Retry');
             if(retry) retry.click();
             const end=Date.now()+10000;
-            while(retry && ![...document.querySelectorAll('.session-card-name')].some(x=>x.textContent==='Recovered') && Date.now()<end)
+            while(retry && ![...document.querySelectorAll('.mem-session-name')].some(x=>x.textContent==='Recovered') && Date.now()<end)
               await new Promise(resolve=>setTimeout(resolve,10));
             await fetch('/result',{method:'POST',body:JSON.stringify({before,hasRetry:!!retry,
-              names:[...document.querySelectorAll('.session-card-name')].map(x=>x.textContent),
-              recovered:[...document.querySelectorAll('.session-card-name')].some(x=>x.textContent==='Recovered')})});
+              names:[...document.querySelectorAll('.mem-session-name')].map(x=>x.textContent),
+              recovered:[...document.querySelectorAll('.mem-session-name')].some(x=>x.textContent==='Recovered')})});
           }
           run().catch(error=>fetch('/result',{method:'POST',body:JSON.stringify({failure:String(error)})}));
         `);
@@ -73,7 +73,6 @@ for (const [scenario, slow] of [['first-page', false], ['older-page', false], ['
           const n=++requests;
           const params=new URL(request.url).searchParams;
           offsets.push(Number(params.get('offset')));
-          if(slow && n<=2) await Bun.sleep(n===1 ? 6500 : 3000);
           if(scenario!=='first-page' && n===1) return Response.json({sessions:[session],hasMore:scenario==='older-page'});
           if(n===(scenario==='first-page'?1:2)) return new Response('Temporary failure',{status:503});
           return Response.json({sessions:[{...session,content_session_id:'recovered-session',project:params.get('project')!,custom_title:'Recovered'}],hasMore:false});

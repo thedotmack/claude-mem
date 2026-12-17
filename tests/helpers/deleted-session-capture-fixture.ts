@@ -43,7 +43,6 @@ export async function startCaptureWorker() {
     getSessionStore: () => store,
     getSessionById: (id: number) => store.getSessionById(id),
     getCloudSync: () => undefined,
-    getChromaSync: () => undefined,
   };
   const manager = new SessionManager(dbManager as any);
   const queuedToolUseIds: string[] = [];

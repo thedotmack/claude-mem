@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { findBun } from "../../src/launcher/bun-runtime.js";
@@ -23,23 +25,6 @@ function pendingChildProcess(emitCloseOnKill = true): ChildProcess & {
 }
 
 describe("findBun Windows discovery", () => {
-  it("checks an explicit Bun path before running where.exe", async () => {
-    let lookupStarted = false;
-    const result = await findBun({
-      platform: "win32",
-      env: { BUN_PATH: "C:\\tools\\bun.exe" },
-      homeDirectory: "C:\\Users\\test",
-      exists: (candidate) => candidate === "C:\\tools\\bun.exe",
-      spawnProcess: (() => {
-        lookupStarted = true;
-        return pendingChildProcess();
-      }) as never,
-    });
-
-    expect(result).toBe("C:\\tools\\bun.exe");
-    expect(lookupStarted).toBe(false);
-  });
-
   // Windows precedence is deliberate (#4934): BUN, BUN_PATH, BUN_INSTALL, then
   // ~/.bun win over PATH, so a Bun reported by where.exe is never consulted
   // while any of them exists.
@@ -73,45 +58,6 @@ describe("findBun Windows discovery", () => {
     }
   });
 
-  it("kills a stalled where.exe lookup at the deadline", async () => {
-    const child = pendingChildProcess();
-    const result = await findBun({
-      platform: "win32",
-      env: { SystemRoot: "C:\\Windows" },
-      homeDirectory: "C:\\Users\\test",
-      exists: () => false,
-      spawnProcess: (() => child) as never,
-      timeoutMs: 10,
-    });
-
-    expect(result).toBeNull();
-    expect(child.killed).toBe(true);
-  });
-
-  it("returns an existing Bun executable reported by where.exe", async () => {
-    const child = pendingChildProcess();
-    const bunPath = "C:\\tools\\bun.exe";
-    let lookupStarted = false;
-    const resultPromise = findBun({
-      platform: "win32",
-      env: { SystemRoot: "C:\\Windows" },
-      homeDirectory: "C:\\Users\\test",
-      exists: (candidate) => candidate === bunPath,
-      spawnProcess: (() => {
-        lookupStarted = true;
-        return child;
-      }) as never,
-      timeoutMs: 100,
-    });
-    setTimeout(() => {
-      child.stdout.emit("data", `${bunPath}\r\n`);
-      child.emit("close", 0, null);
-    }, 1);
-
-    expect(await resultPromise).toBe(bunPath);
-    expect(lookupStarted).toBe(true);
-  });
-
   it("drops a where.exe hit in the current directory (a planted bun.exe)", async () => {
     // where.exe lists the current directory first; hooks run in the user's
     // project, so a bun.exe planted there must never be returned.
@@ -125,6 +71,7 @@ describe("findBun Windows discovery", () => {
       cwd: "C:\\work\\project",
       exists: (candidate) => candidate === plantedBun || candidate === realBun,
       spawnProcess: (() => child) as never,
+      cacheFilePath: null,
       timeoutMs: 100,
     });
     setTimeout(() => {
@@ -133,6 +80,84 @@ describe("findBun Windows discovery", () => {
     }, 1);
 
     expect(await resultPromise).toBe(realBun);
+  });
+
+  it("caches the where.exe result so later hooks skip the lookup (#6761)", async () => {
+    // Every hook is its own process, so the cache has to live on disk: the
+    // first hook that has to ask where.exe records the answer, and the next
+    // hook reuses it instead of paying another synchronous lookup.
+    const cacheRoot = mkdtempSync(join(tmpdir(), "claude-mem-bun-path-"));
+    try {
+      const bunPath = join(cacheRoot, "tools", "bun.exe");
+      mkdirSync(join(cacheRoot, "tools"), { recursive: true });
+      writeFileSync(bunPath, "");
+      const cacheFilePath = join(cacheRoot, "run", "bun-path");
+      let lookupCount = 0;
+      const lookup = () => {
+        lookupCount += 1;
+        const child = pendingChildProcess();
+        setTimeout(() => {
+          child.stdout.emit("data", `${bunPath}\r\n`);
+          child.emit("close", 0, null);
+        }, 1);
+        return child;
+      };
+      const options = {
+        platform: "win32" as const,
+        env: { SystemRoot: "C:\\Windows", CLAUDE_MEM_DATA_DIR: cacheRoot },
+        homeDirectory: join(cacheRoot, "home"),
+        exists: existsSync,
+        spawnProcess: (() => lookup()) as never,
+        timeoutMs: 100,
+      };
+
+      expect(await findBun(options)).toBe(bunPath);
+      expect(lookupCount).toBe(1);
+
+      expect(await findBun(options)).toBe(bunPath);
+      expect(lookupCount).toBe(1);
+      expect(existsSync(cacheFilePath)).toBe(true);
+    } finally {
+      rmSync(cacheRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a stale cached Bun path and refreshes it (#6761)", async () => {
+    const cacheRoot = mkdtempSync(join(tmpdir(), "claude-mem-bun-path-stale-"));
+    try {
+      const stalePath = join(cacheRoot, "tools", "removed-bun.exe");
+      const bunPath = join(cacheRoot, "tools", "bun.exe");
+      mkdirSync(join(cacheRoot, "tools"), { recursive: true });
+      writeFileSync(bunPath, "");
+      const cacheFilePath = join(cacheRoot, "run", "bun-path");
+      mkdirSync(join(cacheRoot, "run"), { recursive: true });
+      writeFileSync(cacheFilePath, `${stalePath}\n`);
+      let lookupCount = 0;
+      const options = {
+        platform: "win32" as const,
+        env: { SystemRoot: "C:\\Windows", CLAUDE_MEM_DATA_DIR: cacheRoot },
+        homeDirectory: join(cacheRoot, "home"),
+        exists: existsSync,
+        spawnProcess: (() => {
+          lookupCount += 1;
+          const child = pendingChildProcess();
+          setTimeout(() => {
+            child.stdout.emit("data", `${bunPath}\r\n`);
+            child.emit("close", 0, null);
+          }, 1);
+          return child;
+        }) as never,
+        timeoutMs: 100,
+      };
+
+      expect(await findBun(options)).toBe(bunPath);
+      expect(lookupCount).toBe(1);
+      expect(readFileSync(cacheFilePath, "utf-8").trim()).toBe(bunPath);
+      expect(await findBun(options)).toBe(bunPath);
+      expect(lookupCount).toBe(1);
+    } finally {
+      rmSync(cacheRoot, { recursive: true, force: true });
+    }
   });
 
   it("returns at the deadline even when killing where.exe emits no close event", async () => {

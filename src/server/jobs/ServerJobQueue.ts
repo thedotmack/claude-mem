@@ -161,9 +161,11 @@ export class ServerJobQueue<TPayload extends object = object> {
     }
   }
 
-  async remove(jobId: string): Promise<void> {
+  // Resolves to false when BullMQ kept the job. It does not remove a job a
+  // worker holds, and an add() with that id then changes nothing.
+  async remove(jobId: string): Promise<boolean> {
     try {
-      await this.getQueue().remove(jobId);
+      return (await this.getQueue().remove(jobId)) !== 0;
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       throw this.toRedisUnavailableError(err);
@@ -308,7 +310,10 @@ export class ServerJobQueue<TPayload extends object = object> {
       });
       w.on('stalled', (jobId: string) => this.notifyStalled(jobId, 'worker'));
     }
-    worker.run();
+    // run() can reject while opening its connections before the main loop
+    // emits an error event. Observe that promise too: an event listener alone
+    // does not prevent an unhandled rejection from terminating the server.
+    void Promise.resolve(worker.run()).catch(error => this.notifyQueueError(error, 'worker'));
     this.worker = worker;
 
     // QueueEvents subscribes to Redis pub/sub for cross-process events

@@ -1,43 +1,37 @@
-import React, { useEffect, useRef } from 'react';
-import { useI18n } from '../../i18n';
+import React from 'react';
+import { interpolate, useI18n } from '../../i18n';
+import { MenuButton, MenuItem, MenuSeparator } from './MenuButton';
+import { ArrowRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
 
 interface SessionCardMenuProps {
-  onClose: () => void;
   onOpen: () => void;
+  /** Starts the delete: the row then asks in the page how many memories will go. */
   onDelete: () => void;
 }
 
-export function SessionCardMenu({ onClose, onOpen, onDelete }: SessionCardMenuProps) {
+/**
+ * A session row's "…" menu, beside the row's own link (never inside it): Open, a line, then
+ * "Delete session…". Built on the shared menu button, so it has the menu role, Arrow keys,
+ * Home and End move between its 40px rows, and Escape or a click outside closes it with focus
+ * back on the button.
+ */
+export function SessionCardMenu({ onOpen, onDelete }: SessionCardMenuProps) {
   const { t } = useI18n();
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        onClose();
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [onClose]);
-
   return (
-    <div className="session-card-menu" ref={menuRef} onClick={e => e.stopPropagation()}>
-      <button className="session-card-menu-item" onClick={() => { onClose(); onOpen(); }}>
-        {t('Open')}
-      </button>
-      <button className="session-card-menu-item session-card-menu-item--danger" onClick={() => { onClose(); onDelete(); }}>
-        {t('Delete')}
-      </button>
-    </div>
+    <MenuButton label={t('Session actions')} icon={<MoreHorizontalIcon size={20} />} triggerClassName="mem-iconbtn mem-session-menu-trigger"
+      menuClassName="mem-session-menu">
+      {close => (
+        <>
+          <MenuItem icon={<ArrowRightIcon />} className="mem-session-menu-item" onSelect={() => { close(false); onOpen(); }}>
+            {t('Open')}
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem danger icon={<TrashIcon />} className="mem-session-menu-item mem-session-menu-item--danger"
+            onSelect={() => { close(false); onDelete(); }}>
+            {interpolate(t('Delete {item}…'), { item: t('session') })}
+          </MenuItem>
+        </>
+      )}
+    </MenuButton>
   );
 }

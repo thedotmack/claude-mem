@@ -106,7 +106,7 @@ describe('secret detectors and the on-disk scrub (magpie TestScrub)', () => {
     expect(scrubSecretsToKindMarkers('nothing here')).toBe('nothing here');
   });
 
-  it('scrubs spooled capture events: prompt, tool input and response, last assistant message', () => {
+  it('scrubs spooled capture events: prompt, tool input and response, last assistant message', async () => {
     const spool = new HookSpool(join(testRoot, 'hook-spool'));
     const sink = createHookSpoolCaptureEventSink({ spool, nudgeWorker: () => undefined });
     sink.emit('session_init', { contentSessionId: 's1', platformSource: 'codex', prompt: `deploy with ${anthropicKey}` });
@@ -116,7 +116,7 @@ describe('secret detectors and the on-disk scrub (magpie TestScrub)', () => {
       toolResponse: `token ${jwt}`,
     });
     sink.emit('summarize', { contentSessionId: 's1', platformSource: 'codex', lastAssistantMessage: 'DB_PASSWORD=hunter2abc1 set' });
-    const spooledText = JSON.stringify(spool.entries());
+    const spooledText = JSON.stringify(await spool.entries());
     for (const secret of [anthropicKey, 'sk-proj-abcdEFGH1234ijklMNOP5678qrst', jwt, 'hunter2abc1', '"short"']) expect(spooledText).not.toContain(secret);
     expect(spooledText).toContain('[REDACTED:API_KEY]');
     expect(spooledText).toContain('[REDACTED:TOKEN]');

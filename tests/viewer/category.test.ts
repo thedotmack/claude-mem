@@ -1,67 +1,40 @@
 import { describe, it, expect } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
 import {
   KNOWN_OBSERVATION_TYPES,
   CATEGORY_ORDER,
   categoryOf,
   countByCategory,
-  labelForCategory,
 } from '../../src/ui/viewer/utils/category';
-import { FeedItem, Observation, Summary, UserPrompt } from '../../src/ui/viewer/types';
+import { KIND_LOOK, MARK_TONES } from '../../src/ui/viewer/components/RecordKind';
+import { viewerZh } from '../../src/ui/i18n/viewer-zh';
+import { FeedItem } from '../../src/ui/viewer/types';
 
-function makeObservationItem(type: string, overrides: Partial<Observation> = {}): FeedItem {
-  return {
-    id: 1,
-    memory_session_id: 'mem-1',
-    content_session_id: 'sess-1',
-    project: 'claude-mem',
-    platform_source: 'claude',
-    type,
-    title: 'Title',
-    subtitle: null,
-    narrative: null,
-    text: null,
-    facts: null,
-    concepts: null,
-    files_read: null,
-    files_modified: null,
-    prompt_number: null,
-    created_at: '2026-01-01T00:00:00.000Z',
-    created_at_epoch: 1735689600000,
-    ...overrides,
-    itemType: 'observation',
-  };
+const modesDir = new URL('../../plugin/modes/', import.meta.url);
+// code--gstack adds GStack's strategic types (#1468). The viewer has no chips
+// for them yet, so they show under "other"; every other code mode's types must
+// stay filterable.
+const codeTypes = [...new Set(readdirSync(modesDir)
+  .filter(file => /^code(?:--.*)?\.json$/.test(file) && file !== 'code--gstack.json')
+  .flatMap(file => JSON.parse(readFileSync(new URL(file, modesDir), 'utf8'))
+    .observation_types?.map((type: { id: string }) => type.id) ?? []))] as string[];
+
+function makeObservationItem(type: string): FeedItem {
+  return { itemType: 'observation', type } as FeedItem;
 }
 
-function makeSummaryItem(overrides: Partial<Summary> = {}): FeedItem {
-  return {
-    id: 2,
-    session_id: 'sess-1',
-    project: 'claude-mem',
-    platform_source: 'claude',
-    created_at_epoch: 1735689600000,
-    ...overrides,
-    itemType: 'summary',
-  };
+function makeSummaryItem(): FeedItem {
+  return { itemType: 'summary' } as FeedItem;
 }
 
-function makePromptItem(overrides: Partial<UserPrompt> = {}): FeedItem {
-  return {
-    id: 3,
-    content_session_id: 'sess-1',
-    project: 'claude-mem',
-    platform_source: 'claude',
-    prompt_number: 1,
-    prompt_text: 'do the thing',
-    created_at_epoch: 1735689600000,
-    ...overrides,
-    itemType: 'prompt',
-  };
+function makePromptItem(): FeedItem {
+  return { itemType: 'prompt' } as FeedItem;
 }
 
 describe('categoryOf', () => {
-  it('returns the observation type when it is known', () => {
-    expect(categoryOf(makeObservationItem('bugfix'))).toBe('bugfix');
-    expect(categoryOf(makeObservationItem('security_alert'))).toBe('security_alert');
+  it.each(codeTypes)('keeps the code mode observation type %s filterable', (type) => {
+    expect(categoryOf(makeObservationItem(type))).toBe(type);
+    expect(CATEGORY_ORDER).toContain(type);
   });
 
   it('buckets unknown observation types into "other"', () => {
@@ -75,10 +48,9 @@ describe('categoryOf', () => {
 });
 
 describe('KNOWN_OBSERVATION_TYPES', () => {
-  it('contains exactly the eight canonical observation types', () => {
-    expect([...KNOWN_OBSERVATION_TYPES].sort()).toEqual(
-      ['bugfix', 'change', 'decision', 'discovery', 'feature', 'refactor', 'security_alert', 'security_note'].sort()
-    );
+  it('contains the observation types defined by the code modes', () => {
+    expect(codeTypes.length).toBeGreaterThan(0);
+    expect([...KNOWN_OBSERVATION_TYPES].sort()).toEqual([...codeTypes].sort());
   });
 });
 
@@ -105,22 +77,38 @@ describe('countByCategory', () => {
   });
 });
 
-describe('labelForCategory', () => {
-  it('title-cases single-word categories', () => {
-    expect(labelForCategory('bugfix')).toBe('Bugfix');
-    expect(labelForCategory('discovery')).toBe('Discovery');
+describe('each kind\'s words, tint and mark (KIND_LOOK)', () => {
+  const english = (source: string) => source;
+  it('keeps the English words the kinds always had', () => {
+    expect(KIND_LOOK.bugfix.words(english)).toBe('Bugfix');
+    expect(KIND_LOOK.discovery.words(english)).toBe('Discovery');
+    expect(KIND_LOOK.security_alert.words(english)).toBe('Security Alert');
+    expect(KIND_LOOK.security_note.words(english)).toBe('Security Note');
+    expect(KIND_LOOK.prompt.words(english)).toBe('Prompt');
+    expect(KIND_LOOK.summary.words(english)).toBe('Summary');
   });
 
-  it('replaces underscores with spaces and title-cases each word', () => {
-    expect(labelForCategory('security_alert')).toBe('Security Alert');
-    expect(labelForCategory('security_note')).toBe('Security Note');
+  it('says every kind in the reader\'s language', () => {
+    const chinese = (source: string) => viewerZh[source] ?? source;
+    for (const category of CATEGORY_ORDER) {
+      const word = KIND_LOOK[category].words(english);
+      expect(KIND_LOOK[category].words(chinese)).not.toBe(word);
+    }
+  });
+
+  it('gives every kind a mark and a tint from the shared mem-mark tones', () => {
+    // Codex D17's pairs: the blue document for a discovery, the purple pen for a feature.
+    expect(KIND_LOOK.discovery.tone).toBe('blue');
+    expect(KIND_LOOK.feature.tone).toBe('purple');
+    for (const category of CATEGORY_ORDER) {
+      expect(MARK_TONES).toContain(KIND_LOOK[category].tone);
+      expect(typeof KIND_LOOK[category].mark).toBe('function');
+    }
   });
 });
 
 describe('CATEGORY_ORDER', () => {
   it('includes every known category exactly once', () => {
-    const expected = ['prompt', 'summary', 'discovery', 'decision', 'bugfix', 'feature', 'refactor', 'change', 'security_alert', 'security_note', 'other'];
-    expect([...CATEGORY_ORDER].sort()).toEqual(expected.sort());
     expect(new Set(CATEGORY_ORDER).size).toBe(CATEGORY_ORDER.length);
   });
 

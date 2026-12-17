@@ -14,10 +14,10 @@
  * safety net behind both Rule A (host-managed shell templates) and Rule B.
  */
 import path from 'path';
-import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { MARKETPLACE_ROOT } from '../../shared/paths.js';
 import { lookupWindowsCommand } from '../../shared/spawn.js';
+import { bunCommonPaths, isExecutableFile, spawnVersionProbe } from '../../npx-cli/install/tool-path.js';
 
 function firstExisting(candidates: string[]): string | null {
   for (const candidate of candidates) {
@@ -76,6 +76,21 @@ export function getWorkerServiceAbsolutePath(): string | null {
 }
 
 /**
+ * The runtime behind a `bun` on PATH, as Bun reports it. A version-manager
+ * shim (mise, asdf, proto) is runnable from the installer's shell but not from
+ * a host with a minimal PATH, so the shim itself is not baked.
+ */
+function bunRuntimeOnPath(): string | null {
+  try {
+    const result = spawnVersionProbe('bun', ['-e', 'process.stdout.write(process.execPath)']);
+    const runtime = result.status === 0 ? result.stdout.trim() : '';
+    return path.isAbsolute(runtime) && isExecutableFile(runtime) ? runtime : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Absolute path to a Bun runtime. Falls back to the bare `bun` name (resolved
  * via PATH at exec time) when no known install location exists.
  */
@@ -85,18 +100,12 @@ export function getBunAbsolutePath(): string {
     : null;
   const candidates = [
     ...(pathResolvedBun?.toLowerCase().endsWith('.exe') ? [pathResolvedBun] : []),
-    path.join(homedir(), '.bun', 'bin', 'bun'),
-    '/usr/local/bin/bun',
-    '/usr/bin/bun',
-    ...(process.platform === 'win32'
-      ? [
-          path.join(homedir(), '.bun', 'bin', 'bun.exe'),
-          path.join(process.env.LOCALAPPDATA || '', 'bun', 'bun.exe'),
-        ]
-      : []),
+    ...bunCommonPaths(),
   ];
 
-  return firstExisting(candidates) ?? 'bun';
+  return candidates.find(isExecutableFile)
+    ?? (process.platform === 'win32' ? null : bunRuntimeOnPath())
+    ?? 'bun';
 }
 
 /**

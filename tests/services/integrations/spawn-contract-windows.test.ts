@@ -3,7 +3,6 @@ import { spawnSync } from 'child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, delimiter, join } from 'path';
-import { ChromaMcpManager } from '../../../src/services/sync/ChromaMcpManager.js';
 import {
   codexSpawn,
   isExecutableFile,
@@ -15,40 +14,11 @@ import {
 import { buildSpawnSyncInvocation } from '../../../src/shared/spawn.js';
 
 // Windows spawn-contract fixes:
-//   #2696 — ChromaDB MCP subprocess: spawn uvx.exe DIRECTLY, never `cmd.exe /c uvx`.
 //           cmd.exe parses the `>`/`<` in the dep-override specs (onnxruntime>=1.20,
 //           protobuf<7) as shell redirection — even pre-quoted, Node's cmd.exe
 //           arg-quoting re-mangles them — so cmd.exe dies with "The directory name
 //           is invalid" and semantic search silently degrades to keyword-only.
 //   #2695 — Codex CLI: spawnSync ENOENT for codex.cmd
-
-describe('Windows #2696 - chroma-mcp spawns uvx directly', () => {
-  it('resolves a uvx.exe command on Windows — never cmd.exe', () => {
-    const command = ChromaMcpManager.resolveUvxCommand('win32');
-    expect(command.toLowerCase()).not.toContain('cmd.exe');
-    expect(command.toLowerCase().endsWith('uvx.exe')).toBe(true);
-  });
-
-  it('uses a bare `uvx` on non-Windows platforms', () => {
-    expect(ChromaMcpManager.resolveUvxCommand('linux')).toBe('uvx');
-    expect(ChromaMcpManager.resolveUvxCommand('darwin')).toBe('uvx');
-  });
-
-  it('honours CLAUDE_MEM_CHROMA_UVX_PATH when it points at a real binary', () => {
-    const previous = process.env.CLAUDE_MEM_CHROMA_UVX_PATH;
-    // process.execPath is guaranteed to exist and be a file (the bun/node binary).
-    process.env.CLAUDE_MEM_CHROMA_UVX_PATH = process.execPath;
-    try {
-      expect(ChromaMcpManager.resolveUvxCommand('win32')).toBe(process.execPath);
-    } finally {
-      if (previous === undefined) {
-        delete process.env.CLAUDE_MEM_CHROMA_UVX_PATH;
-      } else {
-        process.env.CLAUDE_MEM_CHROMA_UVX_PATH = previous;
-      }
-    }
-  });
-});
 
 describe('Windows #2695 - codex spawn resolves the .cmd shim without a shell', () => {
   it('shared spawn wrapper wraps .cmd shims with cmd.exe and windowsHide', () => {
@@ -95,15 +65,6 @@ describe('Windows #2695 - codex spawn resolves the .cmd shim without a shell', (
       '""C:\\Program Files\\nodejs\\codex.cmd" "plugin" "marketplace" "add" "C:\\Users\\tester\\Market Place""',
     ]);
     expect(invocation.options.windowsHide).toBe(true);
-    expect(invocation.options.windowsVerbatimArguments).toBe(true);
-    expect('shell' in invocation.options).toBe(false);
-  });
-
-  it('wraps the codex.cmd fallback with cmd.exe /d /s /c without shell:true', () => {
-    const invocation = resolveCodexSpawnInvocation(['--version'], 'win32', () => null);
-
-    expect(basename(invocation.command).toLowerCase()).toBe('cmd.exe');
-    expect(invocation.args).toEqual(['/d', '/s', '/c', '""codex.cmd" "--version""']);
     expect(invocation.options.windowsVerbatimArguments).toBe(true);
     expect('shell' in invocation.options).toBe(false);
   });
@@ -170,6 +131,7 @@ describe('Windows #2695 - codex spawn resolves the .cmd shim without a shell', (
 
 describe('macOS Codex Desktop bundle resolution', () => {
   const chatGptBundledCodex = '/Applications/ChatGPT.app/Contents/Resources/codex';
+  const nestedBundledCodex = '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex';
   const legacyBundledCodex = '/Applications/Codex.app/Contents/Resources/codex';
 
   it('rejects bundle files that are not executable', () => {
@@ -190,11 +152,8 @@ describe('macOS Codex Desktop bundle resolution', () => {
     )).toBe(chatGptBundledCodex);
   });
 
-  it('supports the legacy Codex app bundle when ChatGPT is absent', () => {
-    expect(lookupCodexOnMacOS(
-      () => false,
-      (candidate) => candidate === legacyBundledCodex,
-    )).toBe(legacyBundledCodex);
+  it('probes the nested ChatGPT Desktop binary', () => {
+    expect(lookupCodexOnMacOS(() => false, path => path === nestedBundledCodex)).toBe(nestedBundledCodex);
   });
 
   it('falls back to the legacy bundle when the ChatGPT bundled CLI probe fails', () => {
@@ -206,7 +165,7 @@ describe('macOS Codex Desktop bundle resolution', () => {
         return candidate === legacyBundledCodex;
       },
     )).toBe(legacyBundledCodex);
-    expect(probed).toEqual([chatGptBundledCodex, legacyBundledCodex]);
+    expect(probed).toEqual([chatGptBundledCodex, nestedBundledCodex, legacyBundledCodex]);
   });
 
   it('bounds the bundled CLI probe and force-kills a hung candidate', () => {

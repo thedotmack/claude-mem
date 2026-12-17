@@ -170,11 +170,20 @@ export function readUsageSummary(opts: ReadUsageSummaryOptions): Promise<UsageSu
   });
 }
 
-/** 1234 -> "1,234"; 4_200_000 -> "4.2M". */
+/**
+ * 1234 -> "1,234"; 4_200_000 -> "4.2M". Each unit is read from its rounded value, so
+ * 999,999 tokens reads "1M" and not "1000K": the label matches the number beside it.
+ */
 export function formatTokenCount(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
-  if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
+  if (n < 10_000) return n.toLocaleString('en-US');
+  const units: Array<[number, string, 0 | 1]> = [[1_000_000_000, 'B', 1], [1_000_000, 'M', 1], [1_000, 'K', 0]];
+  for (const [size, suffix, decimals] of units) {
+    const amount = n / size;
+    const rounded = Number(amount.toFixed(decimals));
+    // Below this unit: a smaller one states it. At or past 1000 of this unit: a larger one does.
+    if (rounded < 1 || rounded >= 1000) continue;
+    return `${decimals === 1 ? amount.toFixed(1).replace(/\.0$/, '') : String(rounded)}${suffix}`;
+  }
   return n.toLocaleString('en-US');
 }
 

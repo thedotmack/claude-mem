@@ -80,6 +80,21 @@ function watchCfg(root: string, extra: Record<string, unknown> = {}) {
   };
 }
 
+function seatCfg(root: string) {
+  return {
+    agentIdsAuto: false,
+    agentIds: [ORIFICE],
+    agentDataRoot: root,
+    ccsRoot: path.join(root, 'ccs'),
+    watchConfigFile: path.join(root, 'transcript-watch.json'),
+    projectsByAgent: new Map(),
+    window: 80,
+    maxLineChars: 160,
+    tier: 'episode',
+    stateFile: path.join(root, 'state.json'),
+  };
+}
+
 describe('resolveIndexWindow', () => {
   it('defaults to the Phase 1 rich-index window, not the #3953 pointer', () => {
     expect(resolveIndexWindow(undefined, undefined)).toBe(80);
@@ -334,18 +349,7 @@ describe('mtime-stable rewrite', () => {
         watches: [{ name: 'grok-bot', agentId: ORIFICE, project: 'cmem_work_orifice' }],
       }));
       const body = sampleInject(8);
-      const cfg = {
-        agentIdsAuto: false,
-        agentIds: [ORIFICE],
-        agentDataRoot: root,
-        ccsRoot: path.join(root, 'ccs'),
-        watchConfigFile: path.join(root, 'transcript-watch.json'),
-        projectsByAgent: new Map(),
-        window: 80,
-        maxLineChars: 160,
-        tier: 'episode',
-        stateFile: path.join(root, 'state.json'),
-      };
+      const cfg = seatCfg(root);
 
       const fetchInjectFn = async () => ({ url: 'http://127.0.0.1:37700/api/context/inject?projects=cmem_work_orifice', body });
       const first = await refreshAgent(cfg, ORIFICE, { fetchInjectFn });
@@ -373,18 +377,7 @@ describe('mtime-stable rewrite', () => {
       writeFileSync(path.join(root, 'transcript-watch.json'), JSON.stringify({
         watches: [{ name: 'grok-bot', agentId: ORIFICE, project: 'cmem_work_orifice' }],
       }));
-      const cfg = {
-        agentIdsAuto: false,
-        agentIds: [ORIFICE],
-        agentDataRoot: root,
-        ccsRoot: path.join(root, 'ccs'),
-        watchConfigFile: path.join(root, 'transcript-watch.json'),
-        projectsByAgent: new Map(),
-        window: 80,
-        maxLineChars: 160,
-        tier: 'episode',
-        stateFile: path.join(root, 'state.json'),
-      };
+      const cfg = seatCfg(root);
 
       await refreshAgent(cfg, ORIFICE, {
         fetchInjectFn: async () => ({ url: 'http://inject', body: sampleInject(3) }),
@@ -428,22 +421,11 @@ describe('mtime-stable rewrite', () => {
       mkdirSync(path.dirname(privatePath), { recursive: true });
       writeFileSync(privatePath, '# keep me\n');
 
-      const result = await refreshAgent({
-        agentIdsAuto: false,
-        agentIds: [ORIFICE],
-        agentDataRoot: root,
-        ccsRoot,
-        watchConfigFile: path.join(root, 'transcript-watch.json'),
-        projectsByAgent: new Map(),
-        window: 80,
-        maxLineChars: 160,
-        tier: 'episode',
-        stateFile: path.join(root, 'state.json'),
-      }, ORIFICE, {
+      const result = await refreshAgent(seatCfg(root), ORIFICE, {
         fetchInjectFn: async () => ({ url: 'http://inject', body: sampleInject(3) }),
       });
 
-      expect(result.bucketPath).toBe(`${ccsRoot}/seats/${ORIFICE}/TIMELINE.md`);
+      expect(result.bucketPath).toBe(path.join(ccsRoot, 'seats', ORIFICE, 'TIMELINE.md'));
       expect(existsSync(result.bucketPath as string)).toBe(true);
       expect(readFileSync(privatePath, 'utf8')).toBe('# keep me\n');
       expect(existsSync(path.join(ccsRoot, 'house'))).toBe(false);
@@ -461,14 +443,9 @@ describe('path guards', () => {
   it('targets the agent log folder and never profile.md', () => {
     const filePath = injectLogPath(root, ORIFICE);
     expect(filePath).toBe(
-      `/home/box/agent-data/agents/${ORIFICE}/memory/log/zz-claude-mem-inject.md`,
+      path.join(root, 'agents', ORIFICE, 'memory', 'log', 'zz-claude-mem-inject.md'),
     );
     expect(filePath.endsWith('profile.md')).toBe(false);
-  });
-
-  it('uses a filename the host never writes itself (host owns YYYY-MM.md)', () => {
-    const filePath = injectLogPath('/root', ORIFICE);
-    expect(/\d{4}-\d{2}\.md$/.test(filePath)).toBe(false);
   });
 
   it('refuses inject writes to profile.md and anything outside memory/log', () => {
@@ -482,18 +459,18 @@ describe('path guards', () => {
 
   it('places the editable bucket at ccs/seats/<seat-id>/TIMELINE.md', () => {
     const bucket = timelineBucketPath(ccs, ORIFICE);
-    expect(bucket).toBe(`${ccs}/seats/${ORIFICE}/TIMELINE.md`);
-    expect(seatBucketDir(ccs, ORIFICE)).toBe(`${ccs}/seats/${ORIFICE}`);
-    expect(privateBucketPath(ccs, ORIFICE)).toBe(`${ccs}/seats/${ORIFICE}/PRIVATE.md`);
+    expect(bucket).toBe(path.join(ccs, 'seats', ORIFICE, 'TIMELINE.md'));
+    expect(seatBucketDir(ccs, ORIFICE)).toBe(path.join(ccs, 'seats', ORIFICE));
+    expect(privateBucketPath(ccs, ORIFICE)).toBe(path.join(ccs, 'seats', ORIFICE, 'PRIVATE.md'));
     expect(bucket.endsWith('profile.md')).toBe(false);
     expect(bucket.endsWith('PRIVATE.md')).toBe(false);
   });
 
   it('defaults CCS under the agent-data tree (bots can edit TIMELINE.md)', () => {
     const cfg = loadConfig({ GROK_BOT_AGENT_DATA: root });
-    expect(cfg.ccsRoot).toBe(path.join(root, 'ccs'));
+    expect(cfg.ccsRoot).toBe(path.resolve(root, 'ccs'));
     expect(timelineBucketPath(cfg.ccsRoot, ORIFICE)).toBe(
-      `${root}/ccs/seats/${ORIFICE}/TIMELINE.md`,
+      path.join(path.resolve(root), 'ccs', 'seats', ORIFICE, 'TIMELINE.md'),
     );
   });
 

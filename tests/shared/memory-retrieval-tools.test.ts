@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { isRecursiveMemoryTool, isExplicitMemoryWrite } from '../../src/shared/memory-retrieval-tools.js';
+import { logger } from '../../src/utils/logger.js';
 import { observationHandler } from '../../src/cli/handlers/observation.js';
 
 describe('claude-mem retrieval and explicit note classifiers', () => {
@@ -14,8 +15,20 @@ describe('claude-mem retrieval and explicit note classifiers', () => {
     for (const name of ['save_memory', 'mcp__mcp_search__save_memory']) expect(isExplicitMemoryWrite(name)).toBe(true);
     expect(isExplicitMemoryWrite('mcp__other__save_memory')).toBe(false);
   });
+  it('keeps private review cards out of the observer on native and Claude-Mem tool transports', () => {
+    for (const name of ['get_review_stack', 'import_review_cards', 'mcp__mcp-search__get_review_stack', 'mcp__cmem__import_review_cards']) {
+      expect(isRecursiveMemoryTool(name)).toBe(true);
+    }
+    expect(isRecursiveMemoryTool('mcp__unrelated__import_review_cards')).toBe(false);
+  });
   it('drops retrieval hooks before any spool, runtime request or input logging', async () => {
-    const result = await observationHandler.execute({ sessionId: 'memory-read-fixture', cwd: '', toolName: 'mcp__mcp_search__mem_search', toolInput: { continuation: 'signed-memory-index' } });
-    expect(result).toMatchObject({ continue: true, suppressOutput: true, exitCode: 0 });
+    const dataIn = spyOn(logger, 'dataIn').mockImplementation(() => {});
+    try {
+      const result = await observationHandler.execute({ sessionId: 'memory-read-fixture', cwd: '', toolName: 'mcp__mcp_search__mem_search', toolInput: { continuation: 'signed-memory-index' } });
+      expect(result).toMatchObject({ continue: true, suppressOutput: true, exitCode: 0 });
+      expect(dataIn).not.toHaveBeenCalled();
+    } finally {
+      dataIn.mockRestore();
+    }
   });
 });
