@@ -245,9 +245,27 @@ export function parseRuntimeChecksum(checksums: string, assetName: string): stri
   return matches[0];
 }
 
+async function createProxyDispatcher(): Promise<unknown | undefined> {
+  if (!process.env.HTTPS_PROXY && !process.env.HTTP_PROXY && !process.env.https_proxy && !process.env.http_proxy) {
+    return undefined;
+  }
+  try {
+    const undici = await import('undici');
+    if (typeof undici.EnvHttpProxyAgent === 'function') {
+      return new undici.EnvHttpProxyAgent();
+    }
+  } catch {
+    // Fall back to default fetch dispatcher when undici is unavailable
+  }
+  return undefined;
+}
+
 async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
   const signal = timeoutMs === 0 ? undefined : AbortSignal.timeout(timeoutMs);
-  const response = await fetch(url, { signal, redirect: 'follow' });
+  const dispatcher = await createProxyDispatcher();
+  const init: RequestInit & { dispatcher?: unknown } = { signal, redirect: 'follow' };
+  if (dispatcher) init.dispatcher = dispatcher;
+  const response = await fetch(url, init);
   if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
   return Buffer.from(await response.arrayBuffer());
 }
