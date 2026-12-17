@@ -6,9 +6,9 @@
  */
 import { accessSync, constants, statSync } from 'fs';
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'child_process';
-import { join } from 'path';
+import { join, win32 } from 'path';
 import { homedir } from 'os';
-import { buildSpawnSyncInvocation, lookupWindowsCommand } from '../../shared/spawn.js';
+import { buildSpawnSyncInvocation, isCurrentDirectoryCandidate, isWindowsNativeExecutable, lookupWindowsCommand, lookupWindowsCommandCandidates, resolveVoltaShim, WINDOWS_CMD_EXTENSIONS } from '../../shared/spawn.js';
 
 const IS_WINDOWS = process.platform === 'win32';
 // Measured warm `--version` latency on macOS (2026-11-09): node 141 ms, bun
@@ -61,7 +61,71 @@ export function spawnVersionProbe(command: string, args: string[]) {
   return result;
 }
 
+/**
+ * Resolve every PATH candidate, not just the first where.exe result. A broken
+ * native exe must not mask a healthy second exe or a version-manager shim.
+ * Direct Unicode PATH enumeration also covers where.exe's lossy code page.
+ */
+export function windowsRuntimePathCandidates(
+  command: 'bun' | 'uv',
+  pathValue: string,
+  cwd: string,
+  isFile: (path: string) => boolean = isExecutableFile,
+): string[] {
+  const result: string[] = [];
+  for (const raw of pathValue.split(';')) {
+    const directory = raw.trim().replace(/^"(.*)"$/, '$1');
+    if (!win32.isAbsolute(directory) || win32.parse(directory).root === '\\') continue;
+    for (const ext of ['.exe', '.com', '.cmd', '.bat']) {
+      const candidate = win32.join(directory, command + ext);
+      if (!isCurrentDirectoryCandidate(candidate, cwd) && isFile(candidate)) result.push(candidate);
+    }
+  }
+  return result;
+}
+
+export function selectRunnableWindowsRuntime(
+  pathCandidates: string[],
+  commonPaths: string[],
+  probe: (candidate: string) => boolean,
+  resolveShim: (shim: string) => string | null = () => null,
+): string | null {
+  const seen = new Set<string>();
+  const tryCandidate = (candidate: string): boolean => {
+    const key = candidate.replace(/\\/g, '/').toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    try { return probe(candidate); } catch { return false; }
+  };
+  for (const candidate of pathCandidates.filter(isWindowsNativeExecutable)) {
+    if (tryCandidate(candidate)) return candidate;
+  }
+  for (const candidate of pathCandidates.filter(path => WINDOWS_CMD_EXTENSIONS.has(win32.extname(path).toLowerCase()))) {
+    const resolved = resolveShim(candidate);
+    if (resolved && isWindowsNativeExecutable(resolved) && tryCandidate(resolved)) return resolved;
+    if (tryCandidate(candidate)) return candidate;
+  }
+  // A file's presence is not evidence that it can run. In particular, a stale
+  // or quarantined exe in .bun/bin or .local/bin must trigger verified repair.
+  for (const candidate of commonPaths) {
+    if (tryCandidate(candidate)) return candidate;
+  }
+  return null;
+}
+
+function getWindowsRuntimePath(command: 'bun' | 'uv', commonPaths: string[]): string | null {
+  const candidates = [
+    ...windowsRuntimePathCandidates(command, process.env.PATH ?? '', process.cwd()),
+    ...lookupWindowsCommandCandidates(command),
+  ];
+  return selectRunnableWindowsRuntime(candidates, commonPaths, candidate => {
+    const result = spawnVersionProbe(candidate, ['--version']);
+    return result.status === 0 && Boolean(result.stdout?.trim());
+  }, shim => resolveVoltaShim(command, shim));
+}
+
 export function getToolPath(command: string, commonPaths: string[]): string | null {
+  if (IS_WINDOWS && (command === 'bun' || command === 'uv')) return getWindowsRuntimePath(command, commonPaths.filter(isExecutableFile));
   const pathCommand = IS_WINDOWS ? lookupWindowsCommand(command) : command;
   try {
     if (pathCommand) {
@@ -75,7 +139,7 @@ export function getToolPath(command: string, commonPaths: string[]): string | nu
   return commonPaths.find(isExecutableFile) || null;
 }
 
-/** PATH first (proven by `bun --version`), then the installer's well-known locations. */
+/** PATH first, then the installer's well-known locations. Windows probes both. */
 export function findBunExecutablePath(): string | null {
   return getToolPath('bun', bunCommonPaths());
 }
