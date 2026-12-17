@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
-import { execFile, spawnSync } from 'child_process';
-import { commandInvocation } from '../../shared/spawn.js';
+import { execFile, spawn, spawnSync } from 'child_process';
+import { commandInvocation, type CommandInvocation } from '../../shared/spawn.js';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { dirname, join } from 'path';
@@ -679,6 +679,82 @@ export async function ensureUv(
   return { uvPath, version };
 }
 
+const BUN_INSTALL_MAX_BUFFER = 16 * 1024 * 1024;
+
+/**
+ * A Windows batch shim is a cmd.exe parent of Bun, not Bun itself. Do not
+ * let execFile's timeout or maxBuffer kill that parent before taskkill can
+ * enumerate its descendants. Wait for the tree kill before reporting failure.
+ */
+function runBunShimInstall(invocation: CommandInvocation, cwd: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(invocation.command, invocation.args, {
+      cwd,
+      windowsVerbatimArguments: true,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let stopping = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(Object.assign(error, {
+        stdout: Buffer.concat(stdout).toString(),
+        stderr: Buffer.concat(stderr).toString(),
+      }));
+      else resolve();
+    };
+
+    const stop = (reason: string) => {
+      if (settled || stopping) return;
+      stopping = true;
+      clearTimeout(timer);
+      const cleanup = (error?: Error | null) => {
+        // Only fall back to terminating the wrapper AFTER taskkill completed
+        // or failed. Do not leave inherited output pipes keeping Node alive.
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(new Error(error ? reason + '; Windows process-tree cleanup failed: ' + error.message : reason));
+      };
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
+        cleanup(new Error('Windows shim exited before its process tree could be terminated'));
+        return;
+      }
+      const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.windir || 'C:\\Windows';
+      execFile(join(systemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+        timeout: 5000,
+        windowsHide: true,
+        shell: false,
+      }, cleanup);
+    };
+
+    const collect = (chunks: Buffer[], bytes: number, chunk: Buffer, stream: string): number => {
+      const remaining = BUN_INSTALL_MAX_BUFFER - bytes;
+      if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+      if (chunk.length > remaining) stop(stream + ' exceeded Bun install maxBuffer');
+      return Math.min(bytes + chunk.length, BUN_INSTALL_MAX_BUFFER);
+    };
+    child.stdout?.on('data', (chunk: Buffer) => { stdoutBytes = collect(stdout, stdoutBytes, chunk, 'stdout'); });
+    child.stderr?.on('data', (chunk: Buffer) => { stderrBytes = collect(stderr, stderrBytes, chunk, 'stderr'); });
+    child.on('error', error => { if (!stopping) finish(error); });
+    child.on('close', (code, signal) => {
+      if (!stopping) finish(code === 0 ? undefined : new Error('Bun install exited with ' + (signal ?? code)));
+    });
+    if (INSTALL_TIMEOUT_MS > 0) {
+      timer = setTimeout(() => stop('Bun install timed out after ' + INSTALL_TIMEOUT_MS + ' ms'), INSTALL_TIMEOUT_MS);
+    }
+  });
+}
+
 /**
  * `optional` also installs the server-runtime workspace's embedder, about
  * 300 MB. Plugin installs select only the root workspace, preserving native
@@ -708,7 +784,7 @@ export async function installPluginDependencies(
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd: targetDir,
         timeout: INSTALL_TIMEOUT_MS,
-        maxBuffer: 16 * 1024 * 1024,
+        maxBuffer: BUN_INSTALL_MAX_BUFFER,
         ...(IS_WINDOWS ? { windowsHide: true } : {}),
       }, (error, stdout, stderr) =>
         // execFile errors don't carry stdio; attach so describeExecError can report it.
@@ -716,7 +792,7 @@ export async function installPluginDependencies(
     });
 
   try {
-    await runBunInstall();
+    await (invocation.windowsVerbatimArguments ? runBunShimInstall(invocation, targetDir) : runBunInstall());
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     throw new Error(`bun install failed in ${targetDir}\n${describeExecError(err)}`);
