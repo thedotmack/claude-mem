@@ -176,12 +176,26 @@ jobs:
           $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
           & $bun test tests/shared/kill-process-tree-identity.test.ts --timeout 120000
 
+      - name: Installer Bun shim through Node
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+          & $bun test tests/npx-cli/install-bun-cmd-shim.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bun test tests/npx-cli/install-bun-node-process.test.ts --timeout 60000
+
       # The installer's refusal boundaries: non-TTY and TTY cases that require
       # exit 1, require --runtime worker, untouched settings (mode included) and
       # zero bootstrap/HTTP/task calls. They only ran on Linux (the test-lanes
       # check gate) until the 0o600 mode assertion and fixture caps were fixed
       # for Windows; run them here so installer regressions ship unseen on no
       # lane. The Pi+DSH detection describe stays skipped (needs real installs).
+      - name: Runtime recovery on Windows Node
+        shell: pwsh
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
+          & $bun test tests/npx-cli/windows-runtime-recovery.test.ts --timeout 60000
+
       - name: Combined-installer boundary suites
         shell: pwsh
         run: |

@@ -1,0 +1,115 @@
+name: Windows acquisition package QA (validation only)
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-acquisition-package-qa.yml'
+      - 'src/npx-cli/**'
+      - 'src/shared/**'
+      - 'plugin/**'
+permissions:
+  contents: read
+jobs:
+  packed-fresh-windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build runtime for packaging (not the customer runtime)
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'qa-build-bun.ps1'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://bun.sh/install.ps1' -OutFile $installer
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $installer).Hash.ToLower()
+          if ($hash -ne '11195a540a5e7ce6c6992e044b8c0dde17dbb254448098a24d21dd878c796daa') { throw 'Build Bun installer SHA256 mismatch' }
+          & ([scriptblock]::Create((Get-Content -Raw $installer))) -Version 1.4.4
+          $env:PATH = "$(Join-Path $env:USERPROFILE '.bun\bin');$env:PATH"
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fresh packed install, no Bun or uv, real worker readiness and deferred setup
+        shell: pwsh
+        env:
+          DO_NOT_TRACK: '1'
+          CLAUDE_MEM_TELEMETRY: '0'
+          CLAUDE_MEM_TELEMETRY_ERRORS: '0'
+          CLAUDE_MEM_ONLINE_OPTIN: 'false'
+          CLAUDE_MEM_AUTO_UPDATE: 'false'
+          CLAUDE_MEM_SKIP_SHELL_RC: '1'
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'CMEM acquisition QA'
+          if (Test-Path $root) { throw 'QA directory unexpectedly exists' }
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $node = (Get-Command node.exe).Source
+          $npm = (Get-Command npm.cmd).Source
+          & $npm pack --ignore-scripts --pack-destination $root
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archives = @(Get-ChildItem -LiteralPath $root -Filter '*.tgz')
+          if ($archives.Count -ne 1) { throw 'Expected exactly one candidate tarball' }
+          $package = Join-Path $root 'consumer'
+          $env:USERPROFILE = Join-Path $root 'profile'
+          $env:HOME = $env:USERPROFILE
+          $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+          $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+          $env:CLAUDE_CONFIG_DIR = Join-Path $env:USERPROFILE '.claude'
+          $env:CLAUDE_MEM_DATA_DIR = Join-Path $env:USERPROFILE '.claude-mem'
+          $env:BUN_INSTALL = Join-Path $env:USERPROFILE '.bun'
+          $env:CLAUDE_MEM_WORKER_HOST = '127.0.0.1'
+          $env:CLAUDE_MEM_WORKER_PORT = '37891'
+          $env:CLAUDE_MEM_WORKER_AUTOSTART = 'true'
+          Remove-Item Env:CLAUDE_MEM_WORKER_URL -ErrorAction SilentlyContinue
+          Remove-Item Env:ANTHROPIC_API_KEY, Env:ANTHROPIC_AUTH_TOKEN, Env:OPENROUTER_API_KEY -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $package,$env:LOCALAPPDATA,$env:APPDATA,$env:CLAUDE_CONFIG_DIR | Out-Null
+          $env:PATH = (($env:PATH -split ';') | Where-Object {
+            $dir = $_.Trim('"')
+            if (-not $dir) { return $false }
+            $found = $false
+            foreach ($name in @('bun.exe','bun.cmd','bun.bat','bun.com','uv.exe','uv.cmd','uv.bat','uv.com')) {
+              if (Test-Path -LiteralPath (Join-Path $dir $name) -ErrorAction SilentlyContinue) { $found = $true }
+            }
+            return -not $found
+          }) -join ';'
+          Set-Location $root
+          if (Get-Command bun,uv -ErrorAction SilentlyContinue) { throw 'Runtime leaked from build environment' }
+          & $npm install --prefix $package $archives[0].FullName --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = Join-Path $package 'node_modules\claude-mem'
+          $cli = Join-Path $installed 'dist\npx-cli\index.js'
+          $version = (Get-Content -Raw (Join-Path $installed 'plugin\.claude-plugin\plugin.json') | ConvertFrom-Json).version
+          try {
+            # Deferred setup uses the real installer and starts the worker, but does not
+            # create an account or claim a Cloud Sync trial. No staging secrets in PR CI.
+            & $node $cli install --setup defer
+            if ($LASTEXITCODE -ne 0) { throw "Packed install exited $LASTEXITCODE" }
+            $bun = Join-Path $env:BUN_INSTALL 'bin\bun.exe'
+            if (-not (Test-Path -LiteralPath $bun)) { throw 'Fresh installer did not provision Bun into the isolated profile' }
+            & $bun --version
+            if ($LASTEXITCODE -ne 0) { throw 'Provisioned Bun cannot run' }
+            if (Get-Command uv -ErrorAction SilentlyContinue) { throw 'Unexpected uv dependency' }
+            if (Test-Path (Join-Path $env:USERPROFILE '.local\bin\uv.exe')) { throw 'Installer unexpectedly provisioned uv' }
+            $deadline = (Get-Date).AddMinutes(2)
+            $ready = $false
+            do {
+              try {
+                $health = Invoke-RestMethod -Uri 'http://127.0.0.1:37891/api/health' -TimeoutSec 3
+                $readiness = Invoke-RestMethod -Uri 'http://127.0.0.1:37891/api/readiness' -TimeoutSec 3
+                $ready = $health.status -eq 'ok' -and $health.platform -eq 'win32' -and $health.version -eq $version -and $health.initialized -eq $true -and $readiness.status -eq 'ready'
+              } catch { $ready = $false }
+              if (-not $ready) { Start-Sleep -Seconds 2 }
+            } until ($ready -or (Get-Date) -ge $deadline)
+            if (-not $ready) { throw 'Candidate Windows worker did not reach healthy initialized state' }
+            $setup = Invoke-RestMethod -Uri 'http://127.0.0.1:37891/api/setup/state' -TimeoutSec 5
+            if ($setup.install.status -ne 'waiting') { throw 'Deferred browser setup is not waiting' }
+            $ui = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:37891/?setup=1' -TimeoutSec 5
+            if ($ui.StatusCode -ne 200) { throw 'Setup page unavailable' }
+            Write-Host "Verified packed Windows installer, fresh Bun, no uv, initialized worker $version and deferred browser setup"
+            Write-Host 'NOT VERIFIED: first memory, authorized Cloud Sync account/trial activation or first sync'
+          } finally {
+            & $node $cli stop
+          }

@@ -20,7 +20,7 @@ import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInst
 import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
 import {
   ensureBun,
-  ensureUv,
+  runtimeFailureStage,
   installPluginDependencies,
   provisionTreeSitterCli,
   writeInstallMarker,
@@ -31,7 +31,7 @@ import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '..
 import { parseWebRef } from '../install/web-ref.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
-import { ErrorSeverity } from '../install/error-taxonomy.js';
+import { ErrorSeverity, WORKER_START_FAILURE_CATEGORY } from '../install/error-taxonomy.js';
 import {
   clearLastInstallError,
   createInstallSummary,
@@ -3460,8 +3460,11 @@ export async function runInstallCommand(options: InstallOptions = {}): Promise<v
     const err = error instanceof Error ? error : new Error(String(error));
     if (err instanceof InstallAbortError) {
       // err.category.id is OUR taxonomy id (error-taxonomy.ts), never a message.
+      const stage = runtimeFailureStage(err);
       await captureInstallFailed({
         error_category: err.category.id,
+        ...(stage ? { stage } : {}),
+        ...(err.phase ? { phase: err.phase } : {}),
         interactive: isInteractive,
         install_method: detectInstallMethod(),
         claude_code_version: detectClaudeCodeVersion(),
@@ -3517,7 +3520,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // Captured by the runtime-setup task below; reported on install_completed
   // so funnel dropoff can be sliced by toolchain versions.
   let installedBunVersion: string | undefined;
-  let installedUvVersion: string | undefined;
 
   if (isInteractive) {
     if (!options.update) await playBanner();
@@ -3664,10 +3666,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         task: async (message) => {
           message('Checking Bun…');
           const { version: bunVersion } = await ensureBun(summary);
-          message('Checking uv…');
-          const { version: uvVersion } = await ensureUv(summary);
+          // Since v17.5 the built-in vector index no longer launches Chroma/uvx.
+          // Optional Python skills can install uv themselves; never gate core onboarding on it.
+          const uvVersion = 'not-required';
           installedBunVersion = bunVersion;
-          installedUvVersion = uvVersion;
           const cacheDir = pluginCacheDirectory(version);
           if (!isInstallCurrent(cacheDir, version)) {
             const { bunPath } = await ensureBun();
@@ -3693,7 +3695,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
           writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
           message('Placing the claude-mem hook launcher on PATH…');
           const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
-          return `Runtime ready (Bun ${bunVersion}, uv ${uvVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
+          return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
         },
       },
     ];
@@ -3746,7 +3748,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               marketplaceDirectory(),
               version,
               installedBunVersion ?? 'unknown',
-              installedUvVersion ?? 'unknown',
+              'not-required',
             );
           } finally {
             stopHeartbeat();
@@ -3779,6 +3781,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       // --no-auto-start skips the start on purpose; that run leaves the worker to the caller.
       log.error('Setup is saved, but the worker did not start, so the setup page is not available. Run npx claude-mem doctor, then retry npx claude-mem install --setup defer.');
       process.exitCode = 1;
+      await captureInstallWorkerStartFailed();
       return;
     }
     log.info(`Installed. Setup is waiting at http://127.0.0.1:${getSetting('CLAUDE_MEM_WORKER_PORT')}/?setup=1`);
@@ -3870,6 +3873,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         },
       }]);
       if ((workerStartResult as WorkerStartResult) === 'dead') {
+        await captureInstallWorkerStartFailed();
         throw new Error('The setup page needs the worker, which did not start. Run npx claude-mem doctor, then retry npx claude-mem install.');
       } else {
         browserOutcome = await runBrowserSetup({
@@ -4279,6 +4283,12 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // After promptTelemetryOptIn so a just-made consent choice is honored.
   // ide/provider/runtime_mode/install_method are installer enums, the
   // *_version values are tool version strings — never user data.
+  // The terminal already declared this install failed and set a nonzero exit code.
+  // Do not also emit a successful completion (which hides it in ID-level funnels).
+  if (workerFailedToStart) {
+    await captureInstallWorkerStartFailed();
+    return;
+  }
   await captureInstallCompleted({
     ide: selectedIDEs.join(','),
     provider: selectedProvider,
@@ -4290,7 +4300,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     interactive: isInteractive,
     install_method: detectInstallMethod(),
     bun_version: installedBunVersion,
-    uv_version: installedUvVersion,
     claude_code_version: detectClaudeCodeVersion(),
   });
 }
@@ -4312,6 +4321,17 @@ export async function captureInstallCompleted(properties: Record<string, unknown
  * auto_update_failed reports that run, with the stage it failed at
  * (shared/auto-update-install-run.ts).
  */
+/** A bounded category, no boot log, path or customer data. Same consent and update guards. */
+async function captureInstallWorkerStartFailed(): Promise<void> {
+  await captureInstallFailed({
+    error_category: WORKER_START_FAILURE_CATEGORY,
+    phase: 'worker-start',
+    interactive: isInteractive,
+    install_method: detectInstallMethod(),
+    claude_code_version: detectClaudeCodeVersion(),
+  });
+}
+
 export async function captureInstallFailed(properties: Record<string, unknown>): Promise<void> {
   if (isInstallRunByAutoUpdate()) return;
   await captureCliEvent('install_failed', properties, { person: true });
@@ -4322,7 +4342,7 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
   const cacheDir = pluginCacheDirectory(version);
   const marketplaceDir = marketplaceDirectory();
   let bunVersion = 'unknown';
-  let uvVersion = 'unknown';
+  const uvVersion = 'not-required';
 
   if (isInteractive) {
     p.intro(styleText(['bgCyan', 'black'], ' claude-mem repair '));
@@ -4338,9 +4358,6 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         message('Checking Bun…');
         const bun = await ensureBun(summary);
         bunVersion = bun.version;
-        message('Checking uv…');
-        const uv = await ensureUv(summary);
-        uvVersion = uv.version;
         // Repair must regenerate the cache if it was wiped (e.g. user ran
         // `rm -rf ~/.claude/plugins/cache`). Without this, bun install would
         // fail immediately with no package.json to install against.
@@ -4357,7 +4374,7 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         writeInstallMarker(cacheDir, version, bunVersion, uvVersion);
         message('Placing the claude-mem hook launcher on PATH…');
         const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
-        return `Runtime ready (Bun ${bunVersion}, uv ${uvVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
+        return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
       },
     },
     {
