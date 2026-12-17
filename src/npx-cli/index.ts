@@ -54,7 +54,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'claude-mem messages status|enable|disable')}   Show or change the "Messages from Claude-Mem" note (on by default)
 
 ${styleText('bold', 'Year in Review')} (requires Bun and local Claude-Mem history):
-  ${styleText('cyan', 'npx claude-mem@latest 2026')}         Open your private 2026 recap from any terminal
+  ${styleText('cyan', 'npx claude-mem@latest 2026')}         Watch your 2026 recap and share a card
 
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
   ${styleText('cyan', 'npx claude-mem sync connect --account <account-id>')}   Connect an installed computer without importing history

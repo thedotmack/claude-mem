@@ -316,7 +316,7 @@
       : '';
     const tags = base.memoryTags + base.promptTags - base.tagged;
     const titleNotice = data.titles
-      ? 'This file includes selected local titles. Keep the HTML private.'
+      ? 'This file includes saved titles. The cards leave them out.'
       : 'This file contains dates, categories and aggregate counts. It contains no titles or prompts.';
     return `<p class="intro-note">${data.closed ? '2026' : 'Jan 1 through ' + cutoff} · ${data.zone.replaceAll('_', ' ')}<br>Local records retained when this review was made.</p>
   <div class="filters">
@@ -580,6 +580,6 @@
     stage.hidden = true;
     el('startup').hidden = false;
     el('startup').textContent =
-      'Your recap could not be drawn here. Open this private file in a current browser or run /2026 again.';
+      'Your recap could not be drawn here. Open this file in a current browser or run /2026 again.';
   });
 })();

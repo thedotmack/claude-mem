@@ -14,6 +14,8 @@ describe('npx claude-mem 2026', () => {
       console.log = original;
     }
     expect(lines.join('\n')).toContain('--no-open');
+    expect(lines.join('\n')).toContain('share a card');
+    expect(lines.join('\n')).not.toMatch(/private recap/i);
   });
 
   test('refuses any argument other than --no-open and --with-titles', () => {
@@ -28,7 +30,7 @@ describe('npx claude-mem 2026', () => {
   });
 });
 
-test('dedicated plugin adapters use the same private, local-only terminal fallback', () => {
+test('dedicated plugin adapters use the same terminal fallback and sharing guidance', () => {
   const file = (path: string) => readFileSync(join(import.meta.dir, '../..', path), 'utf8');
   const adapter = file('claude-mem-cursor/skills/2026/SKILL.md');
   expect(adapter).toContain('npx claude-mem@latest 2026');

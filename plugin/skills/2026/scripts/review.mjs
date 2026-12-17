@@ -250,7 +250,7 @@ export function savePrivate(html, root = join(homedir(), '.claude-mem')) {
     st.isSymbolicLink() ||
     (process.platform !== 'win32' && process.getuid && (st.uid !== process.getuid() || st.mode & 0o077))
   )
-    throw new ReviewError('Use an owner-only folder for the private year in review.');
+    throw new ReviewError('Use an owner-only folder for the year in review.');
   const fn = join(where, 'Claude-Mem-2026.html'),
     tmp = join(where, '.' + randomUUID() + '.tmp');
   try {
@@ -275,7 +275,7 @@ if (import.meta.main) {
     process.stdout.write(
       JSON.stringify({
         error:
-          e instanceof ReviewError ? e.message : 'Unable to create the private review. Check local folder permissions.',
+          e instanceof ReviewError ? e.message : 'Unable to create the recap. Check local folder permissions.',
       }),
     );
     process.exitCode = 1;

@@ -5,10 +5,10 @@ import { npmPackagePluginDirectory } from '../utils/paths.js';
 
 const help = `Usage: npx claude-mem@latest 2026 [--no-open] [--with-titles]
 
-Open a private recap of eligible memories saved on this computer.
+Watch your 2026 recap and share a card from the final scene.
 Requires Bun and a local Claude-Mem history. No sign-in or running worker needed.
-  --no-open      Write the private HTML and print its link without opening a browser.
-  --with-titles  Embed selected saved titles in the private HTML only. Share the PNG, never the HTML.`;
+  --no-open      Write the HTML and print its link without opening a browser.
+  --with-titles  Include saved titles in the HTML. Shared PNGs omit titles.`;
 
 /** Run the packaged skill, never a script resolved from the current project. */
 export function runYearReview(args: string[]): number {
