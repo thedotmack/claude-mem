@@ -291,7 +291,8 @@ describe('installer terminal worker outcome telemetry', () => {
           expect(process.exitCode).toBe(1);
         }
       } finally {
-        process.exitCode = oldExitCode;
+        // Bun ignores `process.exitCode = undefined`, so restore an unset code as 0.
+        process.exitCode = oldExitCode ?? 0;
         capture.mockRestore();
         stop.mockRestore();
         start.mockRestore();
