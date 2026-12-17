@@ -11,6 +11,7 @@ import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.j
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { epochMs } from '../../../../shared/epoch-ms.js';
 import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
@@ -542,13 +543,13 @@ export class SearchRoutes extends BaseRouteHandler {
       ...observations.map((obs: ObservationSearchResult) => ({
         type: 'observation' as const,
         data: obs,
-        epoch: obs.created_at_epoch,
+        epoch: epochMs(obs.created_at_epoch),
         created_at: obs.created_at
       })),
       ...sessions.map((sess: SessionSummarySearchResult) => ({
         type: 'session' as const,
         data: sess,
-        epoch: sess.created_at_epoch,
+        epoch: epochMs(sess.created_at_epoch),
         created_at: sess.created_at
       }))
     ];

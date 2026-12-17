@@ -791,19 +791,19 @@ export class SearchManager {
       ...observations.map(obs => ({
         type: 'observation' as const,
         data: obs,
-        epoch: obs.created_at_epoch,
+        epoch: epochMs(obs.created_at_epoch),
         created_at: obs.created_at
       })),
       ...sessions.map(sess => ({
         type: 'session' as const,
         data: sess,
-        epoch: sess.created_at_epoch,
+        epoch: epochMs(sess.created_at_epoch),
         created_at: sess.created_at
       })),
       ...prompts.map(prompt => ({
         type: 'prompt' as const,
         data: prompt,
-        epoch: prompt.created_at_epoch,
+        epoch: epochMs(prompt.created_at_epoch),
         created_at: prompt.created_at
       }))
     ];

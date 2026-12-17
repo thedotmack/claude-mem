@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import type { AddressInfo } from 'net';
+import express from 'express';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { FormattingService } from '../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../src/services/worker/TimelineService.js';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
+import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import { formatDate, formatDateTime, formatSystemLocaleDateTime, formatTime } from '../../src/shared/timeline-formatting.js';
 
 // Older installs left some epoch columns in seconds; `created_at` holds the same instant as text.
@@ -31,10 +34,10 @@ function inSeconds(table: 'observations' | 'session_summaries' | 'user_prompts',
   return id;
 }
 
-function seedObservation(title: string, epoch: number): number {
+function seedObservation(title: string, epoch: number, files_read: string[] = []): number {
   return store.storeObservation(memory, project, {
     type: 'bugfix', title, subtitle: null, narrative: `${title} body`,
-    facts: [], concepts: [], files_read: [], files_modified: [],
+    facts: [], concepts: [], files_read, files_modified: [],
   }, 1, 0, epoch).id;
 }
 
@@ -127,5 +130,49 @@ test('session and ISO anchors keep the same mixed-unit turn and nearest cross-ki
     const text = (await manager.timeline({ anchor, project, depth_before: 1, depth_after: 1 })).content[0].text;
     expect(text.match(/Earlier observation|Same turn|Turn summary|Next prompt|Distant observation/g))
       .toEqual(['Earlier observation', 'Same turn', 'Turn summary', 'Next prompt']);
+  }
+});
+
+// A summary stored in seconds between two observations stored in milliseconds, one minute apart.
+function seedMergedKinds(): { oldest: string; middle: string; newest: string } {
+  const oldest = seedObservation('Oldest observation', at, ['src/file.ts']);
+  const middle = inSeconds('session_summaries', store.storeSummary(memory, project, {
+    request: 'Middle summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    files_read: ['src/file.ts'],
+  }, 1, 0, at + 60_000).id, at + 60_000);
+  const newest = seedObservation('Newest observation', at + 120_000, ['src/file.ts']);
+  return { oldest: `#${oldest}`, middle: `#S${middle}`, newest: `#${newest}` };
+}
+
+const rowIds = (text: string) => Array.from(text.matchAll(/^\| (#S?\d+) \|/gm), match => match[1]);
+
+test('date-ordered search merges a seconds row by its instant before applying the limit', async () => {
+  const { oldest, middle, newest } = seedMergedKinds();
+  const search = async (args: object) => rowIds((await manager.search({ project, ...args })).content[0].text);
+
+  expect(await search({ orderBy: 'date_desc' })).toEqual([newest, middle, oldest]);
+  expect(await search({ orderBy: 'date_asc' })).toEqual([oldest, middle, newest]);
+  expect(await search({ orderBy: 'date_desc', limit: 2 })).toEqual([newest, middle]);
+  expect(await search({ orderBy: 'date_asc', limit: 1 })).toEqual([oldest]);
+});
+
+test('file search merges a seconds row by its instant', async () => {
+  const { oldest, middle, newest } = seedMergedKinds();
+  const app = express();
+  new SearchRoutes(manager).setupRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
+  const { port } = server.address() as AddressInfo;
+  const byFile = async (orderBy: string) => {
+    const query = new URLSearchParams({ filePath: 'src/file.ts', project, orderBy });
+    const response = await fetch(`http://127.0.0.1:${port}/api/search/by-file?${query}`);
+    return rowIds((await response.json() as { content: Array<{ text: string }> }).content[0].text);
+  };
+  try {
+    expect(await byFile('date_desc')).toEqual([newest, middle, oldest]);
+    expect(await byFile('date_asc')).toEqual([oldest, middle, newest]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
