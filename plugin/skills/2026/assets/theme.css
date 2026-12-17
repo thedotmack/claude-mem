@@ -570,6 +570,21 @@ th {
 #image-preview .actions {
   justify-content: center;
 }
+#suggested-caption {
+  border-top: 1px solid var(--rule);
+  margin-top: 16px;
+  text-align: center;
+  font-size: 15px;
+}
+#card-caption {
+  white-space: pre-line;
+  user-select: text;
+  overflow-wrap: anywhere;
+  margin: 14px auto 4px;
+}
+#suggested-caption .fine:not(:empty) {
+  display: block;
+}
 [data-panel='export'] .fine {
   text-align: center;
 }

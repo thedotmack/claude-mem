@@ -83,10 +83,22 @@ async function exportsFor(page, dest, save = false) {
   const featured = await featuredFor(page);
   await page.click('[data-action=export]');
   await page.waitForSelector('#details[data-panel=export]');
+  const captions = new Set();
   for (const card of ['identity', 'run', 'year']) {
     await page.click('[data-card=' + card + ']');
+    const caption = await page.locator('#card-caption').textContent();
+    assert.match(caption, /\?\nhttps:\/\/cmem\.ai\/2026$/);
+    assert.doesNotMatch(caption, forbidden);
+    assert.doesNotMatch(caption, /Cloud Sync|trial|Codex|Grok Build|file:\/\/|\?r=/i);
+    if (card === 'identity') assert.match(caption, /^I’m The .+\. What are you\?/);
+    if (card === 'run') assert.match(caption, /streak was 60 days/);
+    if (card === 'year') assert.match(caption, /240 memories/);
+    captions.add(caption);
+    await page.click('#suggested-caption button');
+    assert.equal(await page.evaluate(() => window.copies.at(-1)), caption);
     for (const format of ['portrait', 'story']) {
       await page.click('[data-format=' + format + ']');
+      assert.equal(await page.locator('#card-caption').textContent(), caption);
       assert.equal(await page.locator('[data-card][aria-pressed=true]').getAttribute('data-card'), card);
       assert.equal(await page.locator('[data-format][aria-pressed=true]').getAttribute('data-format'), format);
       const name = 'Claude-Mem-2026-' + card + '-' + format + '.png';
@@ -120,7 +132,12 @@ async function exportsFor(page, dest, save = false) {
       await download.delete();
     }
   }
+  assert.equal(captions.size, 3);
   if (save) {
+    await page.evaluate(() => (window.denyCopy = true));
+    await page.click('#suggested-caption button');
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), await page.locator('#card-caption').textContent());
+    await page.evaluate(() => (window.denyCopy = false));
     await page.evaluate(() => (window.shareError = 'AbortError'));
     await page.click('[data-action=share]');
     assert.equal(await page.locator('#image-preview [role=status]').innerText(), '');
