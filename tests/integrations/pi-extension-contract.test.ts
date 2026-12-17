@@ -11,6 +11,7 @@ let originalFetch: typeof fetch;
 let tempDataDir: string;
 let prevDataDir: string | undefined;
 let prevPiHint: string | undefined;
+let prevRedactEnabled: string | undefined;
 let handlers: Map<string, Handler>;
 let tools: Map<string, any>;
 let calls: Array<{ route: string; url: URL; body?: any }>;
@@ -30,9 +31,11 @@ const useSession = (sid: string, cwd = '/work/project') => {
 beforeEach(() => {
   prevDataDir = process.env.CLAUDE_MEM_DATA_DIR;
   prevPiHint = process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED;
+  prevRedactEnabled = process.env.CLAUDE_MEM_REDACT_ENABLED;
   tempDataDir = mkdtempSync(join(tmpdir(), 'cmem-pi-contract-'));
   process.env.CLAUDE_MEM_DATA_DIR = tempDataDir;
   delete process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED;
+  delete process.env.CLAUDE_MEM_REDACT_ENABLED;
   _resetRedactionConfigCache();
   originalFetch = globalThis.fetch;
   handlers = new Map(); tools = new Map(); calls = []; stamp = 100;
@@ -52,6 +55,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  if (prevRedactEnabled === undefined) delete process.env.CLAUDE_MEM_REDACT_ENABLED; else process.env.CLAUDE_MEM_REDACT_ENABLED = prevRedactEnabled;
+  _resetRedactionConfigCache();
   if (prevDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR; else process.env.CLAUDE_MEM_DATA_DIR = prevDataDir;
   if (prevPiHint === undefined) delete process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED; else process.env.CLAUDE_MEM_PI_TOOL_HINT_ENABLED = prevPiHint;
   rmSync(tempDataDir, { recursive: true, force: true });
@@ -569,6 +574,7 @@ describe('native Pi capture', () => {
 
   it('redacts secrets in persisted tool-result observations before posting', async () => {
     process.env.CLAUDE_MEM_REDACT_ENABLED = 'true';
+    _resetRedactionConfigCache();
     await emit('session_start');
     await ask('read the file', 'user-redact');
     const secret = 'sk-ant-1234567890abcdef1234567890ABCDEF';

@@ -20,7 +20,6 @@ import { MAX_ENRICHMENT_CHARS } from '../opencode-plugin/tool-call-guidance.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../ui/memory-search-contract.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
-import { getRedactionConfig, redactSensitive } from '../../utils/redaction.js';
 
 interface PiMessage {
   role?: string;
@@ -417,11 +416,9 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     // Strip complete private/context regions before the size cap can remove
     // their closing tag and make the worker see an ordinary unclosed tag.
     const text = stripMemoryTags(extractTextContent(event.content));
-    // Redact secrets before persisting tool output to inference memory.
-    const redactedText = redactSensitive(text, getRedactionConfig()).redacted;
     const toolName = canonicalCaptureToolName(event.toolName);
     const toolInput = captureToolInput(event.toolName, event.input);
-    const qualified = event.isError === true ? buildQualifiedToolError(redactedText) : undefined;
+    const qualified = event.isError === true ? buildQualifiedToolError(text) : undefined;
     return enqueue(session, ctx, async () => {
       if (!session.anchored || session.excluded) return;
       if (session.rules && ['Read', 'Edit', 'Write'].includes(toolName)) {
@@ -437,7 +434,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         contentSessionId: session.id, cwd: session.cwd, platformSource: 'pi',
         tool_name: toolName, tool_input: toolInput,
         // Whole code points only: a lone surrogate has no UTF-8 form and lands as U+FFFD.
-        tool_response: qualified ?? retainTextHeadTail(redactedText, MAX_TOOL_ERROR_CHARS, 0).head,
+        tool_response: qualified ?? retainTextHeadTail(text, MAX_TOOL_ERROR_CHARS, 0).head,
         tool_use_id: toolCallId,
         telemetryToolEpochMs,
       });
@@ -457,9 +454,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     if (!claimToolCallId(session, toolCallId)) return;
     const toolName = canonicalCaptureToolName(message.toolName);
     const text = stripMemoryTags(extractTextContent(message.content));
-    // Redact secrets before persisting tool output to inference memory.
-    const redactedText = redactSensitive(text, getRedactionConfig()).redacted;
-    const qualified = buildQualifiedToolError(redactedText);
+    const qualified = buildQualifiedToolError(text);
     const telemetryToolEpochMs = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
       ? message.timestamp
       : Date.now();
