@@ -212,7 +212,7 @@ import { startDeliverableReviewMaintenance } from './work-view/automatic-deliver
 import { setIngestContext, attachIngestGeneratorStarter } from './worker/http/shared.js';
 import { DEFAULT_CONFIG_PATH, DEFAULT_STATE_PATH, expandHomePath, scopeNativeHookBackedCodexWatches, loadTranscriptWatchConfig } from './transcripts/config.js';
 import { TranscriptWatcher } from './transcripts/watcher.js';
-import { ensureWireGatewayRunning } from './wire-gateway/WireGatewayService.js';
+import { ensureWireGatewayRunning } from './wire-gateway/gateway-lifecycle.js';
 import { runMemoryCommand } from './memory/cli.js';
 import { SyncApply } from './sync/SyncApply.js';
 import { ContextCacheService } from './worker/ContextCacheService.js';

@@ -12,7 +12,6 @@ import { homedir } from 'os';
 import { resolve as resolvePath } from 'path';
 import { fileURLToPath } from 'url';
 import type { Server } from 'bun';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import {
   DATA_DIR,
   USER_SETTINGS_PATH,
@@ -22,19 +21,15 @@ import {
   wireGatewaySubdirPath,
 } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
-import { pollUntil, readServiceStateFile, removeServiceState, restrictFileMode, waitForPidExit, writeServiceState, type ServiceStateFiles } from '../../shared/pid-state.js';
+import { restrictFileMode, writeServiceState } from '../../shared/pid-state.js';
 import {
   createProcessRegistry,
-  verifyPidFileOwnership,
   type PidInfo,
   type ProcessRegistry,
 } from '../../supervisor/process-registry.js';
-import { killProcessTree } from '../../shared/kill-process-tree.js';
 import { formatHostForUrl } from '../../shared/worker-url.js';
-import { spawnDaemon } from '../infrastructure/ProcessManager.js';
 import { assertWireGatewayBun, loadWireGatewayConfig, type WireGatewayConfig } from './config.js';
 import {
-  WIRE_GATEWAY_IDENTITY_NAME,
   WIRE_GATEWAY_VERSION,
   createWireGatewayFetchHandler,
   createWireTeamListenerFetchHandler,
@@ -42,7 +37,6 @@ import {
   wireGatewayIdentity,
 } from './router.js';
 import {
-  WIRE_GATEWAY_STOP_EXIT_MARGIN_MS,
   installWireGatewayOsService,
   uninstallWireGatewayOsService,
 } from './os-service.js';
@@ -54,6 +48,24 @@ import {
   setWireGatewayRouteFeature,
   type WireGatewayCaptureSource,
 } from './routes.js';
+import {
+  START_READY_TIMEOUT_MS,
+  WIRE_STATUS_REQUEST_TIMEOUT_MS,
+  countWireGatewayRoutes,
+  ensureWireGatewayRunning,
+  probeWireGatewayIdentity,
+  readRunningWireGatewayPid,
+  readWireGatewayPidFile,
+  readWireGatewayRuntimeState,
+  removeWireGatewayStateIfOwnedBy,
+  startWireGatewayDaemon,
+  stopRunningWireGateway,
+  type WireGatewayRuntimeState,
+  type WireGatewayStartResult,
+  type WireGatewayStartStatus,
+  wireGatewayStateFiles,
+  wireStatusGatewayOrigin,
+} from './gateway-lifecycle.js';
 import { composeRelayObservers, createWireGatewayRelay, relayActivityCounts, type RelayObserver } from './relay/relay.js';
 import { WireLaunchRegistry } from './identity/launch-registry.js';
 import { DEFAULT_REQUEST_BODY_IDLE_TIMEOUT_MS } from './relay/request-body.js';
@@ -133,7 +145,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // server.timeout(req, 0). Report 08 §Q2.
 const WIRE_GATEWAY_IDLE_TIMEOUT_SECONDS = 255;
 
-const START_READY_TIMEOUT_MS = 10_000;
 const DRAIN_POLL_INTERVAL_MS = 50;
 
 const PROCESS_REGISTRY_ID = 'wire-gateway';
@@ -280,18 +291,6 @@ function defaultRewriteStages(
   ];
 }
 
-export interface WireGatewayRuntimeState {
-  name: typeof WIRE_GATEWAY_IDENTITY_NAME;
-  version: string;
-  instance: string;
-  pid: number;
-  port: number;
-  host: string;
-  startedAt: string;
-  /** A shared gateway's team listener; absent on a single-user gateway. */
-  sharedHost?: string;
-  sharedPort?: number;
-}
 
 export class WireGatewayService {
   private readonly options: WireGatewayServiceOptions;
@@ -793,24 +792,10 @@ export async function buildWireStatusReport(inputs: WireStatusReportInputs): Pro
   };
 }
 
-/**
- * How long a GET /wire/status to the running gateway may take: it answers from
- * cached probe answers and a few small files and never waits on a probe, so
- * anything slower means the gateway is stuck. Shared by `wire status` and the
- * viewer's proxy route.
- */
-export const WIRE_STATUS_REQUEST_TIMEOUT_MS = 2_000;
-
 /** The running gateway's own report, for what only it knows (in-memory lastSeen, capture counters); null when it does not answer. */
 export async function fetchRunningWireGatewayStatus(origin: string): Promise<WireStatusReport | null> {
   const answer = await requestJsonDirectly<WireStatusReport>({ url: `${origin}/wire/status`, timeoutMs: WIRE_STATUS_REQUEST_TIMEOUT_MS });
   return answer?.statusCode === 200 ? answer.body : null;
-}
-
-/** Where `wire status` asks: the running gateway's own saved address, the configured one only when none runs. */
-export function wireStatusGatewayOrigin(config: Pick<WireGatewayConfig, 'host' | 'port'>, runningState: Pick<WireGatewayRuntimeState, 'host' | 'port'> | null): string {
-  const { host, port } = runningState ?? config;
-  return `http://${formatHostForUrl(host)}:${port}`;
 }
 
 /**
@@ -849,169 +834,32 @@ async function wireStatusReportForCli(config: WireGatewayConfig): Promise<WireSt
 }
 
 // ---------------------------------------------------------------------------
-// State files (ServerService writeServerState/readServerPidFile pattern)
-
-/** Paths read on each use: tests and the CLI point CLAUDE_MEM_DATA_DIR elsewhere. */
-function wireGatewayStateFiles(): ServiceStateFiles {
-  return { pidFile: paths.wireGatewayPid(), portFile: paths.wireGatewayPort(), runtimeFile: paths.wireGatewayRuntime(), fileMode: WIRE_GATEWAY_FILE_MODE };
-}
-
-export function readWireGatewayPidFile(): PidInfo | null {
-  return readServiceStateFile<PidInfo>(paths.wireGatewayPid(), 'WIRE', 'wire gateway PID file');
-}
-
-export function readWireGatewayRuntimeState(): WireGatewayRuntimeState | null {
-  return readServiceStateFile<WireGatewayRuntimeState>(paths.wireGatewayRuntime(), 'WIRE', 'wire gateway runtime state file');
-}
-
-function sameWireGatewayInstance(a: PidInfo, b: PidInfo): boolean {
-  return a.pid === b.pid && a.startedAt === b.startedAt && a.startToken === b.startToken;
-}
-
-/**
- * Remove the PID/port/runtime files only while the PID file still names
- * `owner` (or is gone). A replacement that started in the meantime (worker
- * autostart, another `wire start`) has rewritten the PID file, and its state
- * stays. Returns whether the files were removed.
- */
-export function removeWireGatewayStateIfOwnedBy(owner: PidInfo | null): boolean {
-  const current = readWireGatewayPidFile();
-  if (current && !(owner && sameWireGatewayInstance(current, owner))) {
-    logger.debug('WIRE', 'Wire gateway state files belong to another instance; leaving them', { ownerPid: owner?.pid, currentPid: current.pid });
-    return false;
-  }
-  removeServiceState(wireGatewayStateFiles());
-  return true;
-}
-
-/** The live gateway's PID info, or null when none of ours is running. */
-function readRunningWireGatewayPid(): PidInfo | null {
-  const pidInfo = readWireGatewayPidFile();
-  return verifyPidFileOwnership(pidInfo) ? pidInfo : null;
-}
-
-// ---------------------------------------------------------------------------
-// Lifecycle operations shared by the CLI and the worker's autostart
-
-export type WireGatewayStartStatus = 'ready' | 'starting';
-
-export interface WireGatewayStartResult {
-  status: WireGatewayStartStatus;
-  pid: number | undefined;
-  port: number;
-  version: string;
-}
+// Lifecycle: state files and the daemon start/stop live in gateway-lifecycle.ts,
+// which the worker imports without the rest of the gateway.
 
 function wireGatewayScriptPath(): string {
   return typeof __filename !== 'undefined' ? __filename : fileURLToPath(import.meta.url);
 }
 
-/** Never through a proxy (direct-http.ts). null: not up yet (connection refused) or not ours; the caller polls until its deadline. */
-export async function probeWireGatewayIdentity(host: string, port: number): Promise<{ version: string } | null> {
-  const answer = await requestJsonDirectly<{ name?: unknown; version?: unknown }>({
-    url: `http://${formatHostForUrl(host)}:${port}/wire/identity`,
-    timeoutMs: 1_000,
-  });
-  const body = answer?.statusCode === 200 ? answer.body : null;
-  return body?.name === WIRE_GATEWAY_IDENTITY_NAME && typeof body.version === 'string' ? { version: body.version } : null;
-}
+export {
+  WIRE_STATUS_REQUEST_TIMEOUT_MS,
+  countWireGatewayRoutes,
+  ensureWireGatewayRunning,
+  probeWireGatewayIdentity,
+  readWireGatewayPidFile,
+  readWireGatewayRuntimeState,
+  removeWireGatewayStateIfOwnedBy,
+  startWireGatewayDaemon,
+  stopRunningWireGateway,
+  type WireGatewayRuntimeState,
+  type WireGatewayStartResult,
+  type WireGatewayStartStatus,
+  wireStatusGatewayOrigin,
+};
 
-/**
- * Stop the running daemon and wait for its drain. Returns false when none was
- * running. Throws when the process outlives the drain window, leaving its PID
- * file in place so the next `start` cannot race a live daemon.
- */
-export async function stopRunningWireGateway(drainTimeoutMs: number): Promise<boolean> {
-  const recorded = readWireGatewayPidFile();
-  const existing = verifyPidFileOwnership(recorded) ? recorded : null;
-  if (!existing) {
-    // Stale files from a gateway that died without cleanup.
-    removeWireGatewayStateIfOwnedBy(recorded);
-    return false;
-  }
-  if (process.platform === 'win32') {
-    // process.kill(pid, 'SIGTERM') is TerminateProcess on Windows: no graceful
-    // drain exists there, so tree-kill like ServerService does.
-    await killProcessTree(existing.pid);
-  } else {
-    process.kill(existing.pid, 'SIGTERM');
-  }
-  await waitForPidExit(existing, drainTimeoutMs + WIRE_GATEWAY_STOP_EXIT_MARGIN_MS);
-  if (verifyPidFileOwnership(existing)) {
-    throw new Error(`Wire gateway PID ${existing.pid} did not exit; leaving its PID file in place.`);
-  }
-  removeWireGatewayStateIfOwnedBy(existing);
-  return true;
-}
-
-/**
- * Start the daemon in the background unless the same version already runs.
- * A running gateway of another version is drained and replaced.
- */
-export async function startWireGatewayDaemon(
-  config: WireGatewayConfig,
-  scriptPath: string = wireGatewayScriptPath(),
-): Promise<WireGatewayStartResult> {
-  assertWireGatewayBun();
-
-  const running = readRunningWireGatewayPid();
-  if (running) {
-    const state = readWireGatewayRuntimeState();
-    if (state?.version === WIRE_GATEWAY_VERSION) {
-      return { status: 'ready', pid: running.pid, port: running.port, version: WIRE_GATEWAY_VERSION };
-    }
-    logger.info('WIRE', 'Replacing a wire gateway of another version', { runningVersion: state?.version ?? 'unknown', version: WIRE_GATEWAY_VERSION });
-    await stopRunningWireGateway(config.drainTimeoutMs);
-  }
-
-  ensureWireGatewayDirs();
-  const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-  // spawnDaemon sanitizes the env and runs `<bun> <script> --daemon`. It also
-  // sets CLAUDE_MEM_WORKER_PORT to the port it is given; the gateway needs the
-  // real worker port there (later phases call the worker), so pass it back.
-  const pid = spawnDaemon(scriptPath, config.port, {
-    CLAUDE_MEM_WORKER_PORT: settings.CLAUDE_MEM_WORKER_PORT,
-    CLAUDE_MEM_WIRE_GATEWAY_PORT: String(config.port),
-    CLAUDE_MEM_DATA_DIR: DATA_DIR,
-  });
-  if (pid === undefined) {
-    throw new Error('Failed to spawn the wire gateway daemon.');
-  }
-  const ready = await pollUntil(async () => (await probeWireGatewayIdentity(config.host, config.port)) !== null, START_READY_TIMEOUT_MS);
-  // spawnDaemon returns 0 on Windows (Start-Process yields no pid).
-  return { status: ready ? 'ready' : 'starting', pid: pid > 0 ? pid : undefined, port: config.port, version: WIRE_GATEWAY_VERSION };
-}
-
-/** Number of routes in routes.json; 0 when the file is absent; null when it cannot be read. */
-export function countWireGatewayRoutes(routesPath: string = paths.wireGatewayRoutes()): number | null {
-  try {
-    return Object.keys(readWireGatewayRoutesFile(routesPath).routes).length;
-  } catch (error) {
-    logger.warn('WIRE', 'Failed to read wire gateway routes', { path: routesPath }, error instanceof Error ? error : new Error(String(error)));
-    return null;
-  }
-}
-
-/**
- * Worker boot hook (plan D14): make sure the gateway runs while routes exist.
- * An unreadable routes.json counts as "routes may exist" (unknown is not
- * empty), so wired agents never lose their gateway to a corrupt file.
- */
-export async function ensureWireGatewayRunning(scriptPath: string): Promise<void> {
-  const config = loadWireGatewayConfig();
-  if (!config.autostart) {
-    return;
-  }
-  const routeCount = countWireGatewayRoutes();
-  if (routeCount === 0) {
-    return;
-  }
-  if (!existsSync(scriptPath)) {
-    logger.warn('WIRE', 'Wire gateway script not found; not starting the gateway', { scriptPath });
-    return;
-  }
-  const result = await startWireGatewayDaemon(config, scriptPath);
-  logger.info('WIRE', 'Wire gateway ensured at worker boot', { ...result, routeCount: routeCount ?? 'unknown' });
+/** startWireGatewayDaemon with this bundle as the daemon script, the CLI's default. */
+function startThisWireGatewayDaemon(config: WireGatewayConfig): Promise<WireGatewayStartResult> {
+  return startWireGatewayDaemon(config, wireGatewayScriptPath());
 }
 
 // ---------------------------------------------------------------------------
@@ -1128,7 +976,7 @@ function wireAgentCliRuntime(config: WireGatewayConfig): WireAgentCliRuntime {
     bunPath: process.execPath,
     scriptPath: wireGatewayScriptPath(),
     startDaemon: async () => {
-      const result = await startWireGatewayDaemon(config);
+      const result = await startThisWireGatewayDaemon(config);
       if (result.status !== 'ready') {
         throw new Error(`the wire gateway did not answer on port ${config.port} within ${START_READY_TIMEOUT_MS / 1000} s`);
       }
@@ -1431,7 +1279,7 @@ export async function runWireGatewayServiceCli(argv: string[] = process.argv.sli
         await runWireGatewayForeground(config);
         return;
       }
-      const result = await startWireGatewayDaemon(config);
+      const result = await startThisWireGatewayDaemon(config);
       writeStdoutLine(JSON.stringify(result));
       return;
     }
@@ -1450,7 +1298,7 @@ export async function runWireGatewayServiceCli(argv: string[] = process.argv.sli
 
     case 'restart': {
       await stopRunningWireGateway(config.drainTimeoutMs);
-      const result = await startWireGatewayDaemon(config);
+      const result = await startThisWireGatewayDaemon(config);
       writeStdoutLine(JSON.stringify(result));
       return;
     }
