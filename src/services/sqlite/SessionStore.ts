@@ -79,6 +79,7 @@ import {
 } from '../sync/CanonicalContent.js';
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { asMs } from '../telemetry/common.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
 import { createTranscriptSegmentsSchema } from './transcript-segments.js';
 import type { DocKind } from '../vector/doc-kind.js';
@@ -5420,7 +5421,7 @@ export class SessionStore {
 
   getTimelineAroundObservation(
     anchorObservationId: number | null,
-    anchorEpoch: number,
+    anchorTime: number,
     depthBefore: number = 10,
     depthAfter: number = 10,
     project?: string,
@@ -5466,27 +5467,36 @@ export class SessionStore {
     const summaryScope = buildScope('ss', 'src', true, true);
     const promptScope = buildScope('s', 's');
 
+    // Observation anchors carry a stored epoch. Timestamp anchors already
+    // supply milliseconds. Use the existing *_created_ms expression indexes
+    // before LIMIT, while keeping each returned row's stored value intact.
+    const anchorEpoch = anchorObservationId === null ? anchorTime : epochMs(anchorTime);
+    const observationMs = asMs('o.created_at_epoch');
+    const boundaryMs = (rows: { created_at_epoch: number }[]) =>
+      rows.length ? epochMs(rows[rows.length - 1].created_at_epoch) : anchorEpoch;
+
     let startEpoch: number;
     let endEpoch: number;
 
     if (anchorObservationId !== null) {
-      // These probes consume only the boundary epoch. Row-value comparisons
-      // retain the ID tie boundary; ordering IDs within one epoch cannot change
-      // the time window and would force a sort beyond the existing epoch index.
+      // Give SQLite a scalar range on the expression index. A tuple comparison
+      // on (normalized time, id) scans that index. Only ties need the ID check.
       const beforeQuery = `
         SELECT o.id, o.created_at_epoch
         FROM observations o
         LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id
-        WHERE (o.created_at_epoch, o.id) <= (?, ?) ${observationScope.clause}
-        ORDER BY o.created_at_epoch DESC
+        WHERE ${observationMs} <= ?1 AND (${observationMs} < ?1 OR o.id <= ?2)
+          ${observationScope.clause}
+        ORDER BY ${observationMs} DESC
         LIMIT ?
       `;
       const afterQuery = `
         SELECT o.id, o.created_at_epoch
         FROM observations o
         LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id
-        WHERE (o.created_at_epoch, o.id) >= (?, ?) ${observationScope.clause}
-        ORDER BY o.created_at_epoch ASC
+        WHERE ${observationMs} >= ?1 AND (${observationMs} > ?1 OR o.id >= ?2)
+          ${observationScope.clause}
+        ORDER BY ${observationMs} ASC
         LIMIT ?
       `;
 
@@ -5498,8 +5508,8 @@ export class SessionStore {
           return { observations: [], sessions: [], prompts: [] };
         }
 
-        startEpoch = beforeRecords.length > 0 ? beforeRecords[beforeRecords.length - 1].created_at_epoch : anchorEpoch;
-        endEpoch = afterRecords.length > 0 ? afterRecords[afterRecords.length - 1].created_at_epoch : anchorEpoch;
+        startEpoch = boundaryMs(beforeRecords);
+        endEpoch = boundaryMs(afterRecords);
       } catch (err) {
         if (err instanceof Error) {
           logger.error('DB', 'Error getting boundary observations', { project }, err);
@@ -5521,16 +5531,16 @@ export class SessionStore {
         SELECT o.created_at_epoch
         FROM observations o
         LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id
-        WHERE o.created_at_epoch < ? ${observationScope.clause}
-        ORDER BY o.created_at_epoch DESC
+        WHERE ${observationMs} < ? ${observationScope.clause}
+        ORDER BY ${observationMs} DESC
         LIMIT ?
       `;
       const afterQuery = `
         SELECT o.created_at_epoch
         FROM observations o
         LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id
-        WHERE o.created_at_epoch > ? ${observationScope.clause}
-        ORDER BY o.created_at_epoch ASC
+        WHERE ${observationMs} > ? ${observationScope.clause}
+        ORDER BY ${observationMs} ASC
         LIMIT ?
       `;
 
@@ -5542,8 +5552,8 @@ export class SessionStore {
         // an empty before/after pair does not mean nothing matches, rows
         // tied exactly at anchorEpoch are excluded from both by design (see
         // above) and still need the final range query below to surface them.
-        startEpoch = beforeRecords.length > 0 ? beforeRecords[beforeRecords.length - 1].created_at_epoch : anchorEpoch;
-        endEpoch = afterRecords.length > 0 ? afterRecords[afterRecords.length - 1].created_at_epoch : anchorEpoch;
+        startEpoch = boundaryMs(beforeRecords);
+        endEpoch = boundaryMs(afterRecords);
       } catch (err) {
         if (err instanceof Error) {
           logger.error('DB', 'Error getting boundary timestamps', { project }, err);
@@ -5562,6 +5572,7 @@ export class SessionStore {
       { alias: 'ss', from: 'session_summaries ss LEFT JOIN sdk_sessions src ON src.memory_session_id = ss.memory_session_id', scope: summaryScope },
       { alias: 'up', from: 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id', scope: promptScope },
     ]) {
+      const sourceMs = asMs(`${source.alias}.created_at_epoch`);
       for (const side of [
         { comparison: '<', order: 'DESC', depth: depthBefore },
         { comparison: '>', order: 'ASC', depth: depthAfter },
@@ -5570,11 +5581,11 @@ export class SessionStore {
         const rows = this.db.prepare(`
           SELECT ${source.alias}.created_at_epoch
           FROM ${source.from}
-          WHERE ${source.alias}.created_at_epoch ${side.comparison} ? ${source.scope.clause}
-          ORDER BY ${source.alias}.created_at_epoch ${side.order}
+          WHERE ${sourceMs} ${side.comparison} ? ${source.scope.clause}
+          ORDER BY ${sourceMs} ${side.order}
           LIMIT ?
         `).all(anchorEpoch, ...source.scope.params, side.depth) as Array<{ created_at_epoch: number }>;
-        const boundary = rows.at(-1)?.created_at_epoch ?? anchorEpoch;
+        const boundary = boundaryMs(rows);
         startEpoch = Math.min(startEpoch, boundary);
         endEpoch = Math.max(endEpoch, boundary);
       }
@@ -5590,27 +5601,32 @@ export class SessionStore {
       from: string,
       alias: string,
       scope: { clause: string; params: any[] }
-    ): T[] => this.db.prepare(`
-      SELECT * FROM (
-        SELECT ${select} FROM ${from}
-        WHERE ${alias}.created_at_epoch >= ? AND ${alias}.created_at_epoch < ? ${scope.clause}
-        ORDER BY ${alias}.created_at_epoch DESC, ${alias}.id DESC LIMIT ?
-      )
-      UNION ALL
-      SELECT ${select} FROM ${from}
-      WHERE ${alias}.created_at_epoch = ? ${scope.clause}
-      UNION ALL
-      SELECT * FROM (
-        SELECT ${select} FROM ${from}
-        WHERE ${alias}.created_at_epoch > ? AND ${alias}.created_at_epoch <= ? ${scope.clause}
-        ORDER BY ${alias}.created_at_epoch ASC, ${alias}.id ASC LIMIT ?
-      )
-      ORDER BY created_at_epoch ASC, id ASC
-    `).all(
-      startEpoch, anchorEpoch, ...scope.params, depthBefore,
-      anchorEpoch, ...scope.params,
-      anchorEpoch, endEpoch, ...scope.params, depthAfter,
-    ) as T[];
+    ): T[] => {
+      const stamp = asMs(`${alias}.created_at_epoch`);
+      return this.db.prepare(`
+        SELECT * FROM (
+          SELECT * FROM (
+            SELECT ${select} FROM ${from}
+            WHERE ${stamp} >= ? AND ${stamp} < ? ${scope.clause}
+            ORDER BY ${stamp} DESC, ${alias}.id DESC LIMIT ?
+          )
+          UNION ALL
+          SELECT ${select} FROM ${from}
+          WHERE ${stamp} = ? ${scope.clause}
+          UNION ALL
+          SELECT * FROM (
+            SELECT ${select} FROM ${from}
+            WHERE ${stamp} > ? AND ${stamp} <= ? ${scope.clause}
+            ORDER BY ${stamp} ASC, ${alias}.id ASC LIMIT ?
+          )
+        )
+        ORDER BY ${asMs('created_at_epoch')} ASC, id ASC
+      `).all(
+        startEpoch, anchorEpoch, ...scope.params, depthBefore,
+        anchorEpoch, ...scope.params,
+        anchorEpoch, endEpoch, ...scope.params, depthAfter,
+      ) as T[];
+    };
 
     const observations = readCandidates<ObservationRecord>('o.*',
       'observations o LEFT JOIN sdk_sessions src ON src.memory_session_id = o.memory_session_id',

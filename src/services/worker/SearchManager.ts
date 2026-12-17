@@ -165,7 +165,7 @@ export class SearchManager {
 
     const dayMap = new Map<string, TimelineItem[]>();
     for (const item of filteredItems) {
-      const day = formatDate(epochMs(item.epoch));
+      const day = formatDate(item.epoch);
       if (!dayMap.has(day)) {
         dayMap.set(day, []);
       }
@@ -204,7 +204,7 @@ export class SearchManager {
           const title = sess.request || 'Session summary';
           const marker = isAnchor ? ' <- **ANCHOR**' : '';
 
-          lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(epochMs(item.epoch))})${marker}`);
+          lines.push(`**🎯 #S${sess.id}** ${title}${branchTag(sess.branch)} (${formatDateTime(item.epoch)})${marker}`);
           lines.push('');
         } else if (item.type === 'prompt') {
           if (tableOpen) {
@@ -217,7 +217,7 @@ export class SearchManager {
           const prompt = item.data as UserPromptSearchResult;
           const truncated = prompt.prompt_text.length > 100 ? retainTextHeadTail(prompt.prompt_text, 100, 0).head + '...' : prompt.prompt_text;
 
-          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(epochMs(item.epoch))})`);
+          lines.push(`**💬 User Prompt #${prompt.prompt_number}** (${formatDateTime(item.epoch)})`);
           lines.push(`> ${truncated}`);
           lines.push('');
         } else if (item.type === 'observation') {
@@ -240,7 +240,7 @@ export class SearchManager {
 
           const icon = ModeManager.getInstance().getTypeIcon(obs.type);
 
-          const time = formatTime(epochMs(item.epoch));
+          const time = formatTime(item.epoch);
           const title = singleLineTitle(obs.title || 'Untitled');
           const tokens = estimateTokens(obs.narrative);
 
@@ -1027,7 +1027,7 @@ export class SearchManager {
             isError: true
           };
         }
-        anchorEpoch = sessions[0].created_at_epoch;
+        anchorEpoch = epochMs(sessions[0].created_at_epoch);
         anchorId = `S${sessionNum}`;
         timelineData = this.sessionStore.getTimelineAroundTimestamp(anchorEpoch, depthBefore, depthAfter, project, platformSource, readKeysForAnchor(sessions[0].project), branchScope);
       } else {
@@ -1056,9 +1056,9 @@ export class SearchManager {
     }
 
     const items: TimelineItem[] = [
-      ...(timelineData.observations || []).map((obs: any) => ({ type: 'observation' as const, data: obs, epoch: obs.created_at_epoch })),
-      ...(timelineData.sessions || []).map((sess: any) => ({ type: 'session' as const, data: sess, epoch: sess.created_at_epoch })),
-      ...(timelineData.prompts || []).map((prompt: any) => ({ type: 'prompt' as const, data: prompt, epoch: prompt.created_at_epoch }))
+      ...(timelineData.observations || []).map((obs: any) => ({ type: 'observation' as const, data: obs, epoch: epochMs(obs.created_at_epoch) })),
+      ...(timelineData.sessions || []).map((sess: any) => ({ type: 'session' as const, data: sess, epoch: epochMs(sess.created_at_epoch) })),
+      ...(timelineData.prompts || []).map((prompt: any) => ({ type: 'prompt' as const, data: prompt, epoch: epochMs(prompt.created_at_epoch) }))
     ];
     items.sort((a, b) => a.epoch - b.epoch);
     const filteredItems = this.timelineService.filterByDepth(items, anchorId, anchorEpoch, depthBefore, depthAfter);
