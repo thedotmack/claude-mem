@@ -116,7 +116,22 @@ jobs:
             $ui = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:37891/?setup=1' -TimeoutSec 5
             if ($ui.StatusCode -ne 200) { throw 'Setup page unavailable' }
             Write-Host "Verified packed Windows installer, fresh Bun, no uv, initialized worker $version and deferred browser setup"
-            Write-Host 'NOT VERIFIED: first memory, authorized Cloud Sync account/trial activation or first sync'
+            $marker = "Windows QA memory $([guid]::NewGuid())"
+            $body = @{project='windows-acquisition-qa'; title='Windows QA'; text=$marker} | ConvertTo-Json
+            $saved = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:37891/api/memory/save?setupHandoff=true' -Body $body -ContentType 'application/json' -TimeoutSec 15
+            if ($saved.success -ne $true -or [long]$saved.id -lt 1) { throw 'Manual save failed' }
+            $read = Invoke-RestMethod -Uri "http://127.0.0.1:37891/api/observation/$($saved.id)" -TimeoutSec 10
+            if ($read.narrative -cne $marker -or $read.project -cne 'windows-acquisition-qa') { throw 'Memory failed round trip' }
+            Write-Host 'Verified manual memory write and exact readback on packed Windows worker'
           } finally {
             & $node $cli stop
           }
+      - name: Verify Cloud Sync client behavior with simulated checkout and pairing
+        shell: pwsh
+        env:
+          DO_NOT_TRACK: '1'
+          CLAUDE_MEM_TELEMETRY: '0'
+        run: |
+          $bun = Join-Path $env:USERPROFILE '.bun\bin\bun.exe'
+          & $bun test tests/npx-cli/install-trial-contract.test.ts tests/npx-cli/browser-setup-pairing-checkout.test.ts tests/npx-cli/browser-setup-checkout.test.ts --timeout 60000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
