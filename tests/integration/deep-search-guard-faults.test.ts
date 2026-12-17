@@ -18,7 +18,10 @@ for (const fault of ['startup-error', 'exit-before-ready', 'terminate-hang']) {
       configureToolUseIndex(store.db, true);
       // Test-only dependency substitution. Keep the production child, guard
       // readiness protocol, SQLite query and parent lifecycle implementation.
-      const build = await Bun.build({ entrypoints: [resolve('src/services/deep-search/child.ts')], target: 'bun',
+      // Built like child-program.ts (minified ESM): the program goes to the
+      // child as a `-e` argument, and an unminified build passes Windows'
+      // 32,767-character command-line limit, so spawn fails there.
+      const build = await Bun.build({ entrypoints: [resolve('src/services/deep-search/child.ts')], target: 'bun', format: 'esm', minify: true,
         plugins: [{ name: 'guard-fault', setup(builder) {
           builder.onLoad({ filter: /[/\\]deep-search[/\\]child\.ts$/ }, ({ path }) => ({ loader: 'ts',
             contents: readFileSync(path, 'utf8').replace('main().catch(() => { process.exitCode = 1; });',
