@@ -90,6 +90,19 @@ function ompAgentDir(): string {
   return override ? path.resolve(override) : path.join(configRoot, 'agent');
 }
 
+/**
+ * The Library groups for one OMP agent directory. Removal takes every recorded
+ * item in its groups, so each agent directory (a named profile, or a custom
+ * agent dir) gets groups of its own; uninstalling one never touches another.
+ * The default directory keeps the plain groups an earlier install recorded.
+ */
+function ompLibraryGroups(): { hooks: string; mcp: string } {
+  const agentDir = ompAgentDir();
+  const defaultDir = path.join(homedir(), '.omp', 'agent');
+  if (agentDir === defaultDir) return { hooks: LIBRARY_GROUPS.hooks, mcp: LIBRARY_GROUPS.mcp };
+  return { hooks: `${LIBRARY_GROUPS.hooks}@${agentDir}`, mcp: `${LIBRARY_GROUPS.mcp}@${agentDir}` };
+}
+
 function ompHookDestination(): string {
   return path.join(ompAgentDir(), 'hooks', 'pre', OMP_HOOK_FILENAME);
 }
@@ -124,7 +137,7 @@ function findOmpMcpServerPath(): string | null {
 }
 
 function ompHookItem(contents: Uint8Array): OwnedFileItem {
-  return { kind: 'hook', id: 'hook:claude-mem.ts', group: LIBRARY_GROUPS.hooks, place: 'file', path: ompHookDestination(), contents };
+  return { kind: 'hook', id: 'hook:claude-mem.ts', group: ompLibraryGroups().hooks, place: 'file', path: ompHookDestination(), contents };
 }
 
 /** `mcpServers.claude-mem` in `<agentDir>/mcp.json`. An install from before the
@@ -132,7 +145,7 @@ function ompHookItem(contents: Uint8Array): OwnedFileItem {
  *  drops an emptied `mcpServers`, as that install's uninstall did. */
 function ompMcpItem(mcpServerPath: string): ConfigMemberItem {
   return {
-    ...mcpMemberItem(ompMcpConfigPath(), ['mcpServers', OMP_MCP_SERVER_NAME], { type: 'stdio', ...buildMcpServerEntry(mcpServerPath) }),
+    ...mcpMemberItem(ompMcpConfigPath(), ['mcpServers', OMP_MCP_SERVER_NAME], { type: 'stdio', ...buildMcpServerEntry(mcpServerPath) }, ompLibraryGroups().mcp),
     dropEmptiedParentOnRemove: true,
   };
 }
@@ -195,7 +208,7 @@ export function uninstallOmpHooks(): number {
     const hadHook = removedAny(removeLibraryForInstaller({
       agentId: LIBRARY_AGENT_ID,
       items: [ompHookItem(new Uint8Array(0))],
-      groups: [LIBRARY_GROUPS.hooks],
+      groups: [ompLibraryGroups().hooks],
     }));
     if (hadHook) console.log(`  Removed OMP hook: ${destination}`);
 
@@ -203,7 +216,7 @@ export function uninstallOmpHooks(): number {
     const hadMcp = removedAny(removeLibraryForInstaller({
       agentId: LIBRARY_AGENT_ID,
       items: [ompMcpItem(findOmpMcpServerPath() ?? SCRIPT_PATH_NOT_FOUND_FOR_REMOVAL)],
-      groups: [LIBRARY_GROUPS.mcp],
+      groups: [ompLibraryGroups().mcp],
     }));
     if (hadMcp) console.log(`  Removed OMP MCP server from: ${mcpPath}`);
     if (!hadHook && !hadMcp) console.log('  OMP hooks and MCP server not installed; nothing to remove.');

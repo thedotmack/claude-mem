@@ -91,6 +91,31 @@ describe('OMP installation follows the host-selected agent directory', () => {
     expect(untouched.map(file => readFileSync(file, 'utf8'))).toEqual(before);
   });
 
+  it('removing one installed profile keeps claude-mem in every other profile', async () => {
+    const workDir = path.join(root, '.omp', 'profiles', 'work', 'agent');
+    const personalDir = path.join(root, '.omp', 'profiles', 'personal', 'agent');
+    const defaultDir = path.join(root, '.omp', 'agent');
+    for (const profile of ['work', 'personal', undefined]) {
+      if (profile) process.env.OMP_PROFILE = profile;
+      else delete process.env.OMP_PROFILE;
+      expect(await installOmpHooks()).toBe(0);
+    }
+
+    process.env.OMP_PROFILE = 'work';
+    expect(uninstallOmpHooks()).toBe(0);
+    expect(existsSync(hookAt(workDir))).toBe(false);
+    for (const agentDir of [personalDir, defaultDir]) {
+      expect(existsSync(hookAt(agentDir))).toBe(true);
+      const config = JSON.parse(readFileSync(mcpAt(agentDir), 'utf8')) as { mcpServers?: Record<string, unknown> };
+      expect(config.mcpServers?.['claude-mem']).toBeDefined();
+    }
+
+    delete process.env.OMP_PROFILE;
+    expect(uninstallOmpHooks()).toBe(0);
+    expect(existsSync(hookAt(defaultDir))).toBe(false);
+    expect(existsSync(hookAt(personalDir))).toBe(true);
+  });
+
   it('honors the legacy profile when OMP_PROFILE is absent', async () => {
     process.env.PI_PROFILE = 'legacy';
     await expectInstalledAndDiscoverable(path.join(root, '.omp', 'profiles', 'legacy', 'agent'));
