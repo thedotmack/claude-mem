@@ -1,7 +1,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, mkdirSync, unlinkSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, mkdirSync, unlinkSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
@@ -198,7 +198,8 @@ function dropEmptiedWindsurfHooksJson(): void {
   if (!isPlainObject(parsed) || !isPlainObject(parsed.hooks) || Object.keys(parsed.hooks).length > 0) return;
   const config: Record<string, unknown> = { ...parsed };
   delete config.hooks;
-  if (Object.keys(config).length === 0) {
+  // A linked hooks.json (a dotfiles link) stays a link; it is emptied instead.
+  if (Object.keys(config).length === 0 && !lstatSync(WINDSURF_HOOKS_JSON_PATH).isSymbolicLink()) {
     unlinkSync(WINDSURF_HOOKS_JSON_PATH);
     console.log(`  Removed hooks.json (no hooks remaining)`);
   } else {
@@ -317,6 +318,15 @@ export function uninstallWindsurfHooks(): number {
       dropEmptiedWindsurfHooksJson();
     } else {
       console.log(`  Warning: hooks.json is not an object we can edit — leaving file intact to preserve other hooks`);
+      // The workspace's memory rules still go, so Windsurf stops loading context nothing refreshes.
+      const rulesPath = windsurfRulesPath(workspaceRoot);
+      const request = windsurfLibraryRequest(workspaceRoot, null, true);
+      removeLibraryForInstaller({
+        agentId: 'windsurf',
+        items: request.items.filter((item) => item.group !== LIBRARY_GROUPS.hooks),
+        jsonStyles: request.jsonStyles,
+        paths: [rulesPath],
+      });
     }
     unregisterWindsurfProject(workspaceRoot);
     console.log(`  Unregistered from auto-context updates`);

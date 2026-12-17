@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -28,7 +28,10 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
   });
 
   /** `file` is written as JSON, or verbatim when it is already a string. */
-  function uninstall(file: Record<string, unknown> | string): { code: number; file: string | null } {
+  function uninstall(
+    file: Record<string, unknown> | string,
+    options: { linked?: boolean; rules?: string } = {},
+  ): { code: number; file: string | null; hooksPath: string; rulesPath: string } {
     const home = path.join(root, 'home');
     const workspace = path.join(root, 'workspace');
     const hooksPath = path.join(home, '.codeium', 'windsurf', 'hooks.json');
@@ -37,7 +40,20 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
     for (const dir of [workspace, path.dirname(hooksPath), path.join(pluginRoot, 'scripts'), path.join(bunRoot, 'bin')]) {
       mkdirSync(dir, { recursive: true });
     }
-    writeFileSync(hooksPath, typeof file === 'string' ? file : JSON.stringify(file, null, 2));
+    const contents = typeof file === 'string' ? file : JSON.stringify(file, null, 2);
+    if (options.linked) {
+      const dotfile = path.join(root, 'dotfiles', 'windsurf-hooks.json');
+      mkdirSync(path.dirname(dotfile), { recursive: true });
+      writeFileSync(dotfile, contents);
+      symlinkSync(dotfile, hooksPath);
+    } else {
+      writeFileSync(hooksPath, contents);
+    }
+    const rulesPath = path.join(workspace, '.windsurf', 'rules', 'claude-mem-context.md');
+    if (options.rules !== undefined) {
+      mkdirSync(path.dirname(rulesPath), { recursive: true });
+      writeFileSync(rulesPath, options.rules);
+    }
     const bunPath = path.join(bunRoot, 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun');
     writeFileSync(bunPath, 'fixture runtime');
     chmodSync(bunPath, 0o755);
@@ -65,7 +81,7 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
       },
       encoding: 'utf8', timeout: 20_000,
     });
-    return JSON.parse(stdout);
+    return { ...JSON.parse(stdout), hooksPath, rulesPath };
   }
 
   it('keeps a top-level key when the removed hook was the only one left', () => {
@@ -97,5 +113,21 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
     const result = uninstall({ hooks: { pre_user_prompt: [OWN] } });
     expect(result.code).toBe(0);
     expect(result.file).toBeNull();
+  });
+
+  it('keeps a linked hooks.json a link, emptied, when nothing but claude-mem hooks were in it', () => {
+    if (process.platform === 'win32') return;
+    const result = uninstall({ hooks: { pre_user_prompt: [OWN] } }, { linked: true });
+    expect(result.code).toBe(0);
+    expect(lstatSync(result.hooksPath).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(result.file!)).toEqual({});
+  });
+
+  it('removes the workspace memory rules even when hooks.json cannot be edited', () => {
+    const rules = '# Memory Context from Past Sessions\n\nThe following context is from claude-mem, a persistent memory system that tracks your coding sessions.\n\nold context\n\n---\n*Auto-updated by claude-mem after each session. Use MCP search tools for detailed queries.*\n';
+    const result = uninstall('null', { rules });
+    expect(result.code).toBe(0);
+    expect(result.file).toBe('null');
+    expect(existsSync(result.rulesPath)).toBe(false);
   });
 });
