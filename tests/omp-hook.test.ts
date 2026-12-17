@@ -538,9 +538,10 @@ describe('OMP Claude Mem hook', () => {
     expect(requests[0]?.url.searchParams.get('platformSource')).toBe('omp');
     for (const response of [result, again]) {
       expect(response.messages).toHaveLength(original.length + 1);
-      expect(response.messages[0]).toBe(original[0]);
-      expect(response.messages[1]).toBe(original[1]);
-      expect(response.messages.at(-1)).toEqual({
+      // The memory block sits ahead of the user's latest message, so the
+      // request still ends on the user's own words rather than on injected
+      // context that could read as the newest instruction.
+      expect(response.messages[0]).toEqual({
         role: 'custom',
         customType: 'claude-mem:context',
         content: expect.stringContaining('# memory'),
@@ -548,11 +549,58 @@ describe('OMP Claude Mem hook', () => {
         attribution: 'agent',
         timestamp: expect.any(Number),
       });
+      expect(response.messages[1]).toBe(original[0]);
+      expect(response.messages[2]).toBe(original[1]);
     }
     // The callback only returns a request-local view; cached recall must not
     // accumulate in the event OMP owns or replace any existing conversation.
     expect(event.messages).toBe(original);
     expect(original).toHaveLength(2);
+    await handlers.session_shutdown?.();
+  });
+
+  it('injects memory before the latest user message so the request ends on the user turn', async () => {
+    installFetchCapture([]);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    const original = [
+      { role: 'user', content: 'earlier question' },
+      { role: 'assistant', content: 'earlier answer' },
+      { role: 'user', content: 'current request' },
+    ];
+    const result = await handlers.context?.({ messages: original }, { cwd: '/tmp/omp-context-order' }) as {
+      messages: Array<{ role: string; content?: string; customType?: string }>;
+    };
+
+    expect(result.messages).toHaveLength(original.length + 1);
+    expect(result.messages.map(message => message.customType ?? message.content)).toEqual([
+      'earlier question',
+      'earlier answer',
+      'claude-mem:context',
+      'current request',
+    ]);
+    expect(result.messages.at(-1)?.role).toBe('user');
+    await handlers.session_shutdown?.();
+  });
+
+  it('places injected memory first when the conversation has no user message', async () => {
+    installFetchCapture([]);
+    const handlers = registerHook();
+
+    await handlers.session_start?.();
+    const original = [
+      { role: 'assistant', content: 'a leftover answer' },
+      { role: 'assistant', content: 'another leftover answer' },
+    ];
+    const result = await handlers.context?.({ messages: original }, { cwd: '/tmp/omp-context-no-user' }) as {
+      messages: Array<{ role: string; customType?: string }>;
+    };
+
+    expect(result.messages).toHaveLength(original.length + 1);
+    expect(result.messages[0]?.customType).toBe('claude-mem:context');
+    expect(result.messages[1]).toBe(original[0]);
+    expect(result.messages[2]).toBe(original[1]);
     await handlers.session_shutdown?.();
   });
 
@@ -622,15 +670,15 @@ describe('OMP Claude Mem hook', () => {
         }));
         const after = await handlers.context?.({ messages: original }, { cwd }) as typeof before;
 
-        expect(before.messages.at(-1)?.content).toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
-        expect(after.messages.at(-1)?.content).toContain(initialAllSources ? 'OWNHOST-RECALL' : 'OTHERHOST-RECALL');
-        expect(after.messages.at(-1)?.content).not.toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
+        expect(before.messages[0]?.content).toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
+        expect(after.messages[0]?.content).toContain(initialAllSources ? 'OWNHOST-RECALL' : 'OTHERHOST-RECALL');
+        expect(after.messages[0]?.content).not.toContain(initialAllSources ? 'OTHERHOST-RECALL' : 'OWNHOST-RECALL');
         expect(requests.map(url => url.searchParams.get('platformSource'))).toEqual(
           initialAllSources ? [null, 'omp'] : ['omp', null],
         );
         expect(requests.every(url => url.searchParams.get('cwd') === cwd)).toBe(true);
-        expect(before.messages[0]).toBe(original[0]);
-        expect(after.messages[0]).toBe(original[0]);
+        expect(before.messages[1]).toBe(original[0]);
+        expect(after.messages[1]).toBe(original[0]);
         expect(original).toHaveLength(1);
       } finally {
         nowSpy.mockRestore();
@@ -925,7 +973,7 @@ describe('OMP Claude Mem hook', () => {
         platformSource: 'omp',
         folderProjects: ['acme'],
       });
-      expect(ctxResult.messages.at(-1)?.content).toContain('# shared server memory');
+      expect(ctxResult.messages[0]?.content).toContain('# shared server memory');
 
       // Session start request
       const contentSessionId = String(requests[1]?.body.contentSessionId);

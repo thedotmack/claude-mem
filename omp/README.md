@@ -70,9 +70,12 @@ Behavioral notes (matching the OpenClaw adapter's conventions):
   worker did not record that prompt; one that arrives before any prompt is sent
   at once.
 - A session is finalized only after the worker recorded one of its prompts.
-- The `context` handler preserves the original conversation and appends one
-  transient `custom` message (`claude-mem:context`), without writing it to session
-  history. OMP drops unsupported `system` conversation messages. It converts
+- The `context` handler preserves the original conversation and inserts one
+  transient `custom` message (`claude-mem:context`) ahead of the latest `user`
+  message, so the request still ends on the user's own words; when the
+  conversation has no `user` message the block is placed first (an empty
+  conversation contains only the block). It is not written to session history.
+  OMP drops unsupported `system` conversation messages. It converts
   `custom` messages to developer content; framing the retrieved history as
   reference data is not a prompt-injection sandbox.
 - Context requests always retain the current `cwd`. They filter to source `omp`
