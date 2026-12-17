@@ -1,12 +1,13 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { existsSync, readFileSync, mkdirSync } from 'fs';
+import { existsSync, readFileSync, mkdirSync, unlinkSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
 import type { LibraryItem } from '../wire-gateway/library/types.js';
+import { isPlainObjectValue as isPlainObject } from '../wire-gateway/edit/text-shape.js';
 import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { toBmpSafe } from '../../utils/bmp-safe.js';
 import { DATA_DIR } from '../../shared/paths.js';
@@ -145,6 +146,66 @@ function windsurfLibraryRequest(workspaceRoot: string, rulesContents: string | n
   return { agentId: 'windsurf', items, ownedGroups, jsonStyles };
 }
 
+/**
+ * Refuses a hooks.json whose shape a merge would have to coerce: a top level
+ * that is not an object, a `hooks` that is not an object, or an event that is
+ * not a list. Writing our hooks into such a file would leave hooks Windsurf
+ * never runs, so the file is left as it is and the install fails.
+ */
+function assertMergeableHooksJson(): void {
+  if (!existsSync(WINDSURF_HOOKS_JSON_PATH)) return;
+  try {
+    const parsed: unknown = parseJsonWithBom(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
+    if (!isPlainObject(parsed)) throw new Error('top-level value is not an object');
+    if (parsed.hooks === undefined || parsed.hooks === null) return;
+    if (!isPlainObject(parsed.hooks)) throw new Error('"hooks" is not an object');
+    for (const eventName of WINDSURF_HOOK_EVENTS) {
+      const entries = parsed.hooks[eventName];
+      if (entries !== undefined && !Array.isArray(entries)) throw new Error(`"hooks.${eventName}" is not an array`);
+    }
+  } catch (error) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    logger.error('WORKER', 'Corrupt hooks.json, refusing to overwrite', { path: WINDSURF_HOOKS_JSON_PATH }, cause);
+    throw new Error(`Corrupt hooks.json at ${WINDSURF_HOOKS_JSON_PATH}, refusing to overwrite (${cause.message})`);
+  }
+}
+
+/**
+ * Whether uninstall can edit hooks.json. A file that is not an object, or whose
+ * `hooks` is not an object, (or that does not parse) holds nothing claude-mem can safely edit, so it is left
+ * exactly as it is rather than refused or coerced.
+ */
+function windsurfHooksJsonIsEditable(): boolean {
+  if (!existsSync(WINDSURF_HOOKS_JSON_PATH)) return true;
+  let parsed: unknown;
+  try {
+    parsed = parseJsonWithBom(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
+  } catch (error) {
+    logger.error('WORKER', 'Could not parse hooks.json during uninstall', { path: WINDSURF_HOOKS_JSON_PATH }, error instanceof Error ? error : new Error(String(error)));
+    return false;
+  }
+  if (!isPlainObject(parsed)) return false;
+  return parsed.hooks === undefined || parsed.hooks === null || isPlainObject(parsed.hooks);
+}
+
+/**
+ * After our entries are gone, a `hooks` object left empty is dropped, and a file
+ * left with no key at all goes away; every key claude-mem does not own stays.
+ */
+function dropEmptiedWindsurfHooksJson(): void {
+  if (!existsSync(WINDSURF_HOOKS_JSON_PATH)) return;
+  const parsed: unknown = parseJsonWithBom(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.hooks) || Object.keys(parsed.hooks).length > 0) return;
+  const config: Record<string, unknown> = { ...parsed };
+  delete config.hooks;
+  if (Object.keys(config).length === 0) {
+    unlinkSync(WINDSURF_HOOKS_JSON_PATH);
+    console.log(`  Removed hooks.json (no hooks remaining)`);
+  } else {
+    writeJsonFileAtomic(WINDSURF_HOOKS_JSON_PATH, config);
+  }
+}
+
 export async function installWindsurfHooks(): Promise<number> {
   console.log('\nInstalling Claude-Mem Windsurf hooks (user level)...\n');
 
@@ -178,6 +239,7 @@ export async function installWindsurfHooks(): Promise<number> {
 }
 
 async function writeWindsurfHooksAndSetupContext(workspaceRoot: string): Promise<void> {
+  assertMergeableHooksJson();
   const generatedContext = await setupWindsurfProjectContext(workspaceRoot);
   // A context the worker generated was written by writeWindsurfContextFile; it is recorded, not rewritten.
   applyLibraryForInstaller(windsurfLibraryRequest(workspaceRoot, generatedContext ? null : WINDSURF_PLACEHOLDER_RULES));
@@ -248,9 +310,14 @@ export function uninstallWindsurfHooks(): number {
   const workspaceRoot = process.cwd();
   try {
     // Built for removal: with the plugin folder gone the items still carry the signatures pre-Library entries are found by.
-    const request = windsurfLibraryRequest(workspaceRoot, null, true);
-    removeLibraryForInstaller({ agentId: 'windsurf', items: request.items, jsonStyles: request.jsonStyles });
-    console.log(`  Removed claude-mem entries from hooks.json (other hooks preserved)`);
+    if (windsurfHooksJsonIsEditable()) {
+      const request = windsurfLibraryRequest(workspaceRoot, null, true);
+      removeLibraryForInstaller({ agentId: 'windsurf', items: request.items, jsonStyles: request.jsonStyles });
+      console.log(`  Removed claude-mem entries from hooks.json (other hooks preserved)`);
+      dropEmptiedWindsurfHooksJson();
+    } else {
+      console.log(`  Warning: hooks.json is not an object we can edit — leaving file intact to preserve other hooks`);
+    }
     unregisterWindsurfProject(workspaceRoot);
     console.log(`  Unregistered from auto-context updates`);
     console.log(`\nUninstallation complete!\n`);
