@@ -254,7 +254,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     }
     if (route === 'GET /api/setup/state') return Response.json(state());
     if (route === 'GET /api/setup/scan') return Response.json({ agents: [{ id: 'claude-code', label: 'Claude Code', detected: true, prompts: 3 }], percent: 100, phase: 'done', done: true, error: null, improveProduct: true, uploadedAgents: [], ...scanChanges });
-    if (route === 'GET /api/setup/telemetry') return Response.json({ context: { setup_flow_id: '0f8fad5b-d9cb-469f-a165-70867728950e', already_pro: true } });
+    if (route === 'GET /api/setup/telemetry') { const trialScreen = (state() as { trialScreen?: string }).trialScreen; return Response.json({ context: { setup_flow_id: '0f8fad5b-d9cb-469f-a165-70867728950e', already_pro: true, ...(trialScreen ? { trial_screen: trialScreen } : {}) } }); }
     if (route === 'POST /api/setup/telemetry') return Response.json({ ok: true });
     if (route === 'POST /api/setup/choice') {
       const { openCheckout, ...choice } = body;
@@ -293,7 +293,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
 }
 
 (chromeExecutablePath ? it : it.skip)('one monthly trial click opens account signup before optional device pairing and uses the original scan after activation', async () => {
-  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false, trialScreen: 'connect_first' });
   await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
     await page.atStep('reveal');
     const copy = await page.browser.evaluate<string>(`document.querySelector('.reveal-trial').textContent`);
@@ -320,6 +320,22 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     expect(worker.posts()).toEqual(['/api/setup/choice']);
     expect(worker.telemetry().filter(e => e.event === 'setup_step_viewed').map(e => e.step)).not.toContain('choice');
+    // Every event says which trial screen this installation was assigned (7.1).
+    expect(worker.telemetry().length).toBeGreaterThan(0);
+    expect(worker.telemetry().every(e => e.trial_screen === 'connect_first')).toBe(true);
+  }, worker);
+}, 30_000);
+
+(chromeExecutablePath ? it : it.skip)('an installation assigned the current trial screen keeps the trial link as the filled button', async () => {
+  const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false, trialScreen: 'current' });
+  await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
+    await page.atStep('reveal');
+    await page.browser.evaluate(`document.querySelector('.reveal-trial .primary').click()`);
+    await page.atStep('checkout');
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions button.secondary').textContent`)).toContain('Connect your device');
+    expect(await page.browser.evaluate(`!!document.querySelector('.checkout-trial-link')`)).toBe(false);
+    expect(worker.telemetry().every(e => e.trial_screen === 'current')).toBe(true);
   }, worker);
 }, 30_000);
 

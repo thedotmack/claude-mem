@@ -7,7 +7,7 @@ import { choiceLocked } from './setup-flow'
 import { revealFromSnapshot, type SnapshotWithSetup, type WorkerExtraction } from './setup-reveal'
 import { noteFor, searchUrl, toMemoryResults, type MemoryResult, type WorkerSearchResult } from './setup-search'
 import { applySseFrame } from '../live/parse-sse-frame'
-import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
+import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, isSetupTrialScreen, type HistoryImportRunState, type SetupBranch, type SetupCheckoutFailure, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus, type SetupTrialScreen } from '../../../../shared/setup-funnel.ts'
 import { hasPendingInstallSetup, type SetupInstallSelection, type SetupInstallState } from '../../../../shared/setup-install.ts'
 
 /** Mirrors the worker's SetupScanState (src/services/prompt-import/setup-scan.ts), trimmed to what the screen shows. */
@@ -125,6 +125,8 @@ export interface SetupData {
   /** `null` until an installer reports. */
   installer: SetupInstallerView | null
   alreadyPro: boolean
+  /** Which monthly trial screen this installation was assigned (7.1); absent shows `current`. */
+  trialScreen?: SetupTrialScreen
   /** Finish Setup tool ids found on this machine; they come pre-ticked. */
   detectedTools: string[]
   /** claude-mem observation history that could be imported. `null` for new installs. */
@@ -218,7 +220,7 @@ interface WorkerHistoryImport {
 interface WorkerSetupState {
   choice?: SetupData['choice']
   install?: SetupInstallState | null
-  status: SetupStatus; alreadyPro: boolean
+  status: SetupStatus; alreadyPro: boolean; trialScreen?: unknown
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
   checkout?: { state: SetupCheckoutState; error: string | null; failure?: SetupCheckoutFailure; deviceCodeWaiting?: true } | null
   installer?: SetupInstallerView | null
@@ -370,6 +372,7 @@ export const localSetupSource: SetupSource = {
       choice: state.choice ?? null,
       install: state.install ?? null,
       alreadyPro: state.alreadyPro,
+      trialScreen: isSetupTrialScreen(state.trialScreen) ? state.trialScreen : undefined,
       checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, ...(state.checkout.failure ? { failure: state.checkout.failure } : {}), userCode, expiresAt } : null,
       installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
       // Nothing to bring along on a new install: the import offer stays hidden.

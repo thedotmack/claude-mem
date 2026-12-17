@@ -5,6 +5,11 @@ export interface VisitState { branch: 'home' | 'go'; branch_confirmed: boolean; 
 type PendingEvent = Omit<SetupEvent, 'setup_flow_id' | 'already_pro'>
 type Visit = { id: string; step: SetupStep; state: VisitState }
 
+/** What every event carries from the live installer: its flow, and the trial screen this installation was assigned. */
+const flowFields = (context: SetupTelemetryContext) => ({
+  setup_flow_id: context.setup_flow_id, already_pro: context.already_pro, ...(context.trial_screen ? { trial_screen: context.trial_screen } : {}),
+})
+
 /** Records actual rendered visits, not clicks that might fail to navigate. */
 export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, options: { uuid?: () => string; now?: () => number } = {}) {
   const uuid = options.uuid ?? (() => crypto.randomUUID())
@@ -19,7 +24,7 @@ export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, o
   let sending = Promise.resolve()
   const deliver = (event: PendingEvent) => {
     if (!context) { if (queue.length < 200) queue.push(event); return }
-    const payload: SetupEvent = { ...event, setup_flow_id: context.setup_flow_id, already_pro: context.already_pro }
+    const payload: SetupEvent = { ...event, ...flowFields(context) }
     if (unacknowledged.size >= 200) unacknowledged.delete(unacknowledged.keys().next().value!)
     unacknowledged.set(payload.event_id, payload)
     sending = sending.then(async () => { await send(payload); unacknowledged.delete(payload.event_id) }).catch(() => {})
@@ -68,7 +73,7 @@ export function createSetupTracker(send: (event: SetupEvent) => Promise<void>, o
     completionEvents(): SetupEvent[] {
       if (!context || !visit || visit.step !== 'workspace' || completed) return []
       const finished = [event('setup_step_transitioned', { to_step: 'complete', direction: 'forward' })!, event('setup_completed')!]
-        .map(item => ({ ...item, setup_flow_id: context!.setup_flow_id, already_pro: context!.already_pro }))
+        .map(item => ({ ...item, ...flowFields(context!) }))
       // A slow/failed local POST must not strand earlier visits when completion
       // lets the installer remove the session. The worker deduplicates event IDs.
       return [...unacknowledged.values(), ...finished]

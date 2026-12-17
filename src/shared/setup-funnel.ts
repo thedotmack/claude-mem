@@ -136,6 +136,16 @@ export type SetupCheckoutFailure = (typeof SETUP_CHECKOUT_FAILURES)[number];
 export type SetupEventName = 'setup_step_viewed' | 'setup_step_transitioned' | 'setup_step_action' | 'setup_step_error' | 'setup_page_hidden' | 'setup_completed';
 /** Version 2 moves checkout ahead of the usage screen and offers the monthly trial directly on Reveal. */
 export const SETUP_FUNNEL_VERSION = 2 as const;
+/**
+ * Which monthly trial screen this installation shows (growth fieldbook 7.1). Assigned once per installation, by a coin
+ * flip when the installer first starts setup, and kept in the data folder so a rerun shows the same screen.
+ * `current`: the trial link is the filled button. `connect_first`: Connect your device is the filled button.
+ */
+export const SETUP_TRIAL_SCREENS = ['current', 'connect_first'] as const;
+export type SetupTrialScreen = typeof SETUP_TRIAL_SCREENS[number];
+export const isSetupTrialScreen = (value: unknown): value is SetupTrialScreen =>
+  typeof value === 'string' && (SETUP_TRIAL_SCREENS as readonly string[]).includes(value);
+
 export interface SetupEvent {
   event: SetupEventName;
   event_id: string;
@@ -154,8 +164,10 @@ export interface SetupEvent {
   error_code?: SetupError;
   /** Only on `checkout_failed`, from installers that report it. */
   checkout_failure?: SetupCheckoutFailure;
+  /** On every event from installers that assign a trial screen; absent from older ones. */
+  trial_screen?: SetupTrialScreen;
 }
-export interface SetupTelemetryContext { setup_flow_id: string; already_pro: boolean }
+export interface SetupTelemetryContext { setup_flow_id: string; already_pro: boolean; trial_screen?: SetupTrialScreen }
 export const isSetupId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const member = <T extends string>(values: readonly T[], value: unknown): value is T => typeof value === 'string' && values.includes(value as T);
 
@@ -163,7 +175,7 @@ const member = <T extends string>(values: readonly T[], value: unknown): value i
 export function parseSetupEvent(value: unknown): SetupEvent | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
-  const base = ['event', 'event_id', 'setup_flow_id', 'setup_funnel_version', 'visit_id', 'step', 'branch', 'already_pro', 'branch_confirmed', 'occurred_at'];
+  const base = ['event', 'event_id', 'setup_flow_id', 'setup_funnel_version', 'visit_id', 'step', 'branch', 'already_pro', 'branch_confirmed', 'occurred_at', 'trial_screen'];
   const extra = v.event === 'setup_step_transitioned' ? ['to_step', 'direction'] : v.event === 'setup_step_action' ? ['action', 'cloud_sync_offer'] : v.event === 'setup_step_error' ? ['error_code', 'checkout_failure'] : [];
   if (!member(['setup_step_viewed', 'setup_step_transitioned', 'setup_step_action', 'setup_step_error', 'setup_page_hidden', 'setup_completed'], v.event)
     || Object.keys(v).some(key => !base.includes(key) && !extra.includes(key))
@@ -173,6 +185,7 @@ export function parseSetupEvent(value: unknown): SetupEvent | null {
     || typeof v.occurred_at !== 'number' || !Number.isSafeInteger(v.occurred_at) || v.occurred_at <= 0) return null;
   if (v.event === 'setup_step_transitioned' && ((!member(SETUP_STEPS, v.to_step) && v.to_step !== 'complete') || !member(['forward', 'back'], v.direction) || v.to_step === v.step)) return null;
   if (v.event === 'setup_step_action' && !member(SETUP_ACTIONS, v.action)) return null;
+  if (v.trial_screen !== undefined && !isSetupTrialScreen(v.trial_screen)) return null;
   if (v.cloud_sync_offer !== undefined && (v.branch !== 'go' || !member(SETUP_CLOUD_SYNC_OFFERS, v.cloud_sync_offer))) return null;
   if (v.event === 'setup_step_error' && !member(SETUP_ERRORS, v.error_code)) return null;
   if (v.checkout_failure !== undefined && (v.error_code !== 'checkout_failed' || !member(SETUP_CHECKOUT_FAILURES, v.checkout_failure))) return null;

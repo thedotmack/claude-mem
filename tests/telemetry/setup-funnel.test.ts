@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createSetupTelemetry } from '../../src/services/setup/telemetry.js';
-import { readSetupTelemetryContext, setupSessionPath, startSetupSession } from '../../src/shared/setup-state.js';
+import { readSetupTelemetryContext, readSetupTrialScreen, setupSessionPath, setupTrialScreenPath, startSetupSession } from '../../src/shared/setup-state.js';
 import { parseSetupEvent, type SetupEvent } from '../../src/shared/setup-funnel.js';
 import { createSetupTracker } from '../../src/ui/my-work/src/setup/setup-telemetry.ts';
 
@@ -38,6 +38,37 @@ describe('setup episode collection', () => {
     expect(readSetupTelemetryContext(statePath)?.already_pro).toBe(false);
     writeFileSync(setupSessionPath(statePath), JSON.stringify({ pid: 2 ** 22 + 54321, ...context }));
     expect(readSetupTelemetryContext(statePath)).toBeNull();
+  });
+  it('assigns the trial screen once per installation, before the page shows it, and stamps it on every event', () => {
+    const { statePath, context, collector, event, sent } = fixture();
+    expect(['current', 'connect_first']).toContain(context.trial_screen);
+    expect(readSetupTrialScreen(statePath)).toBe(context.trial_screen!);
+    expect(collector.receive(event)).toBe(true);
+    expect(sent[0]?.trial_screen).toBe(context.trial_screen!);
+    // A rerun of the installer is a new setup flow on the same installation: same screen.
+    for (let rerun = 0; rerun < 5; rerun++) {
+      startSetupSession(statePath, false);
+      expect(readSetupTelemetryContext(statePath)?.trial_screen).toBe(context.trial_screen!);
+    }
+    for (const trial_screen of ['', 'b', 'connect-first', 1]) expect(parseSetupEvent({ ...event, trial_screen })).toBeNull();
+    // Older installers send no assignment, and their events still count.
+    const { trial_screen: _omitted, ...older } = event;
+    expect(parseSetupEvent(older)).not.toBeNull();
+  });
+  it('splits new installations about evenly, and an unreadable assignment is not served', () => {
+    const screens = Array.from({ length: 400 }, () => {
+      const statePath = join(dir, randomUUID(), 'setup-state.json');
+      startSetupSession(statePath, false);
+      return readSetupTrialScreen(statePath);
+    });
+    const connectFirst = screens.filter(screen => screen === 'connect_first').length;
+    // 400 fair flips land within 140-260 with probability above 0.999999 (z about 6).
+    expect(connectFirst).toBeGreaterThan(140);
+    expect(connectFirst).toBeLessThan(260);
+    const statePath = join(dir, randomUUID(), 'setup-state.json');
+    mkdirSync(join(statePath, '..'), { recursive: true });
+    writeFileSync(setupTrialScreenPath(statePath), '{"trial_screen":"other"}');
+    expect(readSetupTrialScreen(statePath)).toBeNull();
   });
   it('checks consent on every read and write, including revocation', () => {
     const { collector, event, sent, optOut } = fixture();
