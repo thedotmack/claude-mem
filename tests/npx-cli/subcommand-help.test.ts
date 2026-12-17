@@ -188,6 +188,9 @@ describe('npx CLI subcommand --help', () => {
       expect(r.stdout).not.toContain('Uninstall');
       expect(r.stdout).not.toContain('Cache root:');
       expect(r.homeEntries).toEqual([]);
+      if (sub === 'prune') {
+        expect(r.stdout).toContain('prune [--dry-run] [--keep <n>] [--npx]');
+      }
       if (sub === 'install') {
         expect(r.stdout).toContain('prints the docker compose command');
         expect(r.stdout).toContain('only when CLAUDE_MEM_SERVER_DATABASE_URL is set');

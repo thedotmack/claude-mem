@@ -421,6 +421,15 @@ If recovery fails or buffered work still does not move:
 
 `pending_messages` is a **legacy** table. The live observer keeps its buffer in memory, and the Claude Code transcript JSONL is the durable source of truth. Do not write to `pending_messages` to unstick a session; use `/api/processing-status` and `/api/processing` instead.
 
+### Disk usage from old npx copies
+
+Each update run through `npx` leaves its version in npm's npx cache. To see
+how much disk claude-mem keeps there and in the plugin cache, check the
+**Packages** row of `npx claude-mem doctor`. To preview removing superseded
+claude-mem copies from the npx cache, run `npx claude-mem prune --npx --dry-run`;
+without `--dry-run` the same command removes them. `--npx` leaves the plugin
+cache alone.
+
 ### Auto-update fails on an older Node.js
 
 If auto-update fails at `installer-node-unsupported`, or at `installer-exit`
