@@ -44,7 +44,7 @@ for (const scenario of ['normal-control', 'expired-compression', 'active-compres
         signal?.addEventListener('abort', onAbort, { once: true });
         if (signal?.aborted) onAbort();
       });
-      return Response.json({ candidates: [{ content: { parts: [{ text: 'owned condensed text' }] } }] });
+      return Response.json({ candidates: [{ content: { parts: [{ text: '<condensed_payload>owned condensed text</condensed_payload>' }] } }] });
     }
     observations.push(Date.now());
     return Response.json({ candidates: [{ content: { parts: [{ text: `<observation><type>discovery</type><title>Owned pacing ${observations.length}</title></observation>` }] } }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, totalTokenCount: 120 } });

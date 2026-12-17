@@ -48,7 +48,7 @@ try {
       assert.equal(session.lastPromptNumber, 1);
       store.saveUserPrompt('compression-content', 2, 'Second user request', sid);
       manager.initializeSession(sid, 'Second user request', 2);
-      return Response.json({ candidates: [{ content: { parts: [{ text: 'Condensed first-request payload' }] } }] });
+      return Response.json({ candidates: [{ content: { parts: [{ text: '<condensed_payload>Condensed first-request payload</condensed_payload>' }] } }] });
     }
     observed++;
     return Response.json({ candidates: [{ content: { parts: [{ text: xml }] } }] });
