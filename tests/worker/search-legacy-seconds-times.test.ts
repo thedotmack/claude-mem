@@ -92,3 +92,40 @@ test('timeline anchor search dates a seconds row by its real instant', async () 
 
   expect(text).toContain(`- Date: ${formatSystemLocaleDateTime(at)}`);
 });
+
+test.each([false, true])('timeline selects the closest rows across units (seconds anchor=%s)', async seconds => {
+  const anchor = seedObservation('Centerneedle', at);
+  if (seconds) inSeconds('observations', anchor, at);
+  const neighbors: number[] = [];
+  for (const delta of [-1000, 1000]) {
+    const near = seedObservation(`Near ${delta}`, at + delta);
+    neighbors.push(near);
+    if (!seconds) inSeconds('observations', near, at + delta);
+    const far = seedObservation(`Far ${delta}`, at + 5 * delta);
+    if (seconds) inSeconds('observations', far, at + 5 * delta);
+  }
+
+  for (const target of [{ anchor }, { query: 'Centerneedle' }]) {
+    const text: string = (await manager.timeline({ ...target, project, depth_before: 1, depth_after: 1 })).content[0].text;
+    const ids = Array.from(text.matchAll(/^\| #(\d+) \|/gm), match => Number(match[1]));
+    expect(ids).toEqual([neighbors[0], anchor, neighbors[1]]);
+  }
+});
+
+test('session and ISO anchors keep the same mixed-unit turn and nearest cross-kind neighbors', async () => {
+  seedObservation('Earlier observation', at - 500);
+  seedObservation('Same turn', at);
+  const summary = inSeconds('session_summaries', store.storeSummary(memory, project, {
+    request: 'Turn summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+  }, 1, 0, at).id, at);
+  const session = db.query('SELECT id, content_session_id FROM sdk_sessions WHERE memory_session_id = ?').get(memory) as { id: number; content_session_id: string };
+  const prompt = store.saveUserPrompt(session.content_session_id, 1, 'Next prompt', session.id, undefined, undefined, at + 1000);
+  inSeconds('user_prompts', prompt, at + 1000);
+  seedObservation('Distant observation', at + 2000);
+
+  for (const anchor of [`S${summary}`, new Date(at).toISOString()]) {
+    const text = (await manager.timeline({ anchor, project, depth_before: 1, depth_after: 1 })).content[0].text;
+    expect(text.match(/Earlier observation|Same turn|Turn summary|Next prompt|Distant observation/g))
+      .toEqual(['Earlier observation', 'Same turn', 'Turn summary', 'Next prompt']);
+  }
+});
