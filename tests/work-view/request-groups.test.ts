@@ -249,6 +249,75 @@ describe('overall requests and progress reviews', () => {
   expect([...coercedFields]).toEqual([]);
   });
 
+  it('a preference whose scope cannot be saved is dropped on the retry, and the rest of the review is kept', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', at: null };
+  const preferences = [quoted,
+    { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', scopeTier: 'everywhere', scopeName: 'org/repo', at: null },
+    scoped,
+    { kind: 'correction', preference: 'Tests first.', quote: 'tests first', scopeTier: 'everywhere', scopeName: 'org/repo', at: null }];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('in-progress');
+  expect(review.summary).toBe('Under way.');
+  expect(review.preferences).toEqual([quoted, scoped]);
+  // Each drop is named in droppedPreferences; a drop is not a trimmed field.
+  expect([...droppedPreferences]).toEqual(['preferences[1]', 'preferences[3]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference with a when pattern outside project scope is dropped on the retry, and the rest of the review is kept', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/**', at: null };
+  const preferences = [quoted,
+    { kind: 'directive', preference: 'Only UI files.', quote: 'only ui', scopeTier: 'everywhere', when: 'files: src/ui/**', at: null },
+    scoped];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('in-progress');
+  expect(review.summary).toBe('Under way.');
+  expect(review.preferences).toEqual([quoted, scoped]);
+  expect([...droppedPreferences]).toEqual(['preferences[1]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('a preference with a scopeName but no scopeTier is dropped on the retry', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preferences = [quoted, { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', scopeName: 'org/repo', at: null }];
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([quoted]);
+  expect(review.summary).toBe('Under way.');
+  expect([...droppedPreferences]).toEqual(['preferences[1]']);
+  expect([...coercedFields]).toEqual([]);
+  });
+
+  it('without the retry, a preference whose scope cannot be saved still throws', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const quoted = { kind: 'directive', preference: 'Short replies.', quote: 'keep it short', at: null };
+  const preference = (scope: Record<string, unknown>) => [quoted, { kind: 'directive', preference: 'Ask first.', quote: 'ask me first', at: null, ...scope }];
+  expect(() => validateProgress({ ...base, preferences: preference({ scopeTier: 'everywhere', scopeName: 'org/repo' }) }, groups)).toThrow('preferences[1].scopeName requires project or situation scopeTier.');
+  expect(() => validateProgress({ ...base, preferences: preference({ scopeName: 'org/repo' }) }, groups)).toThrow('preferences[1].scopeName requires project or situation scopeTier.');
+  });
+
+  it('a valid project-scoped preference is kept unchanged on the retry', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const scoped = { kind: 'directive', preference: 'Run checks.', quote: 'always run checks', scopeTier: 'project', scopeName: 'org/repo', when: 'files: src/**', at: null };
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress({ ...base, preferences: [scoped] }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.preferences).toEqual([scoped]);
+  expect([...droppedPreferences]).toEqual([]);
+  expect([...coercedFields]).toEqual([]);
+  });
+
   it('every length the skill asks for is the target a refusal names', () => {
   const skill = readFileSync(join(import.meta.dir, '../../plugin/skills/request-progress/SKILL.md'), 'utf8');
   // The story keeps its own target (STORY_NARRATIVE_TARGET), which its refusal names.
