@@ -259,8 +259,12 @@ it('keeps a persisted OpenRouter account without making an OAuth request', async
 });
 
 describe('installer terminal worker outcome telemetry', () => {
-  for (const noAutoStart of [false, true]) {
-    it(noAutoStart ? 'keeps an intentionally skipped worker install as a completion' : 'reports a dead worker as failure, never completion', async () => {
+  for (const { noAutoStart, autoUpdate, name } of [
+    { noAutoStart: false, autoUpdate: false, name: 'reports a dead worker as failure, never completion' },
+    { noAutoStart: true, autoUpdate: false, name: 'keeps an intentionally skipped worker install as a completion' },
+    { noAutoStart: false, autoUpdate: true, name: 'does not count a failed automatic update as a human installation' },
+  ]) {
+    it(name, async () => {
       allowInstall = true;
       const document = JSON.parse(original.toString());
       document.env.CLAUDE_MEM_WORKER_AUTOSTART = 'true';
@@ -273,12 +277,21 @@ describe('installer terminal worker outcome telemetry', () => {
       const stop = spyOn(workerShutdown, 'shutdownWorkerAndWait').mockResolvedValue({ stopped: true, workerWasRunning: false });
       const capture = spyOn(cliTelemetry, 'captureCliEvent').mockResolvedValue(undefined);
       const oldExitCode = process.exitCode;
+      const oldAutoUpdate = process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE;
+      if (autoUpdate) process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE = '1';
+      else delete process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE;
       process.exitCode = 0;
       try {
         // Update keeps the configured provider and ensures an existing install
         // actually attempts autostart, even though this test has no TTY.
         await runInstallCommand({ update: true, ide: 'pi', runtime: 'worker', noAutoStart });
         const terminal = capture.mock.calls.filter(([event]) => event === 'install_failed' || event === 'install_completed');
+        if (autoUpdate) {
+          expect(start).toHaveBeenCalledTimes(1);
+          expect(terminal).toHaveLength(0);
+          expect(process.exitCode).toBe(1);
+          return;
+        }
         expect(terminal).toHaveLength(1);
         if (noAutoStart) {
           expect(start).not.toHaveBeenCalled();
@@ -293,9 +306,54 @@ describe('installer terminal worker outcome telemetry', () => {
       } finally {
         // Bun ignores `process.exitCode = undefined`, so restore an unset code as 0.
         process.exitCode = oldExitCode ?? 0;
+        if (oldAutoUpdate === undefined) delete process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE;
+        else process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE = oldAutoUpdate;
         capture.mockRestore();
         stop.mockRestore();
         start.mockRestore();
+      }
+    });
+  }
+});
+
+describe('installer setup worker outcome telemetry', () => {
+  for (const setup of ['defer', 'browser'] as const) {
+    it(`reports exactly one failed worker start during ${setup} setup`, async () => {
+      allowInstall = true;
+      const document = JSON.parse(original.toString());
+      document.env.CLAUDE_MEM_WORKER_AUTOSTART = 'true';
+      document.env.CLAUDE_MEM_WORKER_URL = '';
+      writeFileSync(settingsPath, JSON.stringify(document));
+      mkdirSync(join(packageRoot, 'plugin', 'skills'), { recursive: true });
+      const statePath = join(data, 'setup-state.json');
+      const previousState = existsSync(statePath) ? readFileSync(statePath) : null;
+      rmSync(statePath, { force: true });
+      const start = spyOn(workerSpawner, 'ensureWorkerStarted').mockResolvedValue('dead');
+      const stop = spyOn(workerShutdown, 'shutdownWorkerAndWait').mockResolvedValue({ stopped: true, workerWasRunning: false });
+      const capture = spyOn(cliTelemetry, 'captureCliEvent').mockResolvedValue(undefined);
+      const oldExitCode = process.exitCode;
+      process.exitCode = 0;
+      try {
+        const install = runInstallCommand({ setup, runtime: 'worker' });
+        if (setup === 'browser') {
+          await expect(install).rejects.toThrow('The setup page needs the worker');
+        } else {
+          await install;
+          expect(process.exitCode).toBe(1);
+        }
+        expect(start).toHaveBeenCalledTimes(1);
+        const terminal = capture.mock.calls.filter(([event]) => event === 'install_failed' || event === 'install_completed');
+        expect(terminal).toEqual([['install_failed', expect.objectContaining({
+          error_category: 'worker-start-failed', phase: 'worker-start',
+        }), { person: true }]]);
+        expect(http).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = oldExitCode ?? 0;
+        capture.mockRestore();
+        stop.mockRestore();
+        start.mockRestore();
+        if (previousState) writeFileSync(statePath, previousState);
+        else rmSync(statePath, { force: true });
       }
     });
   }
