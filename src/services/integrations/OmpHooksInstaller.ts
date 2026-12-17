@@ -199,6 +199,17 @@ export async function installOmpHooks(): Promise<number> {
   }
 }
 
+/**
+ * Groups an uninstall removes from, limited to the selected dir's files by
+ * path. Includes the plain group, where installs from before per-dir groups
+ * recorded every profile, so those installs still come out.
+ */
+function ompRemovalGroups(kind: 'hooks' | 'mcp'): string[] {
+  const own = ompLibraryGroups()[kind];
+  const plain = LIBRARY_GROUPS[kind];
+  return own === plain ? [plain] : [own, plain];
+}
+
 export function uninstallOmpHooks(): number {
   try {
     const destination = ompHookDestination();
@@ -208,7 +219,8 @@ export function uninstallOmpHooks(): number {
     const hadHook = removedAny(removeLibraryForInstaller({
       agentId: LIBRARY_AGENT_ID,
       items: [ompHookItem(new Uint8Array(0))],
-      groups: [ompLibraryGroups().hooks],
+      groups: ompRemovalGroups('hooks'),
+      paths: [destination],
     }));
     if (hadHook) console.log(`  Removed OMP hook: ${destination}`);
 
@@ -216,7 +228,8 @@ export function uninstallOmpHooks(): number {
     const hadMcp = removedAny(removeLibraryForInstaller({
       agentId: LIBRARY_AGENT_ID,
       items: [ompMcpItem(findOmpMcpServerPath() ?? SCRIPT_PATH_NOT_FOUND_FOR_REMOVAL)],
-      groups: [ompLibraryGroups().mcp],
+      groups: ompRemovalGroups('mcp'),
+      paths: [mcpPath],
     }));
     if (hadMcp) console.log(`  Removed OMP MCP server from: ${mcpPath}`);
     if (!hadHook && !hadMcp) console.log('  OMP hooks and MCP server not installed; nothing to remove.');

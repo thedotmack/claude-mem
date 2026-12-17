@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { findOmpHookSourcePath, installOmpHooks, uninstallOmpHooks } from '../../src/services/integrations/OmpHooksInstaller.js';
+import { defaultLibraryDirectory, libraryRecordPath } from '../../src/services/wire-gateway/library/library-record.js';
 
 const ENV_KEYS = ['OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'CLAUDE_MEM_DEV_HOOK_SOURCE'] as const;
 const hookAt = (agentDir: string) => path.join(agentDir, 'hooks', 'pre', 'claude-mem.ts');
@@ -104,6 +105,40 @@ describe('OMP installation follows the host-selected agent directory', () => {
     process.env.OMP_PROFILE = 'work';
     expect(uninstallOmpHooks()).toBe(0);
     expect(existsSync(hookAt(workDir))).toBe(false);
+    for (const agentDir of [personalDir, defaultDir]) {
+      expect(existsSync(hookAt(agentDir))).toBe(true);
+      const config = JSON.parse(readFileSync(mcpAt(agentDir), 'utf8')) as { mcpServers?: Record<string, unknown> };
+      expect(config.mcpServers?.['claude-mem']).toBeDefined();
+    }
+
+    delete process.env.OMP_PROFILE;
+    expect(uninstallOmpHooks()).toBe(0);
+    expect(existsSync(hookAt(defaultDir))).toBe(false);
+    expect(existsSync(hookAt(personalDir))).toBe(true);
+  });
+
+  it('removes a named profile recorded before per-profile groups, and only that profile', async () => {
+    const workDir = path.join(root, '.omp', 'profiles', 'work', 'agent');
+    const personalDir = path.join(root, '.omp', 'profiles', 'personal', 'agent');
+    const defaultDir = path.join(root, '.omp', 'agent');
+    for (const profile of ['work', 'personal', undefined]) {
+      if (profile) process.env.OMP_PROFILE = profile;
+      else delete process.env.OMP_PROFILE;
+      expect(await installOmpHooks()).toBe(0);
+    }
+    // An earlier build recorded every profile under the plain hooks and mcp groups.
+    const record = libraryRecordPath(defaultLibraryDirectory());
+    const current = readFileSync(record, 'utf8');
+    expect(current).toContain('hooks@');
+    const legacy = current.replace(/"(hooks|mcp)@[^"]*"/g, '"$1"');
+    expect(legacy).not.toContain('hooks@');
+    writeFileSync(record, legacy);
+
+    process.env.OMP_PROFILE = 'work';
+    expect(uninstallOmpHooks()).toBe(0);
+    expect(existsSync(hookAt(workDir))).toBe(false);
+    const workConfig = existsSync(mcpAt(workDir)) ? JSON.parse(readFileSync(mcpAt(workDir), 'utf8')) as { mcpServers?: Record<string, unknown> } : {};
+    expect(workConfig.mcpServers?.['claude-mem']).toBeUndefined();
     for (const agentDir of [personalDir, defaultDir]) {
       expect(existsSync(hookAt(agentDir))).toBe(true);
       const config = JSON.parse(readFileSync(mcpAt(agentDir), 'utf8')) as { mcpServers?: Record<string, unknown> };

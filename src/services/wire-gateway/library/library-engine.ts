@@ -792,6 +792,12 @@ export interface LibraryRemoveRequest {
   migrations?: LibraryMigration[];
   /** Remove only these groups (default: everything recorded for the agent). */
   groups?: string[];
+  /**
+   * Remove only items in these files (default: any file). Lets an agent with
+   * several config roots remove one root's items, including ones recorded
+   * under a group the other roots share.
+   */
+  paths?: string[];
 }
 
 /**
@@ -822,11 +828,11 @@ export function removeLibrary(request: LibraryRemoveRequest, context: LibraryCon
     const agents = transaction.agents;
     const at = now().toISOString();
     const record = cloneRecord(agents[request.agentId], at);
-    const inScope = (group: string) => !request.groups || request.groups.includes(group);
-    const recorded = recordedItemsOf(record).filter((item) => inScope(item.group));
-    const kept = recordedItemsOf(record).filter((item) => !inScope(item.group));
+    const inScope = (group: string, path: string) => (!request.groups || request.groups.includes(group)) && (!request.paths || request.paths.includes(path));
+    const recorded = recordedItemsOf(record).filter((item) => inScope(item.group, item.path));
+    const kept = recordedItemsOf(record).filter((item) => !inScope(item.group, item.path));
     const recordedIds = new Set(recordedItemsOf(record).map(recordedKey));
-    const itemsInScope = request.items.filter((item) => inScope(item.group));
+    const itemsInScope = request.items.filter((item) => inScope(item.group, itemPath(item)));
     const unrecorded = itemsInScope.filter((item) => !recordedIds.has(itemKey(item)));
     const migrations = request.migrations ?? [];
     const jsonStyles = request.jsonStyles ?? {};
