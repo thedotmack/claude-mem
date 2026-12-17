@@ -158,6 +158,16 @@ claude-mem leaves you on a working version:
 - **The database was already upgraded:** if the new version moved the database
   to a newer format, your previous version cannot open it, so it is not put
   back. claude-mem keeps the new version and waits for its worker to start.
+- **The installer cannot run on this machine's Node.js:** claude-mem needs
+  Node.js `^20.19.0 || >=22.12.0`. The installer CLI checks its own Node.js
+  when it starts; on a runtime too old to load it (one without
+  `util.styleText`, such as Node.js 18 or 20.11) it prints the version it found
+  and the supported range, exits with code 78 and changes nothing. The attempt is
+  recorded as `installer-node-unsupported` (on a worker older than this check,
+  the attempt log has the same message and the outcome stays `installer-exit`
+  with code 78). Put a supported Node.js first on the PATH of the environment
+  that runs claude-mem (for a worker service, fix the service's PATH and
+  restart it), then retry. The next daily check tries again.
 
 You hear about a failed update in a session only when your install may not
 work and you need to act. Your next Claude Code session then shows one notice
@@ -229,6 +239,21 @@ The **Auto-update** row of `npx claude-mem doctor` shows:
 - With no state file yet, that no auto-update check has run on this machine.
   An install older than the first release with auto-update needs one
   `npx claude-mem update` by hand.
+- The **Packages** row of `npx claude-mem doctor` shows how much disk
+  claude-mem uses in npm's npx cache and in the plugin cache: the claude-mem
+  entries and their versions, and the plugin cache versions, each with a
+  bounded size estimate or `size unavailable` when measuring failed or took too long.
+  Each update run through `npx` leaves that version in the npx cache, so old
+  versions stay until removed. To preview removing superseded claude-mem
+  copies from the npx cache, run `npx claude-mem prune --npx --dry-run`;
+  without `--dry-run` it removes them. The command keeps the newest
+  claude-mem version in that cache (all of its entries), any entry modified
+  in the last 24 hours, the entry running the command, and removes nothing
+  while an automatic update is in progress. `--keep <n>` changes how many
+  newest versions are kept. `--npx` touches only npm's npx cache;
+  `npx claude-mem prune` without it still prunes the plugin cache. When you
+  run claude-mem outside `npx` with a custom npm `cache` setting, set
+  `npm_config_cache` so the command finds it.
 
 It warns only when you need to act: the same two cases as the session notice,
 with the same fix line, and a last check that failed while the updater is on.
