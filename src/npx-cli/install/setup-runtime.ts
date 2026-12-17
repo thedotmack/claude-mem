@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { execFile, spawnSync } from 'child_process';
+import { commandInvocation } from '../../shared/spawn.js';
 import { createHash } from 'crypto';
 import { createRequire } from 'module';
 import { dirname, join } from 'path';
@@ -698,11 +699,13 @@ export async function installPluginDependencies(
   // pass --ignore-scripts as belt-and-suspenders and bound it with a timeout.
   // Async execFile (not execFileSync): a blocked event loop freezes the
   // installer's clack spinner for the duration of the install, which reads as a
-  // stall. execFile (not exec) passes bunPath as argv[0] with no shell, so a
-  // resolved path with spaces or shell metacharacters is never parsed.
+  // stall. Native executables still use execFile without a shell; Windows
+  // .cmd/.bat shims need the same cmd-aware invocation as the version probe.
+  const invocation = commandInvocation(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])]);
   const runBunInstall = (): Promise<void> =>
     new Promise<void>((resolve, reject) => {
-      execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])], {
+      execFile(invocation.command, invocation.args, {
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         cwd: targetDir,
         timeout: INSTALL_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,
