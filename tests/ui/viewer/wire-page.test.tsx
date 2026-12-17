@@ -28,9 +28,9 @@ const consentOff: WireConsent = { recording: false, forcedOff: false, effective:
 
 describe('Wire page tab', () => {
   it('offers a Wire tab beside Timeline and Sessions', () => {
-    const html = renderToStaticMarkup(<ViewTabs active="wire" onSelect={noop} />);
-    expect(html).toContain('>Wire</button>');
-    expect(html).toMatch(/class="view-tab active" aria-pressed="true">Wire/);
+    const html = renderToStaticMarkup(<ViewTabs active="wire" />);
+    expect(html).toContain('href="#/sessions">Sessions</a>');
+    expect(html).toContain('<a class="mem-tab" href="#/wire" aria-current="page">Wire</a>');
   });
 });
 
@@ -71,7 +71,7 @@ describe('Consent card', () => {
   it('cannot be switched on while the setting forces recording off', () => {
     const html = renderToStaticMarkup(<ConsentCard consent={loaded({ ...consentOff, recording: true, forcedOff: true })} busy={false} message={null} onSetRecording={noop} onClear={noop} />);
     expect(html).toContain('aria-checked="false"');
-    expect(html).toContain('toggle-switch  disabled');
+    expect(html).toMatch(/role="switch" aria-checked="false" class="toggle-switch"[^>]* disabled=""/);
     expect(html).toContain('CLAUDE_MEM_WIRE_GATEWAY_RECORDING=false');
   });
 });
