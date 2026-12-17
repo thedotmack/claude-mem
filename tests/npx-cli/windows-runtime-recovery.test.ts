@@ -70,13 +70,36 @@ it.skipIf(process.platform !== 'win32')('Node Windows runtime discovery survives
 }, 60000);
 
 describe('runtime downloads and diagnosis', () => {
-  it('recovers one transient 503, with fresh remaining-deadline signals', async () => {
-    const fetch = spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('busy', { status: 503 })).mockResolvedValueOnce(new Response('verified later'));
+  it('recovers one transient 503 using only the remaining shared download deadline', async () => {
+    let now = 1000;
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const signal = spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms));
+    const fetch = spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+      now += 400;
+      return new Response('busy', { status: 503 });
+    }).mockResolvedValueOnce(new Response('verified later'));
     try {
       expect((await downloadRuntimeAsset('https://example.invalid/release', 1000)).toString()).toBe('verified later');
       expect(fetch).toHaveBeenCalledTimes(2);
+      expect(signal.mock.calls).toEqual([[1000], [600]]);
       expect(fetch.mock.calls[0][1]?.signal).not.toBe(fetch.mock.calls[1][1]?.signal);
-    } finally { fetch.mockRestore(); }
+    } finally { fetch.mockRestore(); signal.mockRestore(); clock.mockRestore(); }
+  });
+  it('never starts a retry after the shared deadline expires', async () => {
+    let now = 1000;
+    const clock = spyOn(Date, 'now').mockImplementation(() => now);
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const signal = spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms));
+    const fetch = spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      now += 1000;
+      return new Response('busy', { status: 503 });
+    });
+    try {
+      await expect(downloadRuntimeAsset('https://example.invalid/release', 1000)).rejects.toThrow('timed out');
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(signal.mock.calls).toEqual([[1000]]);
+    } finally { fetch.mockRestore(); signal.mockRestore(); clock.mockRestore(); }
   });
   it('does not retry 404, server Retry-After, or certificate failures', async () => {
     for (const response of [new Response('missing', { status: 404 }), new Response('wait', { status: 503, headers: { 'retry-after': '60' } })]) {
